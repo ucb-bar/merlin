@@ -15,6 +15,18 @@ from merlin.oot.grading.probe import _jail
 from merlin.oot.repository.driver import run_command
 from merlin.oot.repository.manifest import load
 
+SUITE_CASES = ("basic", "tail", "rounding", "shared", "distinct")
+
+
+def suite_hashes(directory: Path) -> dict:
+    """Bind each expected workload to its source, export, numerical recipe and frozen tensors."""
+    files = ("program.pt2", "program.mlir", "recipe.json", "tensors.npz")
+    return {
+        name: {file: declarations.sha256(directory / name / file)
+               for file in ((*files, "rows.json") if name in ("shared", "distinct") else files)}
+        for name in SUITE_CASES
+    }
+
 
 def execute_tile(binary, dest, a, w, expected, design):
     """Penguin DRAM ABI of quantized_tile._virtual. Return the actual dense BF16 words."""
@@ -113,8 +125,9 @@ def _compile(repo, capsule, out, sandbox, design, *, row_policy=None):
         env = {"MERLIN_OOT_DESIGN": str(design / "spec")}
         values = {"input": str(source), "out": str(dest)}
         compile_command = manifest.compile
-        if row_policy is not None:
-            compile_command = (*compile_command, "--row-policy", row_policy)
+        # The normal manifest invocation must choose packing wherever the source permits it.
+        if row_policy == "source":
+            compile_command = (*compile_command, "--row-policy", "source")
         for command in (manifest.build, compile_command):
             if command and (error := run_command(command, repo, values, 90, jail, env)):
                 raise ValueError(error)
@@ -183,13 +196,31 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
 
 def grade(repo, capsule, out, sandbox):
     from merlin.contracts import load_design
-    from merlin.contracts.numerics.recipes import floating_recipe
 
     spec_path, _ = designs.find("atlas", "spec")
     if spec_path is None:
         raise ValueError("missing Atlas design spec")
     design = spec_path.parent
     spec = load_design(spec_path)
+    if (capsule / "suite.json").is_file():
+        suite = json.loads((capsule / "suite.json").read_text())
+        if (suite.get("schema") != "merlin.atlas.mxu0_suite.v1" or suite.get("design_sha256") != spec.sha256
+                or suite.get("cases") != suite_hashes(capsule)):
+            raise ValueError("Atlas suite differs from its frozen workload manifest")
+        out.mkdir(parents=True, exist_ok=False)
+        cases = {}
+        for name in SUITE_CASES:
+            try:
+                cases[name] = _grade_case(repo, capsule / name, out / name, sandbox, design, spec)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}") from exc
+        return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values())}
+    return _grade_case(repo, capsule, out, sandbox, design, spec)
+
+
+def _grade_case(repo, capsule, out, sandbox, design, spec):
+    from merlin.contracts.numerics.recipes import floating_recipe
+
     recipe = json.loads((capsule / "recipe.json").read_text())
     mapping = "mxu0_matmul"
     if recipe != dict(floating_recipe(spec, mapping), mapping=mapping, design_sha256=spec.sha256):
@@ -219,7 +250,9 @@ def cli(args):
         metrics = grade(repo, Path(capsule).resolve(), out.resolve(), args.sandbox)
         passed = True
         detail = f"{metrics['checked_words']} BF16 words match"
-        if "executions" in metrics:
+        if "cases" in metrics:
+            detail += f" across {len(metrics['cases'])} workloads"
+        elif "executions" in metrics:
             detail += ", " + ", ".join(f"{name}={row['launches']} launches" for name, row in metrics["executions"].items())
         else:
             detail += " and both guards match on MXU0"

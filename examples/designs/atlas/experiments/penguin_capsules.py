@@ -23,10 +23,10 @@ DESIGN = Path(__file__).resolve().parents[1]
 MAPPING = "mxu0_matmul"
 
 
-def cases():
+def cases(seed=27):
     yield "basic", None
     # Exact small integers give this logical tail a simple unpadded reference.
-    rng = np.random.default_rng(27)
+    rng = np.random.default_rng(seed)
     a = rng.integers(-2, 3, size=(7, 17)).astype(np.float32)
     w = rng.integers(-2, 3, size=(17, 11)).astype(np.float32)
     yield "tail", (np.pad(a, ((0, 25), (0, 15))), np.pad(w, ((0, 15), (0, 21))))
@@ -35,6 +35,15 @@ def cases():
     w[:3, 0] = [16, 0.0625, -16]  # products 256, 1, -256
     w[:3, 1] = [16, -16, 0.0625]  # products 256, -256, 1
     yield "rounding", (a, w)
+
+
+def check_boundary(name, logical, words):
+    if name == "tail":
+        expected = logical[0][:7, :17] @ logical[1][:17, :11]
+        np.testing.assert_array_equal(words, np.pad(expected.astype(ml_dtypes.bfloat16).view(np.uint16),
+                                                   ((0, 25), (0, 21))))
+    if name == "rounding":
+        np.testing.assert_array_equal(words[0, :2], [0, 0x3f80])
 
 
 def row_dialect(repo):
@@ -90,12 +99,7 @@ def study(atlas_bin, out):
             if actual != data["result_bf16"].astype("<u2").tobytes():
                 raise ValueError(f"{name}: machine result differs from captured framework result")
         words = np.frombuffer(actual, "<u2").reshape(32, 32)
-        if name == "tail":
-            expected = logical[0][:7, :17] @ logical[1][:17, :11]
-            np.testing.assert_array_equal(words, np.pad(expected.astype(ml_dtypes.bfloat16).view(np.uint16),
-                                                       ((0, 25), (0, 21))))
-        if name == "rounding":
-            np.testing.assert_array_equal(words[0, :2], [0, 0x3f80])
+        check_boundary(name, logical, words)
         results[name] = report | {"stages": stages, "source_sha256": declarations.sha256(capsule / "program.mlir")}
         if name == "basic":
             results["fusion"] = fusion(design, capsule, binary, out / "fusion", a, w)

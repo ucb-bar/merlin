@@ -76,7 +76,7 @@ def main():
         ops.append(op.create(operands=[ops[-1].results[0]], result_types=[machine.State()], attributes=attrs))
 
     record = {"schema": "merlin.oot.compile", "abi": "atlas.mxu0.dram", "artifact": "program.bin"}
-    if args.row_policy:
+    if args.row_policy or context.get("conditional_row_plans"):
         from mapping import emit_tile
 
         row_source = args.input.read_text()
@@ -89,7 +89,7 @@ def main():
             # Host quantization binds these source arguments to the virtual function's FP8 inputs.
             record["source_arguments"] = plan["source_arguments"]
             record["requirements"] = plan["requirements"]
-        plan = row_plan(row_source, args.row_policy)
+        plan = row_plan(row_source, args.row_policy or "pack")
         (args.out / "rows.mlir").write_text(str(plan) + "\n")
         record.update(abi="atlas.mxu0.rows", host_plan="rows.mlir")
         emit_tile(emit)
