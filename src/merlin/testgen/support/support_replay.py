@@ -33,9 +33,9 @@ def test_export(case):
 def design():
     if "MERLIN_DESIGN_SPEC" not in os.environ:
         pytest.skip("set MERLIN_DESIGN_SPEC to replay the discovery rules")
-    from merlin.contracts import load_design
+    from merlin.contracts.authored import load_for_generation
 
-    selected = load_design(Path(os.environ["MERLIN_DESIGN_SPEC"]))
+    selected = load_for_generation(os.environ["MERLIN_DESIGN_SPEC"], os.environ.get("MERLIN_DESIGN_SPECIR_SOURCE"))
     assert selected.sha256 == REPORT["design_sha256"]
     return selected
 
@@ -45,30 +45,33 @@ def design():
 )
 def test_obligation(obligation, design):
     from merlin.compiler.discovery import discover
+    from merlin.compiler.frontend import ir
     from merlin.testgen.support import satisfies
 
     assert "case" in obligation, obligation
     case = REPORT["cases"][obligation["case"]]
     assert case["status"] == "checked", case
     path = ROOT / case["directory"]
-    current = discover(design, (path / "program.mlir").read_text())
+    module = ir.parse((path / "program.mlir").read_text())
+    current = discover(design, module)
     assert current == json.loads((path / "candidates.json").read_text())
     if case["form"] == "ordered":
-        import ml_dtypes
-
-        from merlin.compiler.frontend import ir
-        from merlin.testgen.quantization.floating import tiled_product
+        from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+        from merlin.testgen.quantization.floating import ordered_inputs, tiled_product
         from merlin.verification.design_reference import ordered_fp8
         from merlin.verification.reference import evaluate
 
         plans = current.get("conditional_matrices", [])
         assert satisfies(dict(case, matrices=plans), obligation), obligation
+        recipe = ordered_matrix_recipe(design, case["mapping"])
+        arrays = ordered_inputs(case["shape_mkn"], recipe, case["seed"])
         with np.load(path / "tensors.npz", allow_pickle=False) as tensors:
             args = [tensors["arg0"], tensors["arg1"]]
+            for actual, original in zip(args, arrays, strict=True):
+                np.testing.assert_array_equal(actual, original.view(np.uint8), strict=True)
             golden = ordered_fp8(*args).view(np.uint32)
             np.testing.assert_array_equal(tensors["out0"].view(np.uint32), golden, strict=True)
-            module = ir.parse((path / "program.mlir").read_text())
-            actual, = evaluate(module, [a.view(ml_dtypes.float8_e4m3fn) for a in args])
+            actual, = evaluate(module, arrays)
             np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
             for plan in plans:
                 for block in plan["blocks"]:

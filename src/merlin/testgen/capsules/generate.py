@@ -169,6 +169,12 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     support = {}
     if any(m["grids"] or m["floating_recipe"] for m in quant["mappings"].values()):
         support = generate_support(design, root / "operators", bundles)
+        for mapping in support["mappings"]:
+            for item in mapping["obligations"]:
+                if item["form"] == "ordered" and item["status"] != "satisfied":
+                    case = support["cases"][item["case"]]
+                    reason = "no legal matrix dispatch" if case["status"] == "checked" else case.get("reason", case["status"])
+                    raise ValueError(f"{case['mapping']} {case['geometry']}: {reason}")
         for case in support["cases"]:
             if "directory" in case:
                 origin = {key: case[key] for key in ("overload", "form", "mapping", "geometry") if key in case}

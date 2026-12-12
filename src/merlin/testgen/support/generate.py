@@ -110,7 +110,6 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         stored = [x.view(np.uint8) for x in arrays]
         args = tuple(torch.from_numpy(x).view(torch.float8_e4m3fn) for x in stored)
         model = _model(recipe, raw=True)
-        wanted = [ordered_fp8(*stored)]
         row["seed"] = seed
     else:
         arrays = stored = _inputs(shape, batched, form)
@@ -118,12 +117,12 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         output_format = design.numerics["readouts"][exit_name]["output"]
         output_bits = design.numerics["formats"][output_format]["bits"]
         model = Witness(op, widened, form, signed_bounds(output_bits))
-        wanted = _expected(design, mapping, exit_name, form, arrays)
     stage = "eager"
     try:
         with torch.no_grad():
             result = model(*args)
         outputs = result if isinstance(result, tuple) else (result,)
+        wanted = [ordered_fp8(*stored)] if form == "ordered" else _expected(design, mapping, exit_name, form, arrays)
         if not _exact([v.numpy() for v in outputs], wanted):
             return dict(row, status="different_numerics")
         row["eager_exact"] = True
@@ -261,7 +260,8 @@ def _ordered_obligations(design, mapping):
             needs_tail = False
         yield case["name"], shape, case["seed"]
     if needs_tail:
-        yield "tail", (m + 1, k + 2, n + 3), 0
+        # Keep the axes asymmetric without accidentally making a small tile divide its test extent.
+        yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), 0
 
 
 def _mapping(root, design, name, operators, rows):
