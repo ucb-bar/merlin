@@ -128,22 +128,32 @@ def replay_declared(directory: Path) -> int:
 
 
 def write_declared(
-    design: Design, case: dict, directory: Path, *, max_elements: int = 1_000_000
+    design: Design,
+    case: dict,
+    directory: Path,
+    *,
+    max_elements: int = 1_000_000,
+    max_macs: int = 1 << 27,
+    max_steps: int = 1024,
 ) -> None:
-    """Publish a source-level matrix reference for a declared workload without selecting a device schedule."""
+    """Capture an ordered product subject to storage, MAC and unrolled graph budgets."""
     recipe = declared_recipe(design, case)
     if recipe is None:
         raise ValueError(
             "expected an ordered FP8/BF16 mapping with declared exact FP32 widening"
         )
     m, k, n = (case[key] for key in ("m", "k", "n"))
-    if (
-        type(max_elements) is not int
-        or max_elements < 1
-        # The captured recurrence materializes an M by N intermediate at each K step.
-        or m * k + k * n + m * n * (k + 1) > max_elements
+    # Only the current accumulator and temporaries survive a step. Export still
+    # unrolls one block per K, even for a skinny matrix with a small MAC count.
+    for name, cost, limit in (
+        ("element", m * k + k * n + m * n, max_elements),
+        ("MAC", m * n * k, max_macs),
+        ("unrolled step", k, max_steps),
     ):
-        raise ValueError("declared matrix exceeds the test generator's element budget")
+        if type(limit) is not int or limit < 1 or cost > limit:
+            raise ValueError(
+                f"declared matrix exceeds the {name} budget ({cost} required, limit {limit})"
+            )
     try:
         import ml_dtypes
         import torch

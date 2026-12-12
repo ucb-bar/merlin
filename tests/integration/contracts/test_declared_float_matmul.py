@@ -9,7 +9,11 @@ import pytest
 
 from merlin.contracts import load_design, write_design
 from merlin.contracts.cli import main
-from merlin.testgen.matmul.floating import _wide_operands, replay_declared
+from merlin.testgen.matmul.floating import (
+    _wide_operands,
+    replay_declared,
+    write_declared,
+)
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 
 
@@ -38,6 +42,25 @@ def test_generated_panels_cover_the_signed_normal_domain_without_seed_aliases():
         for sample in (panel, other):
             assert len(np.unique(sample, axis=0)) == 64
             assert set(sample.ravel()) == domain
+
+
+def test_matrix_budgets_bound_storage_work_and_graph_independently(tmp_path):
+    pytest.importorskip("m2m")
+    pytest.importorskip("ml_dtypes")
+    design = load_design(
+        Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    )
+    case = dict(design.application["matmuls"][0], m=128, n=128, k=128)
+    output = tmp_path / "matrix"
+    for limit, budget in (
+        ({"max_elements": 3 * 128**2 - 1}, "element"),
+        ({"max_macs": 128**3 - 1}, "MAC"),
+        ({"max_steps": 127}, "unrolled step"),
+    ):
+        with pytest.raises(ValueError, match=f"{budget} budget"):
+            write_declared(design, case, output, **limit)
+    write_declared(design, case, output)
+    assert replay_declared(output) == 128**2
 
 
 def test_generate_and_replay_declared_fp8_matrix(tmp_path):
