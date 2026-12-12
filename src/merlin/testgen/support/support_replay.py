@@ -18,10 +18,8 @@ def test_export(case):
     folder = ROOT / case["directory"]
     with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
         args = [torch.from_numpy(tensors[f"arg{i}"]) for i in range(case["arguments"])]
-        if case["form"] in ("ordered", "ordered_relu"):
-            args = [a.view(torch.float8_e4m3fn) for a in args]
-        elif case["form"] == "bf16_relu":
-            args = [args[0].view(torch.bfloat16)]
+        if case["form"].startswith(("ordered", "bf16_")):
+            args = [a.view(torch.bfloat16 if a.dtype == torch.uint16 else torch.float8_e4m3fn) for a in args]
         actual = torch.export.load(folder / "program.pt2").module()(*args)
         outputs = actual if isinstance(actual, tuple) else (actual,)
         assert len(outputs) == case["outputs"]
@@ -58,12 +56,16 @@ def test_obligation(obligation, design):
     current = discover(design, module)
     assert current == json.loads((path / "candidates.json").read_text())
     if case["form"] in FLOATING_FORMS:
-        from merlin.testgen.quantization.floating import floating_witness, tiled_product
+        from merlin.testgen.quantization.floating import (
+            add_planes,
+            floating_witness,
+            tiled_product,
+        )
         from merlin.verification.reference import evaluate
 
         plans = current.get("conditional_matrices", [])
         assert satisfies(dict(case, matrices=plans, vectors=current.get("conditional_vectors", [])), obligation)
-        shape = case["shape"] if case["form"] == "bf16_relu" else case["shape_mkn"]
+        shape = case["shape"] if "shape" in case else case["shape_mkn"]
         arrays, stored, expected = floating_witness(design, case["mapping"], case["form"], shape, case["seed"])
         with np.load(path / "tensors.npz", allow_pickle=False) as tensors:
             for i, original in enumerate(stored):
@@ -72,6 +74,10 @@ def test_obligation(obligation, design):
             np.testing.assert_array_equal(tensors["out0"].view(np.uint32), golden, strict=True)
         actual, = evaluate(module, arrays)
         np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
+        for vector in current.get("conditional_vectors", ()):
+            if vector["operation"] == "add":
+                words = add_planes(*stored, vector["columns_per_register"])
+                np.testing.assert_array_equal(words.astype(np.uint32) << 16, golden, strict=True)
         for plan in plans:
             for block in plan["blocks"]:
                 for dispatch in plan.get("dispatches", [None]):

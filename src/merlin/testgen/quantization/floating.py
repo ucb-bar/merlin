@@ -6,7 +6,7 @@ from pathlib import Path
 from merlin.contracts.numerics.recipes import floating_recipe, ordered_matrix_recipe
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import tile_product, virtual_files
-from merlin.verification.design_reference import bf16_relu, ordered_fp8
+from merlin.verification.design_reference import bf16_bias, bf16_relu, ordered_fp8
 
 
 def ordered_inputs(shape, recipe, seed):
@@ -35,30 +35,75 @@ def floating_witness(design, mapping, form, shape, seed):
     import ml_dtypes
     import numpy as np
 
-    if form == "bf16_relu":
-        if len(shape) != 2 or min(shape) < 1 or shape[0] * shape[1] > 1_000_000:
+    bf16 = ml_dtypes.bfloat16
+    stages = form.split("_")[1:]
+    if len(shape) == 2:
+        if min(shape) < 1 or shape[0] * shape[1] > 1_000_000:
             raise ValueError(f"invalid or oversized BF16 tile {shape}")
         # Both zeros and both signs of the smallest subnormal, normal, one and largest finite value.
         positive = np.array([0, 1, 0x0080, 0x3f80, 0x7f7f], np.uint16)
         words = np.resize(np.column_stack((positive, positive | 0x8000)), shape)
         np.random.default_rng(seed).shuffle(words.reshape(-1))
-        source = words.view(ml_dtypes.bfloat16)
-        return (source,), (words,), bf16_relu(source)
+        result = words.view(bf16)
+        if "bias" in stages:
+            boundary = [1., -1., 1., -1., 1., -0., 2**-126, 1.]
+            result[0, :len(boundary)] = boundary[:shape[1]]
+        arrays, stored = (result,), (words,)
+    else:
+        recipe = ordered_matrix_recipe(design, mapping)
+        a, b = ordered_inputs(shape, recipe, seed)
+        lhs, rhs = a.view(np.uint8), b.view(np.uint8)
+        multi = shape[1] > recipe["tile_mnk"][2]
+        if "bias" in stages:
+            # Column 0 cancels across panels, column 1 detects ReLU before bias,
+            # and column 2 distinguishes truncation from nearest-even rounding.
+            a[0] = 0
+            a[0, 0] = 1
+            b[0, :3] = [-1, -1, 1][:shape[2]]
+            if multi:
+                a[0, -1] = 1
+                b[-1, :3] = [1, 0, 0][:shape[2]]
+        elif "relu" in stages and multi:
+            smallest_normal = recipe["exponent_range"][0] << 3
+            lhs[0] = 0
+            lhs[0, 0], lhs[0, -1] = smallest_normal | 0x80, smallest_normal
+            rhs[[0, -1], 0] = smallest_normal
+        arrays, stored = (a, b), (lhs, rhs)
+        result = ordered_fp8(lhs, rhs)
 
-    recipe = ordered_matrix_recipe(design, mapping)
-    a, b = ordered_inputs(shape, recipe, seed)
-    lhs, rhs = a.view(np.uint8), b.view(np.uint8)
-    if form == "ordered_relu" and shape[1] > recipe["tile_mnk"][2]:
-        # Output [0,0] cancels exactly. Rectifying the first panel loses the negative term.
-        smallest_normal = recipe["exponent_range"][0] << 3
-        lhs[0] = 0
-        lhs[0, 0], lhs[0, -1] = smallest_normal | 0x80, smallest_normal
-        rhs[[0, -1], 0] = smallest_normal
-    result = ordered_fp8(lhs, rhs)
-    return (a, b), (lhs, rhs), bf16_relu(result) if form == "ordered_relu" else result
+    if "bias" in stages:
+        # Include cancellation, signed zero, subnormals and a binary32 tie below one.
+        values = [.5, .25, 3/512, -3/512, -1., -0., -2**-133, -2**-26, 1/256, -2., 1/128]
+        bias = np.resize(np.array(values, dtype=bf16), shape[-1])
+        result = bf16_bias(result, bias)
+        arrays += (bias,)
+        stored += (bias.view(np.uint16),)
+    return arrays, stored, bf16_relu(result) if "relu" in stages else result
 
 
-def tiled_product(plan, block, lhs, rhs, *, dispatch=None):
+def bias_planes(bias, rows, columns_per_register):
+    """Expand the logical column operand into row-major register planes."""
+    import numpy as np
+
+    if bias.ndim != 1 or bias.dtype != np.uint16 or columns_per_register < 1 or len(bias) % columns_per_register:
+        raise ValueError("bias must be a BF16 word vector spanning complete register rows")
+    return np.repeat(bias.reshape(-1, 1, columns_per_register), rows, axis=1)
+
+
+def add_planes(tile, bias, columns):
+    """Execute the lane sum on the two physical operands, independently of the golden."""
+    import numpy as np
+
+    if tile.ndim != 2 or tile.dtype != np.uint16 or bias.shape != (tile.shape[1],):
+        raise ValueError("bias register group does not match the product")
+    rhs = bias_planes(bias, len(tile), columns)
+    lhs = tile.reshape(len(tile), -1, columns).transpose(1, 0, 2)
+    a, b = [(words.astype(np.uint32) << 16).view(np.float32) for words in (lhs, rhs)]
+    high = ((a + b).view(np.uint32) >> 16).astype(np.uint16)
+    return high.transpose(1, 0, 2).reshape(tile.shape)
+
+
+def tiled_product(plan, block, lhs, rhs, bias=None, *, dispatch=None):
     """Replay a discovered output block on the virtual tiles and return logical FP32 words."""
     import numpy as np
 
@@ -70,9 +115,13 @@ def tiled_product(plan, block, lhs, rhs, *, dispatch=None):
         raise ValueError(f"output block {block} is outside the discovered storage and accumulator limits")
     if lhs.shape != (m, k) or rhs.shape != (k, n) or lhs.dtype != np.uint8 or rhs.dtype != np.uint8:
         raise ValueError("expected logical FP8 bytes matching the discovered matrix")
+    if (bias is not None) != ("bias_argument" in plan) or (bias is not None and bias.shape != (n,)):
+        raise ValueError("expected the discovered column bias")
     bm, bn = block
     a = np.pad(lhs, ((0, -m % tm), (0, -k % tk)))
     w = np.pad(rhs.T, ((0, -n % tn), (0, -k % tk)))
+    if bias is not None:
+        bias = np.pad(bias, (0, -n % tn))
     out = np.empty((len(a), len(w)), dtype="<u2")
     for row in range(0, len(a), bm * tm):
         for col in range(0, len(w), bn * tn):
@@ -85,15 +134,24 @@ def tiled_product(plan, block, lhs, rhs, *, dispatch=None):
                                                   tm, tn, tk, True, previous=live.get((i, j)))
             for (i, j), data in live.items():
                 tile = np.frombuffer(data, "<u2").reshape(tm, tn)
-                out[i:i+tm, j:j+tn] = np.where(tile >= 0x8000, 0, tile) if dispatch == "fused" else tile
-    if dispatch == "separate":
-        out[out >= 0x8000] = 0
-    if out[m:, :].any() or out[:, n:].any():
-        raise ValueError("padded output lanes must be positive zero")
+                if tile[m-i:, :].any() or tile[:, n-j:].any():
+                    raise ValueError("padded output lanes must be positive zero")
+                destination = out[i:i+tm, j:j+tn]
+                if dispatch in ("separate", "materialize_product"):
+                    destination[:] = tile
+                    tile = destination
+                if bias is not None:
+                    tile = add_planes(tile, bias[j:j+tn], plan["columns_per_register"])
+                    if "activation_op" in plan and dispatch in ("separate", "materialize_bias"):
+                        destination[:] = tile
+                        tile = destination
+                if "activation_op" in plan:
+                    tile = np.where(tile >= 0x8000, 0, tile)
+                destination[:] = tile
     return (out[:m, :n].astype(np.uint32) << 16).view(np.float32)
 
 
-def _model(recipe, *, raw=False, relu=False):
+def _model(recipe, *, raw=False, stages=()):
     """Capture the ordered product with raw application inputs or the TorchAO tile adapter."""
     import torch
 
@@ -115,25 +173,41 @@ def _model(recipe, *, raw=False, relu=False):
                 acc = (acc.float() + product).to(torch.bfloat16)
             return acc
 
-        def forward(self, lhs, rhs):
+        def forward(self, lhs, rhs=None, bias=None):
             if raw:
-                product = self.product(lhs, rhs.T)
-                return (product.relu() if relu else product).float()
+                # MLSys capsule_source.py (e7df771e8), specialized to ordered
+                # accumulation and the declared binary32 to BF16 readout.
+                if recipe is None:
+                    value, bias = lhs, rhs
+                else:
+                    value = self.product(lhs, rhs.T)
+                if "bias" in stages:
+                    total = value.float() + bias.float()
+                    high = (total.view(torch.int32) & -65536).view(torch.float32)
+                    value = high.to(torch.bfloat16)
+                if "relu" in stages:
+                    value = value.relu()
+                    if recipe is None:
+                        value = value + 0.  # Torch preserves -0 on arbitrary BF16 inputs.
+                return value.float()
             a, b = self.quantize(lhs), self.quantize(rhs)
             return a, b, self.product(a, b if recipe["transpose_weights"] else b.T)
 
     return OrderedProduct()
 
 
-def relu_model():
-    """Capture a sign-clearing BF16 lane. Torch ReLU alone retains negative zero."""
-    import torch
+def view_dtype(operands, meta, node_name):
+    """model2MLIR decomposition for the equal-width views used by the BF16 readout."""
+    from m2m.ir.decompositions import _pointwise
+    from xdsl.dialects import arith
 
-    class Relu(torch.nn.Module):
-        def forward(self, value):
-            return (value.relu() + 0.).float()
+    def bitcast(args, dtype):
+        if {str(args[0].type), str(dtype)} != {"f32", "i32"}:
+            raise ValueError(f"{node_name}: expected a binary32 word view")
+        op = arith.BitcastOp(args[0], dtype)
+        return [op], op.result
 
-    return Relu()
+    return _pointwise(operands, meta, bitcast, family="bitcast")
 
 
 def _inputs(recipe):
