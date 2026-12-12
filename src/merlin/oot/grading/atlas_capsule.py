@@ -361,24 +361,32 @@ def _grade_case(repo, capsule, out, sandbox, design, spec, *, require_host=False
                                  {"default": (expected.shape[0] + recipe["tile_mnk"][0] - 1) // recipe["tile_mnk"][0]})
     if (capsule / "tail.json").is_file():
         return _grade_tail(repo, capsule, out, sandbox, design, recipe)
-    with np.load(capsule / "tensors.npz", allow_pickle=False) as data:
-        a, w, expected = (data[k] for k in ("lhs_fp8", "rhs_fp8", "result_bf16"))
-        for value, dtype in ((a, np.uint8), (w, np.uint8), (expected, np.uint16)):
-            if value.shape != (32, 32) or value.dtype != dtype:
-                raise ValueError("wrong capsule tensor shape or dtype")
-        inputs = [data[k] for k in ("lhs", "rhs") if k in data]
+    from merlin.testgen.quantization.floating import read_tile_inputs
+
+    samples = {"basic": "tensors.npz"}
+    if (capsule / "rounding.npz").is_file():
+        samples["rounding"] = "rounding.npz"
     record = _compile(repo, capsule, out, sandbox, design)
-    operands = (a.tobytes(), w.tobytes())
-    if require_host or "host_operands" in record:
-        if record.get("result_bindings") != ["lhs_fp8", "rhs_fp8", "result_bf16"]:
-            raise ValueError("compiler did not provide the two public FP8 operands and BF16 product")
-        if len(inputs) != 2 or any(v.shape != (32, 32) or v.dtype != np.float32 or not np.isfinite(v).all() for v in inputs):
-            raise ValueError("single-tile capsule requires finite f32 input tiles")
-        operands = _host_operands(out / "operands.mlir", inputs, [a, w])
-    _, report = execute_tile(out / "program.bin", out / "penguin", *operands, expected.astype("<u2").tobytes(), design)
-    if "host_operands" in record:
-        report["checked_operand_bytes"] = sum(map(len, operands))
-        report["result_bindings"] = record["result_bindings"]
+    host_inputs = require_host or "host_operands" in record or "rounding" in samples
+    if host_inputs and record.get("result_bindings") != ["lhs_fp8", "rhs_fp8", "result_bf16"]:
+        raise ValueError("compiler did not provide the two public FP8 operands and BF16 product")
+    receipts = {}
+    for sample, file in samples.items():
+        inputs, (a, w, expected) = read_tile_inputs(capsule / file, recipe)
+        operands = (a.tobytes(), w.tobytes())
+        if host_inputs:
+            if not inputs:
+                raise ValueError("host operand execution requires the original f32 inputs")
+            operands = _host_operands(out / "operands.mlir", inputs, [a, w])
+        dest = out / ("penguin" if sample == "basic" else f"penguin-{sample}")
+        _, receipt = execute_tile(out / "program.bin", dest, *operands, expected.astype("<u2").tobytes(), design)
+        if host_inputs:
+            receipt.update(checked_operand_bytes=sum(map(len, operands)), result_bindings=record["result_bindings"])
+        receipts[sample] = receipt
+    if len(receipts) == 1:
+        report = receipts["basic"]
+    else:
+        report = {"samples": receipts, "checked_words": sum(r["checked_words"] for r in receipts.values())}
     report["source_sha256"] = declarations.sha256(capsule / "program.mlir")
     return report
 
@@ -397,6 +405,8 @@ def cli(args):
         detail = f"{metrics['checked_words']} BF16 words match"
         if "cases" in metrics:
             detail += f" across {len(metrics['cases'])} workloads"
+        elif "samples" in metrics:
+            detail += f" across {len(metrics['samples'])} input sets on the same compiled image"
         elif "executions" in metrics:
             detail += ", " + ", ".join(f"{name}={row['launches']} launches" for name, row in metrics["executions"].items())
         elif "device" in metrics:

@@ -80,31 +80,51 @@ def check_bf16_result(exported, module, inputs, expected):
     np.testing.assert_array_equal(interpreted.view(np.uint16), expected, strict=True)
 
 
+def read_tile_inputs(path: Path, recipe: dict):
+    """Verify saved FP8 carriers and BF16 output against independent references before execution."""
+    import numpy as np
+
+    from merlin.verification.ordered_fp8 import ordered_bf16_words
+
+    m, n, k = recipe["tile_mnk"]
+    rhs_shape = (n, k) if recipe["transpose_weights"] else (k, n)
+    with np.load(path, allow_pickle=False) as data:
+        a, w, result = (data[name] for name in ("lhs_fp8", "rhs_fp8", "result_bf16"))
+        inputs = [data[name] for name in ("lhs", "rhs") if name in data]
+    for value, shape, dtype in ((a, (m, k), np.uint8), (w, rhs_shape, np.uint8), (result, (m, n), np.uint16)):
+        if value.shape != shape or value.dtype != dtype:
+            raise ValueError(f"{path.name}: saved tensor differs from the declared tile signature")
+    if inputs:
+        if len(inputs) != 2:
+            raise ValueError(f"{path.name}: expected both original f32 operands")
+        for value, encoded in zip(inputs, (a, w), strict=True):
+            if value.shape != encoded.shape or value.dtype != np.float32 or not np.isfinite(value).all():
+                raise ValueError(f"{path.name}: expected a matching finite f32 operand")
+            if not np.array_equal(_quantized_bytes(value, recipe), encoded):
+                raise ValueError(f"{path.name}: saved FP8 bytes differ from the original input")
+    if not np.array_equal(ordered_bf16_words(a, w if recipe["transpose_weights"] else w.T), result):
+        raise ValueError(f"{path.name}: saved BF16 output differs from the independent ordered product")
+    return inputs, (a, w, result)
+
+
 def replay(directory, *, tensor_file="tensors.npz"):
     """Compare framework, executed frontend IR and generated virtual tile against stored bytes."""
     import numpy as np
     import torch
 
-    from merlin.verification.ordered_fp8 import ordered_bf16_words
     from merlin.verification.reference import evaluate, parse
 
     directory = Path(directory)
     recipe = json.loads((directory / "recipe.json").read_text())
-    with np.load(directory / tensor_file, allow_pickle=False) as data:
-        inputs = [data["lhs"], data["rhs"]]
-        if not all(np.isfinite(x).all() for x in inputs):
-            raise ValueError("raw finite operand profile requires finite f32 input")
-        expected = [data["lhs_fp8"], data["rhs_fp8"], data["result_bf16"]]
+    inputs, expected = read_tile_inputs(directory / tensor_file, recipe)
+    if not inputs:
+        raise ValueError("framework replay requires original f32 operands")
     eager = torch.export.load(directory / "program.pt2").module()(*(torch.from_numpy(x) for x in inputs))
     actual = evaluate(parse((directory / "program.mlir").read_text()), inputs)
     for i, dtype in enumerate((np.uint8, np.uint8, np.uint16)):
         framework_bits = eager[i].contiguous().view(torch.uint8 if i < 2 else torch.uint16).numpy()
         np.testing.assert_array_equal(framework_bits, expected[i], strict=True)
         np.testing.assert_array_equal(actual[i].view(dtype), expected[i], strict=True)
-    for operand, bits in zip(inputs, expected[:2], strict=True):
-        np.testing.assert_array_equal(_quantized_bytes(operand, recipe), bits, strict=True)
-    weights = expected[1] if recipe["transpose_weights"] else expected[1].T
-    np.testing.assert_array_equal(ordered_bf16_words(expected[0], weights), expected[2], strict=True)
     mapping = recipe["mapping"]
     output = run(directory, directory / "tests/tile" / f"{mapping}.mlir", mapping,
                  expected[0].tobytes(), expected[1].tobytes())

@@ -37,3 +37,27 @@ def test_rounding_witness_tracks_selected_tile_and_requires_three_terms():
     mapping["tile"] = [3, 5, 2]
     recipe = floating_recipe(replace(design, software=sw), "mxu0_matmul")
     assert rounding_inputs(recipe) is None
+
+
+def test_frozen_boundary_rejects_a_final_only_accumulation_golden(tmp_path):
+    ml_dtypes = pytest.importorskip("ml_dtypes")
+    from merlin.testgen.quantization.floating import _quantized_bytes, read_tile_inputs
+    from merlin.testgen.quantization.rounding import rounding_inputs
+
+    design = load_design(
+        Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    )
+    recipe = floating_recipe(design, "mxu0_matmul")
+    a, b = rounding_inputs(recipe)
+    wrong = (a @ b).astype(ml_dtypes.bfloat16).view(np.uint16)
+    path = tmp_path / "rounding.npz"
+    np.savez(
+        path,
+        lhs=a,
+        rhs=b.T,
+        lhs_fp8=_quantized_bytes(a, recipe),
+        rhs_fp8=_quantized_bytes(b.T, recipe),
+        result_bf16=wrong,
+    )
+    with pytest.raises(ValueError, match="independent ordered product"):
+        read_tile_inputs(path, recipe)
