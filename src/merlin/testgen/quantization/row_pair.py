@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -10,6 +9,7 @@ from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.contracts.model import Design
 from merlin.contracts.numerics.recipes import floating_recipe
+from merlin.testgen.capture import capture_program, reimport_program
 from merlin.testgen.quantization.floating import (
     _inputs,
     _model,
@@ -100,7 +100,6 @@ def capture_rows(
 ) -> dict:
     """Generate a PyTorch/model2MLIR case and the conditional plans found in its actual SSA."""
     import torch
-    from m2m import convert
 
     recipe = floating_recipe(design, mapping)
     if not recipe or not recipe["transpose_weights"]:
@@ -112,8 +111,6 @@ def capture_rows(
     if not 0 < split < m:
         raise ValueError("both products must contribute at least one row")
     out = Path(out)
-    if out.exists() or out.is_symlink():
-        raise FileExistsError(out)
     a, w = _inputs(recipe, seed)
     b, v = _inputs(recipe, seed + 1)
     # The first returned row of the second product distinguishes weights even on tiny tiles.
@@ -122,36 +119,32 @@ def capture_rows(
     w[0, 0], v[0, 0] = 1, -1
     inputs = [a, b, w] if shared_weights else [a, b, w, v]
     args = tuple(torch.from_numpy(array) for array in inputs)
-    exported = torch.export.export(_row_model(recipe, split), args)
-    converted = convert(exported, args)
-    if converted.opaque_calls:
-        raise ValueError(f"opaque calls in row-pair capture: {converted.opaque_calls}")
-    report = discover(design, converted.mlir_text)
-    plans = [
-        p for p in report.get("conditional_row_plans", ()) if p["mapping"] == mapping
-    ]
-    if len(plans) != 1:
-        raise ValueError(f"expected one conditional row plan, found {len(plans)}")
-    (plan,) = plans
-    expected_choices = ["source", "pack"] if shared_weights else ["source"]
-    if plan["alternatives"] != expected_choices:
-        raise ValueError(
-            f"row plan exposes {plan['alternatives']}, expected {expected_choices}"
-        )
-    fp8 = [_quantized_bytes(array, recipe) for array in inputs]
-    golden = row_golden(fp8, split)
-    if not shared_weights and np.array_equal(golden, row_golden(fp8[:3], split)):
-        raise ValueError(
-            "distinct weights must distinguish the illegal shared-weight result"
-        )
-    check_bf16_result(exported, converted.module, inputs, golden)
-
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=out.parent) as scratch:
-        folder = Path(scratch) / "case"
-        folder.mkdir()
-        torch.export.save(exported, folder / "program.pt2")
-        (folder / "program.mlir").write_text(converted.mlir_text)
+    with capture_program(out, _row_model(recipe, split), args) as (
+        folder,
+        exported,
+        module,
+    ):
+        report = discover(design, module)
+        plans = [
+            p
+            for p in report.get("conditional_row_plans", ())
+            if p["mapping"] == mapping
+        ]
+        if len(plans) != 1:
+            raise ValueError(f"expected one conditional row plan, found {len(plans)}")
+        (plan,) = plans
+        expected_choices = ["source", "pack"] if shared_weights else ["source"]
+        if plan["alternatives"] != expected_choices:
+            raise ValueError(
+                f"row plan exposes {plan['alternatives']}, expected {expected_choices}"
+            )
+        fp8 = [_quantized_bytes(array, recipe) for array in inputs]
+        golden = row_golden(fp8, split)
+        if not shared_weights and np.array_equal(golden, row_golden(fp8[:3], split)):
+            raise ValueError(
+                "distinct weights must distinguish the illegal shared-weight result"
+            )
+        check_bf16_result(exported, module, inputs, golden)
         write_pretty_json(
             folder / "recipe.json",
             dict(recipe, mapping=mapping, design_sha256=design.sha256),
@@ -179,7 +172,6 @@ def capture_rows(
             "choices": choices,
         }
         write_pretty_json(folder / "rows.json", case)
-        folder.rename(out)
     return case
 
 
@@ -252,16 +244,9 @@ def read_row_inputs(directory: Path, recipe: dict):
 def replay_rows(directory: Path) -> None:
     """Check the serialized export, imported program, quantized operands and whole-result golden."""
     import torch
-    from m2m import convert
 
     recipe = json.loads((directory / "recipe.json").read_text())
     _, inputs, _, expected = read_row_inputs(directory, recipe)
     args = tuple(torch.from_numpy(array) for array in inputs)
-    exported = torch.export.load(directory / "program.pt2")
-    source = (directory / "program.mlir").read_text()
-    converted = convert(exported, args)
-    if converted.mlir_text != source:
-        raise ValueError(
-            "saved PyTorch export differs from the recorded model2MLIR program"
-        )
-    check_bf16_result(exported, converted.module, inputs, expected)
+    exported, module = reimport_program(directory, args)
+    check_bf16_result(exported, module, inputs, expected)

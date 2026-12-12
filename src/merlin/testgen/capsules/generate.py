@@ -29,6 +29,7 @@ def _program(design, root, folder, origin, store):
     links = program_proofs(design, module, report, folder, store)
     if origin["kind"] == "torchao_float":
         import numpy as np
+
         from merlin.compiler.discovery.finite_certificate import finite_tile_certificate
 
         ordered = [w for w in report.get("conditional_candidates", ()) if w["mapping"] == origin["mapping"]]
@@ -43,6 +44,8 @@ def _program(design, root, folder, origin, store):
     write_pretty_json(folder / "proof-index.json", links)
     case = {"directory": folder.relative_to(root).as_posix(), "origin": origin,
             "program_sha256": sha256_text(source), "proof_links": len(links)}
+    if (folder / "program.pt2").is_file():
+        case["export_sha256"] = sha256_file(folder / "program.pt2")
     if projections := projection_evidence(design, module, report, folder, store):
         case["projections"] = projections
     if plans := report.get("conditional_row_tiles"):
@@ -72,6 +75,7 @@ def _program(design, root, folder, origin, store):
 
 def _tile_case(design, root, mapping, signature):
     from random import Random
+
     from merlin.testgen.eqsat.rows import tile_row_experiment
 
     folder = root / "tiles" / mapping
@@ -91,7 +95,10 @@ def _tile_case(design, root, mapping, signature):
 
 def _calibrated_programs(design, root, mapping, case, quant_format):
     from merlin.api import prepare
-    from merlin.testgen.quantization.calibrated_exit import generate_calibrated_exit, supports_calibrated_exit
+    from merlin.testgen.quantization.calibrated_exit import (
+        generate_calibrated_exit,
+        supports_calibrated_exit,
+    )
     from merlin.testgen.quantization.search import compare_profiles
     from merlin.testgen.workload import write_workload
 
@@ -130,9 +137,12 @@ def _calibrated_programs(design, root, mapping, case, quant_format):
 
 def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, provider_sections):
     from merlin.api import load_bundle, prepare
-    from merlin.testgen.workload.families import capture_profile, summarize
-    from merlin.contracts.numerics.proof import quantization_certificate, quantization_evidence
+    from merlin.contracts.numerics.proof import (
+        quantization_certificate,
+        quantization_evidence,
+    )
     from merlin.testgen.support import generate_support
+    from merlin.testgen.workload.families import capture_profile, summarize
 
     quant = quantization_evidence(design)
     write_pretty_json(root / "quantization.json", quant)

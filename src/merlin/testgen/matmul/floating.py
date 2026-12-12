@@ -8,13 +8,13 @@ Architecture Research (UCB-BAR), Apache-2.0.
 import json
 from math import lcm
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from merlin.common.digest import write_pretty_json
 from merlin.contracts.model import Design
 from merlin.contracts.numerics.recipes import floating_recipe
+from merlin.testgen.capture import capture_program, reimport_program
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 
 
@@ -92,7 +92,6 @@ def replay_declared(directory: Path) -> int:
     """Check the serialized FP8 source and its imported IR against every independent FP32 result bit."""
     import ml_dtypes
     import torch
-    from m2m import convert
 
     from merlin.verification.reference import evaluate
 
@@ -126,18 +125,12 @@ def replay_declared(directory: Path) -> int:
     args = tuple(
         torch.from_numpy(x.view(np.uint8)).view(torch.float8_e4m3fn) for x in arrays
     )
-    program = torch.export.load(directory / "program.pt2")
+    program, module = reimport_program(directory, args)
     actual = program.module()(*args).numpy()
     if actual.dtype != np.float32:
         raise ValueError("exported matrix must return FP32")
     np.testing.assert_array_equal(actual.view(np.uint32), expected, strict=True)
-    converted = convert(program, args)
-    if (
-        converted.opaque_calls
-        or converted.mlir_text != (directory / "program.mlir").read_text()
-    ):
-        raise ValueError("matrix export differs from the frozen frontend program")
-    (actual,) = evaluate(converted.module, arrays)
+    (actual,) = evaluate(module, arrays)
     if actual.dtype != np.float32:
         raise ValueError("imported matrix must return FP32")
     np.testing.assert_array_equal(actual.view(np.uint32), expected, strict=True)
@@ -161,12 +154,9 @@ def write_declared(
         or m * k + k * n + m * n * (k + 1) > max_elements
     ):
         raise ValueError("declared matrix exceeds the test generator's element budget")
-    if directory.exists() or directory.is_symlink():
-        raise FileExistsError(directory)
     try:
         import ml_dtypes
         import torch
-        from m2m import convert
     except ImportError as exc:
         raise ValueError(
             "floating matrix generation requires PyTorch, model2MLIR and ml_dtypes"
@@ -185,12 +175,6 @@ def write_declared(
     a, w = _wide_operands(m, n, k, case["seed"], recipe["exponent_range"])
     arrays = [a, np.ascontiguousarray(w.T)]
     args = tuple(torch.from_numpy(x).view(torch.float8_e4m3fn) for x in arrays)
-    exported = torch.export.export(Matrix(), args)
-    converted = convert(exported, args)
-    if converted.opaque_calls:
-        raise ValueError(
-            f"opaque calls in declared matrix capture: {converted.opaque_calls}"
-        )
     words = ordered_bf16_words(a, w)
     expected = (words.astype(np.uint32) << 16).view(np.float32)
     checks = {
@@ -200,12 +184,7 @@ def write_declared(
     tile_k = recipe["tile_mnk"][2]
     if k > tile_k:
         checks["k_continuation"] = _panel_comparison(a, w, tile_k, words)
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=directory.parent) as scratch:
-        folder = Path(scratch) / "case"
-        folder.mkdir()
-        torch.export.save(exported, folder / "program.pt2")
-        (folder / "program.mlir").write_text(converted.mlir_text)
+    with capture_program(directory, Matrix(), args) as (folder, _, _):
         write_pretty_json(
             folder / "test.json",
             {
@@ -222,4 +201,3 @@ def write_declared(
             },
         )
         replay_declared(folder)
-        folder.rename(directory)

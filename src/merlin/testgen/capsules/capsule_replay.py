@@ -21,6 +21,8 @@ def test_program_and_proof_coverage(case):
     folder = ROOT / case["directory"]
     program = folder / "program.mlir"
     assert sha256_file(program) == case["program_sha256"]
+    if "export_sha256" in case:
+        assert sha256_file(folder / "program.pt2") == case["export_sha256"]
     ir.parse(program.read_text()).verify()
     report = json.loads((folder / "candidates.json").read_text())
     assert report["design_sha256"] == INDEX["design_sha256"]
@@ -136,6 +138,7 @@ def test_calibrated_program(case):
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_padded_lowering(case):
     import torch
+
     from merlin.verification.reference import evaluate
 
     folder = ROOT / case["directory"]
@@ -247,7 +250,8 @@ def test_logical_floating_tail(case):
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_application_section(case):
     import torch
-    from m2m.api import convert
+
+    from merlin.testgen.capture import reimport_program
     from merlin.verification.reference import evaluate
 
     folder, origin = ROOT / case["directory"], case["origin"]
@@ -256,13 +260,10 @@ def test_application_section(case):
     with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
         inputs = [tensors["arg0"], tensors["arg1"]]
         args = tuple(torch.from_numpy(v) for v in inputs)
-        exported = torch.export.load(folder / "program.pt2")
+        exported, module = reimport_program(folder, args)
         actual = exported.module()(*args)
         np.testing.assert_array_equal(actual.numpy(), tensors["out0"], strict=True)
-        lowered = convert(exported, args)
-        lowered.module.verify()
-        assert not lowered.opaque_calls
-        recovered, = evaluate(lowered.module, inputs)
+        recovered, = evaluate(module, inputs)
         np.testing.assert_array_equal(recovered, tensors["out0"], strict=True)
 
 
@@ -271,6 +272,7 @@ def test_application_section(case):
 def test_calibrated_exit(case):
     import torch
     from m2m.api import convert
+
     from merlin.verification.reference import evaluate
 
     folder = ROOT / case["directory"]

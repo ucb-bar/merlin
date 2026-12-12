@@ -3,9 +3,10 @@
 import json
 from pathlib import Path
 
-from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import virtual_files
+from merlin.contracts.numerics.recipes import floating_recipe
+from merlin.testgen.capture import capture_program, reimport_program
 
 
 def _model(recipe):
@@ -140,22 +141,17 @@ def verify_frontend_roundtrip(directory):
     """Regenerate the recorded source SSA from the serialized export and captured inputs."""
     import numpy as np
     import torch
-    from m2m import convert
 
     directory = Path(directory)
     with np.load(directory / "tensors.npz", allow_pickle=False) as data:
         args = tuple(torch.from_numpy(data[name]) for name in ("lhs", "rhs"))
-    compiled = convert(torch.export.load(directory / "program.pt2"), args)
-    compiled.module.verify()
-    if compiled.mlir_text != (directory / "program.mlir").read_text():
-        raise AssertionError("model2MLIR output differs from the capsule's recorded source SSA")
+    reimport_program(directory, args)
 
 
 def capture(design, mapping, directory, *, logical_inputs=None, seed=11):
     """Produce a real TorchAO export and a closed model2MLIR program for one design tile."""
     import numpy as np
     import torch
-    from m2m import convert
 
     from merlin.verification.ordered_fp8 import ordered_bf16_words
 
@@ -172,33 +168,23 @@ def capture(design, mapping, directory, *, logical_inputs=None, seed=11):
             if value.shape != shape or value.dtype != np.float32 or not np.isfinite(value).all():
                 raise ValueError(f"expected finite logical float32 operand of shape {shape}")
         inputs = (np.ascontiguousarray(lhs), np.ascontiguousarray(rhs.T if recipe["transpose_weights"] else rhs))
-    if directory.exists() and any(directory.iterdir()):
-        raise FileExistsError(directory)
-    directory.mkdir(parents=True, exist_ok=True)
     recipe.update(mapping=mapping, design_sha256=design.sha256)
-    model = _model(recipe)
     args = tuple(torch.from_numpy(v) for v in inputs)
-    module = torch.export.export(model, args)
-    converted = convert(module, args)
-    converted.module.verify()
-    if any(op.name == "func.call" for op in converted.module.walk()):
-        raise ValueError("model2MLIR emitted an opaque call in the FP8 program")
-    torch.export.save(module, directory / "program.pt2")
-    (directory / "program.mlir").write_text(converted.mlir_text)
-    (directory / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n")
-    lhs, rhs = (_quantized_bytes(value, recipe) for value in inputs)
-    words = ordered_bf16_words(lhs, rhs if recipe["transpose_weights"] else rhs.T)
-    np.savez(directory / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=lhs,
-             rhs_fp8=rhs, result_bf16=words)
-    generated = virtual_files(design)
-    for name in ("dialect/tile/tile.py", f"tests/tile/{mapping}.mlir"):
-        dest = directory / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(generated[name])
-    report = replay(directory)
-    (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    (directory / "test_replay.py").write_text(
-        "from pathlib import Path\nfrom merlin.testgen.float_quant import replay, verify_frontend_roundtrip\n\n\n"
-        "def test_quantized_tile():\n    replay(Path(__file__).parent)\n\n\n"
-        "def test_frontend_roundtrip():\n    verify_frontend_roundtrip(Path(__file__).parent)\n")
-    return report
+    with capture_program(directory, _model(recipe), args, allow_empty=True) as (folder, _, _):
+        (folder / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n")
+        lhs, rhs = (_quantized_bytes(value, recipe) for value in inputs)
+        words = ordered_bf16_words(lhs, rhs if recipe["transpose_weights"] else rhs.T)
+        np.savez(folder / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=lhs,
+                 rhs_fp8=rhs, result_bf16=words)
+        generated = virtual_files(design)
+        for name in ("dialect/tile/tile.py", f"tests/tile/{mapping}.mlir"):
+            dest = folder / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(generated[name])
+        report = replay(folder)
+        (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        (folder / "test_replay.py").write_text(
+            "from pathlib import Path\nfrom merlin.testgen.float_quant import replay, verify_frontend_roundtrip\n\n\n"
+            "def test_quantized_tile():\n    replay(Path(__file__).parent)\n\n\n"
+            "def test_frontend_roundtrip():\n    verify_frontend_roundtrip(Path(__file__).parent)\n")
+        return report

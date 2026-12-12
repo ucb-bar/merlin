@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 from xdsl.dialects import builtin, tensor
@@ -14,11 +13,12 @@ from merlin.compiler.frontend import ir
 from merlin.contracts.dialects.tile_runner import load_tile_dialect
 from merlin.contracts.dialects.virtual import virtual_files
 from merlin.contracts.numerics.recipes import floating_recipe
+from merlin.testgen.capture import capture_program, reimport_program
 from merlin.testgen.eqsat.rows import evaluate_rows
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 from merlin.verification.reference import evaluate
 
-from .floating import _inputs, _model, _quantized_bytes
+from .floating import _inputs, _model, _quantized_bytes, check_bf16_result
 
 
 def read_row_tiles(directory: Path, recipe: dict):
@@ -74,8 +74,16 @@ def replay_row_tiles(directory: Path):
     """Check the original SSA, its projected host operands and the generated typed tile program."""
     recipe = json.loads((directory / "recipe.json").read_text())
     inputs, fp8, expected = read_row_tiles(directory, recipe)
-    (actual,) = evaluate(ir.parse((directory / "program.mlir").read_text()), inputs)
-    np.testing.assert_array_equal(actual.view(np.uint16), expected, strict=True)
+    if (directory / "program.pt2").is_file():
+        import torch
+
+        args = tuple(torch.from_numpy(v) for v in inputs)
+        exported, module = reimport_program(directory, args)
+        check_bf16_result(exported, module, inputs, expected)
+    else:
+        # Supplied IR has no originating framework export.
+        (actual,) = evaluate(ir.parse((directory / "program.mlir").read_text()), inputs)
+        np.testing.assert_array_equal(actual.view(np.uint16), expected, strict=True)
     operands = evaluate(ir.parse((directory / "operands.mlir").read_text()), inputs)
     for operand, reference in zip(operands, fp8, strict=True):
         np.testing.assert_array_equal(operand.view(np.uint8), reference, strict=True)
@@ -144,15 +152,12 @@ def freeze_row_tiles(design, module, plan, directory: Path, *, inputs=None):
 def capture_row_tiles(design, mapping: str, directory: Path, *, seed: int, rows: int):
     """Export one logical product; its rows, operands and accumulation are independent of the tile plan."""
     import torch
-    from m2m import convert
 
     recipe = floating_recipe(design, mapping)
     if not recipe or not recipe["transpose_weights"]:
         raise ValueError(
             "row-tile capture needs ordered FP8 matmul with transposed weights"
         )
-    if directory.exists() or directory.is_symlink():
-        raise FileExistsError(directory)
     m, n, k = recipe["tile_mnk"]
     if type(rows) is not int or rows <= m:
         raise ValueError("logical rows must exceed the mapping's tile height")
@@ -169,25 +174,16 @@ def capture_row_tiles(design, mapping: str, directory: Path, *, seed: int, rows:
 
     inputs = _inputs(recipe, seed, mnk=(rows, n, k))
     args = tuple(torch.from_numpy(v) for v in inputs)
-    exported = torch.export.export(Projection(), args)
-    converted = convert(exported, args)
-    if converted.opaque_calls:
-        raise ValueError(f"opaque calls in row-tile capture: {converted.opaque_calls}")
-    report = discover(design, converted.module)
-    plans = [
-        p for p in report.get("conditional_row_tiles", ()) if p["mapping"] == mapping
-    ]
-    if len(plans) != 1 or plans[0]["logical_mnk"] != [rows, n, k]:
-        raise ValueError("expected a complete row tiling for the logical projection")
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=directory.parent) as scratch:
-        folder = Path(scratch) / "case"
-        folder.mkdir()
-        torch.export.save(exported, folder / "program.pt2")
-        (folder / "program.mlir").write_text(converted.mlir_text)
+    with capture_program(directory, Projection(), args) as (folder, _, module):
+        report = discover(design, module)
+        plans = [
+            p
+            for p in report.get("conditional_row_tiles", ())
+            if p["mapping"] == mapping
+        ]
+        if len(plans) != 1 or plans[0]["logical_mnk"] != [rows, n, k]:
+            raise ValueError(
+                "expected a complete row tiling for the logical projection"
+            )
         write_pretty_json(folder / "candidates.json", report)
-        freeze_row_tiles(design, converted.module, plans[0], folder, inputs=inputs)
-        with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
-            eager = exported.module()(*args).view(torch.uint16).numpy()
-            np.testing.assert_array_equal(eager, tensors["result_bf16"], strict=True)
-        folder.rename(directory)
+        freeze_row_tiles(design, module, plans[0], folder, inputs=inputs)

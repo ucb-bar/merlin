@@ -8,6 +8,7 @@ from merlin.api import load_bundle, prepare
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.oot.grading.qualify import choose, sites
+from merlin.testgen.capture import capture_program
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 
@@ -26,25 +27,18 @@ def _witnesses(support):
 
 def _capture(folder, row, arrays, golden):
     import torch
-    from m2m.api import convert
+
     from merlin.testgen.support.registry import Witness
 
     _, name, overload = row["overload"].split(".")
     op = getattr(getattr(torch.ops.aten, name), overload)
     module = Witness(op, row["widened"], "raw", (None, None))
     args = tuple(torch.from_numpy(a.copy()) for a in arrays)
-    exported = torch.export.export(module, args)
-    ir = convert(exported, args)
-    ir.module.verify()
-    if ir.opaque_calls:
-        raise ValueError(f"opaque calls in application section: {ir.opaque_calls}")
-    lowered, = reference.evaluate(ir.module, arrays)
-    for observed in (module(*args).numpy(), exported.module()(*args).numpy(), lowered):
-        np.testing.assert_array_equal(observed, golden, strict=True)
-    folder.mkdir(parents=True)
-    torch.export.save(exported, folder / "program.pt2")
-    (folder / "program.mlir").write_text(ir.mlir_text)
-    np.savez_compressed(folder / "tensors.npz", arg0=arrays[0], arg1=arrays[1], out0=golden)
+    with capture_program(folder, module, args) as (stage, exported, ir):
+        lowered, = reference.evaluate(ir, arrays)
+        for observed in (module(*args).numpy(), exported.module()(*args).numpy(), lowered):
+            np.testing.assert_array_equal(observed, golden, strict=True)
+        np.savez_compressed(stage / "tensors.npz", arg0=arrays[0], arg1=arrays[1], out0=golden)
 
 
 def workload_sections(design, bundle_path, support, destination, *, count=3, max_macs=1 << 27):
@@ -78,7 +72,7 @@ def workload_sections(design, bundle_path, support, destination, *, count=3, max
         indices = {s.index for s in chosen}
         values = {}
 
-        def observe(op, index, results, env):
+        def observe(op, index, results, env, *, indices=indices, values=values):
             if index in indices:
                 args = [np.array(env[id(v)], copy=True) for v in op.inputs]
                 values[index] = args, np.array(results[0], copy=True)
