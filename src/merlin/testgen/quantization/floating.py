@@ -79,7 +79,7 @@ def check_bf16_result(exported, module, inputs, expected):
     np.testing.assert_array_equal(interpreted.view(np.uint16), expected, strict=True)
 
 
-def replay(directory):
+def replay(directory, *, tensor_file="tensors.npz"):
     """Compare framework, executed frontend IR and generated virtual tile against stored bytes."""
     import numpy as np
     import torch
@@ -89,7 +89,7 @@ def replay(directory):
 
     directory = Path(directory)
     recipe = json.loads((directory / "recipe.json").read_text())
-    with np.load(directory / "tensors.npz", allow_pickle=False) as data:
+    with np.load(directory / tensor_file, allow_pickle=False) as data:
         inputs = [data["lhs"], data["rhs"]]
         if not all(np.isfinite(x).all() for x in inputs):
             raise ValueError("raw finite operand profile requires finite f32 input")

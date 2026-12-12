@@ -139,13 +139,18 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     for mapping, numerical in quant["mappings"].items():
         if numerical["floating_recipe"]:
             from merlin.testgen.quantization.floating import capture
+            from merlin.testgen.quantization.rounding import write_rounding_boundary
             from merlin.testgen.quantization.row_pair import capture_rows
 
             folder = root / "floating" / mapping
             folder.parent.mkdir(exist_ok=True)
             capture(design, mapping, folder)
-            inputs.append((folder, {"kind": "torchao_float", "mapping": mapping}))
+
             recipe = numerical["floating_recipe"]
+            origin = {"kind": "torchao_float", "mapping": mapping}
+            if boundary := write_rounding_boundary(folder, recipe):
+                origin["rounding_boundary"] = {"file": boundary.name, "sha256": sha256_file(boundary)}
+            inputs.append((folder, origin))
             if recipe["transpose_weights"] and min(recipe["tile_mnk"]) > 1:
                 from merlin.testgen.quantization.floating import _inputs
                 from merlin.testgen.quantization.tail import capture_tail

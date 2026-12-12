@@ -158,6 +158,17 @@ def test_captured_floating_words(case):
     assert sha256_text(proof) == case["origin"]["captured_words_proof"]
 
 
+@pytest.mark.parametrize("case", [c for c in INDEX["programs"] if "rounding_boundary" in c["origin"]],
+                         ids=lambda c: c["directory"] if isinstance(c, dict) else None)
+def test_ordered_rounding_boundary(case):
+    from merlin.testgen.quantization.floating import replay
+
+    folder = ROOT / case["directory"]
+    boundary = case["origin"]["rounding_boundary"]
+    assert sha256_file(folder / boundary["file"]) == boundary["sha256"]
+    replay(folder, tensor_file=boundary["file"])
+
+
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "torchao_float_rows"],
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_captured_row_dispatches(case):
