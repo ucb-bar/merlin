@@ -19,7 +19,11 @@ def test_generate_and_replay_declared_fp8_matrix(tmp_path):
     app = deepcopy(design.application)
     (case,) = app["matmuls"]
     case.update(name="projection", m=3, k=6, n=5, seed=37)
-    spec = write_design(replace(design, application=app), tmp_path / "spec")
+    software = deepcopy(design.software)
+    software["mappings"][case["mapping"]]["tile"] = [3, 5, 4]
+    spec = write_design(
+        replace(design, application=app, software=software), tmp_path / "spec"
+    )
     output = tmp_path / "case"
     assert (
         main(["generate", str(spec), "--case", case["name"], "--out", str(output)]) == 0
@@ -27,6 +31,10 @@ def test_generate_and_replay_declared_fp8_matrix(tmp_path):
     record = json.loads((output / "test.json").read_text())
     assert record["case"] == case
     assert record["checks"]["device_execution"] == "not_checked"
+    continuation = record["checks"]["k_continuation"]
+    assert (continuation["tile_k"], continuation["panels"]) == (4, 2)
+    assert continuation["reset_mismatched_words"] > 0
+    assert continuation["sum_of_partials_mismatched_words"] > 0
     assert replay_declared(output) == 15
 
     record["expected"][1][0] += 1

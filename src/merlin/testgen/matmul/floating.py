@@ -64,6 +64,30 @@ def _wide_operands(m, n, k, seed, exponent_range):
     return lhs.astype(np.uint8), weights.astype(np.uint8)
 
 
+def _panel_comparison(lhs, weights, tile_k, expected):
+    """Count changed BF16 words when a K dispatch starts a fresh accumulator."""
+    import ml_dtypes
+
+    k = lhs.shape[1]
+    if not 0 < tile_k < k:
+        raise ValueError("a K continuation requires more than one reduction panel")
+    partial_sum = np.zeros(expected.shape, dtype=ml_dtypes.bfloat16)
+    for start in range(0, k, tile_k):
+        panel = slice(start, start + tile_k)
+        partial = ordered_bf16_words(lhs[:, panel], weights[:, panel])
+        partial_sum = (
+            partial_sum.astype(np.float32) + partial.view(ml_dtypes.bfloat16)
+        ).astype(ml_dtypes.bfloat16)
+    return {
+        "tile_k": tile_k,
+        "panels": (k + tile_k - 1) // tile_k,
+        "reset_mismatched_words": int(np.count_nonzero(partial != expected)),
+        "sum_of_partials_mismatched_words": int(
+            np.count_nonzero(partial_sum.view(np.uint16) != expected)
+        ),
+    }
+
+
 def replay_declared(directory: Path) -> int:
     """Check the serialized FP8 source and its imported IR against every independent FP32 result bit."""
     import ml_dtypes
@@ -87,11 +111,16 @@ def replay_declared(directory: Path) -> int:
             )
         arrays.append(operand)
     a, b = arrays
-    words = ordered_bf16_words(a.view(np.uint8), b.T.view(np.uint8))
+    lhs, weights = a.view(np.uint8), b.T.view(np.uint8)
+    words = ordered_bf16_words(lhs, weights)
+    if "k_continuation" in record["checks"]:
+        saved = record["checks"]["k_continuation"]
+        if _panel_comparison(lhs, weights, saved["tile_k"], words) != saved:
+            raise ValueError("K continuation comparison differs from the saved inputs")
     expected = words.astype(np.uint32) << 16
     np.testing.assert_array_equal(
-        np.asarray(record["expected"], np.float32).view(np.uint32),
-        expected,
+        np.asarray(record["expected"], np.float64).view(np.uint64),
+        expected.view(np.float32).astype(np.float64).view(np.uint64),
         strict=True,
     )
     args = tuple(
@@ -162,7 +191,15 @@ def write_declared(
         raise ValueError(
             f"opaque calls in declared matrix capture: {converted.opaque_calls}"
         )
-    expected = (ordered_bf16_words(a, w).astype(np.uint32) << 16).view(np.float32)
+    words = ordered_bf16_words(a, w)
+    expected = (words.astype(np.uint32) << 16).view(np.float32)
+    checks = {
+        "numerical": "ordered_bf16_widened_to_fp32",
+        "device_execution": "not_checked",
+    }
+    tile_k = recipe["tile_mnk"][2]
+    if k > tile_k:
+        checks["k_continuation"] = _panel_comparison(a, w, tile_k, words)
     directory.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=directory.parent) as scratch:
         folder = Path(scratch) / "case"
@@ -181,10 +218,7 @@ def write_declared(
                 },
                 "expected": expected.tolist(),
                 "source_hashes": dict(design.source_hashes),
-                "checks": {
-                    "numerical": "ordered_bf16_widened_to_fp32",
-                    "device_execution": "not_checked",
-                },
+                "checks": checks,
             },
         )
         replay_declared(folder)
