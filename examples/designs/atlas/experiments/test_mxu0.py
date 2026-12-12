@@ -265,3 +265,36 @@ def test_grade_captured_workloads(tmp_path):
     (suite / "suite.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="frozen workload manifest"):
         grade(repo, suite, tmp_path / "missing-tail", sandbox=False)
+
+
+def test_declared_matrix_in_standard_index(tmp_path):
+    """The application must reach Penguin, including every reduction panel and live output."""
+    import shutil
+
+    import numpy as np
+    from mxu0_loop import SPEC, create_starter
+
+    from merlin.contracts import load_design
+    from merlin.oot.grading.atlas_capsule import grade
+    from merlin.testgen.capsules import write_capsules
+
+    if not os.environ.get("MERLIN_PENGUIN_MODEL"):
+        pytest.skip("set the pinned Penguin binding to execute the matrix workload")
+    pytest.importorskip("m2m")
+    pytest.importorskip("torchao.float8.float8_utils")
+    design = load_design(SPEC)
+    repo = tmp_path / "compiler"
+    create_starter(repo)
+    shutil.copyfile(Path(__file__).with_name("mxu0_standalone.py"), repo / "tools/mapping.py")
+    index = write_capsules(design, repo)
+    root = repo / "tests/capsules"
+    result = grade(repo, root, tmp_path / "grade", sandbox=False)
+    for case in design.application["matmuls"]:
+        if case["mapping"] != "mxu0_matmul":
+            continue
+        name, = (c["directory"] for c in index["programs"] if c["origin"].get("application_case") == case["name"])
+        report = result["cases"][name]
+        assert report["checked_fp32_words"] == case["m"] * case["n"]
+        assert report["device"]["utilization"]["Matrix0"] > 0
+        actual = np.fromfile(tmp_path / "grade" / name / "output.fp32le", dtype="<u4")
+        assert actual.size == report["checked_fp32_words"]

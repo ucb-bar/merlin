@@ -12,13 +12,12 @@ import numpy as np
 from merlin.contracts import Design, load_design
 from merlin.oot import designs, engines
 from merlin.oot.engines import declarations
+from merlin.oot.engines.atlas import dram_bases, pack_tiles, unpack_tiles
 from merlin.oot.grading.probe import _jail
 from merlin.oot.repository.driver import run_command
 from merlin.oot.repository.manifest import load
 
-# External DRAM slots of the atlas.mxu0 ABI. Physical sizes come from the selected design.
 _MAPPING = "mxu0_matmul"
-_LHS, _WEIGHTS, _RESULT = 0x90000000, 0x90000800, 0x90001000
 _BF16 = np.dtype("<u2")
 
 
@@ -82,7 +81,7 @@ def _indexed_origins(index, root, spec):
     origins, excluded = {}, {}
     for case in index["programs"]:
         name, origin = case["directory"], case["origin"]
-        if origin["kind"] in _PROJECTION_FILES and origin["mapping"] == _MAPPING:
+        if origin["kind"] in (*_PROJECTION_FILES, "declared_float_matmul") and origin["mapping"] == _MAPPING:
             samples = [(name, origin, case)]
         else:
             samples = [(f"{name}/{row['directory']}", {"kind": "torchao_float_row_tiles", "mapping": _MAPPING}, row)
@@ -96,6 +95,8 @@ def _indexed_origins(index, root, spec):
                     or not folder.resolve().is_relative_to(root.resolve())):
                 raise ValueError(f"invalid or duplicate indexed capsule path: {path}")
             hashes = {"program.mlir": case["program_sha256"]}
+            if origin["kind"] == "declared_float_matmul":
+                hashes["test.json"] = origin["test_sha256"]
             if "export_sha256" in sample:
                 hashes["program.pt2"] = sample["export_sha256"]
             if "tensors_sha256" in sample:
@@ -108,7 +109,7 @@ def _indexed_origins(index, root, spec):
     return origins, excluded
 
 
-def execute_tile(binary, dest, a, w, expected, design, *, spec=None):
+def execute_tile(binary, dest, a, w, expected, design, *, spec=None, grid=(1, 1, 1)):
     """Penguin DRAM ABI of quantized_tile._virtual. Return the actual dense BF16 words."""
     if spec is None:
         spec = load_design(design / "spec")
@@ -123,27 +124,32 @@ def execute_tile(binary, dest, a, w, expected, design, *, spec=None):
     if (not mapping["transpose_weights"] or (m, n, k) != (tile, tile, tile) or n != groups * lanes
             or mapping["result"]["readout"]["bits"] != _BF16.itemsize * 8):
         raise ValueError("selected tile or readout layout differs from the Penguin MXU0 ABI")
-    if (len(a), len(w), len(expected)) != (m * k, n * k, m * n * _BF16.itemsize):
+    mt, nt, kt = grid
+    if (len(a), len(w), len(expected)) != (mt * kt * m * k, nt * kt * n * k, mt * nt * m * n * _BF16.itemsize):
         raise ValueError("operand or result byte count differs from the MXU0 tile signature")
-    start = _RESULT - line
-    if _LHS + len(a) > _WEIGHTS or _WEIGHTS + len(w) > start:
-        raise ValueError("MXU0 operands overlap the reserved DRAM slots")
+    lhs, weights, result = dram_bases(len(a), len(w), line)
+    start = result - line
+    # Keep the configured per-product watchdog across a multi-tile image.
+    args = list(option.run["args"])
+    if "--max-cycles" in args:
+        limit = args.index("--max-cycles") + 1
+        args[limit] = str(int(args[limit]) * mt * nt * kt)
     dest.mkdir()
     (dest / "a.bin").write_bytes(a)
     (dest / "w.bin").write_bytes(w)
-    words = np.frombuffer(expected, _BF16).reshape(m, groups, lanes)
+    words = np.frombuffer(expected, _BF16).reshape(mt * nt, m, groups, lanes)
     guard = bytes([0xa5]) * line
     size = len(expected) + 2 * line
     (dest / "initial.bin").write_bytes(bytes([0xa5]) * size)
-    (dest / "expected.bin").write_bytes(guard + words.transpose(1, 0, 2).tobytes() + guard)
+    (dest / "expected.bin").write_bytes(guard + words.transpose(0, 2, 1, 3).tobytes() + guard)
     option = replace(option, run=option.run | {
-        "args": [*option.run["args"], "--dram", f"a.bin@{_LHS:#x}", "--dram", f"w.bin@{_WEIGHTS:#x}",
+        "args": [*args, "--dram", f"a.bin@{lhs:#x}", "--dram", f"w.bin@{weights:#x}",
                  "--dram", f"initial.bin@{start:#x}", "--dump-dram", f"actual.bin@{start:#x}:{size}"],
         "outputs": [{"actual": "actual.bin", "expected": "expected.bin"}],
     })
     engine = engines.build(option)
     pin = declarations.check(engine, None)
-    outcome = engines.Outcome(_MAPPING, mapping["operation"], {"m": m, "n": n, "k": k}, False)
+    outcome = engines.Outcome(_MAPPING, mapping["operation"], {"m": mt * m, "n": nt * n, "k": kt * k}, False)
     with engine.hold():
         engine.execute(None, [engines.Job(binary, dest, "atlas", outcome)], timeout_s=30)
     if not outcome.passed:
@@ -152,7 +158,7 @@ def execute_tile(binary, dest, a, w, expected, design, *, spec=None):
     if sim["utilization"].get("Matrix0", 0) <= 0:
         raise ValueError("no MXU0 activity recorded")
     raw = (dest / "actual.bin").read_bytes()[line:-line]
-    observed = np.frombuffer(raw, _BF16).reshape(groups, m, lanes).transpose(1, 0, 2).tobytes()
+    observed = np.frombuffer(raw, _BF16).reshape(mt * nt, groups, m, lanes).transpose(0, 2, 1, 3).tobytes()
     (dest / "readback.bf16le").write_bytes(observed)
     return observed, {"launches": 1, "engine_build": pin, "program_sha256": declarations.sha256(binary),
                       "checked_words": words.size, "guard_bytes": 2 * line, "model_cycles": outcome.cycles,
@@ -275,7 +281,7 @@ def _compile(target: _Target, capsule, out, *, abi="atlas.mxu0.dram", row_policy
             if image.read_bytes() != verified:
                 raise ValueError("device image differs from the spec encoding of its final ISA stage")
         shutil.copyfile(image, out / "program.bin")
-        if abi != "atlas.mxu0.dram" or "host_operands" in record:
+        if abi in ("atlas.mxu0.rows", "atlas.mxu0.slice") or "host_operands" in record:
             shutil.copyfile(_artifact(dest, record, "host_operands"), out / "operands.mlir")
         if abi == "atlas.mxu0.rows":
             shutil.copyfile(_artifact(dest, record, "host_plan"), out / "rows.mlir")
@@ -458,15 +464,13 @@ def _grade_case(target, capsule, out, *, check_policy, origin=None, require_host
     from merlin.compiler.frontend import ir
     from merlin.testgen.quantization.floating import capsule_recipe
 
-    recipe = json.loads((capsule / "recipe.json").read_text())
-    if recipe != capsule_recipe(target.spec, _MAPPING, transposed=True):
-        raise ValueError("expected the selected Atlas MXU0 capsule recipe")
     module = ir.parse((capsule / "program.mlir").read_text())
     report = discover(target.spec, module)
     projection = returned_projection(report, _MAPPING)
     section, plan = projection or ("conditional_candidates", select_plan(report, "conditional_candidates", _MAPPING))
     kind = {
         "conditional_candidates": "torchao_float",
+        "conditional_matrices": "declared_float_matmul",
         "conditional_row_plans": "torchao_float_rows",
         "conditional_row_tiles": "torchao_float_row_tiles",
         "conditional_tile_slices": "torchao_float_tail",
@@ -480,11 +484,46 @@ def _grade_case(target, capsule, out, *, check_policy, origin=None, require_host
                 shape = json.loads((capsule / "tail.json").read_text())["logical_mnk"]
             if origin["logical_mnk"] != shape:
                 raise ValueError("suite geometry differs from the logical workload")
+    if section == "conditional_matrices":
+        return _grade_matrix(target, capsule, out, plan)
+    recipe = json.loads((capsule / "recipe.json").read_text())
+    if recipe != capsule_recipe(target.spec, _MAPPING, transposed=True):
+        raise ValueError("expected the selected Atlas MXU0 capsule recipe")
     if section in ("conditional_row_plans", "conditional_row_tiles"):
         return _grade_rows(target, capsule, out, recipe, plan, check_policy)
     if section == "conditional_tile_slices":
         return _grade_tail(target, capsule, out, recipe, plan)
     return _grade_tile(target, capsule, out, recipe, result_bindings(module, plan), require_host, origin)
+
+
+def _grade_matrix(target, capsule, out, plan):
+    """Check the complete device image against the unblocked independent FP32 golden."""
+    from merlin.testgen.matmul.floating import read_declared
+
+    try:
+        record, (a, b), words = read_declared(capsule)
+    except AssertionError as exc:
+        raise ValueError("saved matrix output differs from the independent golden") from exc
+    case = record["case"]
+    if (record["design_sha256"] != target.spec.sha256 or case["mapping"] != plan["mapping"]
+            or [case["m"], case["n"], case["k"]] != plan["logical_mnk"]):
+        raise ValueError("declared matrix does not match the discovered source and design")
+    compiled = _compile(target, capsule, out, abi="atlas.mxu0.matrix")
+    if compiled.get("requirements") != plan["requirements"]:
+        raise ValueError("compiled matrix lost the numerical or residency requirements")
+    m, n, k = plan["tile_mnk"]
+    lhs = pack_tiles(a.view(np.uint8), m, k)
+    weights = pack_tiles(b.T.view(np.uint8), n, k)
+    expected = pack_tiles(words.astype(_BF16), m, n)
+    raw, device = execute_tile(out / "program.bin", out / "penguin", lhs, weights, expected,
+                               target.design, spec=target.spec, grid=plan["grid_mnk"])
+    actual = unpack_tiles(raw, m, n, *words.shape).astype(np.uint32) << 16
+    if not np.array_equal(actual, np.asarray(record["expected"], np.float32).view(np.uint32)):
+        raise ValueError("assembled FP32 matrix differs from the independent golden")
+    (out / "output.fp32le").write_bytes(actual.astype("<u4").tobytes())
+    return {"checked_words": words.size, "logical_mnk": plan["logical_mnk"], "device": device,
+            "launches": 1, "grid_mnk": plan["grid_mnk"], "checked_fp32_words": words.size,
+            "source_sha256": declarations.sha256(capsule / "program.mlir")}
 
 
 def _grade_tile(target, capsule, out, recipe, bindings, require_host, origin):

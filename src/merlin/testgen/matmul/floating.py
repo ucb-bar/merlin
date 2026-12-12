@@ -61,12 +61,9 @@ def _panel_comparison(lhs, weights, tile_k, expected):
     }
 
 
-def replay_declared(directory: Path) -> int:
-    """Check the serialized FP8 source and its imported IR against every independent FP32 result bit."""
+def read_declared(directory: Path):
+    """Validate the original FP8 inputs and all widened result bits without using a compiler."""
     import ml_dtypes
-    import torch
-
-    from merlin.verification.reference import evaluate
 
     record = json.loads((directory / "test.json").read_text())
     case = record["case"]
@@ -81,6 +78,9 @@ def replay_declared(directory: Path) -> int:
             raise ValueError(
                 f"{name} must contain exactly representable FP8 values with shape {shape}"
             )
+        raw = operand.view(np.uint8)
+        if np.any(((raw & 0x78) == 0) & ((raw & 7) != 0)):
+            raise ValueError(f"{name} contains subnormal FP8 values")
         arrays.append(operand)
     a, b = arrays
     lhs, weights = a.view(np.uint8), b.T.view(np.uint8)
@@ -95,6 +95,17 @@ def replay_declared(directory: Path) -> int:
         expected.view(np.float32).astype(np.float64).view(np.uint64),
         strict=True,
     )
+    return record, arrays, words
+
+
+def replay_declared(directory: Path) -> int:
+    """Check the serialized FP8 source and its imported IR against every independent FP32 result bit."""
+    import torch
+
+    from merlin.verification.reference import evaluate
+
+    _, arrays, words = read_declared(directory)
+    expected = words.astype(np.uint32) << 16
     args = tuple(
         torch.from_numpy(x.view(np.uint8)).view(torch.float8_e4m3fn) for x in arrays
     )
