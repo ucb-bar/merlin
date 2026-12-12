@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from hashlib import sha256
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,8 @@ from tests.assertions import raises
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, verify as verify_legacy
-from merlin.compiler.pipeline import PlanError, load_plan, lower, lower_prepared, write
+from merlin.compiler.normalize.fusion import contraction
+from merlin.compiler.pipeline import TRANSFORMS, PlanError, load_plan, lower, lower_prepared, write
 from merlin.compiler.placement import PlacementError
 from merlin.compiler.placement.outlined import dispatches, verify
 from merlin.contracts import load_design
@@ -120,6 +122,24 @@ def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
         inputs = [np.array(value, dtype=np.int32)]
         np.testing.assert_array_equal(reference.evaluate(ir.parse(lowered.text), inputs),
                                       reference.evaluate(ir.parse(source), inputs))
+
+
+def _hide_a_contraction(module, **options):
+    """Stands in for a transform that breaks the rule at ``fusion.contraction``."""
+    product = next(op for op in module.walk() if contraction(op))
+    product.results[0].replace_all_uses_with(product.outputs[0])
+    return {"rewrites": 1}
+
+
+def test_a_transform_that_hides_a_contraction_is_declined(monkeypatch):
+    monkeypatch.setitem(TRANSFORMS, "layout.propagate", replace(TRANSFORMS["layout.propagate"], apply=_hide_a_contraction))
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"}]}
+    (baseline,) = lower(FIXTURES / "fp32", [GEMMINI])
+    (candidate,) = lower(FIXTURES / "fp32", [GEMMINI], plan, check_level="each", keep_stages=True)
+    (declined,) = candidate.record["transforms"]
+    assert declined["status"] == "declined" and "hides 1 contraction" in declined["reason"]
+    assert declined["net_operations"] == 0 and declined["input_sha256"] == declined["output_sha256"]
+    assert baseline.text == candidate.text
 
 
 @pytest.mark.parametrize("target", ["gemmini", "atlas"])

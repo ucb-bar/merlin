@@ -3,7 +3,9 @@
 
 Transpose cancellation is proved from permutations and affine maps, without
 changing scalar arithmetic. Static slices and padding follow the same axis
-permutation. Unknown operations retain an explicit transpose at their boundary.
+permutation. Unknown operations retain an explicit transpose at their boundary,
+and so do recognized contractions, whose indexing maps never change (see
+``merlin.compiler.normalize.fusion.contraction``).
 The pass is opt-in; catalog binding must happen after this rewrite.
 Optional reduction channel blocking is an explicit scheduling choice, disabled
 by default. It changes only independent-channel interleaving, never reduction
@@ -35,7 +37,7 @@ from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineExpr, Affine
 from merlin.compiler.ir.xdsl_io import DenseFloatPrinter
 from merlin.compiler.lower.quant.readout import pure_scalar_body
 from merlin.compiler.ir.certificates import ir_text
-from merlin.compiler.normalize.fusion import ANCHOR
+from merlin.compiler.normalize.fusion import ANCHOR, contraction
 
 # ---- layout_propagation ------------------------------------------------------------------------
 
@@ -197,8 +199,10 @@ def rewrite_module(
                     if pointwise_kind(op) is None:
                         segment += 1
 
+    contractions = {op for op in module.walk() if contraction(op)}
+
     def eligible(op):
-        return not pointwise_only or pointwise_kind(op) is not None
+        return op not in contractions and (not pointwise_only or pointwise_kind(op) is not None)
 
     def add(op, anchor):
         nonlocal added

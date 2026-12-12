@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.normalize.fusion import live_contractions
 
 if TYPE_CHECKING:
     from merlin.compiler.schedule.program import ProgramSchedule
@@ -52,6 +53,27 @@ CHECKS = ("final", "each", "none")
 
 class PlanError(ValueError):
     """A plan that names something the pipeline does not offer."""
+
+
+class ContractionHidden(ValueError):
+    """A transform result in which fewer contractions are recognized than before it ran."""
+
+
+def _keep_contractions(before, module):
+    """The live contractions of a transform result; refuse it if any of ``before`` is gone.
+
+    Transforms do not see the target, so they keep contractions recognizable and leave
+    adjacent permutations to placement (rule and cost heuristic:
+    ``merlin.compiler.normalize.fusion.contraction``). This check holds every transform,
+    including future ones, to that rule; a refused transform is declined like one over
+    budget and the previous module is kept."""
+    after = live_contractions(ir.entry_function(module))
+    lost = before - after
+    if lost:
+        names = sorted(str(name) for name in lost if name is not None)
+        listed = f": {', '.join(names[:5])}{', ...' if len(names) > 5 else ''}" if names else ""
+        raise ContractionHidden(f"hides {sum(lost.values())} contraction(s) from placement{listed}")
+    return after
 
 
 @dataclass(frozen=True)
@@ -418,6 +440,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         applied, checks = [], []
         reference = None
         input_sha256 = normalized.sha256
+        live = live_contractions(ir.entry_function(module)) if plan["transforms"] else None
         for index, row in enumerate(plan["transforms"], 1):
             name = row["pass"]
             transform = TRANSFORMS[name]
@@ -429,11 +452,12 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             stage = f"transform-{index:02d}-{name}" if keep_stages else None
             try:
                 result = transform.apply(candidate, **options)
-            except LayoutBudgetExceeded as error:
+                after = _keep_contractions(live, candidate)
+            except (LayoutBudgetExceeded, ContractionHidden) as error:
                 record.update(status="declined", reason=str(error), rewrites=0, net_operations=0)
             else:
                 candidate.verify()
-                module = candidate
+                module, live = candidate, after
                 record.update(result, status="applied" if result["rewrites"] else "unchanged",
                               net_operations=sum(1 for _ in module.walk()) - before_count)
             stage_text = ir.print_generic(module)
