@@ -46,7 +46,7 @@ from string import Template
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
 from merlin.common.paths import env as config_env
-from merlin.oot.repository.manifest import INPUTS, PREPARED
+from merlin.oot.repository.manifest import ENCODED_ISA, INPUTS, OUTPUT, PREPARED
 
 __all__ = [
     "BoundInput",
@@ -220,6 +220,7 @@ class OotSpec:
     unit: str | None = None
     design_input: str | None = None
     input: str = PREPARED
+    output: str = OUTPUT
 
 
 @dataclass(frozen=True)
@@ -319,6 +320,12 @@ class RunConfig:
                 raise ConfigError("oot.levels must name at least one dialect level")
             if self.oot.input not in INPUTS:
                 raise ConfigError(f"oot.input must be one of {', '.join(INPUTS)}, not {self.oot.input!r}")
+            if self.oot.output not in (OUTPUT, ENCODED_ISA):
+                raise ConfigError(f"unknown oot.output {self.oot.output!r}")
+            if self.oot.output == ENCODED_ISA and (
+                self.oot.levels[-1] != "isa" or self.oot.flavor != "xdsl" or self.oot.extends
+            ):
+                raise ConfigError("encoded_isa requires a standalone xdsl compiler ending in isa")
         if self.oot and self.oot.design_input and self.oot.design_input not in self.inputs:
             raise ConfigError(f"design_input {self.oot.design_input!r} is missing from task.paths")
         if self.seed is not None and self.workspace_template is not None:
@@ -388,6 +395,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         unit=data.get("unit"),
         design_input=data.get("design_input"),
         input=str(data.get("input", PREPARED)),
+        output=str(data.get("output", OUTPUT)),
     )
 
 

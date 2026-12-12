@@ -63,6 +63,21 @@ def _config(tmp_path, name, seed=None, final=False):
     return load_config(tmp_path / f"{name}.json", run_dir=tmp_path / name)
 
 
+def test_encoded_isa_workspace_stops_before_host_codegen(tmp_path):
+    from merlin.agent.state import RunState
+    from merlin.oot.repository.manifest import load
+
+    _config(tmp_path, "image")
+    path = tmp_path / "image.json"
+    raw = json.loads(path.read_text())
+    raw["oot"].update(target="atlas", output="encoded_isa")
+    path.write_text(json.dumps(raw))
+    config = load_config(path, run_dir=tmp_path / "image")
+    architect = Architect(config)
+    architect._init_workspace(RunState(config.name))
+    assert load(config.workspace).chain == ["input", "tile", "isa"]
+
+
 class Author:
     """Round 0 does nothing; round 1 writes a working compiler (or only notes, when already compiled)."""
 
