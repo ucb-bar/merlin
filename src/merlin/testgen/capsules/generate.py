@@ -143,7 +143,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     from merlin.api import load_bundle, prepare
     from merlin.testgen.workload.families import capture_profile, summarize
     from merlin.contracts.numerics.proof import quantization_certificate, quantization_evidence
-    from merlin.contracts.numerics.recipes import bf16_relu_recipe
+    from merlin.contracts.numerics.recipes import bf16_vector_recipes
     from merlin.testgen.support.generate import FLOATING_FORMS, generate_support
 
     quant = quantization_evidence(design)
@@ -169,7 +169,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     if quantization_provider is not None:
         inputs.extend(_instruction_products(design, root, quantization_provider))
     support = {}
-    if has_products or bf16_relu_recipe(design):
+    if has_products or bf16_vector_recipes(design):
         support = generate_support(design, root / "operators", bundles)
         for mapping in support["mappings"]:
             for item in mapping["obligations"]:

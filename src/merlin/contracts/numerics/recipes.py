@@ -168,39 +168,69 @@ def ordered_matrix_recipe(design, mapping):
     return None
 
 
-def bf16_relu_recipe(design, mapping=None):
-    """Find a sign-clearing BF16 lane with a usable register or memory path."""
+def bf16_vector_recipes(design, mapping=None):
+    """Index supported BF16 exits by their ordered stages, with admissible dispatch cuts."""
     from ..isa.policy import forbidden
 
     bindings = design.software.get("vector_bindings", ())
     if not bindings:
-        return None
+        return {}
     banned = forbidden(design)
     modes = {op["id"]: op for op in design.isa["instructions"] if op["id"] not in banned}
 
-    def registers(instruction, access):
-        return {(r["register_file"], r["span"]) for r in modes.get(instruction, {}).get("register_operands", ())
-                if r["access"] == access}
+    def ports(instruction, access):
+        return [r for r in modes.get(instruction, {}).get("register_operands", ()) if r["access"] == access]
 
+    def connects(instruction, access, file, span):
+        return any(r["register_file"] == file and r["span"] == span for r in ports(instruction, access))
+
+    recipes = {}
     for lane in bindings:
-        if lane["operation"] != "relu" or lane["dtype"] != "bf16.raw" or lane.get("clear_if_set") != 0x8000:
+        if lane["dtype"] != "bf16.raw":
             continue
-        pairs = registers(lane["instruction"], "read") & registers(lane["instruction"], "write")
-        # A transfer can move a register at a time even when the lane spans a pair.
-        loads = registers(lane["load"], "write")
-        stores = registers(lane["store"], "read")
-        pairs = {(file, span) for file, span in pairs if (file, 1) in stores}
+        if lane["operation"] == "relu" and lane.get("clear_if_set") == 0x8000:
+            stage, arity = "relu", 1
+        elif (lane["operation"] == "add" and lane.get("compute") == "fp32"
+              and lane.get("rounding") == "rne" and lane.get("readout") == "high16"):
+            stage, arity = "bias", 2
+        else:
+            continue
+        op = lane["instruction"]
+        reads, writes = ports(op, "read"), ports(op, "write")
+        if len(reads) != arity or len(writes) != 1:
+            continue
+        file, span = writes[0]["register_file"], writes[0]["span"]
+        fields = {field["name"]: field for field in modes[op]["operands"]}
+        if any(r["register_file"] != file or r["span"] != span or fields[r["field"]]["step"] != span
+               for r in reads + writes):
+            continue
+        load = connects(lane["load"], "write", file, 1)
+        if not connects(lane["store"], "read", file, 1):
+            continue
+        # The second input is a full tiled operand. Both source groups must be addressable.
+        if stage == "bias" and (not load or lane.get("columns_per_register", 0) * span != lane["tile"][1]
+                                or lane.get("register_count", 0) < arity * span
+                                or any(1 << r["width"] < arity * span for r in reads)):
+            continue
         choices = []
         if mapping is not None:
             spec = design.software["mappings"][mapping]
             if spec["tile"][:2] != lane["tile"] or spec["result"]["readout"]["dtype"] != lane["dtype"]:
                 continue
             readout = next((s["instruction"] for s in spec["stages"] if s["role"] == "readout"), None)
-            pairs &= registers(readout, "write")
-            if pairs:
-                choices.append("fused")
-        if any((file, 1) in loads for file, _ in pairs):
+            if not connects(readout, "write", file, span):
+                continue
+            choices.append("fused")
+        if load:
             choices.append("separate")
         if choices:
-            return {**lane, "dispatches": choices}
-    return None
+            recipes[stage] = {**lane, "dispatches": choices}
+
+    if mapping is not None and "bias" in recipes and "relu" in recipes:
+        bias, relu = recipes["bias"], recipes["relu"]
+        if bias["load"] == relu["load"] and bias["store"] == relu["store"]:
+            recipes["bias_relu"] = {
+                **bias, "activation": relu["instruction"],
+                "dispatches": ["fused", "materialize_product", "materialize_bias", "separate"],
+            }
+    return recipes

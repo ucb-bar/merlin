@@ -3,6 +3,8 @@
 import math
 from itertools import product
 
+from xdsl.ir.affine import AffineExpr, AffineMap
+
 from merlin.compiler.frontend import ir
 from merlin.contracts.numerics.arithmetic import signed_bounds, signed_dot_derivation
 from merlin.contracts.numerics.readout import SCALED
@@ -42,7 +44,7 @@ def _elementwise_term(op, value, term):
         else:
             return None
     unary = {"arith.sitofp", "math.roundeven", "arith.fptosi"}
-    binary = {"arith.mulf", "arith.maximumf", "arith.minimumf", "arith.maxsi"}
+    binary = {"arith.mulf", "arith.maximumf", "arith.minimumf", "arith.maxsi", "arith.andi"}
     for inst in body.ops:
         if inst.name == "arith.constant":
             env[inst.results[0]] = (
@@ -177,6 +179,11 @@ def is_relu_map(op, value):
             and math.copysign(1, term[-1][-1]) == 1)
 
 
+def column_broadcast(rank):
+    """Index a rank-one bias by the final output axis (MLSys interface_lowering, e7df771e8)."""
+    return AffineMap(rank, 0, (AffineExpr.dimension(rank - 1),))
+
+
 def _accumulator_consumer(producer, block, *, bias):
     uses = list(producer.results[0].uses)
     if len(uses) != 1:
@@ -201,7 +208,7 @@ def _accumulator_consumer(producer, block, *, bias):
         op.inputs[1] not in block.args
         or ir.element_type(op.inputs[1].type) != "i32"
         or op.inputs[1].type.get_shape() != (value.type.get_shape()[-1],)
-        or str(op.indexing_maps.data[1].data) != {2: "(d0, d1) -> (d1)", 3: "(d0, d1, d2) -> (d2)"}.get(len(value.type.get_shape()))
+        or op.indexing_maps.data[1].data != column_broadcast(len(value.type.get_shape()))
     ):
         return None
     if not bias:

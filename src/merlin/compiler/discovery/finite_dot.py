@@ -17,12 +17,12 @@ from merlin.compiler.target.systolic.planning import (
 )
 from merlin.contracts.isa.policy import forbidden
 from merlin.contracts.numerics.recipes import (
-    bf16_relu_recipe,
+    bf16_vector_recipes,
     floating_recipe,
     ordered_matrix_recipe,
 )
 
-from .contraction import is_relu_map
+from .contraction import _elementwise_term, column_broadcast, is_relu_map
 
 
 class _Mismatch(Exception):
@@ -51,8 +51,8 @@ def _point(value, shape, dtype, name, args, maps=None):
     _require(isinstance(op, GenericOp) and _metadata(op) and len(op.results) == len(op.outputs) == 1
              and set(op.properties) == {"indexing_maps", "iterator_types", "operandSegmentSizes"}
              and len(op.inputs) == len(args) and op.outputs[0].type == value.type
-             and [v.data.value for v in op.iterator_types] == ["parallel", "parallel"])
-    identity = AffineMap.identity(2)
+             and [v.data.value for v in op.iterator_types] == ["parallel"] * len(shape))
+    identity = AffineMap.identity(len(shape))
     _require([v.data for v in op.indexing_maps] == [*(maps or [identity] * len(args)), identity])
     body = op.body.block
     _require(len(list(body.ops)) == 2)
@@ -105,25 +105,58 @@ def _relu_input(value):
     return None
 
 
+def _bias_input(result, bias, shape):
+    """Recover a single-use BF16 producer and a final-axis bias with an exact high-half readout."""
+    # Extend MLSys find_bias_epilogues (e7df771e8) through the FP32 sum and its bit truncation.
+    narrowed, = _point(result, shape, "bf16", "arith.truncf", [(shape, "f32")])
+    masked, = _point(narrowed, shape, "f32", "arith.bitcast", [(shape, "i32")])
+    mask = masked.owner
+    _require(isinstance(mask, GenericOp) and _metadata(mask) and len(mask.inputs) == 1)
+    bits, = mask.inputs
+    root = ("arg", "i32")
+    _require(bits.type == masked.type and _elementwise_term(mask, bits, root) ==
+             ("arith.andi", "i32", root, ("const", "i32", -65536)))
+    total, = _point(bits, shape, "i32", "arith.bitcast", [(shape, "f32")])
+    columns = (shape[1],)
+    wide, offset = _point(total, shape, "f32", "arith.addf", [(shape, "f32"), (columns, "f32")],
+                          [AffineMap.identity(2), column_broadcast(2)])
+    source, = _point(wide, shape, "f32", "arith.extf", [(shape, "bf16")])
+    vector, = _point(offset, columns, "f32", "arith.extf", [(columns, "bf16")])
+    _require(vector is bias and all(v.has_one_use() for v in (source, wide, total, bits, masked, narrowed, result)))
+    return source
+
+
+def _bias_requirements(lane):
+    return ["one finite BF16 bias per column, finite FP32 sum, retain bits 31:16",
+            f"replicate the bias across rows in aligned register groups of {lane['columns_per_register']} columns per register",
+            "preserve live register groups and satisfy bank, port and synchronization constraints"]
+
+
 def bf16_vectors(design, module):
-    """A bare Torch ReLU preserves -0. Require its explicit +0 normalization on arbitrary inputs."""
+    """Recognize a standalone BF16 vector readout with exact widening."""
     block = ir.entry_function(module).body.block
     end = block.last_op
-    if len(block.args) != 1 or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
+    if len(block.args) not in (1, 2) or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
         return []
-    lane = bf16_relu_recipe(design)
+    bias = len(block.args) == 2
+    lane = bf16_vector_recipes(design).get("bias" if bias else "relu")
     if not lane:
         return []
     shape = tuple(lane["tile"])
     try:
         result, = _point(end.operands[0], shape, "f32", "arith.extf", [(shape, "bf16")])
-        relu, zero = _point(result, shape, "bf16", "arith.addf", [(shape, "bf16")] * 2)
-        _positive_zero(zero)
-        _require(_relu_input(relu) is block.args[0])
+        if bias:
+            _require(_bias_input(result, block.args[1], shape) is block.args[0])
+            requirements = _bias_requirements(lane)
+        else:
+            # Torch ReLU preserves -0. Arbitrary inputs require explicit +0 normalization.
+            relu, zero = _point(result, shape, "bf16", "arith.addf", [(shape, "bf16")] * 2)
+            _positive_zero(zero)
+            _require(_relu_input(relu) is block.args[0])
+            requirements = ["finite BF16 input", "clear negative lanes including -0 before exact widening"]
     except _Mismatch:
         return []
-    return [{**lane, "status": "conditional", "requirements": [
-        "finite BF16 input", "clear negative lanes including -0 before exact widening"]}]
+    return [{**lane, "status": "conditional", "requirements": requirements}]
 
 
 def _match(result, recipe, positions, m, n, k):
@@ -177,12 +210,12 @@ def _blocks(design, mapping, problem):
 
 
 def ordered_matrices(design, module):
-    """Recognize complete ordered products, optional BF16 ReLU and exact widening."""
+    """Recognize a complete ordered product followed by supported BF16 stages and exact widening."""
     block = ir.entry_function(module).body.block
     end = block.last_op
-    if len(block.args) != 2 or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
+    if len(block.args) not in (2, 3) or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
         return []
-    lhs, rhs = block.args
+    lhs, rhs, *bias = block.args
     result, = end.operands
     if not all(isinstance(v.type, TensorType) and len(v.type.get_shape()) == 2 for v in (lhs, rhs, result)):
         return []
@@ -201,14 +234,29 @@ def ordered_matrices(design, module):
             _dense(rhs, (k, n), recipe["operand_dtype"])
             acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
             epilogue = {}
+            requirements = []
             if (product := _relu_input(acc)) is not None:
-                lane = bf16_relu_recipe(design, name)
-                _require(lane is not None)
                 # From +0, E4M3 products are multiples of 2^-18. Cancellation gives
                 # +0 and a nonzero sum cannot underflow BF16 to -0.
-                epilogue = {"epilogue": "relu", "instruction": lane["instruction"],
-                            "dispatches": lane["dispatches"], "activation_op": positions[acc.owner]}
+                _require(product.has_one_use())
+                epilogue["activation_op"] = positions[acc.owner]
                 acc = product
+            if bias or epilogue:
+                stages = ("bias_relu" if epilogue else "bias") if bias else "relu"
+                lane = bf16_vector_recipes(design, name).get(stages)
+                _require(lane is not None)
+                epilogue.update(epilogue=stages, instruction=lane["instruction"], dispatches=lane["dispatches"])
+                if bias:
+                    biased = acc
+                    acc = _bias_input(biased, bias[0], (m, n))
+                    epilogue.update(bias_argument=bias[0].index, bias_op=positions[biased.owner],
+                                    columns_per_register=lane["columns_per_register"])
+                    requirements.extend(_bias_requirements(lane))
+                    requirements.append("add the bias once after the final K panel, before any activation")
+                    if "activation" in lane:
+                        epilogue["activation"] = lane["activation"]
+                if "activation_op" in epilogue:
+                    requirements.append("apply BF16 ReLU after the last K panel and before widening")
             (a, w), steps = _match(acc, recipe, positions, m, n, k)
             _require(a is lhs and _transpose(w) is rhs)
         except _Mismatch:
@@ -220,9 +268,8 @@ def ordered_matrices(design, module):
                           "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": blocks,
                           "requirements": ["finite normal or signed-zero E4M3 inputs",
                                            "positive-zero padding and crop to logical M,N",
-                                           "retain BF16 across increasing K panels, widen only after final panel"]})
-            if epilogue:
-                plans[-1]["requirements"].append("apply BF16 ReLU after the last K panel and before widening")
+                                           "retain BF16 across increasing K panels, widen only after final panel",
+                                           *requirements]})
     return plans
 
 

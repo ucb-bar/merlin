@@ -11,20 +11,37 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
 
 def test_vector_paths_require_the_bound_lane_and_register_transfers():
-    from merlin.contracts.numerics.recipes import bf16_relu_recipe
+    from merlin.contracts.numerics.recipes import bf16_vector_recipes
 
     design = load_design(DESIGNS / "atlas/spec")
     lane = next(b for b in design.software["vector_bindings"] if b["operation"] == "relu")
     modes = {op["id"]: op for op in design.isa["instructions"]}
-    assert bf16_relu_recipe(design, "mxu0_matmul")["dispatches"] == ["fused", "separate"]
+    assert bf16_vector_recipes(design, "mxu0_matmul")["relu"]["dispatches"] == ["fused", "separate"]
     modes[lane["load"]]["compiler_use"] = {"policy": "forbidden", "reason": "load unavailable"}
-    assert bf16_relu_recipe(design) is None
-    assert bf16_relu_recipe(design, "mxu0_matmul")["dispatches"] == ["fused"]
+    assert not bf16_vector_recipes(design)
+    assert bf16_vector_recipes(design, "mxu0_matmul")["relu"]["dispatches"] == ["fused"]
     lane["clear_if_set"] = 0
-    assert bf16_relu_recipe(design, "mxu0_matmul") is None
+    assert not bf16_vector_recipes(design, "mxu0_matmul")
     lane["instruction"] = "missing"
     with pytest.raises(ValueError, match="vector binding"):
         design.validate()
+
+
+def test_bf16_add_needs_two_aligned_inputs_and_truncating_readout():
+    from merlin.contracts.numerics.recipes import bf16_vector_recipes
+
+    design = load_design(DESIGNS / "atlas/spec")
+    add = next(b for b in design.software["vector_bindings"] if b["operation"] == "add")
+    instruction = next(op for op in design.isa["instructions"] if op["id"] == add["instruction"])
+    rhs = next(r for r in instruction["register_operands"] if r["field"] == "rhs")
+    field = next(f for f in instruction["operands"] if f["name"] == rhs["field"])
+    assert set(bf16_vector_recipes(design, "mxu0_matmul")) == {"bias", "relu", "bias_relu"}
+    for record, key, bad in ((add, "readout", "rne"), (add, "register_count", 2),
+                             (rhs, "span", 1), (field, "step", 1)):
+        original = record[key]
+        record[key] = bad
+        assert set(bf16_vector_recipes(design, "mxu0_matmul")) == {"relu"}
+        record[key] = original
 
 
 def test_logical_grids_and_adapter_are_derived_independently():

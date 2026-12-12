@@ -18,7 +18,7 @@ from merlin.contracts.numerics.readout import (
     equivalent_round_clamp_orders,
     evaluate,
 )
-from merlin.contracts.numerics.recipes import bf16_relu_recipe, ordered_matrix_recipe
+from merlin.contracts.numerics.recipes import bf16_vector_recipes, ordered_matrix_recipe
 from merlin.verification import reference
 from merlin.verification.design_reference import matmul
 
@@ -318,7 +318,7 @@ def _mapping(root, design, name, operators, rows):
         # A binary ATen mm does not specify per-step rounding. Probe the explicit recurrence.
         for geometry, shape, seed in _ordered_obligations(design, name):
             result["obligations"].append(_floating_obligation(root, design, rows, name, geometry, shape, seed))
-        if lane := bf16_relu_recipe(design, name):
+        if lane := bf16_vector_recipes(design, name).get("relu"):
             # MLSys AT5_relu_epilogue and BT1_linear_relu (e7df771e8) share this post-reduction exit.
             m, n, k = spec["tile"]
             for geometry, depth in (("tile", k), ("two_panels", 2 * k)):
@@ -551,7 +551,7 @@ def generate_support(design, out, bundles=()):
             _mapping(root, design, name, operators, rows)
             for name in design.software["mappings"]
         ]
-        if lane := bf16_relu_recipe(design):
+        if lane := bf16_vector_recipes(design).get("relu"):
             name = lane["instruction"]
             item = _floating_obligation(root, design, rows, name, "tile", lane["tile"], 0, lane=lane)
             mappings.append({"mapping": name, "status": "probed", "obligations": [item],
