@@ -141,13 +141,11 @@ def test_bf16_relu_clears_negative_zero_and_requires_the_lane(products):
     assert "conditional_vectors" not in discover(design, source)
 
 
-def test_relu_is_legal_only_after_the_full_reduction(products):
-    import ml_dtypes
+def test_relu_dispatches_require_the_lane(products):
     import numpy as np
 
     from merlin.compiler.discovery import discover
     from merlin.testgen.quantization.floating import tiled_product
-    from merlin.verification.reference import evaluate
 
     original, root, cases = products
     activated = [c for c in cases if c["form"] == "ordered_relu"]
@@ -166,20 +164,116 @@ def test_relu_is_legal_only_after_the_full_reduction(products):
         for dispatch in plan["dispatches"]:
             actual = tiled_product(plan, [1, 1], a, b, dispatch=dispatch)
             np.testing.assert_array_equal(actual.view(np.uint32), golden.view(np.uint32))
-        if case["geometry"] != "two_panels":
-            continue
-        # Inject the same clamp between K panels, leaving the final clamp intact.
-        block = ir.entry_function(module).body.block
-        ops = list(block.ops)
-        partial = ops[plan["source_steps"][plan["tile_mnk"][2] - 1]]
-        consumer, = partial.results[0].uses
-        early = ops[plan["activation_op"]].clone()
-        early.operands = (partial.results[0], partial.results[0])
-        block.insert_op_after(early, partial)
-        consumer.operation.operands[consumer.index] = early.results[0]
+
+
+def test_bias_is_a_column_operand_in_aligned_register_planes(products):
+    import numpy as np
+
+    from merlin.compiler.discovery import discover
+    from merlin.testgen.quantization.floating import bias_planes
+
+    original, root, cases = products
+    case, = (c for c in cases if c["form"] == "bf16_bias")
+    folder = root / case["directory"]
+    source = (folder / "program.mlir").read_text()
+    lane, = discover(original, source)["conditional_vectors"]
+    with np.load(folder / "tensors.npz") as tensors:
+        bias = tensors["arg1"]
+        output = tensors["out0"].view(np.uint32)
+    assert list(output[0, 2:8]) == [0x3f800000, 0xbf800000, 0, 0x80000000, 0x007f0000, 0x3f800000]
+    rows, columns = lane["tile"]
+    planes = bias_planes(bias, rows, lane["columns_per_register"])
+    assert planes.shape == (2, rows, columns // 2)
+    np.testing.assert_array_equal(np.hstack(planes), np.broadcast_to(bias, (rows, columns)))
+    with pytest.raises(ValueError, match="register rows"):
+        bias_planes(bias[:-1], rows, lane["columns_per_register"])
+    # A square tile permits the wrong axis without changing any tensor shape.
+    for before, after in (("affine_map<(d0, d1) -> (d1)>", "affine_map<(d0, d1) -> (d0)>"),
+                          ("-65536 : i32", "-131072 : i32")):
+        assert "conditional_vectors" not in discover(original, source.replace(before, after, 1))
+
+
+def test_bias_dispatch_cuts_require_add_and_a_dead_intermediate(products):
+    from merlin.compiler.discovery import discover
+
+    original, root, cases = products
+    design = deepcopy(original)
+    bindings = design.software["vector_bindings"]
+    bindings.remove(next(b for b in bindings if b["operation"] == "add"))
+    exits = [c for c in cases if c["form"].startswith("ordered_bias")]
+    assert sorted((c["form"], c["geometry"]) for c in exits) == [
+        ("ordered_bias", "tile"), ("ordered_bias_relu", "tile"), ("ordered_bias_relu", "two_panels")]
+    for case in exits:
+        module = ir.parse((root / case["directory"] / "program.mlir").read_text())
+        assert "conditional_matrices" not in discover(design, module)
+        plan, = discover(original, module)["conditional_matrices"]
+        cuts = {"fused", "separate"}
+        if case["form"] == "ordered_bias_relu":
+            cuts.update({"materialize_product", "materialize_bias"})
+        assert set(plan["dispatches"]) == cuts and plan["status"] == "conditional"
+        function = ir.entry_function(module)
+        block = function.body.block
+        index = plan["bias_op"] if "activation_op" in plan else plan["source_steps"][-1]
+        observable = list(block.ops)[index]
+        block.last_op.operands = (*block.last_op.operands, observable.results[0])
+        function.update_function_type()
+        module.verify()
         assert "conditional_matrices" not in discover(original, module)
-        wrong, = evaluate(module, [x.view(ml_dtypes.float8_e4m3fn) for x in (a, b)])
-        assert wrong[0, 0] > golden[0, 0] == 0
+
+
+@pytest.mark.parametrize("form,move,column,wrong", [
+    ("ordered_relu", "early_relu", 0, None),
+    ("ordered_bias_relu", "repeat_bias", 0, 1.),
+    ("ordered_bias_relu", "early_relu", 0, 1.5),
+    ("ordered_bias_relu", "relu_before_bias", 1, .25),
+])
+def test_bias_and_relu_must_follow_the_final_panel(products, form, move, column, wrong):
+    import ml_dtypes
+    import numpy as np
+
+    from merlin.compiler.discovery import discover
+    from merlin.verification.reference import evaluate
+
+    design, root, cases = products
+    case, = (c for c in cases if c["form"] == form and c["geometry"] == "two_panels")
+    folder = root / case["directory"]
+    module = ir.parse((folder / "program.mlir").read_text())
+    plan, = discover(design, module)["conditional_matrices"]
+    block = ir.entry_function(module).body.block
+    ops = list(block.ops)
+    final = plan["source_steps"][-1]
+    partial = plan["source_steps"][plan["tile_mnk"][2] - 1]
+    anchor = ops[final if move == "relu_before_bias" else partial]
+    consumer, = anchor.results[0].uses
+    if move == "repeat_bias":
+        # Duplicate the captured bias computation on the partial sum.
+        replacements = {ops[final].results[0]: anchor.results[0]}
+        for op in ops[final + 1:plan["bias_op"] + 1]:
+            clone = op.clone(replacements)
+            block.insert_op_after(clone, anchor)
+            anchor = clone
+    else:
+        relu = ops[plan["activation_op"]]
+        early = relu.clone()
+        early.operands = (anchor.results[0], anchor.results[0])
+        block.insert_op_after(early, anchor)
+        anchor = early
+        if move == "relu_before_bias":
+            relu.results[0].replace_all_uses_with(relu.operands[0])
+            block.erase_op(relu)
+    consumer.operation.operands[consumer.index] = anchor.results[0]
+    module.verify()
+    assert "conditional_matrices" not in discover(design, module)
+    with np.load(folder / "tensors.npz") as tensors:
+        args = [tensors[key].view(ml_dtypes.float8_e4m3fn) for key in ("arg0", "arg1")]
+        if "arg2" in tensors:
+            args.append(tensors["arg2"].view(ml_dtypes.bfloat16))
+        actual, = evaluate(module, args)
+        expected = tensors["out0"][0, column]
+        if wrong is None:
+            assert actual[0, column] > expected == 0
+        else:
+            assert actual[0, column] == wrong != expected
 
 
 def test_real_quantized_capture_recognition_and_refusals(tmp_path):
