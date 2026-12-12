@@ -115,7 +115,8 @@ def register(subparsers):
     section.add_argument("spec", type=Path)
     section.add_argument("--oot", type=Path, required=True)
     section.add_argument("--mapping", required=True)
-    section.add_argument("--inputs", type=Path, required=True, help="NPZ with logical lhs and rhs arrays")
+    section.add_argument("--inputs", type=Path, required=True,
+                         help="NPZ with logical lhs and rhs arrays, or test.json from design generate")
     section.add_argument("--full-reduction", action="store_true")
     section.add_argument("--out", type=Path, required=True)
     section.set_defaults(func=_checked(_quant_section))
@@ -312,15 +313,46 @@ def _recipe(args):
     print(json.dumps(profile, indent=2))
 
 
-def _quant_section(args):
+def _section_inputs(path, design):
     import numpy as np
+
+    if path.suffix != ".json":
+        with np.load(path, allow_pickle=False) as inputs:
+            if not {"lhs", "rhs"} <= set(inputs.files):
+                raise ValueError("section inputs must contain lhs and rhs")
+            return inputs["lhs"], inputs["rhs"]
+
+    record = json.loads(path.read_text())
+    if (not isinstance(record, dict) or record.get("schema") != "merlin.design_test"
+            or record.get("design_sha256") != design.sha256):
+        raise ValueError("expected a generated matrix test from the selected design")
+    case = record.get("case")
+    if case not in design.application["matmuls"]:
+        raise ValueError("generated matrix inputs must name a declared case with its original dimensions and seed")
+    inputs = record.get("inputs")
+    if not isinstance(inputs, dict) or not {"lhs", "rhs"} <= inputs.keys():
+        raise ValueError("generated matrix inputs must contain lhs and rhs")
+    operands = []
+    for key, shape in (("lhs", (case["m"], case["k"])), ("rhs", (case["k"], case["n"]))):
+        value = np.asarray(inputs[key])
+        if value.shape != shape or value.dtype.kind not in "fiu":
+            raise ValueError(f"{key} must be a numerical matrix with shape {shape}")
+        with np.errstate(over="ignore", invalid="ignore"):
+            array = value.astype(np.float32)
+            exact = np.isfinite(array).all() and np.array_equal(value, array.astype(value.dtype))
+        if not exact:
+            raise ValueError(f"{key} must be exactly representable as finite float32 section operands")
+        operands.append(array)
+    return tuple(operands)
+
+
+def _quant_section(args):
     from merlin.oot.repository.quantization import QuantizationProvider
 
-    provider = QuantizationProvider(args.oot, load_design(args.spec))
-    with np.load(args.inputs, allow_pickle=False) as inputs:
-        if not {"lhs", "rhs"} <= set(inputs.files):
-            raise ValueError("section inputs must contain lhs and rhs")
-        provider.capture(args.mapping, inputs["lhs"], inputs["rhs"], args.out, full_reduction=args.full_reduction)
+    design = load_design(args.spec)
+    provider = QuantizationProvider(args.oot, design)
+    lhs, rhs = _section_inputs(args.inputs, design)
+    provider.capture(args.mapping, lhs, rhs, args.out, full_reduction=args.full_reduction)
     print(args.out / "recipe.json")
 
 

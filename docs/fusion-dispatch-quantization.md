@@ -29,12 +29,13 @@ A backend can supply `global-opt/quantization/capture.py` with three functions. 
 
 ```sh
 spec=examples/designs/atlas/spec
+merlin design generate "$spec" --case declared_workload --out "$TMPDIR/atlas-matrix"
 merlin design recipe "$spec" --mapping mxu1_matmul --oot ../atlas-mlir
 merlin design quant-section "$spec" --mapping mxu1_matmul --oot ../atlas-mlir \
-  --inputs operands.npz --out "$TMPDIR/mxu1-section"
+  --inputs "$TMPDIR/atlas-matrix/test.json" --full-reduction --out "$TMPDIR/mxu1-section"
 ```
 
-For this example `operands.npz` holds float32 arrays named `lhs` and `rhs` in logical matrix order. The live Atlas mixed compiler requests this same OOT policy for device products in a full phase. The backend owns the model47 accumulation, scale restoration and pinned exporter. The generated starter also exercises a distinct raw FP8 recipe on MXU0. Select the mapping and OOT explicitly to reproduce the intended arithmetic.
+The generated matrix supplies the logical input values. The selected backend computes its own model47 golden and verifies it against the pinned exporter. An NPZ with float32 arrays named `lhs` and `rhs` in logical matrix order is also accepted. The live Atlas mixed compiler requests the same OOT policy for device products in a full phase. The provider must publish a numerical scheme matching the selected design revision.
 
 Pass the captured section's `program.mlir` to `merlin design capsules SPEC --oot STARTER --program SECTION/program.mlir` to inspect its dispatches. The supplied program's `candidates.json` lists its bound tiles in source order and any opportunities to retain a weight or a rounded BF16 partial. A partial that another operation also consumes must remain observable. The section and starter must match the selected design revision.
 
