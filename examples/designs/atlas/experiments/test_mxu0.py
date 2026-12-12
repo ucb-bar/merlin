@@ -161,6 +161,8 @@ def test_grade_captured_workloads(tmp_path):
     for name, expected in (("shared", {"source": 2, "pack": 1}), ("distinct", {"pack": 2})):
         case = result["cases"][name]
         assert {policy: run["launches"] for policy, run in case["executions"].items()} == expected
+        operand_bytes = 3072 if name == "shared" else 4096
+        assert all(run["checked_operand_bytes"] == operand_bytes for run in case["executions"].values())
 
     # This control compiles the same captured graph correctly but ignores the requested optimization.
     driver = repo / "tools/compile.py"

@@ -142,7 +142,30 @@ def _compile(repo, capsule, out, sandbox, design, *, row_policy=None):
         shutil.copyfile(image, out / "program.bin")
         if row_policy is not None:
             shutil.copyfile(_artifact(dest, record, "host_plan"), out / "rows.mlir")
+            shutil.copyfile(_artifact(dest, record, "host_operands"), out / "operands.mlir")
     return record
+
+
+def _host_operands(program: Path, inputs: list[np.ndarray], expected: list[np.ndarray]) -> tuple[bytes, ...]:
+    """Execute the compiler's f32 host prefix and check every byte of each tile operand."""
+    from xdsl.utils.exceptions import DiagnosticException, ParseError
+
+    from merlin.compiler.frontend import ir
+    from merlin.verification.reference import ReferenceError, evaluate
+
+    try:
+        module = ir.parse(program.read_text())
+        module.verify()
+        quantized = evaluate(module, inputs)
+    except (ParseError, DiagnosticException, ReferenceError) as exc:
+        raise ValueError(f"invalid host operand program: {exc}") from exc
+    if len(quantized) != len(expected):
+        raise ValueError("incorrect number of host tile operands")
+    for i, (actual, bits) in enumerate(zip(quantized, expected, strict=True)):
+        if (str(actual.dtype) != "float8_e4m3fn" or actual.shape != bits.shape
+                or not np.array_equal(actual.view(np.uint8), bits)):
+            raise ValueError(f"compiled host operand {i} differs from its FP8 golden")
+    return tuple(a.tobytes() for a in quantized)
 
 
 def _grade_rows(repo, capsule, out, sandbox, design, spec):
@@ -162,11 +185,14 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
     plan, = [p for p in report["conditional_row_plans"] if p["mapping"] == case["mapping"]]
     count = 3 if case["shared_weights"] else 4
     with np.load(capsule / "tensors.npz", allow_pickle=False) as tensors:
+        inputs = [tensors[f"arg{i}"] for i in range(count)]
+        if any(v.dtype != np.float32 or v.shape != (32, 32) or not np.isfinite(v).all() for v in inputs):
+            raise ValueError("row plan requires finite f32 input tiles")
         fp8 = [tensors[f"fp8_{i}"] for i in range(count)]
         expected = row_golden(fp8, case["split"])
         if not np.array_equal(tensors["result_bf16"], expected):
             raise ValueError("saved row-pair golden differs from the independent ordered product")
-    args = tuple(fp8[i].tobytes() for i in plan["source_arguments"])
+    reference_operands = [fp8[i] for i in plan["source_arguments"]]
     out.mkdir(parents=True, exist_ok=False)
     dialect = out / "tile.py"
     dialect.write_text(virtual_files(spec)["dialect/tile/tile.py"])
@@ -179,6 +205,8 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
         record = _compile(repo, capsule, dest, sandbox, design, row_policy=policy)
         if record.get("source_arguments") != plan["source_arguments"] or record.get("requirements") != plan["requirements"]:
             raise ValueError("host plan lost its source operand bindings or finite-domain requirements")
+        operand_file = dest / "operands.mlir"
+        args = _host_operands(operand_file, inputs, reference_operands)
         host_plan = dest / "rows.mlir"
         try:
             program = Parser(ctx, host_plan.read_text()).parse_module()
@@ -190,7 +218,9 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
             raise ValueError(f"{policy}: concatenated BF16 output differs from the source golden")
         if len(runs) != launches:
             raise ValueError(f"{policy}: expected {launches} MXU0 launches, observed {len(runs)}")
-        executions[policy] = {"launches": len(runs), "host_plan_sha256": sha256_file(host_plan), "runs": runs}
+        executions[policy] = {"launches": len(runs), "host_plan_sha256": sha256_file(host_plan),
+                              "host_operands_sha256": sha256_file(operand_file),
+                              "checked_operand_bytes": sum(map(len, args)), "runs": runs}
     return {"checked_words": expected.size, "source_sha256": case["files"]["program.mlir"], "executions": executions}
 
 

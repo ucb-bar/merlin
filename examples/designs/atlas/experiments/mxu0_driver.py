@@ -81,10 +81,16 @@ def main():
 
         row_source = args.input.read_text()
         if "conditional_row_plans" in context:
+            from merlin.compiler.discovery.finite_rows import operand_program
+            from merlin.compiler.frontend import ir
+
             plans = [p for p in context["conditional_row_plans"] if p["mapping"] == "mxu0_matmul"]
             if len(plans) != 1:
                 raise ValueError("expected one captured MXU0 row plan")
             plan, = plans
+            operands = operand_program(ir.parse(row_source), plan)
+            (args.out / "operands.mlir").write_text(ir.print_generic(operands))
+            record["host_operands"] = "operands.mlir"
             row_source = plan["tile_program"]
             # Host quantization binds these source arguments to the virtual function's FP8 inputs.
             record["source_arguments"] = plan["source_arguments"]

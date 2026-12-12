@@ -3,9 +3,11 @@
 from xdsl.dialects import builtin, func, tensor
 from xdsl.dialects.linalg.ops import GenericOp, TransposeOp, YieldOp
 from xdsl.ir import Block, Operation, Region
+from xdsl.rewriter import Rewriter
 from xdsl.traits import get_effects
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.normalize.canonical import eliminate_dead
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.model import Design
 
@@ -51,6 +53,19 @@ def _project(operation_name, ops, witnesses, concat):
     )
     projected.verify()
     return projected, carriers
+
+
+def operand_program(module: builtin.ModuleOp, plan: dict) -> builtin.ModuleOp:
+    """Extract the actual quantizers feeding a discovered row plan, in its tile ABI order."""
+    projected = module.clone()
+    function = ir.entry_function(projected)
+    ops = list(function.body.block.ops)
+    operands = [ops[i].results[0] for i in plan["operand_ops"]]
+    Rewriter.replace_op(ops[-1], func.ReturnOp(*operands))
+    function.update_function_type()
+    eliminate_dead(function)
+    projected.verify()
+    return projected
 
 
 def finite_row_plans(
