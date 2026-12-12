@@ -161,6 +161,8 @@ def test_grade_captured_workloads(tmp_path):
     for name in ("basic", "rounding"):
         case = result["cases"][name]
         assert case["checked_words"] == 1024 and case["guard_bytes"] == 64
+        assert case["checked_operand_bytes"] == 2048
+        assert case["result_bindings"] == ["lhs_fp8", "rhs_fp8", "result_bf16"]
     for name, expected in (("shared", {"source": 2, "pack": 1}), ("distinct", {"pack": 2})):
         case = result["cases"][name]
         assert {policy: run["launches"] for policy, run in case["executions"].items()} == expected
@@ -169,6 +171,17 @@ def test_grade_captured_workloads(tmp_path):
 
     driver = repo / "tools/compile.py"
     driver.rename(driver.with_name("original_driver.py"))
+    # A compiler can hash its own binary correctly while reporting a different ISA stream.
+    driver.write_text(
+        "import hashlib, json, sys\nfrom pathlib import Path\nfrom original_driver import main\nmain()\n"
+        "dest = Path(sys.argv[sys.argv.index('--out') + 1])\n"
+        "image = dest / 'program.bin'\nwords = bytearray(image.read_bytes())\nwords[0] ^= 1\nimage.write_bytes(words)\n"
+        "record = dest / 'compile.json'\ndata = json.loads(record.read_text())\n"
+        "data['image_sha256'] = hashlib.sha256(words).hexdigest()\nrecord.write_text(json.dumps(data))\n"
+    )
+    with pytest.raises(ValueError, match="device image differs from the spec encoding"):
+        grade(repo, suite / "basic", tmp_path / "wrong-image", sandbox=False)
+
     # A full tile and its guard bytes can be correct while the logical result begins one row too late.
     wrong_crop = """builtin.module {
       func.func @forward(%tile: tensor<32x32xbf16>) -> tensor<7x11xbf16> {

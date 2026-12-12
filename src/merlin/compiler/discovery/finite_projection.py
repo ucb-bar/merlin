@@ -37,6 +37,25 @@ def operand_program(
     return projected
 
 
+def result_bindings(module: builtin.ModuleOp, witness: dict) -> list[str]:
+    """Identify every public result supplied by the two host operands and one device tile."""
+    function = ir.entry_function(module)
+    if len(list(module.ops)) != 1 or len(function.body.blocks) != 1:
+        raise ValueError("single-tile lowering needs one straight-line function")
+    ops = list(function.body.block.ops)
+    if not all(pure_tensor_op(op) for op in ops[:-1]) or not isinstance(
+        ops[-1], func.ReturnOp
+    ):
+        raise ValueError("single-tile lowering requires a pure tensor program")
+    lhs, rhs = (ops[i].results[0] for i in witness["operand_ops"])
+    product = ops[witness["root"]].results[0]
+    names = {lhs: "lhs_fp8", rhs: "rhs_fp8", product: "result_bf16"}
+    outputs = ops[-1].operands
+    if product not in outputs or any(v not in names for v in outputs):
+        raise ValueError("single-tile lowering cannot supply every public result")
+    return [names[v] for v in outputs]
+
+
 def _static_matrix_slice(op: tensor.ExtractSliceOp) -> bool:
     if len(op.operands) != 1 or any(
         not key.startswith("prov.") for key in op.attributes

@@ -10,9 +10,12 @@ SPEC = Path(__file__).resolve().parents[1] / "spec"
 
 
 def create_starter(starter):
-    scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"], design=SPEC)
+    scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"], design=SPEC, output="encoded_isa")
     tools = starter / "tools"
-    shutil.copyfile(Path(__file__).with_name("mxu0_driver.py"), tools / "compile.py")
+    for source, dest in (("mxu0_driver.py", "tools/compile.py"),
+                         ("mxu0_tiles.py", "conversion/input_to_tile/__init__.py"),
+                         ("mxu0_isa.py", "conversion/tile_to_isa/__init__.py")):
+        shutil.copyfile(Path(__file__).with_name(source), starter / dest)
     (tools / "mapping.py").write_text(
         'def lower(context, emit):\n    raise NotImplementedError("MXU0 lowering required")\n\n\n'
         'def emit_tile(emit):\n    raise NotImplementedError("MXU0 lowering required")\n')

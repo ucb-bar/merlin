@@ -5,20 +5,55 @@ import subprocess
 from pathlib import Path
 
 
-def check(directory: Path, native=None):
+def _load_machine(path: Path):
     from xdsl.context import Context
     from xdsl.dialects.builtin import Builtin
-    from xdsl.parser import Parser
-    from xdsl.utils.exceptions import VerifyException
 
-    spec = importlib.util.spec_from_file_location(
-        "generated_machine", directory / "dialect/isa/machine.py"
-    )
+    spec = importlib.util.spec_from_file_location("generated_machine", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     ctx = Context()
     ctx.load_dialect(Builtin)
     ctx.load_dialect(module.Machine)
+    return module, ctx
+
+
+def encode_word_stream(design, text: str) -> bytes:
+    """Re-encode word-only machine IR using the trusted design's stream rules and dialect."""
+    from tempfile import TemporaryDirectory
+
+    from xdsl.parser import Parser
+    from xdsl.utils.exceptions import DiagnosticException, ParseError
+
+    from merlin.contracts.dialects.machine import machine_files
+
+    files = machine_files(design)
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        for name in ("machine.py", "machine.json"):
+            (folder / name).write_text(files["dialect/isa/" + name])
+        machine, ctx = _load_machine(folder / "machine.py")
+        try:
+            module = Parser(ctx, text).parse_module()
+            machine.verify_stream(module, machine.catalog)
+        except (ParseError, DiagnosticException) as exc:
+            raise ValueError(f"invalid device instruction stream: {exc}") from exc
+        image = bytearray()
+        for op in module.body.block.ops:
+            if isinstance(op, machine.Start):
+                continue
+            encoded = op.encoded()
+            if encoded.keys() != {"word"}:
+                raise ValueError("device image requires one word per instruction")
+            image.extend(encoded["word"].to_bytes(4, "little"))
+        return bytes(image)
+
+
+def check(directory: Path, native=None):
+    from xdsl.parser import Parser
+    from xdsl.utils.exceptions import VerifyException
+
+    module, ctx = _load_machine(directory / "dialect/isa/machine.py")
     fixture = directory / "tests/machine/all.mlir"
     ir = Parser(ctx, fixture.read_text()).parse_module()
     ir.verify()

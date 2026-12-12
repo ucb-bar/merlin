@@ -46,7 +46,7 @@ def prepare(out: Path, *, seed: int = 11, split: int = 16) -> dict:
                 split=split,
             )
         manifest = {
-            "schema": "merlin.atlas.mxu0_suite.v1",
+            "schema": "merlin.atlas.mxu0_suite.v2",
             "design_sha256": design.sha256,
             "seed": seed,
             "split": split,

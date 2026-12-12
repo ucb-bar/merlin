@@ -144,8 +144,23 @@ def _compile(repo, capsule, out, sandbox, design, *, abi="atlas.mxu0.dram", row_
         size = image.stat().st_size
         if not 0 < size <= 131072 or size % 4:
             raise ValueError("expected a nonempty word-aligned device image of at most 128 KiB")
+        if manifest.output == "encoded_isa":
+            from merlin.contracts import load_design
+            from merlin.contracts.dialects.machine_check import encode_word_stream
+            from merlin.oot.repository.composition import resolve
+            from merlin.oot.repository.driver import check_compile_record
+
+            if error := check_compile_record(resolve(repo), dest):
+                raise ValueError(error)
+            stages = out / "stages"
+            stages.mkdir()
+            for stage in record["stages"]:
+                shutil.copyfile(_artifact(dest, stage, "ir"), stages / f"{stage['level']}.mlir")
+            verified = encode_word_stream(load_design(design / "spec"), (stages / "isa.mlir").read_text())
+            if image.read_bytes() != verified:
+                raise ValueError("device image differs from the spec encoding of its final ISA stage")
         shutil.copyfile(image, out / "program.bin")
-        if abi != "atlas.mxu0.dram":
+        if abi != "atlas.mxu0.dram" or "host_operands" in record:
             shutil.copyfile(_artifact(dest, record, "host_operands"), out / "operands.mlir")
         if abi == "atlas.mxu0.rows":
             shutil.copyfile(_artifact(dest, record, "host_plan"), out / "rows.mlir")
@@ -281,14 +296,24 @@ def grade(repo, capsule, out, sandbox):
     spec = load_design(spec_path)
     if (capsule / "suite.json").is_file():
         suite = json.loads((capsule / "suite.json").read_text())
-        if (suite.get("schema") != "merlin.atlas.mxu0_suite.v1" or suite.get("design_sha256") != spec.sha256
+        if (suite.get("schema") not in ("merlin.atlas.mxu0_suite.v1", "merlin.atlas.mxu0_suite.v2")
+                or suite.get("design_sha256") != spec.sha256
                 or suite.get("cases") != suite_hashes(capsule)):
             raise ValueError("Atlas suite differs from its frozen workload manifest")
+        if suite["schema"] == "merlin.atlas.mxu0_suite.v2":
+            if not (capsule / "tail/tail.json").is_file():
+                raise ValueError("Atlas suite needs a logical tail with compiled padding and crop")
+            for name, shared in (("shared", True), ("distinct", False)):
+                metadata = json.loads((capsule / name / "rows.json").read_text())
+                if (metadata.get("shared_weights") is not shared or metadata.get("seed") != suite.get("seed")
+                        or metadata.get("split") != suite.get("split")):
+                    raise ValueError(f"{name} capsule differs from the suite seed, split or weight binding")
         out.mkdir(parents=True, exist_ok=False)
         cases = {}
         for name in SUITE_CASES:
             try:
-                cases[name] = _grade_case(repo, capsule / name, out / name, sandbox, design, spec)
+                cases[name] = _grade_case(repo, capsule / name, out / name, sandbox, design, spec,
+                                          require_host=suite["schema"] == "merlin.atlas.mxu0_suite.v2")
             except ValueError as exc:
                 raise ValueError(f"{name}: {exc}") from exc
         return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values()),
@@ -296,7 +321,7 @@ def grade(repo, capsule, out, sandbox):
     return _grade_case(repo, capsule, out, sandbox, design, spec)
 
 
-def _grade_case(repo, capsule, out, sandbox, design, spec):
+def _grade_case(repo, capsule, out, sandbox, design, spec, *, require_host=False):
     from merlin.contracts.numerics.recipes import floating_recipe
 
     recipe = json.loads((capsule / "recipe.json").read_text())
@@ -312,9 +337,19 @@ def _grade_case(repo, capsule, out, sandbox, design, spec):
         for value, dtype in ((a, np.uint8), (w, np.uint8), (expected, np.uint16)):
             if value.shape != (32, 32) or value.dtype != dtype:
                 raise ValueError("wrong capsule tensor shape or dtype")
-        operands = a.tobytes(), w.tobytes(), expected.astype("<u2").tobytes()
-    _compile(repo, capsule, out, sandbox, design)
-    _, report = execute_tile(out / "program.bin", out / "penguin", *operands, design)
+        inputs = [data[k] for k in ("lhs", "rhs") if k in data]
+    record = _compile(repo, capsule, out, sandbox, design)
+    operands = (a.tobytes(), w.tobytes())
+    if require_host or "host_operands" in record:
+        if record.get("result_bindings") != ["lhs_fp8", "rhs_fp8", "result_bf16"]:
+            raise ValueError("compiler did not provide the two public FP8 operands and BF16 product")
+        if len(inputs) != 2 or any(v.shape != (32, 32) or v.dtype != np.float32 or not np.isfinite(v).all() for v in inputs):
+            raise ValueError("single-tile capsule requires finite f32 input tiles")
+        operands = _host_operands(out / "operands.mlir", inputs, [a, w])
+    _, report = execute_tile(out / "program.bin", out / "penguin", *operands, expected.astype("<u2").tobytes(), design)
+    if "host_operands" in record:
+        report["checked_operand_bytes"] = sum(map(len, operands))
+        report["result_bindings"] = record["result_bindings"]
     report["source_sha256"] = declarations.sha256(capsule / "program.mlir")
     return report
 
