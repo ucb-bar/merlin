@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from merlin.common import cpu_pool
+from merlin.common.digest import sha256_file
 from merlin.oot.repository.manifest import ENCODED_ISA, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
@@ -92,23 +93,29 @@ def check_compile_record(plan, out: Path) -> str:
         return "no compile.json written"
     except json.JSONDecodeError as exc:
         return f"compile.json is not JSON: {exc}"
-    if record.get("schema") != COMPILE_SCHEMA:
+    if not isinstance(record, dict) or record.get("schema") != COMPILE_SCHEMA:
         return f"compile.json schema is not {COMPILE_SCHEMA}"
     stages = record.get("stages") or []
+    if not isinstance(stages, list) or any(not isinstance(s, dict) for s in stages):
+        return "compile.json stages must be an ordered list of stage records"
     want = plan.levels
     got = [s.get("level") for s in stages]
     if got != want:
         return f"stages {got} do not follow the chain {want}"
     names = plan.dialects
     native_image = plan.manifest.output == ENCODED_ISA
+    final = ""
     for stage in stages:
         path = out / str(stage.get("ir", ""))
-        if not path.resolve().is_relative_to(out.resolve()) or not path.is_file() or not path.read_text().strip():
-            return f"stage {stage['level']}: IR file {stage.get('ir')!r} is missing or empty"
+        if not path.resolve().is_relative_to(out.resolve()) or not path.is_file():
+            return f"stage {stage['level']}: IR file {stage.get('ir')!r} is missing or outside the output directory"
+        try:
+            final = path.read_text()
+        except UnicodeDecodeError:
+            return f"stage {stage['level']}: IR file {stage['ir']!r} is not UTF-8"
         prefix = "llvm." if stage["level"] == OUTPUT else names[stage["level"]] + "."
-        if not _has_ops(path.read_text(), prefix):
+        if not _has_ops(final, prefix):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
-    final = (out / str(stages[-1]["ir"])).read_text()
     lower_dialects = (n + "." for level, n in names.items() if not (native_image and level == "isa"))
     leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *lower_dialects)
                 if _has_ops(final, p)]
@@ -131,7 +138,7 @@ def check_compile_record(plan, out: Path) -> str:
     path = (out / image).resolve()
     if not path.is_relative_to(out.resolve()) or not path.is_file() or not path.stat().st_size:
         return "encoded ISA image is missing, empty or outside the output directory"
-    if hashlib.sha256(path.read_bytes()).hexdigest() != record.get("image_sha256"):
+    if sha256_file(path) != record.get("image_sha256"):
         return "encoded ISA image differs from its declared SHA-256"
     return ""
 

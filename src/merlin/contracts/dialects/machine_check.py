@@ -33,6 +33,8 @@ def encode_word_stream(design, text: str) -> bytes:
         for name in ("machine.py", "machine.json"):
             (folder / name).write_text(files["dialect/isa/" + name])
         machine, ctx = _load_machine(folder / "machine.py")
+        if "stream_rules" not in machine.catalog or any(mode["width"] != 32 for mode in machine.catalog["instructions"]):
+            raise ValueError("expected a 32-bit ISA with declared instruction stream rules")
         try:
             module = Parser(ctx, text).parse_module()
             machine.verify_stream(module, machine.catalog)
