@@ -10,10 +10,10 @@ The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_
 
 Start here to exercise fusion and dispatch on an exported PyTorch workload. The functional tier follows the Gemmini experiment's pattern of grading a frozen compiler on public inputs and checking a second seed after the round. The generator needs PyTorch, TorchAO, model2MLIR, NumPy and `ml_dtypes`. Machine execution also needs the Penguin bindings described below. [Experiment preparation notebook](../../tutorials/02-experiment-prep.ipynb) · [Fusion and dispatch notebook](../../tutorials/04-fusion-and-dispatches.ipynb) · [Gemmini grader](../gemmini/experiments/compiler/grader/README.md)
 
-| Generated case | What the grader checks | MXU0 launches |
+| Generated case | What the grader checks | Reference MXU0 launches |
 | --- | --- | --- |
 | Basic product | Both public FP8 operands and all 1,024 BF16 result words | 1 |
-| Logical tail | The source pads a 7×17 activation and 17×11 logical weight. The compiled host code prepares the physical operands and returns a 7×11 crop. The grader checks the full device tile and all 77 logical words. | 1 |
+| Logical tail | The generator shortens M and K by one and halves N. The grader checks the padded device tile and the entire unpadded crop. The regression suite also exercises a 7×11 crop at K=17. | 1 |
 | Rounding boundary | Products in the orders `256, 1, -256` and `256, -256, 1` produce BF16 zero and one. | 1 |
 | Two products with a shared weight | The source selects rows from each product. Packing those activation rows preserves the output and order of accumulation. | 2 in source order, 1 by default |
 | Two products with distinct weights | The source has two different weight values in SSA. Reusing the first weight changes the independently computed result. | 2 by default |
@@ -33,13 +33,13 @@ python -m pytest -q "$trial/oot/tests/capsules" \
   -k 'declared_floating_matmul or quantized_tile or frontend_roundtrip or ordered_rounding_boundary or logical_floating_tail or captured_row'
 ```
 
-On the stock spec, `declared_workload` multiplies a 64×128 FP8 matrix by a 128×64 FP8 matrix. The generator compares all 4,096 FP32 output words from the PyTorch export and the imported MLIR with an independent reference that rounds to BF16 after each MAC and widens the final result. The capsule records this as a source-level check. The full-range inputs and the basic tile's BF16 halfway cases come from the MLSys Atlas probe. [Pinned numerical probe](https://github.com/ucb-bar/merlin/blob/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/examples/atlas/target/probe_native_numerics.py)
+On the stock spec, `declared_workload` multiplies a 64×128 FP8 matrix by a 128×64 FP8 matrix. The generator compares all 4,096 FP32 output words from the PyTorch export and the imported MLIR with an independent reference that rounds to BF16 after each MAC and widens the final result. The capsule records this as a source-level check. The seeded sampler shuffles the signed normal FP8 encodings from the declared exponent range. The original MLSys wide-exponent and BF16 halfway vectors remain regression fixtures. [Pinned numerical probe](https://github.com/ucb-bar/merlin/blob/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/examples/atlas/target/probe_native_numerics.py)
 
-When the reduction crosses a tile boundary, `test.json` records how many output words detect a reset accumulator and how many detect adding independently rounded panel results. For the stock four-panel case, these counts are 4,096 and 2,368. A zero count means that particular input cannot distinguish the schedules. The MLSys two-panel case exercises the same continuation requirement. [AT3 K accumulation](https://github.com/ucb-bar/merlin/tree/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/merlin/contract/capsules/atlas/isa/AT3_k_accumulation)
+When the reduction crosses a tile boundary, `test.json` records how many output words detect a reset accumulator and how many detect adding independently rounded panel results. A zero count means that particular input cannot distinguish the schedules. The MLSys two-panel case exercises the same continuation requirement. [AT3 K accumulation](https://github.com/ucb-bar/merlin/tree/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/merlin/contract/capsules/atlas/isa/AT3_k_accumulation)
 
 For a single returned projection with an exact tile width and reduction depth, discovery matches the ordered recurrence before dividing its independent rows into device tiles. A partial final window computes a full tile and returns only the live rows. The numerical case compares the captured source, host FP8 operands and concatenated tile output with an independent, unblocked golden. `index.json` lists each applicable row case and its directory. With the stock design the generated example has 33 output rows. A matching declared workload supplies its own height and seed.
 
-### Grade the five regression cases in Penguin
+### Grade the generated cases in Penguin
 
 The following commands prepare the inputs and an OOT starter, then grade the saved author kernel. They can also grade another generated compiler by substituting its repository for `"$trial/starter"`. Use fresh output directories.
 
@@ -55,6 +55,8 @@ cp "$atlas/experiments/mxu0_standalone.py" "$trial/starter/tools/mapping.py"
 merlin oot atlas-capsule "$trial/starter" --capsule "$public" --out "$trial/public" --verdict
 merlin oot atlas-capsule "$trial/starter" --capsule "$held" --out "$trial/held" --verdict
 ```
+
+General grading accepts any supported row plan that preserves the source bindings, numerical results and device contract. Add `--check-policy` to the grading command to test the reference launch counts, including one packed launch for shared weights. Receipts report the observed launches, tile input and output bytes, instructions, model cycles and unit utilization. The byte counts describe the tile interface. They do not measure internal DMA traffic.
 
 To inspect a compilation on its own, run the standard compiler command. Its stage record points to the selected tile graph, verified ISA stream, and encoded instruction image. The Atlas grader independently re-encodes the ISA from the spec and compares the bytes before starting Penguin.
 

@@ -55,6 +55,8 @@ class _TileRowFunctions(InterpreterFunctions):
     def concat(self, interpreter, op, args):
         if op.dim.value.data != 0:
             raise ValueError("expected row concatenation")
+        if isinstance(args[0], tuple):
+            return (tuple(row for part in args for row in part),)
         return (b"".join(args),)
 
 
@@ -66,6 +68,21 @@ def evaluate_rows(program, args, tile_functions):
     intr.register_implementations(_TileRowFunctions())
     function, = program.ops
     return intr.call_op(function.sym_name.data, args)[0]
+
+
+def row_bindings(program, tile_op):
+    """Track each output row's activation and ordered weight rows independently of its values."""
+    @register_impls
+    class Bindings(InterpreterFunctions):
+        @impl(tile_op)
+        def product(self, interpreter, op, args):
+            activations, weights = args
+            return (tuple((row, weights) for row in activations),)
+
+    function, = program.ops
+    tags = tuple(tuple((index, row) for row in range(arg.type.get_shape()[0]))
+                 for index, arg in enumerate(function.args))
+    return evaluate_rows(program, tags, Bindings())
 
 
 def tile_row_experiment(design, mapping_name: str, directory: Path, source_path: Path | None = None, inputs=None):

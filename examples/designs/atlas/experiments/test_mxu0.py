@@ -190,7 +190,7 @@ def test_grade_captured_workloads(tmp_path):
     shutil.copyfile(Path(__file__).with_name("mxu0_standalone.py"), repo / "tools/mapping.py")
     suite = tmp_path / "workloads"
     manifest = prepare(suite, seed=19, split=9, tail_mnk=(7, 11, 17))
-    result = grade(repo, suite, tmp_path / "grade", sandbox=False)
+    result = grade(repo, suite, tmp_path / "grade", sandbox=False, check_policy=True)
     assert result["checked_words"] == 4 * 1024 + 7 * 11
     tail = result["cases"]["tail"]
     assert tail["logical_mnk"] == [7, 11, 17] and tail["checked_words"] == 77 and tail["launches"] == 1
@@ -234,8 +234,13 @@ def test_grade_captured_workloads(tmp_path):
     # This compiler produces the right result while ignoring the requested dispatch choice.
     driver.write_text("import sys\nfrom original_driver import main\n"
                       "sys.argv.extend(['--row-policy', 'source'])\nmain()\n")
+    normal = grade(repo, suite / "shared", tmp_path / "legal-source", sandbox=False)
+    run = normal["executions"]["default"]
+    assert run["launches"] == 2
+    assert run["tile_input_bytes"] == run["tile_output_bytes"] == 4096
+    assert all(r["utilization"]["Matrix0"] > 0 for r in run["runs"])
     with pytest.raises(ValueError, match="pack: expected 1 MXU0 launches, observed 2"):
-        grade(repo, suite / "shared", tmp_path / "always-source", sandbox=False)
+        grade(repo, suite / "shared", tmp_path / "always-source", sandbox=False, check_policy=True)
 
     del manifest["cases"]["tail"]
     (suite / "suite.json").write_text(json.dumps(manifest))

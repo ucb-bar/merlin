@@ -725,6 +725,7 @@ def register(commands) -> None:
     capsule.add_argument("--capsule", type=Path, help="default: $MERLIN_ATLAS_CAPSULE")
     capsule.add_argument("--out", type=Path, help="fresh output directory")
     capsule.add_argument("--sandbox", action="store_true")
+    capsule.add_argument("--check-policy", action="store_true", help="also enforce the reference row packing schedule")
     capsule.add_argument("--verdict", action="store_true")
     from merlin.oot.grading.atlas_capsule import cli as grade_atlas
     capsule.set_defaults(func=grade_atlas)

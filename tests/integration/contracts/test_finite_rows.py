@@ -133,3 +133,28 @@ def test_finite_family_tracks_rectangular_geometry_and_applicability(design, tmp
     ):
         for key in ("lhs_fp8", "rhs_fp8"):
             assert not np.array_equal(public[key], held[key])
+
+
+def test_row_bindings_reject_weight_substitution_even_for_identical_bytes(row_cases):
+    from xdsl.dialects import tensor
+    from xdsl.parser import Parser
+
+    from merlin.contracts.dialects.tile_runner import load_tile_dialect
+    from merlin.testgen.eqsat.rows import evaluate_rows, row_bindings
+
+    folder = row_cases[False]
+    tile, ctx = load_tile_dialect(folder / "choices/tile.py", (tensor.Tensor,))
+    source = Parser(ctx, (folder / "tiles.mlir").read_text()).parse_module()
+    wrong = source.clone()
+    product = tile.Tile_mxu0_matmul
+    first, second = (op for op in wrong.walk() if isinstance(op, product))
+    second.operands[1] = first.operands[1]
+    wrong.verify()
+    (function,) = source.ops
+    args = tuple(
+        np.zeros(arg.type.get_shape(), np.uint8).tobytes() for arg in function.args
+    )
+    assert evaluate_rows(source, args, tile.TileFunctions()) == evaluate_rows(
+        wrong, args, tile.TileFunctions()
+    )
+    assert row_bindings(source, product) != row_bindings(wrong, product)
