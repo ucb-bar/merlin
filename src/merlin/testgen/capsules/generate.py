@@ -40,6 +40,28 @@ def _program(design, root, folder, origin, store):
             "program_sha256": sha256_text(source), "proof_links": len(links)}
     if projections := projection_evidence(design, module, report, folder, store):
         case["projections"] = projections
+    if plans := report.get("conditional_row_tiles"):
+        from merlin.testgen.quantization.row_tiles import (
+            freeze_row_tiles,
+            replay_row_tiles,
+        )
+
+        samples = []
+        for i, plan in enumerate(plans):
+            if origin["kind"] == "torchao_float_row_tiles" and origin["mapping"] == plan["mapping"]:
+                sample = folder
+                if (sample / "tiles.mlir").read_text() != plan["tile_program"]:
+                    raise ValueError("recorded tile program differs from the discovered row tiling")
+                numerical = {"status": "replayed", "checked_words": replay_row_tiles(sample)}
+            else:
+                sample = folder / f"row-tiles-{i}"
+                sample.mkdir()
+                shutil.copyfile(folder / "program.mlir", sample / "program.mlir")
+                numerical = freeze_row_tiles(design, module, plan, sample)
+            if numerical["status"] == "replayed":
+                numerical["tensors_sha256"] = sha256_file(sample / "tensors.npz")
+            samples.append({**numerical, "mapping": plan["mapping"], "directory": sample.relative_to(folder).as_posix()})
+        case["row_tiles"] = samples
     return case
 
 
@@ -166,6 +188,18 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
                     capture_rows(design, mapping, rows, shared_weights=shared)
                     inputs.append((rows, {"kind": "torchao_float_rows", "mapping": mapping,
                                           "shared_weights": shared}))
+            if recipe["transpose_weights"]:
+                from merlin.testgen.quantization.row_tiles import capture_row_tiles
+
+                m, n, k = recipe["tile_mnk"]
+                shapes = {(case["m"], case["seed"]) for case in design.application.get("matmuls", ())
+                          if case["mapping"] == mapping and case["n"] == n and case["k"] == k and case["m"] > m}
+                # One extra row discriminates correct tail selection when no declared workload covers this rule.
+                for rows, seed in sorted(shapes or {(m + 1, 0)}):
+                    folder = root / "row-tiles" / mapping / f"{rows}-{seed}"
+                    capture_row_tiles(design, mapping, folder, seed=seed, rows=rows)
+                    inputs.append((folder, {"kind": "torchao_float_row_tiles", "mapping": mapping,
+                                            "logical_mnk": [rows, n, k], "seed": seed}))
         if numerical["grids"]:
             from merlin.testgen.capsules.padding import capture_padded
             folder = root / "convolutions" / mapping

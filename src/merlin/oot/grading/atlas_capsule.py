@@ -353,7 +353,8 @@ def _grade_case(repo, capsule, out, sandbox, design, spec, *, require_host=False
         inputs, fp8, expected = read_row_tiles(capsule, recipe)
         report = discover(spec, (capsule / "program.mlir").read_text())
         plans = [p for p in report.get("conditional_row_tiles", ()) if p["mapping"] == mapping]
-        if (len(plans) != 1 or plans[0]["source_arguments"] != [0, 1]
+        metadata = json.loads((capsule / "row-tiles.json").read_text())
+        if (len(plans) != 1 or plans[0]["source_arguments"] != metadata.get("source_arguments", [0, 1])
                 or plans[0]["logical_mnk"][:2] != list(expected.shape)):
             raise ValueError("source does not describe the expected row-tiled projection")
         return _run_row_policies(repo, capsule, out, sandbox, design, spec, plans[0], inputs, fp8, expected,

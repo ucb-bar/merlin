@@ -80,3 +80,26 @@ def test_refuse_row_tiling_when_the_last_term_reuses_an_earlier_activation(proje
     columns[31].properties["static_offsets"] = columns[30].static_offsets
     module.verify()
     assert not discover(design, module).get("conditional_row_tiles")
+
+
+def test_supplied_source_gets_a_portable_capsule_with_its_actual_argument_bindings(
+    projection, tmp_path
+):
+    from merlin.testgen.quantization.row_tiles import freeze_row_tiles, replay_row_tiles
+
+    design, source = projection
+    module = ir.parse((source / "program.mlir").read_text())
+    func = ir.entry_function(module)
+    block = func.body.block
+    weights = block.args[1]
+    weights.replace_all_uses_with(block.insert_arg(weights.type, 0))
+    block.erase_arg(weights)
+    func.update_function_type()
+    (plan,) = discover(design, module)["conditional_row_tiles"]
+    assert plan["source_arguments"] == [1, 0]
+    (tmp_path / "program.mlir").write_text(ir.print_generic(module))
+    assert freeze_row_tiles(design, module, plan, tmp_path) == {
+        "status": "replayed",
+        "checked_words": 2048,
+    }
+    assert replay_row_tiles(tmp_path) == 2048

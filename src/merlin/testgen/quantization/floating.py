@@ -39,10 +39,10 @@ def _model(recipe):
     return OrderedProduct()
 
 
-def _inputs(recipe, seed=11):
+def _inputs(recipe, seed=11, *, mnk=None):
     import numpy as np
 
-    m, n, k = recipe["tile_mnk"]
+    m, n, k = recipe["tile_mnk"] if mnk is None else mnk
     threshold = np.float32(recipe["flush_below"])
     lo, hi = np.nextafter(threshold, np.float32(0)), np.nextafter(threshold, np.float32(1))
     values = np.array([0., -0., lo, threshold, hi, -lo, -threshold, -hi,

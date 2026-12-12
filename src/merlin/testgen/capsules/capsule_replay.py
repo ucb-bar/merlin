@@ -158,6 +158,19 @@ def test_captured_floating_words(case):
     assert sha256_text(proof) == case["origin"]["captured_words_proof"]
 
 
+@pytest.mark.parametrize(("case", "sample"), [
+    pytest.param(case, sample, id=f"{case['directory']}/{sample['mapping']}")
+    for case in INDEX["programs"] for sample in case.get("row_tiles", ()) if sample["status"] == "replayed"
+])
+def test_captured_row_tiles(case, sample):
+    from merlin.testgen.quantization.row_tiles import replay_row_tiles
+
+    folder = ROOT / case["directory"] / sample["directory"]
+    assert sha256_file(folder / "program.mlir") == case["program_sha256"]
+    assert sha256_file(folder / "tensors.npz") == sample["tensors_sha256"]
+    assert replay_row_tiles(folder) == sample["checked_words"]
+
+
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if "rounding_boundary" in c["origin"]],
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_ordered_rounding_boundary(case):
