@@ -24,6 +24,41 @@ Open `forward/dispatch-search.json`. Each **alternative** records the covered op
 
 Merlin derives the legal alternatives in [core discovery](../src/merlin/compiler/discovery/). The [global transformation library](../lib/transformations/global-opt/) can materialize guarded rewrites selected by an agent. The placement and comparison logic lives in `src/merlin/compiler/placement/`. The OOT compiler implements the physical schedule and the ABI.
 
+## Replay a virtual dispatch on a generated capsule
+
+For an ordered FP8 product, `merlin design capsules` also writes a
+`dispatch-search.json` and a `selected-plan.json` beside the captured MLIR.
+The plan uses `placement.execution = "virtual"`. Its program key binds the
+SSA, design, operand types, shapes and bytes. The golden is used only to check
+the result after selection. With the exported Atlas spec and generated OOT
+from tutorial 02, replay the single-tile matmul → bias → ReLU case:
+
+```sh
+capsules="$oot/tests/capsules"
+case_dir=$(jq -r '.programs[] | select(.origin.form == "ordered_bias_relu" and .origin.geometry == "tile") | .directory' "$capsules/index.json")
+case_dir="$capsules/$case_dir"
+merlin design candidates "$spec" "$case_dir/program.mlir" \
+  --virtual-inputs "$case_dir/tensors.npz" --plan "$case_dir/selected-plan.json" \
+  > "$TMPDIR/atlas-dispatch-replay.json"
+jq '{checked_values, golden_exact, regions: .search.virtual_regions_executed, status: .search.status}' \
+  "$TMPDIR/atlas-dispatch-replay.json"
+```
+
+Omit `--plan` to select the deterministic baseline. As in tutorial 04, each
+entry in `components[].options` lists the alternative IDs of one cover.
+To replay a different cover, substitute its IDs under the matching key in
+`placement.automatic.selections`. For this capsule the three sites are the
+completed product, column bias and ReLU. The baseline materializes the two
+BF16 intermediates. Fused regions run their stages together on the virtual
+tile. The reference interpreter executes operations assigned to the host.
+
+The virtual matrix path checks the finite operand domain, accumulator slots,
+staging capacity and vector register bindings. Composed vector replay currently
+requires one full output tile and supports multiple K panels. Physical
+dispatch additionally needs an executable interface contract and evidence for
+register allocation, banks, synchronization and DMA. The ordinary device
+candidate report retains those conditions.
+
 ## Run measurements
 
 The [fusion and dispatches notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb) checks fusion legality and plan replay. Its optional measurement cell prepares the [integration test adapter](../tests/fixtures/oot/measure_dispatch.py) for a paired run. To use your own timing adapter, point the CLI at its executable.

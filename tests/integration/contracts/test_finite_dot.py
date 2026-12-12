@@ -276,6 +276,84 @@ def test_bias_and_relu_must_follow_the_final_panel(products, form, move, column,
             assert actual[0, column] == wrong != expected
 
 
+def test_selected_virtual_dispatch_covers_and_replay(products):
+    import json
+
+    import numpy as np
+
+    from merlin.compiler.pipeline import selected_plan
+    from merlin.compiler.placement import PlacementError, place
+    from merlin.testgen.support.virtual_dispatch import replay
+
+    design, root, cases = products
+    case, = (c for c in cases if c["form"] == "ordered_bias_relu" and c["geometry"] == "tile")
+    folder = root / case["directory"]
+    source = (folder / "program.mlir").read_text()
+    search = json.loads((folder / "dispatch-search.json").read_text())
+    pin = json.loads((folder / "selected-plan.json").read_text())
+    with np.load(folder / "tensors.npz") as tensors:
+        inputs = [tensors[f"arg{i}"] for i in range(3)]
+        golden = tensors["out0"].view(np.uint32)
+    component, = search["components"]
+    assert component["complete_for_candidates"] and len(component["sites"]) == 3
+    alternatives = {a["id"]: a for a in search["alternatives"]}
+    cuts = set()
+    for ids in component["options"].values():
+        request = selected_plan(pin, [dict(search, selected=ids)])
+        checked, _, actual = replay(design, source, inputs, request)
+        assert checked["status"] == "replayed" and checked["selected"] == ids
+        np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
+        rows = sorted((alternatives[i] for i in ids), key=lambda r: r["ops"][0])
+        assert checked["virtual_regions_executed"] == sum(r["unit"] != "host" for r in rows)
+        if all(r["unit"] == design.name for r in rows):
+            cuts.add(tuple(tuple(r["signature"]["parameters"]["stages"]) for r in rows))
+    assert cuts == {
+        (("product", "bias", "relu"),), (("product",), ("bias", "relu")),
+        (("product", "bias"), ("relu",)), (("product",), ("bias",), ("relu",)),
+    }
+    with pytest.raises(PlacementError, match="concrete inputs"):
+        place(source, [design], pin["placement"])
+    bad = selected_plan(pin, [dict(search, selected=[search["selected"][0]] * 3)])
+    with pytest.raises(PlacementError, match="overlapping"):
+        replay(design, source, inputs, bad)
+    inputs[0][0, 0] = 1  # A subnormal byte falls outside the virtual product contract.
+    with pytest.raises(PlacementError, match="matching pinned program"):
+        replay(design, source, inputs, pin)
+    new = place(source, [design], {"execution": "virtual", "automatic": {}}, virtual_inputs=inputs)
+    assert not new.regions and "finite normals" in new.search["refusals"][0]["reason"]
+
+
+@pytest.mark.parametrize("restrict", ["add", "storage"])
+def test_virtual_dispatch_retains_the_product_when_the_exit_is_unavailable(products, restrict):
+    import numpy as np
+
+    from merlin.compiler.placement import PlacementError
+    from merlin.testgen.support.virtual_dispatch import replay
+
+    original, root, cases = products
+    design = deepcopy(original)
+    case, = (c for c in cases if c["form"] == "ordered_bias_relu" and c["geometry"] == "tile")
+    folder = root / case["directory"]
+    source = (folder / "program.mlir").read_text()
+    if restrict == "add":
+        lane = next(b for b in design.software["vector_bindings"] if b["operation"] == "add")
+        op = next(op for op in design.isa["instructions"] if op["id"] == lane["instruction"])
+        op["compiler_use"] = {"policy": "forbidden", "reason": "vector addition unavailable"}
+    else:
+        mapping = case["mapping"]
+        memory = design.software["mappings"][mapping]["operand_storage"]
+        design.software["memories"][memory].update(banks=1, bytes=design.tile_storage(mapping)["bytes"][memory])
+    with np.load(folder / "tensors.npz") as tensors:
+        inputs = [tensors[f"arg{i}"] for i in range(3)]
+        with pytest.raises(PlacementError, match="matching pinned program"):
+            replay(design, source, inputs, folder / "selected-plan.json")
+        search, _, actual = replay(design, source, inputs)
+        np.testing.assert_array_equal(actual.view(np.uint32), tensors["out0"].view(np.uint32))
+    assert search["refusals"]
+    assert [r["signature"]["parameters"]["stages"] for r in search["alternatives"]
+            if r["unit"] != "host"] == [["product"]]
+
+
 def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     pytest.importorskip("m2m")
     pytest.importorskip("ml_dtypes")

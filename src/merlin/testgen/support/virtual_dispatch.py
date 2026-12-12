@@ -61,6 +61,7 @@ def replay(design, text, inputs, plan=None):
     for i, op in enumerate(ops):
         if op.name == "func.return":
             output, = op.operands
+            placed.search["virtual_regions_executed"] = len(ends)
             return placed.search, selected_plan(plan, [placed.search]), env[id(output)]
         if i in ends:
             region = ends[i]

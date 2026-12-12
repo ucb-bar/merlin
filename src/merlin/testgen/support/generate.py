@@ -183,6 +183,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         _write(folder / "selected-plan.json", selected)
         row["virtual_plan"] = "selected-plan.json"
         space["virtual_dispatch"] = {"search": "dispatch-search.json", "plan": row["virtual_plan"],
+                                     "virtual_regions_executed": search["virtual_regions_executed"],
                                      "program_key": search["program_key"], "golden_exact": True}
     _write(folder / "placement.json", space)
     np.savez(

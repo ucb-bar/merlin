@@ -103,7 +103,10 @@ def register(subparsers):
     candidates.add_argument("spec", type=Path)
     candidates.add_argument("program", type=Path)
     candidates.add_argument("--limit", type=int, default=256)
-    candidates.add_argument("--proof-out", type=Path, help="write the graphs, instantiated Lean proofs and candidate index")
+    mode = candidates.add_mutually_exclusive_group()
+    mode.add_argument("--proof-out", type=Path, help="write the graphs, instantiated Lean proofs and candidate index")
+    mode.add_argument("--virtual-inputs", type=Path, help="select and check virtual regions using capsule tensors.npz")
+    candidates.add_argument("--plan", type=Path, help="replay a virtual placement plan on the same capsule inputs")
     candidates.add_argument("--lean-project", type=Path, help="kernel-check the emitted certificates")
     candidates.add_argument("--lake", default="lake")
     candidates.set_defaults(func=_checked(_candidates))
@@ -284,7 +287,28 @@ def _capsules(args):
 def _candidates(args):
     from merlin.compiler.discovery import discover
     design, source = load_design(args.spec), args.program.read_text()
-    if args.proof_out:
+    if args.plan and not args.virtual_inputs:
+        raise ValueError("--plan requires --virtual-inputs")
+    if args.virtual_inputs:
+        import numpy as np
+
+        from merlin.testgen.support.virtual_dispatch import replay
+
+        if args.lean_project:
+            raise ValueError("--lean-project requires --proof-out")
+        plan = args.plan or {"schema": "merlin.plan", "placement": {
+            "execution": "virtual", "automatic": {"limit": args.limit}}}
+        with np.load(args.virtual_inputs, allow_pickle=False) as data:
+            keys = [f"arg{i}" for i in range(len(data.files) - 1)]
+            if set(data.files) != {*keys, "out0"}:
+                raise ValueError("expected consecutive capsule arguments arg0, arg1, ... and one out0 golden")
+            arguments = [data[key] for key in keys]
+            search, pin, output = replay(design, source, arguments, plan)
+            golden = data["out0"]
+            if output.shape != golden.shape or output.dtype != golden.dtype or output.tobytes() != golden.tobytes():
+                raise ValueError("virtual dispatch output differs from the capsule golden")
+        result = {"search": search, "selected_plan": pin, "golden_exact": True, "checked_values": output.size}
+    elif args.proof_out:
         from merlin.testgen.capsules.proofs import write_program_evidence
         result = write_program_evidence(design, source, args.limit, args.proof_out, args.lean_project, args.lake)
     else:

@@ -48,6 +48,18 @@ def _members(ops, root, previous, arguments):
     return [i for i, op in enumerate(ops) if op in members]
 
 
+def _intervals(stages, dispatches):
+    """Translate the admitted materialization cuts into intervals of dependent stages."""
+    intervals = set()
+    for dispatch in dispatches:
+        start = 0
+        for end, (stage, _) in enumerate(stages, 1):
+            if end == len(stages) or dispatch in ("separate", f"materialize_{stage}"):
+                intervals.add((start, end))
+                start = end
+    return sorted(intervals)
+
+
 def virtual_regions(design, module, inputs):
     """Build placement alternatives for complete ordered products and their matched BF16 exits."""
     block = ir.entry_function(module).body.block
@@ -79,20 +91,14 @@ def virtual_regions(design, module, inputs):
         if not all(segments):
             refusals.append({"mapping": mapping, "reason": "stage has effects or an escaping intermediate"})
             continue
-        # Only cut a producer when its result can be materialized and reloaded.
-        # The composed contract checks compatibility at both stage boundaries.
-        separate = "separate" in matrix.get("dispatches", ())
-        for start in range(len(stages)):
-            for stop in range(start + 1, len(stages) + 1):
-                if not separate and (start or stop != len(stages)):
-                    continue
-                names, roots = zip(*stages[start:stop], strict=True)
-                for block_shape in matrix["blocks"] if start == 0 else [None]:
-                    regions.append({
-                        "execution": "virtual", "mapping": mapping, "exit": names[-1],
-                        "requirements": matrix["requirements"],
-                        "roots": list(roots), "ops": sorted(i for group in segments[start:stop] for i in group),
-                        "parameters": {"stages": list(names), "block": block_shape},
-                        "matrix": matrix, "input_root": stages[start-1][1] if start else None,
-                    })
+        for start, stop in _intervals(stages, matrix.get("dispatches", [None])):
+            names, roots = zip(*stages[start:stop], strict=True)
+            members = sorted(i for group in segments[start:stop] for i in group)
+            for block_shape in matrix["blocks"] if start == 0 else [None]:
+                regions.append({
+                    "execution": "virtual", "mapping": mapping, "exit": names[-1],
+                    "requirements": matrix["requirements"], "roots": list(roots), "ops": members,
+                    "parameters": {"stages": list(names), "block": block_shape},
+                    "matrix": matrix, "input_root": stages[start-1][1] if start else None,
+                })
     return {"regions": regions, "refusals": refusals}
