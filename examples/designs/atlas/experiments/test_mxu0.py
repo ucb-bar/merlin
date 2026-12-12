@@ -151,10 +151,11 @@ def test_grade_captured_workloads(tmp_path):
     import json
     import shutil
 
-    from merlin.oot import designs
-    from merlin.oot.grading.atlas_capsule import grade
     from mxu0_loop import SPEC, create_starter
     from mxu0_suite import prepare
+
+    from merlin.oot import designs
+    from merlin.oot.grading.atlas_capsule import grade
 
     if not designs.env("MERLIN_PENGUIN_MODEL", SPEC.parent):
         pytest.skip("set the pinned Penguin bindings to execute captured row plans")

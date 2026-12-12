@@ -109,6 +109,7 @@ def program_proofs(design, module, report, directory, store):
 def write_program_evidence(design, source, limit, out, lean_project, lake):
     """Emit ordinary discovery's evidence for a supplied program without running a workload search."""
     from tempfile import TemporaryDirectory
+
     from merlin.common.digest import sha256_text, write_pretty_json
     from merlin.compiler.discovery import discover
     from merlin.compiler.frontend import ir

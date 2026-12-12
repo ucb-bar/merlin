@@ -13,7 +13,11 @@ def main():
     install()
     from atlas_mlir.conversion import input_to_tile, tile_to_isa
     from mapping import lower
-    from merlin.compiler.discovery.finite_projection import operand_program, result_bindings
+
+    from merlin.compiler.discovery.finite_projection import (
+        operand_program,
+        result_bindings,
+    )
     from merlin.compiler.frontend import ir
 
     parser = argparse.ArgumentParser()

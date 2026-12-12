@@ -7,8 +7,8 @@ from .dispatch_proof import dispatch_evidence
 from .finite_dot import finite_dot_candidates
 from .finite_projection import finite_slice_plans
 from .finite_rows import finite_row_plans
-from .readout_chain import readout_witness
 from .padded_dot import padded_candidates
+from .readout_chain import readout_witness
 from .residency import grouped_product_regions
 from .tile_rows import row_candidates
 

@@ -1,8 +1,8 @@
 """Build replayable OOT test capsules from design arithmetic and program candidates."""
 
 import json
-from pathlib import Path
 import shutil
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
@@ -10,9 +10,8 @@ from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.repository.manifest import load as load_oot
-
-from merlin.testgen.capsules.proofs import ProofStore, program_proofs
 from merlin.testgen.capsules.finite_projections import projection_evidence
+from merlin.testgen.capsules.proofs import ProofStore, program_proofs
 
 
 def _program(design, root, folder, origin, store):

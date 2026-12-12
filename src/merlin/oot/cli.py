@@ -25,7 +25,13 @@ from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
 from merlin.oot.grading import versions as grading_versions
 from merlin.oot.repository import layout, scaffold, versions
-from merlin.oot.repository.manifest import ENCODED_ISA, FLAVORS, INPUTS, OUTPUT, PREPARED
+from merlin.oot.repository.manifest import (
+    ENCODED_ISA,
+    FLAVORS,
+    INPUTS,
+    OUTPUT,
+    PREPARED,
+)
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip

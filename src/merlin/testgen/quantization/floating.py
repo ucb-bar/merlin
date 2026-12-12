@@ -69,6 +69,7 @@ def check_bf16_result(exported, module, inputs, expected):
     """Verify one BF16 output from both the PyTorch export and its imported MLIR."""
     import numpy as np
     import torch
+
     from merlin.verification.reference import evaluate
 
     args = tuple(torch.from_numpy(array) for array in inputs)
@@ -82,8 +83,9 @@ def replay(directory):
     """Compare framework, executed frontend IR and generated virtual tile against stored bytes."""
     import numpy as np
     import torch
-    from merlin.verification.reference import evaluate, parse
+
     from merlin.verification.ordered_fp8 import ordered_bf16_words
+    from merlin.verification.reference import evaluate, parse
 
     directory = Path(directory)
     recipe = json.loads((directory / "recipe.json").read_text())
@@ -132,6 +134,7 @@ def capture(design, mapping, directory, *, logical_inputs=None, seed=11):
     import numpy as np
     import torch
     from m2m import convert
+
     from merlin.verification.ordered_fp8 import ordered_bf16_words
 
     directory = Path(directory)

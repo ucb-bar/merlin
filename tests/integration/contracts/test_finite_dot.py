@@ -24,9 +24,10 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     graph = finite_dot_graph(design, module, candidate)
     assert '"equivalence.class"' in graph and "merlin.requires" in graph
     assert ir.print_generic(module) == ir.print_generic(ir.parse(text))
-    from merlin.compiler.discovery.finite_projection import result_bindings
     from xdsl.dialects import func
     from xdsl.rewriter import Rewriter
+
+    from merlin.compiler.discovery.finite_projection import result_bindings
 
     assert result_bindings(module, candidate) == ["lhs_fp8", "rhs_fp8", "result_bf16"]
     function = ir.entry_function(module)
