@@ -7,8 +7,8 @@ from merlin.compiler.frontend import ir
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
 
-def _row_ranges(concat, is_product, tile_mnk):
-    """Require two full-width row selections, two independent tiles and an identical RHS."""
+def selected_product_rows(concat, is_product, tile_mnk):
+    """Return the two distinct producers and their ordered full-width row selections."""
     if concat.dim.value.data != 0 or len(concat.inputs) != 2:
         return None
     m, n, _ = tile_mnk
@@ -33,10 +33,9 @@ def _row_ranges(concat, is_product, tile_mnk):
             return None
         ranges.append((offsets[0], sizes[0]))
         products.append(dot)
-    if (products[0] is products[1] or products[0].operands[1] is not products[1].operands[1]
-            or sum(size for _, size in ranges) != m):
+    if products[0] is products[1] or sum(size for _, size in ranges) != m:
         return None
-    return ranges
+    return products, ranges
 
 
 def row_packing_matches(module, is_product, tile_mnk):
@@ -49,8 +48,13 @@ def row_packing_matches(module, is_product, tile_mnk):
     if any(not isinstance(op, (tensor.ExtractSliceOp, tensor.ConcatOp, func.ReturnOp))
            and not is_product(op) for op in operations):
         return []
-    return [(op, ranges) for op in operations if isinstance(op, tensor.ConcatOp)
-            and (ranges := _row_ranges(op, is_product, tile_mnk)) is not None]
+    matches = []
+    for op in operations:
+        if isinstance(op, tensor.ConcatOp) and (selection := selected_product_rows(op, is_product, tile_mnk)):
+            (left, right), ranges = selection
+            if left.operands[1] is right.operands[1]:
+                matches.append((op, ranges))
+    return matches
 
 
 def product_metadata_supported(op):

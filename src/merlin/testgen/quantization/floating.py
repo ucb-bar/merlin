@@ -19,8 +19,7 @@ def _model(recipe):
             normal_or_zero = torch.where(finite.abs() < recipe["flush_below"], finite * 0., finite)
             return to_fp8_saturated(normal_or_zero, torch.float8_e4m3fn)
 
-        def forward(self, lhs, rhs):
-            a, b = self.quantize(lhs), self.quantize(rhs)
+        def product(self, a, b):
             x, w = a.float(), b.float()
             if not recipe["transpose_weights"]:
                 w = w.transpose(0, 1)
@@ -30,12 +29,16 @@ def _model(recipe):
                 # A pair of four-significand-bit E4M3 operands has an exact BF16 product.
                 product = x[:, i:i+1] * w[:, i:i+1].transpose(0, 1)
                 acc = (acc.float() + product).to(torch.bfloat16)
-            return a, b, acc
+            return acc
+
+        def forward(self, lhs, rhs):
+            a, b = self.quantize(lhs), self.quantize(rhs)
+            return a, b, self.product(a, b)
 
     return OrderedProduct()
 
 
-def _inputs(recipe):
+def _inputs(recipe, seed=11):
     import numpy as np
 
     m, n, k = recipe["tile_mnk"]
@@ -43,7 +46,7 @@ def _inputs(recipe):
     lo, hi = np.nextafter(threshold, np.float32(0)), np.nextafter(threshold, np.float32(1))
     values = np.array([0., -0., lo, threshold, hi, -lo, -threshold, -hi,
                        1.0625, -1.1875, 16., -16., 300., -320., .125, .5, -.25], np.float32)
-    rng = np.random.default_rng(11)
+    rng = np.random.default_rng(seed)
     def operand(shape):
         data = rng.choice(values, size=shape)
         data.flat[:min(data.size, len(values))] = values[:data.size]

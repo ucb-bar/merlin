@@ -1,0 +1,66 @@
+import json
+from pathlib import Path
+
+import pytest
+from xdsl.dialects import func
+from xdsl.rewriter import Rewriter
+
+from merlin.compiler.discovery import discover
+from merlin.compiler.frontend import ir
+from merlin.contracts import load_design
+from merlin.testgen.quantization.row_pair import capture_rows, replay_rows
+
+
+@pytest.fixture(scope="module")
+def design():
+    pytest.importorskip("m2m")
+    pytest.importorskip("torchao.float8.float8_utils")
+    pytest.importorskip("ml_dtypes")
+    return load_design(
+        Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    )
+
+
+@pytest.fixture(scope="module")
+def row_cases(design, tmp_path_factory):
+    root = tmp_path_factory.mktemp("rows")
+    cases = {True: root / "shared", False: root / "distinct"}
+    for shared, directory in cases.items():
+        capture_rows(
+            design, "mxu0_matmul", directory, shared_weights=shared, seed=47, split=7
+        )
+    return cases
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "distinct"])
+def test_dispatch_choices_follow_captured_weight_identity(row_cases, design, shared):
+    directory = row_cases[shared]
+    report = json.loads((directory / "candidates.json").read_text())
+    dots = report["conditional_candidates"]
+    (plan,) = report["conditional_row_plans"]
+    assert len(dots) == 2
+    assert plan["status"] == "conditional" and plan["requirements"]
+    assert plan["source_roots"] == [dot["root"] for dot in dots]
+    assert plan["row_ranges"] == [[25, 7], [0, 25]]
+    assert (dots[0]["operand_ops"][1] == dots[1]["operand_ops"][1]) == shared
+    assert plan["alternatives"] == (["source", "pack"] if shared else ["source"])
+    assert plan["source_arguments"] == ([0, 2, 1] if shared else [0, 2, 1, 3])
+    # Reparse the emitted tiles through normal discovery, including the singleton-weight guard.
+    projected = discover(design, (directory / "tiles.mlir").read_text())
+    assert bool(projected.get("rewrite_candidates")) == shared
+    replay_rows(directory)
+
+
+def test_additional_public_result_keeps_dots_but_prevents_single_result_plan(
+    row_cases, design
+):
+    directory = row_cases[True]
+    module = ir.parse((directory / "program.mlir").read_text())
+    function = ir.entry_function(module)
+    ret = function.body.block.last_op
+    first_slice = ret.arguments[0].owner.inputs[0].owner
+    Rewriter.replace_op(ret, func.ReturnOp(ret.arguments[0], first_slice.source))
+    function.update_function_type()
+    report = discover(design, module)
+    assert len(report["conditional_candidates"]) == 2
+    assert "conditional_row_plans" not in report

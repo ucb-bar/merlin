@@ -5,6 +5,7 @@ from merlin.compiler.frontend import ir
 from .contraction import dispatch_candidates
 from .dispatch_proof import dispatch_evidence
 from .finite_dot import finite_dot_candidates
+from .finite_rows import finite_row_plans
 from .readout_chain import readout_witness
 from .padded_dot import padded_candidates
 from .residency import grouped_product_regions
@@ -28,6 +29,9 @@ def discover(design, text, *, limit=256, regions_only=False):
     finite = finite_dot_candidates(design, module)
     if finite:
         report["conditional_candidates"] = finite
+        plans = finite_row_plans(design, module, finite)
+        if plans:
+            report["conditional_row_plans"] = plans
     report["proof_obligations"] = {
         "dispatch": dispatch_evidence(design, module, report),
         "readouts": [{"region": i, "witness": witness} for i, region in enumerate(report["regions"])
