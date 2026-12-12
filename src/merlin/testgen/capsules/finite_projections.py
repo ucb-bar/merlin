@@ -1,11 +1,31 @@
 """Link host/device projections to their source dot witnesses and guarded row equations."""
 
+import json
 from pathlib import Path
 
 from merlin.common.digest import sha256_file
 from merlin.compiler.discovery.finite_projection import operand_program
 from merlin.compiler.frontend import ir
 from merlin.testgen.eqsat import generate
+
+
+def _row_choices(design, directory: Path, source: Path, plan: dict):
+    from merlin.testgen.quantization.row_pair import read_row_case
+
+    choices = directory / "choices"
+    if (directory / "rows.json").is_file() and (choices / "report.json").is_file():
+        case = read_row_case(directory)
+        if case["mapping"] == plan["mapping"]:
+            if (directory / "tiles.mlir").read_text() != source.read_text():
+                raise ValueError(
+                    "frozen row capsule differs from its discovered source projection"
+                )
+            return choices, json.loads((choices / "report.json").read_text())
+    choices = source.parent / "choices"
+    report = generate(
+        design, choices, mapping=plan["mapping"], program=source, rule="tile-rows"
+    )
+    return choices, report
 
 
 def projection_evidence(design, module, report, directory: Path, store) -> list[dict]:
@@ -34,38 +54,16 @@ def projection_evidence(design, module, report, directory: Path, store) -> list[
                 "dot_indices": [dot_indices[plan["mapping"], root] for root in roots],
             }
             if rows:
-                from merlin.testgen.quantization.row_pair import read_row_case
-
-                recorded = directory / "choices"
-                if (directory / "rows.json").is_file() and (
-                    recorded / "report.json"
-                ).is_file():
-                    import json
-
-                    case = read_row_case(directory)
-                    if (
-                        case["mapping"] != plan["mapping"]
-                        or (directory / "tiles.mlir").read_text() != source.read_text()
-                    ):
-                        raise ValueError(
-                            "frozen row capsule differs from its discovered source projection"
-                        )
-                    choices = recorded
-                    result = json.loads((choices / "report.json").read_text())
-                else:
-                    choices = folder / "choices"
-                    result = generate(
-                        design,
-                        choices,
-                        mapping=plan["mapping"],
-                        program=source,
-                        rule="tile-rows",
-                    )
+                choices, result = _row_choices(design, directory, source, plan)
                 files.extend((choices / "report.json", choices / "source.mlir"))
                 if "pack" in plan["alternatives"]:
-                    if result.get("alternatives") != [2, 1] or result.get(
-                        "row_ranges"
-                    ) != [plan["row_ranges"]]:
+                    ranges = [
+                        [list(pair) for pair in match]
+                        for match in result.get("row_ranges", ())
+                    ]
+                    if result.get("alternatives") != [2, 1] or ranges != [
+                        plan["row_ranges"]
+                    ]:
                         raise ValueError(
                             "row-packing evidence differs from the selected source ranges"
                         )
