@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -44,22 +45,33 @@ def test_raw_application_operands_cover_the_declared_domain():
         assert set(panel.view(np.uint8).ravel()) == set(range(8, 120)) | set(range(136, 248))
 
 
-def test_ordered_application_regenerates_dispatches_from_the_design(tmp_path):
-    import numpy as np
-
+@pytest.fixture(scope="module")
+def products(tmp_path_factory):
     pytest.importorskip("m2m.api")
     pytest.importorskip("ml_dtypes")
-    from merlin.compiler.discovery import discover
-    from merlin.testgen.quantization.floating import tiled_product
     from merlin.testgen.support import generate_support
-    from merlin.verification.design_reference import ordered_fp8
 
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
     application, = design.application["matmuls"]
     application.update(m=33, k=34, n=35, seed=57)
-    root = tmp_path / "support"
+    root = tmp_path_factory.mktemp("products") / "support"
+    report = generate_support(design, root)
+    assert all(o["status"] == "satisfied" for m in report["mappings"] for o in m["obligations"])
+    return design, root, report["cases"]
+
+
+def test_ordered_application_regenerates_dispatches_from_the_design(products):
+    import numpy as np
+
+    from merlin.compiler.discovery import discover
+    from merlin.testgen.quantization.floating import tiled_product
+    from merlin.verification.design_reference import ordered_fp8
+
+    original, root, cases = products
+    design = deepcopy(original)
+    application, = design.application["matmuls"]
     # This application crosses all three tile boundaries. A synthetic tail would duplicate it.
-    case, = generate_support(design, root)["cases"]
+    case, = (c for c in cases if c["form"] == "ordered")
     assert case["geometry"] == application["name"] and case["seed"] == 57
     folder = root / case["directory"]
     text = (folder / "program.mlir").read_text()
@@ -89,6 +101,70 @@ def test_ordered_application_regenerates_dispatches_from_the_design(tmp_path):
     op = next(op for op in design.isa["instructions"] if op["id"] == continuation)
     op["compiler_use"] = {"policy": "forbidden", "reason": "continuation unavailable"}
     assert "conditional_matrices" not in discover(design, text)
+
+
+def test_bf16_relu_clears_negative_zero_and_requires_the_lane(products):
+    import numpy as np
+    import torch
+
+    from merlin.compiler.discovery import discover
+
+    original, root, cases = products
+    case, = (c for c in cases if c["form"] == "bf16_relu")
+    folder = root / case["directory"]
+    with np.load(folder / "tensors.npz") as tensors:
+        x = torch.from_numpy(tensors["arg0"]).view(torch.bfloat16)
+        golden = tensors["out0"].view(np.uint32)
+    negative_zero = (x == 0) & torch.signbit(x)
+    assert negative_zero.any() and torch.signbit(x.relu()[negative_zero]).all()
+    assert set(golden.flat) == {0, 0x10000, 0x800000, 0x3f800000, 0x7f7f0000}
+    source = (folder / "program.mlir").read_text()
+    assert discover(original, source)["conditional_vectors"]
+    assert "conditional_vectors" not in discover(original, source.replace('"arith.addf"', '"arith.subf"'))
+    design = deepcopy(original)
+    design.software.pop("vector_bindings")
+    assert "conditional_vectors" not in discover(design, source)
+
+
+def test_relu_is_legal_only_after_the_full_reduction(products):
+    import ml_dtypes
+    import numpy as np
+
+    from merlin.compiler.discovery import discover
+    from merlin.testgen.quantization.floating import tiled_product
+    from merlin.verification.reference import evaluate
+
+    original, root, cases = products
+    activated = [c for c in cases if c["form"] == "ordered_relu"]
+    assert sorted(c["geometry"] for c in activated) == ["tile", "two_panels"]
+    design = deepcopy(original)
+    lane, = design.software.pop("vector_bindings")
+    for case in activated:
+        folder = root / case["directory"]
+        module = ir.parse((folder / "program.mlir").read_text())
+        assert "conditional_matrices" not in discover(design, module)
+        plan, = discover(original, module)["conditional_matrices"]
+        assert plan["instruction"] == lane["instruction"]
+        assert set(plan["dispatches"]) == {"fused", "separate"}
+        with np.load(folder / "tensors.npz") as tensors:
+            a, b, golden = tensors["arg0"], tensors["arg1"], tensors["out0"]
+        for dispatch in plan["dispatches"]:
+            actual = tiled_product(plan, [1, 1], a, b, dispatch=dispatch)
+            np.testing.assert_array_equal(actual.view(np.uint32), golden.view(np.uint32))
+        if case["geometry"] != "two_panels":
+            continue
+        # Inject the same clamp between K panels, leaving the final clamp intact.
+        block = ir.entry_function(module).body.block
+        ops = list(block.ops)
+        partial = ops[plan["source_steps"][plan["tile_mnk"][2] - 1]]
+        consumer, = partial.results[0].uses
+        early = ops[plan["activation_op"]].clone()
+        early.operands = (partial.results[0], partial.results[0])
+        block.insert_op_after(early, partial)
+        consumer.operation.operands[consumer.index] = early.results[0]
+        assert "conditional_matrices" not in discover(original, module)
+        wrong, = evaluate(module, [x.view(ml_dtypes.float8_e4m3fn) for x in (a, b)])
+        assert wrong[0, 0] > golden[0, 0] == 0
 
 
 def test_real_quantized_capture_recognition_and_refusals(tmp_path):

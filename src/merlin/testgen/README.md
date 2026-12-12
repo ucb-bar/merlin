@@ -8,6 +8,14 @@ For ordered FP8 mappings, `design capsules` includes the declared matrix product
 Set `MERLIN_DESIGN_SPEC` for replay to rediscover the resident blocks and check every virtual schedule
 against the independent ordered reference. These conditional choices do not establish device execution.
 
+With a compatible BF16 ReLU binding, the same command adds a signed-zero boundary tile and
+one- and two-panel products with a final ReLU. The standalone source adds positive zero
+after PyTorch ReLU because the latter preserves negative zero. Replay compares the exact widened bits.
+In `candidates.json`, `conditional_vectors` describes the standalone lane. The `dispatches` in
+`conditional_matrices` distinguish applying ReLU at the completed tile readout (`fused`)
+from materializing BF16 and applying it separately (`separate`). Both require every K panel first.
+The two-panel inputs cancel at output [0,0] so an early ReLU changes that result.
+
 For per-instruction reductions, pass `--quantization-provider PATH` to `design capsules` and set
 `MERLIN_QUANTIZATION_PROVIDER` to the same trusted OOT for replay. Its admitted design digest,
 Python dependencies and model2MLIR contract-tile support must match the capture environment.
