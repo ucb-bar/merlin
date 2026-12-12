@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from xdsl.dialects.builtin import StringAttr
 
+from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, verify
 from merlin.compiler.interface.tiles import SOURCE, TILE, materialize_tiles, tile_program
@@ -14,6 +15,8 @@ def test_only_bound_source_tiles_can_dispatch():
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     mapping = "mxu1_matmul"
     source = tile_program(design, mapping, seeded=True).replace(TILE, SOURCE)
+    with pytest.raises(InterfaceError, match="contract digest"):
+        discover(design, source.replace(design.sha256, "0" * 64))
     module = ir.parse(source)
     op = next(op for op in module.walk() if ir.op_name(op) == SOURCE)
     recipe = {key: op.attributes[key].data for key in ("mapping", "contract_sha256", "design_sha256")}
@@ -48,10 +51,16 @@ def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
     block.erase_op(ret)
     block.add_op(func.ReturnOp(second.results[0]))
     assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight", "retain_rounded_partial"]
+    report = discover(design, ir.print_generic(module).replace(TILE, SOURCE))
+    assert report["bound_tiles"] == [{"mapping": "mxu1_matmul", "seeded": seeded} for seeded in (False, True)]
+    assert report["tile_reuse_candidates"] == reuse_candidates(function, [design])
     # Observing the intermediate output prevents folding its readout away.
     block.erase_op(block.last_op)
     block.add_op(func.ReturnOp(first.results[0], second.results[0]))
+    function.update_function_type()
     assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight"]
+    report = discover(design, ir.print_generic(module).replace(TILE, SOURCE))
+    assert report["tile_reuse_candidates"] == reuse_candidates(function, [design])
 
 
 def test_tile_admission_is_limited_to_verified_values(tmp_path):

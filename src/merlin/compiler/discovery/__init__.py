@@ -1,6 +1,7 @@
 """Discover legal dispatches and guarded rewrite opportunities in a verified program."""
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.tiles import SOURCE, TILE, reuse_candidates, verify_tile
 
 from .contraction import dispatch_candidates
 from .dispatch_proof import dispatch_evidence
@@ -20,8 +21,17 @@ def discover(design, text, *, limit=256, regions_only=False):
         raise ValueError("positive enumeration limit required")
     module = ir.parse(text) if isinstance(text, str) else text
     module.verify()
-    ops = list(ir.entry_function(module).body.block.ops)
+    function = ir.entry_function(module)
+    ops = list(function.body.block.ops)
     report = dispatch_candidates(design, ops, limit=limit, regions_only=regions_only)
+    bound = [op for op in ops if ir.op_name(op) in (SOURCE, TILE)
+             and getattr(op.attributes.get("unit"), "data", None) in (None, design.name)]
+    if bound:
+        for tile in bound:
+            verify_tile(tile, design)
+        report["bound_tiles"] = [{"mapping": op.attributes["mapping"].data, "seeded": len(op.operands) == 3}
+                                 for op in bound]
+        report["tile_reuse_candidates"] = reuse_candidates(function, [design], tiles=set(bound))
     groups = list(grouped_product_regions(ops, report["regions"]))
     if groups:
         report["grouped_products"] = groups

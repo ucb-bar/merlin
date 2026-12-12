@@ -97,14 +97,16 @@ def tile_program(design, mapping, *, seeded=False):
     return ir.print_generic(module)
 
 
-def reuse_candidates(function, designs):
-    """Dataflow eligibility only. A physical backend still checks resource allocation and timing."""
+def reuse_candidates(function, designs, *, tiles=None):
+    """Find SSA reuse among materialized tiles or an explicitly verified set of source tiles."""
     units = {d.name: d for d in designs}
+    if tiles is None:
+        tiles = {op for op in function.body.block.ops if ir.op_name(op) == TILE}
     candidates = []
     last_weight, partials = {}, {}
     site = 0
     for op in function.body.block.ops:
-        if ir.op_name(op) != TILE:
+        if op not in tiles:
             # An unknown host operation or a different dispatch can clobber device state.
             last_weight.clear()
             partials.clear()
@@ -117,7 +119,7 @@ def reuse_candidates(function, designs):
         weight = op.operands[1]
         previous = last_weight.get(group)
         if (previous and previous[0] is weight and row["weight_slots"] and "load_weights" in roles
-                and all(ir.op_name(use.operation) == TILE and use.index == 1 for use in weight.uses)):
+                and all(use.operation in tiles and use.index == 1 for use in weight.uses)):
             candidates.append({"kind": "retain_weight", "producer": previous[1], "consumer": site,
                                "unit": unit, "mapping": mapping})
         if len(op.operands) == 3 and {"load_seed", "next_product"} <= roles:
