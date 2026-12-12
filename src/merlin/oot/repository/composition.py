@@ -31,7 +31,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from merlin.oot.repository.manifest import OUTPUT, Conversion, Manifest, ManifestError, load
+from merlin.oot.repository.manifest import Conversion, Manifest, ManifestError, load
 from merlin.oot.repository.provenance import digest
 
 
@@ -56,7 +56,7 @@ class Composition:
     def levels(self) -> list[str]:
         """Stage levels, in the order the compile record must list them."""
         own = [d.level for d in self.manifest.dialects]
-        return own + (self.base.levels if self.base else [OUTPUT])
+        return own + self.base.levels if self.base else self.manifest.chain[1:]
 
     @property
     def dialects(self) -> dict[str, str]:
@@ -102,6 +102,8 @@ def resolve(repo: Path, *, _seen: frozenset[Path] = frozenset()) -> Composition:
     if comp.base is None:
         return comp
     base = comp.base
+    if manifest.output != base.manifest.output:
+        comp.problems.append("the extension and base require compatible compiler outputs")
     comp.problems += [f"base {ext.target}: {p}" for p in base.problems]
     if base.manifest.target != ext.target:
         comp.problems.append(f"extends.target is {ext.target!r} but the base declares {base.manifest.target!r}")

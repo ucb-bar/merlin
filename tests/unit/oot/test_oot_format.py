@@ -24,12 +24,38 @@ def test_the_scaffold_manifest_is_valid_and_chains_every_level():
     ]
 
 
+def test_encoded_isa_compiles_through_its_declared_stages_and_binds_the_image(tmp_path):
+    from merlin.oot.repository.composition import resolve
+    from merlin.oot.repository.driver import check_compile_record
+
+    repo = tmp_path / "compiler"
+    scaffold.create(repo, target="unit", flavor="xdsl", levels=["tile", "isa"], output="encoded_isa")
+    manifest = resolve(repo)
+    assert manifest.levels == ["tile", "isa"]
+    for step in manifest.steps:
+        level = step.conversion.target
+        code = f'def convert(text):\n    return \'builtin.module {{\\n  "unit_{level}.op"() : () -> ()\\n}}\\n\'\n'
+        if level == "isa":
+            code += ('ABI = "unit.words"\ndef emit(text, out):\n'
+                     '    (out / "program.bin").write_bytes(bytes([1, 2, 3, 4]))\n    return "program.bin"\n')
+        (repo / step.conversion.path / "__init__.py").write_text(code)
+    source = tmp_path / "input.mlir"
+    source.write_text("builtin.module {}")
+    out = tmp_path / "out"
+    record = probe.compile(repo, source, out)
+    assert record["abi"] == "unit.words" and record["artifact"] == "program.bin"
+    assert [s["level"] for s in record["stages"]] == manifest.levels
+    (out / "program.bin").write_bytes(bytes([1, 2, 3, 5]))
+    assert "differs from its declared SHA-256" in check_compile_record(manifest, out)
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
         (lambda m: m.update(schema="other"), "schema must be"),
         (lambda m: m.update(flavor="rust"), "flavor"),
         (lambda m: m.update(input="linalg"), "input"),
+        (lambda m: m.update(output="missing"), "unknown compiler output"),
         (lambda m: m["conversions"].pop(1), "missing tile -> isa"),
         (
             lambda m: m["conversions"].append({"from": "input", "to": "isa", "path": "x", "pass": "p"}),

@@ -25,7 +25,7 @@ from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
 from merlin.oot.grading import versions as grading_versions
 from merlin.oot.repository import layout, scaffold, versions
-from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
+from merlin.oot.repository.manifest import ENCODED_ISA, FLAVORS, INPUTS, OUTPUT, PREPARED
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
@@ -553,7 +553,7 @@ def _new(args) -> int:
         files = scaffold.create(
             args.dest, target=args.target, flavor=args.flavor, levels=levels,
             base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
-            input=args.input, specir_source=args.specir_source,
+            input=args.input, specir_source=args.specir_source, output=args.output,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -742,6 +742,7 @@ def register(commands) -> None:
     new.add_argument("--design", type=Path, help="generate the ISA and supported tile operations from these design views")
     new.add_argument("--specir-source", type=Path, help="trusted SpecIR checkout used to assemble --design")
     new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
+    new.add_argument("--output", choices=(OUTPUT, ENCODED_ISA), default=OUTPUT, help="final code-generation format")
     new.set_defaults(func=_new)
     export = commands.add_parser("export", help="clone a run's compiler history (every round and version)")
     export.add_argument("run_dir", type=Path, help="an agent run directory, or a git directory")

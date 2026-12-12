@@ -1,5 +1,7 @@
 # Out-of-tree compiler repositories (`merlin.oot`)
 
+An accelerator that consumes instruction words can declare `"output": "encoded_isa"` in its compiler manifest. Its last dialect level is `isa`. The compiler writes ordered IR stages, applied conversion passes, a relative `.bin` artifact, the device ABI, and `image_sha256` in `compile.json`. `merlin oot compile` checks the stage chain and image digest. The target grader checks the device ABI and executes the image. In xDSL starters the last conversion provides `ABI` and `emit(text, out)`. C++ starters load the corresponding functions from `tools/codegen.py`. The default output format is LLVM. [Atlas example](../examples/designs/atlas/README.md#study-one-mxu0-workload-family)
+
 Every target compiler lives in its own repository, `<target>-mlir`, in one layout. C++ (MLIR, TableGen, CMake) and xDSL (Python) repositories use the same directories; only the files inside differ. `merlin oot check` enforces the layout, `merlin oot probe` checks that the repository behaves like a compiler, and `merlin oot run` executes what it generates and checks the numbers. A repository passes only if it lowers programs it has never seen through every dialect level it declares. Answering a fixed set of shapes is not enough.
 
 ```

@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from merlin.common import cpu_pool
-from merlin.oot.repository.manifest import OUTPUT, load
+from merlin.oot.repository.manifest import ENCODED_ISA, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
@@ -100,15 +100,17 @@ def check_compile_record(plan, out: Path) -> str:
     if got != want:
         return f"stages {got} do not follow the chain {want}"
     names = plan.dialects
+    native_image = plan.manifest.output == ENCODED_ISA
     for stage in stages:
         path = out / str(stage.get("ir", ""))
-        if not path.is_file() or not path.read_text().strip():
+        if not path.resolve().is_relative_to(out.resolve()) or not path.is_file() or not path.read_text().strip():
             return f"stage {stage['level']}: IR file {stage.get('ir')!r} is missing or empty"
         prefix = "llvm." if stage["level"] == OUTPUT else names[stage["level"]] + "."
         if not _has_ops(path.read_text(), prefix):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
     final = (out / str(stages[-1]["ir"])).read_text()
-    leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in names.values()))
+    lower_dialects = (n + "." for level, n in names.items() if not (native_image and level == "isa"))
+    leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *lower_dialects)
                 if _has_ops(final, p)]
     if leftover:
         return f"the final stage is not fully lowered: it still holds {', '.join(x + '*' for x in leftover)} operations"
@@ -119,7 +121,19 @@ def check_compile_record(plan, out: Path) -> str:
     from merlin.oot.repository.hooks import check_record
     from merlin.oot.repository.hooks import load as load_hooks
 
-    return check_record(load_hooks(plan.root, plan.manifest), record, plan) or check_artifact(record, out)
+    error = check_record(load_hooks(plan.root, plan.manifest), record, plan)
+    if error or not native_image:
+        return error or check_artifact(record, out)
+    image = record.get("artifact")
+    if (not isinstance(image, str) or Path(image).is_absolute() or Path(image).suffix != ".bin"
+            or not isinstance(record.get("abi"), str) or record["abi"] in ("", "merlin.c")):
+        return "encoded ISA requires a relative .bin artifact and a device ABI"
+    path = (out / image).resolve()
+    if not path.is_relative_to(out.resolve()) or not path.is_file() or not path.stat().st_size:
+        return "encoded ISA image is missing, empty or outside the output directory"
+    if hashlib.sha256(path.read_bytes()).hexdigest() != record.get("image_sha256"):
+        return "encoded ISA image differs from its declared SHA-256"
+    return ""
 
 
 def _has_ops(text: str, prefix: str) -> bool:

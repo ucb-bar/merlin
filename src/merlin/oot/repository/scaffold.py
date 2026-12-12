@@ -37,9 +37,11 @@ COMPILE = ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--conte
 
 def manifest_for(
     target: str, flavor: str, levels: list[str], *, base: dict | None = None, unit: str | None = None,
-    input: str = PREPARED,
+    input: str = PREPARED, output: str = OUTPUT,
 ) -> dict:
-    chain = [INPUT, *levels, OUTPUT]
+    chain = [INPUT, *levels]
+    if output == OUTPUT:
+        chain.append(OUTPUT)
     names = {level: f"{target}_{level}" for level in levels}
     conversions = []
     for a, b in zip(chain, chain[1:], strict=False):
@@ -73,6 +75,8 @@ def manifest_for(
         "global_opt": {"pipeline": "global-opt/pipeline.json"},
         "compiler": compiler,
     }
+    if output != OUTPUT:
+        raw["output"] = output
     if input == IFACE:
         raw["accepts"] = ["dispatch"]
     if base is not None:
@@ -100,6 +104,7 @@ def create(
     design: Path | None = None,
     input: str = PREPARED,
     specir_source: Path | None = None,
+    output: str = OUTPUT,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -136,10 +141,12 @@ def create(
     pin = None
     if base is not None:
         base_manifest = load(base)
+        if base_manifest.output != output:
+            raise ValueError("the extension and base require compatible compiler outputs")
         if base_manifest.flavor != flavor:
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
-    raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
+    raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input, output=output)
     for dialect in raw["dialects"]:
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
             dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
@@ -328,7 +335,7 @@ Run end-to-end compilation tests once the full conversion chain is implemented.
 
 def _readme(raw: dict) -> str:
     levels = "\n".join(f"| `{d['level']}` | `{d['name']}` | {d['summary']} |" for d in raw["dialects"])
-    chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), OUTPUT])
+    chain = " -> ".join(parse(raw).chain)
     fusion = (
         " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
         if raw["input"] == IFACE else ""
@@ -415,6 +422,7 @@ with the ``merlin.c`` C signature), which ``merlin oot run`` links and executes.
 """
 
 import argparse
+import hashlib
 import importlib
 import json
 import sys
@@ -462,11 +470,18 @@ def main() -> int:
             stages.append({"level": entry["to"], "ir": ir})
     record = {"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {})}
-    emit = getattr(module, "emit", None)  # the last step is always this repository's conversion to LLVM
+    emit = getattr(module, "emit", None)
     artifact = emit(text, args.out) if emit is not None else None
     if artifact:
         record["artifact"] = artifact
-    record["abi"] = "merlin.c"
+    manifest = json.loads((_repo.ROOT / "merlin-oot.json").read_text())
+    if manifest.get("output") == "encoded_isa":
+        if not artifact:
+            raise ValueError("final ISA conversion must emit its device image")
+        record["abi"] = module.ABI
+        record["image_sha256"] = hashlib.sha256((args.out / artifact).read_bytes()).hexdigest()
+    else:
+        record["abi"] = "merlin.c"
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
@@ -506,10 +521,12 @@ from xdsl.ir import Dialect
 {cls} = Dialect("{d.name}", [], [])
 '''
     for c in manifest.conversions:
-        last = c.target == OUTPUT
+        terminal = CODEGEN if c.target == OUTPUT else ""
+        if manifest.output == "encoded_isa" and c.target == manifest.chain[-1]:
+            terminal = " Define the device ABI in ABI and implement emit(text, out) to encode the final IR to a .bin file."
         files[f"{c.path}/__init__.py"] = f'''"""Conversion `{c.pass_name}`: {c.source} -> {c.target}.
 
-Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{CODEGEN if last else ""}
+Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{terminal}
 """
 PASS = "{c.pass_name}"
 
@@ -739,6 +756,7 @@ links the executable and runs it through the declared engine.
 """
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -788,6 +806,10 @@ def main() -> int:
                 stages.append({{"level": level, "ir": ir}})
     record = {{"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {{}}), "abi": "merlin.c"}}
+    if json.loads((ROOT / "merlin-oot.json").read_text()).get("output") == "encoded_isa":
+        from codegen import ABI, emit
+        image = emit(text, args.out)
+        record.update(abi=ABI, artifact=image, image_sha256=hashlib.sha256((args.out / image).read_bytes()).hexdigest())
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
