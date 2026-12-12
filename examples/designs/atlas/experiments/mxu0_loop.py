@@ -1,4 +1,4 @@
-"""Prepare a one-turn MXU0 compiler experiment from a captured finite tile."""
+"""Prepare a one-turn MXU0 compiler experiment from a frozen capsule or workload suite."""
 import argparse
 import json
 import shutil
@@ -13,11 +13,28 @@ def create_starter(starter):
     scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"], design=SPEC)
     tools = starter / "tools"
     shutil.copyfile(Path(__file__).with_name("mxu0_driver.py"), tools / "compile.py")
-    (tools / "mapping.py").write_text('def lower(context, emit):\n    raise NotImplementedError("MXU0 lowering required")\n')
+    (tools / "mapping.py").write_text(
+        'def lower(context, emit):\n    raise NotImplementedError("MXU0 lowering required")\n\n\n'
+        'def emit_tile(emit):\n    raise NotImplementedError("MXU0 lowering required")\n')
 
 
-def prepare(capsule, out):
+def prepare(capsule, out, *, held_out=None):
     capsule = capsule.resolve()
+    sources = [capsule]
+    if held_out is not None:
+        held_out = held_out.resolve()
+        public, final = (json.loads((path / "suite.json").read_text()) for path in (capsule, held_out))
+        if (public["design_sha256"] != final["design_sha256"] or public["seed"] == final["seed"]
+                or any(public["cases"][name]["tensors.npz"] == final["cases"][name]["tensors.npz"]
+                       for name in ("basic", "tail", "shared", "distinct"))):
+            raise ValueError("held-out grading needs a second input seed for the same Atlas design")
+        sources.append(held_out)
+    tiers = [
+        {"name": "mxu0" if i == 0 else "held-out", "cwd": str(source), "timeout_s": 180,
+         "argv": ["{python}", "-m", "merlin.oot", "atlas-capsule", "--capsule", ".", "--sandbox", "--verdict"],
+         "final": i != 0}
+        for i, source in enumerate(sources)
+    ]
     out.mkdir(parents=True, exist_ok=False)
     create_starter(out / "starter")
     config = {
@@ -27,7 +44,9 @@ def prepare(capsule, out):
             "Implement lower(context, emit) in tools/mapping.py for one finite 32x32 FP8 product. "
             "Require exactly one context['conditional_candidates'] row with rule 'ordered-finite-dot', status "
             "'conditional', mapping 'mxu0_matmul', tile_mnk [32,32,32], k 32 and operand_proofs with "
-            "source_argument 0 then 1. Reject unsupported/ambiguous inputs. You own all machine instructions, "
+            "source_argument 0 then 1. Reject unsupported/ambiguous inputs. After that check call emit_tile(emit). "
+            "Implement that function in the same file. The driver also calls it for each product in a legal row plan. "
+            "You own all machine instructions, "
             "DMA, register allocation, scheduling and halt. Call emit('UPPERCASE_ISA_NAME', **raw_fields) "
             "for each instruction. The driver verifies and encodes the stream with the generated machine dialect. "
             "Read dialect/isa/machine.json for instruction IDs, fields and semantics; print only the relevant "
@@ -40,12 +59,9 @@ def prepare(capsule, out):
             "Software must space asynchronous vector/MXU uses; conservative DELAYs are fine. "
             "The external grader executes the result, with a limit of 10000 cycles. Edit only mapping.py; "
             "keep the turn short.")},
-        "codex": {"runner": "exec", "model": "gpt-6.2-sol", "effort": "low", "helpers": 0,
-                  "ignore_user_config": True, "deny_read": [str(capsule), str(Path(__file__).resolve().parent)]},
-        "grader": {"snapshot": True, "tiers": [{
-            "name": "mxu0", "cwd": str(capsule), "timeout_s": 180,
-            "argv": ["{python}", "-m", "merlin.oot", "atlas-capsule", "--capsule", ".", "--sandbox", "--verdict"],
-        }]},
+        "codex": {"runner": "exec", "model": "gpt-6.2-sol", "effort": "high", "helpers": 0,
+                  "ignore_user_config": True, "deny_read": [*map(str, sources), str(Path(__file__).resolve().parent)]},
+        "grader": {"snapshot": True, "tiers": tiers},
         "budget": {"max_rounds": 1, "round_timeout_s": 240, "max_rate_limit_waits": 0},
     }
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -55,5 +71,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capsule", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--held-out", type=Path, help="second frozen suite graded once after the round")
     args = parser.parse_args()
-    prepare(args.capsule, args.out)
+    prepare(args.capsule, args.out, held_out=args.held_out)
