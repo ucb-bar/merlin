@@ -17,6 +17,8 @@ def test_registry_search_and_design_obligations(tmp_path):
     design = load_design(spec)
     # The capability search uses no names from the application case roster.
     design.application["matmuls"].clear()
+    design.application.pop("reference_kernels", None)
+    design.validate()
     out = tmp_path / "discovery"
     report = generate_support(design, out)
     (mapping,) = report["mappings"]
