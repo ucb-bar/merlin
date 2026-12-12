@@ -210,21 +210,52 @@ def read_row_case(directory: Path) -> dict:
     return case
 
 
+def read_row_inputs(directory: Path, recipe: dict):
+    """Validate all carriers against the original f32 tensors, including rows omitted by packing."""
+    case = read_row_case(directory)
+    if (
+        case["design_sha256"] != recipe["design_sha256"]
+        or case["mapping"] != recipe["mapping"]
+    ):
+        raise ValueError("row-pair capsule targets a different design or mapping")
+    m, n, k = recipe["tile_mnk"]
+    count = 3 if case["shared_weights"] else 4
+    with np.load(directory / "tensors.npz", allow_pickle=False) as tensors:
+        inputs = [tensors[f"arg{i}"] for i in range(count)]
+        fp8 = []
+        for i, array in enumerate(inputs):
+            shape = (m if i < 2 else n, k)
+            if (
+                array.shape != shape
+                or array.dtype != np.float32
+                or not np.isfinite(array).all()
+            ):
+                raise ValueError(
+                    f"row operand {i} must be a finite f32 tensor of shape {shape}"
+                )
+            encoded = _quantized_bytes(array, recipe)
+            saved = tensors[f"fp8_{i}"]
+            if saved.dtype != np.uint8 or not np.array_equal(saved, encoded):
+                raise ValueError(
+                    f"row operand {i} differs from its independent FP8 conversion"
+                )
+            fp8.append(encoded)
+        expected = row_golden(fp8, case["split"])
+        saved = tensors["result_bf16"]
+        if saved.dtype != np.uint16 or not np.array_equal(saved, expected):
+            raise ValueError(
+                "saved row-pair golden differs from the independent ordered product"
+            )
+    return case, inputs, fp8, expected
+
+
 def replay_rows(directory: Path) -> None:
     """Check the serialized export, imported program, quantized operands and whole-result golden."""
     import torch
     from m2m import convert
 
-    case = read_row_case(directory)
     recipe = json.loads((directory / "recipe.json").read_text())
-    count = 3 if case["shared_weights"] else 4
-    with np.load(directory / "tensors.npz", allow_pickle=False) as tensors:
-        inputs = [tensors[f"arg{i}"] for i in range(count)]
-        fp8 = [_quantized_bytes(array, recipe) for array in inputs]
-        for i, quantized in enumerate(fp8):
-            np.testing.assert_array_equal(quantized, tensors[f"fp8_{i}"], strict=True)
-        expected = row_golden(fp8, case["split"])
-        np.testing.assert_array_equal(tensors["result_bf16"], expected, strict=True)
+    _, inputs, _, expected = read_row_inputs(directory, recipe)
     args = tuple(torch.from_numpy(array) for array in inputs)
     exported = torch.export.load(directory / "program.pt2")
     source = (directory / "program.mlir").read_text()

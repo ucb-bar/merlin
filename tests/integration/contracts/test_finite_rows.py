@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -6,6 +7,7 @@ import pytest
 from xdsl.dialects import func
 from xdsl.rewriter import Rewriter
 
+from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
@@ -62,6 +64,31 @@ def test_dispatch_choices_follow_captured_weight_identity(row_cases, design, sha
         assert alternatives["status"] == "no_matching_region"
         assert not (choices / "row-packed.mlir").exists()
     replay_rows(directory)
+
+
+def test_grade_rejects_stale_quantization_outside_selected_rows(
+    row_cases, tmp_path, monkeypatch
+):
+    from merlin.oot.grading.atlas_capsule import grade
+
+    directory = shutil.copytree(row_cases[True], tmp_path / "case")
+    path = directory / "tensors.npz"
+    with np.load(path, allow_pickle=False) as data:
+        tensors = dict(data)
+    # None of the selected output rows depend on this activation byte.
+    tensors["fp8_0"][0, 0] ^= 1
+    np.savez(path, **tensors)
+    manifest = directory / "rows.json"
+    case = json.loads(manifest.read_text())
+    case["files"][path.name] = sha256_file(path)
+    write_pretty_json(manifest, case)
+    monkeypatch.setenv(
+        "MERLIN_OOT_DESIGN",
+        str(Path(__file__).resolve().parents[3] / "examples/designs/atlas"),
+    )
+    with pytest.raises(ValueError, match="row operand 0.*FP8"):
+        grade(tmp_path, directory, tmp_path / "grade", sandbox=False)
+    assert not (tmp_path / "grade").exists()
 
 
 def test_additional_public_result_keeps_dots_but_prevents_single_result_plan(

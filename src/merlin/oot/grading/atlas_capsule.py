@@ -197,23 +197,12 @@ def _host_operands(program: Path, inputs: list[np.ndarray], expected: list[np.nd
     return tuple(a.tobytes() for a in quantized)
 
 
-def _grade_rows(repo, capsule, out, sandbox, design, spec):
-    from merlin.testgen.quantization.row_pair import read_row_case, row_golden
+def _grade_rows(repo, capsule, out, sandbox, design, spec, recipe):
+    from merlin.testgen.quantization.row_pair import read_row_inputs
 
-    case = read_row_case(capsule)
-    if case["design_sha256"] != spec.sha256 or case["mapping"] != "mxu0_matmul":
-        raise ValueError("row-pair capsule targets a different design or mapping")
+    case, inputs, fp8, expected = read_row_inputs(capsule, recipe)
     report = json.loads((capsule / "candidates.json").read_text())
     plan, = [p for p in report["conditional_row_plans"] if p["mapping"] == case["mapping"]]
-    count = 3 if case["shared_weights"] else 4
-    with np.load(capsule / "tensors.npz", allow_pickle=False) as tensors:
-        inputs = [tensors[f"arg{i}"] for i in range(count)]
-        if any(v.dtype != np.float32 or v.shape != (32, 32) or not np.isfinite(v).all() for v in inputs):
-            raise ValueError("row plan requires finite f32 input tiles")
-        fp8 = [tensors[f"fp8_{i}"] for i in range(count)]
-        expected = row_golden(fp8, case["split"])
-        if not np.array_equal(tensors["result_bf16"], expected):
-            raise ValueError("saved row-pair golden differs from the independent ordered product")
     reference_operands = [fp8[i] for i in plan["source_arguments"]]
     policies = {"source": 2, "pack": 1} if case["shared_weights"] else {"pack": 2}
     return _run_row_policies(repo, capsule, out, sandbox, design, spec, plan, inputs, reference_operands, expected, policies)
@@ -345,7 +334,7 @@ def _grade_case(repo, capsule, out, sandbox, design, spec, *, require_host=False
     if recipe != dict(floating_recipe(spec, mapping), mapping=mapping, design_sha256=spec.sha256):
         raise ValueError("expected the selected Atlas MXU0 capsule recipe")
     if (capsule / "rows.json").exists():
-        return _grade_rows(repo, capsule, out, sandbox, design, spec)
+        return _grade_rows(repo, capsule, out, sandbox, design, spec, recipe)
     if (capsule / "row-tiles.json").is_file():
         from merlin.compiler.discovery import discover
         from merlin.testgen.quantization.row_tiles import read_row_tiles
