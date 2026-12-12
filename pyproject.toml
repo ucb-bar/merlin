@@ -22,6 +22,8 @@ merlin = "merlin.cli:main"
 
 [tool.setuptools.package-dir]
 merlin = "src/merlin"
+"merlin.compiler.global_opt" = "lib/transformations/global-opt"
+"merlin.compiler.target" = "lib/transformations/target"
 "merlin._optimization_prompts" = "lib/prompts"
 
 [tool.pytest.ini_options]
