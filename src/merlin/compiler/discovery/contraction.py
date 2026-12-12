@@ -165,6 +165,18 @@ def _identity(mapping):
     return mapping.is_minor_identity() and len(mapping.results) == mapping.num_dims and mapping.num_dims in (2, 3)
 
 
+def is_relu_map(op, value):
+    """Match a clamp at +0. BF16 callers must separately account for signed-zero ties."""
+    dtype = ir.element_type(value.type)
+    if dtype not in ("i32", "bf16") or op.name != "linalg.generic" or len(op.inputs) != 1:
+        return False
+    root = ("arg", dtype)
+    term = _elementwise_term(op, value, root)
+    maximum = "arith.maxsi" if dtype == "i32" else "arith.maximumf"
+    return (term == (maximum, dtype, root, ("const", dtype, 0))
+            and math.copysign(1, term[-1][-1]) == 1)
+
+
 def _accumulator_consumer(producer, block, *, bias):
     uses = list(producer.results[0].uses)
     if len(uses) != 1:
@@ -193,9 +205,7 @@ def _accumulator_consumer(producer, block, *, bias):
     ):
         return None
     if not bias:
-        root = ("arg", "i32")
-        expected = ("arith.maxsi", "i32", root, ("const", "i32", 0))
-        return op if _elementwise_term(op, value, root) == expected else None
+        return op if is_relu_map(op, value) else None
     body = op.body.block
     ops = [o for o in body.ops if o.name != "arith.constant"]
     if (

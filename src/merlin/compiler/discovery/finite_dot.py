@@ -16,7 +16,13 @@ from merlin.compiler.target.systolic.planning import (
     dense_blocks,
 )
 from merlin.contracts.isa.policy import forbidden
-from merlin.contracts.numerics.recipes import floating_recipe, ordered_matrix_recipe
+from merlin.contracts.numerics.recipes import (
+    bf16_relu_recipe,
+    floating_recipe,
+    ordered_matrix_recipe,
+)
+
+from .contraction import is_relu_map
 
 
 class _Mismatch(Exception):
@@ -82,6 +88,44 @@ def _transpose(value):
     return op.inputs[0]
 
 
+def _positive_zero(value):
+    zero = value.owner
+    _require(isinstance(zero, tensor.SplatOp) and _metadata(zero) and len(zero.operands) == 1)
+    literal = zero.operands[0].owner
+    _require(getattr(literal, "name", "") == "arith.constant" and _metadata(literal)
+             and isinstance(literal.value, FloatAttr) and literal.value.value.data == 0
+             and math.copysign(1., literal.value.value.data) == 1. and str(literal.value.type) == "bf16")
+
+
+def _relu_input(value):
+    op = value.owner
+    if (isinstance(op, GenericOp) and _metadata(op) and len(op.inputs) == 1
+            and op.inputs[0].type == value.type and is_relu_map(op, op.inputs[0])):
+        return op.inputs[0]
+    return None
+
+
+def bf16_vectors(design, module):
+    """A bare Torch ReLU preserves -0. Require its explicit +0 normalization on arbitrary inputs."""
+    block = ir.entry_function(module).body.block
+    end = block.last_op
+    if len(block.args) != 1 or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
+        return []
+    lane = bf16_relu_recipe(design)
+    if not lane:
+        return []
+    shape = tuple(lane["tile"])
+    try:
+        result, = _point(end.operands[0], shape, "f32", "arith.extf", [(shape, "bf16")])
+        relu, zero = _point(result, shape, "bf16", "arith.addf", [(shape, "bf16")] * 2)
+        _positive_zero(zero)
+        _require(_relu_input(relu) is block.args[0])
+    except _Mismatch:
+        return []
+    return [{**lane, "status": "conditional", "requirements": [
+        "finite BF16 input", "clear negative lanes including -0 before exact widening"]}]
+
+
 def _match(result, recipe, positions, m, n, k):
     # The row-major weight ABI in this recurrence has shape N x K before slicing.
     _require(recipe["transpose_weights"] and recipe["reduction_cadence"] == "per_step")
@@ -102,12 +146,7 @@ def _match(result, recipe, positions, m, n, k):
         pair = (_column(a, m, k, i), _column(_transpose(b), n, k, i))
         _require(carriers is None or pair == carriers)
         carriers = pair
-    zero = acc.owner
-    _require(isinstance(zero, tensor.SplatOp) and _metadata(zero) and len(zero.operands) == 1)
-    literal = zero.operands[0].owner
-    _require(getattr(literal, "name", "") == "arith.constant" and _metadata(literal)
-             and isinstance(literal.value, FloatAttr) and literal.value.value.data == 0
-             and math.copysign(1., literal.value.value.data) == 1. and str(literal.value.type) == "bf16")
+    _positive_zero(acc)
     _require(carriers is not None)
     return carriers, list(reversed(steps))
 
@@ -138,7 +177,7 @@ def _blocks(design, mapping, problem):
 
 
 def ordered_matrices(design, module):
-    """Recognize complete ordered products with a single, exact widening epilogue."""
+    """Recognize complete ordered products, optional BF16 ReLU and exact widening."""
     block = ir.entry_function(module).body.block
     end = block.last_op
     if len(block.args) != 2 or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
@@ -161,6 +200,15 @@ def ordered_matrices(design, module):
             _dense(lhs, (m, k), recipe["operand_dtype"])
             _dense(rhs, (k, n), recipe["operand_dtype"])
             acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
+            epilogue = {}
+            if (product := _relu_input(acc)) is not None:
+                lane = bf16_relu_recipe(design, name)
+                _require(lane is not None)
+                # From +0, E4M3 products are multiples of 2^-18. Cancellation gives
+                # +0 and a nonzero sum cannot underflow BF16 to -0.
+                epilogue = {"epilogue": "relu", "instruction": lane["instruction"],
+                            "dispatches": lane["dispatches"], "activation_op": positions[acc.owner]}
+                acc = product
             (a, w), steps = _match(acc, recipe, positions, m, n, k)
             _require(a is lhs and _transpose(w) is rhs)
         except _Mismatch:
@@ -168,11 +216,13 @@ def ordered_matrices(design, module):
         tm, tn, tk = recipe["tile_mnk"]
         blocks = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2))
         if blocks:
-            plans.append({"mapping": name, "status": "conditional", "source_steps": steps,
+            plans.append({"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
                           "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": blocks,
                           "requirements": ["finite normal or signed-zero E4M3 inputs",
                                            "positive-zero padding and crop to logical M,N",
                                            "retain BF16 across increasing K panels, widen only after final panel"]})
+            if epilogue:
+                plans[-1]["requirements"].append("apply BF16 ReLU after the last K panel and before widening")
     return plans
 
 
