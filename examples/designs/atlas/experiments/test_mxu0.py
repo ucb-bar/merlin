@@ -48,12 +48,14 @@ def test_basic_capsule_grading_tier(tmp_path, monkeypatch):
     if not os.environ.get("MERLIN_PENGUIN_MODEL"):
         pytest.skip("set the pinned Penguin bindings for the standalone compiler test")
     import shutil
+
     import numpy as np
+    from mxu0_loop import SPEC, prepare
+
     from merlin.agent.architect import Architect
     from merlin.agent.config import load_config
     from merlin.contracts import load_design
     from merlin.testgen.quantization.floating import capture
-    from mxu0_loop import SPEC, prepare
 
     monkeypatch.delenv("MERLIN_ATLAS_BIN", raising=False)
     design = load_design(SPEC)
@@ -85,9 +87,9 @@ def test_row_pair_dispatches(tmp_path):
     import json
     import shutil
 
-    from xdsl.parser import Parser
     from mxu0_loop import SPEC, create_starter
     from penguin_capsules import row_dialect, run_rows
+    from xdsl.parser import Parser
 
     from merlin.oot import designs
     from merlin.oot.grading.probe import _jail

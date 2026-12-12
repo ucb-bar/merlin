@@ -41,14 +41,14 @@ class Penguin(Engine):
             if any(not data for _, data in expected):
                 raise ValueError("empty golden")
             command = self.command(tools, job.elf, isa=job.isa)
-            proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True,
+            proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, check=False,
                                   timeout=timeout_s, stdin=subprocess.DEVNULL, env=self.env(job))
             (job.dest / f"{self.name}.log").write_text(proc.stdout + proc.stderr)
             if proc.returncode:
                 raise ValueError(f"exit {proc.returncode}; see {self.name}.log")
             result = json.loads(report.read_text())
             if not isinstance(result, dict):
-                raise ValueError("report must be a JSON object")
+                raise TypeError("report must be a JSON object")
             if result.get("program") != str(job.elf.resolve()):
                 raise ValueError("report describes another program")
             if result.get("stop") != "halt" or result.get("halt") not in ("ebreak", "ecall") or result.get("error") is not None:
