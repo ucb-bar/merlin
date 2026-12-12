@@ -9,29 +9,54 @@ from merlin.contracts.dialects.virtual import virtual_files
 from merlin.verification.design_reference import ordered_fp8
 
 
-def _model(recipe):
+def ordered_inputs(shape, recipe, seed):
+    """Draw reproducible logical A[M,K], B[K,N] FP8 operands from the declared normal range."""
+    import ml_dtypes
+    import numpy as np
+
+    m, k, n = shape
+    if m * k + n * k + m * n > 1_000_000 or m * k * n > 1 << 27 or k > 1024:
+        raise ValueError(f"matrix {shape} exceeds the storage, arithmetic or unrolled export budget")
+    lo, hi = recipe["exponent_range"]
+    positive = np.arange(lo << 3, (hi + 1) << 3, dtype=np.uint8)
+    domain = np.concatenate((positive, positive | 0x80))
+    rng = np.random.default_rng(seed)
+
+    def draw(rows, cols):
+        codes = np.resize(rng.permutation(domain), rows * cols)
+        rng.shuffle(codes)
+        return codes.reshape(rows, cols).view(ml_dtypes.float8_e4m3fn)
+
+    return draw(m, k), draw(k, n)
+
+
+def _model(recipe, *, raw=False):
+    """Capture the ordered product with raw application inputs or the TorchAO tile adapter."""
     import torch
-    from torchao.float8.float8_utils import to_fp8_saturated
 
     class OrderedProduct(torch.nn.Module):
         def quantize(self, value):
+            from torchao.float8.float8_utils import to_fp8_saturated
+
             finite = value.clamp(-recipe["max_magnitude"], recipe["max_magnitude"])
             # The halfway value rounds to the even, smallest normal E4M3 significand.
             normal_or_zero = torch.where(finite.abs() < recipe["flush_below"], finite * 0., finite)
             return to_fp8_saturated(normal_or_zero, torch.float8_e4m3fn)
 
-        def forward(self, lhs, rhs):
-            a, b = self.quantize(lhs), self.quantize(rhs)
+        def product(self, a, b):
             x, w = a.float(), b.float()
-            if not recipe["transpose_weights"]:
-                w = w.transpose(0, 1)
-            m, n, k = recipe["tile_mnk"]
-            acc = torch.zeros((m, n), dtype=torch.bfloat16)
-            for i in range(k):
+            acc = torch.zeros((x.shape[0], w.shape[0]), dtype=torch.bfloat16)
+            for i in range(x.shape[1]):
                 # A pair of four-significand-bit E4M3 operands has an exact BF16 product.
                 product = x[:, i:i+1] * w[:, i:i+1].transpose(0, 1)
                 acc = (acc.float() + product).to(torch.bfloat16)
-            return a, b, acc
+            return acc
+
+        def forward(self, lhs, rhs):
+            if raw:
+                return self.product(lhs, rhs.T).float()
+            a, b = self.quantize(lhs), self.quantize(rhs)
+            return a, b, self.product(a, b if recipe["transpose_weights"] else b.T)
 
     return OrderedProduct()
 
@@ -50,7 +75,16 @@ def _inputs(recipe):
         data.flat[:min(data.size, len(values))] = values[:data.size]
         return data
 
-    return operand((m, k)), operand((n, k) if recipe["transpose_weights"] else (k, n))
+    lhs = operand((m, k))
+    rhs = operand((n, k) if recipe["transpose_weights"] else (k, n))
+    # Reserve two outputs for an order-sensitive BF16 tie while retaining the
+    # conversion probes at the start of each operand. 256 + 1 rounds to 256.
+    if m > 1 and n > 2 and k >= 3:
+        weights = rhs if recipe["transpose_weights"] else rhs.T
+        lhs[-1] = 0
+        lhs[-1, :3] = 16
+        weights[-2:, :3] = [[16, 1 / 16, -16], [16, -16, 1 / 16]]
+    return lhs, rhs
 
 
 def _quantized_bytes(array, recipe):

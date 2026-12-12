@@ -24,6 +24,26 @@ def test_ordered_fp8_reference_observes_rounding_order():
             ordered_fp8(lhs, rhs)
 
 
+def test_raw_application_operands_cover_the_declared_domain():
+    import numpy as np
+
+    from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+    from merlin.testgen.quantization.floating import ordered_inputs
+
+    pytest.importorskip("ml_dtypes")
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    recipe = ordered_matrix_recipe(design, "mxu0_matmul")
+    assert ordered_matrix_recipe(design, "mxu1_matmul") is None
+    shape = (35, 67, 39)
+    a, b = ordered_inputs(shape, recipe, 0)
+    assert (a.shape, b.shape) == ((35, 67), (67, 39))
+    for panel, repeat, other in zip((a, b), ordered_inputs(shape, recipe, 0),
+                                    ordered_inputs(shape, recipe, 56), strict=True):
+        np.testing.assert_array_equal(panel, repeat, strict=True)
+        assert not np.array_equal(panel, other)
+        assert set(panel.view(np.uint8).ravel()) == set(range(8, 120)) | set(range(136, 248))
+
+
 def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     pytest.importorskip("m2m")
     pytest.importorskip("ml_dtypes")
@@ -33,6 +53,10 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     mapping, = virtual_tile_signatures(design)
     report = capture(design, mapping, tmp_path / "capsule")
     assert report["checked_operand_bytes"] == 2048 and report["checked_result_words"] == 1024
+    import numpy as np
+
+    with np.load(tmp_path / "capsule/tensors.npz") as tensors:
+        np.testing.assert_array_equal(tensors["result_bf16"][-1, -2:], [0, 0x3f80])
     text = (tmp_path / "capsule/program.mlir").read_text()
     module = ir.parse(text)
     candidate, = finite_dot_candidates(design, module)
