@@ -71,3 +71,52 @@ def tile_kernel(source, witness):
     kernel = ModuleOp([func.FuncOp("forward", (types, [output]), Region(block))])
     kernel.verify()
     return kernel
+
+
+def matrix_kernel(plan, block):
+    """Lower logical matrix tiles in checked K-major order within each resident output block."""
+    from atlas_mlir.dialect.tile import tile
+    from xdsl.dialects import builtin, func
+    from xdsl.ir import Block, Region
+
+    from merlin.compiler.schedule.blocks import (
+        Compute,
+        Contraction,
+        Geometry,
+        Preload,
+        schedule_contraction,
+    )
+
+    m, n, k = plan["tile_mnk"]
+    mt, nt, kt = plan["grid_mnk"]
+    lhs = builtin.TensorType(builtin.f8E4M3FN, [m, k])
+    weights = builtin.TensorType(builtin.f8E4M3FN, [n, k])
+    output = builtin.TensorType(builtin.bf16, [m, n])
+    inputs = [lhs] * (mt * kt) + [weights] * (nt * kt)
+    body = Block(arg_types=inputs)
+    sums = {}
+    for row in range(0, mt, block["m"]):
+        for col in range(0, nt, block["n"]):
+            rows, cols = min(mt - row, block["m"]), min(nt - col, block["n"])
+            # The scheduling core addresses whole SSA tiles here. Physical placement
+            # happens during instruction selection, with one live panel per role.
+            geometry = Geometry(1, (rows + cols) * kt, None, rows * cols, True)
+            schedule = schedule_contraction(Contraction(rows, kt, cols), geometry)
+            for op in schedule.ops:
+                if isinstance(op, Preload) and op.weight_block is not None:
+                    _, j = op.weight_block
+                if isinstance(op, Compute):
+                    i, t = op.input_block
+                    key = (row + i, col + j)
+                    args = [body.args[key[0] * kt + t], body.args[(mt + key[1]) * kt + t]]
+                    product = tile.Tile_mxu0_matmul
+                    if t:
+                        product = tile.Tile_mxu0_matmul_acc
+                        args.append(sums[key])
+                    dot = product.create(operands=args, result_types=[output])
+                    body.add_op(dot)
+                    sums[key] = dot.results[0]
+    body.add_op(func.ReturnOp(*(sums[key] for key in sorted(sums))))
+    kernel = ModuleOp([func.FuncOp("forward", (inputs, [output] * (mt * nt)), Region(body))])
+    kernel.verify()
+    return kernel

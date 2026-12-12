@@ -27,6 +27,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--context")
     parser.add_argument("--row-policy", choices=("source", "pack"))
+    parser.add_argument("--matrix-block", nargs=2, type=int, metavar=("M", "N"))
     args = parser.parse_args()
     candidates = os.environ.get("MERLIN_DISPATCH_CANDIDATES")
     if not candidates:
@@ -38,7 +39,18 @@ def main():
     record = {"schema": "merlin.oot.compile", "abi": "atlas.mxu0.dram", "artifact": "program.bin"}
     projection = returned_projection(context, "mxu0_matmul")
     selected = projection[1] if projection else None
-    if selected and "result_program" in selected:
+    if projection and projection[0] == "conditional_matrices":
+        blocks = selected["blocks"]
+        if args.matrix_block:
+            blocks = [b for b in blocks if [b["m"], b["n"]] == args.matrix_block]
+        if not blocks or args.row_policy:
+            raise ValueError("requested schedule is not a legal matrix block")
+        block = min(blocks, key=lambda b: (b["requested_operand_bytes"], b["rhs_loads"]))
+        kernel = input_to_tile.matrix_kernel(selected, block)
+        (args.out / "tile.mlir").write_text(str(kernel) + "\n")
+        record.update(abi="atlas.mxu0.matrix", requirements=selected["requirements"], block=block)
+        lowering = partial(tile_to_isa.emit_matrix, kernel, selected)
+    elif selected and "result_program" in selected:
         from mapping import emit_tile
 
         if args.row_policy:
@@ -59,7 +71,7 @@ def main():
     else:
         lowering = partial(lower, context)
         selected = select_plan(context, "conditional_candidates", "mxu0_matmul")
-    if selected:
+    if selected and record["abi"] != "atlas.mxu0.matrix":
         source_module = ir.parse(source_bytes.decode())
         operands = operand_program(source_module, selected["operand_ops"])
         (args.out / "operands.mlir").write_text(ir.print_generic(operands))
