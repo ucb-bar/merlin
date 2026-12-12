@@ -55,6 +55,47 @@ def _check_outputs(exported, module, inputs, expected):
     np.testing.assert_array_equal(interpreted.view(np.uint16), expected, strict=True)
 
 
+def _write_choices(design, plan, folder, fp8, golden):
+    """Execute each projected choice with the spec-generated tile interpreter."""
+    from xdsl.dialects import tensor
+    from xdsl.parser import Parser
+
+    from merlin.contracts.dialects.tile_runner import load_tile_dialect
+    from merlin.testgen.eqsat import generate
+    from merlin.testgen.eqsat.rows import evaluate_rows
+
+    choices = folder / "choices"
+    report = generate(
+        design,
+        choices,
+        mapping=plan["mapping"],
+        program=folder / "tiles.mlir",
+        rule="tile-rows",
+    )
+    programs = ["source"]
+    if "pack" in plan["alternatives"]:
+        if report["status"] != "matched" or report["alternatives"] != [2, 1]:
+            raise ValueError("expected the two-call and packed one-call alternatives")
+        programs = ["two-tiles", "row-packed"]
+    elif report["status"] != "no_matching_region":
+        raise ValueError(
+            "unexpected row-packing alternative for distinct weight operands"
+        )
+    tile, context = load_tile_dialect(choices / "tile.py", (tensor.Tensor,))
+    operands = tuple(fp8[i].tobytes() for i in plan["source_arguments"])
+    for name in programs:
+        module = Parser(context, (choices / f"{name}.mlir").read_text()).parse_module()
+        module.verify()
+        if (
+            evaluate_rows(module, operands, tile.TileFunctions())
+            != golden.astype("<u2").tobytes()
+        ):
+            raise ValueError(
+                f"{name}: generated tile plan differs from the source golden"
+            )
+    return {p.name: sha256_file(p) for p in choices.iterdir() if p.is_file()}
+
+
 def capture_rows(
     design: Design,
     mapping: str,
@@ -120,6 +161,7 @@ def capture_rows(
         )
         write_pretty_json(folder / "candidates.json", report)
         (folder / "tiles.mlir").write_text(plan["tile_program"])
+        choices = _write_choices(design, plan, folder, fp8, golden)
         np.savez(
             folder / "tensors.npz",
             **{f"arg{i}": a for i, a in enumerate(inputs)},
@@ -134,7 +176,10 @@ def capture_rows(
             "seed": seed,
             "design_sha256": design.sha256,
             "checked_words": golden.size,
-            "files": {p.name: sha256_file(p) for p in sorted(folder.iterdir())},
+            "files": {
+                p.name: sha256_file(p) for p in sorted(folder.iterdir()) if p.is_file()
+            },
+            "choices": choices,
         }
         write_pretty_json(folder / "rows.json", case)
         folder.rename(out)
@@ -159,6 +204,12 @@ def read_row_case(directory: Path) -> dict:
     )
     if case.get("files") != {name: sha256_file(directory / name) for name in names}:
         raise ValueError("row-pair capsule file hash mismatch")
+    if "choices" in case:
+        choices = directory / "choices"
+        if case["choices"] != {
+            p.name: sha256_file(p) for p in choices.iterdir() if p.is_file()
+        }:
+            raise ValueError("row-pair alternative file hash mismatch")
     return case
 
 

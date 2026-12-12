@@ -141,6 +141,14 @@ def test_captured_floating_words(case):
     assert sha256_text(proof) == case["origin"]["captured_words_proof"]
 
 
+@pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "torchao_float_rows"],
+                         ids=lambda c: c["directory"] if isinstance(c, dict) else None)
+def test_captured_row_dispatches(case):
+    from merlin.testgen.quantization.row_pair import replay_rows
+
+    replay_rows(ROOT / case["directory"])
+
+
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "workload_section"],
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_application_section(case):

@@ -70,6 +70,7 @@ def replay(directory):
     import numpy as np
     import torch
     from merlin.verification.reference import evaluate, parse
+    from merlin.verification.ordered_fp8 import ordered_bf16_words
 
     directory = Path(directory)
     recipe = json.loads((directory / "recipe.json").read_text())
@@ -86,6 +87,8 @@ def replay(directory):
         np.testing.assert_array_equal(actual[i].view(dtype), expected[i], strict=True)
     for operand, bits in zip(inputs, expected[:2], strict=True):
         np.testing.assert_array_equal(_quantized_bytes(operand, recipe), bits, strict=True)
+    weights = expected[1] if recipe["transpose_weights"] else expected[1].T
+    np.testing.assert_array_equal(ordered_bf16_words(expected[0], weights), expected[2], strict=True)
     mapping = recipe["mapping"]
     output = run(directory, directory / "tests/tile" / f"{mapping}.mlir", mapping,
                  expected[0].tobytes(), expected[1].tobytes())
@@ -111,18 +114,19 @@ def verify_frontend_roundtrip(directory):
         raise AssertionError("model2MLIR output differs from the capsule's recorded source SSA")
 
 
-def capture(design, mapping, directory, *, logical_inputs=None):
+def capture(design, mapping, directory, *, logical_inputs=None, seed=11):
     """Produce a real TorchAO export and a closed model2MLIR program for one design tile."""
     import numpy as np
     import torch
     from m2m import convert
+    from merlin.verification.ordered_fp8 import ordered_bf16_words
 
     directory = Path(directory)
     recipe = floating_recipe(design, mapping)
     if recipe is None:
         raise ValueError("mapping has no supported finite FP8 to ordered BF16 profile")
     if logical_inputs is None:
-        inputs = _inputs(recipe)
+        inputs = _inputs(recipe, seed)
     else:
         m, n, k = recipe["tile_mnk"]
         lhs, rhs = (np.asarray(value) for value in logical_inputs)
@@ -144,9 +148,10 @@ def capture(design, mapping, directory, *, logical_inputs=None):
     torch.export.save(module, directory / "program.pt2")
     (directory / "program.mlir").write_text(converted.mlir_text)
     (directory / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n")
-    a, w, out = model(*args)
-    np.savez(directory / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=a.view(torch.uint8).numpy(),
-             rhs_fp8=w.view(torch.uint8).numpy(), result_bf16=out.view(torch.uint16).numpy())
+    lhs, rhs = (_quantized_bytes(value, recipe) for value in inputs)
+    words = ordered_bf16_words(lhs, rhs if recipe["transpose_weights"] else rhs.T)
+    np.savez(directory / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=lhs,
+             rhs_fp8=rhs, result_bf16=words)
     generated = virtual_files(design)
     for name in ("dialect/tile/tile.py", f"tests/tile/{mapping}.mlir"):
         dest = directory / name

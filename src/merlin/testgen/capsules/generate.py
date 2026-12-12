@@ -136,10 +136,19 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     for mapping, numerical in quant["mappings"].items():
         if numerical["floating_recipe"]:
             from merlin.testgen.quantization.floating import capture
+            from merlin.testgen.quantization.row_pair import capture_rows
+
             folder = root / "floating" / mapping
             folder.parent.mkdir(exist_ok=True)
             capture(design, mapping, folder)
             inputs.append((folder, {"kind": "torchao_float", "mapping": mapping}))
+            recipe = numerical["floating_recipe"]
+            if recipe["transpose_weights"] and recipe["tile_mnk"][0] >= 2:
+                for shared, name in ((True, "shared"), (False, "distinct")):
+                    rows = root / "rows" / mapping / name
+                    capture_rows(design, mapping, rows, shared_weights=shared)
+                    inputs.append((rows, {"kind": "torchao_float_rows", "mapping": mapping,
+                                          "shared_weights": shared}))
         if numerical["grids"]:
             from merlin.testgen.capsules.padding import capture_padded
             folder = root / "convolutions" / mapping

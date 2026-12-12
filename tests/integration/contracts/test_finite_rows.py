@@ -48,6 +48,15 @@ def test_dispatch_choices_follow_captured_weight_identity(row_cases, design, sha
     # Reparse the emitted tiles through normal discovery, including the singleton-weight guard.
     projected = discover(design, (directory / "tiles.mlir").read_text())
     assert bool(projected.get("rewrite_candidates")) == shared
+    choices = directory / "choices"
+    alternatives = json.loads((choices / "report.json").read_text())
+    if shared:
+        assert alternatives["alternatives"] == [2, 1]
+        assert alternatives["proof"]["status"] == "emitted"
+        assert alternatives["row_ranges"] == [plan["row_ranges"]]
+    else:
+        assert alternatives["status"] == "no_matching_region"
+        assert not (choices / "row-packed.mlir").exists()
     replay_rows(directory)
 
 
