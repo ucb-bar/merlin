@@ -714,7 +714,7 @@ def register(commands) -> None:
     from merlin.oot.grading import sections
 
     sections.register(commands)
-    capsule = commands.add_parser("atlas-capsule", help="grade an MXU0 capsule through an Atlas OOT compiler")
+    capsule = commands.add_parser("atlas-capsule", help="grade an MXU0 capsule or functional suite through an Atlas compiler")
     capsule.add_argument("repo", nargs="?", type=Path)
     capsule.add_argument("--capsule", type=Path, help="default: $MERLIN_ATLAS_CAPSULE")
     capsule.add_argument("--out", type=Path, help="fresh output directory")

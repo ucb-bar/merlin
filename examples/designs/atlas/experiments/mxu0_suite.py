@@ -12,6 +12,7 @@ from merlin.contracts import load_design
 from merlin.oot.grading.atlas_capsule import suite_hashes
 from merlin.testgen.quantization.floating import capture
 from merlin.testgen.quantization.row_pair import capture_rows
+from merlin.testgen.quantization.tail import capture_tail
 
 
 def prepare(out: Path, *, seed: int = 11, split: int = 16) -> dict:
@@ -27,9 +28,12 @@ def prepare(out: Path, *, seed: int = 11, split: int = 16) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as scratch:
         root = Path(scratch) / "suite"
-        for name, logical in cases(seed):
+        for name, logical in cases(seed, pad_tail=False):
             folder = root / name
-            capture(design, MAPPING, folder, logical_inputs=logical, seed=seed)
+            if name == "tail":
+                capture_tail(design, MAPPING, folder, *logical)
+            else:
+                capture(design, MAPPING, folder, logical_inputs=logical, seed=seed)
             with np.load(folder / "tensors.npz", allow_pickle=False) as data:
                 check_boundary(name, logical, data["result_bf16"])
         for name, shared in (("shared", True), ("distinct", False)):

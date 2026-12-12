@@ -76,27 +76,34 @@ def main():
         ops.append(op.create(operands=[ops[-1].results[0]], result_types=[machine.State()], attributes=attrs))
 
     record = {"schema": "merlin.oot.compile", "abi": "atlas.mxu0.dram", "artifact": "program.bin"}
-    if args.row_policy or context.get("conditional_row_plans"):
+    projections = [p for section in ("conditional_row_plans", "conditional_tile_slices")
+                   for p in context.get(section, ()) if p["mapping"] == "mxu0_matmul"]
+    if len(projections) > 1:
+        raise ValueError("ambiguous captured MXU0 plan")
+    selected = next(iter(projections), None)
+    if selected:
+        from merlin.compiler.discovery.finite_projection import operand_program
+        from merlin.compiler.frontend import ir
+
+        operands = operand_program(ir.parse(args.input.read_text()), selected["operand_ops"])
+        (args.out / "operands.mlir").write_text(ir.print_generic(operands))
+        record.update(host_operands="operands.mlir", requirements=selected["requirements"])
+    if selected and "result_program" in selected:
         from mapping import emit_tile
 
-        row_source = args.input.read_text()
-        if "conditional_row_plans" in context:
-            from merlin.compiler.discovery.finite_rows import operand_program
-            from merlin.compiler.frontend import ir
+        if args.row_policy:
+            raise ValueError("a sliced single tile has no row-packing choice")
+        (args.out / "result.mlir").write_text(selected["result_program"])
+        record.update(abi="atlas.mxu0.slice", host_result="result.mlir")
+        emit_tile(emit)
+    elif args.row_policy or selected:
+        from mapping import emit_tile
 
-            plans = [p for p in context["conditional_row_plans"] if p["mapping"] == "mxu0_matmul"]
-            if len(plans) != 1:
-                raise ValueError("expected one captured MXU0 row plan")
-            plan, = plans
-            operands = operand_program(ir.parse(row_source), plan)
-            (args.out / "operands.mlir").write_text(ir.print_generic(operands))
-            record["host_operands"] = "operands.mlir"
-            row_source = plan["tile_program"]
-            # Host quantization binds these source arguments to the virtual function's FP8 inputs.
-            record["source_arguments"] = plan["source_arguments"]
-            record["requirements"] = plan["requirements"]
-        plan = row_plan(row_source, args.row_policy or "pack")
-        (args.out / "rows.mlir").write_text(str(plan) + "\n")
+        source = selected["tile_program"] if selected else args.input.read_text()
+        if selected:
+            record["source_arguments"] = selected["source_arguments"]
+        rows = row_plan(source, args.row_policy or "pack")
+        (args.out / "rows.mlir").write_text(str(rows) + "\n")
         record.update(abi="atlas.mxu0.rows", host_plan="rows.mlir")
         emit_tile(emit)
     else:

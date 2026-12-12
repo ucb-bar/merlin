@@ -154,8 +154,11 @@ def test_grade_captured_workloads(tmp_path):
     suite = tmp_path / "workloads"
     manifest = prepare(suite, seed=19, split=9)
     result = grade(repo, suite, tmp_path / "grade", sandbox=False)
-    assert result["checked_words"] == 5 * 1024
-    for name in ("basic", "tail", "rounding"):
+    assert result["checked_words"] == 4 * 1024 + 7 * 11
+    tail = result["cases"]["tail"]
+    assert tail["logical_mnk"] == [7, 11, 17] and tail["checked_words"] == 77 and tail["launches"] == 1
+    assert tail["device"]["checked_words"] == 1024 and tail["device"]["guard_bytes"] == 64
+    for name in ("basic", "rounding"):
         case = result["cases"][name]
         assert case["checked_words"] == 1024 and case["guard_bytes"] == 64
     for name, expected in (("shared", {"source": 2, "pack": 1}), ("distinct", {"pack": 2})):
@@ -164,9 +167,21 @@ def test_grade_captured_workloads(tmp_path):
         operand_bytes = 3072 if name == "shared" else 4096
         assert all(run["checked_operand_bytes"] == operand_bytes for run in case["executions"].values())
 
-    # This control compiles the same captured graph correctly but ignores the requested optimization.
     driver = repo / "tools/compile.py"
     driver.rename(driver.with_name("original_driver.py"))
+    # A full tile and its guard bytes can be correct while the logical result begins one row too late.
+    wrong_crop = """builtin.module {
+      func.func @forward(%tile: tensor<32x32xbf16>) -> tensor<7x11xbf16> {
+        %out = tensor.extract_slice %tile[1, 0] [7, 11] [1, 1] : tensor<32x32xbf16> to tensor<7x11xbf16>
+        func.return %out : tensor<7x11xbf16>
+      }
+    }"""
+    driver.write_text("from pathlib import Path\nimport sys\nfrom original_driver import main\nmain()\n"
+                      f"(Path(sys.argv[sys.argv.index('--out') + 1]) / 'result.mlir').write_text({wrong_crop!r})\n")
+    with pytest.raises(ValueError, match="compiled tail crop differs"):
+        grade(repo, suite / "tail", tmp_path / "wrong-crop", sandbox=False)
+
+    # This compiler produces the right result while ignoring the requested dispatch choice.
     driver.write_text("import sys\nfrom original_driver import main\n"
                       "sys.argv.extend(['--row-policy', 'source'])\nmain()\n")
     with pytest.raises(ValueError, match="pack: expected 1 MXU0 launches, observed 2"):

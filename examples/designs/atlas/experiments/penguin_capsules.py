@@ -8,7 +8,6 @@ from pathlib import Path
 import ml_dtypes
 import numpy as np
 from mxu0 import golden
-from quantized_tile import lower_tile
 from xdsl.dialects import tensor
 from xdsl.parser import Parser
 
@@ -21,15 +20,20 @@ from merlin.testgen.quantization.floating import capture
 
 DESIGN = Path(__file__).resolve().parents[1]
 MAPPING = "mxu0_matmul"
+TAIL_MNK = (7, 11, 17)
 
 
-def cases(seed=27):
+def cases(seed=27, *, pad_tail=True):
     yield "basic", None
     # Exact small integers give this logical tail a simple unpadded reference.
     rng = np.random.default_rng(seed)
-    a = rng.integers(-2, 3, size=(7, 17)).astype(np.float32)
-    w = rng.integers(-2, 3, size=(17, 11)).astype(np.float32)
-    yield "tail", (np.pad(a, ((0, 25), (0, 15))), np.pad(w, ((0, 15), (0, 21))))
+    m, n, k = TAIL_MNK
+    a = rng.integers(-2, 3, size=(m, k)).astype(np.float32)
+    w = rng.integers(-2, 3, size=(k, n)).astype(np.float32)
+    if pad_tail:
+        a = np.pad(a, ((0, 32 - m), (0, 32 - k)))
+        w = np.pad(w, ((0, 32 - k), (0, 32 - n)))
+    yield "tail", (a, w)
     a, w = np.zeros((2, 32, 32), np.float32)
     a[0, :3] = 16
     w[:3, 0] = [16, 0.0625, -16]  # products 256, 1, -256
@@ -39,9 +43,10 @@ def cases(seed=27):
 
 def check_boundary(name, logical, words):
     if name == "tail":
-        expected = logical[0][:7, :17] @ logical[1][:17, :11]
+        m, n, k = TAIL_MNK
+        expected = logical[0][:m, :k] @ logical[1][:k, :n]
         np.testing.assert_array_equal(words, np.pad(expected.astype(ml_dtypes.bfloat16).view(np.uint16),
-                                                   ((0, 25), (0, 21))))
+                                                   ((0, words.shape[0] - m), (0, words.shape[1] - n))))
     if name == "rounding":
         np.testing.assert_array_equal(words[0, :2], [0, 0x3f80])
 
@@ -82,6 +87,8 @@ def fusion(design, capsule, binary, out, a, w):
 
 
 def study(atlas_bin, out):
+    from quantized_tile import lower_tile
+
     design = load_design(DESIGN / "spec")
     out.mkdir(parents=True, exist_ok=False)
     results = {}

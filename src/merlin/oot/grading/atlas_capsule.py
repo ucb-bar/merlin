@@ -21,11 +21,16 @@ SUITE_CASES = ("basic", "tail", "rounding", "shared", "distinct")
 def suite_hashes(directory: Path) -> dict:
     """Bind each expected workload to its source, export, numerical recipe and frozen tensors."""
     files = ("program.pt2", "program.mlir", "recipe.json", "tensors.npz")
-    return {
-        name: {file: declarations.sha256(directory / name / file)
-               for file in ((*files, "rows.json") if name in ("shared", "distinct") else files)}
-        for name in SUITE_CASES
-    }
+    cases = {}
+    for name in SUITE_CASES:
+        folder = directory / name
+        names = list(files)
+        if name in ("shared", "distinct"):
+            names.append("rows.json")
+        if name == "tail" and (folder / "tail.json").is_file():
+            names.extend(("tail.json", "candidates.json"))
+        cases[name] = {file: declarations.sha256(folder / file) for file in names}
+    return cases
 
 
 def execute_tile(binary, dest, a, w, expected, design):
@@ -108,7 +113,7 @@ def _artifact(dest: Path, record: dict, key: str) -> Path:
     return path
 
 
-def _compile(repo, capsule, out, sandbox, design, *, row_policy=None):
+def _compile(repo, capsule, out, sandbox, design, *, abi="atlas.mxu0.dram", row_policy=None):
     """Run the manifest compiler with source-only input and retain its checked output files."""
     out.mkdir(parents=True, exist_ok=False)
     manifest = load(repo)
@@ -121,7 +126,8 @@ def _compile(repo, capsule, out, sandbox, design, *, row_policy=None):
         shutil.copyfile(capsule / "program.mlir", source)
         dest = scratch / "build"
         dest.mkdir()
-        jail = _jail((capsule, out)) if sandbox else None
+        suite = (capsule.parent / "suite.json").is_file()
+        jail = _jail((capsule.parent if suite else capsule, out)) if sandbox else None
         env = {"MERLIN_OOT_DESIGN": str(design / "spec")}
         values = {"input": str(source), "out": str(dest)}
         compile_command = manifest.compile
@@ -132,7 +138,6 @@ def _compile(repo, capsule, out, sandbox, design, *, row_policy=None):
             if command and (error := run_command(command, repo, values, 90, jail, env)):
                 raise ValueError(error)
         record = json.loads((dest / "compile.json").read_text())
-        abi = "atlas.mxu0.dram" if row_policy is None else "atlas.mxu0.rows"
         if not isinstance(record, dict) or record.get("schema") != "merlin.oot.compile" or record.get("abi") != abi:
             raise ValueError(f"expected compile.json with the {abi} device ABI")
         image = _artifact(dest, record, "artifact")
@@ -140,9 +145,12 @@ def _compile(repo, capsule, out, sandbox, design, *, row_policy=None):
         if not 0 < size <= 131072 or size % 4:
             raise ValueError("expected a nonempty word-aligned device image of at most 128 KiB")
         shutil.copyfile(image, out / "program.bin")
-        if row_policy is not None:
-            shutil.copyfile(_artifact(dest, record, "host_plan"), out / "rows.mlir")
+        if abi != "atlas.mxu0.dram":
             shutil.copyfile(_artifact(dest, record, "host_operands"), out / "operands.mlir")
+        if abi == "atlas.mxu0.rows":
+            shutil.copyfile(_artifact(dest, record, "host_plan"), out / "rows.mlir")
+        elif abi == "atlas.mxu0.slice":
+            shutil.copyfile(_artifact(dest, record, "host_result"), out / "result.mlir")
     return record
 
 
@@ -165,6 +173,9 @@ def _host_operands(program: Path, inputs: list[np.ndarray], expected: list[np.nd
         if (str(actual.dtype) != "float8_e4m3fn" or actual.shape != bits.shape
                 or not np.array_equal(actual.view(np.uint8), bits)):
             raise ValueError(f"compiled host operand {i} differs from its FP8 golden")
+        exponent = bits & 0x78
+        if np.any((exponent == 0x78) | ((exponent == 0) & ((bits & 7) != 0))):
+            raise ValueError(f"host operand {i} exceeds the finite normal-or-zero FP8 contract")
     return tuple(a.tobytes() for a in quantized)
 
 
@@ -202,7 +213,7 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
     executions = {}
     for policy in policies:
         dest = out / policy
-        record = _compile(repo, capsule, dest, sandbox, design, row_policy=policy)
+        record = _compile(repo, capsule, dest, sandbox, design, abi="atlas.mxu0.rows", row_policy=policy)
         if record.get("source_arguments") != plan["source_arguments"] or record.get("requirements") != plan["requirements"]:
             raise ValueError("host plan lost its source operand bindings or finite-domain requirements")
         operand_file = dest / "operands.mlir"
@@ -222,6 +233,42 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
                               "host_operands_sha256": sha256_file(operand_file),
                               "checked_operand_bytes": sum(map(len, args)), "runs": runs}
     return {"checked_words": expected.size, "source_sha256": case["files"]["program.mlir"], "executions": executions}
+
+
+def _grade_tail(repo, capsule, out, sandbox, design, recipe):
+    import ml_dtypes
+    from xdsl.utils.exceptions import DiagnosticException, ParseError
+
+    from merlin.compiler.frontend import ir
+    from merlin.testgen.quantization.tail import read_tail
+    from merlin.verification.ordered_fp8 import ordered_bf16_words
+    from merlin.verification.reference import ReferenceError, evaluate
+
+    inputs, padded, golden = read_tail(capsule, recipe)
+    m, k = inputs[0].shape
+    n = inputs[1].shape[0]
+    tm, tn, _ = recipe["tile_mnk"]
+    record = _compile(repo, capsule, out, sandbox, design, abi="atlas.mxu0.slice")
+    report = json.loads((capsule / "candidates.json").read_text())
+    plan, = [p for p in report["conditional_tile_slices"] if p["mapping"] == recipe["mapping"]]
+    if record.get("requirements") != plan["requirements"]:
+        raise ValueError("compiled tail lost the finite-domain conditions")
+    args = _host_operands(out / "operands.mlir", inputs, padded)
+    expected = ordered_bf16_words(*padded).astype("<u2").tobytes()
+    raw, device = execute_tile(out / "program.bin", out / "penguin", *args, expected, design)
+    tile = np.frombuffer(raw, "<u2").reshape(tm, tn).astype(np.uint16).view(ml_dtypes.bfloat16)
+    try:
+        suffix = ir.parse((out / "result.mlir").read_text())
+        suffix.verify()
+        actual, = evaluate(suffix, [tile])
+    except (ParseError, DiagnosticException, ReferenceError) as exc:
+        raise ValueError(f"invalid tail result program: {exc}") from exc
+    if actual.dtype != ml_dtypes.bfloat16 or not np.array_equal(actual.view(np.uint16), golden):
+        raise ValueError("compiled tail crop differs from the unpadded logical result")
+    (out / "output.bf16le").write_bytes(actual.view(np.uint16).astype("<u2").tobytes())
+    return {"checked_words": golden.size, "logical_mnk": [m, n, k], "device": device,
+            "source_sha256": declarations.sha256(capsule / "program.mlir"),
+            "checked_operand_bytes": sum(map(len, args)), "launches": 1}
 
 
 def grade(repo, capsule, out, sandbox):
@@ -244,7 +291,8 @@ def grade(repo, capsule, out, sandbox):
                 cases[name] = _grade_case(repo, capsule / name, out / name, sandbox, design, spec)
             except ValueError as exc:
                 raise ValueError(f"{name}: {exc}") from exc
-        return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values())}
+        return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values()),
+                "suite_sha256": declarations.sha256(capsule / "suite.json"), "design_sha256": spec.sha256}
     return _grade_case(repo, capsule, out, sandbox, design, spec)
 
 
@@ -257,6 +305,8 @@ def _grade_case(repo, capsule, out, sandbox, design, spec):
         raise ValueError("expected the selected Atlas MXU0 capsule recipe")
     if (capsule / "rows.json").exists():
         return _grade_rows(repo, capsule, out, sandbox, design, spec)
+    if (capsule / "tail.json").is_file():
+        return _grade_tail(repo, capsule, out, sandbox, design, recipe)
     with np.load(capsule / "tensors.npz", allow_pickle=False) as data:
         a, w, expected = (data[k] for k in ("lhs_fp8", "rhs_fp8", "result_bf16"))
         for value, dtype in ((a, np.uint8), (w, np.uint8), (expected, np.uint16)):
@@ -265,6 +315,7 @@ def _grade_case(repo, capsule, out, sandbox, design, spec):
         operands = a.tobytes(), w.tobytes(), expected.astype("<u2").tobytes()
     _compile(repo, capsule, out, sandbox, design)
     _, report = execute_tile(out / "program.bin", out / "penguin", *operands, design)
+    report["source_sha256"] = declarations.sha256(capsule / "program.mlir")
     return report
 
 
@@ -284,6 +335,8 @@ def cli(args):
             detail += f" across {len(metrics['cases'])} workloads"
         elif "executions" in metrics:
             detail += ", " + ", ".join(f"{name}={row['launches']} launches" for name, row in metrics["executions"].items())
+        elif "device" in metrics:
+            detail += f", {metrics['device']['checked_words']} physical tile words and both guards match on MXU0"
         else:
             detail += " and both guards match on MXU0"
     except (declarations.ToolsMissing, FileExistsError) as exc:
