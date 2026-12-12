@@ -132,3 +132,38 @@ def test_row_pair_dispatches(tmp_path):
         actual, runs = run_rows(tile, plan, args, out / record["artifact"], folder)
         assert actual == (shared if same_weight else distinct), name
         assert len(runs) == expected_launches, name
+
+
+def test_grade_captured_row_workload(tmp_path):
+    """A numerically correct two-call backend must still fail the shared-weight packing tier."""
+    import shutil
+
+    from merlin.contracts import load_design
+    from merlin.oot import designs
+    from merlin.oot.grading.atlas_capsule import grade
+    from merlin.testgen.quantization.row_pair import capture_rows
+    from mxu0_loop import SPEC, create_starter
+
+    if not designs.env("MERLIN_PENGUIN_MODEL", SPEC.parent):
+        pytest.skip("set the pinned Penguin bindings to execute captured row plans")
+    pytest.importorskip("m2m")
+    pytest.importorskip("torchao.float8.float8_utils")
+    design = load_design(SPEC)
+    repo = tmp_path / "compiler"
+    create_starter(repo)
+    shutil.copyfile(Path(__file__).with_name("mxu0_standalone.py"), repo / "tools/mapping.py")
+    for shared, name, expected in ((True, "shared", {"source": 2, "pack": 1}),
+                                   (False, "distinct", {"pack": 2})):
+        capsule = tmp_path / name
+        capture_rows(design, "mxu0_matmul", capsule, shared_weights=shared, seed=19, split=9)
+        result = grade(repo, capsule, tmp_path / f"grade-{name}", sandbox=False)
+        assert result["checked_words"] == 1024
+        assert {policy: run["launches"] for policy, run in result["executions"].items()} == expected
+
+    # This control compiles the same captured graph correctly but ignores the requested optimization.
+    driver = repo / "tools/compile.py"
+    driver.rename(driver.with_name("original_driver.py"))
+    driver.write_text("import sys\nfrom original_driver import main\n"
+                      "sys.argv[sys.argv.index('--row-policy') + 1] = 'source'\nmain()\n")
+    with pytest.raises(ValueError, match="pack: expected 1 MXU0 launches, observed 2"):
+        grade(repo, tmp_path / "shared", tmp_path / "always-source", sandbox=False)

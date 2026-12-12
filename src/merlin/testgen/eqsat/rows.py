@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 from pathlib import Path
 
-from xdsl.context import Context
 from xdsl.dialects import builtin, equivalence, func, tensor
 from xdsl.interpreter import Interpreter, InterpreterFunctions, impl, register_impls
 from xdsl.interpreters.func import FuncFunctions
 from xdsl.ir import Block, Region
 from xdsl.parser import Parser
-from merlin.compiler.global_opt.tile_rows import _row_slice, add_row_packing, extract_row_packing
+
+from merlin.compiler.global_opt.tile_rows import (
+    _row_slice,
+    add_row_packing,
+    extract_row_packing,
+)
+from merlin.contracts.dialects.tile_runner import load_tile_dialect
 from merlin.contracts.dialects.virtual import virtual_files
 
 
@@ -41,8 +45,9 @@ class _TileRowFunctions(InterpreterFunctions):
         m, n = op.source.type.get_shape()
         row, col = op.static_offsets.get_values()
         count, width = op.static_sizes.get_values()
-        if col or width != n or tuple(op.static_strides.get_values()) != (1, 1):
-            raise ValueError("expected a full row slice")
+        if (col or width != n or tuple(op.static_strides.get_values()) != (1, 1)
+                or not 0 <= row < row + count <= m or len(raw) % m):
+            raise ValueError("expected an in-bounds contiguous full-row slice")
         pitch = len(raw) // m
         return (raw[row*pitch:(row+count)*pitch],)
 
@@ -77,12 +82,7 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
     # Use the class and interpreter produced by the real dialect generator.
     dialect_path = directory / "tile.py"
     dialect_path.write_text(files["dialect/tile/tile.py"])
-    spec = importlib.util.spec_from_file_location("generated_tile", dialect_path)
-    tile = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tile)
-    ctx = Context()
-    for dialect in (builtin.Builtin, func.Func, tensor.Tensor, equivalence.Equivalence, tile.Tile):
-        ctx.load_dialect(dialect)
+    tile, ctx = load_tile_dialect(dialect_path, (tensor.Tensor, equivalence.Equivalence))
     template = Parser(ctx, files[tile_name]).parse_module()
     tile_op = getattr(tile, "Tile_" + mapping_name)
     op = next(item for item in template.walk() if isinstance(item, tile_op))

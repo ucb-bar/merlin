@@ -79,7 +79,17 @@ def main():
     if args.row_policy:
         from mapping import emit_tile
 
-        plan = row_plan(args.input.read_text(), args.row_policy)
+        row_source = args.input.read_text()
+        if "conditional_row_plans" in context:
+            plans = [p for p in context["conditional_row_plans"] if p["mapping"] == "mxu0_matmul"]
+            if len(plans) != 1:
+                raise ValueError("expected one captured MXU0 row plan")
+            plan, = plans
+            row_source = plan["tile_program"]
+            # Host quantization binds these source arguments to the virtual function's FP8 inputs.
+            record["source_arguments"] = plan["source_arguments"]
+            record["requirements"] = plan["requirements"]
+        plan = row_plan(row_source, args.row_policy)
         (args.out / "rows.mlir").write_text(str(plan) + "\n")
         record.update(abi="atlas.mxu0.rows", host_plan="rows.mlir")
         emit_tile(emit)

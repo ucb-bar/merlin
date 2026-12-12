@@ -12,13 +12,21 @@ from xdsl.interpreters.func import FuncFunctions
 from xdsl.parser import Parser
 
 
-def run(directory, program, entry, activation, weight):
-    spec = importlib.util.spec_from_file_location("generated_tile", directory / "dialect/tile/tile.py")
+def load_tile_dialect(path: Path, extra_dialects=()):
+    """Load a trusted spec-generated tile module and a parser context for its host operations."""
+    spec = importlib.util.spec_from_file_location("generated_tile", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load generated tile dialect from {path}")
     tile = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tile)
     ctx = Context()
-    for dialect in (Builtin, Func, tile.Tile):
+    for dialect in (Builtin, Func, tile.Tile, *extra_dialects):
         ctx.load_dialect(dialect)
+    return tile, ctx
+
+
+def run(directory, program, entry, activation, weight):
+    tile, ctx = load_tile_dialect(directory / "dialect/tile/tile.py")
     module = Parser(ctx, program.read_text()).parse_module()
     module.verify()
     interpreter = Interpreter(module)

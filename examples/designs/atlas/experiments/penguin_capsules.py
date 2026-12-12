@@ -1,28 +1,23 @@
 """Capture three MXU0 cases and execute the selected tile and row-packing alternatives."""
 
 import argparse
-import importlib.util
 import json
 import struct
 from pathlib import Path
 
 import ml_dtypes
 import numpy as np
-from xdsl.context import Context
-from xdsl.dialects import builtin, func, tensor
-from xdsl.interpreter import InterpreterFunctions, impl, register_impls
+from mxu0 import golden
+from quantized_tile import lower_tile
+from xdsl.dialects import tensor
 from xdsl.parser import Parser
 
 from merlin.contracts import load_design
-from merlin.oot.grading.atlas_capsule import execute_tile
+from merlin.contracts.dialects.tile_runner import load_tile_dialect
 from merlin.oot.engines import declarations
+from merlin.oot.grading.atlas_capsule import execute_row_plan, execute_tile
 from merlin.testgen.eqsat import generate
-from merlin.testgen.eqsat.rows import evaluate_rows
 from merlin.testgen.quantization.floating import capture
-
-from mxu0 import golden
-from quantized_tile import lower_tile
-
 
 DESIGN = Path(__file__).resolve().parents[1]
 MAPPING = "mxu0_matmul"
@@ -43,33 +38,11 @@ def cases():
 
 
 def row_dialect(repo):
-    spec = importlib.util.spec_from_file_location("generated_tile", repo / "dialect/tile/tile.py")
-    tile = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tile)
-    ctx = Context()
-    for dialect in (builtin.Builtin, func.Func, tensor.Tensor, tile.Tile):
-        ctx.load_dialect(dialect)
-
-    return tile, ctx
+    return load_tile_dialect(repo / "dialect/tile/tile.py", (tensor.Tensor,))
 
 
 def run_rows(tile, program, args, binary, folder):
-    @register_impls
-    class PenguinTiles(InterpreterFunctions):
-        def __init__(self, directory):
-            self.directory = directory
-            self.runs = []
-
-        @impl(tile.Tile_mxu0_matmul)
-        def matmul(self, interpreter, op, args):
-            raw, report = execute_tile(binary, self.directory / str(len(self.runs)), *args, golden(*args), DESIGN)
-            self.runs.append(report)
-            return (raw,)
-
-    device = PenguinTiles(folder)
-    output = evaluate_rows(program, args, device)
-    (folder / "output.bf16le").write_bytes(output)
-    return output, device.runs
+    return execute_row_plan(tile, program, args, binary, folder, DESIGN)
 
 
 def fusion(design, capsule, binary, out, a, w):

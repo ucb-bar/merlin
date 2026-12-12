@@ -49,26 +49,55 @@ def execute_tile(binary, dest, a, w, expected, design):
                       "instructions": sim["instructions"]}
 
 
-def grade(repo, capsule, out, sandbox):
-    from merlin.contracts import load_design
-    from merlin.contracts.numerics.recipes import floating_recipe
+def execute_row_plan(tile, program, args, binary, folder, design):
+    """Interpret host row operations; check every device call and retain its Penguin receipt."""
+    from xdsl.dialects import func, tensor
+    from xdsl.interpreter import InterpreterFunctions, impl, register_impls
 
-    spec_path, _ = designs.find("atlas", "spec")
-    if spec_path is None:
-        raise ValueError("missing Atlas design spec")
-    design = spec_path.parent
-    spec = load_design(spec_path)
-    recipe = json.loads((capsule / "recipe.json").read_text())
-    mapping = "mxu0_matmul"
-    if recipe != dict(floating_recipe(spec, mapping), mapping=mapping, design_sha256=spec.sha256):
-        raise ValueError("expected the selected Atlas MXU0 capsule recipe")
-    with np.load(capsule / "tensors.npz", allow_pickle=False) as data:
-        a, w, expected = (data[k] for k in ("lhs_fp8", "rhs_fp8", "result_bf16"))
-        for tensor, dtype in ((a, np.uint8), (w, np.uint8), (expected, np.uint16)):
-            if tensor.shape != (32, 32) or tensor.dtype != dtype:
-                raise ValueError("wrong capsule tensor shape or dtype")
-        operands = a.tobytes(), w.tobytes(), expected.astype("<u2").tobytes()
+    from merlin.testgen.eqsat.rows import evaluate_rows
+    from merlin.verification.ordered_fp8 import ordered_bf16_words
 
+    program.verify()
+    functions = list(program.ops)
+    if len(functions) != 1 or not isinstance(functions[0], func.FuncOp) or len(functions[0].body.blocks) != 1:
+        raise ValueError("expected one straight-line function in MXU0 host plan")
+    function = functions[0]
+    if (len(function.args) != len(args)
+            or any(str(a.type) != "tensor<32x32xf8E4M3FN>" for a in function.args)
+            or [str(t) for t in function.function_type.outputs] != ["tensor<32x32xbf16>"]):
+        raise ValueError("host plan signature differs from the MXU0 capsule ABI")
+    supported = (tile.Tile_mxu0_matmul, tensor.ExtractSliceOp, tensor.ConcatOp, func.ReturnOp)
+    if any(not isinstance(op, supported) for op in function.body.block.ops):
+        raise ValueError("unsupported operation in MXU0 host plan")
+    runs = []
+
+    @register_impls
+    class PenguinTiles(InterpreterFunctions):
+        @impl(tile.Tile_mxu0_matmul)
+        def matmul(self, interpreter, op, operands):
+            lhs, weights = (np.frombuffer(raw, np.uint8).reshape(32, 32) for raw in operands)
+            expected = ordered_bf16_words(lhs, weights).astype("<u2").tobytes()
+            raw, receipt = execute_tile(binary, folder / str(len(runs)), *operands, expected, design)
+            runs.append(receipt)
+            return (raw,)
+
+    output = evaluate_rows(program, args, PenguinTiles())
+    (folder / "output.bf16le").write_bytes(output)
+    return output, runs
+
+
+def _artifact(dest: Path, record: dict, key: str) -> Path:
+    name = record.get(key)
+    if not isinstance(name, str) or not name or Path(name).is_absolute():
+        raise ValueError(f"compile.json needs a relative {key} path")
+    path = (dest / name).resolve()
+    if not path.is_relative_to(dest) or not path.is_file():
+        raise ValueError(f"{key} missing from the compiler output")
+    return path
+
+
+def _compile(repo, capsule, out, sandbox, design, *, row_policy=None):
+    """Run the manifest compiler with source-only input and retain its checked output files."""
     out.mkdir(parents=True, exist_ok=False)
     manifest = load(repo)
     if manifest.target != "atlas" or manifest.kind != "compiler":
@@ -83,24 +112,98 @@ def grade(repo, capsule, out, sandbox):
         jail = _jail((capsule, out)) if sandbox else None
         env = {"MERLIN_OOT_DESIGN": str(design / "spec")}
         values = {"input": str(source), "out": str(dest)}
-        for command in (manifest.build, manifest.compile):
+        compile_command = manifest.compile
+        if row_policy is not None:
+            compile_command = (*compile_command, "--row-policy", row_policy)
+        for command in (manifest.build, compile_command):
             if command and (error := run_command(command, repo, values, 90, jail, env)):
                 raise ValueError(error)
         record = json.loads((dest / "compile.json").read_text())
-        if not isinstance(record, dict) or record.get("schema") != "merlin.oot.compile" or record.get("abi") != "atlas.mxu0.dram":
-            raise ValueError("expected compile.json with the atlas.mxu0.dram device ABI")
-        artifact = record.get("artifact")
-        if not isinstance(artifact, str) or not artifact or Path(artifact).is_absolute():
-            raise ValueError("compile.json needs a relative artifact path")
-        image = (dest / artifact).resolve()
-        if not image.is_relative_to(dest) or not image.is_file():
-            raise ValueError("device image missing from the compiler output")
+        abi = "atlas.mxu0.dram" if row_policy is None else "atlas.mxu0.rows"
+        if not isinstance(record, dict) or record.get("schema") != "merlin.oot.compile" or record.get("abi") != abi:
+            raise ValueError(f"expected compile.json with the {abi} device ABI")
+        image = _artifact(dest, record, "artifact")
         size = image.stat().st_size
         if not 0 < size <= 131072 or size % 4:
             raise ValueError("expected a nonempty word-aligned device image of at most 128 KiB")
-        binary = out / "program.bin"
-        shutil.copyfile(image, binary)
-    _, report = execute_tile(binary, out / "penguin", *operands, design)
+        shutil.copyfile(image, out / "program.bin")
+        if row_policy is not None:
+            shutil.copyfile(_artifact(dest, record, "host_plan"), out / "rows.mlir")
+    return record
+
+
+def _grade_rows(repo, capsule, out, sandbox, design, spec):
+    from xdsl.dialects import tensor
+    from xdsl.parser import Parser
+    from xdsl.utils.exceptions import DiagnosticException, ParseError
+
+    from merlin.common.digest import sha256_file
+    from merlin.contracts.dialects.tile_runner import load_tile_dialect
+    from merlin.contracts.dialects.virtual import virtual_files
+    from merlin.testgen.quantization.row_pair import read_row_case, row_golden
+
+    case = read_row_case(capsule)
+    if case["design_sha256"] != spec.sha256 or case["mapping"] != "mxu0_matmul":
+        raise ValueError("row-pair capsule targets a different design or mapping")
+    report = json.loads((capsule / "candidates.json").read_text())
+    plan, = [p for p in report["conditional_row_plans"] if p["mapping"] == case["mapping"]]
+    count = 3 if case["shared_weights"] else 4
+    with np.load(capsule / "tensors.npz", allow_pickle=False) as tensors:
+        fp8 = [tensors[f"fp8_{i}"] for i in range(count)]
+        expected = row_golden(fp8, case["split"])
+        if not np.array_equal(tensors["result_bf16"], expected):
+            raise ValueError("saved row-pair golden differs from the independent ordered product")
+    args = tuple(fp8[i].tobytes() for i in plan["source_arguments"])
+    out.mkdir(parents=True, exist_ok=False)
+    dialect = out / "tile.py"
+    dialect.write_text(virtual_files(spec)["dialect/tile/tile.py"])
+    tile, ctx = load_tile_dialect(dialect, (tensor.Tensor,))
+    # Distinct weights have only the two-call plan; requesting packing exercises its refusal.
+    policies = ("source", "pack") if case["shared_weights"] else ("pack",)
+    executions = {}
+    for policy in policies:
+        dest = out / policy
+        record = _compile(repo, capsule, dest, sandbox, design, row_policy=policy)
+        if record.get("source_arguments") != plan["source_arguments"] or record.get("requirements") != plan["requirements"]:
+            raise ValueError("host plan lost its source operand bindings or finite-domain requirements")
+        host_plan = dest / "rows.mlir"
+        try:
+            program = Parser(ctx, host_plan.read_text()).parse_module()
+            actual, runs = execute_row_plan(tile, program, args, dest / "program.bin", dest, design)
+        except (ParseError, DiagnosticException) as exc:
+            raise ValueError(f"invalid {policy} host plan: {exc}") from exc
+        launches = 1 if policy == "pack" and case["shared_weights"] else 2
+        if actual != expected.astype("<u2").tobytes():
+            raise ValueError(f"{policy}: concatenated BF16 output differs from the source golden")
+        if len(runs) != launches:
+            raise ValueError(f"{policy}: expected {launches} MXU0 launches, observed {len(runs)}")
+        executions[policy] = {"launches": len(runs), "host_plan_sha256": sha256_file(host_plan), "runs": runs}
+    return {"checked_words": expected.size, "source_sha256": case["files"]["program.mlir"], "executions": executions}
+
+
+def grade(repo, capsule, out, sandbox):
+    from merlin.contracts import load_design
+    from merlin.contracts.numerics.recipes import floating_recipe
+
+    spec_path, _ = designs.find("atlas", "spec")
+    if spec_path is None:
+        raise ValueError("missing Atlas design spec")
+    design = spec_path.parent
+    spec = load_design(spec_path)
+    recipe = json.loads((capsule / "recipe.json").read_text())
+    mapping = "mxu0_matmul"
+    if recipe != dict(floating_recipe(spec, mapping), mapping=mapping, design_sha256=spec.sha256):
+        raise ValueError("expected the selected Atlas MXU0 capsule recipe")
+    if (capsule / "rows.json").exists():
+        return _grade_rows(repo, capsule, out, sandbox, design, spec)
+    with np.load(capsule / "tensors.npz", allow_pickle=False) as data:
+        a, w, expected = (data[k] for k in ("lhs_fp8", "rhs_fp8", "result_bf16"))
+        for value, dtype in ((a, np.uint8), (w, np.uint8), (expected, np.uint16)):
+            if value.shape != (32, 32) or value.dtype != dtype:
+                raise ValueError("wrong capsule tensor shape or dtype")
+        operands = a.tobytes(), w.tobytes(), expected.astype("<u2").tobytes()
+    _compile(repo, capsule, out, sandbox, design)
+    _, report = execute_tile(out / "program.bin", out / "penguin", *operands, design)
     return report
 
 
@@ -114,7 +217,12 @@ def cli(args):
     metrics = {}
     try:
         metrics = grade(repo, Path(capsule).resolve(), out.resolve(), args.sandbox)
-        passed, detail = True, "1024 BF16 words and both guards match on MXU0"
+        passed = True
+        detail = f"{metrics['checked_words']} BF16 words match"
+        if "executions" in metrics:
+            detail += ", " + ", ".join(f"{name}={row['launches']} launches" for name, row in metrics["executions"].items())
+        else:
+            detail += " and both guards match on MXU0"
     except (declarations.ToolsMissing, FileExistsError) as exc:
         print(f"grader setup failed: {exc}", file=sys.stderr)
         return 2
