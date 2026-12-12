@@ -12,6 +12,7 @@ from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.repository.manifest import load as load_oot
 
 from merlin.testgen.capsules.proofs import ProofStore, program_proofs
+from merlin.testgen.capsules.finite_projections import projection_evidence
 
 
 def _program(design, root, folder, origin, store):
@@ -36,8 +37,11 @@ def _program(design, root, folder, origin, store):
         origin["captured_words"] = profile["tile_mnk"][0] * profile["tile_mnk"][1]
     write_pretty_json(folder / "candidates.json", report)
     write_pretty_json(folder / "proof-index.json", links)
-    return {"directory": folder.relative_to(root).as_posix(), "origin": origin,
+    case = {"directory": folder.relative_to(root).as_posix(), "origin": origin,
             "program_sha256": sha256_text(source), "proof_links": len(links)}
+    if projections := projection_evidence(design, module, report, folder, store):
+        case["projections"] = projections
+    return case
 
 
 def _tile_case(design, root, mapping, signature):

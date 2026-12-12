@@ -112,6 +112,7 @@ def write_program_evidence(design, source, limit, out, lean_project, lake):
     from merlin.common.digest import sha256_text, write_pretty_json
     from merlin.compiler.discovery import discover
     from merlin.compiler.frontend import ir
+    from merlin.testgen.capsules.finite_projections import projection_evidence
 
     out = Path(out)
     if out.exists() or out.is_symlink():
@@ -125,8 +126,11 @@ def write_program_evidence(design, source, limit, out, lean_project, lake):
         store = ProofStore(folder, lean_project, lake)
         (folder / "program.mlir").write_text(source)
         links = program_proofs(design, module, report, folder, store)
-        write_pretty_json(folder / "index.json", {"program_sha256": sha256_text(source), "design_sha256": design.sha256,
-                                                  "links": links, "proofs": store.records})
+        index = {"program_sha256": sha256_text(source), "design_sha256": design.sha256,
+                 "links": links, "proofs": store.records}
+        if projections := projection_evidence(design, module, report, folder, store):
+            index["projections"] = projections
+        write_pretty_json(folder / "index.json", index)
         write_pretty_json(folder / "candidates.json", report)
         folder.rename(out)
     return report

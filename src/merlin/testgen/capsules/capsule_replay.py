@@ -36,6 +36,23 @@ def test_program_and_proof_coverage(case):
         assert f"#print axioms {link['definition']}" in proof.read_text().splitlines()
         if record["status"] == "kernel_checked":
             assert link["definition"] in record["checked_definitions"]
+    projections = case.get("projections", [])
+    sections = ("conditional_row_plans", "conditional_tile_slices")
+    assert {(p["section"], p["index"]) for p in projections} == {
+        (section, i) for section in sections for i in range(len(report.get(section, ())))}
+    for projection in projections:
+        plan = report[projection["section"]][projection["index"]]
+        dots = [report["conditional_candidates"][i] for i in projection["dot_indices"]]
+        roots = plan["source_roots"] if "source_roots" in plan else [plan["source_root"]]
+        assert [dot["root"] for dot in dots] == roots
+        assert all(dot["mapping"] == plan["mapping"] for dot in dots)
+        assert projection["requirements"] == plan["requirements"]
+        assert ("packing_proof" in projection) == ("pack" in plan.get("alternatives", ()))
+        if "packing_proof" in projection:
+            record = INDEX["proofs"][projection["packing_proof"]]
+            assert "#print axioms packedRows0" in (ROOT / record["file"]).read_text().splitlines()
+        for name, digest in projection["files"].items():
+            assert sha256_file(folder / name) == digest
     if spec := os.environ.get("MERLIN_DESIGN_SPEC"):
         from merlin.compiler.discovery import discover
         from merlin.contracts.authored import load_for_generation
