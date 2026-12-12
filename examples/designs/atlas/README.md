@@ -6,6 +6,49 @@ The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_
 
 `provenance/sources.json` records the source identities and current description hashes. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
 
+## Study one MXU0 workload family
+
+Start here to exercise fusion and dispatch on an exported PyTorch workload. The functional tier follows the Gemmini experiment's pattern of grading a frozen compiler on public inputs and checking a second seed after the round. The generator needs PyTorch, TorchAO, model2MLIR, NumPy and `ml_dtypes`. Machine execution also needs the Penguin bindings described below. [Experiment preparation notebook](../../tutorials/02-experiment-prep.ipynb) · [Fusion and dispatch notebook](../../tutorials/04-fusion-and-dispatches.ipynb) · [Gemmini grader](../gemmini/experiments/compiler/grader/README.md)
+
+| Generated case | What the grader checks | MXU0 launches |
+| --- | --- | --- |
+| Basic product | Both public FP8 operands and all 1,024 BF16 result words | 1 |
+| Logical tail | The source pads a 7×17 activation and 17×11 logical weight. The compiled host code prepares the physical operands and returns a 7×11 crop. The grader checks the full device tile and all 77 logical words. | 1 |
+| Rounding boundary | Products in the orders `256, 1, -256` and `256, -256, 1` produce BF16 zero and one. | 1 |
+| Two products with a shared weight | The source selects rows from each product. Packing those activation rows preserves the output and order of accumulation. | 2 in source order, 1 by default |
+| Two products with distinct weights | The source has two different weight values in SSA. Reusing the first weight changes the independently computed result. | 2 by default |
+
+The following commands prepare the inputs and an OOT starter, then grade the saved author kernel. They can also grade another generated compiler by substituting its repository for `"$trial/starter"`. Use fresh output directories.
+
+```sh
+atlas=examples/designs/atlas
+public="$TMPDIR/atlas-public"
+held="$TMPDIR/atlas-held"
+trial="$TMPDIR/atlas-functional"
+python "$atlas/experiments/mxu0_suite.py" "$public" --seed 73 --split 7
+python "$atlas/experiments/mxu0_suite.py" "$held" --seed 173 --split 1
+python "$atlas/experiments/mxu0_loop.py" "$public" "$trial" --held-out "$held"
+cp "$atlas/experiments/mxu0_standalone.py" "$trial/starter/tools/mapping.py"
+merlin oot atlas-capsule "$trial/starter" --capsule "$public" --out "$trial/public" --verdict
+merlin oot atlas-capsule "$trial/starter" --capsule "$held" --out "$trial/held" --verdict
+```
+
+To inspect a compilation on its own, run the standard compiler command. Its stage record points to the selected tile graph, verified ISA stream, and encoded instruction image. The Atlas grader independently re-encodes the ISA from the spec and compares the bytes before starting Penguin.
+
+```sh
+MERLIN_OOT_DESIGN="$PWD/$atlas/spec" merlin oot compile "$trial/starter" \
+  "$public/shared/program.mlir" --out "$trial/shared-compile"
+```
+
+Open `shared/program.mlir` to see the captured graph, `shared/candidates.json` for the two ordered-dot witnesses and their conditions, and `shared/choices/` for the e-graph, both extracted plans and the Lean certificate. The compiled `operands.mlir` runs on the original float32 inputs. The host executes slices and concatenation, and each device call runs the candidate's instruction image in Penguin. The receipts count completed calls and record the FP8 bytes, BF16 words and guard regions checked.
+
+To regenerate proof-linked tests in the OOT, run the commands below. Supplying `--lean-project` checks certificates with the pinned Lean kernel. Supplying `--z3` checks the finite ordered-MAC step. Each certificate in `index.json` records its verification status. The hypotheses and operand witnesses bound the derivation to the selected MXU0 numerical contract.
+
+```sh
+merlin design capsules "$atlas/spec" --oot "$trial/starter"
+MERLIN_DESIGN_SPEC="$PWD/$atlas/spec" python -m pytest -q "$trial/starter/tests/capsules"
+```
+
 ## First case: generated MXU0 instructions in Penguin
 
 [experiments/mxu0.py](experiments/mxu0.py) runs one 32×32×32 FP8-to-BF16
