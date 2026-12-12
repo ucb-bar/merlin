@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 from merlin.contracts import load_design
-from merlin.contracts.cli import _section_inputs
 from merlin.testgen import generate_matmul
+from merlin.testgen.quantization.section import read_section_inputs
 
 
 def test_generated_matrix_and_npz_supply_the_same_logical_operands(tmp_path):
@@ -23,8 +23,8 @@ def test_generated_matrix_and_npz_supply_the_same_logical_operands(tmp_path):
     del record["expected"]
     source.write_text(json.dumps(record))
     for got, want in zip(
-        _section_inputs(source, design),
-        _section_inputs(tmp_path / "source.npz", design),
+        read_section_inputs(source, design),
+        read_section_inputs(tmp_path / "source.npz", design),
         strict=True,
     ):
         np.testing.assert_array_equal(got, want, strict=True)
@@ -32,4 +32,4 @@ def test_generated_matrix_and_npz_supply_the_same_logical_operands(tmp_path):
     record["design_sha256"] = "0" * 64
     source.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="selected design"):
-        _section_inputs(source, design)
+        read_section_inputs(source, design)

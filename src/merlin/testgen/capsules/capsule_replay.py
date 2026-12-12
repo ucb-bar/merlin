@@ -168,6 +168,30 @@ def test_declared_floating_matmul(case):
     replay_declared(folder)
 
 
+@pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "oot_quantization_section"],
+                         ids=lambda c: c["directory"] if isinstance(c, dict) else None)
+def test_provider_section(case, tmp_path):
+    from merlin.compiler.discovery import discover
+    from merlin.contracts import load_design
+    from merlin.testgen.quantization.section import replay_provider_section
+
+    selected = os.environ.get("MERLIN_QUANTIZATION_OOT")
+    roots = [Path(path) for path in selected.split(os.pathsep)] if selected else [ROOT.parents[1]]
+    hook = Path("global-opt/quantization/capture.py")
+    provider = next((p for p in roots if (p / hook).is_file()
+                     and sha256_file(p / hook) == case["origin"]["capture_sha256"]), None)
+    if provider is None:
+        if selected:
+            pytest.fail("MERLIN_QUANTIZATION_OOT does not contain the recorded capture provider")
+        pytest.skip("set MERLIN_QUANTIZATION_OOT to the recorded capture provider")
+    spec = load_design(ROOT / "section-design")
+    assert spec.sha256 == INDEX["design_sha256"]
+    folder, captured = ROOT / case["directory"], tmp_path / "captured"
+    replay_provider_section(spec, provider, folder, case["origin"], captured)
+    report = discover(spec, (captured / "program.mlir").read_text())
+    assert json.loads(json.dumps(report)) == json.loads((folder / "candidates.json").read_text())
+
+
 @pytest.mark.parametrize(("case", "sample"), [
     pytest.param(case, sample, id=f"{case['directory']}/{sample['mapping']}")
     for case in INDEX["programs"] for sample in case.get("row_tiles", ()) if sample["status"] == "replayed"

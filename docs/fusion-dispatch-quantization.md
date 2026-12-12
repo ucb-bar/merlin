@@ -39,4 +39,14 @@ The generated matrix supplies the logical input values. The selected backend com
 
 Pass the captured section's `program.mlir` to `merlin design capsules SPEC --oot STARTER --program SECTION/program.mlir` to inspect its dispatches. The supplied program's `candidates.json` lists its bound tiles in source order and any opportunities to retain a weight or a rounded BF16 partial. A partial that another operation also consumes must remain observable. The section and starter must match the selected design revision.
 
+To include the numerical check in a fresh starter, let the capsule generator call the provider. The section stores the full logical operands used for calibration, its program, the admitted recipe and the provider's tensors. Replay repeats the capture and checks every saved tensor bit, including the sign of zero. Inputs larger than a single tile use the provider's complete-reduction entry point. For MXU1 this covers the leading output tile across the full K dimension.
+
+```sh
+merlin design capsules "$spec" --oot "$TMPDIR/starter" \
+  --provider-section ../atlas-mlir mxu1_matmul "$TMPDIR/atlas-matrix/test.json"
+MERLIN_QUANTIZATION_OOT=../atlas-mlir python -m pytest -q "$TMPDIR/starter/tests/capsules" -k provider_section
+```
+
+The test uses the numerical provider's Python environment and pinned exporter. Multiple provider roots can be supplied in `MERLIN_QUANTIZATION_OOT` using the platform path separator.
+
 The [equality-saturation experiments](equality-saturation.md) and [capsule suite](derivation-capsules.md) replay supported identities and numerical boundaries. Running one capsule establishes evidence for its inputs and arithmetic. End-to-end model accuracy and performance require workload runs.

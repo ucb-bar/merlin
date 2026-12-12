@@ -54,3 +54,39 @@ def test_oot_admission_checks_the_design_mapping_and_digest(provider):
     provider.design.sha256 = "2" * 64
     with pytest.raises(ValueError, match="different design"):
         QuantizationProvider(provider.root, provider.design)
+
+
+def test_capsule_replays_full_operands_and_detects_a_changed_zero_sign(provider, tmp_path):
+    import numpy as np
+
+    from merlin.common.digest import sha256_file
+    from merlin.testgen.quantization.section import (
+        capture_provider_section,
+        replay_provider_section,
+    )
+
+    provider.design.software["mappings"]["product"]["tile"] = [2, 2, 2]
+    hook = provider.root / "global-opt/quantization/capture.py"
+    with hook.open("a") as stream:
+        stream.write(
+            'def capture_full_reduction(root, design, mapping, lhs, rhs, out):\n'
+            '    import numpy as np\n'
+            '    out.mkdir()\n'
+            '    (out / "recipe.json").write_text(json.dumps(recipe_for(design, mapping)))\n'
+            '    (out / "program.mlir").write_text("module { func.func @forward(%a: tensor<3x2xf32>) -> tensor<3x2xf32> { func.return %a : tensor<3x2xf32> } }")\n'
+            '    np.savez(out / "tensors.npz", result=lhs)\n'
+            '    lhs.fill(0)\n'
+        )
+    lhs = np.array([[1, 2], [3, 4], [-0.0, 6]], dtype=np.float32)
+    inputs = tmp_path / "parents.npz"
+    np.savez(inputs, lhs=lhs, rhs=np.eye(2, dtype=np.float32))
+    folder = tmp_path / "case"
+    origin = capture_provider_section(provider.design, provider.root, "product", inputs, folder)
+    assert origin["full_reduction"]
+    inputs.unlink()
+    replay_provider_section(provider.design, provider.root, folder, origin, tmp_path / "replay")
+
+    np.savez(folder / "tensors.npz", result=np.abs(lhs))
+    origin["files"]["tensors.npz"] = sha256_file(folder / "tensors.npz")
+    with pytest.raises(ValueError, match="tensor result differs"):
+        replay_provider_section(provider.design, provider.root, folder, origin, tmp_path / "wrong-golden")

@@ -90,6 +90,8 @@ def register(subparsers):
     capsules.add_argument("--calibrated-format", nargs=2, action="append", default=[], metavar=("MAPPING", "GRID"),
                           help="use this mapping's inferred logical grid in calibrated PyTorch capsules")
     capsules.add_argument("--program", action="append", default=[], type=Path)
+    capsules.add_argument("--provider-section", nargs=3, action="append", default=[], metavar=("OOT", "MAPPING", "INPUTS"),
+                          help="capture a backend-owned numerical section from logical matrix operands")
     capsules.add_argument("--bundle", action="append", default=[], type=Path)
     capsules.add_argument("--section-bundle", action="append", default=[], type=Path,
                           help="draw PyTorch test sections from a bundle bound by app.py")
@@ -275,7 +277,8 @@ def _capsules(args):
     if len(selected) != len(args.calibrated_format):
         raise ValueError("select one calibrated format per mapping")
     result = write_capsules(_generation_design(args), args.oot, programs=args.program, bundles=args.bundle,
-                            section_bundles=args.section_bundle, calibrated_formats=selected, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
+                            section_bundles=args.section_bundle, provider_sections=args.provider_section,
+                            calibrated_formats=selected, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
     print(f"{args.oot / 'tests/capsules/index.json'} ({len(result['programs'])} programs, {len(result['proofs'])} certificates)")
 
 
@@ -313,45 +316,13 @@ def _recipe(args):
     print(json.dumps(profile, indent=2))
 
 
-def _section_inputs(path, design):
-    import numpy as np
-
-    if path.suffix != ".json":
-        with np.load(path, allow_pickle=False) as inputs:
-            if not {"lhs", "rhs"} <= set(inputs.files):
-                raise ValueError("section inputs must contain lhs and rhs")
-            return inputs["lhs"], inputs["rhs"]
-
-    record = json.loads(path.read_text())
-    if (not isinstance(record, dict) or record.get("schema") != "merlin.design_test"
-            or record.get("design_sha256") != design.sha256):
-        raise ValueError("expected a generated matrix test from the selected design")
-    case = record.get("case")
-    if case not in design.application["matmuls"]:
-        raise ValueError("generated matrix inputs must name a declared case with its original dimensions and seed")
-    inputs = record.get("inputs")
-    if not isinstance(inputs, dict) or not {"lhs", "rhs"} <= inputs.keys():
-        raise ValueError("generated matrix inputs must contain lhs and rhs")
-    operands = []
-    for key, shape in (("lhs", (case["m"], case["k"])), ("rhs", (case["k"], case["n"]))):
-        value = np.asarray(inputs[key])
-        if value.shape != shape or value.dtype.kind not in "fiu":
-            raise ValueError(f"{key} must be a numerical matrix with shape {shape}")
-        with np.errstate(over="ignore", invalid="ignore"):
-            array = value.astype(np.float32)
-            exact = np.isfinite(array).all() and np.array_equal(value, array.astype(value.dtype))
-        if not exact:
-            raise ValueError(f"{key} must be exactly representable as finite float32 section operands")
-        operands.append(array)
-    return tuple(operands)
-
-
 def _quant_section(args):
     from merlin.oot.repository.quantization import QuantizationProvider
+    from merlin.testgen.quantization.section import read_section_inputs
 
     design = load_design(args.spec)
     provider = QuantizationProvider(args.oot, design)
-    lhs, rhs = _section_inputs(args.inputs, design)
+    lhs, rhs = read_section_inputs(args.inputs, design)
     provider.capture(args.mapping, lhs, rhs, args.out, full_reduction=args.full_reduction)
     print(args.out / "recipe.json")
 

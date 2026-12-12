@@ -17,6 +17,11 @@ from merlin.testgen.capsules.proofs import ProofStore, program_proofs
 def _program(design, root, folder, origin, store):
     source = (folder / "program.mlir").read_text()
     module = ir.parse(source)
+    if origin["kind"] == "oot_quantization_section":
+        from merlin.compiler.interface.tiles import verified_tile_values
+
+        recipe = json.loads((folder / "recipe.json").read_text())
+        verified_tile_values(module, [design], recipe, [origin["mapping"]])
     report = discover(design, module)
     if origin["kind"] == "pytorch_convolution" and not any(
             w["rule"] == "padded-dot" and w["mapping"] == origin["mapping"] for w in report.get("rewrite_candidates", ())):
@@ -123,7 +128,7 @@ def _calibrated_programs(design, root, mapping, case, quant_format):
                              "calibration_sha256": sha256_file(narrowed / "calibration.json")}
 
 
-def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats):
+def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, provider_sections):
     from merlin.api import load_bundle, prepare
     from merlin.testgen.workload.families import capture_profile, summarize
     from merlin.contracts.numerics.proof import quantization_certificate, quantization_evidence
@@ -148,6 +153,15 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
             step.update(check_finite_step(path, solver))
 
     inputs = []
+    if provider_sections:
+        from merlin.contracts.io import write_design
+        from merlin.testgen.quantization.section import capture_provider_section
+
+        write_design(design, root / "section-design")
+        for index, (provider, mapping, operands) in enumerate(provider_sections):
+            folder = root / "provider-sections" / str(index)
+            origin = capture_provider_section(design, Path(provider), mapping, Path(operands), folder)
+            inputs.append((folder, origin))
     support = {}
     if any(m["grids"] for m in quant["mappings"].values()):
         support = generate_support(design, root / "operators", bundles)
@@ -255,7 +269,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
             **profile, "quantization_proof": quant_proof, "finite_step": step, "programs": cases, "proofs": store.records}
 
 
-def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), lean_project=None, lake="lake", z3=None,
+def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), provider_sections=(), lean_project=None, lake="lake", z3=None,
                    calibrated_formats=None):
     from merlin.contracts.numerics.formats import mapping_formats, select_grid
 
@@ -277,7 +291,8 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
     with TemporaryDirectory(dir=out.parent, prefix=".capsules-") as tmp:
         root = Path(tmp) / "capsules"
         root.mkdir()
-        report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3, section_bundles, calibrated_formats)
+        report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3, section_bundles,
+                        calibrated_formats, provider_sections)
         write_pretty_json(root / "index.json", report)
         shutil.copyfile(Path(__file__).with_name("capsule_replay.py"), root / "test_capsules.py")
         links = [f"- [{r['directory']}]({r['directory']}/proof-index.json) ({r['origin']['kind']})"

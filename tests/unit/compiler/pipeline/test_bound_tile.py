@@ -6,7 +6,12 @@ from xdsl.dialects.builtin import StringAttr
 from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, verify
-from merlin.compiler.interface.tiles import SOURCE, TILE, materialize_tiles, tile_program
+from merlin.compiler.interface.tiles import (
+    SOURCE,
+    TILE,
+    materialize_tiles,
+    tile_program,
+)
 from merlin.contracts import load_design
 from merlin.oot.repository.forms import forms_of
 
@@ -39,6 +44,7 @@ def test_seeding_requires_an_instruction_for_loading_the_partial():
 
 def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
     from xdsl.dialects import func
+
     from merlin.compiler.interface.tiles import reuse_candidates, tile_op
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
