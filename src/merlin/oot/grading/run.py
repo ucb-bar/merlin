@@ -694,9 +694,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         expected = reference.evaluate(reference.parse(program.text), inputs)
     if interface.is_file():
         lowering = json.loads((dest / "compile" / "input.lowering.json").read_text())
-        layouts = [WeightLayout(row["argument"], row["name"], tuple(row["permutation"]),
-                                tuple(row["stored_shape"]), tuple(row["bound_shape"]))
-                   for row in lowering["normalized"]["weight_layouts"]]
+        layouts = [WeightLayout.from_record(row) for row in lowering["normalized"]["weight_layouts"]]
         inputs = bind_layouts(layouts, inputs)
     if goldens is None:
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))

@@ -446,7 +446,7 @@ def _check_interface(design, bundle, case, goldens):
             if not receipt["ok"]:
                 raise ValueError(f"prepared program differs from the capture: {receipt}")
     else:
-        layouts = [WeightLayout(**{**row, "stored_shape": tuple(row["stored_shape"])})
+        layouts = [WeightLayout.from_record(row)
                    for row in result.record["normalized"]["weight_layouts"]]
         data = load_program(bundle.path, model.name, io_only=True)
         values = reference.evaluate(reference.parse(result.text), bind_layouts(layouts, data.arguments))

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from merlin.compiler.normalize.weights import WeightLayout
 from merlin.oot.engines import MARKER
 from merlin.verification.numerical import read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
@@ -89,7 +90,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                     continue
                 value = _argument(p, arg, pending.pop(key, None) if arg.kind == "input" else None, files)
                 if j in layouts:
-                    value = value.transpose(layouts[j]["permutation"])
+                    value = WeightLayout.from_record(layouts[j]).apply(value)
                     if value.shape != param.shape:
                         raise ValueError(f"{p.name} argument {j}: invalid physical weight layout")
                 value = np.ascontiguousarray(value)

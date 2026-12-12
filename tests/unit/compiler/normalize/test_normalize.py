@@ -100,6 +100,33 @@ def test_stored_weight_transposes_move_to_the_binding():
     assert _same_values(prepared, normalized, [x, w])
 
 
+def test_a_stored_weight_reaches_its_bound_layout_through_reshapes():
+    # A convolution kernel read as a product's rhs: permute, flatten, regroup, transpose.
+    body = """
+  %e4 = tensor.empty() : tensor<2x3x3x4xf32>
+  %p = linalg.transpose ins(%w : tensor<2x4x3x3xf32>) outs(%e4 : tensor<2x3x3x4xf32>) permutation = [0, 2, 3, 1]
+  %f = tensor.collapse_shape %p [[0, 1, 2, 3]] : tensor<2x3x3x4xf32> into tensor<72xf32>
+  %r = tensor.expand_shape %f [[0, 1]] output_shape [2, 36] : tensor<72xf32> into tensor<2x36xf32>
+  %e2 = tensor.empty() : tensor<36x2xf32>
+  %b = linalg.transpose ins(%r : tensor<2x36xf32>) outs(%e2 : tensor<36x2xf32>) permutation = [1, 0]
+  %z = arith.constant 0.0 : f32
+  %acc = tensor.splat %z : tensor<5x2xf32>
+  %m = linalg.matmul ins(%x, %b : tensor<5x36xf32>, tensor<36x2xf32>) outs(%acc : tensor<5x2xf32>) -> tensor<5x2xf32>
+  return %m : tensor<5x2xf32>"""
+    prepared = _program(body, "%x: tensor<5x36xf32>, %w: tensor<2x4x3x3xf32>", "tensor<5x2xf32>",
+                        ["input", "parameter"])
+    normalized = normalize(prepared)
+    assert [layout.record() for layout in normalized.layouts] == [
+        {"argument": 1, "name": "a1", "steps": [{"transpose": [0, 2, 3, 1]}, {"reshape": [2, 36]},
+                                                {"transpose": [1, 0]}],
+         "stored_shape": [2, 4, 3, 3], "bound_shape": [36, 2]}]
+    assert not _ops(normalized, "linalg.transpose")
+    rng = np.random.default_rng(2)
+    x, w = rng.standard_normal((5, 36)).astype(np.float32), rng.standard_normal((2, 4, 3, 3)).astype(np.float32)
+    assert np.array_equal(normalized.bind([x, w])[1], w.transpose(0, 2, 3, 1).reshape(2, 36).T)
+    assert _same_values(prepared, normalized, [x, w])
+
+
 def test_pointwise_chains_fuse_except_a_contraction_exit():
     body = (
         "\n  %e = tensor.empty() : tensor<4x4xf32>"

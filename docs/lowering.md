@@ -85,7 +85,7 @@ There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow
 | `merlin_iface.tile` | Bound tile calculation with a design and mapping contract, including its typed inputs and results |
 | `merlin_iface.yield(values...)` | The body's results |
 
-Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
+Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). A layout is a `permutation` of the stored tensor or, when its path also regroups axes, a list of `steps` (`transpose` permutations and row-major `reshape` shapes) applied in order; `merlin.compiler.normalize.weights.WeightLayout` reads and applies both. Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
 
 ## Outlining rules (materialize)
 

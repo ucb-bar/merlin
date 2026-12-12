@@ -25,9 +25,7 @@ def check_interface_cases(capture, lowered, program_name, cases, *, policy=Float
     receipt = json.loads((directory / "lowering.json").read_text())
     if sha256_file(interface) != receipt["interface"]["sha256"]:
         raise ValueError("interface differs from its checked lowering receipt")
-    layouts = [WeightLayout(row["argument"], row["name"], tuple(row["permutation"]),
-                            tuple(row["stored_shape"]), tuple(row["bound_shape"]))
-               for row in receipt["normalized"]["weight_layouts"]]
+    layouts = [WeightLayout.from_record(row) for row in receipt["normalized"]["weight_layouts"]]
     arguments = bind_layouts(layouts, load_program(bundle.path, program.name, io_only=True).arguments)
     module = reference.parse(interface.read_text(), dialects=bundle.dialects)
     export = saved_export(program)

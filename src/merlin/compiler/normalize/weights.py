@@ -1,10 +1,20 @@
-"""Transpose stored weights once, when they are bound, instead of on every inference.
+"""Reorder stored weights once, when they are bound, instead of on every inference.
 
-A captured ``x @ W.T`` reads its weight through a ``linalg.transpose`` of the
-function argument. When an argument is a parameter, buffer or constant and every use of it
-is a transpose with one permutation, the argument takes the transposed type, the
-transposes are removed, and the layout is recorded so the binding applies it to
-the stored tensor. The program computes the same values from the same bytes.
+A stored argument (parameter, buffer or constant) often reaches its consumer through
+layout operations only: ``linalg.transpose``, ``tensor.collapse_shape`` and
+``tensor.expand_shape``. A captured ``x @ W.T`` reads ``W`` through one transpose; a
+convolution lowered to a product can read its kernel through a flattening reshape and a
+transpose. These operations only reorder elements, so their result is a fixed function
+of the stored tensor.
+
+From each stored argument the pass follows the operations that are the only user of the
+value before them, up to the last transpose on that path. The argument takes the type of
+that transpose's result, the operations are removed, and the layout records them as
+steps that the binding replays on the stored tensor. The program computes the same values
+from the same bytes. Reshapes after the last transpose stay in the program, since they
+move no data; a value with several users ends the path, since its users may need
+different layouts (common subexpression elimination runs first, so identical uses are
+already one operation).
 """
 
 from __future__ import annotations
@@ -19,56 +29,112 @@ from xdsl.rewriter import Rewriter
 #: Argument kinds bound from the bundle's stored weights when the program is built. Session
 #: bindings, which carry one program's results into another, only target ``input`` arguments.
 STORED = ("parameter", "buffer", "constant")
+#: Operations that reorder or regroup elements and change nothing else.
+LAYOUT_OPERATIONS = ("linalg.transpose", "tensor.collapse_shape", "tensor.expand_shape")
+
+#: ``("transpose", permutation)`` or ``("reshape", shape)``, with ``numpy`` semantics.
+Step = tuple[str, tuple[int, ...]]
 
 
 @dataclass(frozen=True)
 class WeightLayout:
     argument: int
     name: str
-    permutation: tuple[int, ...]
+    steps: tuple[Step, ...]
     stored_shape: tuple[int, ...]
     bound_shape: tuple[int, ...]
 
-    @classmethod
-    def from_record(cls, record: dict[str, Any]) -> WeightLayout:
-        return cls(record["argument"], record["name"], tuple(record["permutation"]),
-                   tuple(record["stored_shape"]), tuple(record["bound_shape"]))
-
     def record(self) -> dict[str, Any]:
-        return {"argument": self.argument, "name": self.name, "permutation": list(self.permutation),
-                "stored_shape": list(self.stored_shape), "bound_shape": list(self.bound_shape)}
+        """A single transpose keeps the ``permutation`` form; any other path lists its ``steps``."""
+        row: dict[str, Any] = {"argument": self.argument, "name": self.name}
+        if len(self.steps) == 1 and self.steps[0][0] == "transpose":
+            row["permutation"] = list(self.steps[0][1])
+        else:
+            row["steps"] = [{kind: list(value)} for kind, value in self.steps]
+        return {**row, "stored_shape": list(self.stored_shape), "bound_shape": list(self.bound_shape)}
+
+    @classmethod
+    def from_record(cls, row: dict[str, Any]) -> WeightLayout:
+        if "permutation" in row:
+            steps = (("transpose", tuple(row["permutation"])),)
+        else:
+            steps = tuple((kind, tuple(value)) for step in row["steps"] for kind, value in step.items())
+        return cls(row["argument"], row["name"], steps, tuple(row["stored_shape"]), tuple(row["bound_shape"]))
+
+    def apply(self, value: Any) -> np.ndarray:
+        """The stored tensor in its bound layout."""
+        value = np.asarray(value)
+        if tuple(value.shape) != self.stored_shape:
+            raise ValueError(f"argument {self.argument} ({self.name}) has shape {value.shape}, "
+                             f"expected {self.stored_shape}")
+        for kind, parameter in self.steps:
+            value = np.transpose(value, parameter) if kind == "transpose" else np.reshape(value, parameter)
+        return np.ascontiguousarray(value)
 
 
-def _permutation(op) -> tuple[int, ...]:
-    return tuple(op.permutation.get_values())
+def _static(value) -> bool:
+    return isinstance(value.type, TensorType) and all(d >= 0 for d in value.type.get_shape())
+
+
+def _layout_path(argument) -> list[Any]:
+    """The layout operations from ``argument`` through the last transpose that only it feeds."""
+    path, value = [], argument
+    while True:
+        uses = list(value.uses)
+        if len(uses) != 1:
+            break
+        op = uses[0].operation
+        if (op.name not in LAYOUT_OPERATIONS or uses[0].index != 0 or len(op.results) != 1
+                or not _static(op.results[0])):
+            break
+        path.append(op)
+        value = op.results[0]
+    while path and path[-1].name != "linalg.transpose":
+        path.pop()
+    return path
+
+
+def _step(op) -> Step:
+    if op.name == "linalg.transpose":
+        return "transpose", tuple(op.permutation.get_values())
+    return "reshape", tuple(op.results[0].type.get_shape())
+
+
+def _simplify(steps: tuple[Step, ...], shape: tuple[int, ...]) -> tuple[Step, ...]:
+    """Merge neighbouring steps of one kind and drop steps that change nothing."""
+    while True:
+        merged: list[Step] = []
+        current = shape
+        for kind, value in steps:
+            following = tuple(current[i] for i in value) if kind == "transpose" else value
+            if (value == tuple(range(len(value)))) if kind == "transpose" else (following == current):
+                continue
+            if merged and merged[-1][0] == kind:
+                previous = merged.pop()[1]
+                value = tuple(previous[i] for i in value) if kind == "transpose" else value
+            merged.append((kind, value))
+            current = following
+        if tuple(merged) == steps:
+            return steps
+        steps = tuple(merged)
 
 
 def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, str]) -> list[WeightLayout]:
     layouts = []
-    for arg in list(function.body.block.args):
-        if kinds.get(arg.index) not in STORED or not arg.uses:
+    for argument in list(function.body.block.args):
+        if kinds.get(argument.index) not in STORED or not _static(argument):
             continue
-        users = [use.operation for use in arg.uses]
-        if any(u.name != "linalg.transpose" or u.operands[0] is not arg for u in users):
+        path = _layout_path(argument)
+        if not path:
             continue
-        permutations = {_permutation(u) for u in users}
-        if len(permutations) != 1:
-            continue
-        permutation = permutations.pop()
-        if permutation == tuple(range(len(permutation))):
-            continue
-        stored = arg.type
-        bound = TensorType(stored.element_type, [stored.get_shape()[p] for p in permutation])
-        if any(u.results[0].type != bound for u in users):
-            continue
-        index = arg.index
-        function.replace_argument_type(index, bound, Rewriter())
-        arg = function.body.block.args[index]
-        for user in users:
-            user.results[0].replace_all_uses_with(arg)
-            Rewriter.erase_op(user)
-        layouts.append(WeightLayout(index, names.get(index, ""), permutation, tuple(stored.get_shape()),
-                                    tuple(bound.get_shape())))
+        index, stored = argument.index, tuple(argument.type.get_shape())
+        end = path[-1].results[0]
+        function.replace_argument_type(index, end.type, Rewriter())
+        end.replace_all_uses_with(function.body.block.args[index])
+        for op in reversed(path):
+            Rewriter.erase_op(op)
+        layouts.append(WeightLayout(index, names.get(index, ""), _simplify(tuple(map(_step, path)), stored),
+                                    stored, tuple(end.type.get_shape())))
     return layouts
 
 
@@ -76,9 +142,5 @@ def bind_layouts(layouts: list[WeightLayout], arguments: list[Any]) -> list[Any]
     """Apply recorded layouts to the arguments of the prepared signature."""
     bound = list(arguments)
     for layout in layouts:
-        value = np.asarray(bound[layout.argument])
-        if tuple(value.shape) != layout.stored_shape:
-            raise ValueError(f"argument {layout.argument} ({layout.name}) has shape {value.shape}, "
-                             f"expected {layout.stored_shape}")
-        bound[layout.argument] = np.ascontiguousarray(np.transpose(value, layout.permutation))
+        bound[layout.argument] = layout.apply(bound[layout.argument])
     return bound
