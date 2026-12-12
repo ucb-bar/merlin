@@ -92,6 +92,11 @@ def build_alternatives(ops, sites, menus, pairs, units):
     envelopes = {
         i: sorted({i} | {j for rs in menus[i].values() for r in rs for j in r["ops"]}) for i in sites
     }
+    # Group-only regions may span operations absent from every singleton menu.
+    for _, region in pairs:
+        if "roots" in region:
+            for root in region["roots"]:
+                envelopes[root] = sorted(set(envelopes[root]).union(region["ops"]))
     comparisons = {}
     rows = []
 
@@ -140,5 +145,5 @@ def build_alternatives(ops, sites, menus, pairs, units):
             for variant, region in enumerate(options):
                 add((i,), unit, variant, region)
     for unit, region in pairs:
-        add(tuple(region["ops"]), unit, None, region)
+        add(tuple(region.get("roots", region["ops"])), unit, None, region)
     return rows

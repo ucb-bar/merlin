@@ -27,7 +27,7 @@ from merlin.compiler.frontend import ir
 
 HOST = "host"
 PREFERENCES = ("largest", "smallest")
-PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic"}
+PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "execution"}
 
 
 class PlacementError(ValueError):
@@ -112,15 +112,26 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
             "shared_operands": plan.get("shared_operands", False), "sites": plan.get("sites", {})}
 
 
-def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None, identity=None, dialects=()) -> Placement:
+def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None, identity=None,
+          dialects=(), virtual_inputs=None) -> Placement:
     """Place every contraction site of a normalized (and transformed) program."""
     from merlin.compiler.discovery import discover
 
     names = [d.name for d in designs]
     if len(set(names)) != len(names) or HOST in names:
         raise PlacementError(f"units must have distinct names other than {HOST!r}: {names}")
+    execution = (plan or {}).get("execution", "device")
+    if execution not in ("device", "virtual") or (execution == "virtual") != (virtual_inputs is not None):
+        raise PlacementError("virtual placement requires the virtual execution scope and concrete inputs")
+    if execution == "virtual":
+        from merlin.common.digest import sha256_bytes
+
+        if benchmark is not None:
+            raise PlacementError("virtual placement has no device timing runner")
+        identity = [execution, identity, [(str(x.dtype), x.shape, sha256_bytes(x.tobytes())) for x in virtual_inputs]]
     plan = _validate(plan or {}, names)
     module = ir.parse(text, dialects=dialects)
+    module.verify()
     ops = list(ir.entry_function(module).body.block.ops)
     indices = [i for i, op in enumerate(ops) if ir.integer_contraction(op) or ir.float_contraction(op)]
     site_name = _site_names(ops, indices)
@@ -131,6 +142,21 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     stacks = []
     refusals = []
     for design in designs:
+        if execution == "virtual":
+            from merlin.compiler.discovery.virtual import virtual_regions
+
+            found = virtual_regions(design, module, virtual_inputs)
+            refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
+            for region in found["regions"]:
+                for root in region["roots"]:
+                    if root not in sites:
+                        sites[root] = Site(f"op{root}", root, "float", list(ops[root].results[0].type.get_shape()))
+                        menus[root] = {}
+                if len(region["roots"]) > 1:
+                    stacks.append((design.name, region))
+                else:
+                    menus[root].setdefault(design.name, []).append(region)
+            continue
         found = discover(design, module, regions_only=True)
         refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
         base = [r for r in found["regions"] if "retain" not in r["parameters"]]
@@ -205,7 +231,10 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         return result
 
     from .automatic import select
-    return select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    result = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    if execution == "virtual":
+        result.search.update(execution=execution, device_execution="unverified")
+    return result
 
 
 __all__ = ["HOST", "Placement", "PlacementError", "Site", "place"]

@@ -202,8 +202,15 @@ def _blocks(design, mapping, problem):
     slots = min(capacities)
     tile_bytes = problem.tile_m * problem.tile_n * problem.accumulator_bytes
     available = design.memory(spec["operand_storage"])["bytes"]
+    # The vector add reads an expanded tile of BF16 bias. A single staging
+    # slot can be reused for successive materialized BF16 intermediates.
+    staging = tile_bytes * (1 + problem.bias)
+    if design.memory(spec["result_storage"])["bytes"] < staging:
+        return []
     if spec["operand_storage"] == spec["result_storage"]:
-        available -= tile_bytes
+        available -= staging
+    if available <= 0 or slots <= 0:
+        return []
     resources = DenseResources(available, slots * tile_bytes, max_m_blocks=slots, max_n_blocks=slots,
                                partial_output_tiles=True, partial_output_blocks=True)
     return [[b.m, b.n] for b in dense_blocks(problem, resources)]
@@ -264,7 +271,7 @@ def ordered_matrices(design, module):
         except _Mismatch:
             continue
         tm, tn, tk = recipe["tile_mnk"]
-        blocks = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2))
+        blocks = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias=bool(bias)))
         if blocks:
             plans.append({"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
                           "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": blocks,

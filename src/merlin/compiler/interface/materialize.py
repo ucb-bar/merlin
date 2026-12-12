@@ -160,6 +160,8 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     position = {id(op): i for i, op in enumerate(ops)}
     plans = []
     for unit, region, sites in placed:
+        if region.get("execution") == "virtual":
+            raise OutlineError("a virtual region requires virtual tile replay")
         products, outputs, members = _computation(ops, region)
         inside = {id(m) for m in members}
         last = max(position[id(m)] for m in members)

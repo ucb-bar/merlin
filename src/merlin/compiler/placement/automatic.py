@@ -47,7 +47,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
         used_ops, covered_sites = set(), {}
         new_regions, new_shared = [], []
         for r in selected:
-            if not used_ops.isdisjoint(r["ops"]):
+            if not used_ops.isdisjoint(r["ops"]) or any(name in covered_sites for name in r["sites"]):
                 raise PlacementError("automatic selection has overlapping regions")
             used_ops.update(r["ops"])
             for name in r["sites"]:
