@@ -1,0 +1,82 @@
+{
+  "name": "atlas-mxu0",
+  "design": "atlas",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "tools": [
+      "oot"
+    ],
+    "paths": {
+      "DESIGN": "spec",
+      "PUBLIC": "public"
+    },
+    "tool_inputs": {
+      "cca": {
+        "target": "cca.json",
+        "facts": "facts"
+      },
+      "circt": {
+        "facts": "facts"
+      }
+    }
+  },
+  "loop": "compiler",
+  "oot": {
+    "target": "atlas",
+    "flavor": "xdsl",
+    "input": "merlin.prepared",
+    "output": "encoded_isa",
+    "design_input": "DESIGN",
+    "levels": [
+      "tile",
+      "isa"
+    ]
+  },
+  "experiment": {
+    "level": 4
+  },
+  "codex": {
+    "runner": "exec",
+    "model": "gpt-6.2-sol",
+    "effort": "high",
+    "thread": "continue",
+    "cli_version": "0.177.3",
+    "helpers": 0,
+    "deny_read": [
+      "grader",
+      "sims",
+      "inspection.json"
+    ]
+  },
+  "grader": {
+    "snapshot": true,
+    "tiers": [
+      {
+        "name": "format",
+        "cwd": "grader",
+        "timeout_s": 120,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "check",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "penguin",
+        "cwd": "grader",
+        "timeout_s": 240,
+        "argv": [
+          "{python}",
+          "grade.py"
+        ]
+      }
+    ]
+  },
+  "budget": {
+    "max_rounds": 1,
+    "round_timeout_s": 1800
+  }
+}

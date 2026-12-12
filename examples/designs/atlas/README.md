@@ -4,6 +4,8 @@ The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_
 
 `merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The integer capsule generator accepts integer reductions. The tile dialect generator implements the selected FP8/BF16 MXU0 contract.
 
+The [single-tile compiler experiment](experiments/compiler/README.md) prepares empty xDSL conversions and checks a compiler's encoded MXU0 program in Penguin.
+
 `provenance/sources.json` records the source identities and current description hashes. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
 
 ## Generate and run the two dialect levels
@@ -32,7 +34,7 @@ Handwritten Atlas at `4ecd6947` uses opaque virtual FP8 and BF16 tile types and 
 
 ## RTL facts
 
-`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This is not the revision pinned by the specification.
+`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This revision matches [the portable configuration](spec/public/config.py).
 
 ```sh
 export MERLIN_FIRTOOL=... MERLIN_CIRCT_OPT=...   # firtool and circt-opt of one CIRCT build
