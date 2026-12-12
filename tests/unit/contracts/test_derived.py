@@ -30,6 +30,17 @@ def test_machine_floor(tmp_path, target, count):
     assert summary["rejected_boundaries"] > count
 
 
+def test_verified_word_stream_requires_a_complete_delay_slot(tmp_path):
+    from merlin.contracts.dialects.machine import encode_word_stream
+
+    design = load_design(DESIGNS / "atlas/spec")
+    generate_machine(design, tmp_path / "machine")
+    source = (tmp_path / "machine/tests/machine/stream.mlir").read_text()
+    assert len(encode_word_stream(design, source)) == 8
+    with pytest.raises(ValueError, match="delay"):
+        encode_word_stream(design, source[:source.index("%s2 =")] + "}\n")
+
+
 def test_readouts(design):
     assert [
         evaluate(design, "scaled", v, scale=0.5) for v in (-259, -3, -1, 1, 3, 255)

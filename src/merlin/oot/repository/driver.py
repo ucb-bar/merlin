@@ -92,9 +92,7 @@ def check_compile_record(plan, out: Path) -> str:
         return "no compile.json written"
     try:
         record = json.loads(path.read_text())
-    except FileNotFoundError:
-        return "no compile.json written"
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return f"compile.json is not JSON: {exc}"
     if not isinstance(record, dict) or record.get("schema") != COMPILE_SCHEMA:
         return f"compile.json schema is not {COMPILE_SCHEMA}"

@@ -107,6 +107,39 @@ def encode_operation(modes, descriptor, values):
     return result
 
 
+def encode_word_stream(design, text: str) -> bytes:
+    """Re-encode word-only machine IR using the trusted design's stream rules and dialect."""
+    from tempfile import TemporaryDirectory
+
+    from xdsl.parser import Parser
+    from xdsl.utils.exceptions import DiagnosticException, ParseError
+
+    from .machine_check import _load_machine
+
+    files = machine_files(design)
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        for name in ("machine.py", "machine.json"):
+            (folder / name).write_text(files["dialect/isa/" + name])
+        machine, ctx = _load_machine(folder / "machine.py")
+        if "stream_rules" not in machine.catalog or any(mode["width"] != 32 for mode in machine.catalog["instructions"]):
+            raise ValueError("expected a 32-bit ISA with declared instruction stream rules")
+        try:
+            module = Parser(ctx, text).parse_module()
+            machine.verify_stream(module, machine.catalog)
+        except (ParseError, DiagnosticException) as exc:
+            raise ValueError(f"invalid device instruction stream: {exc}") from exc
+        image = bytearray()
+        for op in module.body.block.ops:
+            if isinstance(op, machine.Start):
+                continue
+            encoded = op.encoded()
+            if encoded.keys() != {"word"}:
+                raise ValueError("device image requires one word per instruction")
+            image.extend(encoded["word"].to_bytes(4, "little"))
+        return bytes(image)
+
+
 def machine_files(design) -> dict[str, str]:
     """The ISA sources and tests shared by standalone generation and OOT scaffolding."""
     target = _ident(design.name) + "_isa"

@@ -5,20 +5,24 @@ import subprocess
 from pathlib import Path
 
 
-def check(directory: Path, native=None):
+def _load_machine(path: Path):
     from xdsl.context import Context
     from xdsl.dialects.builtin import Builtin
-    from xdsl.parser import Parser
-    from xdsl.utils.exceptions import VerifyException
 
-    spec = importlib.util.spec_from_file_location(
-        "generated_machine", directory / "dialect/isa/machine.py"
-    )
+    spec = importlib.util.spec_from_file_location("generated_machine", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     ctx = Context()
     ctx.load_dialect(Builtin)
     ctx.load_dialect(module.Machine)
+    return module, ctx
+
+
+def check(directory: Path, native=None):
+    from xdsl.parser import Parser
+    from xdsl.utils.exceptions import VerifyException
+
+    module, ctx = _load_machine(directory / "dialect/isa/machine.py")
     fixture = directory / "tests/machine/all.mlir"
     ir = Parser(ctx, fixture.read_text()).parse_module()
     ir.verify()
