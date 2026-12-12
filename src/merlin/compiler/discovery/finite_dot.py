@@ -2,7 +2,7 @@
 
 import math
 
-from xdsl.dialects import equivalence, tensor
+from xdsl.dialects import equivalence, func, tensor
 from xdsl.dialects.builtin import FloatAttr, NoneAttr, StringAttr, TensorType
 from xdsl.dialects.linalg.ops import GenericOp, TransposeOp
 from xdsl.ir import Block, Region
@@ -10,7 +10,13 @@ from xdsl.ir.affine import AffineExpr, AffineMap
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.numerics.recipes import floating_recipe
+from merlin.compiler.target.systolic.planning import (
+    DenseProblem,
+    DenseResources,
+    dense_blocks,
+)
+from merlin.contracts.isa.policy import forbidden
+from merlin.contracts.numerics.recipes import floating_recipe, ordered_matrix_recipe
 
 
 class _Mismatch(Exception):
@@ -66,8 +72,17 @@ def _column(value, rows, k, column):
     return carrier
 
 
-def _match(result, recipe, positions):
-    m, n, k = recipe["tile_mnk"]
+def _transpose(value):
+    op = value.owner
+    _require(isinstance(op, TransposeOp) and _metadata(op)
+             and tuple(op.permutation.get_values()) == (1, 0))
+    body = op.body.block
+    _require(len(list(body.ops)) == 1 and body.first_op.name == "linalg.yield"
+             and tuple(body.first_op.operands) == (body.args[0],))
+    return op.inputs[0]
+
+
+def _match(result, recipe, positions, m, n, k):
     # The row-major weight ABI in this recurrence has shape N x K before slicing.
     _require(recipe["transpose_weights"] and recipe["reduction_cadence"] == "per_step")
     dims = (m, n)
@@ -84,13 +99,7 @@ def _match(result, recipe, positions):
         widened, product = _point(total, dims, "f32", "arith.addf", [(dims, "f32")] * 2)
         acc, = _point(widened, dims, "f32", "arith.extf", [(dims, "bf16")])
         a, b = _point(product, dims, "f32", "arith.mulf", [((m, 1), "f32"), ((1, n), "f32")], outer)
-        transpose = b.owner
-        _require(isinstance(transpose, TransposeOp) and _metadata(transpose)
-                 and tuple(transpose.permutation.get_values()) == (1, 0))
-        body = transpose.body.block
-        _require(len(list(body.ops)) == 1 and body.first_op.name == "linalg.yield"
-                 and tuple(body.first_op.operands) == (body.args[0],))
-        pair = (_column(a, m, k, i), _column(transpose.inputs[0], n, k, i))
+        pair = (_column(a, m, k, i), _column(_transpose(b), n, k, i))
         _require(carriers is None or pair == carriers)
         carriers = pair
     zero = acc.owner
@@ -99,9 +108,72 @@ def _match(result, recipe, positions):
     _require(getattr(literal, "name", "") == "arith.constant" and _metadata(literal)
              and isinstance(literal.value, FloatAttr) and literal.value.value.data == 0
              and math.copysign(1., literal.value.value.data) == 1. and str(literal.value.type) == "bf16")
-    # This artifact exposes source indices, so block-argument carriers need a separate adapter.
-    _require(carriers is not None and all(v.owner in positions and len(v.owner.results) == 1 for v in carriers))
-    return [positions[v.owner] for v in carriers], list(reversed(steps))
+    _require(carriers is not None)
+    return carriers, list(reversed(steps))
+
+
+def _blocks(design, mapping, problem):
+    """Reserve one staging tile for readout and one addressable accumulator per live output."""
+    spec = design.software["mappings"][mapping]
+    banned = forbidden(design)
+    instructions = {op["id"]: op for op in design.isa["instructions"]}
+    capacities = [(design.configuration or {}).get("constants", {}).get("ACCUMULATORS", 1)]
+    for stage in spec["stages"]:
+        if stage["role"] == "next_product" and problem.k <= problem.tile_k:
+            continue
+        if stage["instruction"] in banned:
+            return []
+        fields = instructions[stage["instruction"]]["operands"]
+        for control in stage["controls"]:
+            if control.get("selector") == "accumulator":
+                capacities.append(next((1 << f["width"] for f in fields if f["name"] == control["field"]), 1))
+    slots = min(capacities)
+    tile_bytes = problem.tile_m * problem.tile_n * problem.accumulator_bytes
+    available = design.memory(spec["operand_storage"])["bytes"]
+    if spec["operand_storage"] == spec["result_storage"]:
+        available -= tile_bytes
+    resources = DenseResources(available, slots * tile_bytes, max_m_blocks=slots, max_n_blocks=slots,
+                               partial_output_tiles=True, partial_output_blocks=True)
+    return [[b.m, b.n] for b in dense_blocks(problem, resources)]
+
+
+def ordered_matrices(design, module):
+    """Recognize complete ordered products with a single, exact widening epilogue."""
+    block = ir.entry_function(module).body.block
+    end = block.last_op
+    if len(block.args) != 2 or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
+        return []
+    lhs, rhs = block.args
+    result, = end.operands
+    if not all(isinstance(v.type, TensorType) and len(v.type.get_shape()) == 2 for v in (lhs, rhs, result)):
+        return []
+    m, k = lhs.type.get_shape()
+    _, n = rhs.type.get_shape()
+    positions = {op: i for i, op in enumerate(block.ops)}
+    if min(m, n, k) < 1 or k > len(positions):
+        return []
+    plans = []
+    for name in design.software["mappings"]:
+        recipe = ordered_matrix_recipe(design, name)
+        if recipe is None:
+            continue
+        try:
+            _dense(lhs, (m, k), recipe["operand_dtype"])
+            _dense(rhs, (k, n), recipe["operand_dtype"])
+            acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
+            (a, w), steps = _match(acc, recipe, positions, m, n, k)
+            _require(a is lhs and _transpose(w) is rhs)
+        except _Mismatch:
+            continue
+        tm, tn, tk = recipe["tile_mnk"]
+        blocks = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2))
+        if blocks:
+            plans.append({"mapping": name, "status": "conditional", "source_steps": steps,
+                          "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": blocks,
+                          "requirements": ["finite normal or signed-zero E4M3 inputs",
+                                           "positive-zero padding and crop to logical M,N",
+                                           "retain BF16 across increasing K panels, widen only after final panel"]})
+    return plans
 
 
 def finite_dot_candidates(design, module):
@@ -119,7 +191,9 @@ def finite_dot_candidates(design, module):
             continue
         for root in roots:
             try:
-                operands, steps = _match(root.results[0], recipe, positions)
+                values, steps = _match(root.results[0], recipe, positions, *recipe["tile_mnk"])
+                _require(all(v.owner in positions and len(v.owner.results) == 1 for v in values))
+                operands = [positions[v.owner] for v in values]
             except _Mismatch:
                 continue
             from .finite_operand import finite_operand_witness

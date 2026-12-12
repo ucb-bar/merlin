@@ -44,6 +44,34 @@ def test_raw_application_operands_cover_the_declared_domain():
         assert set(panel.view(np.uint8).ravel()) == set(range(8, 120)) | set(range(136, 248))
 
 
+def test_ordered_dispatch_requires_exact_ssa_and_resident_accumulators():
+    import numpy as np
+
+    torch = pytest.importorskip("torch")
+    convert = pytest.importorskip("m2m.api").convert
+    pytest.importorskip("ml_dtypes")
+    from merlin.compiler.discovery import discover
+    from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+    from merlin.testgen.quantization.floating import _model, ordered_inputs
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    recipe = ordered_matrix_recipe(design, "mxu0_matmul")
+    arrays = ordered_inputs((33, 34, 35), recipe, 1)
+    args = tuple(torch.from_numpy(x.view(np.uint8)).view(torch.float8_e4m3fn) for x in arrays)
+    text = convert(torch.export.export(_model(recipe, raw=True), args), args).mlir_text
+    plan, = discover(design, text)["conditional_matrices"]
+    assert plan["logical_mnk"] == [33, 35, 34]
+    assert plan["blocks"] == [[1, 1], [1, 2], [2, 1]]
+    assert "conditional_matrices" not in discover(design, text.replace('"arith.addf"', '"arith.subf"', 1))
+    design.software["memories"]["vmem"].update(banks=1, bytes=design.tile_storage("mxu0_matmul")["bytes"]["vmem"])
+    assert discover(design, text)["conditional_matrices"][0]["blocks"] == [[1, 1]]
+    stages = design.software["mappings"]["mxu0_matmul"]["stages"]
+    continuation = next(s["instruction"] for s in stages if s["role"] == "next_product")
+    op = next(op for op in design.isa["instructions"] if op["id"] == continuation)
+    op["compiler_use"] = {"policy": "forbidden", "reason": "continuation unavailable"}
+    assert "conditional_matrices" not in discover(design, text)
+
+
 def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     pytest.importorskip("m2m")
     pytest.importorskip("ml_dtypes")
