@@ -49,4 +49,6 @@ MERLIN_QUANTIZATION_OOT=../atlas-mlir python -m pytest -q "$TMPDIR/starter/tests
 
 The test uses the numerical provider's Python environment and pinned exporter. Multiple provider roots can be supplied in `MERLIN_QUANTIZATION_OOT` using the platform path separator.
 
+For an aligned parent that spans at least two reduction panels, a mapping that declares positive-zero tail padding also gets a single-tile case and a case one K element short of two tiles. Both use tile-aligned M and N. On stock Atlas MXU1 the second case has K=63, so only the final reduction lane needs padding. This geometry comes from the MLSys corpus generator. [Pinned tail-isolation generator](https://github.com/ucb-bar/merlin/blob/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/src/merlin/targetgen/corpus_synth.py)
+
 The [equality-saturation experiments](equality-saturation.md) and [capsule suite](derivation-capsules.md) replay supported identities and numerical boundaries. Running one capsule establishes evidence for its inputs and arithmetic. End-to-end model accuracy and performance require workload runs.

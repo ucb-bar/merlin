@@ -1,4 +1,9 @@
-"""Logical inputs and replay for backend-owned matrix quantization captures."""
+"""Logical inputs and replay for backend-owned matrix quantization captures.
+
+The reduction-tail geometry comes from TAIL_ISOLATION_SHAPES in
+merlin-full-model e7df771e8, src/merlin/targetgen/corpus_synth.py.
+Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR), Apache-2.0.
+"""
 
 import json
 from pathlib import Path
@@ -57,10 +62,32 @@ def read_section_inputs(path: Path, design):
     return tuple(operands)
 
 
-def capture_provider_section(
+def _isolated_k_extents(accumulation, tile, logical_mnk):
+    """Select the aligned sibling and one ragged reduction from an aligned parent."""
+    rows, columns, depth = logical_mnk
+    m, n, k = tile
+    if (
+        accumulation.get("instruction_k") != k
+        or accumulation.get("tail") != "positive_zero"
+    ):
+        return ()
+    if (
+        k <= 1
+        or rows < m
+        or columns < n
+        or depth < 2 * k
+        or rows % m
+        or columns % n
+        or depth % k
+    ):
+        return ()
+    return (("aligned", k), ("k_tail", 2 * k - 1))
+
+
+def capture_provider_sections(
     design, provider_root: Path, mapping: str, inputs: Path, directory: Path
 ):
-    """Capture a numerical section and freeze its full logical inputs for provider replay."""
+    """Capture the supplied operands and applicable reduction-boundary cases with the selected OOT."""
     provider = QuantizationProvider(provider_root, design)
     if mapping not in design.software["mappings"]:
         raise ValueError(f"unknown section mapping {mapping!r}")
@@ -69,29 +96,47 @@ def capture_provider_section(
         raise ValueError(
             "section inputs must be compatible logical matrices A[M,K] and B[K,N]"
         )
-    m, n, k = design.software["mappings"][mapping]["tile"]
-    full = lhs.shape != (m, k) or rhs.shape != (k, n)
+    tile = design.software["mappings"][mapping]["tile"]
+    m, n, k = tile
+    samples = [("source", lhs, rhs)]
+    policy = design.reduction_policy(mapping).get("accumulation", {})
+    for name, extent in _isolated_k_extents(
+        policy, tile, (lhs.shape[0], rhs.shape[1], lhs.shape[1])
+    ):
+        samples.append((name, lhs[:m, :extent].copy(), rhs[:extent, :n].copy()))
     if directory.exists() or directory.is_symlink():
         raise FileExistsError(directory)
     directory.parent.mkdir(parents=True, exist_ok=True)
+    cases = []
     with TemporaryDirectory(dir=directory.parent) as scratch:
         parents = Path(scratch) / "parent-inputs.npz"
-        # Capture can slice or mutate the parents after using them for calibration.
-        np.savez(parents, lhs=lhs, rhs=rhs)
-        stage = Path(scratch) / "capture"
-        provider.capture(mapping, lhs, rhs, stage, full_reduction=full)
-        if not all(
-            (stage / name).is_file() for name in ("program.mlir", "tensors.npz")
-        ):
-            raise ValueError(
-                "a replayable provider section must publish program.mlir and tensors.npz"
+        group = Path(scratch) / "cases"
+        for name, a, b in samples:
+            full = a.shape != (m, k) or b.shape != (k, n)
+            origin = _freeze_section(
+                provider, mapping, a, b, group / name, parents, full
             )
-        if (stage / parents.name).exists() or (stage / parents.name).is_symlink():
-            raise ValueError(
-                f"provider section already contains the reserved file {parents.name}"
-            )
-        parents.rename(stage / parents.name)
-        stage.rename(directory)
+            origin.update(sample=name, logical_mnk=[a.shape[0], b.shape[1], a.shape[1]])
+            cases.append((directory / name, origin))
+        group.rename(directory)
+    return cases
+
+
+def _freeze_section(provider, mapping, lhs, rhs, directory, parents, full):
+    # Capture can slice or mutate the parents after using them for calibration.
+    np.savez(parents, lhs=lhs, rhs=rhs)
+    provider.capture(mapping, lhs, rhs, directory, full_reduction=full)
+    if not all(
+        (directory / name).is_file() for name in ("program.mlir", "tensors.npz")
+    ):
+        raise ValueError(
+            "a replayable provider section must publish program.mlir and tensors.npz"
+        )
+    if (directory / parents.name).exists() or (directory / parents.name).is_symlink():
+        raise ValueError(
+            f"provider section already contains the reserved file {parents.name}"
+        )
+    parents.rename(directory / parents.name)
     return {
         "kind": "oot_quantization_section",
         "mapping": mapping,

@@ -6,7 +6,18 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.testgen import generate_matmul
-from merlin.testgen.quantization.section import read_section_inputs
+from merlin.testgen.quantization.section import _isolated_k_extents, read_section_inputs
+
+
+def test_reduction_tail_needs_an_aligned_parent_and_a_declared_padding_policy():
+    tile = (2, 3, 4)
+    padding = {"instruction_k": 4, "tail": "positive_zero"}
+    assert _isolated_k_extents(padding, tile, (4, 6, 8)) == (
+        ("aligned", 4),
+        ("k_tail", 7),
+    )
+    assert not _isolated_k_extents(padding, tile, (4, 6, 7))
+    assert not _isolated_k_extents({}, tile, (4, 6, 8))
 
 
 def test_generated_matrix_and_npz_supply_the_same_logical_operands(tmp_path):

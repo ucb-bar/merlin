@@ -155,13 +155,12 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     inputs = []
     if provider_sections:
         from merlin.contracts.io import write_design
-        from merlin.testgen.quantization.section import capture_provider_section
+        from merlin.testgen.quantization.section import capture_provider_sections
 
         write_design(design, root / "section-design")
         for index, (provider, mapping, operands) in enumerate(provider_sections):
             folder = root / "provider-sections" / str(index)
-            origin = capture_provider_section(design, Path(provider), mapping, Path(operands), folder)
-            inputs.append((folder, origin))
+            inputs.extend(capture_provider_sections(design, Path(provider), mapping, Path(operands), folder))
     support = {}
     if any(m["grids"] for m in quant["mappings"].values()):
         support = generate_support(design, root / "operators", bundles)

@@ -61,11 +61,12 @@ def test_capsule_replays_full_operands_and_detects_a_changed_zero_sign(provider,
 
     from merlin.common.digest import sha256_file
     from merlin.testgen.quantization.section import (
-        capture_provider_section,
+        capture_provider_sections,
         replay_provider_section,
     )
 
     provider.design.software["mappings"]["product"]["tile"] = [2, 2, 2]
+    provider.design.reduction_policy = lambda mapping: {}
     hook = provider.root / "global-opt/quantization/capture.py"
     with hook.open("a") as stream:
         stream.write(
@@ -80,8 +81,7 @@ def test_capsule_replays_full_operands_and_detects_a_changed_zero_sign(provider,
     lhs = np.array([[1, 2], [3, 4], [-0.0, 6]], dtype=np.float32)
     inputs = tmp_path / "parents.npz"
     np.savez(inputs, lhs=lhs, rhs=np.eye(2, dtype=np.float32))
-    folder = tmp_path / "case"
-    origin = capture_provider_section(provider.design, provider.root, "product", inputs, folder)
+    ((folder, origin),) = capture_provider_sections(provider.design, provider.root, "product", inputs, tmp_path / "case")
     assert origin["full_reduction"]
     inputs.unlink()
     replay_provider_section(provider.design, provider.root, folder, origin, tmp_path / "replay")
