@@ -4,12 +4,12 @@ import os
 import shutil
 import sys
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
-from merlin.contracts import load_design
+from merlin.contracts import Design, load_design
 from merlin.oot import designs, engines
 from merlin.oot.engines import declarations
 from merlin.oot.grading.probe import _jail
@@ -22,21 +22,25 @@ _LHS, _WEIGHTS, _RESULT = 0x90000000, 0x90000800, 0x90001000
 _BF16 = np.dtype("<u2")
 
 
+_PROJECTION_FILES = {
+    "torchao_float": (),
+    "torchao_float_rows": ("rows.json",),
+    "torchao_float_tail": ("tail.json", "candidates.json"),
+    "torchao_float_row_tiles": ("row-tiles.json", "candidates.json"),
+}
+
+
 def suite_hashes(directory: Path, origins: dict) -> dict:
     """Bind each manifest entry to its frozen source, recipe, tensors and projection."""
     files = ("program.pt2", "program.mlir", "recipe.json", "tensors.npz")
-    projections = {
-        "torchao_float": (),
-        "torchao_float_rows": ("rows.json",),
-        "torchao_float_tail": ("tail.json", "candidates.json"),
-        "torchao_float_row_tiles": ("row-tiles.json", "candidates.json"),
-    }
     cases = {}
     for name, origin in origins.items():
         folder = directory / name
         if not name or name in {".", ".."} or Path(name).name != name or folder.is_symlink():
             raise ValueError(f"invalid suite case directory: {name}")
-        names = files + projections[origin["kind"]]
+        if not isinstance(origin, dict) or origin.get("kind") not in _PROJECTION_FILES:
+            raise ValueError(f"{name}: invalid finite projection origin")
+        names = files + _PROJECTION_FILES[origin["kind"]]
         cases[name] = {file: declarations.sha256(folder / file) for file in names}
     return cases
 
@@ -66,6 +70,40 @@ def _suite_origins(suite, capsule, spec):
                     or metadata.get("split") != suite.get("split")):
                 raise ValueError(f"{name} capsule differs from the suite seed, split or weight binding")
     return origins
+
+
+def _indexed_origins(index, root, spec):
+    """Select the device-ready subset of a standard Merlin capsule index."""
+    if (index.get("schema") != "merlin.oot.capsules.v1" or index.get("target") != spec.name
+            or index.get("design_sha256") != spec.sha256):
+        raise ValueError("capsule index does not describe the selected Atlas design")
+    origins, excluded = {}, {}
+    for case in index["programs"]:
+        name, origin = case["directory"], case["origin"]
+        if origin["kind"] in _PROJECTION_FILES and origin["mapping"] == _MAPPING:
+            samples = [(name, origin, case)]
+        else:
+            samples = [(f"{name}/{row['directory']}", {"kind": "torchao_float_row_tiles", "mapping": _MAPPING}, row)
+                       for row in case.get("row_tiles", ()) if row["mapping"] == _MAPPING and row["status"] == "replayed"]
+        if not samples:
+            excluded[name] = f"{origin['kind']} has no executable {_MAPPING} projection"
+        for path, metadata, sample in samples:
+            folder = root / path
+            if (not Path(path).parts or str(Path(path)) != path or Path(path).is_absolute()
+                    or ".." in Path(path).parts or path in origins
+                    or not folder.resolve().is_relative_to(root.resolve())):
+                raise ValueError(f"invalid or duplicate indexed capsule path: {path}")
+            hashes = {"program.mlir": case["program_sha256"]}
+            if "export_sha256" in sample:
+                hashes["program.pt2"] = sample["export_sha256"]
+            if "tensors_sha256" in sample:
+                hashes["tensors.npz"] = sample["tensors_sha256"]
+            if any(declarations.sha256(folder / file) != digest for file, digest in hashes.items()):
+                raise ValueError(f"{path}: capsule differs from the frozen index")
+            origins[path] = metadata
+    if not origins:
+        raise ValueError(f"no executable {_MAPPING} cases in the capsule index")
+    return origins, excluded
 
 
 def execute_tile(binary, dest, a, w, expected, design, *, spec=None):
@@ -179,10 +217,20 @@ def _artifact(dest: Path, record: dict, key: str) -> Path:
     return path
 
 
-def _compile(repo, capsule, out, sandbox, design, spec, *, abi="atlas.mxu0.dram", row_policy=None):
+@dataclass(frozen=True)
+class _Target:
+    """The compiler and frozen hardware contract shared by all cases in one grading run."""
+
+    repo: Path
+    design: Path
+    spec: Design
+    hidden: Path | None
+
+
+def _compile(target: _Target, capsule, out, *, abi="atlas.mxu0.dram", row_policy=None):
     """Run the manifest compiler with source-only input and retain its checked output files."""
     out.mkdir(parents=True, exist_ok=False)
-    manifest = load(repo)
+    manifest = load(target.repo)
     if manifest.target != "atlas" or manifest.kind != "compiler":
         raise ValueError("expected an Atlas OOT compiler")
     # Give the compiler the source and discovery context. Keep the saved tensors grader-side.
@@ -192,23 +240,22 @@ def _compile(repo, capsule, out, sandbox, design, spec, *, abi="atlas.mxu0.dram"
         shutil.copyfile(capsule / "program.mlir", source)
         dest = scratch / "build"
         dest.mkdir()
-        suite = (capsule.parent / "suite.json").is_file()
-        jail = _jail((capsule.parent if suite else capsule, out)) if sandbox else None
-        env = {"MERLIN_OOT_DESIGN": str(design / "spec")}
+        jail = _jail((target.hidden, out)) if target.hidden else None
+        env = {"MERLIN_OOT_DESIGN": str(target.design / "spec")}
         values = {"input": str(source), "out": str(dest)}
         compile_command = manifest.compile
         # Only the explicit policy regression overrides the backend default.
         if row_policy == "source":
             compile_command = (*compile_command, "--row-policy", "source")
         for command in (manifest.build, compile_command):
-            if command and (error := run_command(command, repo, values, 90, jail, env)):
+            if command and (error := run_command(command, target.repo, values, 90, jail, env)):
                 raise ValueError(error)
         record = json.loads((dest / "compile.json").read_text())
         if not isinstance(record, dict) or record.get("schema") != "merlin.oot.compile" or record.get("abi") != abi:
             raise ValueError(f"expected compile.json with the {abi} device ABI")
         image = _artifact(dest, record, "artifact")
         size = image.stat().st_size
-        capacity = spec.software["configuration"]["imem_bytes"]
+        capacity = target.spec.software["configuration"]["imem_bytes"]
         if not 0 < size <= capacity or size % 4:
             raise ValueError(f"expected a nonempty word-aligned device image of at most {capacity} bytes")
         if manifest.output == "encoded_isa":
@@ -216,13 +263,13 @@ def _compile(repo, capsule, out, sandbox, design, spec, *, abi="atlas.mxu0.dram"
             from merlin.oot.repository.composition import resolve
             from merlin.oot.repository.driver import check_compile_record
 
-            if error := check_compile_record(resolve(repo), dest):
+            if error := check_compile_record(resolve(target.repo), dest):
                 raise ValueError(error)
             stages = out / "stages"
             stages.mkdir()
             for stage in record["stages"]:
                 shutil.copyfile(_artifact(dest, stage, "ir"), stages / f"{stage['level']}.mlir")
-            verified = encode_word_stream(spec, (stages / "isa.mlir").read_text())
+            verified = encode_word_stream(target.spec, (stages / "isa.mlir").read_text())
             if image.read_bytes() != verified:
                 raise ValueError("device image differs from the spec encoding of its final ISA stage")
         shutil.copyfile(image, out / "program.bin")
@@ -260,7 +307,7 @@ def _host_operands(program: Path, inputs: list[np.ndarray], expected: list[np.nd
     return tuple(a.tobytes() for a in quantized)
 
 
-def _grade_rows(repo, capsule, out, sandbox, design, spec, recipe, plan, check_policy):
+def _grade_rows(target, capsule, out, recipe, plan, check_policy):
     from xdsl.dialects import tensor
     from xdsl.parser import Parser
     from xdsl.utils.exceptions import DiagnosticException, ParseError
@@ -292,14 +339,14 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec, recipe, plan, check_p
 
     out.mkdir(parents=True, exist_ok=False)
     dialect = out / "tile.py"
-    dialect.write_text(virtual_files(spec)["dialect/tile/tile.py"])
+    dialect.write_text(virtual_files(target.spec)["dialect/tile/tile.py"])
     tile, ctx = load_tile_dialect(dialect, (tensor.Tensor,))
     source_plan = Parser(ctx, plan["tile_program"]).parse_module()
     source_plan.verify()
     executions = {}
     for policy, launches in policies.items():
         dest = out / policy
-        record = _compile(repo, capsule, dest, sandbox, design, spec, abi="atlas.mxu0.rows", row_policy=policy)
+        record = _compile(target, capsule, dest, abi="atlas.mxu0.rows", row_policy=policy)
         if record.get("source_arguments") != plan["source_arguments"] or record.get("requirements") != plan["requirements"]:
             raise ValueError("host plan lost its source operand bindings or finite-domain requirements")
         operand_file = dest / "operands.mlir"
@@ -307,7 +354,7 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec, recipe, plan, check_p
         host_plan = dest / "rows.mlir"
         try:
             program = Parser(ctx, host_plan.read_text()).parse_module()
-            actual, runs = execute_row_plan(tile, program, args, dest / "program.bin", dest, design, spec=spec,
+            actual, runs = execute_row_plan(tile, program, args, dest / "program.bin", dest, target.design, spec=target.spec,
                                             input_shapes=[v.shape for v in reference_operands],
                                             output_shape=expected.shape, source_plan=source_plan)
         except (ParseError, DiagnosticException) as exc:
@@ -324,7 +371,7 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec, recipe, plan, check_p
     return {"checked_words": expected.size, "source_sha256": sha256_file(capsule / "program.mlir"), "executions": executions}
 
 
-def _grade_tail(repo, capsule, out, sandbox, design, spec, recipe, plan):
+def _grade_tail(target, capsule, out, recipe, plan):
     import ml_dtypes
     from xdsl.utils.exceptions import DiagnosticException, ParseError
 
@@ -337,12 +384,12 @@ def _grade_tail(repo, capsule, out, sandbox, design, spec, recipe, plan):
     m, k = inputs[0].shape
     n = inputs[1].shape[0]
     tm, tn, _ = recipe["tile_mnk"]
-    record = _compile(repo, capsule, out, sandbox, design, spec, abi="atlas.mxu0.slice")
-    if record.get("requirements") != plan["requirements"]:
-        raise ValueError("compiled tail lost the finite-domain conditions")
+    record = _compile(target, capsule, out, abi="atlas.mxu0.slice")
+    if record.get("requirements") != plan["requirements"] or plan["result_shape"] != [m, n]:
+        raise ValueError("compiled tail lost the logical shape or finite-domain conditions")
     args = _host_operands(out / "operands.mlir", inputs, padded)
     expected = ordered_bf16_words(*padded).astype(_BF16).tobytes()
-    raw, device = execute_tile(out / "program.bin", out / "penguin", *args, expected, design, spec=spec)
+    raw, device = execute_tile(out / "program.bin", out / "penguin", *args, expected, target.design, spec=target.spec)
     tile = np.frombuffer(raw, _BF16).reshape(tm, tn).astype(np.uint16).view(ml_dtypes.bfloat16)
     try:
         suffix = ir.parse((out / "result.mlir").read_text())
@@ -374,24 +421,32 @@ def grade(repo, capsule, out, sandbox, *, check_policy=False):
         raise ValueError("missing Atlas design spec")
     design = spec_path.parent
     spec = load_design(spec_path)
+    target = _Target(repo, design, spec, capsule if sandbox else None)
+    excluded = {}
     if (capsule / "suite.json").is_file():
-        suite = json.loads((capsule / "suite.json").read_text())
+        manifest = capsule / "suite.json"
+        suite = json.loads(manifest.read_text())
         origins = _suite_origins(suite, capsule, spec)
-        out.mkdir(parents=True, exist_ok=False)
-        cases = {}
-        for name, origin in origins.items():
-            try:
-                cases[name] = _grade_case(repo, capsule / name, out / name, sandbox, design, spec,
-                                          origin=origin, check_policy=check_policy,
-                                          require_host=suite["schema"] != "merlin.atlas.mxu0_suite.v1")
-            except ValueError as exc:
-                raise ValueError(f"{name}: {exc}") from exc
-        return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values()),
-                "suite_sha256": declarations.sha256(capsule / "suite.json"), "design_sha256": spec.sha256}
-    return _grade_case(repo, capsule, out, sandbox, design, spec, check_policy=check_policy)
+        require_host = suite["schema"] != "merlin.atlas.mxu0_suite.v1"
+    elif (capsule / "index.json").is_file():
+        manifest = capsule / "index.json"
+        origins, excluded = _indexed_origins(json.loads(manifest.read_text()), capsule, spec)
+        require_host = True
+    else:
+        return _grade_case(target, capsule, out, check_policy=check_policy)
+    out.mkdir(parents=True, exist_ok=False)
+    cases = {}
+    for name, origin in origins.items():
+        try:
+            cases[name] = _grade_case(target, capsule / name, out / name,
+                                      origin=origin, check_policy=check_policy, require_host=require_host)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+    return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values()),
+            "suite_sha256": declarations.sha256(manifest), "design_sha256": spec.sha256, "excluded": excluded}
 
 
-def _grade_case(repo, capsule, out, sandbox, design, spec, *, check_policy, origin=None, require_host=False):
+def _grade_case(target, capsule, out, *, check_policy, origin=None, require_host=False):
     from merlin.compiler.discovery import discover
     from merlin.compiler.discovery.finite_projection import (
         result_bindings,
@@ -402,10 +457,10 @@ def _grade_case(repo, capsule, out, sandbox, design, spec, *, check_policy, orig
     from merlin.testgen.quantization.floating import capsule_recipe
 
     recipe = json.loads((capsule / "recipe.json").read_text())
-    if recipe != capsule_recipe(spec, _MAPPING, transposed=True):
+    if recipe != capsule_recipe(target.spec, _MAPPING, transposed=True):
         raise ValueError("expected the selected Atlas MXU0 capsule recipe")
     module = ir.parse((capsule / "program.mlir").read_text())
-    report = discover(spec, module)
+    report = discover(target.spec, module)
     projection = returned_projection(report, _MAPPING)
     section, plan = projection or ("conditional_candidates", select_plan(report, "conditional_candidates", _MAPPING))
     kind = {
@@ -414,22 +469,34 @@ def _grade_case(repo, capsule, out, sandbox, design, spec, *, check_policy, orig
         "conditional_row_tiles": "torchao_float_row_tiles",
         "conditional_tile_slices": "torchao_float_tail",
     }[section]
-    if origin and (origin["kind"] != kind or origin.get("mapping", _MAPPING) != _MAPPING):
-        raise ValueError("suite origin differs from the discovered workload")
+    if origin:
+        if origin["kind"] != kind or origin.get("mapping", _MAPPING) != _MAPPING:
+            raise ValueError("suite origin differs from the discovered workload")
+        if "logical_mnk" in origin:
+            shape = plan.get("logical_mnk")
+            if section == "conditional_tile_slices":
+                shape = json.loads((capsule / "tail.json").read_text())["logical_mnk"]
+            if origin["logical_mnk"] != shape:
+                raise ValueError("suite geometry differs from the logical workload")
     if section in ("conditional_row_plans", "conditional_row_tiles"):
-        return _grade_rows(repo, capsule, out, sandbox, design, spec, recipe, plan, check_policy)
+        return _grade_rows(target, capsule, out, recipe, plan, check_policy)
     if section == "conditional_tile_slices":
-        return _grade_tail(repo, capsule, out, sandbox, design, spec, recipe, plan)
-    return _grade_tile(repo, capsule, out, sandbox, design, spec, recipe, result_bindings(module, plan), require_host)
+        return _grade_tail(target, capsule, out, recipe, plan)
+    return _grade_tile(target, capsule, out, recipe, result_bindings(module, plan), require_host, origin)
 
 
-def _grade_tile(repo, capsule, out, sandbox, design, spec, recipe, bindings, require_host):
+def _grade_tile(target, capsule, out, recipe, bindings, require_host, origin):
     from merlin.testgen.quantization.floating import read_tile_inputs
 
     samples = {"basic": "tensors.npz"}
-    if (capsule / "rounding.npz").is_file():
+    if origin and (boundary := origin.get("rounding_boundary")):
+        if boundary["file"] != "rounding.npz" or declarations.sha256(capsule / boundary["file"]) != boundary["sha256"]:
+            raise ValueError("rounding sample differs from the frozen index")
+        samples["rounding"] = boundary["file"]
+    elif origin is None and (capsule / "rounding.npz").is_file():
+        # Standalone captures predate indexed sample metadata.
         samples["rounding"] = "rounding.npz"
-    record = _compile(repo, capsule, out, sandbox, design, spec)
+    record = _compile(target, capsule, out)
     host_inputs = require_host or "host_operands" in record or "rounding" in samples
     if host_inputs and record.get("result_bindings") != bindings:
         raise ValueError("compiler did not provide the two public FP8 operands and BF16 product")
@@ -442,14 +509,15 @@ def _grade_tile(repo, capsule, out, sandbox, design, spec, recipe, bindings, req
                 raise ValueError("host operand execution requires the original f32 inputs")
             operands = _host_operands(out / "operands.mlir", inputs, [a, w])
         dest = out / ("penguin" if sample == "basic" else f"penguin-{sample}")
-        _, receipt = execute_tile(out / "program.bin", dest, *operands, expected.astype(_BF16).tobytes(), design, spec=spec)
+        _, receipt = execute_tile(out / "program.bin", dest, *operands, expected.astype(_BF16).tobytes(), target.design, spec=target.spec)
         if host_inputs:
             receipt.update(checked_operand_bytes=sum(map(len, operands)), result_bindings=record["result_bindings"])
         receipts[sample] = receipt
     if len(receipts) == 1:
         report = receipts["basic"]
     else:
-        report = {"samples": receipts, "checked_words": sum(r["checked_words"] for r in receipts.values())}
+        report = {"samples": receipts, "launches": len(receipts),
+                  "checked_words": sum(r["checked_words"] for r in receipts.values())}
     report["source_sha256"] = declarations.sha256(capsule / "program.mlir")
     return report
 
@@ -468,6 +536,8 @@ def cli(args):
         detail = f"{metrics['checked_words']} BF16 words match"
         if "cases" in metrics:
             detail += f" across {len(metrics['cases'])} workloads"
+            if metrics["excluded"]:
+                detail += f", {len(metrics['excluded'])} outside the MXU0 device tier"
         elif "samples" in metrics:
             detail += f" across {len(metrics['samples'])} input sets on the same compiled image"
         elif "executions" in metrics:

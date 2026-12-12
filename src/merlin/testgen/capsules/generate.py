@@ -50,6 +50,8 @@ def _program(design, root, folder, origin, store):
             "program_sha256": sha256_text(source), "proof_links": len(links)}
     if (folder / "program.pt2").is_file():
         case["export_sha256"] = sha256_file(folder / "program.pt2")
+    if (folder / "tensors.npz").is_file():
+        case["tensors_sha256"] = sha256_file(folder / "tensors.npz")
     if projections := projection_evidence(design, module, report, folder, store):
         case["projections"] = projections
     if plans := report.get("conditional_row_tiles"):

@@ -23,6 +23,8 @@ def test_program_and_proof_coverage(case):
     assert sha256_file(program) == case["program_sha256"]
     if "export_sha256" in case:
         assert sha256_file(folder / "program.pt2") == case["export_sha256"]
+    if "tensors_sha256" in case:
+        assert sha256_file(folder / "tensors.npz") == case["tensors_sha256"]
     ir.parse(program.read_text()).verify()
     report = json.loads((folder / "candidates.json").read_text())
     assert report["design_sha256"] == INDEX["design_sha256"]

@@ -74,6 +74,12 @@ merlin design capsules "$atlas/spec" --oot "$trial/starter"
 MERLIN_DESIGN_SPEC="$PWD/$atlas/spec" python -m pytest -q "$trial/starter/tests/capsules"
 ```
 
+To grade the standard suite directly, point `--capsule` at the directory containing `index.json`. The verdict lists each device-ready program by its relative directory, including row projections discovered in supplied IR. Entries outside this device tier appear in `metrics.excluded` with their reasons. A suite with no executable MXU0 cases fails.
+
+```sh
+merlin oot atlas-capsule "$trial/starter" --capsule "$trial/starter/tests/capsules" --out "$trial/indexed" --verdict
+```
+
 ## First case: generated MXU0 instructions in Penguin
 
 [experiments/mxu0.py](experiments/mxu0.py) runs one 32×32×32 FP8-to-BF16

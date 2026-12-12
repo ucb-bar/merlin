@@ -234,13 +234,28 @@ def test_grade_captured_workloads(tmp_path):
     # This compiler produces the right result while ignoring the requested dispatch choice.
     driver.write_text("import sys\nfrom original_driver import main\n"
                       "sys.argv.extend(['--row-policy', 'source'])\nmain()\n")
-    normal = grade(repo, suite / "shared", tmp_path / "legal-source", sandbox=False)
-    run = normal["executions"]["default"]
+    # In a standard index the directory is only a label, never a dispatch selector.
+    indexed = tmp_path / "indexed"
+    source = shutil.copytree(suite / "shared", indexed / "projection")
+    hashes = manifest["cases"]["shared"]
+    index = {
+        "schema": "merlin.oot.capsules.v1", "target": "atlas", "design_sha256": manifest["design_sha256"],
+        "programs": [{"directory": "projection", "origin": manifest["origins"]["shared"],
+                      "program_sha256": hashes["program.mlir"], "tensors_sha256": hashes["tensors.npz"]}],
+    }
+    (indexed / "index.json").write_text(json.dumps(index))
+    normal = grade(repo, indexed, tmp_path / "legal-source", sandbox=False)
+    run = normal["cases"]["projection"]["executions"]["default"]
     assert run["launches"] == 2
     assert run["tile_input_bytes"] == run["tile_output_bytes"] == 4096
     assert all(r["utilization"]["Matrix0"] > 0 for r in run["runs"])
     with pytest.raises(ValueError, match="pack: expected 1 MXU0 launches, observed 2"):
         grade(repo, suite / "shared", tmp_path / "always-source", sandbox=False, check_policy=True)
+
+    (source / "tensors.npz").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="differs from the frozen index"):
+        grade(repo, indexed, tmp_path / "corrupt", sandbox=False)
+    assert not (tmp_path / "corrupt").exists()
 
     del manifest["cases"]["tail"]
     (suite / "suite.json").write_text(json.dumps(manifest))
