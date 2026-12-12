@@ -154,10 +154,8 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
 
     inputs = []
     if provider_sections:
-        from merlin.contracts.io import write_design
         from merlin.testgen.quantization.section import capture_provider_sections
 
-        write_design(design, root / "section-design")
         for index, (provider, mapping, operands) in enumerate(provider_sections):
             folder = root / "provider-sections" / str(index)
             inputs.extend(capture_provider_sections(design, Path(provider), mapping, Path(operands), folder))
@@ -270,6 +268,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
 
 def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), provider_sections=(), lean_project=None, lake="lake", z3=None,
                    calibrated_formats=None):
+    from merlin.contracts import write_design
     from merlin.contracts.numerics.formats import mapping_formats, select_grid
 
     calibrated_formats = dict(calibrated_formats or {})
@@ -290,8 +289,10 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
     with TemporaryDirectory(dir=out.parent, prefix=".capsules-") as tmp:
         root = Path(tmp) / "capsules"
         root.mkdir()
+        snapshot = write_design(design, root / "section-design")
         report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3, section_bundles,
                         calibrated_formats, provider_sections)
+        report["design_snapshot"] = snapshot.name
         write_pretty_json(root / "index.json", report)
         shutil.copyfile(Path(__file__).with_name("capsule_replay.py"), root / "test_capsules.py")
         links = [f"- [{r['directory']}]({r['directory']}/proof-index.json) ({r['origin']['kind']})"
@@ -300,8 +301,8 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
             f"# {design.name} derivation capsules\n\n[Manifest](index.json) · [Quantization](quantization.json)\n\n"
             "Each program has its input IR, candidate report, and a proof index into the shared proofs directory. "
             "Run `python -m pytest tests/capsules` in the OOT with the capture environment active. "
-            "Set `MERLIN_DESIGN_SPEC` to replay discovery. For authored generation, use the projected "
-            "views or also set `MERLIN_DESIGN_SPECIR_SOURCE` to the trusted SpecIR checkout. "
+            "Discovery replays against the included design snapshot. To check an external copy, set "
+            "`MERLIN_DESIGN_SPEC` and, for authored views, `MERLIN_DESIGN_SPECIR_SOURCE`. "
             "Set `MERLIN_LEAN_PROJECT` and optionally `MERLIN_LAKE` for fresh kernel checks.\n\n"
             + "\n".join(links) + "\n")
         root.rename(out)

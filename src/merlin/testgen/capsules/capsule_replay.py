@@ -53,13 +53,27 @@ def test_program_and_proof_coverage(case):
             assert "#print axioms packedRows0" in (ROOT / record["file"]).read_text().splitlines()
         for name, digest in projection["files"].items():
             assert sha256_file(folder / name) == digest
-    if spec := os.environ.get("MERLIN_DESIGN_SPEC"):
-        from merlin.compiler.discovery import discover
-        from merlin.contracts.authored import load_for_generation
 
-        # JSON normalizes tuples in the in-memory result.
+@pytest.fixture(scope="module")
+def replay_design():
+    from merlin.contracts import load_design
+    from merlin.contracts.authored import load_for_generation
+
+    if spec := os.environ.get("MERLIN_DESIGN_SPEC"):
         design = load_for_generation(spec, os.environ.get("MERLIN_DESIGN_SPECIR_SOURCE"))
-        assert json.loads(json.dumps(discover(design, program.read_text()))) == report
+    else:
+        design = load_design(ROOT / INDEX["design_snapshot"])
+    assert design.sha256 == INDEX["design_sha256"]
+    return design
+
+
+@pytest.mark.parametrize("case", INDEX["programs"], ids=lambda case: case["directory"])
+def test_fusion_and_dispatch_choices(case, replay_design):
+    from merlin.compiler.discovery import discover
+
+    folder = ROOT / case["directory"]
+    report = discover(replay_design, (folder / "program.mlir").read_text())
+    assert json.loads(json.dumps(report)) == json.loads((folder / "candidates.json").read_text())
 
 
 @pytest.mark.skipif("family_profile" not in INDEX, reason="no selected application capture")
@@ -170,9 +184,8 @@ def test_declared_floating_matmul(case):
 
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "oot_quantization_section"],
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
-def test_provider_section(case, tmp_path):
+def test_provider_section(case, tmp_path, replay_design):
     from merlin.compiler.discovery import discover
-    from merlin.contracts import load_design
     from merlin.testgen.quantization.section import replay_provider_section
 
     selected = os.environ.get("MERLIN_QUANTIZATION_OOT")
@@ -184,11 +197,9 @@ def test_provider_section(case, tmp_path):
         if selected:
             pytest.fail("MERLIN_QUANTIZATION_OOT does not contain the recorded capture provider")
         pytest.skip("set MERLIN_QUANTIZATION_OOT to the recorded capture provider")
-    spec = load_design(ROOT / "section-design")
-    assert spec.sha256 == INDEX["design_sha256"]
     folder, captured = ROOT / case["directory"], tmp_path / "captured"
-    replay_provider_section(spec, provider, folder, case["origin"], captured)
-    report = discover(spec, (captured / "program.mlir").read_text())
+    replay_provider_section(replay_design, provider, folder, case["origin"], captured)
+    report = discover(replay_design, (captured / "program.mlir").read_text())
     assert json.loads(json.dumps(report)) == json.loads((folder / "candidates.json").read_text())
 
 

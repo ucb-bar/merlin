@@ -9,8 +9,10 @@ Use the environment containing Merlin, model2MLIR, PyTorch, TorchAO and the floa
 ```sh
 merlin oot new "$OOT" --target "$TARGET" --flavor xdsl --levels tile,isa --design "$SPEC"
 merlin design capsules "$SPEC" --oot "$OOT" --lean-project "$LEAN_MLIR" --lake "$LAKE" --z3 "$Z3"
-MERLIN_DESIGN_SPEC="$SPEC" python -m pytest -q "$OOT/tests/capsules"
+python -m pytest -q "$OOT/tests/capsules"
 ```
+
+The suite includes the portable design that generated it. Run `pytest "$OOT/tests/capsules" -k fusion_and_dispatch_choices` to recompute the candidate report for every captured program. To check a separate design checkout, set `MERLIN_DESIGN_SPEC` to its path. Its design digest must match the capsule index.
 
 The capture frontend and Lean checkout are pinned as `model2mlir-capsules` and `lean-mlir` in `sources.lock.json`. The command publishes to a fresh `tests/capsules` directory once generation succeeds. Repeated `--bundle` arguments include prepared workload phases and record their bundle hashes. Repeated `--program` arguments include supplied MLIR. Use `--section-bundle PATH` to draw up to three rank-two contraction sites per declared application phase. Merlin resolves the capture name and phases through `app.py`, selects distinct eligible shapes first, evaluates the parent on its recorded arguments, and uses the live intermediate values as the test oracle. The published ResNet-50 example uses eight calibration images and the pretrained checkpoint. It covers three sites in one forward pass. A run without a Lean checkout emits replayable certificates with status `emitted`. A kernel-checked run saves the definitions, hashes, and Lean logs. For the floating-step query, `--z3` or a Z3 on PATH records the solver version and the counterexample result. Set `MERLIN_LEAN_PROJECT`, `MERLIN_LAKE` and `MERLIN_Z3` for fresh checks when running pytest.
 
