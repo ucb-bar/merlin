@@ -10,10 +10,11 @@ from merlin.contracts.dialects.virtual import virtual_files
 
 def _model(recipe):
     import torch
-    from torchao.float8.float8_utils import to_fp8_saturated
 
     class OrderedProduct(torch.nn.Module):
         def quantize(self, value):
+            from torchao.float8.float8_utils import to_fp8_saturated
+
             finite = value.clamp(-recipe["max_magnitude"], recipe["max_magnitude"])
             # The halfway value rounds to the even, smallest normal E4M3 significand.
             normal_or_zero = torch.where(finite.abs() < recipe["flush_below"], finite * 0., finite)

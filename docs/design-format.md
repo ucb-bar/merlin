@@ -97,9 +97,9 @@ merlin design generate examples/designs/gemmini/spec --case partial_tiles \
 | Four-view loading and validation | Supported | Supported | Supported |
 | Instruction/payload records | 27 instructions | 99 instructions | 42 instructions |
 | Raw bounded integer matrix tests | Supported | Not applicable | Not applicable |
-| FP8/BF16 numerical execution | Not applicable | Explicitly unsupported | Explicitly unsupported |
-| Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | No registered arithmetic rule | No registered arithmetic rule |
-| Device compilation and execution | Raw, fused and batched matrix witnesses on Spike | Machine encoding cross-check | Unverified |
+| FP8/BF16 numerical execution | Not applicable | Ordered MXU0 reduction, BF16 tile output and exact FP32 application readout | Explicitly unsupported |
+| Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | Conditional ordered-dot, row packing and row tiling for matching source graphs | No registered arithmetic rule |
+| Device compilation and execution | Raw, fused and batched matrix witnesses on Spike | MXU0 tile, tail and row-dispatch capsules in Penguin | Unverified |
 
 MX-Gemmini separates floating-point numerical precision from packed operand storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts remain `None` with an explicit requirement, rather than guessed values. The capacity check does not establish bank-conflict freedom, native-loop legality, internal arithmetic layout, or space for scale/codebook windows.
 
@@ -123,6 +123,8 @@ merlin oot new "$OUT/oot" --target gemmini --flavor xdsl --levels tile,isa --des
 ```
 
 Notebook 02 runs this export and replays the generated tests. Gemmini derives geometry, instruction records, the raw integer equations and workload inputs from the files in `spec/`. The standalone matrix case uses SHAKE256 inputs and checks the result against an independent mathematical product. The partial tile and three-panel cases use fixed seeds.
+
+Atlas uses the same `generate --case declared_workload` command for its finite FP8 operands and ordered BF16 reduction. The declared shape and seed select the matrix inputs. The exported PyTorch program and imported MLIR are each checked against every widened FP32 output word. [Atlas example](../examples/designs/atlas/README.md)
 
 Atlas and MX-Gemmini also accept `--specir-source` on `export`, `machine`, `generate`, `workload`, `inspect`, `capsules` and `oot new`. The option loads a trusted SpecIR checkout in a child process. The existing target bindings are under `src/merlin/contracts/specir/`.
 

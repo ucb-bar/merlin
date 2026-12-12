@@ -252,5 +252,5 @@ def test_cli_writes_fresh_test_and_reports_unsupported_arithmetic(tmp_path, caps
     assert (output / "program.mlir").is_file()
     assert json.loads((output / "test.json").read_text())["checks"]["numerical"] == "exact_integer"
     assert main(["generate", str(DESIGNS / "gemmini" / "spec"), "--case", "three_panels", "--out", str(output)]) == 2
-    assert main(["generate", str(DESIGNS / "atlas" / "spec"), "--case", "declared_workload", "--out", str(tmp_path / "atlas")]) == 2
-    assert "FP8/BF16" in capsys.readouterr().err and not (tmp_path / "atlas").exists()
+    assert main(["generate", str(DESIGNS / "mx_gemmini" / "spec"), "--case", "query_projection", "--out", str(tmp_path / "mx")]) == 2
+    assert "MX block-scaled" in capsys.readouterr().err and not (tmp_path / "mx").exists()

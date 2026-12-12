@@ -142,7 +142,7 @@ def register(subparsers):
                          help="merlin cca target description binding RTL commands to instructions "
                               "(default: a cca.json beside the spec that names it)")
     inspect.set_defaults(func=_checked(_inspect))
-    generate = subparsers.add_parser("generate", help="construct one bounded-exact integer matrix test")
+    generate = subparsers.add_parser("generate", help="construct one declared matrix test and its numerical reference")
     generate.add_argument("spec", type=Path)
     generate.add_argument("--case", required=True)
     generate.add_argument("--out", type=Path, required=True)
@@ -364,7 +364,16 @@ def _generate(args):
 
     if args.out.exists() or args.out.is_symlink():
         raise FileExistsError("test output must be a fresh directory")
-    test = generate_matmul(_generation_design(args), args.case)
+    design = _generation_design(args)
+    case = next((row for row in design.application["matmuls"] if row["name"] == args.case), None)
+    if case is not None:
+        from merlin.testgen.matmul.floating import declared_recipe, write_declared
+
+        if declared_recipe(design, case) is not None:
+            write_declared(design, case, args.out)
+            print(args.out)
+            return
+    test = generate_matmul(design, args.case)
     args.out.mkdir(parents=True)
     (args.out / "program.mlir").write_text(test.pop("program"), encoding="utf-8")
     (args.out / "test.json").write_text(json.dumps(test, indent=1) + "\n", encoding="utf-8")
