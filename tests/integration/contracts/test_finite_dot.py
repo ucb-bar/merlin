@@ -1,11 +1,11 @@
 from pathlib import Path
 
 import pytest
-from merlin.testgen.float_quant import capture
 
 from merlin.compiler.discovery.finite_dot import finite_dot_candidates, finite_dot_graph
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
+from merlin.testgen.quantization.floating import capture
 
 
 def test_ordered_fp8_reference_observes_rounding_order():
@@ -44,38 +44,44 @@ def test_raw_application_operands_cover_the_declared_domain():
         assert set(panel.view(np.uint8).ravel()) == set(range(8, 120)) | set(range(136, 248))
 
 
-def test_ordered_dispatch_requires_exact_ssa_and_resident_accumulators():
+def test_ordered_application_regenerates_dispatches_from_the_design(tmp_path):
     import numpy as np
 
-    torch = pytest.importorskip("torch")
-    convert = pytest.importorskip("m2m.api").convert
+    pytest.importorskip("m2m.api")
     pytest.importorskip("ml_dtypes")
     from merlin.compiler.discovery import discover
-    from merlin.contracts.numerics.recipes import ordered_matrix_recipe
-    from merlin.testgen.quantization.floating import (
-        _model,
-        ordered_inputs,
-        tiled_product,
-    )
+    from merlin.testgen.quantization.floating import tiled_product
+    from merlin.testgen.support import generate_support
     from merlin.verification.design_reference import ordered_fp8
 
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
-    recipe = ordered_matrix_recipe(design, "mxu0_matmul")
-    arrays = ordered_inputs((33, 34, 35), recipe, 1)
-    args = tuple(torch.from_numpy(x.view(np.uint8)).view(torch.float8_e4m3fn) for x in arrays)
-    text = convert(torch.export.export(_model(recipe, raw=True), args), args).mlir_text
+    application, = design.application["matmuls"]
+    application.update(m=33, k=34, n=35, seed=57)
+    root = tmp_path / "support"
+    # This application crosses all three tile boundaries. A synthetic tail would duplicate it.
+    case, = generate_support(design, root)["cases"]
+    assert case["geometry"] == application["name"] and case["seed"] == 57
+    folder = root / case["directory"]
+    text = (folder / "program.mlir").read_text()
+    with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
+        a, b, expected = tensors["arg0"], tensors["arg1"], tensors["out0"]
+    np.testing.assert_array_equal(expected, ordered_fp8(a, b), strict=True)
     plan, = discover(design, text)["conditional_matrices"]
     assert plan["logical_mnk"] == [33, 35, 34]
     assert plan["blocks"] == [[1, 1], [1, 2], [2, 1]]
-    a, b = (x.view(np.uint8) for x in arrays)
-    expected = ordered_fp8(a, b)
     for block in plan["blocks"]:
         np.testing.assert_array_equal(tiled_product(plan, block, a, b), expected, strict=True)
     with pytest.raises(ValueError, match="accumulator limits"):
         tiled_product(plan, [2, 2], a, b)
-    assert not np.array_equal(expected, ordered_fp8(a[:, 32:], b[32:]))
-    assert not np.array_equal(expected, ordered_fp8(a[:, :32], b[:32]) + ordered_fp8(a[:, 32:], b[32:]))
+    first = ordered_fp8(a[:, :32], b[:32])
+    last = ordered_fp8(a[:, 32:], b[32:])
+    for wrong in (first, last, first + last, ordered_fp8(a, np.hstack((b[:, :32], b[:, :3])))):
+        assert not np.array_equal(expected, wrong)
     assert "conditional_matrices" not in discover(design, text.replace('"arith.addf"', '"arith.subf"', 1))
+    conversion = design.reduction_policy(application["mapping"])["conversion_contract"]
+    readout = conversion.pop("bf16_readout")
+    assert "conditional_matrices" not in discover(design, text)
+    conversion["bf16_readout"] = readout
     design.software["memories"]["vmem"].update(banks=1, bytes=design.tile_storage("mxu0_matmul")["bytes"]["vmem"])
     assert discover(design, text)["conditional_matrices"][0]["blocks"] == [[1, 1]]
     stages = design.software["mappings"]["mxu0_matmul"]["stages"]
