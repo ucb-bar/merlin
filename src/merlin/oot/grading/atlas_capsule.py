@@ -393,7 +393,11 @@ def grade(repo, capsule, out, sandbox, *, check_policy=False):
 
 def _grade_case(repo, capsule, out, sandbox, design, spec, *, check_policy, origin=None, require_host=False):
     from merlin.compiler.discovery import discover
-    from merlin.compiler.discovery.finite_projection import result_bindings, select_plan
+    from merlin.compiler.discovery.finite_projection import (
+        result_bindings,
+        returned_projection,
+        select_plan,
+    )
     from merlin.compiler.frontend import ir
     from merlin.testgen.quantization.floating import capsule_recipe
 
@@ -402,18 +406,14 @@ def _grade_case(repo, capsule, out, sandbox, design, spec, *, check_policy, orig
         raise ValueError("expected the selected Atlas MXU0 capsule recipe")
     module = ir.parse((capsule / "program.mlir").read_text())
     report = discover(spec, module)
-    # A complete returned projection takes precedence over the individual dots it contains.
-    projections = {
+    projection = returned_projection(report, _MAPPING)
+    section, plan = projection or ("conditional_candidates", select_plan(report, "conditional_candidates", _MAPPING))
+    kind = {
+        "conditional_candidates": "torchao_float",
         "conditional_row_plans": "torchao_float_rows",
         "conditional_row_tiles": "torchao_float_row_tiles",
         "conditional_tile_slices": "torchao_float_tail",
-    }
-    matches = [key for key in projections if any(p["mapping"] == _MAPPING for p in report.get(key, ()))]
-    if len(matches) > 1:
-        raise ValueError("ambiguous finite output projection")
-    section = matches[0] if matches else "conditional_candidates"
-    plan = select_plan(report, section, _MAPPING)
-    kind = projections.get(section, "torchao_float")
+    }[section]
     if origin and (origin["kind"] != kind or origin.get("mapping", _MAPPING) != _MAPPING):
         raise ValueError("suite origin differs from the discovered workload")
     if section in ("conditional_row_plans", "conditional_row_tiles"):

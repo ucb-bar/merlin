@@ -17,6 +17,8 @@ def main():
     from merlin.compiler.discovery.finite_projection import (
         operand_program,
         result_bindings,
+        returned_projection,
+        select_plan,
     )
     from merlin.compiler.frontend import ir
 
@@ -34,11 +36,8 @@ def main():
     if hashlib.sha256(source_bytes).hexdigest() != context["input_sha256"]:
         raise ValueError("stale discovery context")
     record = {"schema": "merlin.oot.compile", "abi": "atlas.mxu0.dram", "artifact": "program.bin"}
-    projections = [p for section in ("conditional_row_plans", "conditional_tile_slices", "conditional_row_tiles")
-                   for p in context.get(section, ()) if p["mapping"] == "mxu0_matmul"]
-    if len(projections) > 1:
-        raise ValueError("ambiguous captured MXU0 plan")
-    selected = next(iter(projections), None)
+    projection = returned_projection(context, "mxu0_matmul")
+    selected = projection[1] if projection else None
     if selected and "result_program" in selected:
         from mapping import emit_tile
 
@@ -59,10 +58,7 @@ def main():
         lowering = emit_tile
     else:
         lowering = partial(lower, context)
-        witnesses = [w for w in context.get("conditional_candidates", ()) if w["mapping"] == "mxu0_matmul"]
-        if len(witnesses) != 1:
-            raise ValueError("expected one conditional MXU0 product")
-        selected, = witnesses
+        selected = select_plan(context, "conditional_candidates", "mxu0_matmul")
     if selected:
         source_module = ir.parse(source_bytes.decode())
         operands = operand_program(source_module, selected["operand_ops"])

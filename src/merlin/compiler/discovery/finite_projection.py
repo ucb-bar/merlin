@@ -22,6 +22,24 @@ def select_plan(report: dict, section: str, mapping: str) -> dict:
     return matches[0]
 
 
+def returned_projection(report: dict, mapping: str) -> tuple[str, dict] | None:
+    """Select a complete returned projection before considering the dots it contains."""
+    sections = (
+        "conditional_row_plans",
+        "conditional_row_tiles",
+        "conditional_tile_slices",
+    )
+    matches = [
+        (key, plan)
+        for key in sections
+        for plan in report.get(key, ())
+        if plan["mapping"] == mapping
+    ]
+    if len(matches) > 1:
+        raise ValueError(f"{mapping}: ambiguous finite output projection")
+    return matches[0] if matches else None
+
+
 def pure_tensor_op(op: Operation) -> bool:
     if isinstance(op, (GenericOp, TransposeOp)):
         return all(

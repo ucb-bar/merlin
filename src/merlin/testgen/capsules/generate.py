@@ -23,7 +23,13 @@ def _program(design, root, folder, origin, store):
 
         recipe = json.loads((folder / "recipe.json").read_text())
         verified_tile_values(module, [design], recipe, [origin["mapping"]])
-    report = discover(design, module)
+    # The projection captures have already validated and recorded this exact source
+    # in the private staging directory. Supplied programs always go through discovery.
+    if origin["kind"] in ("torchao_float_rows", "torchao_float_tail", "torchao_float_row_tiles"):
+        report = json.loads((folder / "candidates.json").read_text())
+    else:
+        report = discover(design, module)
+        write_pretty_json(folder / "candidates.json", report)
     if origin["kind"] == "pytorch_convolution" and not any(
             w["rule"] == "padded-dot" and w["mapping"] == origin["mapping"] for w in report.get("rewrite_candidates", ())):
         raise ValueError("the derived padded convolution did not match the packing law")
@@ -39,7 +45,6 @@ def _program(design, root, folder, origin, store):
             concrete = finite_tile_certificate(profile, tensors["lhs_fp8"], tensors["rhs_fp8"], tensors["result_bf16"])
         origin["captured_words_proof"] = store.add(concrete)
         origin["captured_words"] = profile["tile_mnk"][0] * profile["tile_mnk"][1]
-    write_pretty_json(folder / "candidates.json", report)
     write_pretty_json(folder / "proof-index.json", links)
     case = {"directory": folder.relative_to(root).as_posix(), "origin": origin,
             "program_sha256": sha256_text(source), "proof_links": len(links)}

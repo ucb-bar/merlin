@@ -21,12 +21,14 @@ def capsule_recipe(design, mapping, *, transposed=False):
 def record_projection(design, module, folder, mapping, section):
     """Freeze discovery for a captured projection and return its unique matching plan."""
     from merlin.compiler.discovery import discover
-    from merlin.compiler.discovery.finite_projection import select_plan
+    from merlin.compiler.discovery.finite_projection import returned_projection
 
     report = discover(design, module)
-    plan = select_plan(report, section, mapping)
+    projection = returned_projection(report, mapping)
+    if projection is None or projection[0] != section:
+        raise ValueError(f"{mapping}: expected a complete projection in {section}")
     write_pretty_json(folder / "candidates.json", report)
-    return plan
+    return projection[1]
 
 
 def require_operand(array, shape, name):
