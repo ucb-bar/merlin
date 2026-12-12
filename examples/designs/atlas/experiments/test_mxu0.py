@@ -30,6 +30,28 @@ def test_generated_mxu0_in_rust(tmp_path):
     assert report["outcome"]["passed"] and report["checked_bf16_words"] == 1024
 
 
+def test_device_layout_rejects_contract_mismatches_before_launch(tmp_path):
+    from copy import deepcopy
+    from dataclasses import replace
+
+    from merlin.contracts import load_design
+    from merlin.oot.grading.atlas_capsule import execute_tile
+
+    design = Path(__file__).resolve().parents[1]
+    spec = load_design(design / "spec")
+    lhs, weights = inputs()
+    expected = golden(lhs, weights)
+    dest = tmp_path / "device"
+    image = tmp_path / "program.bin"
+    with pytest.raises(ValueError, match="byte count"):
+        execute_tile(image, dest, lhs, weights, expected[:-2], design)
+    software = deepcopy(spec.software)
+    software["mappings"]["mxu0_matmul"]["tile"][0] //= 2
+    with pytest.raises(ValueError, match="readout layout"):
+        execute_tile(image, dest, lhs, weights, expected, design, spec=replace(spec, software=software))
+    assert not dest.exists()
+
+
 def test_captured_programs_in_penguin(tmp_path):
     atlas_bin = os.environ.get("MERLIN_TEST_ATLAS_BIN")
     if not atlas_bin:
