@@ -11,13 +11,13 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from random import Random
 
-import ml_dtypes
 import numpy as np
 from xdsl.dialects.builtin import IntegerAttr, ModuleOp
 
 from merlin.contracts.dialects.tile_runner import run as run_tile
 from merlin.oot import engines
 from merlin.oot.engines import declarations
+from merlin.verification.ordered_fp8 import ordered_bf16_words
 
 
 def golden(activation: bytes, weight: bytes) -> bytes:
@@ -26,19 +26,8 @@ def golden(activation: bytes, weight: bytes) -> bytes:
     Float64 represents every admitted FP8 product and the relevant addition bits
     exactly for this one-tile case. This does not import generated tile or RTL math.
     """
-    def decode(raw):
-        bits = np.frombuffer(raw, dtype=np.uint8).reshape(32, 32)
-        exponent = (bits >> 3) & 15
-        if np.any(exponent == 15):
-            raise ValueError("FP8 exponent 15 is outside the selected contract")
-        value = np.ldexp((8 + (bits & 7)).astype(np.float64), exponent.astype(int) - 10)
-        return np.where(exponent == 0, 0, np.where(bits & 128, -value, value))
-
-    a, w = decode(activation), decode(weight)
-    acc = np.zeros((32, 32), dtype=ml_dtypes.bfloat16)
-    for k in range(32):
-        acc = (acc.astype(np.float64) + a[:, k, None] * w[None, :, k]).astype(ml_dtypes.bfloat16)
-    return acc.view(np.uint16).astype("<u2").tobytes()
+    a, w = (np.frombuffer(raw, dtype=np.uint8).reshape(32, 32) for raw in (activation, weight))
+    return ordered_bf16_words(a, w).astype("<u2").tobytes()
 
 
 def inputs() -> tuple[bytes, bytes]:
