@@ -1,12 +1,6 @@
-"""Generate the declared FP8 matrix workload with ordered BF16 accumulation and FP32 readout.
-
-The finite-normal stimulus is adapted from examples/atlas/target/probe_native_numerics.py
-(wide_exponents) at merlin-full-model e7df771e8. Copyright 2025-2026 UC Berkeley
-Architecture Research (UCB-BAR), Apache-2.0.
-"""
+"""Generate the declared FP8 matrix workload with ordered BF16 accumulation and FP32 readout."""
 
 import json
-from math import lcm
 from pathlib import Path
 
 import numpy as np
@@ -45,23 +39,19 @@ def declared_recipe(design: Design, case: dict) -> dict | None:
 
 
 def _wide_operands(m, n, k, seed, exponent_range):
+    """Shuffle complete finite-normal codebooks before repeating any pattern."""
     low, high = exponent_range
-    span = high - low + 1
-    seed %= lcm(8, span)
-    i, t = np.ogrid[:m, :k]
-    j, u = np.ogrid[:n, :k]
-    # Preserve the donor's two different raw row-major panel patterns at seed zero.
-    lhs = (
-        ((i + 2 * t + seed) % 2 << 7)
-        | ((low + (i + 3 * t + seed) % span) << 3)
-        | (i + t + seed) % 8
-    )
-    weights = (
-        ((2 * j + u + 1 + seed) % 2 << 7)
-        | ((low + (5 * j + u + seed) % span) << 3)
-        | (3 * j + u + seed) % 8
-    )
-    return lhs.astype(np.uint8), weights.astype(np.uint8)
+    magnitudes = np.arange(low << 3, (high + 1) << 3, dtype=np.uint8)
+    domain = np.concatenate((magnitudes, magnitudes | 0x80))
+    rng = np.random.default_rng(seed)
+
+    def panel(rows):
+        # Balance the domain even for very short panels, without repeating rows.
+        codes = np.resize(rng.permutation(domain), rows * k)
+        rng.shuffle(codes)
+        return codes.reshape(rows, k)
+
+    return panel(m), panel(n)
 
 
 def _panel_comparison(lhs, weights, tile_k, expected):

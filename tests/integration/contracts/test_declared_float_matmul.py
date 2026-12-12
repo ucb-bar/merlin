@@ -1,13 +1,43 @@
 import json
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from merlin.contracts import load_design, write_design
 from merlin.contracts.cli import main
-from merlin.testgen.matmul.floating import replay_declared
+from merlin.testgen.matmul.floating import _wide_operands, replay_declared
+from merlin.verification.ordered_fp8 import ordered_bf16_words
+
+
+def test_mlsys_wide_exponents():
+    """Freeze the original numerical probe independently of the workload sampler."""
+    pytest.importorskip("ml_dtypes")
+    # examples/atlas/target/probe_native_numerics.py at e7df771e8.
+    # Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR), Apache-2.0.
+    i, k = np.ogrid[:32, :32]
+    lhs = ((i + 2 * k) % 2 << 7) | ((1 + (i + 3 * k) % 14) << 3) | (i + k) % 8
+    rhs = ((2 * i + k + 1) % 2 << 7) | ((1 + (5 * i + k) % 14) << 3) | (3 * i + k) % 8
+    words = ordered_bf16_words(lhs.astype(np.uint8), rhs.astype(np.uint8))
+    assert sha256(words.astype("<u2").tobytes()).hexdigest() == (
+        "8fb45bae84deef250f8a912a8c9a27135b271cf5db6f28eea683df89dd338766"
+    )
+
+
+def test_generated_panels_cover_the_signed_normal_domain_without_seed_aliases():
+    public = _wide_operands(64, 64, 128, 0, (1, 14))
+    repeat = _wide_operands(64, 64, 128, 0, (1, 14))
+    held_out = _wide_operands(64, 64, 128, 56, (1, 14))
+    domain = set(range(8, 120)) | set(range(136, 248))
+    for panel, same, other in zip(public, repeat, held_out, strict=True):
+        np.testing.assert_array_equal(panel, same, strict=True)
+        assert not np.array_equal(panel, other)
+        for sample in (panel, other):
+            assert len(np.unique(sample, axis=0)) == 64
+            assert set(sample.ravel()) == domain
 
 
 def test_generate_and_replay_declared_fp8_matrix(tmp_path):
