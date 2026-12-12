@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 from xdsl.dialects import func
 from xdsl.rewriter import Rewriter
@@ -45,6 +46,9 @@ def test_dispatch_choices_follow_captured_weight_identity(row_cases, design, sha
     assert (dots[0]["operand_ops"][1] == dots[1]["operand_ops"][1]) == shared
     assert plan["alternatives"] == (["source", "pack"] if shared else ["source"])
     assert plan["source_arguments"] == ([0, 2, 1] if shared else [0, 2, 1, 3])
+    with np.load(directory / "tensors.npz", allow_pickle=False) as data:
+        # Row seven is the first selected row of the second product, with weights +1 or -1.
+        assert data["result_bf16"][7, 0] == (0x3F80 if shared else 0xBF80)
     # Reparse the emitted tiles through normal discovery, including the singleton-weight guard.
     projected = discover(design, (directory / "tiles.mlir").read_text())
     assert bool(projected.get("rewrite_candidates")) == shared

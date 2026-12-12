@@ -116,6 +116,10 @@ def capture_rows(
         raise FileExistsError(out)
     a, w = _inputs(recipe, seed)
     b, v = _inputs(recipe, seed + 1)
+    # The first returned row of the second product distinguishes weights even on tiny tiles.
+    b[0] = 0
+    b[0, 0] = 1
+    w[0, 0], v[0, 0] = 1, -1
     inputs = [a, b, w] if shared_weights else [a, b, w, v]
     args = tuple(torch.from_numpy(array) for array in inputs)
     exported = torch.export.export(_row_model(recipe, split), args)
