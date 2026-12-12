@@ -18,6 +18,26 @@ Start here to exercise fusion and dispatch on an exported PyTorch workload. The 
 | Two products with a shared weight | The source selects rows from each product. Packing those activation rows preserves the output and order of accumulation. | 2 in source order, 1 by default |
 | Two products with distinct weights | The source has two different weight values in SSA. Reusing the first weight changes the independently computed result. | 2 by default |
 
+### Regenerate from a design or a supplied workload
+
+Follow tutorial 02 to export the compiler views, generate the OOT and build its numerical capsules. Tutorial 04 uses the original SSA to discover dispatch choices. Pass another captured MLIR program with `--program` to include its applicable cases in the same run. The commands below use a fresh directory under `TMPDIR`.
+
+```sh
+trial=$(mktemp -d "$TMPDIR/atlas-capsules.XXXXXX")
+merlin design export examples/designs/atlas/spec --out "$trial/spec"
+merlin oot new "$trial/oot" --target atlas --flavor xdsl --levels tile,isa --design "$trial/spec"
+merlin oot check "$trial/oot" --design "$trial/spec"
+merlin design capsules "$trial/spec" --oot "$trial/oot"
+python -m pytest -q "$trial/oot/tests/capsules" \
+  -k 'quantized_tile or frontend_roundtrip or ordered_rounding_boundary or logical_floating_tail or captured_row'
+```
+
+The floating mapping selects the operand format, rounding cadence and tile geometry. The basic capture also runs a second input through the same program to distinguish ordered accumulation and BF16 halfway rounding. Its parity vectors come from the MLSys Atlas probe. [Pinned numerical probe](https://github.com/ucb-bar/merlin/blob/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/examples/atlas/target/probe_native_numerics.py)
+
+For a single returned projection with an exact tile width and reduction depth, discovery matches the ordered recurrence before dividing its independent rows into device tiles. A partial final window computes a full tile and returns only the live rows. The numerical case compares the captured source, host FP8 operands and concatenated tile output with an independent, unblocked golden. `index.json` lists each applicable row case and its directory. With the stock design the generated example has 33 output rows. A matching declared workload supplies its own height and seed.
+
+### Grade the five regression cases in Penguin
+
 The following commands prepare the inputs and an OOT starter, then grade the saved author kernel. They can also grade another generated compiler by substituting its repository for `"$trial/starter"`. Use fresh output directories.
 
 ```sh
