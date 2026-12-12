@@ -134,6 +134,18 @@ def test_row_pair_dispatches(tmp_path):
         assert len(runs) == expected_launches, name
 
 
+def test_unavailable_sandbox_is_a_grader_setup_error(tmp_path, monkeypatch):
+    import sys
+
+    from merlin.oot.engines.declarations import ToolsMissing
+    from merlin.oot.grading import atlas_capsule
+
+    monkeypatch.setattr(atlas_capsule, "_jail", lambda _: [sys.executable, "-c", "raise SystemExit('no namespaces')"])
+    with pytest.raises(ToolsMissing, match="compiler sandbox is unavailable"):
+        atlas_capsule.grade(tmp_path, tmp_path / "case", tmp_path / "out", sandbox=True)
+    assert not (tmp_path / "out").exists()
+
+
 def test_grade_captured_workloads(tmp_path):
     """Check the five workload contracts and distinguish a correct but unfused compiler."""
     import json

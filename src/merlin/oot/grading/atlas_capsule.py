@@ -289,6 +289,15 @@ def _grade_tail(repo, capsule, out, sandbox, design, recipe):
 def grade(repo, capsule, out, sandbox):
     from merlin.contracts import load_design
 
+    if sandbox:
+        try:
+            jail = _jail((capsule,))
+        except RuntimeError as exc:
+            raise declarations.ToolsMissing(str(exc)) from exc
+        # A failed namespace setup must be reported before any candidate command gets a verdict.
+        error = run_command(("{python}", "-I", "-S", "-c", "pass"), repo, {}, 15, jail)
+        if error:
+            raise declarations.ToolsMissing(f"compiler sandbox is unavailable: {error}")
     spec_path, _ = designs.find("atlas", "spec")
     if spec_path is None:
         raise ValueError("missing Atlas design spec")
