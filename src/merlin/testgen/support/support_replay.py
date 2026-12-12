@@ -18,15 +18,17 @@ def test_export(case):
     folder = ROOT / case["directory"]
     with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
         args = [torch.from_numpy(tensors[f"arg{i}"]) for i in range(case["arguments"])]
-        if case["form"] == "ordered":
+        if case["form"] in ("ordered", "ordered_relu"):
             args = [a.view(torch.float8_e4m3fn) for a in args]
+        elif case["form"] == "bf16_relu":
+            args = [args[0].view(torch.bfloat16)]
         actual = torch.export.load(folder / "program.pt2").module()(*args)
         outputs = actual if isinstance(actual, tuple) else (actual,)
         assert len(outputs) == case["outputs"]
         for i, output in enumerate(outputs):
-            np.testing.assert_array_equal(
-                output.detach().numpy(), tensors[f"out{i}"], strict=True
-            )
+            result, expected = output.detach().numpy(), tensors[f"out{i}"]
+            np.testing.assert_array_equal(result, expected, strict=True)
+            assert result.tobytes() == expected.tobytes()  # Include the sign of zero.
 
 
 @pytest.fixture(scope="module")
@@ -46,7 +48,7 @@ def design():
 def test_obligation(obligation, design):
     from merlin.compiler.discovery import discover
     from merlin.compiler.frontend import ir
-    from merlin.testgen.support import satisfies
+    from merlin.testgen.support.generate import FLOATING_FORMS, satisfies
 
     assert "case" in obligation, obligation
     case = REPORT["cases"][obligation["case"]]
@@ -55,27 +57,25 @@ def test_obligation(obligation, design):
     module = ir.parse((path / "program.mlir").read_text())
     current = discover(design, module)
     assert current == json.loads((path / "candidates.json").read_text())
-    if case["form"] == "ordered":
-        from merlin.contracts.numerics.recipes import ordered_matrix_recipe
-        from merlin.testgen.quantization.floating import ordered_inputs, tiled_product
-        from merlin.verification.design_reference import ordered_fp8
+    if case["form"] in FLOATING_FORMS:
+        from merlin.testgen.quantization.floating import floating_witness, tiled_product
         from merlin.verification.reference import evaluate
 
         plans = current.get("conditional_matrices", [])
-        assert satisfies(dict(case, matrices=plans), obligation), obligation
-        recipe = ordered_matrix_recipe(design, case["mapping"])
-        arrays = ordered_inputs(case["shape_mkn"], recipe, case["seed"])
+        assert satisfies(dict(case, matrices=plans, vectors=current.get("conditional_vectors", [])), obligation)
+        shape = case["shape"] if case["form"] == "bf16_relu" else case["shape_mkn"]
+        arrays, stored, expected = floating_witness(design, case["mapping"], case["form"], shape, case["seed"])
         with np.load(path / "tensors.npz", allow_pickle=False) as tensors:
-            args = [tensors["arg0"], tensors["arg1"]]
-            for actual, original in zip(args, arrays, strict=True):
-                np.testing.assert_array_equal(actual, original.view(np.uint8), strict=True)
-            golden = ordered_fp8(*args).view(np.uint32)
+            for i, original in enumerate(stored):
+                np.testing.assert_array_equal(tensors[f"arg{i}"], original, strict=True)
+            golden = expected.view(np.uint32)
             np.testing.assert_array_equal(tensors["out0"].view(np.uint32), golden, strict=True)
-            actual, = evaluate(module, arrays)
-            np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
-            for plan in plans:
-                for block in plan["blocks"]:
-                    result = tiled_product(plan, block, *args)
+        actual, = evaluate(module, arrays)
+        np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
+        for plan in plans:
+            for block in plan["blocks"]:
+                for dispatch in plan.get("dispatches", [None]):
+                    result = tiled_product(plan, block, *stored, dispatch=dispatch)
                     np.testing.assert_array_equal(result.view(np.uint32), golden, strict=True)
         return
     regions = [

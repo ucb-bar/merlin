@@ -143,12 +143,14 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     from merlin.api import load_bundle, prepare
     from merlin.testgen.workload.families import capture_profile, summarize
     from merlin.contracts.numerics.proof import quantization_certificate, quantization_evidence
-    from merlin.testgen.support import generate_support
+    from merlin.contracts.numerics.recipes import bf16_relu_recipe
+    from merlin.testgen.support.generate import FLOATING_FORMS, generate_support
 
     quant = quantization_evidence(design)
     write_pretty_json(root / "quantization.json", quant)
     quant_proof = None
-    if any(m["grids"] or m["floating_recipe"] for m in quant["mappings"].values()):
+    has_products = any(m["grids"] or m["floating_recipe"] for m in quant["mappings"].values())
+    if has_products:
         quant_proof = store.add(quantization_certificate(quant))
 
     step = None
@@ -167,13 +169,13 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     if quantization_provider is not None:
         inputs.extend(_instruction_products(design, root, quantization_provider))
     support = {}
-    if any(m["grids"] or m["floating_recipe"] for m in quant["mappings"].values()):
+    if has_products or bf16_relu_recipe(design):
         support = generate_support(design, root / "operators", bundles)
         for mapping in support["mappings"]:
             for item in mapping["obligations"]:
-                if item["form"] == "ordered" and item["status"] != "satisfied":
+                if item["form"] in FLOATING_FORMS and item["status"] != "satisfied":
                     case = support["cases"][item["case"]]
-                    reason = "no legal matrix dispatch" if case["status"] == "checked" else case.get("reason", case["status"])
+                    reason = "missing dispatch" if case["status"] == "checked" else case.get("reason", case["status"])
                     raise ValueError(f"{case['mapping']} {case['geometry']}: {reason}")
         for case in support["cases"]:
             if "directory" in case:

@@ -5,6 +5,16 @@ from __future__ import annotations
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator
 
 
+def bf16_relu(values):
+    """Rectify finite BF16 values, returning exact FP32 readouts with positive zero."""
+    import numpy as np
+
+    wide = values.astype(np.float32)
+    if not np.isfinite(wide).all() or (wide.view(np.uint32) & 0xffff).any():
+        raise ValueError("ReLU reference requires finite, exactly representable BF16 values")
+    return np.where(wide > 0, wide, np.float32(0))
+
+
 def ordered_fp8(lhs, rhs):
     """Return A[M,K] @ B[K,N] as FP32 with BF16 rounding after every MAC.
 

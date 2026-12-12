@@ -13,10 +13,16 @@ from xdsl.utils.exceptions import VerifyException
 
 from merlin.compiler.discovery.space import analyze_dispatch
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
-from merlin.contracts.numerics.readout import SCALED, equivalent_round_clamp_orders, evaluate
-from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+from merlin.contracts.numerics.readout import (
+    SCALED,
+    equivalent_round_clamp_orders,
+    evaluate,
+)
+from merlin.contracts.numerics.recipes import bf16_relu_recipe, ordered_matrix_recipe
 from merlin.verification import reference
-from merlin.verification.design_reference import matmul, ordered_fp8
+from merlin.verification.design_reference import matmul
+
+FLOATING_FORMS = ("ordered", "ordered_relu", "bf16_relu")
 
 
 def _write(path, obj):
@@ -80,7 +86,7 @@ def _expected(design, mapping, exit_name, form, args):
 
 def _exact(actual, expected):
     return len(actual) == len(expected) and all(
-        a.dtype == b.dtype and np.array_equal(a, b)
+        a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
         for a, b in zip(actual, expected, strict=True)
     )
 
@@ -94,22 +100,27 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     row = {
         "overload": str(op),
         "widened": widened,
-        "shape_mkn": shape,
+        "shape" if form == "bf16_relu" else "shape_mkn": shape,
         "batched": batched,
         "form": form,
         "mapping": mapping,
         "exit": exit_name,
         "device_execution": "unverified",
     }
-    if form == "ordered":
-        from merlin.testgen.quantization.floating import _model, ordered_inputs
+    if form in FLOATING_FORMS:
+        from merlin.testgen.quantization.floating import (
+            _model,
+            floating_witness,
+            relu_model,
+        )
 
-        recipe = ordered_matrix_recipe(design, mapping)
-        arrays = ordered_inputs(shape, recipe, seed)
-        # NPZ cannot round-trip the FP8 dtype. Store the exact wire bytes.
-        stored = [x.view(np.uint8) for x in arrays]
-        args = tuple(torch.from_numpy(x).view(torch.float8_e4m3fn) for x in stored)
-        model = _model(recipe, raw=True)
+        arrays, stored, golden = floating_witness(design, mapping, form, shape, seed)
+        if form == "bf16_relu":
+            model, dtype = relu_model(), torch.bfloat16
+        else:
+            model = _model(ordered_matrix_recipe(design, mapping), raw=True, relu=form == "ordered_relu")
+            dtype = torch.float8_e4m3fn
+        args = tuple(torch.from_numpy(x).view(dtype) for x in stored)
         row["seed"] = seed
     else:
         arrays = stored = _inputs(shape, batched, form)
@@ -122,7 +133,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         with torch.no_grad():
             result = model(*args)
         outputs = result if isinstance(result, tuple) else (result,)
-        wanted = [ordered_fp8(*stored)] if form == "ordered" else _expected(design, mapping, exit_name, form, arrays)
+        wanted = [golden] if form in FLOATING_FORMS else _expected(design, mapping, exit_name, form, arrays)
         if not _exact([v.numpy() for v in outputs], wanted):
             return dict(row, status="different_numerics")
         row["eager_exact"] = True
@@ -141,7 +152,9 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         stage = "discovery"
         space = analyze_dispatch(design, converted.mlir_text, converted.original_aten_sites)
         report = space["candidates"]
-        if form == "ordered":
+        if form == "bf16_relu":
+            row["vectors"] = report.get("conditional_vectors", [])
+        elif form in FLOATING_FORMS:
             row["matrices"] = report.get("conditional_matrices", [])
     except (
         ValueError,
@@ -264,6 +277,29 @@ def _ordered_obligations(design, mapping):
         yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), 0
 
 
+def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, lane=None):
+    """Use the same support probe for a standalone BF16 lane or a matrix with an optional exit."""
+    sources = []
+    if len(shape) == 2:
+        form, op, output = "bf16_relu", "aten.relu.default", "fp32.raw"
+    else:
+        spec = design.software["mappings"][mapping]
+        sources.extend([f"sw.mappings.{mapping}", f"nums.reductions.{spec['reduction']}"])
+        form = "ordered_relu" if lane else "ordered"
+        op, output = "ordered-fp8", spec["result"]["application"]["dtype"]
+    index = len(rows)
+    row = _probe(root, design, mapping, op, False, shape, False, form, output, index, seed=seed)
+    row.update(source="obligation", geometry=geometry)
+    rows.append(row)
+    item = {"form": form, "mapping": mapping, "exit": output, "geometry": geometry,
+            "expect_match": True, "case": index, "sources": sources}
+    if lane:
+        sources.append(f"isa.{lane['instruction']}")
+        item["dispatches"] = lane["dispatches"]
+    item["status"] = "satisfied" if satisfies(row, item) else "unmet"
+    return item
+
+
 def _mapping(root, design, name, operators, rows):
     spec = design.software["mappings"][name]
     bindings = design.software.get("readout_bindings", {}).get(name, {})
@@ -280,17 +316,15 @@ def _mapping(root, design, name, operators, rows):
     }
     if ordered_matrix_recipe(design, name):
         # A binary ATen mm does not specify per-step rounding. Probe the explicit recurrence.
-        output = spec["result"]["application"]["dtype"]
         for geometry, shape, seed in _ordered_obligations(design, name):
-            index = len(rows)
-            row = _probe(root, design, name, "ordered-fp8", False, shape, False, "ordered", output, index, seed=seed)
-            row.update(source="obligation", geometry=geometry)
-            rows.append(row)
-            item = {"form": "ordered", "mapping": name, "exit": output, "geometry": geometry,
-                    "expect_match": True, "case": index,
-                    "sources": [f"sw.mappings.{name}", f"nums.reductions.{spec['reduction']}"]}
-            item["status"] = "satisfied" if satisfies(row, item) else "unmet"
-            result["obligations"].append(item)
+            result["obligations"].append(_floating_obligation(root, design, rows, name, geometry, shape, seed))
+        if lane := bf16_relu_recipe(design, name):
+            # MLSys AT5_relu_epilogue and BT1_linear_relu (e7df771e8) share this post-reduction exit.
+            m, n, k = spec["tile"]
+            for geometry, depth in (("tile", k), ("two_panels", 2 * k)):
+                result["obligations"].append(
+                    _floating_obligation(root, design, rows, name, geometry, (m, depth, n), 0, lane=lane)
+                )
         return dict(result, status="probed")
     if not raw_exits or not bounded_signed_dot(design, name, spec["tile"][2]):
         return dict(result, status="no_generator_for_mapping")
@@ -369,10 +403,19 @@ def _mapping(root, design, name, operators, rows):
 
 
 def satisfies(row, obligation):
-    if obligation["form"] == "ordered":
+    form = obligation["form"]
+    if form == "bf16_relu":
+        return row["status"] == "checked" and any(
+            plan["instruction"] == obligation["mapping"] and plan["tile"] == list(row["shape"])
+            and set(plan["dispatches"]) == set(obligation["dispatches"])
+            for plan in row["vectors"]
+        )
+    if form in FLOATING_FORMS:
         m, k, n = row["shape_mkn"]
         return row["status"] == "checked" and any(
             plan["mapping"] == obligation["mapping"] and plan["logical_mnk"] == [m, n, k] and plan["blocks"]
+            and plan.get("epilogue") == ("relu" if form == "ordered_relu" else None)
+            and set(plan.get("dispatches", ())) == set(obligation.get("dispatches", ()))
             for plan in row["matrices"]
         )
     actual = _region_matches(row, obligation["form"], obligation["exit"])
@@ -508,14 +551,19 @@ def generate_support(design, out, bundles=()):
             _mapping(root, design, name, operators, rows)
             for name in design.software["mappings"]
         ]
+        if lane := bf16_relu_recipe(design):
+            name = lane["instruction"]
+            item = _floating_obligation(root, design, rows, name, "tile", lane["tile"], 0, lane=lane)
+            mappings.append({"mapping": name, "status": "probed", "obligations": [item],
+                             "screens": [], "unbound_readouts": [], "unmodeled_bound_readouts": []})
         report = {
             "schema": "merlin.design_support",
             "design_sha256": design.sha256,
             "torch": str(torch.__version__),
             "registry_overloads": len(inventory),
             "binary_functional_schemas": [str(op) for op in operators],
-            "domain": "CPU binary registry calls on signed i8 inputs or explicit ordered FP8 products "
-            "with per-step BF16 rounding, as supported by the design",
+            "domain": "CPU binary registry calls on signed i8 inputs, ordered FP8 products with per-step "
+            "BF16 rounding and BF16 ReLU, as supported by the design",
             "mappings": mappings,
             "cases": rows,
         }

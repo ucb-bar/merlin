@@ -1,12 +1,12 @@
-"""Capture and replay the finite FP8 operand quantizer and ordered BF16 contraction."""
+"""Capture and replay finite FP8 operands, ordered BF16 contractions and BF16 readouts."""
 
 import json
 from pathlib import Path
 
-from merlin.contracts.numerics.recipes import floating_recipe
+from merlin.contracts.numerics.recipes import floating_recipe, ordered_matrix_recipe
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import tile_product, virtual_files
-from merlin.verification.design_reference import ordered_fp8
+from merlin.verification.design_reference import bf16_relu, ordered_fp8
 
 
 def ordered_inputs(shape, recipe, seed):
@@ -30,12 +30,42 @@ def ordered_inputs(shape, recipe, seed):
     return draw(m, k), draw(k, n)
 
 
-def tiled_product(plan, block, lhs, rhs):
+def floating_witness(design, mapping, form, shape, seed):
+    """Recreate typed inputs, their lossless NPZ storage and the independent FP32 readout."""
+    import ml_dtypes
+    import numpy as np
+
+    if form == "bf16_relu":
+        if len(shape) != 2 or min(shape) < 1 or shape[0] * shape[1] > 1_000_000:
+            raise ValueError(f"invalid or oversized BF16 tile {shape}")
+        # Both zeros and both signs of the smallest subnormal, normal, one and largest finite value.
+        positive = np.array([0, 1, 0x0080, 0x3f80, 0x7f7f], np.uint16)
+        words = np.resize(np.column_stack((positive, positive | 0x8000)), shape)
+        np.random.default_rng(seed).shuffle(words.reshape(-1))
+        source = words.view(ml_dtypes.bfloat16)
+        return (source,), (words,), bf16_relu(source)
+
+    recipe = ordered_matrix_recipe(design, mapping)
+    a, b = ordered_inputs(shape, recipe, seed)
+    lhs, rhs = a.view(np.uint8), b.view(np.uint8)
+    if form == "ordered_relu" and shape[1] > recipe["tile_mnk"][2]:
+        # Output [0,0] cancels exactly. Rectifying the first panel loses the negative term.
+        smallest_normal = recipe["exponent_range"][0] << 3
+        lhs[0] = 0
+        lhs[0, 0], lhs[0, -1] = smallest_normal | 0x80, smallest_normal
+        rhs[[0, -1], 0] = smallest_normal
+    result = ordered_fp8(lhs, rhs)
+    return (a, b), (lhs, rhs), bf16_relu(result) if form == "ordered_relu" else result
+
+
+def tiled_product(plan, block, lhs, rhs, *, dispatch=None):
     """Replay a discovered output block on the virtual tiles and return logical FP32 words."""
     import numpy as np
 
     m, n, k = plan["logical_mnk"]
     tm, tn, tk = plan["tile_mnk"]
+    if dispatch not in plan.get("dispatches", [None]):
+        raise ValueError(f"dispatch {dispatch!r} is unavailable for the discovered product")
     if list(block) not in plan["blocks"]:
         raise ValueError(f"output block {block} is outside the discovered storage and accumulator limits")
     if lhs.shape != (m, k) or rhs.shape != (k, n) or lhs.dtype != np.uint8 or rhs.dtype != np.uint8:
@@ -54,13 +84,16 @@ def tiled_product(plan, block, lhs, rhs):
                                                   w[j:j+tn, depth:depth+tk].tobytes(),
                                                   tm, tn, tk, True, previous=live.get((i, j)))
             for (i, j), data in live.items():
-                out[i:i+tm, j:j+tn] = np.frombuffer(data, "<u2").reshape(tm, tn)
+                tile = np.frombuffer(data, "<u2").reshape(tm, tn)
+                out[i:i+tm, j:j+tn] = np.where(tile >= 0x8000, 0, tile) if dispatch == "fused" else tile
+    if dispatch == "separate":
+        out[out >= 0x8000] = 0
     if out[m:, :].any() or out[:, n:].any():
         raise ValueError("padded output lanes must be positive zero")
     return (out[:m, :n].astype(np.uint32) << 16).view(np.float32)
 
 
-def _model(recipe, *, raw=False):
+def _model(recipe, *, raw=False, relu=False):
     """Capture the ordered product with raw application inputs or the TorchAO tile adapter."""
     import torch
 
@@ -84,11 +117,23 @@ def _model(recipe, *, raw=False):
 
         def forward(self, lhs, rhs):
             if raw:
-                return self.product(lhs, rhs.T).float()
+                product = self.product(lhs, rhs.T)
+                return (product.relu() if relu else product).float()
             a, b = self.quantize(lhs), self.quantize(rhs)
             return a, b, self.product(a, b if recipe["transpose_weights"] else b.T)
 
     return OrderedProduct()
+
+
+def relu_model():
+    """Capture a sign-clearing BF16 lane. Torch ReLU alone retains negative zero."""
+    import torch
+
+    class Relu(torch.nn.Module):
+        def forward(self, value):
+            return (value.relu() + 0.).float()
+
+    return Relu()
 
 
 def _inputs(recipe):
