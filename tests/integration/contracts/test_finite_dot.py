@@ -8,6 +8,22 @@ from merlin.contracts import load_design
 from merlin.testgen.float_quant import capture
 
 
+def test_ordered_fp8_reference_observes_rounding_order():
+    import numpy as np
+
+    from merlin.verification.design_reference import ordered_fp8
+
+    fp8 = pytest.importorskip("ml_dtypes").float8_e4m3fn
+    lhs = np.array([[16, 16, 16]], dtype=fp8).view(np.uint8)
+    rhs = np.array([[16, 16], [1/16, -16], [-16, 1/16]], dtype=fp8).view(np.uint8)
+    # 256 + 1 is a tie, whereas 256 - 256 + 1 is exact.
+    np.testing.assert_array_equal(ordered_fp8(lhs, rhs), np.array([[0, 1]], np.float32), strict=True)
+    for code in (1, 0x78):
+        lhs[0, 0] = code
+        with pytest.raises(ValueError, match="finite normals"):
+            ordered_fp8(lhs, rhs)
+
+
 def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     pytest.importorskip("m2m")
     pytest.importorskip("ml_dtypes")

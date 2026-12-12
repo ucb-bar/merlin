@@ -6,6 +6,7 @@ from pathlib import Path
 from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import virtual_files
+from merlin.verification.design_reference import ordered_fp8
 
 
 def _model(recipe):
@@ -62,6 +63,12 @@ def _quantized_bytes(array, recipe):
     return np.where(bits & 0x78 == 0, bits & 0x80, bits).astype(np.uint8)
 
 
+def _golden(inputs, recipe):
+    a, b = (_quantized_bytes(value, recipe) for value in inputs)
+    result = ordered_fp8(a, b.T if recipe["transpose_weights"] else b)
+    return a, b, (result.view("uint32") >> 16).astype("uint16")
+
+
 def replay(directory):
     """Compare framework, executed frontend IR and generated virtual tile against stored bytes."""
     import numpy as np
@@ -81,8 +88,8 @@ def replay(directory):
         framework_bits = eager[i].contiguous().view(torch.uint8 if i < 2 else torch.uint16).numpy()
         np.testing.assert_array_equal(framework_bits, expected[i], strict=True)
         np.testing.assert_array_equal(actual[i].view(dtype), expected[i], strict=True)
-    for operand, bits in zip(inputs, expected[:2], strict=True):
-        np.testing.assert_array_equal(_quantized_bytes(operand, recipe), bits, strict=True)
+    for reference, bits in zip(_golden(inputs, recipe), expected, strict=True):
+        np.testing.assert_array_equal(reference, bits, strict=True)
     mapping = recipe["mapping"]
     output = run(directory, directory / "tests/tile" / f"{mapping}.mlir", mapping,
                  expected[0].tobytes(), expected[1].tobytes())
@@ -141,9 +148,8 @@ def capture(design, mapping, directory, *, logical_inputs=None):
     torch.export.save(module, directory / "program.pt2")
     (directory / "program.mlir").write_text(converted.mlir_text)
     (directory / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n")
-    a, w, out = model(*args)
-    np.savez(directory / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=a.view(torch.uint8).numpy(),
-             rhs_fp8=w.view(torch.uint8).numpy(), result_bf16=out.view(torch.uint16).numpy())
+    a, w, out = _golden(inputs, recipe)
+    np.savez(directory / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=a, rhs_fp8=w, result_bf16=out)
     generated = virtual_files(design)
     for name in ("dialect/tile/tile.py", f"tests/tile/{mapping}.mlir"):
         dest = directory / name

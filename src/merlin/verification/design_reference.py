@@ -1,8 +1,37 @@
-"""Independent integer matrix reference driven by the public design equations."""
+"""Independent matrix references for selected design arithmetic."""
 
 from __future__ import annotations
 
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator
+
+
+def ordered_fp8(lhs, rhs):
+    """Return A[M,K] @ B[K,N] as FP32 with BF16 rounding after every MAC.
+
+    Inputs are finite normal or signed-zero E4M3 bytes. Adapted from
+    perf/workload_numerics.py::accumulate_reference at merlin e7df771e8
+    (Copyright 2025-2026 UCB-BAR, Apache-2.0).
+    """
+    import ml_dtypes
+    import numpy as np
+
+    def decode(bits):
+        if bits.dtype != np.uint8 or bits.ndim != 2:
+            raise ValueError("expected a matrix of raw E4M3 bytes")
+        magnitude = bits & 0x7f
+        if np.any((magnitude >= 0x78) | ((magnitude < 8) & (magnitude != 0))):
+            raise ValueError("E4M3 operands must be finite normals or signed zero")
+        return bits.view(ml_dtypes.float8_e4m3fn).astype(np.float32)
+
+    a, b = decode(lhs), decode(rhs)
+    if a.shape[1] != b.shape[0]:
+        raise ValueError("matrix reduction dimensions differ")
+    acc = np.zeros((a.shape[0], b.shape[1]), dtype=np.float32)
+    for i in range(a.shape[1]):
+        # The product is exact. Bias by half an ulp minus one plus the retained low bit.
+        bits = (acc + np.outer(a[:, i], b[i])).view(np.uint32)
+        acc = ((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff0000).view(np.float32)
+    return acc
 
 
 def matmul(design, mapping, lhs, rhs):
