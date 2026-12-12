@@ -213,10 +213,15 @@ def _blocks(design, mapping, problem):
         return []
     resources = DenseResources(available, slots * tile_bytes, max_m_blocks=slots, max_n_blocks=slots,
                                partial_output_tiles=True, partial_output_blocks=True)
-    return [[b.m, b.n] for b in dense_blocks(problem, resources)]
+    return [
+        {"block": [b.m, b.n], "lhs_tiles": b.lhs_loads, "rhs_tiles": b.rhs_loads,
+         "logical_bytes": b.requested_operand_bytes, "live_panel_bytes": b.operand_bytes,
+         "two_panel_sets_fit_storage": 2 * b.operand_bytes <= available}
+        for b in dense_blocks(problem, resources)
+    ]
 
 
-def ordered_matrices(design, module, *, product_only=False):
+def ordered_matrices(design, module, *, product_only=False, describe_transfers=False):
     """Recognize a complete ordered product followed by supported BF16 stages and exact widening."""
     block = ir.entry_function(module).body.block
     end = block.last_op
@@ -274,10 +279,11 @@ def ordered_matrices(design, module, *, product_only=False):
         except _Mismatch:
             continue
         tm, tn, tk = recipe["tile_mnk"]
-        blocks = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="bias_op" in epilogue))
-        if blocks:
+        requests = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="bias_op" in epilogue))
+        if requests:
             plans.append({"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
-                          "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": blocks,
+                          "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": [r["block"] for r in requests],
+                          **({"operand_requests": requests} if describe_transfers else {}),
                           "requirements": ["finite normal or signed-zero E4M3 inputs",
                                            "positive-zero padding and crop to logical M,N",
                                            "retain BF16 across increasing K panels, widen only after final panel",

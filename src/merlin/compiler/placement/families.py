@@ -132,6 +132,7 @@ def build_alternatives(ops, sites, menus, pairs, units):
                 "inputs": [names[v] for v in ins],
                 "outputs": [names[v] for v in outs],
                 "signature": signature,
+                **({"operand_requests": region["operand_requests"]} if region and "operand_requests" in region else {}),
             }
         )
 

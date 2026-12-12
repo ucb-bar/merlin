@@ -59,6 +59,13 @@ dispatch additionally needs an executable interface contract and evidence for
 register allocation, banks, synchronization and DMA. The ordinary device
 candidate report retains those conditions.
 
+For ordered matrix products, `operand_requests` describes the dense planner's
+input traffic for each output block. Logical bytes exclude padding and bias.
+The tile counts expose weight and activation reuse. The storage check for two
+panel sets reserves result staging first. Actual bus transfers and overlap
+depend on the physical layouts, memory ports and completion of the emitted
+program.
+
 ## Run measurements
 
 The [fusion and dispatches notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb) checks fusion legality and plan replay. Its optional measurement cell prepares the [integration test adapter](../tests/fixtures/oot/measure_dispatch.py) for a paired run. To use your own timing adapter, point the CLI at its executable.

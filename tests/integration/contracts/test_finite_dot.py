@@ -76,6 +76,8 @@ def products(tmp_path_factory):
 
 
 def test_ordered_application_regenerates_dispatches_from_the_design(products):
+    import json
+
     import numpy as np
 
     from merlin.compiler.discovery import discover
@@ -96,6 +98,11 @@ def test_ordered_application_regenerates_dispatches_from_the_design(products):
     plan, = discover(design, text)["conditional_matrices"]
     assert plan["logical_mnk"] == [33, 35, 34]
     assert plan["blocks"] == [[1, 1], [1, 2], [2, 1]]
+    alternatives = json.loads((folder / "dispatch-search.json").read_text())["alternatives"]
+    requests = {tuple(q["block"]): (q["lhs_tiles"], q["rhs_tiles"], q["logical_bytes"])
+                for row in alternatives if (q := row.get("operand_requests"))}
+    assert requests == {(1, 1): (8, 8, 2 * (a.size + b.size)),
+                        (1, 2): (4, 8, a.size + 2 * b.size), (2, 1): (8, 4, 2 * a.size + b.size)}
     for block in plan["blocks"]:
         np.testing.assert_array_equal(tiled_product(plan, block, a, b), expected, strict=True)
     with pytest.raises(ValueError, match="accumulator limits"):

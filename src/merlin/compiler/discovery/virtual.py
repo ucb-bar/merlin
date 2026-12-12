@@ -63,9 +63,9 @@ def virtual_regions(design, module, inputs):
         raise ValueError("virtual capsule storage differs from the captured FP8/BF16 signature")
     ops = list(block.ops)
     regions, refusals = [], []
-    matrices = ordered_matrices(design, module)
+    matrices = ordered_matrices(design, module, describe_transfers=True)
     if not matrices:
-        matrices = ordered_matrices(design, module, product_only=True)
+        matrices = ordered_matrices(design, module, product_only=True, describe_transfers=True)
         if matrices:
             refusals.append({"reason": "the full epilogue lacks a compatible vector path or staging storage"})
     for matrix in matrices:
@@ -92,11 +92,12 @@ def virtual_regions(design, module, inputs):
         for start, stop in _intervals(stages, matrix.get("dispatches", [None])):
             names, roots = zip(*stages[start:stop], strict=True)
             members = sorted(i for group in segments[start:stop] for i in group)
-            for block_shape in matrix["blocks"] if start == 0 else [None]:
+            for requests in matrix["operand_requests"] if start == 0 else [None]:
                 regions.append({
                     "execution": "virtual", "mapping": mapping, "exit": names[-1],
                     "requirements": matrix["requirements"], "roots": list(roots), "ops": members,
-                    "parameters": {"stages": list(names), "block": block_shape},
+                    "parameters": {"stages": list(names), "block": requests["block"] if requests else None},
+                    **({"operand_requests": requests} if requests else {}),
                     "matrix": matrix, "input_root": stages[start-1][1] if start else None,
                 })
     return {"regions": regions, "refusals": refusals}
