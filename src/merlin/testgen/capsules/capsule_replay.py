@@ -158,6 +158,16 @@ def test_captured_floating_words(case):
     assert sha256_text(proof) == case["origin"]["captured_words_proof"]
 
 
+@pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "declared_float_matmul"],
+                         ids=lambda c: c["directory"] if isinstance(c, dict) else None)
+def test_declared_floating_matmul(case):
+    from merlin.testgen.matmul.floating import replay_declared
+
+    folder = ROOT / case["directory"]
+    assert sha256_file(folder / "test.json") == case["origin"]["test_sha256"]
+    replay_declared(folder)
+
+
 @pytest.mark.parametrize(("case", "sample"), [
     pytest.param(case, sample, id=f"{case['directory']}/{sample['mapping']}")
     for case in INDEX["programs"] for sample in case.get("row_tiles", ()) if sample["status"] == "replayed"

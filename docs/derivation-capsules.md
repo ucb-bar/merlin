@@ -41,6 +41,8 @@ The generated machine tests select the encoder mode for the design. For Atlas, `
 | `calibration/` | A floating application layer, independently calibrated TorchAO profiles, actual scale/recipe and bundle identities, prepared phases and narrowed output capsules. |
 | `sections/` | One selection record per supplied application bundle. Each drawn site pins its parent phase, operation, PyTorch export, live operands and expected output. |
 | `tiles/`, `convolutions/`, `floating/` | Applicable numerical cases for row packing, zero-padded patches, and quantized ordered tiles. Each includes executable inputs and output comparisons. |
+| `applications/` | Declared raw FP8 matrix cases with exact FP32 readout. Replay compares the exported source and imported MLIR with an independent ordered BF16 reference. |
+| `row-tiles/` | Ordered row dispatches and the live slice of each tile, checked against the whole projection. |
 | Each program's `candidates.json` and `proof-index.json` | The covered operations, checked guards, e-graph, certificate hash and definition for each candidate. A conditional entry records the remaining assumptions. |
 | Sibling `tests/hardware/` | Results from a concrete OOT and simulator bound to the exact tested input. These runs require the backend and its toolchain. |
 | Sibling `tests/historical-capsules/` in the Gemmini example | Coverage and proof links for the frozen 159-case campaign, with missing source and unmatched programs counted explicitly. |

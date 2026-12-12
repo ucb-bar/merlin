@@ -25,14 +25,15 @@ Follow tutorial 02 to export the compiler views, generate the OOT and build its 
 ```sh
 trial=$(mktemp -d "$TMPDIR/atlas-capsules.XXXXXX")
 merlin design export examples/designs/atlas/spec --out "$trial/spec"
+merlin design generate "$trial/spec" --case declared_workload --out "$trial/reference"
 merlin oot new "$trial/oot" --target atlas --flavor xdsl --levels tile,isa --design "$trial/spec"
 merlin oot check "$trial/oot" --design "$trial/spec"
 merlin design capsules "$trial/spec" --oot "$trial/oot"
 python -m pytest -q "$trial/oot/tests/capsules" \
-  -k 'quantized_tile or frontend_roundtrip or ordered_rounding_boundary or logical_floating_tail or captured_row'
+  -k 'declared_floating_matmul or quantized_tile or frontend_roundtrip or ordered_rounding_boundary or logical_floating_tail or captured_row'
 ```
 
-The floating mapping selects the operand format, rounding cadence and tile geometry. The basic capture also runs a second input through the same program to distinguish ordered accumulation and BF16 halfway rounding. Its parity vectors come from the MLSys Atlas probe. [Pinned numerical probe](https://github.com/ucb-bar/merlin/blob/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/examples/atlas/target/probe_native_numerics.py)
+On the stock spec, `declared_workload` multiplies a 64×128 FP8 matrix by a 128×64 FP8 matrix. The generator compares all 4,096 FP32 output words from the PyTorch export and the imported MLIR with an independent reference that rounds to BF16 after each MAC and widens the final result. The capsule records this as a source-level check. The full-range inputs and the basic tile's BF16 halfway cases come from the MLSys Atlas probe. [Pinned numerical probe](https://github.com/ucb-bar/merlin/blob/e7df771e8d21a51d4a21a6eeaa50c1baa17a0006/examples/atlas/target/probe_native_numerics.py)
 
 For a single returned projection with an exact tile width and reduction depth, discovery matches the ordered recurrence before dividing its independent rows into device tiles. A partial final window computes a full tile and returns only the live rows. The numerical case compares the captured source, host FP8 operands and concatenated tile output with an independent, unblocked golden. `index.json` lists each applicable row case and its directory. With the stock design the generated example has 33 output rows. A matching declared workload supplies its own height and seed.
 

@@ -200,6 +200,15 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
                     capture_row_tiles(design, mapping, folder, seed=seed, rows=rows)
                     inputs.append((folder, {"kind": "torchao_float_row_tiles", "mapping": mapping,
                                             "logical_mnk": [rows, n, k], "seed": seed}))
+            from merlin.testgen.matmul.floating import declared_recipe, write_declared
+
+            for i, case in enumerate(design.application.get("matmuls", ())):
+                if case["mapping"] == mapping and declared_recipe(design, case) is not None:
+                    folder = root / "applications" / mapping / str(i)
+                    write_declared(design, case, folder)
+                    inputs.append((folder, {"kind": "declared_float_matmul", "mapping": mapping,
+                                            "application_case": case["name"],
+                                            "test_sha256": sha256_file(folder / "test.json")}))
         if numerical["grids"]:
             from merlin.testgen.capsules.padding import capture_padded
             folder = root / "convolutions" / mapping
