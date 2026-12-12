@@ -52,18 +52,29 @@ def _bf16_word(units):
     return ((units < 0) << 15) | ((top - 18 + 127) << 7) | (((magnitude << 7) >> top) & 127)
 
 
-def tile_product(activation, weight, m, n, k, transposed):
-    """Raw FP8 input bytes to row-major little-endian BF16 output bytes."""
+def tile_product(activation, weight, m, n, k, transposed, *, previous=None):
+    """Reduce raw FP8 bytes, optionally continuing a prior little-endian BF16 tile."""
     if not isinstance(activation, bytes) or not isinstance(weight, bytes):
         raise ValueError("expected raw FP8 bytes for both operands")
     if len(activation) != m * k or len(weight) != k * n:
         raise ValueError("operand byte counts differ from the declared tiles")
+    if previous is not None and (not isinstance(previous, bytes) or len(previous) != 2 * m * n):
+        raise ValueError("expected one previous BF16 tile")
     lhs = [_fp8_units(x) for x in activation]
     rhs = [_fp8_units(x) for x in weight]
     result = bytearray()
     for row in range(m):
         for col in range(n):
             acc = 0
+            if previous is not None:
+                # Restore the previous word on the same exact 2^-18 grid as the products.
+                word = int.from_bytes(previous[len(result):len(result) + 2], "little")
+                exponent = (word >> 7) & 255
+                acc = ((128 + (word & 127)) << exponent) >> (127 + 7 - 18)
+                if word & 0x8000:
+                    acc = -acc
+                if exponent == 255 or _bf16_word(acc) != word:
+                    raise ValueError("previous BF16 value is outside the finite product grid")
             for i in range(k):
                 w = rhs[col * k + i if transposed else i * n + col]
                 acc = _round_acc(acc + lhs[row * k + i] * w)

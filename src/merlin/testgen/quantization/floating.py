@@ -5,7 +5,7 @@ from pathlib import Path
 
 from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.contracts.dialects.tile_runner import run
-from merlin.contracts.dialects.virtual import virtual_files
+from merlin.contracts.dialects.virtual import tile_product, virtual_files
 from merlin.verification.design_reference import ordered_fp8
 
 
@@ -28,6 +28,36 @@ def ordered_inputs(shape, recipe, seed):
         return codes.reshape(rows, cols).view(ml_dtypes.float8_e4m3fn)
 
     return draw(m, k), draw(k, n)
+
+
+def tiled_product(plan, block, lhs, rhs):
+    """Replay a discovered output block on the virtual tiles and return logical FP32 words."""
+    import numpy as np
+
+    m, n, k = plan["logical_mnk"]
+    tm, tn, tk = plan["tile_mnk"]
+    if list(block) not in plan["blocks"]:
+        raise ValueError(f"output block {block} is outside the discovered storage and accumulator limits")
+    if lhs.shape != (m, k) or rhs.shape != (k, n) or lhs.dtype != np.uint8 or rhs.dtype != np.uint8:
+        raise ValueError("expected logical FP8 bytes matching the discovered matrix")
+    bm, bn = block
+    a = np.pad(lhs, ((0, -m % tm), (0, -k % tk)))
+    w = np.pad(rhs.T, ((0, -n % tn), (0, -k % tk)))
+    out = np.empty((len(a), len(w)), dtype="<u2")
+    for row in range(0, len(a), bm * tm):
+        for col in range(0, len(w), bn * tn):
+            live = {}
+            for depth in range(0, a.shape[1], tk):
+                for i in range(row, min(row + bm * tm, len(a)), tm):
+                    for j in range(col, min(col + bn * tn, len(w)), tn):
+                        live[i, j] = tile_product(a[i:i+tm, depth:depth+tk].tobytes(),
+                                                  w[j:j+tn, depth:depth+tk].tobytes(),
+                                                  tm, tn, tk, True, previous=live.get((i, j)))
+            for (i, j), data in live.items():
+                out[i:i+tm, j:j+tn] = np.frombuffer(data, "<u2").reshape(tm, tn)
+    if out[m:, :].any() or out[:, n:].any():
+        raise ValueError("padded output lanes must be positive zero")
+    return (out[:m, :n].astype(np.uint32) << 16).view(np.float32)
 
 
 def _model(recipe, *, raw=False):

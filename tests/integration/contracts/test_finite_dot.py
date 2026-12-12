@@ -1,11 +1,11 @@
 from pathlib import Path
 
 import pytest
+from merlin.testgen.float_quant import capture
 
 from merlin.compiler.discovery.finite_dot import finite_dot_candidates, finite_dot_graph
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
-from merlin.testgen.float_quant import capture
 
 
 def test_ordered_fp8_reference_observes_rounding_order():
@@ -52,7 +52,12 @@ def test_ordered_dispatch_requires_exact_ssa_and_resident_accumulators():
     pytest.importorskip("ml_dtypes")
     from merlin.compiler.discovery import discover
     from merlin.contracts.numerics.recipes import ordered_matrix_recipe
-    from merlin.testgen.quantization.floating import _model, ordered_inputs
+    from merlin.testgen.quantization.floating import (
+        _model,
+        ordered_inputs,
+        tiled_product,
+    )
+    from merlin.verification.design_reference import ordered_fp8
 
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
     recipe = ordered_matrix_recipe(design, "mxu0_matmul")
@@ -62,6 +67,14 @@ def test_ordered_dispatch_requires_exact_ssa_and_resident_accumulators():
     plan, = discover(design, text)["conditional_matrices"]
     assert plan["logical_mnk"] == [33, 35, 34]
     assert plan["blocks"] == [[1, 1], [1, 2], [2, 1]]
+    a, b = (x.view(np.uint8) for x in arrays)
+    expected = ordered_fp8(a, b)
+    for block in plan["blocks"]:
+        np.testing.assert_array_equal(tiled_product(plan, block, a, b), expected, strict=True)
+    with pytest.raises(ValueError, match="accumulator limits"):
+        tiled_product(plan, [2, 2], a, b)
+    assert not np.array_equal(expected, ordered_fp8(a[:, 32:], b[32:]))
+    assert not np.array_equal(expected, ordered_fp8(a[:, :32], b[:32]) + ordered_fp8(a[:, 32:], b[32:]))
     assert "conditional_matrices" not in discover(design, text.replace('"arith.addf"', '"arith.subf"', 1))
     design.software["memories"]["vmem"].update(banks=1, bytes=design.tile_storage("mxu0_matmul")["bytes"]["vmem"])
     assert discover(design, text)["conditional_matrices"][0]["blocks"] == [[1, 1]]
