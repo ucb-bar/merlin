@@ -12,6 +12,16 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.canonical import eliminate_dead
 
 
+def select_plan(report: dict, section: str, mapping: str) -> dict:
+    """Require an unambiguous candidate for a particular projection and mapping."""
+    matches = [plan for plan in report.get(section, ()) if plan["mapping"] == mapping]
+    if len(matches) != 1:
+        raise ValueError(
+            f"{mapping}: expected one plan in {section}, found {len(matches)}"
+        )
+    return matches[0]
+
+
 def pure_tensor_op(op: Operation) -> bool:
     if isinstance(op, (GenericOp, TransposeOp)):
         return all(

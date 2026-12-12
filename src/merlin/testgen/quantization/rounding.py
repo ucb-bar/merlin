@@ -10,9 +10,7 @@ from pathlib import Path
 import ml_dtypes
 import numpy as np
 
-from merlin.verification.ordered_fp8 import ordered_bf16_words
-
-from .floating import _quantized_bytes, replay
+from .floating import replay, write_tile_inputs
 
 
 def rounding_inputs(recipe):
@@ -59,15 +57,13 @@ def write_rounding_boundary(directory: Path, recipe: dict) -> Path | None:
         return None
     a, b = inputs
     w = np.ascontiguousarray(b.T if recipe["transpose_weights"] else b)
-    lhs, rhs = (_quantized_bytes(v, recipe) for v in (a, w))
-    expected = ordered_bf16_words(lhs, rhs if recipe["transpose_weights"] else rhs.T)
+    path = directory / "rounding.npz"
+    expected = write_tile_inputs(path, (a, w), recipe)
     # Exact accumulation returns one in both columns. The ordered tie loses one in the first.
     one = np.array(1, dtype=ml_dtypes.bfloat16).view(np.uint16).item()
     if expected[0, 0] != 0 or (b.shape[1] > 1 and expected[0, 1] != one):
         raise ValueError(
             "the generated inputs do not discriminate the declared rounding order"
         )
-    path = directory / "rounding.npz"
-    np.savez(path, lhs=a, rhs=w, lhs_fp8=lhs, rhs_fp8=rhs, result_bf16=expected)
     replay(directory, tensor_file=path.name)
     return path

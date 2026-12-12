@@ -8,18 +8,24 @@ from xdsl.dialects import builtin, tensor
 from xdsl.parser import Parser
 
 from merlin.common.digest import write_pretty_json
-from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.contracts.dialects.tile_runner import load_tile_dialect
 from merlin.contracts.dialects.virtual import virtual_files
-from merlin.contracts.numerics.recipes import floating_recipe
-from merlin.testgen.capture import capture_program, reimport_program
+from merlin.testgen.capture import capture_program
 from merlin.testgen.eqsat.rows import evaluate_rows
 from merlin.verification.numerical import require_exact
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 from merlin.verification.reference import evaluate
 
-from .floating import _inputs, _model, _quantized_bytes, check_bf16_result
+from .floating import (
+    _inputs,
+    _model,
+    _quantized_bytes,
+    capsule_recipe,
+    record_projection,
+    replay_bf16,
+    require_operand,
+)
 
 
 def read_row_tiles(directory: Path, recipe: dict):
@@ -56,10 +62,8 @@ def read_row_tiles(directory: Path, recipe: dict):
         ):
             raise ValueError("row-tile capsule requires two bound finite f32 operands")
         lhs, rhs = (inputs[i] for i in bindings)
-        if lhs.shape != (shape[0], k) or rhs.shape != (n, k):
-            raise ValueError(
-                "row-tile operands differ from the logical projection shape"
-            )
+        require_operand(lhs, (shape[0], k), "row-tile activation")
+        require_operand(rhs, (n, k), "row-tile weight")
         fp8 = [_quantized_bytes(v, recipe) for v in (lhs, rhs)]
         expected = ordered_bf16_words(*fp8)
         require_exact(
@@ -75,11 +79,7 @@ def replay_row_tiles(directory: Path):
     recipe = json.loads((directory / "recipe.json").read_text())
     inputs, fp8, expected = read_row_tiles(directory, recipe)
     if (directory / "program.pt2").is_file():
-        import torch
-
-        args = tuple(torch.from_numpy(v) for v in inputs)
-        exported, module = reimport_program(directory, args)
-        check_bf16_result(exported, module, inputs, expected)
+        replay_bf16(directory, inputs, expected)
     else:
         # Supplied IR has no originating framework export.
         (actual,) = evaluate(ir.parse((directory / "program.mlir").read_text()), inputs)
@@ -124,13 +124,10 @@ def freeze_row_tiles(design, module, plan, directory: Path, *, inputs=None):
             for v in args
         )
     mapping = plan["mapping"]
-    recipe = floating_recipe(design, mapping)
+    recipe = capsule_recipe(design, mapping, transposed=True)
     bound = plan["source_arguments"]
     expected = ordered_bf16_words(*(_quantized_bytes(inputs[i], recipe) for i in bound))
-    write_pretty_json(
-        directory / "recipe.json",
-        dict(recipe, mapping=mapping, design_sha256=design.sha256),
-    )
+    write_pretty_json(directory / "recipe.json", recipe)
     write_pretty_json(
         directory / "row-tiles.json",
         {
@@ -153,11 +150,7 @@ def capture_row_tiles(design, mapping: str, directory: Path, *, seed: int, rows:
     """Export one logical product; its rows, operands and accumulation are independent of the tile plan."""
     import torch
 
-    recipe = floating_recipe(design, mapping)
-    if not recipe or not recipe["transpose_weights"]:
-        raise ValueError(
-            "row-tile capture needs ordered FP8 matmul with transposed weights"
-        )
+    recipe = capsule_recipe(design, mapping, transposed=True)
     m, n, k = recipe["tile_mnk"]
     if type(rows) is not int or rows <= m:
         raise ValueError("logical rows must exceed the mapping's tile height")
@@ -175,15 +168,11 @@ def capture_row_tiles(design, mapping: str, directory: Path, *, seed: int, rows:
     inputs = _inputs(recipe, seed, mnk=(rows, n, k))
     args = tuple(torch.from_numpy(v) for v in inputs)
     with capture_program(directory, Projection(), args) as (folder, _, module):
-        report = discover(design, module)
-        plans = [
-            p
-            for p in report.get("conditional_row_tiles", ())
-            if p["mapping"] == mapping
-        ]
-        if len(plans) != 1 or plans[0]["logical_mnk"] != [rows, n, k]:
+        plan = record_projection(
+            design, module, folder, mapping, "conditional_row_tiles"
+        )
+        if plan["logical_mnk"] != [rows, n, k]:
             raise ValueError(
                 "expected a complete row tiling for the logical projection"
             )
-        write_pretty_json(folder / "candidates.json", report)
-        freeze_row_tiles(design, module, plans[0], folder, inputs=inputs)
+        freeze_row_tiles(design, module, plan, folder, inputs=inputs)

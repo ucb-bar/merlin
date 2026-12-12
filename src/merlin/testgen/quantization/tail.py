@@ -6,14 +6,16 @@ from pathlib import Path
 import numpy as np
 
 from merlin.common.digest import write_pretty_json
-from merlin.compiler.discovery import discover
 from merlin.contracts.model import Design
-from merlin.contracts.numerics.recipes import floating_recipe
-from merlin.testgen.capture import capture_program, reimport_program
+from merlin.testgen.capture import capture_program
 from merlin.testgen.quantization.floating import (
     _model,
     _quantized_bytes,
+    capsule_recipe,
     check_bf16_result,
+    record_projection,
+    replay_bf16,
+    require_operand,
 )
 from merlin.verification.numerical import require_exact
 from merlin.verification.ordered_fp8 import ordered_bf16_words
@@ -33,14 +35,7 @@ def read_tail(
     with np.load(directory / "tensors.npz", allow_pickle=False) as tensors:
         inputs = [tensors["lhs"], tensors["rhs"]]
         for array, shape in zip(inputs, ((m, k), (n, k)), strict=True):
-            if (
-                array.shape != shape
-                or array.dtype != np.float32
-                or not np.isfinite(array).all()
-            ):
-                raise ValueError(
-                    "tail inputs differ from the logical finite f32 signature"
-                )
+            require_operand(array, shape, "tail")
         a, w = (_quantized_bytes(value, recipe) for value in inputs)
         golden = ordered_bf16_words(a, w)
         require_exact(
@@ -63,13 +58,9 @@ def read_tail(
 
 def replay_tail(directory: Path) -> None:
     """Reimport the exported tail and compare the complete logical output with its golden."""
-    import torch
-
     recipe = json.loads((directory / "recipe.json").read_text())
     inputs, _, golden = read_tail(directory, recipe)
-    args = tuple(torch.from_numpy(v) for v in inputs)
-    exported, module = reimport_program(directory, args)
-    check_bf16_result(exported, module, inputs, golden)
+    replay_bf16(directory, inputs, golden)
 
 
 def capture_tail(
@@ -78,11 +69,7 @@ def capture_tail(
     """Capture finite logical A[M,K] and B[K,N] fitting inside one N-by-K weight tile."""
     import torch
 
-    recipe = floating_recipe(design, mapping)
-    if not recipe or not recipe["transpose_weights"]:
-        raise ValueError(
-            "tail capture requires an ordered finite tile with N by K weights"
-        )
+    recipe = capsule_recipe(design, mapping, transposed=True)
     tm, tn, tk = recipe["tile_mnk"]
     if any(
         x.ndim != 2 or x.dtype != np.float32 or not np.isfinite(x).all()
@@ -112,24 +99,17 @@ def capture_tail(
     inputs = (np.ascontiguousarray(lhs), np.ascontiguousarray(rhs.T))
     args = tuple(torch.from_numpy(v) for v in inputs)
     with capture_program(directory, Tail(), args) as (folder, exported, module):
-        report = discover(design, module)
-        plans = [
-            p
-            for p in report.get("conditional_tile_slices", ())
-            if p["mapping"] == mapping
-        ]
-        if len(plans) != 1 or plans[0]["result_shape"] != [m, n]:
+        plan = record_projection(
+            design, module, folder, mapping, "conditional_tile_slices"
+        )
+        if plan["result_shape"] != [m, n]:
             raise ValueError(
                 f"expected a single tile producing the logical {m} by {n} output"
             )
         a, w = (_quantized_bytes(value, recipe) for value in inputs)
         result = ordered_bf16_words(a, w)
         check_bf16_result(exported, module, inputs, result)
-        write_pretty_json(
-            folder / "recipe.json",
-            dict(recipe, mapping=mapping, design_sha256=design.sha256),
-        )
-        write_pretty_json(folder / "candidates.json", report)
+        write_pretty_json(folder / "recipe.json", recipe)
         np.savez(
             folder / "tensors.npz",
             lhs=inputs[0],

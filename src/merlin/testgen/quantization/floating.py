@@ -3,10 +3,38 @@
 import json
 from pathlib import Path
 
+from merlin.common.digest import write_pretty_json
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import virtual_files
 from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.testgen.capture import capture_program, reimport_program
+
+
+def capsule_recipe(design, mapping, *, transposed=False):
+    """Bind the supported numerical recipe to its originating design and mapping."""
+    recipe = floating_recipe(design, mapping)
+    if not recipe or (transposed and not recipe["transpose_weights"]):
+        raise ValueError(f"{mapping}: incompatible finite FP8/BF16 tile or weight layout")
+    return dict(recipe, mapping=mapping, design_sha256=design.sha256)
+
+
+def record_projection(design, module, folder, mapping, section):
+    """Freeze discovery for a captured projection and return its unique matching plan."""
+    from merlin.compiler.discovery import discover
+    from merlin.compiler.discovery.finite_projection import select_plan
+
+    report = discover(design, module)
+    plan = select_plan(report, section, mapping)
+    write_pretty_json(folder / "candidates.json", report)
+    return plan
+
+
+def require_operand(array, shape, name):
+    """Validate the original tensor before quantization can mask invalid values."""
+    import numpy as np
+
+    if array.shape != shape or array.dtype != np.float32 or not np.isfinite(array).all():
+        raise ValueError(f"{name}: expected a finite logical float32 operand of shape {shape}")
 
 
 def _model(recipe):
@@ -82,6 +110,27 @@ def check_bf16_result(exported, module, inputs, expected):
     np.testing.assert_array_equal(interpreted.view(np.uint16), expected, strict=True)
 
 
+def replay_bf16(directory, inputs, expected):
+    """Reimport a frozen projection and check its complete BF16 output."""
+    import torch
+
+    args = tuple(torch.from_numpy(v) for v in inputs)
+    exported, module = reimport_program(directory, args)
+    check_bf16_result(exported, module, inputs, expected)
+
+
+def write_tile_inputs(path, inputs, recipe):
+    """Write physical operands and the ordered product from the independent references."""
+    import numpy as np
+
+    from merlin.verification.ordered_fp8 import ordered_bf16_words
+
+    lhs, rhs = (_quantized_bytes(value, recipe) for value in inputs)
+    words = ordered_bf16_words(lhs, rhs if recipe["transpose_weights"] else rhs.T)
+    np.savez(path, lhs=inputs[0], rhs=inputs[1], lhs_fp8=lhs, rhs_fp8=rhs, result_bf16=words)
+    return words
+
+
 def read_tile_inputs(path: Path, recipe: dict):
     """Verify saved FP8 carriers and BF16 output against independent references before execution."""
     import numpy as np
@@ -101,8 +150,7 @@ def read_tile_inputs(path: Path, recipe: dict):
         if len(inputs) != 2:
             raise ValueError(f"{path.name}: expected both original f32 operands")
         for value, encoded in zip(inputs, (a, w), strict=True):
-            if value.shape != encoded.shape or value.dtype != np.float32 or not np.isfinite(value).all():
-                raise ValueError(f"{path.name}: expected a matching finite f32 operand")
+            require_operand(value, encoded.shape, path.name)
             require_exact(encoded, _quantized_bytes(value, recipe),
                           f"{path.name}: saved FP8 bytes differ from the original input")
     expected = ordered_bf16_words(a, w if recipe["transpose_weights"] else w.T)
@@ -154,36 +202,27 @@ def capture(design, mapping, directory, *, logical_inputs=None, seed=11):
     import numpy as np
     import torch
 
-    from merlin.verification.ordered_fp8 import ordered_bf16_words
-
     directory = Path(directory)
-    recipe = floating_recipe(design, mapping)
-    if recipe is None:
-        raise ValueError("mapping has no supported finite FP8 to ordered BF16 profile")
+    recipe = capsule_recipe(design, mapping)
     if logical_inputs is None:
         inputs = _inputs(recipe, seed)
     else:
         m, n, k = recipe["tile_mnk"]
         lhs, rhs = (np.asarray(value) for value in logical_inputs)
         for value, shape in ((lhs, (m, k)), (rhs, (k, n))):
-            if value.shape != shape or value.dtype != np.float32 or not np.isfinite(value).all():
-                raise ValueError(f"expected finite logical float32 operand of shape {shape}")
+            require_operand(value, shape, mapping)
         inputs = (np.ascontiguousarray(lhs), np.ascontiguousarray(rhs.T if recipe["transpose_weights"] else rhs))
-    recipe.update(mapping=mapping, design_sha256=design.sha256)
     args = tuple(torch.from_numpy(v) for v in inputs)
     with capture_program(directory, _model(recipe), args, allow_empty=True) as (folder, _, _):
-        (folder / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n")
-        lhs, rhs = (_quantized_bytes(value, recipe) for value in inputs)
-        words = ordered_bf16_words(lhs, rhs if recipe["transpose_weights"] else rhs.T)
-        np.savez(folder / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=lhs,
-                 rhs_fp8=rhs, result_bf16=words)
+        write_pretty_json(folder / "recipe.json", recipe)
+        write_tile_inputs(folder / "tensors.npz", inputs, recipe)
         generated = virtual_files(design)
         for name in ("dialect/tile/tile.py", f"tests/tile/{mapping}.mlir"):
             dest = folder / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(generated[name])
         report = replay(folder)
-        (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        write_pretty_json(folder / "report.json", report)
         (folder / "test_replay.py").write_text(
             "from pathlib import Path\nfrom merlin.testgen.float_quant import replay, verify_frontend_roundtrip\n\n\n"
             "def test_quantized_tile():\n    replay(Path(__file__).parent)\n\n\n"

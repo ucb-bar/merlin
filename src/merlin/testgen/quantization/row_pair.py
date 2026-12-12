@@ -6,15 +6,17 @@ from pathlib import Path
 import numpy as np
 
 from merlin.common.digest import sha256_file, write_pretty_json
-from merlin.compiler.discovery import discover
 from merlin.contracts.model import Design
-from merlin.contracts.numerics.recipes import floating_recipe
-from merlin.testgen.capture import capture_program, reimport_program
+from merlin.testgen.capture import capture_program
 from merlin.testgen.quantization.floating import (
     _inputs,
     _model,
     _quantized_bytes,
+    capsule_recipe,
     check_bf16_result,
+    record_projection,
+    replay_bf16,
+    require_operand,
 )
 from merlin.verification.numerical import require_exact
 from merlin.verification.ordered_fp8 import ordered_bf16_words
@@ -102,11 +104,7 @@ def capture_rows(
     """Generate a PyTorch/model2MLIR case and the conditional plans found in its actual SSA."""
     import torch
 
-    recipe = floating_recipe(design, mapping)
-    if not recipe or not recipe["transpose_weights"]:
-        raise ValueError(
-            "row-pair capture needs an ordered finite product with N by K weights"
-        )
+    recipe = capsule_recipe(design, mapping, transposed=True)
     m = recipe["tile_mnk"][0]
     split = m // 2 if split is None else split
     if not 0 < split < m:
@@ -125,15 +123,9 @@ def capture_rows(
         exported,
         module,
     ):
-        report = discover(design, module)
-        plans = [
-            p
-            for p in report.get("conditional_row_plans", ())
-            if p["mapping"] == mapping
-        ]
-        if len(plans) != 1:
-            raise ValueError(f"expected one conditional row plan, found {len(plans)}")
-        (plan,) = plans
+        plan = record_projection(
+            design, module, folder, mapping, "conditional_row_plans"
+        )
         expected_choices = ["source", "pack"] if shared_weights else ["source"]
         if plan["alternatives"] != expected_choices:
             raise ValueError(
@@ -146,11 +138,7 @@ def capture_rows(
                 "distinct weights must distinguish the illegal shared-weight result"
             )
         check_bf16_result(exported, module, inputs, golden)
-        write_pretty_json(
-            folder / "recipe.json",
-            dict(recipe, mapping=mapping, design_sha256=design.sha256),
-        )
-        write_pretty_json(folder / "candidates.json", report)
+        write_pretty_json(folder / "recipe.json", recipe)
         (folder / "tiles.mlir").write_text(plan["tile_program"])
         choices = _write_choices(design, plan, folder, fp8, golden)
         np.savez(
@@ -218,14 +206,7 @@ def read_row_inputs(directory: Path, recipe: dict):
         fp8 = []
         for i, array in enumerate(inputs):
             shape = (m if i < 2 else n, k)
-            if (
-                array.shape != shape
-                or array.dtype != np.float32
-                or not np.isfinite(array).all()
-            ):
-                raise ValueError(
-                    f"row operand {i} must be a finite f32 tensor of shape {shape}"
-                )
+            require_operand(array, shape, f"row operand {i}")
             encoded = _quantized_bytes(array, recipe)
             require_exact(
                 tensors[f"fp8_{i}"],
@@ -244,10 +225,6 @@ def read_row_inputs(directory: Path, recipe: dict):
 
 def replay_rows(directory: Path) -> None:
     """Check the serialized export, imported program, quantized operands and whole-result golden."""
-    import torch
-
     recipe = json.loads((directory / "recipe.json").read_text())
     _, inputs, _, expected = read_row_inputs(directory, recipe)
-    args = tuple(torch.from_numpy(array) for array in inputs)
-    exported, module = reimport_program(directory, args)
-    check_bf16_result(exported, module, inputs, expected)
+    replay_bf16(directory, inputs, expected)
