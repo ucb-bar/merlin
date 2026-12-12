@@ -228,8 +228,12 @@ def test_grade_captured_workloads(tmp_path):
     }"""
     driver.write_text("from pathlib import Path\nimport sys\nfrom original_driver import main\nmain()\n"
                       f"(Path(sys.argv[sys.argv.index('--out') + 1]) / 'result.mlir').write_text({wrong_crop!r})\n")
-    with pytest.raises(ValueError, match="compiled tail crop differs"):
-        grade(repo, suite / "tail", tmp_path / "wrong-crop", sandbox=False)
+    # Early suites also froze a logical tail before the manifest had explicit origins.
+    legacy = {"schema": "merlin.atlas.mxu0_suite.v1", "design_sha256": manifest["design_sha256"],
+              "cases": manifest["cases"]}
+    (suite / "suite.json").write_text(json.dumps(legacy))
+    with pytest.raises(ValueError, match="tail: compiled tail crop differs"):
+        grade(repo, suite, tmp_path / "wrong-crop", sandbox=False)
 
     # This compiler produces the right result while ignoring the requested dispatch choice.
     driver.write_text("import sys\nfrom original_driver import main\n"

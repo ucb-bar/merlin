@@ -49,10 +49,12 @@ def _suite_origins(suite, capsule, spec):
     schema = suite.get("schema")
     if schema in ("merlin.atlas.mxu0_suite.v1", "merlin.atlas.mxu0_suite.v2"):
         # These legacy manifests had a fixed inventory and no per-case origins.
+        # V1 was published with both host-padded inputs and a captured logical crop.
+        logical_tail = schema.endswith(".v2") or "tail.json" in suite.get("cases", {}).get("tail", {})
         origins = {
             "basic": {"kind": "torchao_float"},
             "rounding": {"kind": "torchao_float"},
-            "tail": {"kind": "torchao_float_tail" if schema.endswith(".v2") else "torchao_float"},
+            "tail": {"kind": "torchao_float_tail" if logical_tail else "torchao_float"},
             "shared": {"kind": "torchao_float_rows", "shared_weights": True},
             "distinct": {"kind": "torchao_float_rows", "shared_weights": False},
         }
