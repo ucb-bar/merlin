@@ -108,7 +108,7 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
     _flavor_files(repo, manifest, report)
     _dialects(repo, manifest, report)
     _conversions(repo, manifest, report)
-    levels = report.composition.levels[:-1] if report.composition else [d.level for d in manifest.dialects]
+    levels = report.composition.dialects if report.composition else manifest.dialects
     if len(levels) < 2:
         report.warn(
             "levels", "one dialect level: separate a high level (ops, tiles) from a machine level (instructions)"

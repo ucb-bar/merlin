@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 
 from merlin.oot.repository.manifest import (
+    ENCODED_ISA,
     FLAVORS,
     IFACE,
     INPUT,
@@ -37,9 +38,11 @@ COMPILE = ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--conte
 
 def manifest_for(
     target: str, flavor: str, levels: list[str], *, base: dict | None = None, unit: str | None = None,
-    input: str = PREPARED,
+    input: str = PREPARED, output: str = OUTPUT,
 ) -> dict:
-    chain = [INPUT, *levels, OUTPUT]
+    chain = [INPUT, *levels]
+    if output == OUTPUT:
+        chain.append(OUTPUT)
     names = {level: f"{target}_{level}" for level in levels}
     conversions = []
     for a, b in zip(chain, chain[1:], strict=False):
@@ -73,6 +76,8 @@ def manifest_for(
         "global_opt": {"pipeline": "global-opt/pipeline.json"},
         "compiler": compiler,
     }
+    if output != OUTPUT:
+        raw["output"] = output
     if input == IFACE:
         raw["accepts"] = ["dispatch"]
     if base is not None:
@@ -100,6 +105,7 @@ def create(
     design: Path | None = None,
     input: str = PREPARED,
     specir_source: Path | None = None,
+    output: str = OUTPUT,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -111,6 +117,8 @@ def create(
         raise ValueError(f"flavor {flavor!r} is not one of {FLAVORS}")
     if input not in INPUTS:
         raise ValueError(f"input {input!r} is not one of {INPUTS}")
+    if output == ENCODED_ISA and (flavor != "xdsl" or base is not None):
+        raise ValueError("encoded_isa scaffolding requires a standalone xdsl compiler")
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty")
     generated = {}
@@ -136,10 +144,12 @@ def create(
     pin = None
     if base is not None:
         base_manifest = load(base)
+        if base_manifest.output != output:
+            raise ValueError("the extension and base require compatible compiler outputs")
         if base_manifest.flavor != flavor:
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
-    raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
+    raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input, output=output)
     for dialect in raw["dialects"]:
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
             dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
@@ -328,7 +338,7 @@ Run end-to-end compilation tests once the full conversion chain is implemented.
 
 def _readme(raw: dict) -> str:
     levels = "\n".join(f"| `{d['level']}` | `{d['name']}` | {d['summary']} |" for d in raw["dialects"])
-    chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), OUTPUT])
+    chain = " -> ".join(parse(raw).chain)
     fusion = (
         " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
         if raw["input"] == IFACE else ""
@@ -404,17 +414,18 @@ XDSL_DRIVER = '''"""The compiler driver Merlin runs: ``compile.py INPUT --out DI
 It runs, in order: this repository's global pipeline (global-opt/pipeline.json),
 its conversions down to its last dialect level, then, when it extends a base, the
 base's own pipeline and whole chain on whatever is left, and finally this
-repository's last conversion to LLVM. The IR after every step goes to ``DIR/ir/``
+repository's final conversion. The IR after every step goes to ``DIR/ir/``
 and the record of what ran to ``DIR/compile.json``. A conversion module exposes
 ``convert(text: str) -> str``; a global pass module exposes ``run(text: str) -> str``.
 
 When the last conversion also exposes ``emit(text: str, out: Path) -> str | None``,
 its code generation, the driver calls it on the final IR and records the file it
-wrote in ``out`` as the ``artifact`` (a RISC-V object or assembly defining ``forward``
-with the ``merlin.c`` C signature), which ``merlin oot run`` links and executes.
+wrote in ``out`` as the ``artifact``. With encoded_isa the last conversion must
+provide ``ABI`` and return a relative binary image path from ``emit``.
 """
 
 import argparse
+import hashlib
 import importlib
 import json
 import sys
@@ -462,11 +473,18 @@ def main() -> int:
             stages.append({"level": entry["to"], "ir": ir})
     record = {"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {})}
-    emit = getattr(module, "emit", None)  # the last step is always this repository's conversion to LLVM
+    emit = getattr(module, "emit", None)
     artifact = emit(text, args.out) if emit is not None else None
     if artifact:
         record["artifact"] = artifact
-    record["abi"] = "merlin.c"
+    manifest = json.loads((_repo.ROOT / "merlin-oot.json").read_text())
+    if manifest.get("output") == "encoded_isa":
+        if not artifact:
+            raise ValueError("final ISA conversion must emit its device image")
+        record["abi"] = module.ABI
+        record["image_sha256"] = hashlib.sha256((args.out / artifact).read_bytes()).hexdigest()
+    else:
+        record["abi"] = "merlin.c"
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
@@ -506,10 +524,12 @@ from xdsl.ir import Dialect
 {cls} = Dialect("{d.name}", [], [])
 '''
     for c in manifest.conversions:
-        last = c.target == OUTPUT
+        terminal = CODEGEN if c.target == OUTPUT else ""
+        if manifest.output == ENCODED_ISA and c.target == manifest.chain[-1]:
+            terminal = " Define the device ABI in ABI and implement emit(text, out) to encode the final IR to a .bin file."
         files[f"{c.path}/__init__.py"] = f'''"""Conversion `{c.pass_name}`: {c.source} -> {c.target}.
 
-Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{CODEGEN if last else ""}
+Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{terminal}
 """
 PASS = "{c.pass_name}"
 

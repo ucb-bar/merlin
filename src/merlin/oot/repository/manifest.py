@@ -24,6 +24,8 @@ the same process interface for both flavors (see :mod:`merlin.oot.grading.probe`
 
 Optional fields:
 
+- ``output``: ``"llvm"`` by default. A compiler that directly encodes its final
+  ``isa`` dialect uses ``"encoded_isa"`` and returns a binary image with its device ABI.
 - ``kind``: ``"compiler"`` (default; the dialect chain above) or ``"kernels"`` (a
   declared kernel library: ``kernels`` lists each kernel, no chain is required).
 - ``accepts``: what the compiler takes, and what the probe draws. For ``merlin.prepared``,
@@ -62,9 +64,10 @@ FLAVORS = ("cpp", "xdsl")
 PREPARED, IFACE = "merlin.prepared", "merlin_iface"
 INPUTS = (PREPARED, IFACE)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "extends", "units", "operations", "kernels", "summary"}
+        "families", "tile_mappings", "extends", "units", "operations", "kernels", "summary", "output"}
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
+ENCODED_ISA = "encoded_isa"
 KINDS = ("compiler", "kernels")
 ACTIONS = ("add", "replace", "alternative", "disable")
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -135,11 +138,13 @@ class Manifest:
     kernels: tuple[Kernel, ...] = ()
     tile_mappings: tuple[str, ...] = ()
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
+    output: str = OUTPUT
 
     @property
     def chain(self) -> list[str]:
-        """``input``, every dialect level in order, then ``llvm``."""
-        return [INPUT, *(d.level for d in self.dialects), OUTPUT]
+        """Every IR level from the input up to the declared code-generation endpoint."""
+        levels = [INPUT, *(d.level for d in self.dialects)]
+        return [*levels, OUTPUT] if self.output == OUTPUT else levels
 
 
 def load(repo: Path) -> Manifest:
@@ -168,6 +173,8 @@ def parse(raw: dict[str, Any]) -> Manifest:
     if kind not in KINDS:
         raise ManifestError(f"kind {kind!r} is not one of {KINDS}")
     if kind == "kernels":
+        if "output" in raw:
+            raise ManifestError("output is a compiler field")
         return _kernels(raw, need)
     flavor = need(raw, "flavor", "manifest")
     if flavor not in FLAVORS:
@@ -186,6 +193,11 @@ def parse(raw: dict[str, Any]) -> Manifest:
     )
     if not dialects:
         raise ManifestError("declare at least one dialect level")
+    output = raw.get("output", OUTPUT)
+    if output not in (OUTPUT, ENCODED_ISA):
+        raise ManifestError(f"unknown compiler output {output!r}")
+    if output == ENCODED_ISA and dialects[-1].level != "isa":
+        raise ManifestError("encoded_isa output requires a final isa dialect")
     for d in dialects:
         if not _NAME.fullmatch(d.level) or not _NAME.fullmatch(d.name):
             raise ManifestError(f"dialect {d.name!r} / level {d.level!r}: use lower_snake_case")
@@ -222,6 +234,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
         input=source,
+        output=output,
         dialects=dialects,
         conversions=conversions,
         pipeline=str(global_opt["pipeline"]),
