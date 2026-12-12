@@ -64,3 +64,18 @@ def test_valid_instructions_with_wrong_results_fail(design, artifact, before, af
     wrong = encode_word_stream(design, text.replace(before, after))
     with pytest.raises(ValueError, match="bytes differ"):
         grade.grade_image(design, wrong)
+
+
+@pytest.mark.parametrize(("before", "after", "reason"), [
+    ("word_immediate = 2048", "word_immediate = 2049", "aligned to a beat"),
+    ("word_immediate = 1024", "word_immediate = 1023", "whole number of beats"),
+    ("word_size_register = 6", "word_size_register = 5", "over the DMA's limit"),
+    ("word_upper_immediate = 16 ", "word_upper_immediate = 96 ", "past the end of VMEM"),
+    ('dma_wait_any"(%9) {word_channel = 0', 'dma_wait_any"(%9) {word_channel = 2', "RAW on vmem"),
+], ids=["unaligned-dram", "partial-beat", "oversize-transfer", "vmem-bound", "read-before-retirement"])
+def test_matmul_dma_contract(design, artifact, before, after, reason):
+    source = (artifact / "stages/isa.mlir").read_text()
+    assert before in source
+    image = encode_word_stream(design, source.replace(before, after, 1))
+    with pytest.raises(ValueError, match=reason):
+        grade.grade_image(design, image)

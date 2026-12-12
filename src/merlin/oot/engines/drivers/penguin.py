@@ -45,6 +45,10 @@ class Penguin(Engine):
                                   timeout=timeout_s, stdin=subprocess.DEVNULL, env=self.env(job))
             (job.dest / f"{self.name}.log").write_text(proc.stdout + proc.stderr)
             if proc.returncode:
+                if report.is_file():
+                    failure = json.loads(report.read_text())
+                    if isinstance(failure, dict) and failure.get("program") == str(job.elf.resolve()) and failure.get("error"):
+                        raise ValueError(f"exit {proc.returncode}: {failure['error']}")
                 raise ValueError(f"exit {proc.returncode}; see {self.name}.log")
             result = json.loads(report.read_text())
             if not isinstance(result, dict):
