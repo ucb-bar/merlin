@@ -123,18 +123,18 @@ def floating_programs(design, root, mapping, recipe):
                     "seed": seed,
                 },
             )
-    from merlin.testgen.matmul.floating import declared_recipe, write_declared
+    from merlin.testgen.matmul.floating import matrix_cases, write_declared
 
-    for i, case in enumerate(design.application.get("matmuls", ())):
-        if case["mapping"] == mapping and declared_recipe(design, case) is not None:
-            folder = root / "applications" / mapping / str(i)
-            write_declared(design, case, folder)
-            yield (
-                folder,
-                {
-                    "kind": "declared_float_matmul",
-                    "mapping": mapping,
-                    "application_case": case["name"],
-                    "test_sha256": sha256_file(folder / "test.json"),
-                },
-            )
+    for name, case, origin in matrix_cases(design, mapping):
+        folder = root / "applications" / mapping / name
+        write_declared(design, case, folder)
+        yield (
+            folder,
+            {
+                **origin,
+                "kind": "declared_float_matmul",
+                "mapping": mapping,
+                "logical_mnk": [case["m"], case["n"], case["k"]],
+                "test_sha256": sha256_file(folder / "test.json"),
+            },
+        )

@@ -66,48 +66,51 @@ def finite_matrix_plans(design, module):
     ops = list(function.body.block.ops)
     positions = {op: i for i, op in enumerate(ops)}
     plans = []
-    banned = forbidden(design)
-    for name, mapping in design.software["mappings"].items():
+    for name in design.software["mappings"]:
         recipe = widened_product_recipe(design, name)
         if not recipe:
             continue
         source = widened_matrix_witness(function, recipe, positions)
         if not source or not all(pure_tensor_op(op) for op in ops[:-1]):
             continue
-        m, n, k = source["logical_mnk"]
-        tm, tn, tk = recipe["tile_mnk"]
-        stages = {
-            s["role"]: s for s in mapping["stages"] if s["instruction"] not in banned
-        }
-        required = {"load_weights", "first_product", "readout"}
-        if k > tk:
-            required.add("next_product")
-        if not required <= stages.keys() or not mapping.get("weight_slots"):
-            continue
-        # widened_product_recipe checks the E4M3 and BF16 element widths.
-        problem = DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2)
-        choices = _blocks(design, mapping, problem, stages)
-        if not choices:
-            continue
-        mt, kt, nt = problem.tiles
-        plans.append(
-            {
-                **source,
-                "rule": "ordered-matrix",
-                "status": "conditional",
-                "mapping": name,
-                "tile_mnk": [tm, tn, tk],
-                "grid_mnk": [mt, nt, kt],
-                "stages": {
-                    role: stages[role]["instruction"] for role in sorted(required)
-                },
-                "blocks": choices,
-                "requirements": [
-                    "raw E4M3 normals or signed zeros, weights stored in N by K order",
-                    "zero-pad incomplete panels and crop the logical M by N result",
-                    "start at positive zero and retain each BF16 accumulator in increasing K order",
-                    "round each step to nearest even, widen only the final BF16 word to FP32",
-                ],
-            }
-        )
+        if dispatch := matrix_dispatch(design, name, source["logical_mnk"]):
+            plans.append({**source, **dispatch})
     return plans
+
+
+def matrix_dispatch(design, name, logical_mnk):
+    """Return hardware choices for an ordered product, conditional on an exact SSA match."""
+    recipe = widened_product_recipe(design, name)
+    if not recipe:
+        return None
+    banned = forbidden(design)
+    mapping = design.software["mappings"][name]
+    m, n, k = logical_mnk
+    tm, tn, tk = recipe["tile_mnk"]
+    stages = {s["role"]: s for s in mapping["stages"] if s["instruction"] not in banned}
+    required = {"load_weights", "first_product", "readout"}
+    if k > tk:
+        required.add("next_product")
+    if not required <= stages.keys() or not mapping.get("weight_slots"):
+        return None
+    # widened_product_recipe checks the E4M3 and BF16 element widths.
+    problem = DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2)
+    choices = _blocks(design, mapping, problem, stages)
+    if not choices:
+        return None
+    mt, kt, nt = problem.tiles
+    return {
+        "rule": "ordered-matrix",
+        "status": "conditional",
+        "mapping": name,
+        "tile_mnk": [tm, tn, tk],
+        "grid_mnk": [mt, nt, kt],
+        "stages": {role: stages[role]["instruction"] for role in sorted(required)},
+        "blocks": choices,
+        "requirements": [
+            "raw E4M3 normals or signed zeros, weights stored in N by K order",
+            "zero-pad incomplete panels and crop the logical M by N result",
+            "start at positive zero and retain each BF16 accumulator in increasing K order",
+            "round each step to nearest even, widen only the final BF16 word to FP32",
+        ],
+    }

@@ -21,6 +21,32 @@ def declared_recipe(design: Design, case: dict) -> dict | None:
     return widened_product_recipe(design, case["mapping"])
 
 
+def matrix_cases(design: Design, mapping: str):
+    """Keep declared applications and isolate each missing multicolumn or reduction tail."""
+    from merlin.compiler.discovery.finite_matrix import matrix_dispatch
+
+    shapes = set()
+    template = None
+    for i, case in enumerate(design.application.get("matmuls", ())):
+        if case["mapping"] != mapping or not declared_recipe(design, case):
+            continue
+        shapes.add((case["m"], case["n"], case["k"]))
+        template = case
+        yield str(i), case, {"application_case": case["name"]}
+    if template is None:
+        return
+    m, n, k = design.software["mappings"][mapping]["tile"]
+    for boundary, shape in (
+        ("column-tail", (m, n + 1, k)),
+        ("reduction-tail", (m, n, k + 1)),
+    ):
+        if shape in shapes or not matrix_dispatch(design, mapping, shape):
+            continue
+        rows, cols, depth = shape
+        case = dict(template, name=boundary, m=rows, n=cols, k=depth)
+        yield boundary, case, {"boundary": boundary}
+
+
 def _wide_operands(m, n, k, seed, exponent_range):
     """Shuffle complete finite-normal codebooks before repeating any pattern."""
     low, high = exponent_range
@@ -61,6 +87,27 @@ def _panel_comparison(lhs, weights, tile_k, expected):
     }
 
 
+def _dispatch_controls(lhs, weights, tile_mnk, expected):
+    """Measure sensitivity to missing panels, stale weights and misplaced output tiles."""
+    m, n, k = tile_mnk
+    rows, cols = expected.shape
+    controls = {"tile_mnk": list(tile_mnk)}
+    if lhs.shape[1] > k:
+        # Omit the final panel, including the one-term continuation boundary.
+        end = (lhs.shape[1] - 1) // k * k
+        skipped = ordered_bf16_words(lhs[:, :end], weights[:, :end])
+        controls["skipped_panel"] = int(np.count_nonzero(skipped != expected))
+    if cols > n:
+        stale = expected[:, np.arange(cols) % n]
+        controls["stale_weights"] = int(np.count_nonzero(stale != expected))
+    if rows > m or cols > n:
+        misplaced = (
+            np.roll(expected, m, axis=0) if rows > m else np.roll(expected, n, axis=1)
+        )
+        controls["misplaced_output"] = int(np.count_nonzero(misplaced != expected))
+    return controls
+
+
 def read_declared(directory: Path):
     """Validate the original FP8 inputs and all widened result bits without using a compiler."""
     import ml_dtypes
@@ -89,6 +136,10 @@ def read_declared(directory: Path):
         saved = record["checks"]["k_continuation"]
         if _panel_comparison(lhs, weights, saved["tile_k"], words) != saved:
             raise ValueError("K continuation comparison differs from the saved inputs")
+    if "dispatch_controls" in record["checks"]:
+        saved = record["checks"]["dispatch_controls"]
+        if _dispatch_controls(lhs, weights, saved["tile_mnk"], words) != saved:
+            raise ValueError("dispatch controls differ from the saved inputs")
     expected = words.astype(np.uint32) << 16
     np.testing.assert_array_equal(
         np.asarray(record["expected"], np.float64).view(np.uint64),
@@ -174,6 +225,7 @@ def write_declared(
     checks = {
         "numerical": "ordered_bf16_widened_to_fp32",
         "device_execution": "not_checked",
+        "dispatch_controls": _dispatch_controls(a, w, recipe["tile_mnk"], words),
     }
     tile_k = recipe["tile_mnk"][2]
     if k > tile_k:

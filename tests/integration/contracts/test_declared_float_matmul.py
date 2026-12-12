@@ -12,6 +12,7 @@ from merlin.contracts import load_design, write_design
 from merlin.contracts.cli import main
 from merlin.testgen.matmul.floating import (
     _wide_operands,
+    matrix_cases,
     replay_declared,
     write_declared,
 )
@@ -62,6 +63,9 @@ def test_matrix_budgets_bound_storage_work_and_graph_independently(tmp_path):
             write_declared(design, case, output, **limit)
     write_declared(design, case, output)
     assert replay_declared(output) == 128**2
+    checks = json.loads((output / "test.json").read_text())["checks"]
+    for control in ("skipped_panel", "stale_weights", "misplaced_output"):
+        assert checks["dispatch_controls"][control] > 0
     source = (output / "program.mlir").read_text()
     (plan,) = discover(design, source)["conditional_matrices"]
     assert plan["mapping"] == "mxu0_matmul"
@@ -91,10 +95,19 @@ def test_generate_and_replay_declared_fp8_matrix(tmp_path):
     (case,) = app["matmuls"]
     case.update(name="projection", m=3, k=6, n=5, seed=37)
     software = deepcopy(design.software)
-    software["mappings"][case["mapping"]]["tile"] = [3, 5, 4]
+    mapping = software["mappings"].pop(case["mapping"])
+    mapping["tile"] = [3, 5, 4]
+    case["mapping"] = "ordered_projection"
+    software["mappings"][case["mapping"]] = mapping
     spec = write_design(
         replace(design, application=app, software=software), tmp_path / "spec"
     )
+    cases = list(matrix_cases(load_design(spec), case["mapping"]))
+    assert [(c["m"], c["n"], c["k"]) for _, c, _ in cases] == [
+        (3, 5, 6),
+        (3, 6, 4),
+        (3, 5, 5),
+    ]
     output = tmp_path / "case"
     assert (
         main(["generate", str(spec), "--case", case["name"], "--out", str(output)]) == 0
@@ -111,6 +124,7 @@ def test_generate_and_replay_declared_fp8_matrix(tmp_path):
         "conditional_matrices"
     ]
     assert plan["logical_mnk"] == [3, 5, 6] and plan["grid_mnk"] == [1, 1, 2]
+    assert plan["mapping"] == case["mapping"]
 
     record["expected"][1][0] += 1
     (output / "test.json").write_text(json.dumps(record))
