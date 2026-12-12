@@ -1,4 +1,9 @@
-"""Generate a rounding-order discriminator from an ordered finite mapping's recipe."""
+"""Generate finite ordered-MAC rounding cases.
+
+The parity vectors come from merlin-full-model e7df771e8,
+examples/atlas/target/probe_native_numerics.py::_cases (bf16_ties).
+Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR), Apache-2.0.
+"""
 
 from pathlib import Path
 
@@ -38,6 +43,12 @@ def rounding_inputs(recipe):
     b[:3, 0] = (rhs_factor, unit_factor, -rhs_factor)
     if n > 1:
         b[:3, 1] = (rhs_factor, -rhs_factor, unit_factor)
+    if m >= 2 and n >= 5:
+        # The donor stores one N-by-K weight row per output. Here B is logical K-by-N.
+        a[1, :3] = (1.0, 1 / 16, 1 / 16)
+        b[:3, 2:5] = np.array(
+            [[1, 1 / 8, 1 / 16], [1, 0, 1 / 16], [-1, 0, -1 / 16]], dtype=np.float32
+        ).T
     return a, b
 
 
