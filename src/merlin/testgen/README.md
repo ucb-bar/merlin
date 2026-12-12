@@ -4,6 +4,15 @@ Start with the evidence you want to produce. Each entry point takes a loaded Mer
 
 Follow [fusion and dispatch discovery, numerical recipe selection, and OOT capture](../../../docs/fusion-dispatch-quantization.md) from a PyTorch test through workload placement.
 
+For ordered FP8 mappings, `design capsules` includes the declared matrix products and a crossing tail.
+Set `MERLIN_DESIGN_SPEC` for replay to rediscover the resident blocks and check every virtual schedule
+against the independent ordered reference. These conditional choices do not establish device execution.
+
+For per-instruction reductions, pass `--quantization-provider PATH` to `design capsules` and set
+`MERLIN_QUANTIZATION_PROVIDER` to the same trusted OOT for replay. Its admitted design digest,
+Python dependencies and model2MLIR contract-tile support must match the capture environment.
+This runs the provider's numerical capture code. A design alone supplies no oracle for such a mapping.
+
 | Input and question | Python entry point | CLI and output |
 | --- | --- | --- |
 | What values should a declared exact-integer matrix case produce? | [matmul.generate_matmul](matmul/generate.py), [seeded case drawing](matmul/cases.py) | `merlin design generate` writes operands, expected results and MLIR. |

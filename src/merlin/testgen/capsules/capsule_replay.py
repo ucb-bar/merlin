@@ -91,6 +91,57 @@ def test_integer_quantizer_boundary(mapping, grid):
     assert f"#print axioms {grid['theorem']}" in (ROOT / proof["file"]).read_text().splitlines()
 
 
+@pytest.fixture(scope="module")
+def design():
+    from merlin.contracts.authored import load_for_generation
+
+    if "MERLIN_DESIGN_SPEC" not in os.environ:
+        pytest.skip("set MERLIN_DESIGN_SPEC to replay tile contracts")
+    selected = load_for_generation(os.environ["MERLIN_DESIGN_SPEC"], os.environ.get("MERLIN_DESIGN_SPECIR_SOURCE"))
+    assert selected.sha256 == INDEX["design_sha256"]
+    return selected
+
+
+@pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "virtual_tile"])
+def test_row_packing(case, design, tmp_path):
+    from merlin.testgen.eqsat.rows import tile_row_experiment
+
+    folder = ROOT / case["directory"]
+    replayed = tile_row_experiment(design, case["origin"]["mapping"], tmp_path, inputs=folder)
+    assert json.loads(json.dumps(replayed)) == json.loads((folder / "execution.json").read_text())
+    assert (tmp_path / "source.mlir").read_bytes() == (folder / "program.mlir").read_bytes()
+    assert (tmp_path / "output.bin").read_bytes() == (folder / "output.bin").read_bytes()
+
+
+@pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "instruction_product"])
+def test_instruction_product(case, design, tmp_path):
+    import torch
+
+    from merlin.oot.repository.quantization import QuantizationProvider
+
+    if "MERLIN_QUANTIZATION_PROVIDER" not in os.environ:
+        pytest.skip("set MERLIN_QUANTIZATION_PROVIDER to the trusted numerical capture OOT")
+    provider = QuantizationProvider(os.environ["MERLIN_QUANTIZATION_PROVIDER"], design)
+    folder = ROOT / case["directory"]
+    with np.load(folder / "tensors.npz", allow_pickle=False) as data:
+        # Recompute from the logical operands and register the recipe for PT2 execution.
+        provider.capture(case["origin"]["mapping"], data["lhs"], data["rhs"], tmp_path, full_reduction=True)
+        for name in ("recipe.json", "program.mlir", "quantizer.mlir"):
+            assert (folder / name).read_bytes() == (tmp_path / name).read_bytes()
+        with np.load(tmp_path / "tensors.npz", allow_pickle=False) as fresh:
+            assert set(fresh.files) == set(data.files)
+            for name in fresh.files:
+                np.testing.assert_array_equal(fresh[name], data[name], strict=True)
+        quantize = torch.export.load(folder / "quantizer.pt2").module()
+        encoded = quantize(torch.from_numpy(data["lhs"]), torch.from_numpy(data["rhs"]))
+        for key, operand in zip(("lhs_fp8", "rhs_fp8"), encoded, strict=True):
+            np.testing.assert_array_equal(operand.view(torch.uint8).numpy(), data[key], strict=True)
+        program = torch.export.load(folder / "program.pt2")
+        args, kwargs = program.example_inputs
+        actual = program.module()(*args, **kwargs)
+        np.testing.assert_array_equal(actual.view(torch.uint16).numpy(), data["result_bf16"], strict=True)
+
+
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "torchao"],
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_calibrated_program(case):

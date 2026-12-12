@@ -87,6 +87,8 @@ def register(subparsers):
     capsules = subparsers.add_parser("capsules", help="derive runnable tests and proof artifacts in an OOT repository")
     capsules.add_argument("spec", type=Path)
     capsules.add_argument("--oot", type=Path, required=True)
+    capsules.add_argument("--quantization-provider", type=Path,
+                          help="trusted OOT supplying contract-bound per-instruction reduction captures")
     capsules.add_argument("--calibrated-format", nargs=2, action="append", default=[], metavar=("MAPPING", "GRID"),
                           help="use this mapping's inferred logical grid in calibrated PyTorch capsules")
     capsules.add_argument("--program", action="append", default=[], type=Path)
@@ -274,6 +276,7 @@ def _capsules(args):
     if len(selected) != len(args.calibrated_format):
         raise ValueError("select one calibrated format per mapping")
     result = write_capsules(_generation_design(args), args.oot, programs=args.program, bundles=args.bundle,
+                            quantization_provider=args.quantization_provider,
                             section_bundles=args.section_bundle, calibrated_formats=selected, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
     print(f"{args.oot / 'tests/capsules/index.json'} ({len(result['programs'])} programs, {len(result['proofs'])} certificates)")
 

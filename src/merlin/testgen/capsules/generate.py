@@ -98,7 +98,48 @@ def _calibrated_programs(design, root, mapping, case, quant_format):
                              "calibration_sha256": sha256_file(narrowed / "calibration.json")}
 
 
-def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats):
+def _instruction_products(design, root, provider):
+    """Exercise a bound instruction, then its rounded continuation with a reduction tail."""
+    import numpy as np
+
+    from merlin.compiler.interface.tiles import materialize_tiles, reuse_candidates
+    from merlin.oot.repository.quantization import QuantizationProvider
+
+    capture = QuantizationProvider(provider, design)
+    for mapping, spec in design.software["mappings"].items():
+        policy = design.reduction_policy(mapping)
+        if spec["operation"] != "matmul" or policy.get("reduction_cadence") != "per_instruction":
+            continue
+        m, n, k = spec["tile"]
+        rule = policy["accumulation"]
+        if rule["instruction_k"] != k or not design.tile_storage(mapping)["fits"]:
+            raise ValueError(f"{mapping}: instruction geometry or storage differs from the mapping")
+        lengths = [k]
+        roles = {stage["role"] for stage in spec["stages"]}
+        if rule.get("continuation") == "seed_previous_bf16" and {"load_seed", "next_product"} <= roles:
+            lengths.append(2 * k - 1 if k > 1 and rule.get("tail") == "positive_zero" else 2 * k)
+        for depth in lengths:
+            folder = root / "instructions" / mapping / str(depth)
+            rng = np.random.default_rng(depth)
+            lhs = rng.standard_normal((m, depth), dtype=np.float32)
+            rhs = rng.standard_normal((depth, n), dtype=np.float32)
+            if depth == k and "finite_max" in policy.get("encoding", {}):
+                cap = policy["encoding"]["finite_max"]
+                values = [cap, -cap, 0., -0., 1.0625, -1.1875]
+                lhs.flat[:len(values)] = values[:lhs.size]
+                rhs.flat[:len(values)] = values[:rhs.size]
+            capture.capture(mapping, lhs, rhs, folder, full_reduction=True)
+            module = ir.parse((folder / "program.mlir").read_text())
+            recipe = json.loads((folder / "recipe.json").read_text())
+            tiles = materialize_tiles(module, [design], recipe)
+            reuse = reuse_candidates(ir.entry_function(module), [design])
+            if len(tiles) != (depth + k - 1) // k or (depth > k and not any(
+                    c["kind"] == "retain_rounded_partial" for c in reuse)):
+                raise ValueError(f"{mapping}: captured tile chain does not cover the declared reduction")
+            yield folder, {"kind": "instruction_product", "mapping": mapping, "logical_k": depth, "reuse": reuse}
+
+
+def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, quantization_provider):
     from merlin.api import load_bundle, prepare
     from merlin.testgen.workload.families import capture_profile, summarize
     from merlin.contracts.numerics.proof import quantization_certificate, quantization_evidence
@@ -123,6 +164,8 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
             step.update(check_finite_step(path, solver))
 
     inputs = []
+    if quantization_provider is not None:
+        inputs.extend(_instruction_products(design, root, quantization_provider))
     support = {}
     if any(m["grids"] or m["floating_recipe"] for m in quant["mappings"].values()):
         support = generate_support(design, root / "operators", bundles)
@@ -187,7 +230,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
 
 
 def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), lean_project=None, lake="lake", z3=None,
-                   calibrated_formats=None):
+                   calibrated_formats=None, quantization_provider=None):
     from merlin.contracts.numerics.formats import mapping_formats, select_grid
 
     calibrated_formats = dict(calibrated_formats or {})
@@ -208,7 +251,8 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
     with TemporaryDirectory(dir=out.parent, prefix=".capsules-") as tmp:
         root = Path(tmp) / "capsules"
         root.mkdir()
-        report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3, section_bundles, calibrated_formats)
+        report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3,
+                        section_bundles, calibrated_formats, quantization_provider)
         write_pretty_json(root / "index.json", report)
         shutil.copyfile(Path(__file__).with_name("capsule_replay.py"), root / "test_capsules.py")
         links = [f"- [{r['directory']}]({r['directory']}/proof-index.json) ({r['origin']['kind']})"
@@ -219,6 +263,7 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
             "Run `python -m pytest tests/capsules` in the OOT with the capture environment active. "
             "Set `MERLIN_DESIGN_SPEC` to replay discovery. For authored generation, use the projected "
             "views or also set `MERLIN_DESIGN_SPECIR_SOURCE` to the trusted SpecIR checkout. "
+            "For instruction products set `MERLIN_QUANTIZATION_PROVIDER` to the trusted capture OOT. "
             "Set `MERLIN_LEAN_PROJECT` and optionally `MERLIN_LAKE` for fresh kernel checks.\n\n"
             + "\n".join(links) + "\n")
         root.rename(out)
