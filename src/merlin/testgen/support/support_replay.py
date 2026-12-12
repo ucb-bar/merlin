@@ -18,6 +18,8 @@ def test_export(case):
     folder = ROOT / case["directory"]
     with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
         args = [torch.from_numpy(tensors[f"arg{i}"]) for i in range(case["arguments"])]
+        if case["form"] == "ordered":
+            args = [a.view(torch.float8_e4m3fn) for a in args]
         actual = torch.export.load(folder / "program.pt2").module()(*args)
         outputs = actual if isinstance(actual, tuple) else (actual,)
         assert len(outputs) == case["outputs"]
@@ -51,6 +53,28 @@ def test_obligation(obligation, design):
     path = ROOT / case["directory"]
     current = discover(design, (path / "program.mlir").read_text())
     assert current == json.loads((path / "candidates.json").read_text())
+    if case["form"] == "ordered":
+        import ml_dtypes
+
+        from merlin.compiler.frontend import ir
+        from merlin.testgen.quantization.floating import tiled_product
+        from merlin.verification.design_reference import ordered_fp8
+        from merlin.verification.reference import evaluate
+
+        plans = current.get("conditional_matrices", [])
+        assert satisfies(dict(case, matrices=plans), obligation), obligation
+        with np.load(path / "tensors.npz", allow_pickle=False) as tensors:
+            args = [tensors["arg0"], tensors["arg1"]]
+            golden = ordered_fp8(*args).view(np.uint32)
+            np.testing.assert_array_equal(tensors["out0"].view(np.uint32), golden, strict=True)
+            module = ir.parse((path / "program.mlir").read_text())
+            actual, = evaluate(module, [a.view(ml_dtypes.float8_e4m3fn) for a in args])
+            np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
+            for plan in plans:
+                for block in plan["blocks"]:
+                    result = tiled_product(plan, block, *args)
+                    np.testing.assert_array_equal(result.view(np.uint32), golden, strict=True)
+        return
     regions = [
         {"exit": r["exit"], "parameters": r["parameters"], "sites": r["original_sites"]}
         for r in current["regions"]

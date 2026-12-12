@@ -14,8 +14,9 @@ from xdsl.utils.exceptions import VerifyException
 from merlin.compiler.discovery.space import analyze_dispatch
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.contracts.numerics.readout import SCALED, equivalent_round_clamp_orders, evaluate
+from merlin.contracts.numerics.recipes import ordered_matrix_recipe
 from merlin.verification import reference
-from merlin.verification.design_reference import matmul
+from merlin.verification.design_reference import matmul, ordered_fp8
 
 
 def _write(path, obj):
@@ -84,7 +85,7 @@ def _exact(actual, expected):
     )
 
 
-def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index):
+def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index, *, seed=0):
     import torch
     from m2m.api import convert
 
@@ -100,17 +101,29 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         "exit": exit_name,
         "device_execution": "unverified",
     }
-    arrays = _inputs(shape, batched, form)
-    args = tuple(torch.from_numpy(a.copy()) for a in arrays)
-    output_format = design.numerics["readouts"][exit_name]["output"]
-    output_bits = design.numerics["formats"][output_format]["bits"]
-    model = Witness(op, widened, form, signed_bounds(output_bits))
+    if form == "ordered":
+        from merlin.testgen.quantization.floating import _model, ordered_inputs
+
+        recipe = ordered_matrix_recipe(design, mapping)
+        arrays = ordered_inputs(shape, recipe, seed)
+        # NPZ cannot round-trip the FP8 dtype. Store the exact wire bytes.
+        stored = [x.view(np.uint8) for x in arrays]
+        args = tuple(torch.from_numpy(x).view(torch.float8_e4m3fn) for x in stored)
+        model = _model(recipe, raw=True)
+        wanted = [ordered_fp8(*stored)]
+        row["seed"] = seed
+    else:
+        arrays = stored = _inputs(shape, batched, form)
+        args = tuple(torch.from_numpy(a.copy()) for a in arrays)
+        output_format = design.numerics["readouts"][exit_name]["output"]
+        output_bits = design.numerics["formats"][output_format]["bits"]
+        model = Witness(op, widened, form, signed_bounds(output_bits))
+        wanted = _expected(design, mapping, exit_name, form, arrays)
     stage = "eager"
     try:
         with torch.no_grad():
             result = model(*args)
         outputs = result if isinstance(result, tuple) else (result,)
-        wanted = _expected(design, mapping, exit_name, form, arrays)
         if not _exact([v.numpy() for v in outputs], wanted):
             return dict(row, status="different_numerics")
         row["eager_exact"] = True
@@ -129,6 +142,8 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         stage = "discovery"
         space = analyze_dispatch(design, converted.mlir_text, converted.original_aten_sites)
         report = space["candidates"]
+        if form == "ordered":
+            row["matrices"] = report.get("conditional_matrices", [])
     except (
         ValueError,
         RuntimeError,
@@ -147,7 +162,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     _write(folder / "placement.json", space)
     np.savez(
         folder / "tensors.npz",
-        **{f"arg{i}": v for i, v in enumerate(arrays)},
+        **{f"arg{i}": v for i, v in enumerate(stored)},
         **{f"out{i}": v for i, v in enumerate(wanted)},
     )
     row.update(
@@ -234,6 +249,21 @@ def _region_matches(row, form, exit_name):
     return False
 
 
+def _ordered_obligations(design, mapping):
+    """A single crossing tail exercises all axes unless an application already does."""
+    m, n, k = design.software["mappings"][mapping]["tile"]
+    needs_tail = True
+    for case in design.application["matmuls"]:
+        if case["mapping"] != mapping:
+            continue
+        shape = case["m"], case["k"], case["n"]
+        if all(size > tile and size % tile for size, tile in zip(shape, (m, k, n), strict=True)):
+            needs_tail = False
+        yield case["name"], shape, case["seed"]
+    if needs_tail:
+        yield "tail", (m + 1, k + 2, n + 3), 0
+
+
 def _mapping(root, design, name, operators, rows):
     spec = design.software["mappings"][name]
     bindings = design.software.get("readout_bindings", {}).get(name, {})
@@ -248,6 +278,20 @@ def _mapping(root, design, name, operators, rows):
             key for key in bindings if paths[key]["steps"] not in ([], SCALED)
         ],
     }
+    if ordered_matrix_recipe(design, name):
+        # A binary ATen mm does not specify per-step rounding. Probe the explicit recurrence.
+        output = spec["result"]["application"]["dtype"]
+        for geometry, shape, seed in _ordered_obligations(design, name):
+            index = len(rows)
+            row = _probe(root, design, name, "ordered-fp8", False, shape, False, "ordered", output, index, seed=seed)
+            row.update(source="obligation", geometry=geometry)
+            rows.append(row)
+            item = {"form": "ordered", "mapping": name, "exit": output, "geometry": geometry,
+                    "expect_match": True, "case": index,
+                    "sources": [f"sw.mappings.{name}", f"nums.reductions.{spec['reduction']}"]}
+            item["status"] = "satisfied" if satisfies(row, item) else "unmet"
+            result["obligations"].append(item)
+        return dict(result, status="probed")
     if not raw_exits or not bounded_signed_dot(design, name, spec["tile"][2]):
         return dict(result, status="no_generator_for_mapping")
     raw = raw_exits[0]
@@ -325,6 +369,12 @@ def _mapping(root, design, name, operators, rows):
 
 
 def satisfies(row, obligation):
+    if obligation["form"] == "ordered":
+        m, k, n = row["shape_mkn"]
+        return row["status"] == "checked" and any(
+            plan["mapping"] == obligation["mapping"] and plan["logical_mnk"] == [m, n, k] and plan["blocks"]
+            for plan in row["matrices"]
+        )
     actual = _region_matches(row, obligation["form"], obligation["exit"])
     raw_count = sum(
         r["exit"] == obligation["raw_exit"] and not r["parameters"].get("retain")
@@ -464,8 +514,8 @@ def generate_support(design, out, bundles=()):
             "torch": str(torch.__version__),
             "registry_overloads": len(inventory),
             "binary_functional_schemas": [str(op) for op in operators],
-            "domain": "CPU strided signed i8 inputs, direct or widened to i32, two tensor arguments, "
-            "default options, one i32 matrix or batched result, tile and one asymmetric tail",
+            "domain": "CPU binary registry calls on signed i8 inputs or explicit ordered FP8 products "
+            "with per-step BF16 rounding, as supported by the design",
             "mappings": mappings,
             "cases": rows,
         }

@@ -124,12 +124,12 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
 
     inputs = []
     support = {}
-    if any(m["grids"] for m in quant["mappings"].values()):
+    if any(m["grids"] or m["floating_recipe"] for m in quant["mappings"].values()):
         support = generate_support(design, root / "operators", bundles)
         for case in support["cases"]:
             if "directory" in case:
-                inputs.append((root / "operators" / case["directory"], {"kind": "pytorch",
-                               "overload": case["overload"], "form": case["form"], "mapping": case["mapping"]}))
+                origin = {key: case[key] for key in ("overload", "form", "mapping", "geometry") if key in case}
+                inputs.append((root / "operators" / case["directory"], {"kind": "pytorch", **origin}))
     for mapping, signature in virtual_tile_signatures(design).items():
         if signature.mnk[0] >= 2:
             inputs.append((_tile_case(design, root, mapping, signature), {"kind": "virtual_tile", "mapping": mapping}))
