@@ -173,6 +173,17 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     torch.export.save(exported, folder / "program.pt2")
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
+    if row.get("matrices"):
+        from merlin.testgen.support.virtual_dispatch import replay
+
+        search, selected, observed = replay(design, converted.mlir_text, stored)
+        if not _exact([observed], [golden]):
+            raise ValueError(f"{mapping}: selected virtual dispatch differs from the independent golden")
+        _write(folder / "dispatch-search.json", search)
+        _write(folder / "selected-plan.json", selected)
+        row["virtual_plan"] = "selected-plan.json"
+        space["virtual_dispatch"] = {"search": "dispatch-search.json", "plan": row["virtual_plan"],
+                                     "program_key": search["program_key"], "golden_exact": True}
     _write(folder / "placement.json", space)
     np.savez(
         folder / "tensors.npz",

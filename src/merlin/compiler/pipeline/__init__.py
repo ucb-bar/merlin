@@ -127,6 +127,15 @@ def load_plan(plan: dict[str, Any] | str | Path | None) -> dict[str, Any]:
             **({"why": plan["why"]} if "why" in plan else {})}
 
 
+def selected_plan(plan, searches):
+    """Pin the exact alternatives selected by automatic placement for each program."""
+    resolved = load_plan(plan)
+    placement = resolved["placement"]
+    selections = {search["program_key"]: search["selected"] for search in searches}
+    return {**resolved, "placement": {**placement, "automatic": {
+        **placement.get("automatic", {}), "selections": selections}}}
+
+
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -375,9 +384,7 @@ def write(lowered: list[Lowered], out: str | Path, plan: dict[str, Any] | str | 
     (out / "plan.json").write_text(json.dumps(resolved, indent=1) + "\n")
     replay_path = out / "selected-plan.json"
     if lowered and all(result.dispatch_search is not None for result in lowered):
-        selections = {result.dispatch_search["program_key"]: result.dispatch_search["selected"] for result in lowered}
-        replay = {**resolved, "placement": {**resolved["placement"], "automatic": {
-            **resolved["placement"].get("automatic", {}), "selections": selections}}}
+        replay = selected_plan(resolved, (result.dispatch_search for result in lowered))
         replay_path.write_text(json.dumps(replay, indent=1) + "\n")
         lines = ["# Dispatch selection", "", ("Each program links to its legal alternatives, representative comparisons, "
                  "selected cover and timing receipts. Use the selected plan to reproduce the emitted interface."), "",

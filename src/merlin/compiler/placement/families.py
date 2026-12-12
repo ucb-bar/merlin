@@ -92,18 +92,13 @@ def build_alternatives(ops, sites, menus, pairs, units):
     envelopes = {
         i: sorted({i} | {j for rs in menus[i].values() for r in rs for j in r["ops"]}) for i in sites
     }
-    # Group-only regions may span operations absent from every singleton menu.
-    for _, region in pairs:
-        if "roots" in region:
-            for root in region["roots"]:
-                envelopes[root] = sorted(set(envelopes[root]).union(region["ops"]))
     comparisons = {}
     rows = []
 
     def add(roots, unit, variant, region):
         covered = region["ops"] if region is not None else list(roots)
         if roots not in comparisons:
-            span = sorted({j for i in roots for j in envelopes[i]})
+            span = sorted({j for i in roots for j in envelopes[i]}.union(covered))
             comparisons[roots] = (span, context(span))
         envelope, comparison = comparisons[roots]
         ins, outs = boundary(covered)
@@ -116,7 +111,8 @@ def build_alternatives(ops, sites, menus, pairs, units):
         }
         if region is not None:
             signature.update(
-                {k: region[k] for k in ("mapping", "exit", "tile_storage", "fields") if k in region}
+                {k: region[k] for k in ("mapping", "exit", "tile_storage", "fields", "execution", "requirements")
+                 if k in region}
             )
             signature["parameters"] = {
                 k: True if k == "bias_argument" else v for k, v in region["parameters"].items()

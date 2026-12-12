@@ -53,14 +53,19 @@ def virtual_regions(design, module, inputs):
     block = ir.entry_function(module).body.block
     ops = list(block.ops)
     regions, refusals = [], []
-    for matrix in ordered_matrices(design, module):
+    matrices = ordered_matrices(design, module)
+    if not matrices:
+        matrices = ordered_matrices(design, module, product_only=True)
+        if matrices:
+            refusals.append({"reason": "the full epilogue lacks a compatible vector path or staging storage"})
+    for matrix in matrices:
         mapping = matrix["mapping"]
         m, n, _ = matrix["logical_mnk"]
         tm, tn, _ = matrix["tile_mnk"]
         stages = [("product", matrix["source_steps"][-1])]
         stages.extend((name, matrix[key]) for name, key in (("bias", "bias_op"), ("relu", "activation_op"))
                       if key in matrix)
-        reason = _inputs(matrix, inputs)
+        reason = _inputs(matrix, inputs if "bias_argument" in matrix else inputs[:2])
         if len(stages) > 1 and (m, n) != (tm, tn):
             reason = "vector dispatch replay requires one full output tile"
         if reason:
@@ -85,6 +90,7 @@ def virtual_regions(design, module, inputs):
                 for block_shape in matrix["blocks"] if start == 0 else [None]:
                     regions.append({
                         "execution": "virtual", "mapping": mapping, "exit": names[-1],
+                        "requirements": matrix["requirements"],
                         "roots": list(roots), "ops": sorted(i for group in segments[start:stop] for i in group),
                         "parameters": {"stages": list(names), "block": block_shape},
                         "matrix": matrix, "input_root": stages[start-1][1] if start else None,

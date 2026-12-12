@@ -67,7 +67,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
             )
             for s in result.sites
         ]
-        return Placement(updated, new_regions, new_shared, units)
+        return Placement(updated, new_regions, new_shared, units, execution=result.execution)
 
     if "selections" in auto and (benchmark is not None or key not in auto["selections"]):
         raise PlacementError("dispatch replay requires a matching pinned program and no benchmark runner")

@@ -74,6 +74,12 @@ def test_obligation(obligation, design):
             np.testing.assert_array_equal(tensors["out0"].view(np.uint32), golden, strict=True)
         actual, = evaluate(module, arrays)
         np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
+        if "virtual_plan" in case:
+            from merlin.testgen.support.virtual_dispatch import replay
+
+            search, _, observed = replay(design, (path / "program.mlir").read_text(), stored, path / case["virtual_plan"])
+            assert search["status"] == "replayed"
+            np.testing.assert_array_equal(observed.view(np.uint32), golden, strict=True)
         for vector in current.get("conditional_vectors", ()):
             if vector["operation"] == "add":
                 words = add_planes(*stored, vector["columns_per_register"])

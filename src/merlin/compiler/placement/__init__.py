@@ -58,12 +58,14 @@ class Placement:
     units: dict[str, str]  # unit -> design sha256
 
     search: dict[str, Any] | None = None
+    execution: str = "device"
 
     def record(self) -> dict[str, Any]:
         placed: dict[str, int] = {}
         for site in self.sites:
             placed[site.unit] = placed.get(site.unit, 0) + 1
         return {"schema": "merlin.placement", "units": self.units, "sites_by_placement": placed,
+                **({"execution": "virtual", "device_execution": "unverified"} if self.execution == "virtual" else {}),
                 "dispatches": len(self.regions),
                 "shared_operand_dispatches": sum("retain" in r or "row_stack" in r for r in self.shared),
                 **({"grouped_dispatches": self.shared} if self.shared else {}),
@@ -225,7 +227,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         covered.update(region["ops"])
         regions.append((unit, region, [sites[i].site for i in region["ops"] if i in sites]))
     units = {d.name: d.sha256 for d in designs}
-    result = Placement(list(sites.values()), regions, shared, units)
+    result = Placement(list(sites.values()), regions, shared, units, execution=execution)
     auto = plan["automatic"]
     if auto is None:
         return result

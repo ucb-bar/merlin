@@ -216,7 +216,7 @@ def _blocks(design, mapping, problem):
     return [[b.m, b.n] for b in dense_blocks(problem, resources)]
 
 
-def ordered_matrices(design, module):
+def ordered_matrices(design, module, *, product_only=False):
     """Recognize a complete ordered product followed by supported BF16 stages and exact widening."""
     block = ir.entry_function(module).body.block
     end = block.last_op
@@ -250,14 +250,17 @@ def ordered_matrices(design, module):
                 stages.append("relu")
                 epilogue["activation_op"] = positions[acc.owner]
                 acc = product
-            if stages:
+            if bias:
+                biased = acc
+                acc = _bias_input(biased, bias[0], (m, n))
+            if product_only:
+                epilogue.clear()
+            elif stages:
                 exit_name = "_".join(stages)
                 lane = bf16_vector_recipes(design, name).get(exit_name)
                 _require(lane is not None)
                 epilogue.update(epilogue=exit_name, instruction=lane["instruction"], dispatches=lane["dispatches"])
                 if bias:
-                    biased = acc
-                    acc = _bias_input(biased, bias[0], (m, n))
                     epilogue.update(bias_argument=bias[0].index, bias_op=positions[biased.owner],
                                     columns_per_register=lane["columns_per_register"])
                     requirements.extend(_bias_requirements(lane))
@@ -271,7 +274,7 @@ def ordered_matrices(design, module):
         except _Mismatch:
             continue
         tm, tn, tk = recipe["tile_mnk"]
-        blocks = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias=bool(bias)))
+        blocks = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="bias_op" in epilogue))
         if blocks:
             plans.append({"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
                           "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": blocks,
