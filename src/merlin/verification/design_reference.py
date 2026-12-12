@@ -5,14 +5,38 @@ from __future__ import annotations
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator
 
 
-def bf16_relu(values):
-    """Rectify finite BF16 values, returning exact FP32 readouts with positive zero."""
+def _finite_bf16(values):
     import numpy as np
 
     wide = values.astype(np.float32)
     if not np.isfinite(wide).all() or (wide.view(np.uint32) & 0xffff).any():
-        raise ValueError("ReLU reference requires finite, exactly representable BF16 values")
+        raise ValueError("expected finite, exactly representable BF16 values")
+    return wide
+
+
+def bf16_relu(values):
+    """Rectify finite BF16 values, returning exact FP32 readouts with positive zero."""
+    import numpy as np
+
+    wide = _finite_bf16(values)
     return np.where(wide > 0, wide, np.float32(0))
+
+
+def bf16_bias(values, bias):
+    """Add a BF16 column vector in binary32 and truncate to the BF16 significand.
+
+    The broadcast follows Tensor.add_bias at e7df771e8. The independent readout
+    uses the spacing of the result binade, including the subnormal grid.
+    """
+    import numpy as np
+
+    if values.ndim != 2 or bias.shape != (values.shape[1],):
+        raise ValueError("expected one BF16 bias per output column")
+    with np.errstate(over="raise"):
+        total = _finite_bf16(values) + _finite_bf16(bias)
+    _, exponent = np.frexp(total)
+    step = np.maximum(exponent - 8, -133)
+    return np.ldexp(np.trunc(np.ldexp(total, -step)), step)
 
 
 def ordered_fp8(lhs, rhs):

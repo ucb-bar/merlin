@@ -25,6 +25,21 @@ def test_ordered_fp8_reference_observes_rounding_order():
             ordered_fp8(lhs, rhs)
 
 
+def test_vector_bias_truncates_only_after_binary32_addition():
+    import numpy as np
+
+    from merlin.verification.design_reference import bf16_bias
+
+    # The first sum would round up under RNE. The second rounds to one in
+    # FP32 before narrowing. Direct truncation of the exact sum would differ.
+    values = np.array([[1., 1., -1., -0., 2**-126]], np.float32)
+    bias = np.array([3/512, -2**-26, 1., -0., -2**-133], np.float32)
+    expected = np.array([[0x3f80, 0x3f80, 0, 0x8000, 0x007f]], np.uint32)
+    np.testing.assert_array_equal(bf16_bias(values, bias).view(np.uint32), expected << 16)
+    with pytest.raises(ValueError, match="per output column"):
+        bf16_bias(values, bias[:, None])
+
+
 def test_raw_application_operands_cover_the_declared_domain():
     import numpy as np
 

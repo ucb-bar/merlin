@@ -345,7 +345,10 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
     if name in ("arith.extf", "arith.truncf"):
         return _cast_to(args[0], element)
     if name == "arith.bitcast":
-        raise LinalgNumpyError("arith.bitcast is not evaluated")
+        source = _elem(op.operands[0].type)
+        if {source, element} != {"f32", "i32"}:
+            raise LinalgNumpyError(f"unsupported arith.bitcast from {source} to {element}")
+        return np.asarray(args[0], dtype=storage_dtype(source)).view(storage_dtype(element))
     if name.startswith("math."):
         x = fl(args[0])
         with np.errstate(all="ignore"):
