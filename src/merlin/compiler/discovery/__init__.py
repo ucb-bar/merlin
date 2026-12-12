@@ -6,6 +6,7 @@ from .contraction import dispatch_candidates
 from .dispatch_proof import dispatch_evidence
 from .finite_dot import finite_dot_candidates
 from .finite_projection import finite_slice_plans
+from .finite_row_tiles import finite_row_tile_plans
 from .finite_rows import finite_row_plans
 from .padded_dot import padded_candidates
 from .readout_chain import readout_witness
@@ -35,6 +36,8 @@ def discover(design, text, *, limit=256, regions_only=False):
             report["conditional_row_plans"] = plans
         if slices := finite_slice_plans(module, finite):
             report["conditional_tile_slices"] = slices
+    if row_tiles := finite_row_tile_plans(design, module):
+        report["conditional_row_tiles"] = row_tiles
     report["proof_obligations"] = {
         "dispatch": dispatch_evidence(design, module, report),
         "readouts": [{"region": i, "witness": witness} for i, region in enumerate(report["regions"])

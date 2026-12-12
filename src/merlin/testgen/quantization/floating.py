@@ -23,7 +23,8 @@ def _model(recipe):
             x, w = a.float(), b.float()
             if not recipe["transpose_weights"]:
                 w = w.transpose(0, 1)
-            m, n, k = recipe["tile_mnk"]
+            m, k = x.shape
+            n = w.shape[0]
             acc = torch.zeros((m, n), dtype=torch.bfloat16)
             for i in range(k):
                 # A pair of four-significand-bit E4M3 operands has an exact BF16 product.

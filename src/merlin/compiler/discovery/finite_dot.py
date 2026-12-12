@@ -66,8 +66,8 @@ def _column(value, rows, k, column):
     return carrier
 
 
-def _match(result, recipe, positions):
-    m, n, k = recipe["tile_mnk"]
+def _match(result, recipe, positions, m):
+    _, n, k = recipe["tile_mnk"]
     # The row-major weight ABI in this recurrence has shape N x K before slicing.
     _require(recipe["transpose_weights"] and recipe["reduction_cadence"] == "per_step")
     dims = (m, n)
@@ -104,6 +104,30 @@ def _match(result, recipe, positions):
     return [positions[v.owner] for v in carriers], list(reversed(steps))
 
 
+def ordered_dot_witness(result, recipe, mapping, ops, positions, rows):
+    """Match one dense rowwise recurrence, retaining finite-domain obligations for the operands."""
+    try:
+        operands, steps = _match(result, recipe, positions, rows)
+    except _Mismatch:
+        return None
+    from .finite_operand import finite_operand_witness
+    carriers = [finite_operand_witness(ops[i].results[0], recipe, positions) for i in operands]
+    requirements = [
+        f"argument {c['source_argument']} has finite f32 elements" if c else
+        f"operation {op} produces admissible finite FP8 bytes"
+        for op, c in zip(operands, carriers, strict=True)]
+    requirements.append("the ordered binary32/BF16 step agrees with the declared finite accumulator")
+    return {
+        "rule": "ordered-finite-dot", "mapping": mapping, "root": positions[result.owner], "operand_ops": operands,
+        "source_steps": steps, "tile_mnk": recipe["tile_mnk"], "k": len(steps),
+        "recurrence": "c[0]=+0; c[i+1]=RNE_BF16(f32(c[i]) + f32(a[:,i]) * f32(w[:,i]))",
+        "quantizer_domain": {"operand": "E4M3FN", "exponent_range": recipe["exponent_range"],
+                             "exponent_zero": "signed_zero_only"},
+        "status": "conditional",
+        "operand_proofs": carriers, "requirements": requirements,
+    }
+
+
 def finite_dot_candidates(design, module):
     block = ir.entry_function(module).body.block
     ops = list(block.ops)
@@ -118,26 +142,9 @@ def finite_dot_candidates(design, module):
         if recipe is None:
             continue
         for root in roots:
-            try:
-                operands, steps = _match(root.results[0], recipe, positions)
-            except _Mismatch:
-                continue
-            from .finite_operand import finite_operand_witness
-            carriers = [finite_operand_witness(ops[i].results[0], recipe, positions) for i in operands]
-            requirements = [
-                f"argument {c['source_argument']} has finite f32 elements" if c else
-                f"operation {op} produces admissible finite FP8 bytes"
-                for op, c in zip(operands, carriers, strict=True)]
-            requirements.append("the ordered binary32/BF16 step agrees with the declared finite accumulator")
-            candidates.append({
-                "rule": "ordered-finite-dot", "mapping": mapping, "root": positions[root], "operand_ops": operands,
-                "source_steps": steps, "tile_mnk": recipe["tile_mnk"], "k": len(steps),
-                "recurrence": "c[0]=+0; c[i+1]=RNE_BF16(f32(c[i]) + f32(a[:,i]) * f32(w[:,i]))",
-                "quantizer_domain": {"operand": "E4M3FN", "exponent_range": recipe["exponent_range"],
-                                     "exponent_zero": "signed_zero_only"},
-                "status": "conditional",
-                "operand_proofs": carriers, "requirements": requirements,
-            })
+            witness = ordered_dot_witness(root.results[0], recipe, mapping, ops, positions, recipe["tile_mnk"][0])
+            if witness:
+                candidates.append(witness)
     return candidates
 
 
