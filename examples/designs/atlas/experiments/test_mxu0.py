@@ -167,7 +167,7 @@ def test_grade_captured_workloads(tmp_path):
     create_starter(repo)
     shutil.copyfile(Path(__file__).with_name("mxu0_standalone.py"), repo / "tools/mapping.py")
     suite = tmp_path / "workloads"
-    manifest = prepare(suite, seed=19, split=9)
+    manifest = prepare(suite, seed=19, split=9, tail_mnk=(7, 11, 17))
     result = grade(repo, suite, tmp_path / "grade", sandbox=False)
     assert result["checked_words"] == 4 * 1024 + 7 * 11
     tail = result["cases"]["tail"]

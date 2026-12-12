@@ -15,22 +15,51 @@ from merlin.oot.grading.probe import _jail
 from merlin.oot.repository.driver import run_command
 from merlin.oot.repository.manifest import load
 
-SUITE_CASES = ("basic", "tail", "rounding", "shared", "distinct")
 
-
-def suite_hashes(directory: Path) -> dict:
-    """Bind each expected workload to its source, export, numerical recipe and frozen tensors."""
+def suite_hashes(directory: Path, origins: dict) -> dict:
+    """Bind each manifest entry to its frozen source, recipe, tensors and projection."""
     files = ("program.pt2", "program.mlir", "recipe.json", "tensors.npz")
+    projections = {
+        "torchao_float": (),
+        "torchao_float_rows": ("rows.json",),
+        "torchao_float_tail": ("tail.json", "candidates.json"),
+        "torchao_float_row_tiles": ("row-tiles.json", "candidates.json"),
+    }
     cases = {}
-    for name in SUITE_CASES:
+    for name, origin in origins.items():
         folder = directory / name
-        names = list(files)
-        if name in ("shared", "distinct"):
-            names.append("rows.json")
-        if name == "tail" and (folder / "tail.json").is_file():
-            names.extend(("tail.json", "candidates.json"))
+        if not name or name in {".", ".."} or Path(name).name != name or folder.is_symlink():
+            raise ValueError(f"invalid suite case directory: {name}")
+        names = files + projections[origin["kind"]]
         cases[name] = {file: declarations.sha256(folder / file) for file in names}
     return cases
+
+
+def _suite_origins(suite, capsule, spec):
+    schema = suite.get("schema")
+    if schema in ("merlin.atlas.mxu0_suite.v1", "merlin.atlas.mxu0_suite.v2"):
+        # These legacy manifests had a fixed inventory and no per-case origins.
+        origins = {
+            "basic": {"kind": "torchao_float"},
+            "rounding": {"kind": "torchao_float"},
+            "tail": {"kind": "torchao_float_tail" if schema.endswith(".v2") else "torchao_float"},
+            "shared": {"kind": "torchao_float_rows", "shared_weights": True},
+            "distinct": {"kind": "torchao_float_rows", "shared_weights": False},
+        }
+    elif schema == "merlin.atlas.mxu0_suite.v3":
+        origins = suite.get("origins")
+    else:
+        raise ValueError("unrecognized Atlas suite schema")
+    if (not isinstance(origins, dict) or not origins or suite.get("design_sha256") != spec.sha256
+            or suite.get("cases") != suite_hashes(capsule, origins)):
+        raise ValueError("Atlas suite differs from its frozen workload manifest")
+    for name, origin in origins.items():
+        if origin["kind"] == "torchao_float_rows" and not schema.endswith(".v1"):
+            metadata = json.loads((capsule / name / "rows.json").read_text())
+            if (metadata.get("shared_weights") is not origin["shared_weights"] or metadata.get("seed") != suite.get("seed")
+                    or metadata.get("split") != suite.get("split")):
+                raise ValueError(f"{name} capsule differs from the suite seed, split or weight binding")
+    return origins
 
 
 def execute_tile(binary, dest, a, w, expected, design):
@@ -301,24 +330,13 @@ def grade(repo, capsule, out, sandbox):
     spec = load_design(spec_path)
     if (capsule / "suite.json").is_file():
         suite = json.loads((capsule / "suite.json").read_text())
-        if (suite.get("schema") not in ("merlin.atlas.mxu0_suite.v1", "merlin.atlas.mxu0_suite.v2")
-                or suite.get("design_sha256") != spec.sha256
-                or suite.get("cases") != suite_hashes(capsule)):
-            raise ValueError("Atlas suite differs from its frozen workload manifest")
-        if suite["schema"] == "merlin.atlas.mxu0_suite.v2":
-            if not (capsule / "tail/tail.json").is_file():
-                raise ValueError("Atlas suite needs a logical tail with compiled padding and crop")
-            for name, shared in (("shared", True), ("distinct", False)):
-                metadata = json.loads((capsule / name / "rows.json").read_text())
-                if (metadata.get("shared_weights") is not shared or metadata.get("seed") != suite.get("seed")
-                        or metadata.get("split") != suite.get("split")):
-                    raise ValueError(f"{name} capsule differs from the suite seed, split or weight binding")
+        origins = _suite_origins(suite, capsule, spec)
         out.mkdir(parents=True, exist_ok=False)
         cases = {}
-        for name in SUITE_CASES:
+        for name in origins:
             try:
                 cases[name] = _grade_case(repo, capsule / name, out / name, sandbox, design, spec,
-                                          require_host=suite["schema"] == "merlin.atlas.mxu0_suite.v2")
+                                          require_host=suite["schema"] != "merlin.atlas.mxu0_suite.v1")
             except ValueError as exc:
                 raise ValueError(f"{name}: {exc}") from exc
         return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values()),

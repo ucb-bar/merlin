@@ -27,9 +27,12 @@ def prepare(capsule, out, *, held_out=None):
     if held_out is not None:
         held_out = held_out.resolve()
         public, final = (json.loads((path / "suite.json").read_text()) for path in (capsule, held_out))
+        # Rounding witnesses are fixed by the numerical contract, independent of the seed.
+        origins = public.get("origins", {"rounding": {"boundary": "rounding"}})
         if (public["design_sha256"] != final["design_sha256"] or public["seed"] == final["seed"]
+                or public["cases"].keys() != final["cases"].keys() or public.get("origins") != final.get("origins")
                 or any(public["cases"][name]["tensors.npz"] == final["cases"][name]["tensors.npz"]
-                       for name in ("basic", "tail", "shared", "distinct"))):
+                       for name in public["cases"] if not origins.get(name, {}).get("boundary"))):
             raise ValueError("held-out grading needs a second input seed for the same Atlas design")
         sources.append(held_out)
     tiers = [

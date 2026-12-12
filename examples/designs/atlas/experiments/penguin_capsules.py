@@ -15,30 +15,12 @@ from merlin.contracts import load_design
 from merlin.contracts.dialects.tile_runner import load_tile_dialect
 from merlin.oot.engines import declarations
 from merlin.oot.grading.atlas_capsule import execute_row_plan, execute_tile
+from merlin.testgen.capsules.floating import capture_finite_cases
 from merlin.testgen.eqsat import generate
-from merlin.testgen.quantization.floating import capture
 
 DESIGN = Path(__file__).resolve().parents[1]
 MAPPING = "mxu0_matmul"
 TAIL_MNK = (7, 11, 17)
-
-
-def cases(seed=27, *, pad_tail=True):
-    yield "basic", None
-    # Exact small integers give this logical tail a simple unpadded reference.
-    rng = np.random.default_rng(seed)
-    m, n, k = TAIL_MNK
-    a = rng.integers(-2, 3, size=(m, k)).astype(np.float32)
-    w = rng.integers(-2, 3, size=(k, n)).astype(np.float32)
-    if pad_tail:
-        a = np.pad(a, ((0, 32 - m), (0, 32 - k)))
-        w = np.pad(w, ((0, 32 - k), (0, 32 - n)))
-    yield "tail", (a, w)
-    a, w = np.zeros((2, 32, 32), np.float32)
-    a[0, :3] = 16
-    w[:3, 0] = [16, 0.0625, -16]  # products 256, 1, -256
-    w[:3, 1] = [16, -16, 0.0625]  # products 256, -256, 1
-    yield "rounding", (a, w)
 
 
 def check_boundary(name, logical, words):
@@ -61,7 +43,8 @@ def run_rows(tile, program, args, binary, folder):
 
 def fusion(design, capsule, binary, out, a, w):
     out.mkdir()
-    other = np.frombuffer(a, np.uint8).reshape(32, 32)[::-1, ::-1].tobytes()
+    m, n, k = design.software["mappings"][MAPPING]["tile"]
+    other = np.frombuffer(a, np.uint8).reshape(m, k)[::-1, ::-1].tobytes()
     for name, raw in zip(("a0.bin", "a1.bin", "weight.bin"), (a, other, w), strict=True):
         (out / name).write_bytes(raw)
     rows = out / "rows"
@@ -71,8 +54,8 @@ def fusion(design, capsule, binary, out, a, w):
 
     tile, ctx = row_dialect(capsule)
 
-    # Original source returns the last 16 rows of A0.W and the first 16 of A1.W.
-    expected = golden(a, w)[1024:] + golden(other, w)[:1024]
+    split_bytes = (m - m // 2) * n * np.dtype("<u2").itemsize
+    expected = golden(a, w)[split_bytes:] + golden(other, w)[:split_bytes]
     result = {}
     for name, count in zip(("two-tiles", "row-packed"), candidates["alternatives"], strict=True):
         folder = out / name
@@ -92,10 +75,11 @@ def study(atlas_bin, out):
     design = load_design(DESIGN / "spec")
     out.mkdir(parents=True, exist_ok=False)
     results = {}
-    for name, logical in cases():
-        case = out / name
-        capsule = case / "capsule"
-        capture(design, MAPPING, capsule, logical_inputs=logical)
+    folders = {name: out / name / "capsule" for name in ("basic", "tail", "rounding")}
+    cases = capture_finite_cases(design, MAPPING, folders, seed=27, tail_mnk=TAIL_MNK, pad_tail=True)
+    for name in cases:
+        capsule = folders[name]
+        case = capsule.parent
         machine = case / "machine"
         _, _, instructions, stages = lower_tile(design, capsule, machine, atlas_bin, pipeline=["--atlas-compile"])
         binary = machine / "program.bin"
@@ -105,8 +89,8 @@ def study(atlas_bin, out):
             actual, report = execute_tile(binary, case / "penguin", a, w, golden(a, w), DESIGN)
             if actual != data["result_bf16"].astype("<u2").tobytes():
                 raise ValueError(f"{name}: machine result differs from captured framework result")
-        words = np.frombuffer(actual, "<u2").reshape(32, 32)
-        check_boundary(name, logical, words)
+            words = np.frombuffer(actual, "<u2").reshape(data["result_bf16"].shape)
+            check_boundary(name, (data["lhs"], data["rhs"].T), words)
         results[name] = report | {"stages": stages, "source_sha256": declarations.sha256(capsule / "program.mlir")}
         if name == "basic":
             results["fusion"] = fusion(design, capsule, binary, out / "fusion", a, w)
