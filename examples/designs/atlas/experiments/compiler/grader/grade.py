@@ -1,0 +1,143 @@
+"""Functional gate for one MXU0 product, adapted from the Atlas grader at 0b5fd11dd."""
+
+import json
+import os
+import secrets
+import sys
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from merlin.contracts import load_design
+from merlin.contracts.dialects.machine import encode_word_stream
+from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+from merlin.oot import engines
+from merlin.oot.engines import declarations
+from merlin.oot.grading import probe
+from merlin.oot.repository.driver import run_command
+from merlin.oot.repository.manifest import ENCODED_ISA, load
+from merlin.testgen.quantization.floating import ordered_inputs
+from merlin.verification.design_reference import ordered_fp8
+
+ROOT = Path(__file__).resolve().parents[1]
+MAPPING = "mxu0_matmul"
+ABI = "atlas.mxu0.dram"
+A_BASE, W_BASE, C_BASE = 0x90000000, 0x90000800, 0x90001000
+PUBLIC_SEED = 0
+
+
+def operands(design, seed):
+    """Return logical A[M,K] and B[K,N] as wire bytes for the single-tile ABI."""
+    recipe = ordered_matrix_recipe(design, MAPPING)
+    if not recipe or recipe["tile_mnk"] != [32, 32, 32]:
+        raise ValueError(f"{ABI} requires one transposed-weight 32x32 ordered FP8 tile")
+    m, n, k = recipe["tile_mnk"]
+    a, b = ordered_inputs((m, k, n), recipe, seed)
+    return a.view(np.uint8), b.view(np.uint8)
+
+
+def verified_image(design, build, record):
+    """Bind the checked manifest record to an independently encoded physical program."""
+    if record.get("abi") != ABI:
+        raise ValueError(f"expected device ABI {ABI}")
+    image = build / record["artifact"]
+    size = image.stat().st_size
+    if not 0 < size <= design.software["configuration"]["imem_bytes"] or size % 4:
+        raise ValueError("device image must be word aligned and fit in instruction memory")
+    stage = build / record["stages"][-1]["ir"]
+    encoded = encode_word_stream(design, stage.read_text())
+    if image.read_bytes() != encoded:
+        raise ValueError("device image differs from the trusted encoding of the ISA stage")
+    return encoded
+
+
+def execute(design, image, directory, seed):
+    """Run a fixed image with new inputs and compare the entire guarded output in DRAM."""
+    a, b = operands(design, seed)
+    words = (ordered_fp8(a, b).view(np.uint32) >> 16).astype("<u2")
+    line = design.software["configuration"]["vmem_line_bytes"]
+    # Each matrix register holds one half of every row of the BF16 result.
+    lanes = line // words.itemsize
+    physical = words.reshape(len(a), -1, lanes).transpose(1, 0, 2).tobytes()
+    guard = b"\xa5" * line
+    expected = guard + physical + guard
+    start = C_BASE - line
+    directory.mkdir()
+    (directory / "a.bin").write_bytes(a.tobytes())
+    (directory / "w.bin").write_bytes(b.T.tobytes())
+    (directory / "expected.bin").write_bytes(expected)
+    # No valid result on the finite domain can equal a BF16 NaN.
+    (directory / "initial.bin").write_bytes(guard + b"\xff\x7f" * words.size + guard)
+    option = declarations.option(ROOT / "sims", "penguin-functional")
+    args = [*option.run["args"], "--dram", f"a.bin@{A_BASE:#x}", "--dram", f"w.bin@{W_BASE:#x}",
+            "--dram", f"initial.bin@{start:#x}", "--dump-dram", f"actual.bin@{start:#x}:{len(expected)}"]
+    outputs = [{"actual": "actual.bin", "expected": "expected.bin"}]
+    engine = engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
+    declarations.check(engine, None)
+    outcome = engines.Outcome(MAPPING, "matmul", {"m": len(a), "n": len(b.T), "k": len(b)}, False)
+    with engine.hold():
+        engine.execute(None, [engines.Job(image, directory, design.name, outcome)], timeout_s=30)
+    if not outcome.passed:
+        raise ValueError(outcome.detail)
+    if outcome.profile["simulator"]["utilization"].get("Matrix0", 0) <= 0:
+        raise ValueError("Penguin recorded no MXU0 activity")
+    return words.size
+
+
+def grade_image(design, encoded):
+    """Choose the challenge only after freezing the image. Neither run invokes candidate code."""
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        image = root / "program.bin"
+        image.write_bytes(encoded)
+        public = execute(design, image, root / "public", PUBLIC_SEED)
+        held_out = execute(design, image, root / "held-out", secrets.randbits(63) + 1)
+        return {"image_sha256": declarations.sha256(image), "public_words": public, "held_out_words": held_out}
+
+
+def grade(repo):
+    design = load_design(ROOT / "spec")
+    manifest = load(repo)
+    if manifest.target != design.name or manifest.output != ENCODED_ISA or manifest.chain != ["input", "tile", "isa"]:
+        raise ValueError("expected an Atlas input to tile to encoded ISA compiler")
+    # Refuse to invoke candidate code unless the grading sandbox hides this directory.
+    check = """import sys
+try:
+    open(sys.argv[1], "rb")
+except PermissionError:
+    sys.exit(0)
+sys.exit("grader readable")
+"""
+    command = ("{python}", "-I", "-c", check, str(Path(__file__).resolve()))
+    try:
+        jail = probe._jail(())
+    except RuntimeError as exc:
+        raise declarations.ToolsMissing(str(exc)) from exc
+    if error := run_command(command, repo, {}, 20, jail):
+        raise declarations.ToolsMissing(f"compiler sandbox unavailable: {error}")
+    with TemporaryDirectory() as scratch:
+        build = Path(scratch) / "build"
+        record = probe.compile(repo, ROOT / "public/program.mlir", build, timeout_s=90, sandbox=True)
+        encoded = verified_image(design, build, record)
+    return grade_image(design, encoded)
+
+
+def main():
+    metrics = {}
+    try:
+        metrics = grade(Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve())
+        passed, detail = True, "One MXU0 image passed public and fresh held-out Penguin executions"
+    except declarations.ToolsMissing as exc:
+        print(f"grader setup failed: {exc}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
+        passed, detail = False, str(exc)
+    print(json.dumps({"passed": passed, "summary": detail, "metrics": metrics,
+                      "checks": [{"name": "mxu0", "passed": passed, "detail": detail}]}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
