@@ -197,21 +197,24 @@ def bf16_vector_recipes(design, mapping=None):
             continue
         op = lane["instruction"]
         reads, writes = ports(op, "read"), ports(op, "write")
-        if len(reads) != arity or len(writes) != 1:
+        if len(reads) != arity or len(writes) != 1 or len({r["field"] for r in reads}) != arity:
             continue
         file, span = writes[0]["register_file"], writes[0]["span"]
         fields = {field["name"]: field for field in modes[op]["operands"]}
-        if any(r["register_file"] != file or r["span"] != span or fields[r["field"]]["step"] != span
+        if any(r["register_file"] != file or r["span"] != span or r["field"] not in fields
+               or fields[r["field"]].get("step", 1) != span or fields[r["field"]]["width"] != r["width"]
                for r in reads + writes):
             continue
         load = connects(lane["load"], "write", file, 1)
         if not connects(lane["store"], "read", file, 1):
             continue
         # The second input is a full tiled operand. Both source groups must be addressable.
-        if stage == "bias" and (not load or lane.get("columns_per_register", 0) * span != lane["tile"][1]
-                                or lane.get("register_count", 0) < arity * span
-                                or any(1 << r["width"] < arity * span for r in reads)):
-            continue
+        if stage == "bias":
+            columns, count = lane.get("columns_per_register"), lane.get("register_count")
+            if (not load or type(columns) is not int or columns * span != lane["tile"][1]
+                    or type(count) is not int or count < arity * span
+                    or any(1 << r["width"] < arity * span for r in reads)):
+                continue
         choices = []
         if mapping is not None:
             spec = design.software["mappings"][mapping]

@@ -37,7 +37,8 @@ def test_bf16_add_needs_two_aligned_inputs_and_truncating_readout():
     field = next(f for f in instruction["operands"] if f["name"] == rhs["field"])
     assert set(bf16_vector_recipes(design, "mxu0_matmul")) == {"bias", "relu", "bias_relu"}
     for record, key, bad in ((add, "readout", "rne"), (add, "register_count", 2),
-                             (rhs, "span", 1), (field, "step", 1)):
+                             (add, "columns_per_register", 8), (rhs, "span", 1), (rhs, "field", "lhs"),
+                             (field, "step", 1), (field, "width", 1)):
         original = record[key]
         record[key] = bad
         assert set(bf16_vector_recipes(design, "mxu0_matmul")) == {"relu"}

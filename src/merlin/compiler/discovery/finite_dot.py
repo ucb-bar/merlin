@@ -233,19 +233,21 @@ def ordered_matrices(design, module):
             _dense(lhs, (m, k), recipe["operand_dtype"])
             _dense(rhs, (k, n), recipe["operand_dtype"])
             acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
+            stages = ["bias"] if bias else []
             epilogue = {}
             requirements = []
             if (product := _relu_input(acc)) is not None:
                 # From +0, E4M3 products are multiples of 2^-18. Cancellation gives
                 # +0 and a nonzero sum cannot underflow BF16 to -0.
                 _require(product.has_one_use())
+                stages.append("relu")
                 epilogue["activation_op"] = positions[acc.owner]
                 acc = product
-            if bias or epilogue:
-                stages = ("bias_relu" if epilogue else "bias") if bias else "relu"
-                lane = bf16_vector_recipes(design, name).get(stages)
+            if stages:
+                exit_name = "_".join(stages)
+                lane = bf16_vector_recipes(design, name).get(exit_name)
                 _require(lane is not None)
-                epilogue.update(epilogue=stages, instruction=lane["instruction"], dispatches=lane["dispatches"])
+                epilogue.update(epilogue=exit_name, instruction=lane["instruction"], dispatches=lane["dispatches"])
                 if bias:
                     biased = acc
                     acc = _bias_input(biased, bias[0], (m, n))

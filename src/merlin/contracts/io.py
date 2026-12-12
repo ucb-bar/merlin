@@ -79,7 +79,7 @@ def load_design(directory: str | Path) -> Design:
                     elif statement.level == 1 and statement.module in source:
                         imported = module(statement.module)
                     else:
-                        raise ValueError("design imports must name merlin.contracts, a design view or config")
+                        raise ValueError("design imports must name merlin.contracts, a design view, config or vector")
                     for alias in statement.names:
                         if alias.name not in imported or alias.asname or alias.name in env:
                             raise ValueError("unknown, aliased or duplicate declaration import")
