@@ -65,6 +65,19 @@ def _quantized_bytes(array, recipe):
     return np.where(bits & 0x78 == 0, bits & 0x80, bits).astype(np.uint8)
 
 
+def check_bf16_result(exported, module, inputs, expected):
+    """Verify one BF16 output from both the PyTorch export and its imported MLIR."""
+    import numpy as np
+    import torch
+    from merlin.verification.reference import evaluate
+
+    args = tuple(torch.from_numpy(array) for array in inputs)
+    framework = exported.module()(*args).view(torch.uint16).numpy()
+    (interpreted,) = evaluate(module, inputs)
+    np.testing.assert_array_equal(framework, expected, strict=True)
+    np.testing.assert_array_equal(interpreted.view(np.uint16), expected, strict=True)
+
+
 def replay(directory):
     """Compare framework, executed frontend IR and generated virtual tile against stored bytes."""
     import numpy as np

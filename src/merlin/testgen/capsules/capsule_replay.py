@@ -149,6 +149,14 @@ def test_captured_row_dispatches(case):
     replay_rows(ROOT / case["directory"])
 
 
+@pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "torchao_float_tail"],
+                         ids=lambda c: c["directory"] if isinstance(c, dict) else None)
+def test_logical_floating_tail(case):
+    from merlin.testgen.quantization.tail import replay_tail
+
+    replay_tail(ROOT / case["directory"])
+
+
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "workload_section"],
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_application_section(case):

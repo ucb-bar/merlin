@@ -143,6 +143,15 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
             capture(design, mapping, folder)
             inputs.append((folder, {"kind": "torchao_float", "mapping": mapping}))
             recipe = numerical["floating_recipe"]
+            if recipe["transpose_weights"] and min(recipe["tile_mnk"]) > 1:
+                from merlin.testgen.quantization.floating import _inputs
+                from merlin.testgen.quantization.tail import capture_tail
+
+                a, w = _inputs(recipe)
+                tail = root / "tails" / mapping
+                # Truncate M and K by one and N by half to distinguish the two output axes.
+                capture_tail(design, mapping, tail, a[:-1, :-1], w[:len(w) // 2, :-1].T)
+                inputs.append((tail, {"kind": "torchao_float_tail", "mapping": mapping}))
             if recipe["transpose_weights"] and recipe["tile_mnk"][0] >= 2:
                 for shared, name in ((True, "shared"), (False, "distinct")):
                     rows = root / "rows" / mapping / name

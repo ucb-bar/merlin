@@ -10,7 +10,12 @@ from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.contracts.model import Design
 from merlin.contracts.numerics.recipes import floating_recipe
-from merlin.testgen.quantization.floating import _inputs, _model, _quantized_bytes
+from merlin.testgen.quantization.floating import (
+    _inputs,
+    _model,
+    _quantized_bytes,
+    check_bf16_result,
+)
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 
 
@@ -41,18 +46,6 @@ def row_golden(fp8: list[np.ndarray], split: int) -> np.ndarray:
     first = ordered_bf16_words(fp8[0], fp8[2])
     second = ordered_bf16_words(fp8[1], fp8[-1])
     return np.concatenate((first[-split:], second[: len(second) - split]))
-
-
-def _check_outputs(exported, module, inputs, expected):
-    import torch
-
-    from merlin.verification.reference import evaluate
-
-    args = tuple(torch.from_numpy(array) for array in inputs)
-    framework = exported.module()(*args).view(torch.uint16).numpy()
-    (interpreted,) = evaluate(module, inputs)
-    np.testing.assert_array_equal(framework, expected, strict=True)
-    np.testing.assert_array_equal(interpreted.view(np.uint16), expected, strict=True)
 
 
 def _write_choices(design, plan, folder, fp8, golden):
@@ -147,7 +140,7 @@ def capture_rows(
         raise ValueError(
             "distinct weights must distinguish the illegal shared-weight result"
         )
-    _check_outputs(exported, converted.module, inputs, golden)
+    check_bf16_result(exported, converted.module, inputs, golden)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as scratch:
@@ -236,4 +229,4 @@ def replay_rows(directory: Path) -> None:
         raise ValueError(
             "saved PyTorch export differs from the recorded model2MLIR program"
         )
-    _check_outputs(exported, converted.module, inputs, expected)
+    check_bf16_result(exported, converted.module, inputs, expected)

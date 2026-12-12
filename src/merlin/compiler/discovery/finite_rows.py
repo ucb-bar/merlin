@@ -1,28 +1,14 @@
 """Project returned row slices of two conditional finite dots onto their actual FP8 operands."""
 
 from xdsl.dialects import builtin, func, tensor
-from xdsl.dialects.linalg.ops import GenericOp, TransposeOp, YieldOp
-from xdsl.ir import Block, Operation, Region
-from xdsl.rewriter import Rewriter
-from xdsl.traits import get_effects
+from xdsl.ir import Block, Region
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.normalize.canonical import eliminate_dead
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.model import Design
 
+from .finite_projection import pure_tensor_op
 from .tile_rows import row_candidates, selected_product_rows
-
-
-def _pure_tensor_op(op: Operation) -> bool:
-    if isinstance(op, (GenericOp, TransposeOp)):
-        return all(
-            isinstance(v.type, builtin.TensorType) for v in (*op.operands, *op.results)
-        ) and all(
-            isinstance(child, YieldOp) or get_effects(child) == set()
-            for child in op.body.block.ops
-        )
-    return get_effects(op) == set()
 
 
 def _project(operation_name, ops, witnesses, concat):
@@ -55,19 +41,6 @@ def _project(operation_name, ops, witnesses, concat):
     return projected, carriers
 
 
-def operand_program(module: builtin.ModuleOp, plan: dict) -> builtin.ModuleOp:
-    """Extract the actual quantizers feeding a discovered row plan, in its tile ABI order."""
-    projected = module.clone()
-    function = ir.entry_function(projected)
-    ops = list(function.body.block.ops)
-    operands = [ops[i].results[0] for i in plan["operand_ops"]]
-    Rewriter.replace_op(ops[-1], func.ReturnOp(*operands))
-    function.update_function_type()
-    eliminate_dead(function)
-    projected.verify()
-    return projected
-
-
 def finite_row_plans(
     design: Design, module: builtin.ModuleOp, candidates: list[dict]
 ) -> list[dict]:
@@ -81,7 +54,7 @@ def finite_row_plans(
         return []
     concat = ret.operands[0].owner
     if not isinstance(concat, tensor.ConcatOp) or not all(
-        _pure_tensor_op(op) for op in ops[:-1]
+        pure_tensor_op(op) for op in ops[:-1]
     ):
         return []
     plans = []
