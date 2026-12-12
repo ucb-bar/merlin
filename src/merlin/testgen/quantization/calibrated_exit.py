@@ -7,22 +7,22 @@ from pathlib import Path
 import numpy as np
 
 from merlin.api import prepare
-from merlin.common.digest import canonical_sha256, sha256_bytes, sha256_file, write_pretty_json
+from merlin.common.digest import (
+    canonical_sha256,
+    sha256_bytes,
+    sha256_file,
+    write_pretty_json,
+)
 from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.materialize import outline, stamp
 from merlin.verification import reference
-from merlin.verification.numerical import load_program
+from merlin.verification.numerical import load_program, require_exact
 
 
 def _require(condition, message):
     if not condition:
         raise ValueError(message)
-
-
-def _exact(a, b, role):
-    _require(a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes(),
-             f"{role} differs from the capture")
 
 
 def _scalar(value):
@@ -107,13 +107,13 @@ def _export_kernel(inputs, multiplier, bounds, expected, design, mapping, direct
 
     model = CalibratedExit().eval()
     args = tuple(torch.from_numpy(a.copy()) for a in inputs)
-    _exact(model(*args).numpy(), expected, "narrowed PyTorch result")
+    require_exact(model(*args).numpy(), expected, "narrowed PyTorch result differs from the capture")
     exported = torch.export.export(model, args)
     converted = convert(exported, args)
     converted.module.verify()
     _require(not converted.opaque_calls, "model2MLIR produced an opaque call")
     lowered, = reference.evaluate(converted.module, inputs)
-    _exact(lowered, expected, "model2MLIR result")
+    require_exact(lowered, expected, "model2MLIR result differs from the capture")
     module = ir.parse(converted.mlir_text)
     report = discover(design, module)
     function = ir.entry_function(module)
@@ -127,7 +127,7 @@ def _export_kernel(inputs, multiplier, bounds, expected, design, mapping, direct
     stamp(module, function.sym_name.data, {design.name: design.sha256})
     module.verify()
     device, = reference.evaluate(module, inputs)
-    _exact(device, expected, "outlined interface result")
+    require_exact(device, expected, "outlined interface result differs from the capture")
 
     directory.mkdir(parents=True, exist_ok=False)
     torch.export.save(exported, directory / "program.pt2")
@@ -186,12 +186,12 @@ def generate_calibrated_exit(design, mapping, profile_dir, workload_dir, destina
     s_acc, bias = _grid(source_args[roles["scale"]], source_args[roles["bias"]])
     _require(input_zero == 0 and np.isfinite(input_scale) and input_scale > 0, "expected symmetric input")
     held_input, = program.inputs
-    _exact(held_input.detach().numpy(), source_args[roles["input"]], "held-out workload input")
+    require_exact(held_input.detach().numpy(), source_args[roles["input"]], "held-out workload input differs from the capture")
     source, lhs, rhs = _evaluate(module, source_args, dot)
     conversion, = data.int8_conversions or ()
-    _exact(lhs, conversion, "activation conversion")
-    _exact(rhs, source_args[roles["weight"]].T, "transposed frozen weight")
-    _exact(source, data.goldens[0], "frozen phase floating output")
+    require_exact(lhs, conversion, "activation conversion differs from the capture")
+    require_exact(rhs, source_args[roles["weight"]].T, "transposed frozen weight differs from the capture")
+    require_exact(source, data.goldens[0], "frozen phase floating output differs from the capture")
 
     observer_name = recipe["activation"]["observer"]
     observer_cls = {"minmax": MinMaxObserver, "histogram": HistogramObserver}[observer_name]
@@ -218,10 +218,10 @@ def generate_calibrated_exit(design, mapping, profile_dir, workload_dir, destina
         wide = activation.astype(np.int64) @ rhs.astype(np.int64) + bias
         _require(np.all(np.abs(wide) <= 2**24), "accumulator and bias cannot be exactly cast to float")
         floating = np.maximum(wide, 0).astype(np.float32) * np.float32(s_acc)
-        _exact(floating, result, "float reconstruction")
+        require_exact(floating, result, "float reconstruction differs from the capture")
         expected = torch.quantize_per_tensor(torch.from_numpy(result.copy()), output_scale, 0, torch.qint8).int_repr().numpy()
         narrowed = np.rint(np.maximum(wide, 0).astype(np.float32) * np.float32(multiplier)).clip(lower, upper).astype(np.int8)
-        _exact(narrowed, expected, "calibrated output grid")
+        require_exact(narrowed, expected, "calibrated output grid differs from the capture")
         sample_rows.append({"input_sha256": sha256_bytes(sample.numpy().tobytes()),
                             "float_output_sha256": sha256_bytes(result.tobytes()),
                             "int8_output_sha256": sha256_bytes(expected.tobytes()), "elements": result.size})

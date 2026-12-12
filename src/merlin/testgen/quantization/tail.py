@@ -15,6 +15,7 @@ from merlin.testgen.quantization.floating import (
     _quantized_bytes,
     check_bf16_result,
 )
+from merlin.verification.numerical import require_exact
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 
 
@@ -42,21 +43,21 @@ def read_tail(
                 )
         a, w = (_quantized_bytes(value, recipe) for value in inputs)
         golden = ordered_bf16_words(a, w)
-        if tensors["result_bf16"].dtype != np.uint16 or not np.array_equal(
-            tensors["result_bf16"], golden
-        ):
-            raise ValueError("saved tail output differs from the unpadded reference")
+        require_exact(
+            tensors["result_bf16"],
+            golden,
+            "saved tail output differs from the unpadded reference",
+        )
         padded = [
             np.pad(a, ((0, tm - m), (0, tk - k))),
             np.pad(w, ((0, tn - n), (0, tk - k))),
         ]
         for name, value in zip(("lhs_fp8", "rhs_fp8"), padded, strict=True):
-            if tensors[name].dtype != np.uint8 or not np.array_equal(
-                tensors[name], value
-            ):
-                raise ValueError(
-                    f"{name} differs from the independent zero-padded tile"
-                )
+            require_exact(
+                tensors[name],
+                value,
+                f"{name} differs from the independent zero-padded tile",
+            )
     return inputs, padded, golden
 
 

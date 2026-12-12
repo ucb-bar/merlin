@@ -86,6 +86,7 @@ def read_tile_inputs(path: Path, recipe: dict):
     """Verify saved FP8 carriers and BF16 output against independent references before execution."""
     import numpy as np
 
+    from merlin.verification.numerical import require_exact
     from merlin.verification.ordered_fp8 import ordered_bf16_words
 
     m, n, k = recipe["tile_mnk"]
@@ -102,10 +103,10 @@ def read_tile_inputs(path: Path, recipe: dict):
         for value, encoded in zip(inputs, (a, w), strict=True):
             if value.shape != encoded.shape or value.dtype != np.float32 or not np.isfinite(value).all():
                 raise ValueError(f"{path.name}: expected a matching finite f32 operand")
-            if not np.array_equal(_quantized_bytes(value, recipe), encoded):
-                raise ValueError(f"{path.name}: saved FP8 bytes differ from the original input")
-    if not np.array_equal(ordered_bf16_words(a, w if recipe["transpose_weights"] else w.T), result):
-        raise ValueError(f"{path.name}: saved BF16 output differs from the independent ordered product")
+            require_exact(encoded, _quantized_bytes(value, recipe),
+                          f"{path.name}: saved FP8 bytes differ from the original input")
+    expected = ordered_bf16_words(a, w if recipe["transpose_weights"] else w.T)
+    require_exact(result, expected, f"{path.name}: saved BF16 output differs from the independent ordered product")
     return inputs, (a, w, result)
 
 

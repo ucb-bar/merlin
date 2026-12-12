@@ -15,6 +15,7 @@ from merlin.contracts.dialects.virtual import virtual_files
 from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.testgen.capture import capture_program, reimport_program
 from merlin.testgen.eqsat.rows import evaluate_rows
+from merlin.verification.numerical import require_exact
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 from merlin.verification.reference import evaluate
 
@@ -61,12 +62,11 @@ def read_row_tiles(directory: Path, recipe: dict):
             )
         fp8 = [_quantized_bytes(v, recipe) for v in (lhs, rhs)]
         expected = ordered_bf16_words(*fp8)
-        if tensors["result_bf16"].dtype != np.uint16 or not np.array_equal(
-            tensors["result_bf16"], expected
-        ):
-            raise ValueError(
-                "saved row-tile output differs from the unblocked reference"
-            )
+        require_exact(
+            tensors["result_bf16"],
+            expected,
+            "saved row-tile output differs from the unblocked reference",
+        )
     return inputs, fp8, expected
 
 

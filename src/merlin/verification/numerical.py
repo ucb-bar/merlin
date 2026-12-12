@@ -73,6 +73,16 @@ def read_npz(path: Path) -> dict[str, np.ndarray]:
         return {key: data[key] for key in data.files}
 
 
+def require_exact(actual: np.ndarray, expected: np.ndarray, message: str) -> None:
+    """Raise on a changed tensor signature or encoding, including the sign of zero."""
+    if actual.shape != expected.shape or actual.dtype != expected.dtype:
+        raise ValueError(f"{message}: got {actual.dtype}{actual.shape}, expected {expected.dtype}{expected.shape}")
+    left = np.ascontiguousarray(actual).view(np.uint8)
+    right = np.ascontiguousarray(expected).view(np.uint8)
+    if not np.array_equal(left, right):
+        raise ValueError(f"{message}: {np.count_nonzero(left != right)} bytes differ")
+
+
 def load_arguments(program) -> list[np.ndarray]:
     """Read argument values in the order of an admitted frontend program."""
     files, values = {}, []
@@ -317,8 +327,11 @@ def anchored_check(prepared_text: str, data: ProgramData, policy: FloatPolicy) -
             "flipped": flipped[:20], "outputs": rows}
 
 
+_DEFAULT_POLICY = FloatPolicy()
+
+
 def verify_program(bundle_dir: str | Path, program: str, received_text: str, prepared_text: str, *,
-                   policy: FloatPolicy = FloatPolicy()) -> dict[str, Any]:
+                   policy: FloatPolicy = _DEFAULT_POLICY) -> dict[str, Any]:
     data = load_program(bundle_dir, program)
     report: dict[str, Any] = {"program": program, "policy": asdict(policy)}
     if received_text == prepared_text:
@@ -337,6 +350,6 @@ def verify_program(bundle_dir: str | Path, program: str, received_text: str, pre
     return report
 
 
-__all__ = ["FloatPolicy", "ProgramData", "TIE_DISTANCE", "anchored_check", "binding_consistency", "compare",
-           "conversion_index", "is_quantize", "load_program", "read_npz", "read_safetensors", "rewrite_equivalence",
-           "rounded_operand", "verify_program"]
+__all__ = ["TIE_DISTANCE", "FloatPolicy", "ProgramData", "anchored_check", "binding_consistency", "compare",
+           "conversion_index", "is_quantize", "load_program", "read_npz", "read_safetensors", "require_exact",
+           "rewrite_equivalence", "rounded_operand", "verify_program"]

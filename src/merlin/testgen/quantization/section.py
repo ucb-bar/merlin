@@ -13,6 +13,7 @@ import numpy as np
 
 from merlin.common.digest import sha256_file
 from merlin.oot.repository.quantization import QuantizationProvider
+from merlin.verification.numerical import require_exact
 
 _FROZEN_FILES = ("parent-inputs.npz", "recipe.json", "tensors.npz")
 
@@ -186,12 +187,8 @@ def replay_provider_section(
         if not saved.files or set(actual.files) != set(saved.files):
             raise ValueError("replayed section differs in its recorded tensors")
         for name in saved.files:
-            left, right = saved[name], actual[name]
-            if (
-                left.shape != right.shape
-                or left.dtype != right.dtype
-                or left.tobytes() != right.tobytes()
-            ):
-                raise ValueError(
-                    f"replayed section tensor {name} differs from the frozen capture"
-                )
+            require_exact(
+                actual[name],
+                saved[name],
+                f"replayed section tensor {name} differs from the frozen capture",
+            )

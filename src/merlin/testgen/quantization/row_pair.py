@@ -16,6 +16,7 @@ from merlin.testgen.quantization.floating import (
     _quantized_bytes,
     check_bf16_result,
 )
+from merlin.verification.numerical import require_exact
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 
 
@@ -226,18 +227,18 @@ def read_row_inputs(directory: Path, recipe: dict):
                     f"row operand {i} must be a finite f32 tensor of shape {shape}"
                 )
             encoded = _quantized_bytes(array, recipe)
-            saved = tensors[f"fp8_{i}"]
-            if saved.dtype != np.uint8 or not np.array_equal(saved, encoded):
-                raise ValueError(
-                    f"row operand {i} differs from its independent FP8 conversion"
-                )
+            require_exact(
+                tensors[f"fp8_{i}"],
+                encoded,
+                f"row operand {i} differs from its independent FP8 conversion",
+            )
             fp8.append(encoded)
         expected = row_golden(fp8, case["split"])
-        saved = tensors["result_bf16"]
-        if saved.dtype != np.uint16 or not np.array_equal(saved, expected):
-            raise ValueError(
-                "saved row-pair golden differs from the independent ordered product"
-            )
+        require_exact(
+            tensors["result_bf16"],
+            expected,
+            "saved row-pair golden differs from the independent ordered product",
+        )
     return case, inputs, fp8, expected
 
 
