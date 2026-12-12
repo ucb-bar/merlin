@@ -25,6 +25,7 @@ def select_plan(report: dict, section: str, mapping: str) -> dict:
 def returned_projection(report: dict, mapping: str) -> tuple[str, dict] | None:
     """Select a complete returned projection before considering the dots it contains."""
     sections = (
+        "conditional_matrices",
         "conditional_row_plans",
         "conditional_row_tiles",
         "conditional_tile_slices",

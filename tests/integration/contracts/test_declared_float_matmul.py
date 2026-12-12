@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from merlin.compiler.discovery import discover
 from merlin.contracts import load_design, write_design
 from merlin.contracts.cli import main
 from merlin.testgen.matmul.floating import (
@@ -61,6 +62,23 @@ def test_matrix_budgets_bound_storage_work_and_graph_independently(tmp_path):
             write_declared(design, case, output, **limit)
     write_declared(design, case, output)
     assert replay_declared(output) == 128**2
+    source = (output / "program.mlir").read_text()
+    (plan,) = discover(design, source)["conditional_matrices"]
+    assert plan["mapping"] == "mxu0_matmul"
+    assert plan["grid_mnk"] == [4, 4, 4]
+    assert {(c["m"], c["n"]) for c in plan["blocks"]} == {(1, 1), (2, 1), (1, 2)}
+    assert len(plan["source_steps"]) == case["k"]
+    assert "conditional_matrices" not in discover(
+        design, source.replace('"arith.addf"', '"arith.subf"', 1)
+    )
+    software = deepcopy(design.software)
+    mapping = software["mappings"][case["mapping"]]
+    mapping["stages"] = [
+        stage for stage in mapping["stages"] if stage["role"] != "next_product"
+    ]
+    assert "conditional_matrices" not in discover(
+        replace(design, software=software), source
+    )
 
 
 def test_generate_and_replay_declared_fp8_matrix(tmp_path):
@@ -89,6 +107,10 @@ def test_generate_and_replay_declared_fp8_matrix(tmp_path):
     assert continuation["reset_mismatched_words"] > 0
     assert continuation["sum_of_partials_mismatched_words"] > 0
     assert replay_declared(output) == 15
+    (plan,) = discover(load_design(spec), (output / "program.mlir").read_text())[
+        "conditional_matrices"
+    ]
+    assert plan["logical_mnk"] == [3, 5, 6] and plan["grid_mnk"] == [1, 1, 2]
 
     record["expected"][1][0] += 1
     (output / "test.json").write_text(json.dumps(record))

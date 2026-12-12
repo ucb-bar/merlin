@@ -66,8 +66,17 @@ def _column(value, rows, k, column):
     return carrier
 
 
-def _match(result, recipe, positions, m):
-    _, n, k = recipe["tile_mnk"]
+def _transpose(value):
+    op = value.owner
+    _require(isinstance(op, TransposeOp) and _metadata(op)
+             and tuple(op.permutation.get_values()) == (1, 0))
+    body = op.body.block
+    _require(len(list(body.ops)) == 1 and body.first_op.name == "linalg.yield"
+             and tuple(body.first_op.operands) == (body.args[0],))
+    return op.inputs[0]
+
+
+def _match(result, recipe, positions, m, n, k):
     # The row-major weight ABI in this recurrence has shape N x K before slicing.
     _require(recipe["transpose_weights"] and recipe["reduction_cadence"] == "per_step")
     dims = (m, n)
@@ -84,13 +93,7 @@ def _match(result, recipe, positions, m):
         widened, product = _point(total, dims, "f32", "arith.addf", [(dims, "f32")] * 2)
         acc, = _point(widened, dims, "f32", "arith.extf", [(dims, "bf16")])
         a, b = _point(product, dims, "f32", "arith.mulf", [((m, 1), "f32"), ((1, n), "f32")], outer)
-        transpose = b.owner
-        _require(isinstance(transpose, TransposeOp) and _metadata(transpose)
-                 and tuple(transpose.permutation.get_values()) == (1, 0))
-        body = transpose.body.block
-        _require(len(list(body.ops)) == 1 and body.first_op.name == "linalg.yield"
-                 and tuple(body.first_op.operands) == (body.args[0],))
-        pair = (_column(a, m, k, i), _column(transpose.inputs[0], n, k, i))
+        pair = (_column(a, m, k, i), _column(_transpose(b), n, k, i))
         _require(carriers is None or pair == carriers)
         carriers = pair
     zero = acc.owner
@@ -99,15 +102,39 @@ def _match(result, recipe, positions, m):
     _require(getattr(literal, "name", "") == "arith.constant" and _metadata(literal)
              and isinstance(literal.value, FloatAttr) and literal.value.value.data == 0
              and math.copysign(1., literal.value.value.data) == 1. and str(literal.value.type) == "bf16")
-    # This artifact exposes source indices, so block-argument carriers need a separate adapter.
-    _require(carriers is not None and all(v.owner in positions and len(v.owner.results) == 1 for v in carriers))
-    return [positions[v.owner] for v in carriers], list(reversed(steps))
+    _require(carriers is not None)
+    return carriers, list(reversed(steps))
+
+
+def widened_matrix_witness(function, recipe, positions):
+    """Recognize exactly A[M,K] @ B[K,N] with raw arguments and one final exact widening."""
+    if len(function.args) != 2 or len(function.function_type.outputs) != 1:
+        return None
+    lhs, rhs = function.args
+    if not all(isinstance(v.type, TensorType) and len(v.type.get_shape()) == 2 for v in (lhs, rhs)):
+        return None
+    m, k = lhs.type.get_shape()
+    depth, n = rhs.type.get_shape()
+    if depth != k or min(m, n, k) <= 0 or k > len(positions):
+        return None
+    try:
+        _dense(lhs, (m, k), recipe["operand_dtype"])
+        _dense(rhs, (k, n), recipe["operand_dtype"])
+        result, = function.body.block.last_op.operands
+        acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
+        (a, w), steps = _match(acc, recipe, positions, m, n, k)
+        _require(a is lhs and _transpose(w) is rhs)
+    except _Mismatch:
+        return None
+    return {"logical_mnk": [m, n, k], "source_steps": steps, "root": positions[result.owner]}
 
 
 def ordered_dot_witness(result, recipe, mapping, ops, positions, rows):
     """Match one dense rowwise recurrence, retaining finite-domain obligations for the operands."""
     try:
-        operands, steps = _match(result, recipe, positions, rows)
+        values, steps = _match(result, recipe, positions, rows, *recipe["tile_mnk"][1:])
+        _require(all(v.owner in positions and len(v.owner.results) == 1 for v in values))
+        operands = [positions[v.owner] for v in values]
     except _Mismatch:
         return None
     from .finite_operand import finite_operand_witness

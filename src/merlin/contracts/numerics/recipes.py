@@ -4,7 +4,6 @@ import hashlib
 
 from ..model import canonical
 
-
 ACTIVATION_OBSERVERS = ("histogram", "minmax")
 
 
@@ -152,3 +151,23 @@ def floating_recipe(design, mapping):
         "adapter": "torchao.float8.float8_utils.to_fp8_saturated",
         "scale_policy": "identity (raw device operands); workload calibration is separate",
     }
+
+def widened_product_recipe(design, mapping):
+    """Require the exact BF16 to FP32 application readout and ordered finite arithmetic."""
+    recipe = floating_recipe(design, mapping)
+    if not recipe or not recipe["transpose_weights"]:
+        return None
+    result = design.software["mappings"][mapping]["result"]
+    contract = (
+        design.reduction_policy(mapping)
+        .get("conversion_contract", {})
+        .get("bf16_readout")
+    )
+    if (
+        result.get("application") != {"dtype": "fp32.raw", "bits": 32}
+        or result.get("conversion") != "lib.numerics.e4m3.widen_bf16"
+        or contract
+        != {"result": "fp32.raw", "rule": "preserve BF16 bits in FP32 bits 31:16"}
+    ):
+        return None
+    return recipe

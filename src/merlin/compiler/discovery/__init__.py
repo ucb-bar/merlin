@@ -6,6 +6,7 @@ from merlin.compiler.interface.tiles import SOURCE, TILE, reuse_candidates, veri
 from .contraction import dispatch_candidates
 from .dispatch_proof import dispatch_evidence
 from .finite_dot import finite_dot_candidates
+from .finite_matrix import finite_matrix_plans
 from .finite_projection import finite_slice_plans
 from .finite_row_tiles import finite_row_tile_plans
 from .finite_rows import finite_row_plans
@@ -46,6 +47,8 @@ def discover(design, text, *, limit=256, regions_only=False):
             report["conditional_row_plans"] = plans
         if slices := finite_slice_plans(module, finite):
             report["conditional_tile_slices"] = slices
+    if matrices := finite_matrix_plans(design, module):
+        report["conditional_matrices"] = matrices
     if row_tiles := finite_row_tile_plans(design, module):
         report["conditional_row_tiles"] = row_tiles
     report["proof_obligations"] = {

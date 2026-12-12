@@ -7,35 +7,18 @@ import numpy as np
 
 from merlin.common.digest import write_pretty_json
 from merlin.contracts.model import Design
-from merlin.contracts.numerics.recipes import floating_recipe
+from merlin.contracts.numerics.recipes import widened_product_recipe
 from merlin.testgen.capture import capture_program, reimport_program
 from merlin.verification.ordered_fp8 import ordered_bf16_words
 
 
 def declared_recipe(design: Design, case: dict) -> dict | None:
     """Identify the finite raw operand and exact widening contracts required by this generator."""
-    mapping = case["mapping"]
-    recipe = floating_recipe(design, mapping)
-    if (
-        not recipe
-        or case["input_bound"] is not None
-        or case["name"] in design.application.get("reference_kernels", {})
+    if case["input_bound"] is not None or case["name"] in design.application.get(
+        "reference_kernels", {}
     ):
         return None
-    result = design.software["mappings"][mapping]["result"]
-    contract = (
-        design.reduction_policy(mapping)
-        .get("conversion_contract", {})
-        .get("bf16_readout")
-    )
-    if (
-        result.get("application") != {"dtype": "fp32.raw", "bits": 32}
-        or result.get("conversion") != "lib.numerics.e4m3.widen_bf16"
-        or contract
-        != {"result": "fp32.raw", "rule": "preserve BF16 bits in FP32 bits 31:16"}
-    ):
-        return None
-    return recipe
+    return widened_product_recipe(design, case["mapping"])
 
 
 def _wide_operands(m, n, k, seed, exponent_range):
