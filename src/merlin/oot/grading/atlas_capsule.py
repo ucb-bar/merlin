@@ -66,7 +66,7 @@ def execute_tile(binary, dest, a, w, expected, design):
                       "instructions": sim["instructions"]}
 
 
-def execute_row_plan(tile, program, args, binary, folder, design):
+def execute_row_plan(tile, program, args, binary, folder, design, *, input_shapes=None, output_shape=(32, 32)):
     """Interpret host row operations; check every device call and retain its Penguin receipt."""
     from xdsl.dialects import func, tensor
     from xdsl.interpreter import InterpreterFunctions, impl, register_impls
@@ -79,9 +79,12 @@ def execute_row_plan(tile, program, args, binary, folder, design):
     if len(functions) != 1 or not isinstance(functions[0], func.FuncOp) or len(functions[0].body.blocks) != 1:
         raise ValueError("expected one straight-line function in MXU0 host plan")
     function = functions[0]
-    if (len(function.args) != len(args)
-            or any(str(a.type) != "tensor<32x32xf8E4M3FN>" for a in function.args)
-            or [str(t) for t in function.function_type.outputs] != ["tensor<32x32xbf16>"]):
+    if input_shapes is None:
+        input_shapes = [(32, 32)] * len(args)
+    if (len(function.args) != len(args) or len(args) != len(input_shapes)
+            or any(str(arg.type) != f"tensor<{h}x{w}xf8E4M3FN>" or len(raw) != h * w
+                   for arg, raw, (h, w) in zip(function.args, args, input_shapes, strict=True))
+            or [str(t) for t in function.function_type.outputs] != [f"tensor<{output_shape[0]}x{output_shape[1]}xbf16>"]):
         raise ValueError("host plan signature differs from the MXU0 capsule ABI")
     supported = (tile.Tile_mxu0_matmul, tensor.ExtractSliceOp, tensor.ConcatOp, func.ReturnOp)
     if any(not isinstance(op, supported) for op in function.body.block.ops):
@@ -195,13 +198,6 @@ def _host_operands(program: Path, inputs: list[np.ndarray], expected: list[np.nd
 
 
 def _grade_rows(repo, capsule, out, sandbox, design, spec):
-    from xdsl.dialects import tensor
-    from xdsl.parser import Parser
-    from xdsl.utils.exceptions import DiagnosticException, ParseError
-
-    from merlin.common.digest import sha256_file
-    from merlin.contracts.dialects.tile_runner import load_tile_dialect
-    from merlin.contracts.dialects.virtual import virtual_files
     from merlin.testgen.quantization.row_pair import read_row_case, row_golden
 
     case = read_row_case(capsule)
@@ -219,14 +215,25 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
         if not np.array_equal(tensors["result_bf16"], expected):
             raise ValueError("saved row-pair golden differs from the independent ordered product")
     reference_operands = [fp8[i] for i in plan["source_arguments"]]
+    policies = {"source": 2, "pack": 1} if case["shared_weights"] else {"pack": 2}
+    return _run_row_policies(repo, capsule, out, sandbox, design, spec, plan, inputs, reference_operands, expected, policies)
+
+
+def _run_row_policies(repo, capsule, out, sandbox, design, spec, plan, inputs, reference_operands, expected, policies):
+    from xdsl.dialects import tensor
+    from xdsl.parser import Parser
+    from xdsl.utils.exceptions import DiagnosticException, ParseError
+
+    from merlin.common.digest import sha256_file
+    from merlin.contracts.dialects.tile_runner import load_tile_dialect
+    from merlin.contracts.dialects.virtual import virtual_files
+
     out.mkdir(parents=True, exist_ok=False)
     dialect = out / "tile.py"
     dialect.write_text(virtual_files(spec)["dialect/tile/tile.py"])
     tile, ctx = load_tile_dialect(dialect, (tensor.Tensor,))
-    # Distinct weights have only the two-call plan; requesting packing exercises its refusal.
-    policies = ("source", "pack") if case["shared_weights"] else ("pack",)
     executions = {}
-    for policy in policies:
+    for policy, launches in policies.items():
         dest = out / policy
         record = _compile(repo, capsule, dest, sandbox, design, abi="atlas.mxu0.rows", row_policy=policy)
         if record.get("source_arguments") != plan["source_arguments"] or record.get("requirements") != plan["requirements"]:
@@ -236,10 +243,10 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
         host_plan = dest / "rows.mlir"
         try:
             program = Parser(ctx, host_plan.read_text()).parse_module()
-            actual, runs = execute_row_plan(tile, program, args, dest / "program.bin", dest, design)
+            actual, runs = execute_row_plan(tile, program, args, dest / "program.bin", dest, design,
+                                            input_shapes=[v.shape for v in reference_operands], output_shape=expected.shape)
         except (ParseError, DiagnosticException) as exc:
             raise ValueError(f"invalid {policy} host plan: {exc}") from exc
-        launches = 1 if policy == "pack" and case["shared_weights"] else 2
         if actual != expected.astype("<u2").tobytes():
             raise ValueError(f"{policy}: concatenated BF16 output differs from the source golden")
         if len(runs) != launches:
@@ -247,7 +254,7 @@ def _grade_rows(repo, capsule, out, sandbox, design, spec):
         executions[policy] = {"launches": len(runs), "host_plan_sha256": sha256_file(host_plan),
                               "host_operands_sha256": sha256_file(operand_file),
                               "checked_operand_bytes": sum(map(len, args)), "runs": runs}
-    return {"checked_words": expected.size, "source_sha256": case["files"]["program.mlir"], "executions": executions}
+    return {"checked_words": expected.size, "source_sha256": sha256_file(capsule / "program.mlir"), "executions": executions}
 
 
 def _grade_tail(repo, capsule, out, sandbox, design, recipe):
@@ -339,6 +346,18 @@ def _grade_case(repo, capsule, out, sandbox, design, spec, *, require_host=False
         raise ValueError("expected the selected Atlas MXU0 capsule recipe")
     if (capsule / "rows.json").exists():
         return _grade_rows(repo, capsule, out, sandbox, design, spec)
+    if (capsule / "row-tiles.json").is_file():
+        from merlin.compiler.discovery import discover
+        from merlin.testgen.quantization.row_tiles import read_row_tiles
+
+        inputs, fp8, expected = read_row_tiles(capsule, recipe)
+        report = discover(spec, (capsule / "program.mlir").read_text())
+        plans = [p for p in report.get("conditional_row_tiles", ()) if p["mapping"] == mapping]
+        if (len(plans) != 1 or plans[0]["source_arguments"] != [0, 1]
+                or plans[0]["logical_mnk"][:2] != list(expected.shape)):
+            raise ValueError("source does not describe the expected row-tiled projection")
+        return _run_row_policies(repo, capsule, out, sandbox, design, spec, plans[0], inputs, fp8, expected,
+                                 {"default": (expected.shape[0] + recipe["tile_mnk"][0] - 1) // recipe["tile_mnk"][0]})
     if (capsule / "tail.json").is_file():
         return _grade_tail(repo, capsule, out, sandbox, design, recipe)
     with np.load(capsule / "tensors.npz", allow_pickle=False) as data:

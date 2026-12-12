@@ -34,7 +34,7 @@ def main():
     if hashlib.sha256(source_bytes).hexdigest() != context["input_sha256"]:
         raise ValueError("stale discovery context")
     record = {"schema": "merlin.oot.compile", "abi": "atlas.mxu0.dram", "artifact": "program.bin"}
-    projections = [p for section in ("conditional_row_plans", "conditional_tile_slices")
+    projections = [p for section in ("conditional_row_plans", "conditional_tile_slices", "conditional_row_tiles")
                    for p in context.get(section, ()) if p["mapping"] == "mxu0_matmul"]
     if len(projections) > 1:
         raise ValueError("ambiguous captured MXU0 plan")
