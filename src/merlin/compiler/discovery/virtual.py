@@ -8,20 +8,12 @@ from merlin.compiler.frontend import ir
 from .finite_dot import ordered_matrices
 
 
-def _inputs(matrix, inputs):
-    m, n, k = matrix["logical_mnk"]
-    shapes = [(m, k), (k, n)]
-    if "bias_argument" in matrix:
-        shapes.append((n,))
-    if len(inputs) != len(shapes) or any(x.shape != s for x, s in zip(inputs, shapes, strict=True)):
-        return "operand shapes differ from the matched matrix"
+def _input_domain(matrix, inputs):
     for x in inputs[:2]:
-        if x.dtype != np.uint8:
-            return "expected raw E4M3 bytes"
         mag = x & 0x7f
         if np.any((mag >= 0x78) | ((mag != 0) & (mag < 8))):
             return "E4M3 operands must be finite normals or signed zero"
-    if len(inputs) == 3 and (inputs[2].dtype != np.uint16 or np.any((inputs[2] & 0x7f80) == 0x7f80)):
+    if "bias_argument" in matrix and np.any((inputs[matrix["bias_argument"]] & 0x7f80) == 0x7f80):
         return "expected finite BF16 column bias words"
     return None
 
@@ -63,6 +55,12 @@ def _intervals(stages, dispatches):
 def virtual_regions(design, module, inputs):
     """Build placement alternatives for complete ordered products and their matched BF16 exits."""
     block = ir.entry_function(module).body.block
+    storage = {"bf16": np.dtype(np.uint16), "f8E4M3FN": np.dtype(np.uint8)}
+    if len(inputs) != len(block.args) or any(
+        x.dtype != storage.get(ir.element_type(arg.type)) or x.shape != arg.type.get_shape()
+        for x, arg in zip(inputs, block.args, strict=True)
+    ):
+        raise ValueError("virtual capsule storage differs from the captured FP8/BF16 signature")
     ops = list(block.ops)
     regions, refusals = [], []
     matrices = ordered_matrices(design, module)
@@ -77,7 +75,7 @@ def virtual_regions(design, module, inputs):
         stages = [("product", matrix["source_steps"][-1])]
         stages.extend((name, matrix[key]) for name, key in (("bias", "bias_op"), ("relu", "activation_op"))
                       if key in matrix)
-        reason = _inputs(matrix, inputs if "bias_argument" in matrix else inputs[:2])
+        reason = _input_domain(matrix, inputs)
         if len(stages) > 1 and (m, n) != (tm, tn):
             reason = "vector dispatch replay requires one full output tile"
         if reason:

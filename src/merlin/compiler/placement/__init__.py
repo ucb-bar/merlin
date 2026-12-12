@@ -133,7 +133,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         identity = [execution, identity, [(str(x.dtype), x.shape, sha256_bytes(x.tobytes())) for x in virtual_inputs]]
     plan = _validate(plan or {}, names)
     module = ir.parse(text, dialects=dialects)
-    module.verify()
+    if execution == "virtual":
+        module.verify()
     ops = list(ir.entry_function(module).body.block.ops)
     indices = [i for i, op in enumerate(ops) if ir.integer_contraction(op) or ir.float_contraction(op)]
     site_name = _site_names(ops, indices)

@@ -48,9 +48,6 @@ def replay(design, text, inputs, plan=None):
     env = {}
     for arg, x in zip(block.args, inputs, strict=True):
         dtype = reference.storage_dtype(str(arg.type.element_type))
-        storage = {"bf16": "uint16", "f8E4M3FN": "uint8"}.get(str(arg.type.element_type))
-        if x.shape != arg.type.get_shape() or x.dtype.name != storage:
-            raise ValueError("capsule storage differs from the function signature")
         env[id(arg)] = x.view(dtype)
     # A selected region reads its boundary at its last operation. Preserve
     # that value through any earlier source operations absorbed by the region.

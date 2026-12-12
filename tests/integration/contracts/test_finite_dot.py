@@ -313,6 +313,8 @@ def test_selected_virtual_dispatch_covers_and_replay(products):
     }
     with pytest.raises(PlacementError, match="concrete inputs"):
         place(source, [design], pin["placement"])
+    with pytest.raises(ValueError, match="capsule storage"):
+        place(source, [design], pin["placement"], virtual_inputs=[*inputs[:2], inputs[2].view(np.int16)])
     bad = selected_plan(pin, [dict(search, selected=[search["selected"][0]] * 3)])
     with pytest.raises(PlacementError, match="overlapping"):
         replay(design, source, inputs, bad)
