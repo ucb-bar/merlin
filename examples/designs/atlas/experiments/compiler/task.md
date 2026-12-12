@@ -6,6 +6,12 @@ Load FP8 E4M3 operands and start each dot at positive zero. Preserve increasing 
 
 ## Device ABI
 
+The public capture also includes `dispatch-search.json` and `selected-plan.json`.
+These describe the virtual sites and cover for this source and its public inputs.
+The compile command receives this same `program.mlir` as its input. Use the
+virtual choices as guidance. Check applicability on the source and design, and
+allocate registers, schedule transfers and emit the device instructions in the OOT.
+
 | DRAM address | Bytes | Contents |
 | --- | ---: | --- |
 | 0x90000000 | 1024 | A in row-major M,K order |

@@ -14,7 +14,7 @@ python "$src/prepare.py" --facts out/tools/circt/atlas --out "$kit"
 python -m pytest -q "$kit/starter/tests"
 ```
 
-Preparation exports the design, checks it against RTL facts and generates a starter for inspection. The compiler loop creates its own workspace from the same configuration. The ordered FP8 support probe checks capture and discovery. Only the source, discovery report and public operands go into `public/`.
+Preparation exports the design, checks it against RTL facts and generates a starter for inspection. The compiler loop creates its own workspace from the same configuration. The ordered FP8 support probe publishes the capture, physical candidates, virtual dispatch search, pinned virtual plan and public operands in `public/`. Both the agent and the OOT driver can read these files alongside the public source. The independent golden stays with the evaluator.
 
 ## Check privately
 

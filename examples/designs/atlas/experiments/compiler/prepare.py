@@ -58,7 +58,7 @@ def prepare(out, facts):
         with np.load(case / "tensors.npz", allow_pickle=False) as tensors:
             np.testing.assert_array_equal(tensors["arg0"], a, strict=True)
             np.testing.assert_array_equal(tensors["arg1"], b, strict=True)
-        for name in ("program.mlir", "program.pt2", "candidates.json"):
+        for name in ("program.mlir", "program.pt2", "candidates.json", "dispatch-search.json", row["virtual_plan"]):
             shutil.copyfile(case / name, public / name)
     (public / "a.bin").write_bytes(a.tobytes())
     (public / "w.bin").write_bytes(b.T.tobytes())
