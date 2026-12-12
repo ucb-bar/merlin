@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
 from merlin.compiler.discovery import discover
+from merlin.compiler.discovery.finite_projection import select_plan
 from merlin.compiler.frontend import ir
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.repository.manifest import load as load_oot
@@ -32,9 +33,7 @@ def _program(design, root, folder, origin, store):
 
         from merlin.compiler.discovery.finite_certificate import finite_tile_certificate
 
-        ordered = [w for w in report.get("conditional_candidates", ()) if w["mapping"] == origin["mapping"]]
-        if len(ordered) != 1:
-            raise ValueError("the imported floating tile does not have one matching ordered reduction")
+        select_plan(report, "conditional_candidates", origin["mapping"])
         profile = json.loads((folder / "recipe.json").read_text())
         with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
             concrete = finite_tile_certificate(profile, tensors["lhs_fp8"], tensors["rhs_fp8"], tensors["result_bf16"])
@@ -135,14 +134,52 @@ def _calibrated_programs(design, root, mapping, case, quant_format):
                              "calibration_sha256": sha256_file(narrowed / "calibration.json")}
 
 
-def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, provider_sections):
+def _workload_programs(design, root, programs, bundles, section_bundles, support):
     from merlin.api import load_bundle, prepare
+    from merlin.testgen.workload.families import capture_profile, summarize
+
+    inputs = []
+    for index, path in enumerate(programs):
+        folder = root / "supplied" / str(index)
+        folder.mkdir(parents=True)
+        shutil.copyfile(path, folder / "program.mlir")
+        inputs.append((folder, {"kind": "supplied_ir", "source": Path(path).name}))
+    captures = {}
+    selected = {w.get("capture") for w in design.application.get("workloads", ())}
+    for index, path in enumerate(bundles):
+        bundle = load_bundle(path)
+        digest = sha256_file(bundle.path / "bundle.json")
+        prepared = prepare(bundle)
+        if bundle.workload in selected and digest not in captures:
+            captures[digest] = capture_profile(design, bundle, prepared)
+        for phase, program in enumerate(prepared):
+            folder = root / "workloads" / str(index) / str(phase)
+            folder.mkdir(parents=True)
+            (folder / "program.mlir").write_text(program.prepared_text)
+            inputs.append((folder, {"kind": "workload", "bundle_sha256": digest, "phase": program.name}))
+    for index, bundle in enumerate(section_bundles):
+        from merlin.testgen.workload.sections import workload_sections
+        inputs.extend(workload_sections(design, bundle, support, root / "sections" / str(index)))
+        digest = sha256_file(Path(bundle) / "bundle.json")
+        if digest not in captures:
+            captures[digest] = capture_profile(design, load_bundle(bundle))
+    profile = {}
+    if captures:
+        from merlin.oot.grading.families import workload_witnesses
+
+        report = summarize(design, list(captures.values()))
+        write_pretty_json(root / "family-profile.json", report)
+        profile = {"family_profile": "family-profile.json"}
+        inputs.extend(workload_witnesses(report, root / "families"))
+    return inputs, profile
+
+
+def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, provider_sections):
     from merlin.contracts.numerics.proof import (
         quantization_certificate,
         quantization_evidence,
     )
     from merlin.testgen.support import generate_support
-    from merlin.testgen.workload.families import capture_profile, summarize
 
     quant = quantization_evidence(design)
     write_pretty_json(root / "quantization.json", quant)
@@ -181,55 +218,9 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
             inputs.append((_tile_case(design, root, mapping, signature), {"kind": "virtual_tile", "mapping": mapping}))
     for mapping, numerical in quant["mappings"].items():
         if numerical["floating_recipe"]:
-            from merlin.testgen.quantization.floating import capture
-            from merlin.testgen.quantization.rounding import write_rounding_boundary
-            from merlin.testgen.quantization.row_pair import capture_rows
+            from merlin.testgen.capsules.floating import floating_programs
 
-            folder = root / "floating" / mapping
-            folder.parent.mkdir(exist_ok=True)
-            capture(design, mapping, folder)
-
-            recipe = numerical["floating_recipe"]
-            origin = {"kind": "torchao_float", "mapping": mapping}
-            if boundary := write_rounding_boundary(folder, recipe):
-                origin["rounding_boundary"] = {"file": boundary.name, "sha256": sha256_file(boundary)}
-            inputs.append((folder, origin))
-            if recipe["transpose_weights"] and min(recipe["tile_mnk"]) > 1:
-                from merlin.testgen.quantization.floating import _inputs
-                from merlin.testgen.quantization.tail import capture_tail
-
-                a, w = _inputs(recipe)
-                tail = root / "tails" / mapping
-                # Truncate M and K by one and N by half to distinguish the two output axes.
-                capture_tail(design, mapping, tail, a[:-1, :-1], w[:len(w) // 2, :-1].T)
-                inputs.append((tail, {"kind": "torchao_float_tail", "mapping": mapping}))
-            if recipe["transpose_weights"] and recipe["tile_mnk"][0] >= 2:
-                for shared, name in ((True, "shared"), (False, "distinct")):
-                    rows = root / "rows" / mapping / name
-                    capture_rows(design, mapping, rows, shared_weights=shared)
-                    inputs.append((rows, {"kind": "torchao_float_rows", "mapping": mapping,
-                                          "shared_weights": shared}))
-            if recipe["transpose_weights"]:
-                from merlin.testgen.quantization.row_tiles import capture_row_tiles
-
-                m, n, k = recipe["tile_mnk"]
-                shapes = {(case["m"], case["seed"]) for case in design.application.get("matmuls", ())
-                          if case["mapping"] == mapping and case["n"] == n and case["k"] == k and case["m"] > m}
-                # One extra row discriminates correct tail selection when no declared workload covers this rule.
-                for rows, seed in sorted(shapes or {(m + 1, 0)}):
-                    folder = root / "row-tiles" / mapping / f"{rows}-{seed}"
-                    capture_row_tiles(design, mapping, folder, seed=seed, rows=rows)
-                    inputs.append((folder, {"kind": "torchao_float_row_tiles", "mapping": mapping,
-                                            "logical_mnk": [rows, n, k], "seed": seed}))
-            from merlin.testgen.matmul.floating import declared_recipe, write_declared
-
-            for i, case in enumerate(design.application.get("matmuls", ())):
-                if case["mapping"] == mapping and declared_recipe(design, case) is not None:
-                    folder = root / "applications" / mapping / str(i)
-                    write_declared(design, case, folder)
-                    inputs.append((folder, {"kind": "declared_float_matmul", "mapping": mapping,
-                                            "application_case": case["name"],
-                                            "test_sha256": sha256_file(folder / "test.json")}))
+            inputs.extend(floating_programs(design, root, mapping, numerical["floating_recipe"]))
         if numerical["grids"]:
             from merlin.testgen.capsules.padding import capture_padded
             folder = root / "convolutions" / mapping
@@ -239,38 +230,8 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
             from merlin.contracts.numerics.formats import mapping_formats
             if cases and mapping_formats(design, mapping)["static_int8_adapter"]["formats"]:
                 inputs.extend(_calibrated_programs(design, root, mapping, cases[0], calibrated_formats.get(mapping)))
-    for index, path in enumerate(programs):
-        folder = root / "supplied" / str(index)
-        folder.mkdir(parents=True)
-        shutil.copyfile(path, folder / "program.mlir")
-        inputs.append((folder, {"kind": "supplied_ir", "source": Path(path).name}))
-    captures = {}
-    selected = {w.get("capture") for w in design.application.get("workloads", ())}
-    for index, path in enumerate(bundles):
-        bundle = load_bundle(path)
-        digest = sha256_file(bundle.path / "bundle.json")
-        prepared = prepare(bundle)
-        if bundle.workload in selected and digest not in captures:
-            captures[digest] = capture_profile(design, bundle, prepared)
-        for phase, program in enumerate(prepared):
-            folder = root / "workloads" / str(index) / str(phase)
-            folder.mkdir(parents=True)
-            (folder / "program.mlir").write_text(program.prepared_text)
-            inputs.append((folder, {"kind": "workload", "bundle_sha256": digest, "phase": program.name}))
-    for index, bundle in enumerate(section_bundles):
-        from merlin.testgen.workload.sections import workload_sections
-        inputs.extend(workload_sections(design, bundle, support, root / "sections" / str(index)))
-        digest = sha256_file(Path(bundle) / "bundle.json")
-        if digest not in captures:
-            captures[digest] = capture_profile(design, load_bundle(bundle))
-    profile = {}
-    if captures:
-        from merlin.oot.grading.families import workload_witnesses
-
-        report = summarize(design, list(captures.values()))
-        write_pretty_json(root / "family-profile.json", report)
-        profile = {"family_profile": "family-profile.json"}
-        inputs.extend(workload_witnesses(report, root / "families"))
+    workloads, profile = _workload_programs(design, root, programs, bundles, section_bundles, support)
+    inputs.extend(workloads)
     cases = [_program(design, root, folder, origin, store) for folder, origin in inputs]
     return {"schema": "merlin.oot.capsules.v1", "target": design.name, "design_sha256": design.sha256,
             **profile, "quantization_proof": quant_proof, "finite_step": step, "programs": cases, "proofs": store.records}

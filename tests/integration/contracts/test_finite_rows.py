@@ -1,5 +1,7 @@
 import json
 import shutil
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +13,7 @@ from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
+from merlin.testgen.capsules.floating import capture_finite_cases
 from merlin.testgen.quantization.row_pair import capture_rows, replay_rows
 
 
@@ -104,3 +107,29 @@ def test_additional_public_result_keeps_dots_but_prevents_single_result_plan(
     report = discover(design, module)
     assert len(report["conditional_candidates"]) == 2
     assert "conditional_row_plans" not in report
+
+
+def test_finite_family_tracks_rectangular_geometry_and_applicability(design, tmp_path):
+    software = deepcopy(design.software)
+    mapping = "mxu0_matmul"
+    software["mappings"][mapping]["tile"] = [3, 5, 2]
+    small = replace(design, software=software)
+    folders = {
+        name: tmp_path / name
+        for name in ("basic", "tail", "rounding", "shared", "distinct")
+    }
+    origins = capture_finite_cases(small, mapping, folders)
+    assert set(origins) == {"basic", "tail", "shared", "distinct"}
+    assert origins["tail"]["logical_mnk"] == [2, 2, 1]
+    assert not folders["rounding"].exists()
+    for name in ("shared", "distinct"):
+        metadata = json.loads((folders[name] / "rows.json").read_text())
+        assert metadata["split"] == 1
+        replay_rows(folders[name])
+    capture_finite_cases(small, mapping, {"basic": tmp_path / "held-out"}, seed=67)
+    with (
+        np.load(folders["basic"] / "tensors.npz") as public,
+        np.load(tmp_path / "held-out/tensors.npz") as held,
+    ):
+        for key in ("lhs_fp8", "rhs_fp8"):
+            assert not np.array_equal(public[key], held[key])

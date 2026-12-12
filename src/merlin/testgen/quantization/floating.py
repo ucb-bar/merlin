@@ -80,7 +80,9 @@ def _inputs(recipe, seed=11, *, mnk=None):
     rng = np.random.default_rng(seed)
     def operand(shape):
         data = rng.choice(values, size=shape)
-        data.flat[:min(data.size, len(values))] = values[:data.size]
+        # Do not overwrite every seeded sample on small tiles with a fixed prefix.
+        if data.size > len(values):
+            data.flat[:len(values)] = values
         return data
 
     return operand((m, k)), operand((n, k) if recipe["transpose_weights"] else (k, n))
