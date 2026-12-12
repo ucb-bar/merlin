@@ -1,7 +1,9 @@
 """VMEM geometry and instruction bindings for matrices and vectors."""
 
 from .config import (
+    BF16_LANES_PER_MREG_ROW,
     CONFIG,
+    MREGS,
     TILE,
     VMEM_BANKS,
     VMEM_BYTES,
@@ -9,13 +11,17 @@ from .config import (
     VPU_ROW_LANES,
     WEIGHT_SLOTS,
 )
+from .vector import ADD, ADD_SELECTOR, BF16_SIGN, LOAD, RELU, RELU_SELECTOR, STORE
 
-# AtlasTarget and AtlasMath.elementwise consume the same instruction and lane parameters.
-VECTOR_LOAD = 'VLOAD'
-VECTOR_STORE = 'VSTORE'
-BF16_RELU = {'instruction': 'VRELU', 'operation': 'relu', 'dtype': 'bf16.raw',
-             'load': VECTOR_LOAD, 'store': VECTOR_STORE,
-             'clear_if_set': 0x8000, 'tile': [TILE, VPU_ROW_LANES]}
+VECTOR_TILE = [TILE, VPU_ROW_LANES]
+BF16_RELU = {'instruction': RELU, 'operation': RELU_SELECTOR, 'dtype': 'bf16.raw',
+             'load': LOAD, 'store': STORE, 'clear_if_set': BF16_SIGN, 'tile': VECTOR_TILE}
+# AtlasMath.elementwise calls add_bf16. VectorEngine's AddSubSumVec at 0079c054
+# rounds the widened sum in FP32, then takes bits 31:16.
+BF16_ADD = {'instruction': ADD, 'operation': ADD_SELECTOR, 'dtype': 'bf16.raw',
+            'load': LOAD, 'store': STORE, 'tile': VECTOR_TILE,
+            'compute': 'fp32', 'rounding': 'rne', 'readout': 'high16',
+            'columns_per_register': BF16_LANES_PER_MREG_ROW, 'register_count': MREGS}
 
 TILE_MNK = [TILE, TILE, TILE]
 WEIGHT = {'field': 'weight_slot', 'selector': 'weight_slot'}
@@ -36,7 +42,7 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                     'scalar': {'unit': 'byte', 'bytes_per_unit': 1},
                     'vmem_word': {'unit': 'word', 'bytes_per_unit': 4},
                     'vector': {'unit': 'line', 'bytes_per_unit': VMEM_LINE_BYTES}},
- 'vector_bindings': [BF16_RELU],
+ 'vector_bindings': [BF16_RELU, BF16_ADD],
  'mappings': {
      'mxu0_matmul': {
          'operation': 'matmul', 'tile': TILE_MNK, 'reduction': 'fp8_bf16_systolic',

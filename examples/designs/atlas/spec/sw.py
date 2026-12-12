@@ -10,7 +10,7 @@ from spec.dsl.intent.programming import RegisterScheduling
 from .block.adder_tree import AtlasAdderTree
 from .block.matrix_storage import AtlasMatrixOperands
 from .block.systolic_array import AtlasSystolicArray
-from .public.sw import BF16_RELU, VECTOR_LOAD, VECTOR_STORE
+from .public.vector import ADD, LOAD, RELU, STORE
 
 if TYPE_CHECKING:
     from .sys import Atlas
@@ -55,11 +55,11 @@ class AtlasTarget:
         self.readout_fp32 = numerics.readout_fp32
         self.vector = tuple(
             (isa[name], core.vpu.execute, core.vpu.instructions[name])
-            for name in ("VSIN", "VCOS", BF16_RELU["instruction"], "VREDSUM_ROW_BF16", "VREDSUM_BF16", "VFP8PACK", "VFP8UNPACK")
+            for name in ("VSIN", "VCOS", RELU, ADD, "VREDSUM_ROW_BF16", "VREDSUM_BF16", "VFP8PACK", "VFP8UNPACK")
         )
         self.transpose = (isa["VTRPOSE_XLU"], core.xlu.transpose)
-        self.vector_load = (isa[VECTOR_LOAD], core.lsu.vload)
-        self.vector_store = (isa[VECTOR_STORE], core.lsu.vstore)
+        self.vector_load = (isa[LOAD], core.lsu.vload)
+        self.vector_store = (isa[STORE], core.lsu.vstore)
         self.mreg_ports = core.mreg.panel.storage.permits_accesses
-        self.mreg_scheduling = RegisterScheduling(isa, "mreg", bypass_pending_readers=(isa[VECTOR_LOAD],))
+        self.mreg_scheduling = RegisterScheduling(isa, "mreg", bypass_pending_readers=(isa[LOAD],))
         self.wait_channel = isa["DMA_WAIT_ANY"]  # waits only for the selected channel

@@ -47,8 +47,10 @@ def load_design(directory: str | Path) -> Design:
         root = public
     source, hashes = {}, {}
     modules = [*VIEWS]
-    if (root / "config.py").exists() or (root / "config.py").is_symlink():
-        modules.append("config")
+    for name in ("config", "vector"):
+        path = root / (name + ".py")
+        if path.exists() or path.is_symlink():
+            modules.append(name)
     for name in modules:
         path = root / (name + ".py")
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_048_576:

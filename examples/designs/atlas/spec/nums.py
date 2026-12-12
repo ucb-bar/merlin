@@ -20,7 +20,7 @@ from lib.numerics.quarter_wave import radian_phase_q12
 from lib.numerics.recoded_float import add_bf16, flush_and_saturate_bf16, subtract_bf16
 from spec import BF16, FP8, Bool, SInt, UInt, functional, s
 
-from .public.sw import BF16_RELU
+from .public.vector import ADD_SELECTOR, BF16_SIGN, RELU_SELECTOR
 
 
 ZERO_EXPONENT = -1024
@@ -131,8 +131,7 @@ class AtlasMath:
         def codes(*names):
             return tuple(selector[name] for name in names)
 
-        add, sub, mul, relu = codes("add", "sub", "mul", BF16_RELU["operation"])
-        clear_if_set = BF16_RELU["clear_if_set"]
+        add, sub, mul, relu = codes(ADD_SELECTOR, "sub", "mul", RELU_SELECTOR)
         minimum, maximum = codes("minimum", "maximum")
         sin, cos, tanh = codes("sin", "cos", "tanh")
         rcp, sqrt, log = codes("reciprocal", "sqrt", "log2")
@@ -146,7 +145,7 @@ class AtlasMath:
             if op == sub: return subtract_bf16(x, w)
             if op == mul: return multiply_bf16(x, w)
             if op in (minimum, maximum): return extreme(x, w, op == maximum)
-            if op == relu: return 0 if x & clear_if_set else x
+            if op == relu: return 0 if x & BF16_SIGN else x
             if op in (sin, cos):
                 phase = quarter_phase(x, op == cos)
                 value = magnitude(phase.fraction, phase.cosine)

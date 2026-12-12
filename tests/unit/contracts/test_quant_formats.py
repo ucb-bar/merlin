@@ -14,7 +14,7 @@ def test_vector_paths_require_the_bound_lane_and_register_transfers():
     from merlin.contracts.numerics.recipes import bf16_relu_recipe
 
     design = load_design(DESIGNS / "atlas/spec")
-    lane, = design.software["vector_bindings"]
+    lane = next(b for b in design.software["vector_bindings"] if b["operation"] == "relu")
     modes = {op["id"]: op for op in design.isa["instructions"]}
     assert bf16_relu_recipe(design, "mxu0_matmul")["dispatches"] == ["fused", "separate"]
     modes[lane["load"]]["compiler_use"] = {"policy": "forbidden", "reason": "load unavailable"}

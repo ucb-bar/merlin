@@ -138,7 +138,7 @@ def test_relu_is_legal_only_after_the_full_reduction(products):
     activated = [c for c in cases if c["form"] == "ordered_relu"]
     assert sorted(c["geometry"] for c in activated) == ["tile", "two_panels"]
     design = deepcopy(original)
-    lane, = design.software.pop("vector_bindings")
+    lane = next(b for b in design.software.pop("vector_bindings") if b["operation"] == "relu")
     for case in activated:
         folder = root / case["directory"]
         module = ir.parse((folder / "program.mlir").read_text())
