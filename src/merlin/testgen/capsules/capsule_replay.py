@@ -10,6 +10,7 @@ import pytest
 
 from merlin.common.digest import sha256_file, sha256_text
 from merlin.compiler.frontend import ir
+from merlin.testgen.capsules.index import validate_sample
 
 ROOT = Path(__file__).parent
 INDEX = json.loads((ROOT / "index.json").read_text())
@@ -18,13 +19,8 @@ QUANT = json.loads((ROOT / "quantization.json").read_text())
 
 @pytest.mark.parametrize("case", INDEX["programs"], ids=lambda case: case["directory"])
 def test_program_and_proof_coverage(case):
-    folder = ROOT / case["directory"]
+    folder = validate_sample(ROOT, case)
     program = folder / "program.mlir"
-    assert sha256_file(program) == case["program_sha256"]
-    if "export_sha256" in case:
-        assert sha256_file(folder / "program.pt2") == case["export_sha256"]
-    if "tensors_sha256" in case:
-        assert sha256_file(folder / "tensors.npz") == case["tensors_sha256"]
     ir.parse(program.read_text()).verify()
     report = json.loads((folder / "candidates.json").read_text())
     assert report["design_sha256"] == INDEX["design_sha256"]
@@ -182,9 +178,7 @@ def test_captured_floating_words(case):
 def test_declared_floating_matmul(case):
     from merlin.testgen.matmul.floating import replay_declared
 
-    folder = ROOT / case["directory"]
-    assert sha256_file(folder / "test.json") == case["origin"]["test_sha256"]
-    replay_declared(folder)
+    replay_declared(validate_sample(ROOT, case))
 
 
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "oot_quantization_section"],
@@ -215,9 +209,7 @@ def test_provider_section(case, tmp_path, replay_design):
 def test_captured_row_tiles(case, sample):
     from merlin.testgen.quantization.row_tiles import replay_row_tiles
 
-    folder = ROOT / case["directory"] / sample["directory"]
-    assert sha256_file(folder / "program.mlir") == case["program_sha256"]
-    assert sha256_file(folder / "tensors.npz") == sample["tensors_sha256"]
+    folder = validate_sample(ROOT, case, sample)
     assert replay_row_tiles(folder) == sample["checked_words"]
 
 

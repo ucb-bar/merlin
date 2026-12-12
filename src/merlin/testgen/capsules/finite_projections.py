@@ -83,3 +83,37 @@ def projection_evidence(design, module, report, directory: Path, store) -> list[
             }
             entries.append(entry)
     return entries
+
+
+def finite_projection(design, mapping, capsule, origin=None):
+    """Rediscover the returned SSA projection and check its declared origin before lowering."""
+    from merlin.compiler.discovery import discover
+    from merlin.compiler.discovery.finite_projection import (
+        returned_projection,
+        select_plan,
+    )
+
+    module = ir.parse((capsule / "program.mlir").read_text())
+    report = discover(design, module)
+    projection = returned_projection(report, mapping)
+    section, plan = projection or (
+        "conditional_candidates",
+        select_plan(report, "conditional_candidates", mapping),
+    )
+    kind = {
+        "conditional_candidates": "torchao_float",
+        "conditional_matrices": "declared_float_matmul",
+        "conditional_row_plans": "torchao_float_rows",
+        "conditional_row_tiles": "torchao_float_row_tiles",
+        "conditional_tile_slices": "torchao_float_tail",
+    }[section]
+    if origin:
+        if origin["kind"] != kind or origin.get("mapping", mapping) != mapping:
+            raise ValueError("suite origin differs from the discovered workload")
+        if "logical_mnk" in origin:
+            shape = plan.get("logical_mnk")
+            if section == "conditional_tile_slices":
+                shape = json.loads((capsule / "tail.json").read_text())["logical_mnk"]
+            if origin["logical_mnk"] != shape:
+                raise ValueError("suite geometry differs from the logical workload")
+    return module, section, plan

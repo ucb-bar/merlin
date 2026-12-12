@@ -5,6 +5,73 @@ from pathlib import Path
 from merlin.common.digest import sha256_file
 from merlin.testgen.quantization.floating import capsule_recipe, capture
 
+from .index import validate_sample
+
+_PROJECTION_FILES = {
+    "torchao_float": (),
+    "torchao_float_rows": ("rows.json",),
+    "torchao_float_tail": ("tail.json", "candidates.json"),
+    "torchao_float_row_tiles": ("row-tiles.json", "candidates.json"),
+}
+
+
+def suite_hashes(directory: Path, origins: dict) -> dict:
+    """Bind each manifest entry to its frozen source, recipe, tensors and projection."""
+    files = ("program.pt2", "program.mlir", "recipe.json", "tensors.npz")
+    cases = {}
+    for name, origin in origins.items():
+        folder = directory / name
+        if (
+            not name
+            or name in {".", ".."}
+            or Path(name).name != name
+            or folder.is_symlink()
+        ):
+            raise ValueError(f"invalid suite case directory: {name}")
+        if not isinstance(origin, dict) or origin.get("kind") not in _PROJECTION_FILES:
+            raise ValueError(f"{name}: invalid finite projection origin")
+        names = files + _PROJECTION_FILES[origin["kind"]]
+        cases[name] = {file: sha256_file(folder / file) for file in names}
+    return cases
+
+
+def indexed_finite_cases(index, root, spec, mapping):
+    """Select the device-ready subset of a standard Merlin capsule index."""
+    if (
+        index.get("schema") != "merlin.oot.capsules.v1"
+        or index.get("target") != spec.name
+        or index.get("design_sha256") != spec.sha256
+    ):
+        raise ValueError("capsule index does not describe the selected design")
+
+    origins, excluded = {}, {}
+    for case in index["programs"]:
+        name, origin = case["directory"], case["origin"]
+        if (
+            origin["kind"] in (*_PROJECTION_FILES, "declared_float_matmul")
+            and origin["mapping"] == mapping
+        ):
+            samples = [(origin, None)]
+        else:
+            samples = [
+                (
+                    {"kind": "torchao_float_row_tiles", "mapping": mapping},
+                    row,
+                )
+                for row in case.get("row_tiles", ())
+                if row["mapping"] == mapping and row["status"] == "replayed"
+            ]
+        if not samples:
+            excluded[name] = f"{origin['kind']} has no executable {mapping} projection"
+        for metadata, sample in samples:
+            path = validate_sample(root, case, sample).relative_to(root).as_posix()
+            if path in origins:
+                raise ValueError(f"duplicate indexed capsule path: {path}")
+            origins[path] = metadata
+    if not origins:
+        raise ValueError(f"no executable {mapping} cases in the capsule index")
+    return origins, excluded
+
 
 def capture_finite_cases(
     design,

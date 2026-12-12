@@ -8,8 +8,7 @@ from penguin_capsules import DESIGN, MAPPING
 
 from merlin.common.digest import write_pretty_json
 from merlin.contracts import load_design
-from merlin.oot.grading.atlas_capsule import suite_hashes
-from merlin.testgen.capsules.floating import capture_finite_cases
+from merlin.testgen.capsules.floating import capture_finite_cases, suite_hashes
 
 
 def prepare(

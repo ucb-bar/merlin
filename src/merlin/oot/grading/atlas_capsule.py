@@ -16,32 +16,11 @@ from merlin.oot.engines.atlas import dram_bases, pack_tiles, unpack_tiles
 from merlin.oot.grading.probe import _jail
 from merlin.oot.repository.driver import run_command
 from merlin.oot.repository.manifest import load
+from merlin.testgen.capsules.floating import indexed_finite_cases, suite_hashes
+from merlin.testgen.capsules.index import summarize_cases
 
 _MAPPING = "mxu0_matmul"
 _BF16 = np.dtype("<u2")
-
-
-_PROJECTION_FILES = {
-    "torchao_float": (),
-    "torchao_float_rows": ("rows.json",),
-    "torchao_float_tail": ("tail.json", "candidates.json"),
-    "torchao_float_row_tiles": ("row-tiles.json", "candidates.json"),
-}
-
-
-def suite_hashes(directory: Path, origins: dict) -> dict:
-    """Bind each manifest entry to its frozen source, recipe, tensors and projection."""
-    files = ("program.pt2", "program.mlir", "recipe.json", "tensors.npz")
-    cases = {}
-    for name, origin in origins.items():
-        folder = directory / name
-        if not name or name in {".", ".."} or Path(name).name != name or folder.is_symlink():
-            raise ValueError(f"invalid suite case directory: {name}")
-        if not isinstance(origin, dict) or origin.get("kind") not in _PROJECTION_FILES:
-            raise ValueError(f"{name}: invalid finite projection origin")
-        names = files + _PROJECTION_FILES[origin["kind"]]
-        cases[name] = {file: declarations.sha256(folder / file) for file in names}
-    return cases
 
 
 def _suite_origins(suite, capsule, spec):
@@ -71,42 +50,6 @@ def _suite_origins(suite, capsule, spec):
                     or metadata.get("split") != suite.get("split")):
                 raise ValueError(f"{name} capsule differs from the suite seed, split or weight binding")
     return origins
-
-
-def _indexed_origins(index, root, spec):
-    """Select the device-ready subset of a standard Merlin capsule index."""
-    if (index.get("schema") != "merlin.oot.capsules.v1" or index.get("target") != spec.name
-            or index.get("design_sha256") != spec.sha256):
-        raise ValueError("capsule index does not describe the selected Atlas design")
-    origins, excluded = {}, {}
-    for case in index["programs"]:
-        name, origin = case["directory"], case["origin"]
-        if origin["kind"] in (*_PROJECTION_FILES, "declared_float_matmul") and origin["mapping"] == _MAPPING:
-            samples = [(name, origin, case)]
-        else:
-            samples = [(f"{name}/{row['directory']}", {"kind": "torchao_float_row_tiles", "mapping": _MAPPING}, row)
-                       for row in case.get("row_tiles", ()) if row["mapping"] == _MAPPING and row["status"] == "replayed"]
-        if not samples:
-            excluded[name] = f"{origin['kind']} has no executable {_MAPPING} projection"
-        for path, metadata, sample in samples:
-            folder = root / path
-            if (not Path(path).parts or str(Path(path)) != path or Path(path).is_absolute()
-                    or ".." in Path(path).parts or path in origins
-                    or not folder.resolve().is_relative_to(root.resolve())):
-                raise ValueError(f"invalid or duplicate indexed capsule path: {path}")
-            hashes = {"program.mlir": case["program_sha256"]}
-            if origin["kind"] == "declared_float_matmul":
-                hashes["test.json"] = origin["test_sha256"]
-            if "export_sha256" in sample:
-                hashes["program.pt2"] = sample["export_sha256"]
-            if "tensors_sha256" in sample:
-                hashes["tensors.npz"] = sample["tensors_sha256"]
-            if any(declarations.sha256(folder / file) != digest for file, digest in hashes.items()):
-                raise ValueError(f"{path}: capsule differs from the frozen index")
-            origins[path] = metadata
-    if not origins:
-        raise ValueError(f"no executable {_MAPPING} cases in the capsule index")
-    return origins, excluded
 
 
 def execute_tile(binary, dest, a, w, expected, design, *, spec=None, grid=(1, 1, 1)):
@@ -438,7 +381,7 @@ def grade(repo, capsule, out, sandbox, *, check_policy=False):
         require_host = suite["schema"] != "merlin.atlas.mxu0_suite.v1"
     elif (capsule / "index.json").is_file():
         manifest = capsule / "index.json"
-        origins, excluded = _indexed_origins(json.loads(manifest.read_text()), capsule, spec)
+        origins, excluded = indexed_finite_cases(json.loads(manifest.read_text()), capsule, spec, _MAPPING)
         require_host = True
     else:
         return _grade_case(target, capsule, out, check_policy=check_policy)
@@ -450,40 +393,15 @@ def grade(repo, capsule, out, sandbox, *, check_policy=False):
                                       origin=origin, check_policy=check_policy, require_host=require_host)
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from exc
-    return {"cases": cases, "checked_words": sum(case["checked_words"] for case in cases.values()),
-            "suite_sha256": declarations.sha256(manifest), "design_sha256": spec.sha256, "excluded": excluded}
+    return summarize_cases(manifest, spec, cases, excluded)
 
 
 def _grade_case(target, capsule, out, *, check_policy, origin=None, require_host=False):
-    from merlin.compiler.discovery import discover
-    from merlin.compiler.discovery.finite_projection import (
-        result_bindings,
-        returned_projection,
-        select_plan,
-    )
-    from merlin.compiler.frontend import ir
+    from merlin.compiler.discovery.finite_projection import result_bindings
+    from merlin.testgen.capsules.finite_projections import finite_projection
     from merlin.testgen.quantization.floating import capsule_recipe
 
-    module = ir.parse((capsule / "program.mlir").read_text())
-    report = discover(target.spec, module)
-    projection = returned_projection(report, _MAPPING)
-    section, plan = projection or ("conditional_candidates", select_plan(report, "conditional_candidates", _MAPPING))
-    kind = {
-        "conditional_candidates": "torchao_float",
-        "conditional_matrices": "declared_float_matmul",
-        "conditional_row_plans": "torchao_float_rows",
-        "conditional_row_tiles": "torchao_float_row_tiles",
-        "conditional_tile_slices": "torchao_float_tail",
-    }[section]
-    if origin:
-        if origin["kind"] != kind or origin.get("mapping", _MAPPING) != _MAPPING:
-            raise ValueError("suite origin differs from the discovered workload")
-        if "logical_mnk" in origin:
-            shape = plan.get("logical_mnk")
-            if section == "conditional_tile_slices":
-                shape = json.loads((capsule / "tail.json").read_text())["logical_mnk"]
-            if origin["logical_mnk"] != shape:
-                raise ValueError("suite geometry differs from the logical workload")
+    module, section, plan = finite_projection(target.spec, _MAPPING, capsule, origin)
     if section == "conditional_matrices":
         return _grade_matrix(target, capsule, out, plan)
     recipe = json.loads((capsule / "recipe.json").read_text())
@@ -498,16 +416,12 @@ def _grade_case(target, capsule, out, *, check_policy, origin=None, require_host
 
 def _grade_matrix(target, capsule, out, plan):
     """Check the complete device image against the unblocked independent FP32 golden."""
-    from merlin.testgen.matmul.floating import read_declared
+    from merlin.testgen.matmul.floating import check_widened, read_declared
 
     try:
-        record, (a, b), words = read_declared(capsule)
+        _, (a, b), words = read_declared(capsule, design=target.spec, plan=plan)
     except AssertionError as exc:
         raise ValueError("saved matrix output differs from the independent golden") from exc
-    case = record["case"]
-    if (record["design_sha256"] != target.spec.sha256 or case["mapping"] != plan["mapping"]
-            or [case["m"], case["n"], case["k"]] != plan["logical_mnk"]):
-        raise ValueError("declared matrix does not match the discovered source and design")
     compiled = _compile(target, capsule, out, abi="atlas.mxu0.matrix")
     if compiled.get("requirements") != plan["requirements"]:
         raise ValueError("compiled matrix lost the numerical or residency requirements")
@@ -518,8 +432,7 @@ def _grade_matrix(target, capsule, out, plan):
     raw, device = execute_tile(out / "program.bin", out / "penguin", lhs, weights, expected,
                                target.design, spec=target.spec, grid=plan["grid_mnk"])
     actual = unpack_tiles(raw, m, n, *words.shape).astype(np.uint32) << 16
-    if not np.array_equal(actual, np.asarray(record["expected"], np.float32).view(np.uint32)):
-        raise ValueError("assembled FP32 matrix differs from the independent golden")
+    check_widened(actual.view(np.float32), words)
     (out / "output.fp32le").write_bytes(actual.astype("<u4").tobytes())
     return {"checked_words": words.size, "logical_mnk": plan["logical_mnk"], "device": device,
             "launches": 1, "grid_mnk": plan["grid_mnk"], "checked_fp32_words": words.size,

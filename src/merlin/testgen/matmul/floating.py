@@ -108,13 +108,19 @@ def _dispatch_controls(lhs, weights, tile_mnk, expected):
     return controls
 
 
-def read_declared(directory: Path):
+def read_declared(directory: Path, *, design=None, plan=None):
     """Validate the original FP8 inputs and all widened result bits without using a compiler."""
     import ml_dtypes
 
     record = json.loads((directory / "test.json").read_text())
     case = record["case"]
     m, k, n = (case[key] for key in ("m", "k", "n"))
+    if design is not None and record["design_sha256"] != design.sha256:
+        raise ValueError("declared matrix does not match the selected design")
+    if plan is not None and (
+        plan["mapping"] != case["mapping"] or plan["logical_mnk"] != [m, n, k]
+    ):
+        raise ValueError("declared matrix does not match the discovered source")
     arrays = []
     for name, shape in (("lhs", (m, k)), ("rhs", (k, n))):
         saved = np.asarray(record["inputs"][name], dtype=np.float64)
@@ -149,6 +155,14 @@ def read_declared(directory: Path):
     return record, arrays, words
 
 
+def check_widened(actual: np.ndarray, words: np.ndarray) -> None:
+    """Require exact FP32 widening of every logical BF16 word, including signed zero."""
+    if actual.dtype != np.float32 or not np.array_equal(
+        actual.view(np.uint32), words.astype(np.uint32) << 16
+    ):
+        raise ValueError("FP32 matrix differs from the independent BF16 golden")
+
+
 def replay_declared(directory: Path) -> int:
     """Check the serialized FP8 source and its imported IR against every independent FP32 result bit."""
     import torch
@@ -156,19 +170,13 @@ def replay_declared(directory: Path) -> int:
     from merlin.verification.reference import evaluate
 
     _, arrays, words = read_declared(directory)
-    expected = words.astype(np.uint32) << 16
     args = tuple(
         torch.from_numpy(x.view(np.uint8)).view(torch.float8_e4m3fn) for x in arrays
     )
     program, module = reimport_program(directory, args)
-    actual = program.module()(*args).numpy()
-    if actual.dtype != np.float32:
-        raise ValueError("exported matrix must return FP32")
-    np.testing.assert_array_equal(actual.view(np.uint32), expected, strict=True)
+    check_widened(program.module()(*args).numpy(), words)
     (actual,) = evaluate(module, arrays)
-    if actual.dtype != np.float32:
-        raise ValueError("imported matrix must return FP32")
-    np.testing.assert_array_equal(actual.view(np.uint32), expected, strict=True)
+    check_widened(actual, words)
     return words.size
 
 

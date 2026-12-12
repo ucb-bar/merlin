@@ -10,6 +10,7 @@ import pytest
 from merlin.compiler.discovery import discover
 from merlin.contracts import load_design, write_design
 from merlin.contracts.cli import main
+from merlin.testgen.capsules.floating import indexed_finite_cases
 from merlin.testgen.matmul.floating import (
     _wide_operands,
     matrix_cases,
@@ -126,7 +127,27 @@ def test_generate_and_replay_declared_fp8_matrix(tmp_path):
     assert plan["logical_mnk"] == [3, 5, 6] and plan["grid_mnk"] == [1, 1, 2]
     assert plan["mapping"] == case["mapping"]
 
+    design = load_design(spec)
+    entry = {
+        "directory": output.name,
+        "program_sha256": sha256((output / "program.mlir").read_bytes()).hexdigest(),
+        "origin": {
+            "mapping": case["mapping"],
+            "kind": "declared_float_matmul",
+            "test_sha256": sha256((output / "test.json").read_bytes()).hexdigest(),
+        },
+    }
+    index = {
+        "schema": "merlin.oot.capsules.v1",
+        "target": design.name,
+        "design_sha256": design.sha256,
+        "programs": [entry],
+    }
+    origins, excluded = indexed_finite_cases(index, tmp_path, design, case["mapping"])
+    assert origins == {output.name: entry["origin"]} and not excluded
     record["expected"][1][0] += 1
     (output / "test.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="frozen index"):
+        indexed_finite_cases(index, tmp_path, design, case["mapping"])
     with pytest.raises(AssertionError):
         replay_declared(output)
