@@ -330,7 +330,7 @@ def _synthetic_ordered_workloads(design, name, declared_shapes):
     m, n, k = design.software["mappings"][name]["tile"]
     if not any(all(size > tile and size % tile for size, tile in zip(shape, (m, k, n), strict=True))
                for shape in declared_shapes):
-        yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), 0, {}
+        yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), {}
     # MLSys PF00/PF03 and AT5/BT1 (e7df771e8). The composed exit also tests
     # adding bias exactly once across panels, so avoid a duplicate PF03 case.
     exits = bf16_vector_recipes(design, name)
@@ -343,9 +343,9 @@ def _synthetic_ordered_workloads(design, name, declared_shapes):
                  (max(1, m // 2), min(k, 4), max(1, n // 2)))
         if workload == "batched" and ordered_tile_resources(design, name, shape[1]) is None:
             shape = (m + 1, max(1, k - 1), n + 1)
-        yield geometry, shape, 0, {"workload": workload}
+        yield geometry, shape, {"workload": workload}
     if "relu" in exits:
-        yield "tile", (m, k, n), 0, {"workload": "fanout"}
+        yield "tile", (m, k, n), {"workload": "fanout"}
     for epilogue, lane in exits.items():
         depths = [("tile", k)]
         if epilogue in ("scale", "subtract"):
@@ -353,7 +353,7 @@ def _synthetic_ordered_workloads(design, name, declared_shapes):
         elif epilogue != "bias" or "bias_relu" not in exits:
             depths.append(("two_panels", 2 * k))
         for geometry, depth in depths:
-            yield geometry, (m, depth, n), 0, {"lane": lane, "epilogue": epilogue}
+            yield geometry, (m, depth, n), {"lane": lane, "epilogue": epilogue}
 
 
 def _mapping(root, design, name, operators, rows):
@@ -374,11 +374,11 @@ def _mapping(root, design, name, operators, rows):
     }
     reduction = design.numerics["reductions"][spec["reduction"]]
     formats = [design.numerics["formats"][reduction[role]] for role in ("operand", "accumulator", "result")]
-    recipe = ordered_matrix_recipe(design, name)
     if spec["operation"] == "matmul" and formats[0]["kind"] == "floating":
         from merlin.testgen.support.registry import floating_screens
 
         m, n, k = spec["tile"]
+        recipe = ordered_matrix_recipe(design, name)
         result["screens"] = list(floating_screens(operators, (m + 1, k + 2, n + 3), formats, ordered_recipe=recipe))
         limitation = None if recipe else reduction.get("unsupported") or "no complete source witness for this reduction"
         declared_shapes = []
@@ -392,14 +392,14 @@ def _mapping(root, design, name, operators, rows):
             result["arithmetic_limitation"] = limitation
             result["unverified_workloads"] = [{"form": form, "geometry": geometry} for form, geometry in _product_obligations()]
             return dict(result, status="no_generator_for_mapping")
-        for geometry, shape, seed, options in _synthetic_ordered_workloads(design, name, declared_shapes):
+        for geometry, shape, options in _synthetic_ordered_workloads(design, name, declared_shapes):
             column = column_stage(options.get("epilogue", "").split("_"))
             if ordered_tile_resources(design, name, shape[1], column=bool(column)) is None:
                 result.setdefault("inapplicable", []).append({"geometry": geometry, "shape_mkn": shape,
                     "form": options.get("workload") or options.get("epilogue") or "ordered",
                     "reason": "no available mapping stages and storage for this geometry"})
                 continue
-            result["obligations"].append(_floating_obligation(root, design, rows, name, geometry, shape, seed, **options))
+            result["obligations"].append(_floating_obligation(root, design, rows, name, geometry, shape, 0, **options))
         return dict(result, status="probed")
     if not raw_exits or not bounded_signed_dot(design, name, spec["tile"][2]):
         return dict(result, status="no_generator_for_mapping")

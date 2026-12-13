@@ -216,7 +216,7 @@ def _match(result, recipe, positions, m, n, k):
 
 
 def ordered_tile_resources(design, mapping, depth, *, column=False):
-    """Reserve one staging tile for readout and one addressable accumulator per live output."""
+    """Return the tile resources, or None when required instructions, storage or accumulators are unavailable."""
     spec = design.software["mappings"][mapping]
     tm, tn, tk = spec["tile"]
     banned = forbidden(design)

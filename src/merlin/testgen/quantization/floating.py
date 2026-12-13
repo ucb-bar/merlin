@@ -41,7 +41,7 @@ def ordered_inputs(shape, recipe, seed):
 
 
 def floating_witness(design, mapping, form, shape, seed):
-    """Recreate typed inputs, their lossless NPZ storage and the independent FP32 readout."""
+    """Recreate typed inputs, their lossless NPZ storage and the independent application outputs."""
     import ml_dtypes
     import numpy as np
 
