@@ -30,6 +30,10 @@ def _dependencies(value, block):
     return ops, arguments
 
 
+class NoEligiblePanel(ValueError):
+    """The captured phase contains no compatible input/weight product of the requested size."""
+
+
 def panel_from_program(bundle, program, tile_mnk, *, full_reduction=False):
     """Select the first eligible zero-initialized rank-two matmul in source order.
 
@@ -56,7 +60,7 @@ def panel_from_program(bundle, program, tile_mnk, *, full_reduction=False):
         if m >= pm and n >= pn and k >= tk:
             break
     else:
-        raise ValueError("no full input tile for a canonical FP32 product of a live input and stored weight")
+        raise NoEligiblePanel("no full input tile for a canonical FP32 product of a live input and stored weight")
 
     data = load_program(bundle.path, program.name, io_only=True)
     needed = dependencies[0][0] | dependencies[1][0]

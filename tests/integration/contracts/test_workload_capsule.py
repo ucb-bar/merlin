@@ -1,9 +1,9 @@
 from pathlib import Path
 
 import pytest
+from merlin.testgen.workload_capsule import workload_sections
 
 from merlin.contracts import load_design
-from merlin.testgen.workload_capsule import workload_sections
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -28,3 +28,35 @@ def test_select_only_declared_workload_and_replay_parent_output(tmp_path):
     assert origin["parent_aten_sites"] and (folder / "program.pt2").is_file()
     assert (destination / "selection.json").is_file()
     assert not workload_sections(design, bundle, {}, tmp_path / "absent-witness")
+
+
+def test_live_fp32_panel_uses_the_mapping_numerics(tmp_path):
+    import json
+
+    import numpy as np
+
+    pytest.importorskip("torchao")
+    pytest.importorskip("m2m")
+    from merlin.api import load_bundle, prepare
+    from merlin.testgen.quantization.floating import verify_frontend_roundtrip
+    from merlin.testgen.workload.panel import panel_from_program
+
+    design = load_design(ROOT / "examples/designs/atlas/spec")
+    path = ROOT / "tests/fixtures/frontend/fp32"
+    bundle = load_bundle(path)
+    design.application["workloads"] = [{"id": "fixture", "capture": bundle.workload, "phases": ["forward"]}]
+    mapping = design.application["matmuls"][0]["mapping"]
+    design.software["mappings"][mapping]["tile"] = [2, 3, 2]
+    folder = tmp_path / "sections"
+    (case, origin), = workload_sections(design, path, {}, folder, count=1)
+    assert origin["kind"] == "torchao_float" and origin["mapping"] == mapping
+    lhs, rhs, source = panel_from_program(bundle, prepare(bundle)[0], (2, 3, 2))
+    assert origin["parent"] == source and not source["complete_reduction"]
+    with np.load(case / "tensors.npz", allow_pickle=False) as tensors:
+        np.testing.assert_array_equal(tensors["lhs"], lhs, strict=True)
+        np.testing.assert_array_equal(tensors["rhs"], rhs.T, strict=True)
+    verify_frontend_roundtrip(case)
+    limited = tmp_path / "limited"
+    assert not workload_sections(design, path, {}, limited, max_macs=11)
+    phase, = json.loads((limited / "selection.json").read_text())["phases"]
+    assert phase["skipped"] == [{"mapping": mapping, "reason": "MAC budget"}]

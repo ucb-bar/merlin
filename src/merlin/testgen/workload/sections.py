@@ -1,5 +1,6 @@
 """Draw PyTorch contraction capsules from the live operands of an application phase."""
 
+from math import prod
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +8,7 @@ import numpy as np
 from merlin.api import load_bundle, prepare
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
+from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.oot.grading.qualify import choose, sites
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
@@ -27,6 +29,7 @@ def _witnesses(support):
 def _capture(folder, row, arrays, golden):
     import torch
     from m2m.api import convert
+
     from merlin.testgen.support.registry import Witness
 
     _, name, overload = row["overload"].split(".")
@@ -47,6 +50,31 @@ def _capture(folder, row, arrays, golden):
     np.savez_compressed(folder / "tensors.npz", arg0=arrays[0], arg1=arrays[1], out0=golden)
 
 
+def _quantized_panels(design, bundle, program, destination, count, max_macs):
+    """Quantize live FP32 operand windows under each applicable mapping's own contract."""
+    from merlin.testgen.quantization.floating import capture
+    from merlin.testgen.workload.panel import NoEligiblePanel, panel_from_program
+
+    captures, skipped = [], []
+    for mapping in design.software["mappings"]:
+        recipe = floating_recipe(design, mapping)
+        if not recipe:
+            continue
+        tile = recipe["tile_mnk"]
+        if prod(tile) > max_macs or len(captures) >= count:
+            skipped.append({"mapping": mapping, "reason": "MAC budget" if prod(tile) > max_macs else "count limit"})
+            continue
+        try:
+            lhs, rhs, source = panel_from_program(bundle, program, tile)
+        except NoEligiblePanel as error:
+            skipped.append({"mapping": mapping, "reason": str(error)})
+            continue
+        folder = destination / mapping
+        capture(design, mapping, folder, logical_inputs=(lhs, rhs))
+        captures.append((folder, {"kind": "torchao_float", "mapping": mapping, "parent": source}))
+    return captures, skipped
+
+
 def workload_sections(design, bundle_path, support, destination, *, count=3, max_macs=1 << 27):
     """Select distinct geometries first and check each against the captured parent output."""
     if count < 1 or max_macs < 1:
@@ -64,21 +92,31 @@ def workload_sections(design, bundle_path, support, destination, *, count=3, max
     captures, selections = [], []
     for program in prepare(bundle):
         phase = phases[program.name]
+        selection = {"phase": phase, "prepared_sha256": program.prepared_sha256, "skipped": []}
+        selections.append(selection)
+        remaining = count
+        if bundle.format == "fp32":
+            panels, skipped = _quantized_panels(design, bundle, program, Path(destination) / program.name, count, max_macs)
+            captures.extend((folder, dict(origin, phase=phase)) for folder, origin in panels)
+            selection.update(quantized_panels=[c["mapping"] for _, c in panels], skipped=skipped)
+            remaining -= len(panels)
+            if not winners:
+                continue
         report = discover(design, program.module, regions_only=True)
         admitted = {}
         for region in report["regions"]:
             if len(region["ops"]) == 1 and region["mapping"] in winners and not region["parameters"]:
                 admitted.setdefault(region["ops"][0], region)
         available = [s for s in sites(program.module, program.name) if s.index in admitted]
-        chosen, skipped = choose(available, count, 1, max_macs)
-        selections.append({"phase": phase, "eligible": len(available), "chosen": [s.index for s in chosen],
-                           "skipped": skipped, "prepared_sha256": program.prepared_sha256})
+        chosen, skipped = choose(available, remaining, 1, max_macs)
+        selection.update(eligible=len(available), chosen=[s.index for s in chosen])
+        selection["skipped"].extend(skipped)
         if not chosen:
             continue
         indices = {s.index for s in chosen}
         values = {}
 
-        def observe(op, index, results, env):
+        def observe(op, index, results, env, *, indices=indices, values=values):
             if index in indices:
                 args = [np.array(env[id(v)], copy=True) for v in op.inputs]
                 values[index] = args, np.array(results[0], copy=True)
