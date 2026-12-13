@@ -11,7 +11,12 @@ from merlin.contracts.numerics.recipes import (
     ordered_matrix_recipe,
 )
 from merlin.testgen.workload.products import PRODUCT_FORMS, product_inputs, products
-from merlin.verification.design_reference import bf16_column, bf16_relu, ordered_fp8
+from merlin.verification.design_reference import (
+    bf16_column,
+    bf16_relu,
+    ordered_fp8,
+    reference_product_operands,
+)
 
 
 def ordered_inputs(shape, recipe, seed):
@@ -61,7 +66,8 @@ def floating_witness(design, mapping, form, shape, seed):
             pairs.append(ordered_inputs(shape, recipe, seed + 2))
         arrays = product_inputs(workload, len(pairs), first, lambda i, side: pairs[i][side])
         stored = tuple(v.view(np.uint8) for v in arrays)
-        return arrays, stored, products(product, workload, stored)
+        goldens = tuple(product(a, b) for a, b in reference_product_operands(workload, stored))
+        return arrays, stored, goldens
     stages = form.split("_")[1:]
     column = column_stage(stages)
     if len(shape) == 2:

@@ -175,6 +175,42 @@ def test_shared_operands_follow_ssa_and_keep_each_observable_output(products):
         np.testing.assert_array_equal(data["out0"].view(np.uint32), data["out2"].astype(np.uint32) << 16)
 
 
+@pytest.mark.parametrize(("relation", "bindings", "miswired"), [
+    ("shared_rhs", ((0, 1), (2, 1)), ((2, 1), (0, 1))),
+    ("independent", ((0, 1), (2, 3)), ((0, 1), (2, 1))),
+])
+def test_product_bindings_and_output_order(products, tmp_path, monkeypatch, relation, bindings, miswired):
+    import numpy as np
+
+    from merlin.testgen.quantization import floating
+    from merlin.testgen.support.generate import _floating_obligation, satisfies
+    from merlin.verification.design_reference import ordered_fp8
+
+    design, root, cases = products
+    case, = (c for c in cases if c["form"] == f"ordered_{relation}")
+    assert [p["operand_bindings"] for p in case["matrices"]] == [[[a], [b]] for a, b in bindings]
+    wrong_plans = [dict(plan, operand_bindings=[[a], [b]])
+                   for plan, (a, b) in zip(case["matrices"], miswired, strict=True)]
+    assert not satisfies(dict(case, matrices=wrong_plans), case)
+    with np.load(root / case["directory"] / "tensors.npz", allow_pickle=False) as tensors:
+        for i, (a, b) in enumerate(bindings):
+            expected = ordered_fp8(tensors[f"arg{a}"], tensors[f"arg{b}"])
+            np.testing.assert_array_equal(tensors[f"out{i}"].view(np.uint32), expected.view(np.uint32), strict=True)
+        assert not np.array_equal(tensors["out0"], tensors["out1"])
+
+    # Swap the shared-right returns or reuse the first weight in the second independent dot.
+    def wrong_products(dot, form, operands):
+        assert form == relation
+        return tuple(dot(operands[a], operands[b]) for a, b in miswired)
+
+    monkeypatch.setattr(floating, "products", wrong_products)
+    rows = []
+    obligation = _floating_obligation(tmp_path, design, rows, case["mapping"], case["geometry"],
+                                      case["shape_mkn"], case["seed"], workload=relation)
+    assert obligation["status"] == "unmet"
+    assert rows[0]["status"] == "different_numerics"
+
+
 def test_shared_left_packing_splits_unequal_output_widths():
     import numpy as np
 

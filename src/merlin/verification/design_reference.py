@@ -5,6 +5,18 @@ from __future__ import annotations
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator
 
 
+def reference_product_operands(form, operands):
+    """Bind public arguments to each returned dot independently of capture's SSA construction."""
+    lhs, rhs, *rest = operands
+    if form == "shared_rhs":
+        return tuple((a, rhs) for a in (lhs, *rest))
+    if form == "shared_lhs":
+        return tuple((lhs, b) for b in (rhs, *rest))
+    if form == "independent":
+        return tuple(zip(operands[::2], operands[1::2], strict=True))
+    raise ValueError(f"unknown product reference {form}")
+
+
 def _finite_bf16(values):
     import numpy as np
 

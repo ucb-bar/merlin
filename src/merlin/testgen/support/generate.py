@@ -28,11 +28,9 @@ from merlin.contracts.numerics.recipes import (
 from merlin.testgen.workload.products import (
     PRODUCT_FORMS,
     product_inputs,
-    product_pairs,
-    products,
 )
 from merlin.verification import reference
-from merlin.verification.design_reference import matmul
+from merlin.verification.design_reference import matmul, reference_product_operands
 
 COMPOSED_PRODUCTS = {f"ordered_{form}" for form in (*PRODUCT_FORMS, "batched", "fanout")}
 FLOATING_FORMS = {*COMPOSED_PRODUCTS,
@@ -75,9 +73,9 @@ def _expected(design, mapping, exit_name, form, args):
             matmul(design, mapping, a.tolist(), b.tolist()), dtype=np.int32
         )
 
-    lhs, rhs, *extra = args
     if form in PRODUCT_FORMS:
-        return products(dot, form, args)
+        return tuple(dot(a, b) for a, b in reference_product_operands(form, args))
+    lhs, rhs, *extra = args
     raw = dot(lhs, rhs)
     if form == "raw":
         return [raw]
@@ -497,7 +495,10 @@ def satisfies(row, obligation):
         elif relation == "fanout":
             bindings = [[[0], [1]]]
         else:
-            bindings = [[[a], [b]] for a, b in product_pairs(relation, row["outputs"])]
+            outputs = row["outputs"]
+            if outputs < 2 or row["arguments"] != (2 * outputs if relation == "independent" else outputs + 1):
+                return False
+            bindings = [[[a], [b]] for a, b in reference_product_operands(relation, range(row["arguments"]))]
         packs = [relation.removeprefix("shared_")] if relation.startswith("shared_") else []
         m, k, n = row["shape_mkn"]
         matrices = [p for p in row["matrices"] if p["mapping"] == obligation["mapping"] and p["blocks"]
