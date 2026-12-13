@@ -4,6 +4,7 @@ import numpy as np
 from xdsl.traits import is_side_effect_free
 
 from merlin.compiler.frontend import ir
+from merlin.contracts.numerics.recipes import column_stage
 
 from .finite_dot import ordered_matrices
 
@@ -13,8 +14,11 @@ def _input_domain(matrix, inputs):
         mag = x & 0x7f
         if np.any((mag >= 0x78) | ((mag != 0) & (mag < 8))):
             return "E4M3 operands must be finite normals or signed zero"
-    if "bias_argument" in matrix and np.any((inputs[matrix["bias_argument"]] & 0x7f80) == 0x7f80):
-        return "expected finite BF16 column bias words"
+    column = column_stage(matrix.get("epilogue", "").split("_"))
+    if column:
+        magnitude = inputs[matrix[f"{column}_argument"]] & 0x7fff
+        if np.any(magnitude >= 0x7f80):
+            return f"expected finite BF16 column {column} words"
     return None
 
 
@@ -73,8 +77,9 @@ def virtual_regions(design, module, inputs):
         m, n, _ = matrix["logical_mnk"]
         tm, tn, _ = matrix["tile_mnk"]
         stages = [("product", matrix["source_steps"][-1])]
-        stages.extend((name, matrix[key]) for name, key in (("bias", "bias_op"), ("relu", "activation_op"))
-                      if key in matrix)
+        for stage in matrix.get("epilogue", "").split("_"):
+            if stage:
+                stages.append((stage, matrix["activation_op" if stage == "relu" else f"{stage}_op"]))
         reason = _input_domain(matrix, inputs)
         if len(stages) > 1 and (m, n) != (tm, tn):
             reason = "vector dispatch replay requires one full output tile"

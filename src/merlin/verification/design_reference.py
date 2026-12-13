@@ -23,20 +23,30 @@ def bf16_relu(values):
 
 
 def bf16_bias(values, bias):
-    """Add a BF16 column vector in binary32 and truncate to the BF16 significand.
+    """Add a BF16 column vector in binary32 and truncate to the BF16 significand."""
+    return bf16_column(values, bias, "bias")
 
-    The broadcast follows Tensor.add_bias at e7df771e8. The independent readout
-    uses the spacing of the result binade, including the subnormal grid.
-    """
+
+def bf16_column(values, operand, stage):
+    """Round a finite column operation on the BF16 binade grid, including subnormals."""
     import numpy as np
 
-    if values.ndim != 2 or bias.shape != (values.shape[1],):
-        raise ValueError("expected one BF16 bias per output column")
+    if values.ndim != 2 or operand.shape != (values.shape[1],):
+        raise ValueError("expected one BF16 value per output column")
+    a, b = _finite_bf16(values), _finite_bf16(operand)
     with np.errstate(over="raise"):
-        total = _finite_bf16(values) + _finite_bf16(bias)
+        if stage == "scale":
+            total = a.astype(np.float64) * b
+        elif stage == "subtract":
+            total = a - b
+        elif stage == "bias":
+            total = a + b
+        else:
+            raise ValueError(f"unsupported BF16 column operation {stage}")
     _, exponent = np.frexp(total)
     step = np.maximum(exponent - 8, -133)
-    return np.ldexp(np.trunc(np.ldexp(total, -step)), step)
+    round_units = np.rint if stage == "scale" else np.trunc
+    return np.ldexp(round_units(np.ldexp(total, -step)), step).astype(np.float32)
 
 
 def ordered_fp8(lhs, rhs):

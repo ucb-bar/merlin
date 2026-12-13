@@ -46,6 +46,7 @@ def design():
 def test_obligation(obligation, design):
     from merlin.compiler.discovery import discover
     from merlin.compiler.frontend import ir
+    from merlin.contracts.numerics.recipes import column_stage
     from merlin.testgen.support.generate import FLOATING_FORMS, satisfies
 
     assert "case" in obligation, obligation
@@ -57,7 +58,7 @@ def test_obligation(obligation, design):
     assert current == json.loads((path / "candidates.json").read_text())
     if case["form"] in FLOATING_FORMS:
         from merlin.testgen.quantization.floating import (
-            add_planes,
+            column_planes,
             floating_witness,
             tiled_product,
         )
@@ -81,8 +82,8 @@ def test_obligation(obligation, design):
             assert search["status"] == "replayed"
             np.testing.assert_array_equal(observed.view(np.uint32), golden, strict=True)
         for vector in current.get("conditional_vectors", ()):
-            if vector["operation"] == "add":
-                words = add_planes(*stored, vector["columns_per_register"])
+            if stage := column_stage(case["form"].split("_")):
+                words = column_planes(*stored, vector["columns_per_register"], stage)
                 np.testing.assert_array_equal(words.astype(np.uint32) << 16, golden, strict=True)
         for plan in plans:
             for block in plan["blocks"]:

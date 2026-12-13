@@ -233,8 +233,10 @@ def test_bias_dispatch_cuts_require_add_and_a_dead_intermediate(products):
     ("ordered_bias_relu", "repeat_bias", 0, 1.),
     ("ordered_bias_relu", "early_relu", 0, 1.5),
     ("ordered_bias_relu", "relu_before_bias", 1, .25),
+    ("ordered_subtract", "repeat_column", 0, -1.),
+    ("ordered_scale", "repeat_column", 0, .25),
 ])
-def test_bias_and_relu_must_follow_the_final_panel(products, form, move, column, wrong):
+def test_vector_exit_must_follow_the_final_panel(products, form, move, column, wrong):
     import ml_dtypes
     import numpy as np
 
@@ -252,10 +254,11 @@ def test_bias_and_relu_must_follow_the_final_panel(products, form, move, column,
     partial = plan["source_steps"][plan["tile_mnk"][2] - 1]
     anchor = ops[final if move == "relu_before_bias" else partial]
     consumer, = anchor.results[0].uses
-    if move == "repeat_bias":
-        # Duplicate the captured bias computation on the partial sum.
+    if move in ("repeat_bias", "repeat_column"):
+        stage = plan["epilogue"].split("_")[0]
+        # Duplicate the captured column computation on the partial sum.
         replacements = {ops[final].results[0]: anchor.results[0]}
-        for op in ops[final + 1:plan["bias_op"] + 1]:
+        for op in ops[final + 1:plan[f"{stage}_op"] + 1]:
             clone = op.clone(replacements)
             block.insert_op_after(clone, anchor)
             anchor = clone
@@ -283,17 +286,39 @@ def test_bias_and_relu_must_follow_the_final_panel(products, form, move, column,
             assert actual[0, column] == wrong != expected
 
 
-def test_selected_virtual_dispatch_covers_and_replay(products):
+def test_generated_column_readouts_distinguish_rounding_and_operand_order(products):
+    import numpy as np
+
+    _, root, cases = products
+    for form, expected in {
+        "bf16_scale": [0x3f42, 0x3f44, 0x8000, 0, 0, 2, 0x8000, 0xbf80],
+        "bf16_subtract": [0x3f00, 0xbfa0, 0x3f7e, 0xbf7e],
+    }.items():
+        case, = (c for c in cases if c["form"] == form)
+        with np.load(root / case["directory"] / "tensors.npz") as tensors:
+            assert list(tensors["out0"][0, :len(expected)].view(np.uint32) >> 16) == expected
+
+
+@pytest.mark.parametrize(("form", "geometry", "expected_cuts"), [
+    ("ordered_bias_relu", "tile", {
+        (("product", "bias", "relu"),), (("product",), ("bias", "relu")),
+        (("product", "bias"), ("relu",)), (("product",), ("bias",), ("relu",)),
+    }),
+    ("ordered_scale", "two_panels", {(("product", "scale"),), (("product",), ("scale",))}),
+    ("ordered_subtract", "two_panels", {(("product", "subtract"),), (("product",), ("subtract",))}),
+])
+def test_selected_virtual_dispatch_covers_and_replay(products, form, geometry, expected_cuts):
     import json
 
     import numpy as np
 
+    from merlin.compiler.discovery import discover
     from merlin.compiler.pipeline import selected_plan
     from merlin.compiler.placement import PlacementError, place
     from merlin.testgen.support.virtual_dispatch import replay
 
     design, root, cases = products
-    case, = (c for c in cases if c["form"] == "ordered_bias_relu" and c["geometry"] == "tile")
+    case, = (c for c in cases if c["form"] == form and c["geometry"] == geometry)
     folder = root / case["directory"]
     source = (folder / "program.mlir").read_text()
     search = json.loads((folder / "dispatch-search.json").read_text())
@@ -302,7 +327,7 @@ def test_selected_virtual_dispatch_covers_and_replay(products):
         inputs = [tensors[f"arg{i}"] for i in range(3)]
         golden = tensors["out0"].view(np.uint32)
     component, = search["components"]
-    assert component["complete_for_candidates"] and len(component["sites"]) == 3
+    assert component["complete_for_candidates"] and len(component["sites"]) == max(map(len, expected_cuts))
     alternatives = {a["id"]: a for a in search["alternatives"]}
     cuts = set()
     for ids in component["options"].values():
@@ -314,10 +339,11 @@ def test_selected_virtual_dispatch_covers_and_replay(products):
         assert checked["virtual_regions_executed"] == sum(r["unit"] != "host" for r in rows)
         if all(r["unit"] == design.name for r in rows):
             cuts.add(tuple(tuple(r["signature"]["parameters"]["stages"]) for r in rows))
-    assert cuts == {
-        (("product", "bias", "relu"),), (("product",), ("bias", "relu")),
-        (("product", "bias"), ("relu",)), (("product",), ("bias",), ("relu",)),
-    }
+    assert cuts == expected_cuts
+    changed = deepcopy(design)
+    lane = case["matrices"][0]["instruction"]
+    changed.software["vector_bindings"] = [b for b in changed.software["vector_bindings"] if b["instruction"] != lane]
+    assert "conditional_matrices" not in discover(changed, source)
     with pytest.raises(PlacementError, match="concrete inputs"):
         place(source, [design], pin["placement"])
     with pytest.raises(ValueError, match="capsule storage"):

@@ -17,6 +17,7 @@ from merlin.compiler.target.systolic.planning import (
 )
 from merlin.contracts.isa.policy import forbidden
 from merlin.contracts.numerics.recipes import (
+    COLUMN_OPERATIONS,
     bf16_vector_recipes,
     floating_recipe,
     ordered_matrix_recipe,
@@ -105,30 +106,42 @@ def _relu_input(value):
     return None
 
 
-def _bias_input(result, bias, shape):
-    """Recover a single-use BF16 producer and a final-axis bias with an exact high-half readout."""
+def _column_input(result, operand, shape):
+    """Recover the producer, column broadcast and exact BF16 readout from SSA."""
     # Extend MLSys find_bias_epilogues (e7df771e8) through the FP32 sum and its bit truncation.
     narrowed, = _point(result, shape, "bf16", "arith.truncf", [(shape, "f32")])
-    masked, = _point(narrowed, shape, "f32", "arith.bitcast", [(shape, "i32")])
-    mask = masked.owner
-    _require(isinstance(mask, GenericOp) and _metadata(mask) and len(mask.inputs) == 1)
-    bits, = mask.inputs
-    root = ("arg", "i32")
-    _require(bits.type == masked.type and _elementwise_term(mask, bits, root) ==
-             ("arith.andi", "i32", root, ("const", "i32", -65536)))
-    total, = _point(bits, shape, "i32", "arith.bitcast", [(shape, "f32")])
+    values = [result, narrowed]
+    total = narrowed
+    if isinstance(narrowed.owner, GenericOp) and narrowed.owner.body.block.first_op.name == "arith.bitcast":
+        masked, = _point(narrowed, shape, "f32", "arith.bitcast", [(shape, "i32")])
+        mask = masked.owner
+        _require(isinstance(mask, GenericOp) and _metadata(mask) and len(mask.inputs) == 1)
+        bits, = mask.inputs
+        root = ("arg", "i32")
+        _require(bits.type == masked.type and _elementwise_term(mask, bits, root) ==
+                 ("arith.andi", "i32", root, ("const", "i32", -65536)))
+        total, = _point(bits, shape, "i32", "arith.bitcast", [(shape, "f32")])
+        values.extend([masked, bits, total])
+    _require(isinstance(total.owner, GenericOp))
+    operation = total.owner.body.block.first_op.name
+    stage = next((s for s, op in COLUMN_OPERATIONS.items() if operation == f"arith.{op}f"), None)
+    _require(stage is not None and (stage == "scale") == (total is narrowed))
     columns = (shape[1],)
-    wide, offset = _point(total, shape, "f32", "arith.addf", [(shape, "f32"), (columns, "f32")],
+    wide, offset = _point(total, shape, "f32", operation, [(shape, "f32"), (columns, "f32")],
                           [AffineMap.identity(2), column_broadcast(2)])
     source, = _point(wide, shape, "f32", "arith.extf", [(shape, "bf16")])
     vector, = _point(offset, columns, "f32", "arith.extf", [(columns, "bf16")])
-    _require(vector is bias and all(v.has_one_use() for v in (source, wide, total, bits, masked, narrowed, result)))
-    return source
+    _require(vector is operand and all(v.has_one_use() for v in (*values, source, wide)))
+    return source, stage
 
 
-def _bias_requirements(lane):
-    return ["one finite BF16 bias per column, finite FP32 sum, retain bits 31:16",
-            f"replicate the bias across rows in aligned register groups of {lane['columns_per_register']} columns per register",
+def _column_requirements(lane):
+    arithmetic = {"add": "one finite BF16 bias per column, finite FP32 sum, retain bits 31:16",
+                  "sub": "subtract a finite BF16 column operand in FP32, retain bits 31:16",
+                  "mul": "multiply by a finite BF16 column scale, round the product to nearest-even BF16"}
+    operand = "bias" if lane["operation"] == "add" else "column operand"
+    return [arithmetic[lane["operation"]],
+            f"replicate the {operand} across rows in aligned register groups of {lane['columns_per_register']} columns per register",
             "preserve live register groups and satisfy bank, port and synchronization constraints"]
 
 
@@ -139,21 +152,29 @@ def bf16_vectors(design, module):
     if len(block.args) not in (1, 2) or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
         return []
     bias = len(block.args) == 2
-    lane = bf16_vector_recipes(design).get("bias" if bias else "relu")
-    if not lane:
+    lanes = bf16_vector_recipes(design)
+    if not lanes:
         return []
-    shape = tuple(lane["tile"])
+    shape = end.operands[0].type
+    if not isinstance(shape, TensorType) or len(shape.get_shape()) != 2:
+        return []
+    shape = shape.get_shape()
     try:
         result, = _point(end.operands[0], shape, "f32", "arith.extf", [(shape, "bf16")])
         if bias:
-            _require(_bias_input(result, block.args[1], shape) is block.args[0])
-            requirements = _bias_requirements(lane)
+            source, stage = _column_input(result, block.args[1], shape)
+            _require(source is block.args[0] and stage in lanes)
+            lane = lanes[stage]
+            requirements = _column_requirements(lane)
         else:
+            _require("relu" in lanes)
+            lane = lanes["relu"]
             # Torch ReLU preserves -0. Arbitrary inputs require explicit +0 normalization.
             relu, zero = _point(result, shape, "bf16", "arith.addf", [(shape, "bf16")] * 2)
             _positive_zero(zero)
             _require(_relu_input(relu) is block.args[0])
             requirements = ["finite BF16 input", "clear negative lanes including -0 before exact widening"]
+        _require(tuple(lane["tile"]) == shape)
     except _Mismatch:
         return []
     return [{**lane, "status": "conditional", "requirements": requirements}]
@@ -245,7 +266,7 @@ def ordered_matrices(design, module, *, product_only=False, describe_transfers=F
             _dense(lhs, (m, k), recipe["operand_dtype"])
             _dense(rhs, (k, n), recipe["operand_dtype"])
             acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
-            stages = ["bias"] if bias else []
+            stages = []
             epilogue = {}
             requirements = []
             if (product := _relu_input(acc)) is not None:
@@ -257,7 +278,8 @@ def ordered_matrices(design, module, *, product_only=False, describe_transfers=F
                 acc = product
             if bias:
                 biased = acc
-                acc = _bias_input(biased, bias[0], (m, n))
+                acc, column = _column_input(biased, bias[0], (m, n))
+                stages.insert(0, column)
             if product_only:
                 epilogue.clear()
             elif stages:
@@ -266,10 +288,11 @@ def ordered_matrices(design, module, *, product_only=False, describe_transfers=F
                 _require(lane is not None)
                 epilogue.update(epilogue=exit_name, instruction=lane["instruction"], dispatches=lane["dispatches"])
                 if bias:
-                    epilogue.update(bias_argument=bias[0].index, bias_op=positions[biased.owner],
-                                    columns_per_register=lane["columns_per_register"])
-                    requirements.extend(_bias_requirements(lane))
-                    requirements.append("add the bias once after the final K panel, before any activation")
+                    epilogue.update({f"{column}_argument": bias[0].index, f"{column}_op": positions[biased.owner],
+                                     "columns_per_register": lane["columns_per_register"]})
+                    requirements.extend(_column_requirements(lane))
+                    requirements.append("add the bias once after the final K panel, before any activation"
+                                        if column == "bias" else f"apply {column} once after the final K panel")
                     if "activation" in lane:
                         epilogue["activation"] = lane["activation"]
                 if "activation_op" in epilogue:
@@ -279,7 +302,7 @@ def ordered_matrices(design, module, *, product_only=False, describe_transfers=F
         except _Mismatch:
             continue
         tm, tn, tk = recipe["tile_mnk"]
-        requests = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="bias_op" in epilogue))
+        requests = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="columns_per_register" in epilogue))
         if requests:
             plans.append({"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
                           "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": [r["block"] for r in requests],

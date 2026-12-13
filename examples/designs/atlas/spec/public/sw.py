@@ -11,7 +11,19 @@ from .config import (
     VPU_ROW_LANES,
     WEIGHT_SLOTS,
 )
-from .vector import ADD, ADD_SELECTOR, BF16_SIGN, LOAD, MUL, MUL_SELECTOR, RELU, RELU_SELECTOR, STORE, SUB, SUB_SELECTOR
+from .vector import (
+    ADD,
+    ADD_SELECTOR,
+    BF16_SIGN,
+    LOAD,
+    MUL,
+    MUL_SELECTOR,
+    RELU,
+    RELU_SELECTOR,
+    STORE,
+    SUB,
+    SUB_SELECTOR,
+)
 
 VECTOR_TILE = [TILE, VPU_ROW_LANES]
 BF16_RELU = {'instruction': RELU, 'operation': RELU_SELECTOR, 'dtype': 'bf16.raw',

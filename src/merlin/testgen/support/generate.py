@@ -18,11 +18,17 @@ from merlin.contracts.numerics.readout import (
     equivalent_round_clamp_orders,
     evaluate,
 )
-from merlin.contracts.numerics.recipes import bf16_vector_recipes, ordered_matrix_recipe
+from merlin.contracts.numerics.recipes import (
+    COLUMN_OPERATIONS,
+    bf16_vector_recipes,
+    column_stage,
+    ordered_matrix_recipe,
+)
 from merlin.verification import reference
 from merlin.verification.design_reference import matmul
 
-FLOATING_FORMS = ("ordered", "ordered_relu", "bf16_relu", "bf16_bias", "ordered_bias", "ordered_bias_relu")
+FLOATING_FORMS = {"ordered", "ordered_relu", "bf16_relu", "ordered_bias_relu",
+                  *(f"{prefix}_{stage}" for prefix in ("bf16", "ordered") for stage in COLUMN_OPERATIONS)}
 
 
 def _write(path, obj):
@@ -121,7 +127,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         model = _model(recipe, raw=True, stages=stages)
         args = tuple(torch.from_numpy(x).view(torch.bfloat16 if x.dtype == np.uint16 else torch.float8_e4m3fn)
                      for x in stored)
-        if "bias" in stages:
+        if column_stage(stages) in ("bias", "subtract"):
             options["decompositions"] = {"aten.view.dtype": view_dtype}
         row["seed"] = seed
     else:
@@ -295,7 +301,7 @@ def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, 
     """Use the same support probe for a standalone BF16 lane or a matrix with an optional exit."""
     sources = []
     if len(shape) == 2:
-        op = "aten.add.Tensor" if lane["operation"] == "add" else "aten.relu.default"
+        op = "aten.relu.default" if epilogue == "relu" else f"aten.{lane['operation']}.Tensor"
         form, output = f"bf16_{epilogue}", "fp32.raw"
     else:
         spec = design.software["mappings"][mapping]
@@ -341,7 +347,9 @@ def _mapping(root, design, name, operators, rows):
         m, n, k = spec["tile"]
         for epilogue, lane in exits.items():
             depths = [("tile", k)]
-            if epilogue != "bias" or "bias_relu" not in exits:
+            if epilogue in ("scale", "subtract"):
+                depths = [("two_panels", 2 * k)]
+            elif epilogue != "bias" or "bias_relu" not in exits:
                 depths.append(("two_panels", 2 * k))
             for geometry, depth in depths:
                 result["obligations"].append(
@@ -587,7 +595,7 @@ def generate_support(design, out, bundles=()):
             "registry_overloads": len(inventory),
             "binary_functional_schemas": [str(op) for op in operators],
             "domain": "CPU binary registry calls on signed i8 inputs, ordered FP8 products with per-step "
-            "BF16 rounding, column bias and BF16 ReLU, as supported by the design",
+            "BF16 rounding, BF16 column operations and ReLU, as supported by the design",
             "mappings": mappings,
             "cases": rows,
         }

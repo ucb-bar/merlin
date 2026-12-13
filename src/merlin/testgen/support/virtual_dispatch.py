@@ -3,6 +3,7 @@
 from merlin.compiler.frontend import ir
 from merlin.compiler.pipeline import load_plan, selected_plan
 from merlin.compiler.placement import place
+from merlin.contracts.numerics.recipes import column_stage
 from merlin.verification import reference
 
 
@@ -10,24 +11,25 @@ def _execute(region, inputs, previous):
     import ml_dtypes
     import numpy as np
 
-    from merlin.testgen.quantization.floating import add_planes, tiled_product
+    from merlin.testgen.quantization.floating import column_planes, tiled_product
 
     parameters = region["parameters"]
     stages = parameters["stages"]
     matrix = region["matrix"]
+    column = column_stage(matrix.get("epilogue", "").split("_"))
     if "product" in stages:
         # The tile executor consumes just the prefix absorbed by this region.
         product = dict(matrix)
-        if "bias" not in stages:
-            product.pop("bias_argument", None)
+        if column and column not in stages:
+            product.pop(f"{column}_argument", None)
         if "relu" not in stages:
             product.pop("activation_op", None)
-        bias = inputs[2] if "bias" in stages else None
+        bias = inputs[matrix[f"{column}_argument"]] if column in stages else None
         fused = "fused" if "dispatches" in product else None
         return tiled_product(product, parameters["block"], *inputs[:2], bias, dispatch=fused).astype(ml_dtypes.bfloat16)
     words = previous.view(np.uint16)
-    if "bias" in stages:
-        words = add_planes(words, inputs[2], matrix["columns_per_register"])
+    if column in stages:
+        words = column_planes(words, inputs[matrix[f"{column}_argument"]], matrix["columns_per_register"], column)
     if "relu" in stages:
         words = np.where(words >= 0x8000, np.uint16(0), words)
     return words.view(ml_dtypes.bfloat16)

@@ -32,7 +32,7 @@
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "sha256": "355be56265c0f9cf991faec55024280dc8bed75dd36dd101b4a9923c1c4418ad"
+      "sha256": "3a200f53083af7b5a47dc1c474c63866c8d01e97b3d76122123a05474eeb9a86"
     },
     {
       "path": "spec/public/vector.py",
