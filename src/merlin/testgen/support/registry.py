@@ -6,6 +6,8 @@ import warnings
 
 import torch
 
+from merlin.testgen.workload.products import PRODUCT_FORMS, products
+
 
 def binary_schemas():
     from m2m.coverage import registry
@@ -52,6 +54,7 @@ def screen(operators, shape, batched, *, operand_dtype, result_dtype):
                 ValueError,
                 TypeError,
                 IndexError,
+                KeyError,
                 AssertionError,
             ) as error:
                 outcomes[str(op)] = "meta_refused:" + type(error).__name__
@@ -69,8 +72,7 @@ def screen(operators, shape, batched, *, operand_dtype, result_dtype):
     return matches, outcomes
 
 
-def ordered_screens(operators, shape, recipe):
-    """Screen binary calls against a per-step BF16 dot, including a final-rounding counterexample."""
+def _ordered_counterexample(recipe):
     import numpy as np
 
     from merlin.verification.design_reference import ordered_fp8
@@ -83,14 +85,26 @@ def ordered_screens(operators, shape, recipe):
     lo, hi = recipe["exponent_range"]
     valid = all(np.all((a >= lo) & (a <= hi)) for a in exponents)
     golden = torch.from_numpy(ordered_fp8(*codes)) if valid else None
+    return (lhs, rhs), golden
+
+
+def floating_screens(operators, shape, formats, *, ordered_recipe=None):
+    """Separate frontend shape evidence from evidence about the mapping's arithmetic."""
+    dtypes = {"fp8.e4m3.raw": torch.float8_e4m3fn, "bf16.raw": torch.bfloat16, "fp32.raw": torch.float32}
+    operand, accumulator, result_type = (dtypes.get(f.get("name")) for f in formats)
+    signatures = dict.fromkeys(((operand, result_type), (accumulator, result_type), (torch.float32, torch.float32)))
+    witness = _ordered_counterexample(ordered_recipe) if ordered_recipe else None
     for batched in (False, True):
-        for dtype, result in ((lhs.dtype, torch.bfloat16), (torch.bfloat16, torch.bfloat16),
-                              (torch.float32, torch.float32)):
+        for dtype, result in signatures:
+            if dtype is None or result is None:
+                continue
             matches, outcomes = screen(operators, shape, batched, operand_dtype=dtype, result_dtype=result)
-            inputs = [x.to(dtype) for x in (lhs, rhs)]
-            if batched:
-                inputs = [x.unsqueeze(0) for x in inputs]
             for op in matches:
+                if witness is None:
+                    outcomes[str(op)] = "shape_only_unverified"
+                    continue
+                pair, golden = witness
+                inputs = [(x.unsqueeze(0) if batched else x).to(dtype) for x in pair]
                 if golden is None:
                     outcomes[str(op)] = "rounding_witness_outside_domain"
                     continue
@@ -122,13 +136,9 @@ class Witness(torch.nn.Module):
         return self.op(lhs, rhs)
 
     def forward(self, lhs, rhs, *extra):
+        if self.form in PRODUCT_FORMS:
+            return products(self.product, self.form, (lhs, rhs, *extra))
         raw = self.product(lhs, rhs)
-        if self.form == "shared_rhs":
-            return raw, self.product(extra[0], rhs)
-        if self.form == "independent":
-            return raw, self.product(extra[0], extra[1])
-        if self.form == "shared_lhs":
-            return raw, self.product(lhs, extra[0])
         if self.form == "raw":
             return raw
         if self.form == "bias":

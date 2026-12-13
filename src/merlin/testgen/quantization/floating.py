@@ -3,9 +3,14 @@
 import json
 from pathlib import Path
 
-from merlin.contracts.numerics.recipes import column_stage, floating_recipe, ordered_matrix_recipe
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import tile_product, virtual_files
+from merlin.contracts.numerics.recipes import (
+    column_stage,
+    floating_recipe,
+    ordered_matrix_recipe,
+)
+from merlin.testgen.workload.products import PRODUCT_FORMS, product_inputs, products
 from merlin.verification.design_reference import bf16_column, bf16_relu, ordered_fp8
 
 
@@ -36,6 +41,27 @@ def floating_witness(design, mapping, form, shape, seed):
     import numpy as np
 
     bf16 = ml_dtypes.bfloat16
+    recipe = ordered_matrix_recipe(design, mapping) if len(shape) == 3 else None
+    native = recipe is not None and recipe["application_dtype"] == "bf16"
+    workload = form.removeprefix("ordered_")
+    if workload in (*PRODUCT_FORMS, "batched"):
+        def product(a, b):
+            result = ordered_fp8(a, b)
+            return result.astype(bf16) if native else result
+
+        first = ordered_inputs(shape, recipe, seed)
+        second = ordered_inputs(shape, recipe, seed + 1)
+        if workload == "batched":
+            arrays = tuple(np.stack(pair) for pair in zip(first, second, strict=True))
+            stored = tuple(v.view(np.uint8) for v in arrays)
+            return arrays, stored, np.stack([product(a, b) for a, b in zip(*stored, strict=True)])
+        # Three consumers distinguish a fanout from a rule specialized to pairs.
+        pairs = [first, second]
+        if workload == "shared_lhs":
+            pairs.append(ordered_inputs(shape, recipe, seed + 2))
+        arrays = product_inputs(workload, len(pairs), first, lambda i, side: pairs[i][side])
+        stored = tuple(v.view(np.uint8) for v in arrays)
+        return arrays, stored, products(product, workload, stored)
     stages = form.split("_")[1:]
     column = column_stage(stages)
     if len(shape) == 2:
@@ -53,7 +79,6 @@ def floating_witness(design, mapping, form, shape, seed):
             result[0, :len(boundary)] = boundary[:shape[1]]
         arrays, stored = (result,), (words,)
     else:
-        recipe = ordered_matrix_recipe(design, mapping)
         a, b = ordered_inputs(shape, recipe, seed)
         lhs, rhs = a.view(np.uint8), b.view(np.uint8)
         multi = shape[1] > recipe["tile_mnk"][2]
@@ -84,7 +109,12 @@ def floating_witness(design, mapping, form, shape, seed):
         result = bf16_column(result, bias, column)
         arrays += (bias,)
         stored += (bias.view(np.uint16),)
-    return arrays, stored, bf16_relu(result) if "relu" in stages else result
+    if workload == "fanout":
+        if native:
+            return arrays, stored, (result.astype(bf16), bf16_relu(result).astype(bf16))
+        return arrays, stored, (result, bf16_relu(result), result.astype(bf16))
+    result = bf16_relu(result) if "relu" in stages else result
+    return arrays, stored, result.astype(bf16) if native else result
 
 
 def bias_planes(bias, rows, columns_per_register):
@@ -175,6 +205,8 @@ def _model(recipe, *, raw=False, stages=()):
     import torch
 
     column = column_stage(stages)
+    workload = "_".join(stages)
+    native = recipe is not None and recipe.get("application_dtype") == "bf16"
 
     class OrderedProduct(torch.nn.Module):
         def quantize(self, value):
@@ -194,14 +226,26 @@ def _model(recipe, *, raw=False, stages=()):
                 acc = (acc.float() + product).to(torch.bfloat16)
             return acc
 
-        def forward(self, lhs, rhs=None, bias=None):
+        def logical_product(self, lhs, rhs):
+            acc = self.product(lhs, rhs.transpose(0, 1))
+            return acc if native else acc.float()
+
+        def forward(self, lhs, rhs=None, bias=None, *extra):
             if raw:
+                if workload in PRODUCT_FORMS:
+                    return products(self.logical_product, workload, (lhs, rhs, bias, *extra))
+                if workload == "batched":
+                    return torch.stack([self.logical_product(lhs[i], rhs[i]) for i in range(lhs.shape[0])])
                 # MLSys capsule_source.py (e7df771e8), specialized to ordered
                 # accumulation and the declared binary32 to BF16 readout.
                 if recipe is None:
                     value, bias = lhs, rhs
                 else:
                     value = self.product(lhs, rhs.T)
+                if workload == "fanout":
+                    if native:
+                        return value, value.relu()
+                    return value.float(), value.relu().float(), value
                 if column == "scale":
                     value = (value.float() * bias.float()).to(torch.bfloat16)
                 elif column:
@@ -211,7 +255,7 @@ def _model(recipe, *, raw=False, stages=()):
                     value = value.relu()
                     if recipe is None:
                         value = value + 0.  # Torch preserves -0 on arbitrary BF16 inputs.
-                return value.float()
+                return value if native else value.float()
             a, b = self.quantize(lhs), self.quantize(rhs)
             return a, b, self.product(a, b if recipe["transpose_weights"] else b.T)
 
@@ -278,6 +322,7 @@ def replay(directory):
     """Compare framework, executed frontend IR and generated virtual tile against stored bytes."""
     import numpy as np
     import torch
+
     from merlin.verification.reference import evaluate, parse
 
     directory = Path(directory)

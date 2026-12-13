@@ -125,6 +125,86 @@ def test_ordered_application_regenerates_dispatches_from_the_design(products):
     assert "conditional_matrices" not in discover(design, text)
 
 
+def test_shared_operands_follow_ssa_and_keep_each_observable_output(products):
+    import json
+
+    import numpy as np
+
+    from merlin.compiler.discovery.virtual import virtual_regions
+    from merlin.compiler.normalize.cse import eliminate_common
+    from merlin.testgen.support.virtual_dispatch import replay
+    from merlin.verification.design_reference import ordered_fp8
+
+    design, root, cases = products
+    forms = {c["form"]: c for c in cases}
+    shared = forms["ordered_shared_lhs"]
+    folder = root / shared["directory"]
+    search = json.loads((folder / "dispatch-search.json").read_text())
+    packs = [r for r in search["alternatives"] if r["signature"].get("parameters", {}).get("pack") == "lhs"]
+    assert sorted(len(r["sites"]) for r in packs) == [2, 2, 3]
+    with np.load(folder / "tensors.npz", allow_pickle=False) as data:
+        module = ir.parse((folder / "program.mlir").read_text())
+        assert eliminate_common(ir.entry_function(module)) > 0
+        module.verify()
+        search, _, outputs = replay(design, ir.print_generic(module), [data[f"arg{i}"] for i in range(4)])
+        assert any("pack" in r["signature"].get("parameters", {}) for r in search["alternatives"])
+        for i in range(3):
+            golden = data[f"out{i}"]
+            np.testing.assert_array_equal(outputs[i], golden, strict=True)
+            np.testing.assert_array_equal(ordered_fp8(data["arg0"], data[f"arg{i+1}"]), golden, strict=True)
+            assert not np.array_equal(golden, data[f"out{(i+1) % 3}"])
+    # Even byte-identical weights in separate SSA arguments do not justify sharing.
+    case = forms["ordered_independent"]
+    folder = root / case["directory"]
+    module = ir.parse((folder / "program.mlir").read_text())
+    with np.load(folder / "tensors.npz", allow_pickle=False) as data:
+        args = [data["arg0"], data["arg1"], data["arg2"], data["arg1"]]
+        assert not np.array_equal(ordered_fp8(args[2], args[3]), data["out1"])
+        report = virtual_regions(design, module, args)
+    assert sum("batch_products" not in r["parameters"] for r in report["regions"]) == 2
+    assert any(r["parameters"].get("batch_products") == 2 for r in report["regions"])
+    assert all("pack" not in r["parameters"] for r in report["regions"])
+    assert any("identical SSA operand" in r["reason"] for r in report["refusals"])
+    raw_sites = {s["overload"] for s in forms["ordered"]["sites"]}
+    shared_sites = {s["overload"] for s in shared["sites"]}
+    assert "aten.numpy_T.default" in raw_sites and "aten.transpose.int" in shared_sites
+    fanout = forms["ordered_fanout"]
+    assert fanout["outputs"] == 3 and all(not p.get("epilogue") for p in fanout["matrices"])
+    with np.load(root / fanout["directory"] / "tensors.npz", allow_pickle=False) as data:
+        np.testing.assert_array_equal(data["out0"].view(np.uint32), data["out2"].astype(np.uint32) << 16)
+
+
+def test_another_mapping_inherits_only_available_product_obligations(tmp_path):
+    pytest.importorskip("m2m")
+    from merlin.testgen.support import generate_support
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    for view in (design.software, design.numerics, design.isa, design.application, design.configuration):
+        view["target"] = "alternate"
+    design.software.pop("vector_bindings")
+    mappings = design.software["mappings"]
+    mapping = mappings["projection"] = mappings.pop("mxu0_matmul")
+    mapping["tile"] = [7, 5, 4]
+    mapping["result"]["application"] = mapping["result"]["readout"]
+    del mapping["result"]["conversion"]
+    case, = design.application["matmuls"]
+    case.update(mapping="projection", m=6, n=3, k=4)
+    continuation, = (s["instruction"] for s in mapping["stages"] if s["role"] == "next_product")
+    op = next(i for i in design.isa["instructions"] if i["id"] == continuation)
+    op["compiler_use"] = {"policy": "forbidden", "reason": "no continuation"}
+    design.validate()
+    report = generate_support(design, tmp_path / "alternate")
+    selected, = (r for r in report["mappings"] if r["mapping"] == "projection")
+    assert {o["form"] for o in selected["obligations"]} == {
+        "ordered", "ordered_shared_rhs", "ordered_shared_lhs", "ordered_independent", "ordered_batched"}
+    assert all(o["status"] == "satisfied" for o in selected["obligations"])
+    assert {(o["form"], tuple(o["shape_mkn"])) for o in selected["inapplicable"]} == {
+        ("ordered", (8, 6, 8))}
+    batch, = (r for r in report["cases"] if r["form"] == "ordered_batched")
+    assert batch["shape_mkn"] == (8, 3, 6)
+    assert batch["exit"] == "bf16.raw"
+
+
 def test_bf16_relu_clears_negative_zero_and_requires_the_lane(products):
     import numpy as np
     import torch
@@ -225,7 +305,9 @@ def test_bias_dispatch_cuts_require_add_and_a_dead_intermediate(products):
         block.last_op.operands = (*block.last_op.operands, observable.results[0])
         function.update_function_type()
         module.verify()
-        assert "conditional_matrices" not in discover(original, module)
+        prefix, = discover(original, module)["conditional_matrices"]
+        assert prefix.get("epilogue") == ("bias" if "activation_op" in plan else None)
+        assert prefix.get("bias_op", prefix["source_steps"][-1]) == index
 
 
 @pytest.mark.parametrize("form,move,column,wrong", [

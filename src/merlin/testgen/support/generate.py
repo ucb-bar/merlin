@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 from xdsl.utils.exceptions import VerifyException
 
+from merlin.compiler.discovery.finite_dot import ordered_block_requests
 from merlin.compiler.discovery.space import analyze_dispatch
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.contracts.numerics.readout import (
@@ -24,10 +25,18 @@ from merlin.contracts.numerics.recipes import (
     column_stage,
     ordered_matrix_recipe,
 )
+from merlin.testgen.workload.products import (
+    PRODUCT_FORMS,
+    product_inputs,
+    product_pairs,
+    products,
+)
 from merlin.verification import reference
 from merlin.verification.design_reference import matmul
 
-FLOATING_FORMS = {"ordered", "ordered_relu", "bf16_relu", "ordered_bias_relu",
+COMPOSED_PRODUCTS = {f"ordered_{form}" for form in (*PRODUCT_FORMS, "batched", "fanout")}
+FLOATING_FORMS = {*COMPOSED_PRODUCTS,
+                  "ordered", "ordered_relu", "bf16_relu", "ordered_bias_relu",
                   *(f"{prefix}_{stage}" for prefix in ("bf16", "ordered") for stage in COLUMN_OPERATIONS)}
 
 
@@ -51,12 +60,8 @@ def _inputs(shape, batched, form):
         lhs[..., 1, 0] = 4
     values = [1, 3, -1, -3, 100, -100]
     rhs[..., 0, : min(n, len(values))] = values[:n]
-    if form == "independent":
-        return [lhs, rhs, draw(m, k), draw(k, n)]
-    if form == "shared_rhs":
-        return [lhs, rhs, draw(m, k)]
-    if form == "shared_lhs":
-        return [lhs, rhs, draw(k, n)]
+    if form in PRODUCT_FORMS:
+        return product_inputs(form, 2, (lhs, rhs), lambda _, side: draw(*((m, k), (k, n))[side]))
     if form == "bias":
         return [lhs, rhs, np.arange(n, dtype=np.int32)]
     return [lhs, rhs]
@@ -71,17 +76,13 @@ def _expected(design, mapping, exit_name, form, args):
         )
 
     lhs, rhs, *extra = args
+    if form in PRODUCT_FORMS:
+        return products(dot, form, args)
     raw = dot(lhs, rhs)
     if form == "raw":
         return [raw]
     if form == "bias":
         return [raw + extra[0]]
-    if form == "independent":
-        return [raw, dot(*extra)]
-    if form == "shared_rhs":
-        return [raw, dot(extra[0], rhs)]
-    if form == "shared_lhs":
-        return [raw, dot(lhs, extra[0])]
     if form == "floor":
         return [np.floor(raw.astype(np.float32) * 0.5).clip(-128, 127).astype(np.int8)]
     acc = np.maximum(raw, 0) if form == "relu_scaled" else raw
@@ -141,8 +142,11 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         with torch.no_grad():
             result = model(*args)
         outputs = result if isinstance(result, tuple) else (result,)
-        wanted = [golden] if form in FLOATING_FORMS else _expected(design, mapping, exit_name, form, arrays)
-        if not _exact([v.numpy() for v in outputs], wanted):
+        wanted = (golden if isinstance(golden, tuple) else (golden,)) if form in FLOATING_FORMS else _expected(
+            design, mapping, exit_name, form, arrays)
+        eager = [v.view(torch.uint16).numpy().view("bfloat16") if v.dtype == torch.bfloat16 else v.numpy()
+                 for v in outputs]
+        if not _exact(eager, wanted):
             return dict(row, status="different_numerics")
         row["eager_exact"] = True
         stage = "export"
@@ -183,8 +187,15 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         from merlin.testgen.support.virtual_dispatch import replay
 
         search, selected, observed = replay(design, converted.mlir_text, stored)
-        if not _exact([observed], [golden]):
+        if not _exact(observed if isinstance(observed, tuple) else (observed,), wanted):
             raise ValueError(f"{mapping}: selected virtual dispatch differs from the independent golden")
+        if form in COMPOSED_PRODUCTS:
+            row["packing_choices"] = sorted({r["signature"]["parameters"]["pack"] for r in search["alternatives"]
+                                            if "pack" in r["signature"].get("parameters", {})})
+            row["batch_choices"] = sorted({n for r in search["alternatives"]
+                                           if (n := r["signature"].get("parameters", {}).get("batch_products"))})
+            row["virtual_products"] = sum(len(r["sites"]) for r in search["alternatives"]
+                                          if r["id"] in search["selected"] and r["unit"] != "host")
         _write(folder / "dispatch-search.json", search)
         _write(folder / "selected-plan.json", selected)
         row["virtual_plan"] = "selected-plan.json"
@@ -195,7 +206,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     np.savez(
         folder / "tensors.npz",
         **{f"arg{i}": v for i, v in enumerate(stored)},
-        **{f"out{i}": v for i, v in enumerate(wanted)},
+        **{f"out{i}": v.view(np.uint16) if v.dtype.name == "bfloat16" else v for i, v in enumerate(wanted)},
     )
     row.update(
         directory=str(folder.relative_to(root)),
@@ -218,14 +229,15 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     return row
 
 
+def _product_obligations():
+    """Geometry and operand relationships common to all complete product witnesses."""
+    return [("raw", "tile"), ("raw", "tail"), ("raw", "batched_tail"), *((form, "tail") for form in PRODUCT_FORMS)]
+
+
 def _obligations(design, mapping, raw, bindings):
     """Each condition has an independent expected region predicate, independent of its observed candidates."""
-    obligations = [
-        ("raw", raw, True, "tile"),
-        ("raw", raw, True, "tail"),
-        ("raw", raw, True, "batched_tail"),
-        ("independent", raw, True, "tail"),
-    ]
+    obligations = [(form, raw, True, geometry) for form, geometry in _product_obligations()
+                   if not form.startswith("shared_")]
     if any("bias_preload" in b for b in bindings.values()):
         obligations.append(("bias", raw, True, "tail"))
     for name, binding in bindings.items():
@@ -297,7 +309,7 @@ def _ordered_obligations(design, mapping):
         yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), 0
 
 
-def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, lane=None, epilogue=None):
+def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, lane=None, epilogue=None, workload=None):
     """Use the same support probe for a standalone BF16 lane or a matrix with an optional exit."""
     sources = []
     if len(shape) == 2:
@@ -306,10 +318,10 @@ def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, 
     else:
         spec = design.software["mappings"][mapping]
         sources.extend([f"sw.mappings.{mapping}", f"nums.reductions.{spec['reduction']}"])
-        form = f"ordered_{epilogue}" if lane else "ordered"
+        form = "ordered_" + (epilogue or workload) if epilogue or workload else "ordered"
         op, output = "ordered-fp8", spec["result"]["application"]["dtype"]
     index = len(rows)
-    row = _probe(root, design, mapping, op, False, shape, False, form, output, index, seed=seed)
+    row = _probe(root, design, mapping, op, False, shape, workload == "batched", form, output, index, seed=seed)
     row.update(source="obligation", geometry=geometry)
     rows.append(row)
     item = {"form": form, "mapping": mapping, "exit": output, "geometry": geometry,
@@ -321,6 +333,35 @@ def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, 
         item["dispatches"] = lane["dispatches"]
     item["status"] = "satisfied" if satisfies(row, item) else "unmet"
     return item
+
+
+def _ordered_workloads(design, name):
+    m, n, k = design.software["mappings"][name]["tile"]
+    for geometry, shape, seed in _ordered_obligations(design, name):
+        yield geometry, shape, seed, {}
+    # MLSys PF00/PF03 and AT5/BT1 (e7df771e8). The composed exit also tests
+    # adding bias exactly once across panels, so avoid a duplicate PF03 case.
+    exits = bf16_vector_recipes(design, name)
+    for family, geometry in _product_obligations():
+        if family == "raw" and geometry != "batched_tail":
+            continue  # The declared application and crossing tail already exercise single products.
+        workload = "batched" if geometry == "batched_tail" else family
+        # One crossing K boundary in a batch, smaller rectangular products for operand identity.
+        shape = ((m + 1, k + 1, n + 1) if workload == "batched" else
+                 (max(1, m // 2), min(k, 4), max(1, n // 2)))
+        if workload == "batched" and not ordered_block_requests(design, name, shape):
+            shape = (m + 1, max(1, k - 1), n + 1)
+        yield geometry, shape, 0, {"workload": workload}
+    if "relu" in exits:
+        yield "tile", (m, k, n), 0, {"workload": "fanout"}
+    for epilogue, lane in exits.items():
+        depths = [("tile", k)]
+        if epilogue in ("scale", "subtract"):
+            depths = [("two_panels", 2 * k)]
+        elif epilogue != "bias" or "bias_relu" not in exits:
+            depths.append(("two_panels", 2 * k))
+        for geometry, depth in depths:
+            yield geometry, (m, depth, n), 0, {"lane": lane, "epilogue": epilogue}
 
 
 def _mapping(root, design, name, operators, rows):
@@ -339,29 +380,27 @@ def _mapping(root, design, name, operators, rows):
             key for key in bindings if paths[key]["steps"] not in ([], SCALED)
         ],
     }
-    if recipe := ordered_matrix_recipe(design, name):
-        from merlin.testgen.support.registry import ordered_screens
+    reduction = design.numerics["reductions"][spec["reduction"]]
+    formats = [design.numerics["formats"][reduction[role]] for role in ("operand", "accumulator", "result")]
+    recipe = ordered_matrix_recipe(design, name)
+    if spec["operation"] == "matmul" and formats[0]["kind"] == "floating":
+        from merlin.testgen.support.registry import floating_screens
 
         m, n, k = spec["tile"]
-        result["screens"] = list(ordered_screens(operators, (m + 1, k + 2, n + 3), recipe))
-        # A binary ATen mm does not specify per-step rounding. Probe the explicit recurrence.
-        for geometry, shape, seed in _ordered_obligations(design, name):
-            result["obligations"].append(_floating_obligation(root, design, rows, name, geometry, shape, seed))
-        # MLSys PF00/PF03 and AT5/BT1 (e7df771e8). The composed exit also tests
-        # adding bias exactly once across panels, so avoid a duplicate PF03 case.
-        exits = bf16_vector_recipes(design, name)
-        m, n, k = spec["tile"]
-        for epilogue, lane in exits.items():
-            depths = [("tile", k)]
-            if epilogue in ("scale", "subtract"):
-                depths = [("two_panels", 2 * k)]
-            elif epilogue != "bias" or "bias_relu" not in exits:
-                depths.append(("two_panels", 2 * k))
-            for geometry, depth in depths:
-                result["obligations"].append(
-                    _floating_obligation(root, design, rows, name, geometry, (m, depth, n), 0,
-                                         lane=lane, epilogue=epilogue)
-                )
+        result["screens"] = list(floating_screens(operators, (m + 1, k + 2, n + 3), formats, ordered_recipe=recipe))
+        if not recipe:
+            result["arithmetic_limitation"] = reduction.get("unsupported") or "no complete source witness for this reduction"
+            result["unverified_workloads"] = [{"form": form, "geometry": geometry} for form, geometry in _product_obligations()]
+            return dict(result, status="no_generator_for_mapping")
+    if recipe:
+        for geometry, shape, seed, options in _ordered_workloads(design, name):
+            column = column_stage(options.get("epilogue", "").split("_"))
+            if not ordered_block_requests(design, name, shape, column=bool(column)):
+                result.setdefault("inapplicable", []).append({"geometry": geometry, "shape_mkn": shape,
+                    "form": options.get("workload") or options.get("epilogue") or "ordered",
+                    "reason": "no available mapping stages and storage for this geometry"})
+                continue
+            result["obligations"].append(_floating_obligation(root, design, rows, name, geometry, shape, seed, **options))
         return dict(result, status="probed")
     if not raw_exits or not bounded_signed_dot(design, name, spec["tile"][2]):
         return dict(result, status="no_generator_for_mapping")
@@ -448,6 +487,23 @@ def satisfies(row, obligation):
             and set(plan["dispatches"]) == set(obligation["dispatches"])
             for plan in row["vectors"]
         )
+    if form in COMPOSED_PRODUCTS:
+        if row["status"] != "checked":
+            return False
+        relation = form.removeprefix("ordered_")
+        if relation == "batched":
+            bindings = [[[0, i], [1, i]] for i in range(2)]
+        elif relation == "fanout":
+            bindings = [[[0], [1]]]
+        else:
+            bindings = [[[a], [b]] for a, b in product_pairs(relation, row["outputs"])]
+        packs = [relation.removeprefix("shared_")] if relation.startswith("shared_") else []
+        m, k, n = row["shape_mkn"]
+        matrices = [p for p in row["matrices"] if p["mapping"] == obligation["mapping"] and p["blocks"]
+                    and p["logical_mnk"] == [m, n, k] and not p.get("epilogue")]
+        return ([p.get("operand_bindings", [[0], [1]]) for p in matrices] == bindings
+                and row["packing_choices"] == packs and row["virtual_products"] == len(bindings)
+                and (len(bindings) == 1 or len(bindings) in row["batch_choices"]))
     if form in FLOATING_FORMS:
         m, k, n = row["shape_mkn"]
         return row["status"] == "checked" and any(
@@ -562,6 +618,8 @@ def _index(report):
                 "Bound exits requiring a witness generator: "
                 + ", ".join(mapping["unmodeled_bound_readouts"])
             )
+        if reason := mapping.get("arithmetic_limitation"):
+            lines.append(f"Workloads awaiting an executable arithmetic witness: {reason}")
     if "observations" in report:
         lines += [
             "",
@@ -601,8 +659,8 @@ def generate_support(design, out, bundles=()):
             "torch": str(torch.__version__),
             "registry_overloads": len(inventory),
             "binary_functional_schemas": [str(op) for op in operators],
-            "domain": "CPU binary registry calls on signed i8 inputs, ordered FP8 products with per-step "
-            "BF16 rounding, BF16 column operations and ReLU, as supported by the design",
+            "domain": "Binary ATen signatures screened against the mapping formats. Numerical witnesses exercise "
+            "bounded integer or ordered FP8 products and declared BF16 vector operations",
             "mappings": mappings,
             "cases": rows,
         }

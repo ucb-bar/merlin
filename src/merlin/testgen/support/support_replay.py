@@ -24,6 +24,8 @@ def test_export(case):
         outputs = actual if isinstance(actual, tuple) else (actual,)
         assert len(outputs) == case["outputs"]
         for i, output in enumerate(outputs):
+            if output.dtype == torch.bfloat16:
+                output = output.view(torch.uint16)
             result, expected = output.detach().numpy(), tensors[f"out{i}"]
             np.testing.assert_array_equal(result, expected, strict=True)
             assert result.tobytes() == expected.tobytes()  # Include the sign of zero.
@@ -64,32 +66,53 @@ def test_obligation(obligation, design):
         )
         from merlin.verification.reference import evaluate
 
-        plans = current.get("conditional_matrices", [])
+        plans = [p for p in current.get("conditional_matrices", []) if p["mapping"] == case["mapping"]]
         assert satisfies(dict(case, matrices=plans, vectors=current.get("conditional_vectors", [])), obligation)
         shape = case["shape"] if "shape" in case else case["shape_mkn"]
         arrays, stored, expected = floating_witness(design, case["mapping"], case["form"], shape, case["seed"])
+        goldens = expected if isinstance(expected, tuple) else (expected,)
+
+        def check_outputs(values):
+            for actual, wanted in zip(values, goldens, strict=True):
+                np.testing.assert_array_equal(actual, wanted, strict=True)
+                assert actual.tobytes() == wanted.tobytes()
+
         with np.load(path / "tensors.npz", allow_pickle=False) as tensors:
             for i, original in enumerate(stored):
                 np.testing.assert_array_equal(tensors[f"arg{i}"], original, strict=True)
-            golden = expected.view(np.uint32)
-            np.testing.assert_array_equal(tensors["out0"].view(np.uint32), golden, strict=True)
-        actual, = evaluate(module, arrays)
-        np.testing.assert_array_equal(actual.view(np.uint32), golden, strict=True)
+            check_outputs(tensors[f"out{i}"].view(wanted.dtype) if wanted.dtype.name == "bfloat16"
+                          else tensors[f"out{i}"] for i, wanted in enumerate(goldens))
+        check_outputs(evaluate(module, arrays))
         if "virtual_plan" in case:
             from merlin.testgen.support.virtual_dispatch import replay
 
-            search, _, observed = replay(design, (path / "program.mlir").read_text(), stored, path / case["virtual_plan"])
+            text = (path / "program.mlir").read_text()
+            search, pinned, observed = replay(design, text, stored, path / case["virtual_plan"])
             assert search["status"] == "replayed"
-            np.testing.assert_array_equal(observed.view(np.uint32), golden, strict=True)
+            check_outputs(observed if isinstance(observed, tuple) else (observed,))
+            for alternative in search["alternatives"]:
+                if not {"pack", "batch_products"}.intersection(alternative["signature"].get("parameters", {})):
+                    continue
+                # Replace just these sites in the single-product cover.
+                others = [r["id"] for r in search["alternatives"] if r["id"] in search["baseline"]
+                          and set(r["sites"]).isdisjoint(alternative["sites"])]
+                pinned["placement"]["automatic"]["selections"][search["program_key"]] = [*others, alternative["id"]]
+                _, _, packed = replay(design, text, stored, pinned)
+                check_outputs(packed if isinstance(packed, tuple) else (packed,))
         for vector in current.get("conditional_vectors", ()):
             if stage := column_stage(case["form"].split("_")):
                 words = column_planes(*stored, vector["columns_per_register"], stage)
-                np.testing.assert_array_equal(words.astype(np.uint32) << 16, golden, strict=True)
-        for plan in plans:
+                np.testing.assert_array_equal(words.astype(np.uint32) << 16, goldens[0].view(np.uint32), strict=True)
+        from merlin.compiler.discovery.virtual import matrix_operands
+
+        for i, plan in enumerate(plans):
+            wanted = goldens[0][i] if case["batched"] else goldens[i]
+            stage = column_stage(plan.get("epilogue", "").split("_"))
+            extra = [stored[plan[f"{stage}_argument"]]] if stage else []
             for block in plan["blocks"]:
                 for dispatch in plan.get("dispatches", [None]):
-                    result = tiled_product(plan, block, *stored, dispatch=dispatch)
-                    np.testing.assert_array_equal(result.view(np.uint32), golden, strict=True)
+                    result = tiled_product(plan, block, *matrix_operands(plan, stored), *extra, dispatch=dispatch)
+                    np.testing.assert_array_equal(result.view(np.uint32), wanted.astype(np.float32).view(np.uint32), strict=True)
         return
     regions = [
         {"exit": r["exit"], "parameters": r["parameters"], "sites": r["original_sites"]}

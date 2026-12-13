@@ -1,8 +1,8 @@
 """Build replayable OOT test capsules from design arithmetic and program candidates."""
 
 import json
-from pathlib import Path
 import shutil
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
@@ -10,7 +10,6 @@ from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.repository.manifest import load as load_oot
-
 from merlin.testgen.capsules.proofs import ProofStore, program_proofs
 
 
@@ -24,6 +23,7 @@ def _program(design, root, folder, origin, store):
     links = program_proofs(design, module, report, folder, store)
     if origin["kind"] == "torchao_float":
         import numpy as np
+
         from merlin.compiler.discovery.finite_certificate import finite_tile_certificate
 
         ordered = [w for w in report.get("conditional_candidates", ()) if w["mapping"] == origin["mapping"]]
@@ -42,6 +42,7 @@ def _program(design, root, folder, origin, store):
 
 def _tile_case(design, root, mapping, signature):
     from random import Random
+
     from merlin.testgen.eqsat.rows import tile_row_experiment
 
     folder = root / "tiles" / mapping
@@ -61,7 +62,10 @@ def _tile_case(design, root, mapping, signature):
 
 def _calibrated_programs(design, root, mapping, case, quant_format):
     from merlin.api import prepare
-    from merlin.testgen.quantization.calibrated_exit import generate_calibrated_exit, supports_calibrated_exit
+    from merlin.testgen.quantization.calibrated_exit import (
+        generate_calibrated_exit,
+        supports_calibrated_exit,
+    )
     from merlin.testgen.quantization.search import compare_profiles
     from merlin.testgen.workload import write_workload
 
@@ -141,10 +145,13 @@ def _instruction_products(design, root, provider):
 
 def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, quantization_provider):
     from merlin.api import load_bundle, prepare
-    from merlin.testgen.workload.families import capture_profile, summarize
-    from merlin.contracts.numerics.proof import quantization_certificate, quantization_evidence
+    from merlin.contracts.numerics.proof import (
+        quantization_certificate,
+        quantization_evidence,
+    )
     from merlin.contracts.numerics.recipes import bf16_vector_recipes
     from merlin.testgen.support.generate import FLOATING_FORMS, generate_support
+    from merlin.testgen.workload.families import capture_profile, summarize
 
     quant = quantization_evidence(design)
     write_pretty_json(root / "quantization.json", quant)
@@ -169,7 +176,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
     if quantization_provider is not None:
         inputs.extend(_instruction_products(design, root, quantization_provider))
     support = {}
-    if has_products or bf16_vector_recipes(design):
+    if any(s["operation"] == "matmul" for s in design.software["mappings"].values()) or bf16_vector_recipes(design):
         support = generate_support(design, root / "operators", bundles)
         for mapping in support["mappings"]:
             for item in mapping["obligations"]:

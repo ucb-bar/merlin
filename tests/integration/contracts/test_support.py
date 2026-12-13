@@ -12,14 +12,26 @@ from merlin.testgen.support import generate_support, satisfies
 
 def test_registry_shape_matches_do_not_establish_ordered_arithmetic():
     torch = pytest.importorskip("torch")
-    from merlin.testgen.support.registry import ordered_screens
+    from merlin.testgen.support.registry import floating_screens
 
     mm, bmm = torch.ops.aten.mm.default, torch.ops.aten.bmm.default
-    screens = list(ordered_screens([mm, bmm], (3, 4, 5), {"exponent_range": [1, 14]}))
+    formats = [{"name": name} for name in ("fp8.e4m3.raw", "bf16.raw", "bf16.raw")]
+    screens = list(floating_screens([mm, bmm], (3, 4, 5), formats, ordered_recipe={"exponent_range": [1, 14]}))
     for row in screens:
         if row["operand_dtype"] in ("torch.bfloat16", "torch.float32"):
             op = str(bmm if row["batched"] else mm)
             assert op in row["candidates"] and row["outcomes"][op] == "different_numerics"
+
+
+def test_block_scaled_mapping_reports_shape_evidence_without_admitting_a_plain_dot(tmp_path):
+    pytest.importorskip("m2m")
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec")
+    report = generate_support(design, tmp_path / "support")
+    projection, = report["mappings"]
+    assert not report["cases"] and not projection["obligations"]
+    assert "block-scaled" in projection["arithmetic_limitation"]
+    assert {"shared_lhs", "shared_rhs", "independent"} <= {r["form"] for r in projection["unverified_workloads"]}
+    assert any(s["outcomes"].get("aten.mm.default") == "shape_only_unverified" for s in projection["screens"])
 
 
 def test_registry_search_and_design_obligations(tmp_path):
