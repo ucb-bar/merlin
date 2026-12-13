@@ -35,13 +35,16 @@ def test_bf16_add_needs_two_aligned_inputs_and_truncating_readout():
     instruction = next(op for op in design.isa["instructions"] if op["id"] == add["instruction"])
     rhs = next(r for r in instruction["register_operands"] if r["field"] == "rhs")
     field = next(f for f in instruction["operands"] if f["name"] == rhs["field"])
-    assert set(bf16_vector_recipes(design, "mxu0_matmul")) == {"bias", "relu", "bias_relu"}
+    other = {"relu", "scale", "subtract"}
+    assert set(bf16_vector_recipes(design, "mxu0_matmul")) == other | {"bias", "bias_relu"}
     for record, key, bad in ((add, "readout", "rne"), (add, "register_count", 2),
                              (add, "columns_per_register", 8), (rhs, "span", 1), (rhs, "field", "lhs"),
                              (field, "step", 1), (field, "width", 1)):
         original = record[key]
         record[key] = bad
-        assert set(bf16_vector_recipes(design, "mxu0_matmul")) == {"relu"}
+        # The three binary operations share the same encoded operand fields.
+        expected = {"relu"} if record is field else other
+        assert set(bf16_vector_recipes(design, "mxu0_matmul")) == expected
         record[key] = original
 
 

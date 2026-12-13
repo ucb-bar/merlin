@@ -10,7 +10,7 @@ from spec.dsl.intent.programming import RegisterScheduling
 from .block.adder_tree import AtlasAdderTree
 from .block.matrix_storage import AtlasMatrixOperands
 from .block.systolic_array import AtlasSystolicArray
-from .public.vector import ADD, LOAD, RELU, STORE
+from .public.vector import ADD, LOAD, MUL, RELU, STORE, SUB
 
 if TYPE_CHECKING:
     from .sys import Atlas
@@ -55,7 +55,7 @@ class AtlasTarget:
         self.readout_fp32 = numerics.readout_fp32
         self.vector = tuple(
             (isa[name], core.vpu.execute, core.vpu.instructions[name])
-            for name in ("VSIN", "VCOS", RELU, ADD, "VREDSUM_ROW_BF16", "VREDSUM_BF16", "VFP8PACK", "VFP8UNPACK")
+            for name in ("VSIN", "VCOS", RELU, ADD, SUB, MUL, "VREDSUM_ROW_BF16", "VREDSUM_BF16", "VFP8PACK", "VFP8UNPACK")
         )
         self.transpose = (isa["VTRPOSE_XLU"], core.xlu.transpose)
         self.vector_load = (isa[LOAD], core.lsu.vload)

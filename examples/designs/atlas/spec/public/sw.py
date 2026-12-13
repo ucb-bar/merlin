@@ -11,7 +11,7 @@ from .config import (
     VPU_ROW_LANES,
     WEIGHT_SLOTS,
 )
-from .vector import ADD, ADD_SELECTOR, BF16_SIGN, LOAD, RELU, RELU_SELECTOR, STORE
+from .vector import ADD, ADD_SELECTOR, BF16_SIGN, LOAD, MUL, MUL_SELECTOR, RELU, RELU_SELECTOR, STORE, SUB, SUB_SELECTOR
 
 VECTOR_TILE = [TILE, VPU_ROW_LANES]
 BF16_RELU = {'instruction': RELU, 'operation': RELU_SELECTOR, 'dtype': 'bf16.raw',
@@ -21,6 +21,15 @@ BF16_RELU = {'instruction': RELU, 'operation': RELU_SELECTOR, 'dtype': 'bf16.raw
 BF16_ADD = {'instruction': ADD, 'operation': ADD_SELECTOR, 'dtype': 'bf16.raw',
             'load': LOAD, 'store': STORE, 'tile': VECTOR_TILE,
             'compute': 'fp32', 'rounding': 'rne', 'readout': 'high16',
+            'columns_per_register': BF16_LANES_PER_MREG_ROW, 'register_count': MREGS}
+BF16_SUB = {'instruction': SUB, 'operation': SUB_SELECTOR, 'dtype': 'bf16.raw',
+            'load': LOAD, 'store': STORE, 'tile': VECTOR_TILE,
+            'compute': 'fp32', 'rounding': 'rne', 'readout': 'high16',
+            'columns_per_register': BF16_LANES_PER_MREG_ROW, 'register_count': MREGS}
+# MulRec rounds the BF16 lane product to nearest even.
+BF16_MUL = {'instruction': MUL, 'operation': MUL_SELECTOR, 'dtype': 'bf16.raw',
+            'load': LOAD, 'store': STORE, 'tile': VECTOR_TILE,
+            'compute': 'fp32', 'rounding': 'rne', 'readout': 'bf16_rne',
             'columns_per_register': BF16_LANES_PER_MREG_ROW, 'register_count': MREGS}
 
 TILE_MNK = [TILE, TILE, TILE]
@@ -42,7 +51,7 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                     'scalar': {'unit': 'byte', 'bytes_per_unit': 1},
                     'vmem_word': {'unit': 'word', 'bytes_per_unit': 4},
                     'vector': {'unit': 'line', 'bytes_per_unit': VMEM_LINE_BYTES}},
- 'vector_bindings': [BF16_RELU, BF16_ADD],
+ 'vector_bindings': [BF16_RELU, BF16_ADD, BF16_SUB, BF16_MUL],
  'mappings': {
      'mxu0_matmul': {
          'operation': 'matmul', 'tile': TILE_MNK, 'reduction': 'fp8_bf16_systolic',

@@ -32,11 +32,11 @@
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "sha256": "57bd2b49824c3f6571712a4abb929964d63f75208161e64113aad121b860921b"
+      "sha256": "355be56265c0f9cf991faec55024280dc8bed75dd36dd101b4a9923c1c4418ad"
     },
     {
       "path": "spec/public/vector.py",
-      "sha256": "8e60708ccaeb8e5b7941053ff626237873928fe23c0b6ca5e26f7c028512bd9d"
+      "sha256": "b8d79f7a649978d9250a013c25b701d47991c492446d40b6f5fb1b763e80c5f9"
     }
   ],
   "notices": [
@@ -157,13 +157,13 @@
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
-      "sha256": "9d98c555afc37ae883bdecfeed73c74c2532cc9a3262cda6ba8781846c488f1e",
+      "sha256": "89124d3a1d595b5a15bbeeb9951c2a47cc7a1780db5cf677869042dd219ccdb4",
       "source_worktree_edits": true
     },
     {
       "path": "spec/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
-      "sha256": "e1d282e44b6b6b06198b92af68f6433b0a74276df12673efa8eabfe3ecd5eb2d",
+      "sha256": "af592c24a4c15f9da96755a2ef669783a97854f6384d9a9ccb338aafbc0a1145",
       "source_worktree_edits": true
     }
   ],

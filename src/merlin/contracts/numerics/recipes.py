@@ -168,6 +168,14 @@ def ordered_matrix_recipe(design, mapping):
     return None
 
 
+COLUMN_OPERATIONS = {"bias": "add", "subtract": "sub", "scale": "mul"}
+
+
+def column_stage(stages):
+    """Return the binary column operation, if present, in an ordered epilogue."""
+    return next((stage for stage in stages if stage in COLUMN_OPERATIONS), None)
+
+
 def bf16_vector_recipes(design, mapping=None):
     """Index supported BF16 exits by their ordered stages, with admissible dispatch cuts."""
     from ..isa.policy import forbidden
@@ -190,9 +198,12 @@ def bf16_vector_recipes(design, mapping=None):
             continue
         if lane["operation"] == "relu" and lane.get("clear_if_set") == 0x8000:
             stage, arity = "relu", 1
-        elif (lane["operation"] == "add" and lane.get("compute") == "fp32"
-              and lane.get("rounding") == "rne" and lane.get("readout") == "high16"):
-            stage, arity = "bias", 2
+        elif lane.get("compute") == "fp32" and lane.get("rounding") == "rne":
+            stage = next((s for s, op in COLUMN_OPERATIONS.items() if op == lane["operation"]), None)
+            readout = "bf16_rne" if stage == "scale" else "high16"
+            if stage is None or lane.get("readout") != readout:
+                continue
+            arity = 2
         else:
             continue
         op = lane["instruction"]
@@ -209,7 +220,7 @@ def bf16_vector_recipes(design, mapping=None):
         if not connects(lane["store"], "read", file, 1):
             continue
         # The second input is a full tiled operand. Both source groups must be addressable.
-        if stage == "bias":
+        if arity == 2:
             columns, count = lane.get("columns_per_register"), lane.get("register_count")
             if (not load or type(columns) is not int or columns * span != lane["tile"][1]
                     or type(count) is not int or count < arity * span

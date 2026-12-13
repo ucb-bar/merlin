@@ -20,7 +20,7 @@ from lib.numerics.quarter_wave import radian_phase_q12
 from lib.numerics.recoded_float import add_bf16, flush_and_saturate_bf16, subtract_bf16
 from spec import BF16, FP8, Bool, SInt, UInt, functional, s
 
-from .public.vector import ADD_SELECTOR, BF16_SIGN, RELU_SELECTOR
+from .public.vector import ADD_SELECTOR, BF16_SIGN, MUL_SELECTOR, RELU_SELECTOR, SUB_SELECTOR
 
 
 ZERO_EXPONENT = -1024
@@ -131,7 +131,7 @@ class AtlasMath:
         def codes(*names):
             return tuple(selector[name] for name in names)
 
-        add, sub, mul, relu = codes(ADD_SELECTOR, "sub", "mul", RELU_SELECTOR)
+        add, sub, mul, relu = codes(ADD_SELECTOR, SUB_SELECTOR, MUL_SELECTOR, RELU_SELECTOR)
         minimum, maximum = codes("minimum", "maximum")
         sin, cos, tanh = codes("sin", "cos", "tanh")
         rcp, sqrt, log = codes("reciprocal", "sqrt", "log2")
