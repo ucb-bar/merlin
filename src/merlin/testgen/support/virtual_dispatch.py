@@ -42,12 +42,20 @@ def _execute(region, inputs, previous):
         fused = "fused" if "dispatches" in product else None
         operands = matrix_operands(matrix, inputs)
         return tiled_product(product, parameters["block"], *operands, bias, dispatch=fused).astype(ml_dtypes.bfloat16)
-    words = previous.view(np.uint16)
-    if column in stages:
-        words = column_planes(words, inputs[matrix[f"{column}_argument"]], matrix["columns_per_register"], column)
-    if "relu" in stages:
-        words = np.where(words >= 0x8000, np.uint16(0), words)
-    return words.view(ml_dtypes.bfloat16)
+    # A materialization cut carries logical BF16 values. Reload complete register
+    # tiles and use the global column offset for the broadcast operand.
+    tm, tn, _ = matrix["tile_mnk"]
+    m, n = previous.shape
+    words = np.pad(previous.view(np.uint16), ((0, -m % tm), (0, -n % tn)))
+    operand = np.pad(inputs[matrix[f"{column}_argument"]], (0, -n % tn)) if column in stages else None
+    for i in range(0, m, tm):
+        for j in range(0, n, tn):
+            tile = words[i:i+tm, j:j+tn]
+            if operand is not None:
+                tile[:] = column_planes(tile, operand[j:j+tn], matrix["columns_per_register"], column)
+            if "relu" in stages:
+                tile[tile >= 0x8000] = 0
+    return words[:m, :n].view(ml_dtypes.bfloat16)
 
 
 def replay(design, text, inputs, plan=None):

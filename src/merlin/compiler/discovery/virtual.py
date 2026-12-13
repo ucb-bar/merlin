@@ -125,15 +125,11 @@ def virtual_regions(design, module, inputs):
             refusals.append({"reason": "the full epilogue lacks a compatible vector path or staging storage"})
     for matrix in matrices:
         mapping = matrix["mapping"]
-        m, n, _ = matrix["logical_mnk"]
-        tm, tn, _ = matrix["tile_mnk"]
         stages = [("product", matrix["source_steps"][-1])]
         for stage in matrix.get("epilogue", "").split("_"):
             if stage:
                 stages.append((stage, matrix["activation_op" if stage == "relu" else f"{stage}_op"]))
         reason = _input_domain(matrix, inputs)
-        if len(stages) > 1 and (m, n) != (tm, tn):
-            reason = "vector dispatch replay requires one full output tile"
         if reason:
             refusals.append({"mapping": mapping, "reason": reason})
             continue
