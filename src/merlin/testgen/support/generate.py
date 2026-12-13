@@ -328,9 +328,10 @@ def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, 
 
 def _synthetic_ordered_workloads(design, name, declared_shapes):
     m, n, k = design.software["mappings"][name]["tile"]
+    tail = (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1))
     if not any(all(size > tile and size % tile for size, tile in zip(shape, (m, k, n), strict=True))
                for shape in declared_shapes):
-        yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), {}
+        yield "tail", tail, {}
     # MLSys PF00/PF03 and AT5/BT1 (e7df771e8). The composed exit also tests
     # adding bias exactly once across panels, so avoid a duplicate PF03 case.
     exits = bf16_vector_recipes(design, name)
@@ -354,6 +355,8 @@ def _synthetic_ordered_workloads(design, name, declared_shapes):
             depths.append(("two_panels", 2 * k))
         for geometry, depth in depths:
             yield geometry, (m, depth, n), {"lane": lane, "epilogue": epilogue}
+    if "bias_relu" in exits and min(m, n, k) > 1:
+        yield "tail", tail, {"lane": exits["bias_relu"], "epilogue": "bias_relu"}
 
 
 def _mapping(root, design, name, operators, rows):

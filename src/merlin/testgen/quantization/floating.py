@@ -70,6 +70,13 @@ def floating_witness(design, mapping, form, shape, seed):
         return arrays, stored, goldens
     stages = form.split("_")[1:]
     column = column_stage(stages)
+    if column:
+        # Include cancellation, signed zero, subnormals and a binary32 tie below one.
+        values = [.5, .25, 3/512, -3/512, -1., -0., -2**-133, -2**-26, 1/256, -2., 1/128]
+        if column == "scale":
+            # AT4_bf16_scale (e7df771e8), extended with both ties, underflow and signed zero.
+            values = [129/256, 131/256, 0., -1., .5, .5, -0., 1.]
+        bias = np.resize(np.array(values, dtype=bf16), shape[-1])
     if len(shape) == 2:
         if min(shape) < 1 or shape[0] * shape[1] > 1_000_000:
             raise ValueError(f"invalid or oversized BF16 tile {shape}")
@@ -97,6 +104,11 @@ def floating_witness(design, mapping, form, shape, seed):
             if multi:
                 a[0, -1] = 1
                 b[-1, :3] = [1, 0, 0][:shape[2]]
+            tn = recipe["tile_mnk"][1]
+            if column == "bias" and shape[2] > tn:
+                # A zero dot exposes the second tile's bias even after BF16 narrowing and ReLU.
+                b[:, tn] = 0
+                bias[tn] = 1
         elif "relu" in stages and multi:
             smallest_normal = recipe["exponent_range"][0] << 3
             lhs[0] = 0
@@ -106,12 +118,6 @@ def floating_witness(design, mapping, form, shape, seed):
         result = ordered_fp8(lhs, rhs)
 
     if column:
-        # Include cancellation, signed zero, subnormals and a binary32 tie below one.
-        values = [.5, .25, 3/512, -3/512, -1., -0., -2**-133, -2**-26, 1/256, -2., 1/128]
-        if column == "scale":
-            # AT4_bf16_scale (e7df771e8), extended with both ties, underflow and signed zero.
-            values = [129/256, 131/256, 0., -1., .5, .5, -0., 1.]
-        bias = np.resize(np.array(values, dtype=bf16), shape[-1])
         result = bf16_column(result, bias, column)
         arrays += (bias,)
         stored += (bias.view(np.uint16),)

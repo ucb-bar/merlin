@@ -359,7 +359,8 @@ def test_bias_dispatch_cuts_require_add_and_a_dead_intermediate(products):
     bindings.remove(next(b for b in bindings if b["operation"] == "add"))
     exits = [c for c in cases if c["form"].startswith("ordered_bias")]
     assert sorted((c["form"], c["geometry"]) for c in exits) == [
-        ("ordered_bias", "tile"), ("ordered_bias_relu", "tile"), ("ordered_bias_relu", "two_panels")]
+        ("ordered_bias", "tile"), ("ordered_bias_relu", "tail"),
+        ("ordered_bias_relu", "tile"), ("ordered_bias_relu", "two_panels")]
     for case in exits:
         module = ir.parse((root / case["directory"] / "program.mlir").read_text())
         assert "conditional_matrices" not in discover(design, module)
@@ -380,15 +381,17 @@ def test_bias_dispatch_cuts_require_add_and_a_dead_intermediate(products):
         assert prefix.get("bias_op", prefix["source_steps"][-1]) == index
 
 
-@pytest.mark.parametrize("form,move,column,wrong", [
-    ("ordered_relu", "early_relu", 0, None),
-    ("ordered_bias_relu", "repeat_bias", 0, 1.),
-    ("ordered_bias_relu", "early_relu", 0, 1.5),
-    ("ordered_bias_relu", "relu_before_bias", 1, .25),
-    ("ordered_subtract", "repeat_column", 0, -1.),
-    ("ordered_scale", "repeat_column", 0, .25),
+@pytest.mark.parametrize("form,geometry,move,column,wrong", [
+    ("ordered_relu", "two_panels", "early_relu", 0, None),
+    ("ordered_bias_relu", "two_panels", "repeat_bias", 0, 1.),
+    ("ordered_bias_relu", "two_panels", "early_relu", 0, 1.5),
+    ("ordered_bias_relu", "two_panels", "relu_before_bias", 1, .25),
+    ("ordered_bias_relu", "tail", "early_relu", 0, 1.5),
+    ("ordered_bias_relu", "tail", "repeat_bias", 0, 1.),
+    ("ordered_subtract", "two_panels", "repeat_column", 0, -1.),
+    ("ordered_scale", "two_panels", "repeat_column", 0, .25),
 ])
-def test_vector_exit_must_follow_the_final_panel(products, form, move, column, wrong):
+def test_vector_exit_must_follow_the_final_panel(products, form, geometry, move, column, wrong):
     import ml_dtypes
     import numpy as np
 
@@ -396,7 +399,7 @@ def test_vector_exit_must_follow_the_final_panel(products, form, move, column, w
     from merlin.verification.reference import evaluate
 
     design, root, cases = products
-    case, = (c for c in cases if c["form"] == form and c["geometry"] == "two_panels")
+    case, = (c for c in cases if c["form"] == form and c["geometry"] == geometry)
     folder = root / case["directory"]
     module = ir.parse((folder / "program.mlir").read_text())
     plan, = discover(design, module)["conditional_matrices"]
@@ -438,6 +441,38 @@ def test_vector_exit_must_follow_the_final_panel(products, form, move, column, w
             assert actual[0, column] == wrong != expected
 
 
+def test_tail_epilogue_exposes_column_indexing_and_rounding(products):
+    import ml_dtypes
+    import numpy as np
+
+    from merlin.compiler.discovery import discover
+    from merlin.testgen.quantization.floating import tiled_product
+    from merlin.verification.reference import evaluate
+
+    design, root, cases = products
+    case, = (c for c in cases if c["form"] == "ordered_bias_relu" and c["geometry"] == "tail")
+    folder = root / case["directory"]
+    source = (folder / "program.mlir").read_text()
+    plan, = case["matrices"]
+    tm, tn, tk = plan["tile_mnk"]
+    with np.load(folder / "tensors.npz") as data:
+        a, b, bias, golden = (data[key] for key in ("arg0", "arg1", "arg2", "out0"))
+    assert a.shape == (tm + 1, tk + 2) and b.shape == (tk + 2, tn + 3) and golden.shape == (tm + 1, tn + 3)
+    assert plan["blocks"] == [[1, 1], [1, 2], [2, 1]]
+    with pytest.raises(ValueError, match="accumulator limits"):
+        tiled_product(plan, [2, 2], a, b, bias, dispatch="fused")
+    args = [a.view(ml_dtypes.float8_e4m3fn), b.view(ml_dtypes.float8_e4m3fn), bias.view(ml_dtypes.bfloat16)]
+    # Restarting the broadcast vector in each output tile changes even the cropped corner.
+    aliased, = evaluate(ir.parse(source), [*args[:2], args[2][np.arange(len(bias)) % tn]])
+    np.testing.assert_array_equal(aliased[:, :tn], golden[:, :tn], strict=True)
+    assert aliased[-1, tn] == .5 and golden[-1, tn] == 1.
+    # With the high-half mask removed, narrowing the biased result rounds to nearest-even.
+    rounded = ir.parse(source.replace("-65536 : i32", "-1 : i32"))
+    assert "conditional_matrices" not in discover(design, rounded)
+    actual, = evaluate(rounded, args)
+    assert actual[0, 2] == 1 + 1/128 and golden[0, 2] == 1.
+
+
 def test_generated_column_readouts_distinguish_rounding_and_operand_order(products):
     import numpy as np
 
@@ -451,11 +486,15 @@ def test_generated_column_readouts_distinguish_rounding_and_operand_order(produc
             assert list(tensors["out0"][0, :len(expected)].view(np.uint32) >> 16) == expected
 
 
+BIAS_RELU_CUTS = {
+    (("product", "bias", "relu"),), (("product",), ("bias", "relu")),
+    (("product", "bias"), ("relu",)), (("product",), ("bias",), ("relu",)),
+}
+
+
 @pytest.mark.parametrize(("form", "geometry", "expected_cuts"), [
-    ("ordered_bias_relu", "tile", {
-        (("product", "bias", "relu"),), (("product",), ("bias", "relu")),
-        (("product", "bias"), ("relu",)), (("product",), ("bias",), ("relu",)),
-    }),
+    ("ordered_bias_relu", "tile", BIAS_RELU_CUTS),
+    ("ordered_bias_relu", "tail", BIAS_RELU_CUTS),
     ("ordered_scale", "two_panels", {(("product", "scale"),), (("product",), ("scale",))}),
     ("ordered_subtract", "two_panels", {(("product", "subtract"),), (("product",), ("subtract",))}),
 ])
@@ -490,8 +529,9 @@ def test_selected_virtual_dispatch_covers_and_replay(products, form, geometry, e
         rows = sorted((alternatives[i] for i in ids), key=lambda r: r["ops"][0])
         assert checked["virtual_regions_executed"] == sum(r["unit"] != "host" for r in rows)
         if all(r["unit"] == design.name for r in rows):
-            cuts.add(tuple(tuple(r["signature"]["parameters"]["stages"]) for r in rows))
-    assert cuts == expected_cuts
+            params = [r["signature"]["parameters"] for r in rows]
+            cuts.add((tuple(params[0]["block"]), tuple(tuple(p["stages"]) for p in params)))
+    assert cuts == {(tuple(block), cut) for block in case["matrices"][0]["blocks"] for cut in expected_cuts}
     changed = deepcopy(design)
     lane = case["matrices"][0]["instruction"]
     changed.software["vector_bindings"] = [b for b in changed.software["vector_bindings"] if b["instruction"] != lane]
@@ -510,8 +550,8 @@ def test_selected_virtual_dispatch_covers_and_replay(products, form, geometry, e
     assert not new.regions and "finite normals" in new.search["refusals"][0]["reason"]
 
 
-@pytest.mark.parametrize("restrict", ["add", "storage"])
-def test_virtual_dispatch_retains_the_product_when_the_exit_is_unavailable(products, restrict):
+@pytest.mark.parametrize(("restrict", "geometry"), [("add", "tile"), ("storage", "tile"), ("storage", "tail")])
+def test_virtual_dispatch_retains_the_product_when_the_exit_is_unavailable(products, restrict, geometry):
     import numpy as np
 
     from merlin.compiler.placement import PlacementError
@@ -519,7 +559,7 @@ def test_virtual_dispatch_retains_the_product_when_the_exit_is_unavailable(produ
 
     original, root, cases = products
     design = deepcopy(original)
-    case, = (c for c in cases if c["form"] == "ordered_bias_relu" and c["geometry"] == "tile")
+    case, = (c for c in cases if c["form"] == "ordered_bias_relu" and c["geometry"] == geometry)
     folder = root / case["directory"]
     source = (folder / "program.mlir").read_text()
     if restrict == "add":
