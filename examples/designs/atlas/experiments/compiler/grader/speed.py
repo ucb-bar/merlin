@@ -86,8 +86,21 @@ def measure(design, image, choice, tools, seed, directory):
     if not outcome.passed or not outcome.cycles or outcome.cycles <= 0:
         raise ValueError(f"RTL did not verify the complete timed product: {outcome.detail}")
     outcome.profile.update(profile, image_sha256=sha256_bytes(image), host_elf_sha256=sha256_file(elf))
-    report = RunReport.chosen(choice, seed, [], str(directory))
-    report.results.append(outcome)
+    return outcome
+
+
+def evaluate(repo, design, choice, tools, seeds, directory):
+    """Compile once and check the same bytes on every operand pair assigned to this tier."""
+    directory.mkdir()
+    image = grade.compile_image(design, repo)
+    grade.grade_image(design, image, scratch=directory)
+    report = RunReport.chosen(choice, seeds[-1], [], str(directory))
+    for seed in seeds:
+        kind = "public" if seed == grade.PUBLIC_SEED else "held-out"
+        outcome = measure(design, image, choice, tools, seed, directory / kind)
+        if kind == "held-out":
+            outcome.program += "/held-out"
+        report.results.append(outcome)
     return report
 
 
@@ -100,52 +113,55 @@ def compare(repo, *, confirm=False, admit=False):
         raise engines.ToolsMissing("scored Atlas timing requires the pinned cycle-accurate RTL build")
     tools = Tools.find()
     design = load_design(grade.ROOT / "spec")
-    seed = grade.PUBLIC_SEED
+    seeds = [grade.PUBLIC_SEED]
     if confirm or admit:
         try:
             private = json.loads((grade.ROOT / "grader/held-out.json").read_text())
-            seed = int(private["confirm" if confirm else "admit"])
+            seed = private["confirm" if confirm else "admit"]
+            if type(seed) is not int or seed <= 0:
+                raise ValueError("expected a positive private seed")
+            seeds.append(seed)
         except (KeyError, TypeError, ValueError, OSError) as exc:
             raise engines.ToolsMissing("missing or invalid held-out seed in the prepared Atlas kit") from exc
-    candidate = grade.compile_image(design, repo)
     # The engine directory is already private to graders, including across concurrently graded arms.
     with TemporaryDirectory(dir=grade.ROOT / "sims") as work:
         root = Path(work)
         if baseline is not None:
             try:
-                base_image = grade.compile_image(design, baseline)
-                grade.grade_image(design, base_image, scratch=root)
-                base = measure(design, base_image, choice, tools, seed, root / "baseline")
+                base = evaluate(baseline, design, choice, tools, seeds, root / "baseline")
             except (ValueError, OSError, RuntimeError) as exc:
                 raise engines.ToolsMissing(f"functional baseline cannot qualify this workload on RTL: {exc}") from exc
-        grade.grade_image(design, candidate, scratch=root)
-        current = measure(design, candidate, choice, tools, seed, root / "candidate")
+        current = evaluate(repo, design, choice, tools, seeds, root / "candidate")
     result = verdict(current) if admit else comparison(current, base, confirm=confirm)
     if baseline is not None:
-        result["metrics"]["baseline_image_sha256"] = sha256_bytes(base_image)
+        result["metrics"]["baseline_image_sha256"] = base.results[0].profile["image_sha256"]
     result["metrics"].update(design_sha256=design.sha256,
-                             source_sha256=sha256_file(grade.ROOT / "public/program.mlir"))
+                             source_sha256=sha256_file(grade.ROOT / "public/program.mlir"),
+                             harness_source_sha256=sha256_file(Path(__file__).with_name("mxu0_host.c")),
+                             simulator_declaration_sha256=sha256_file(grade.ROOT / "sims/cycle-accurate.json"))
     return result
 
 
 def comparison(current, baseline, *, confirm):
-    row, = current.results
-    base, = baseline.results
     if (current.engine != baseline.engine or current.fidelity != "cycle-accurate" or current.fidelity != baseline.fidelity
             or current.seed != baseline.seed or not current.engine_build or not current.engine_build.get("pinned")
-            or current.engine_build != baseline.engine_build or row.program != base.program or row.shape != base.shape
-            or any(not row.profile.get(k) or row.profile[k] != base.profile.get(k)
-                   for k in ("operands_sha256", "guarded_golden_sha256"))):
+            or current.engine_build != baseline.engine_build):
         raise ValueError("paired timing requires the same inputs and pinned RTL build")
-    if any(r.passed and (r.cycles is None or r.cycles <= 0) for r in (row, base)):
-        raise ValueError("paired timing requires positive RTL cycles for each passing program")
+    pairs = list(zip(current.results, baseline.results, strict=True))
+    for row, base in pairs:
+        if (row.program != base.program or row.shape != base.shape or
+                any(not row.profile.get(k) or row.profile[k] != base.profile.get(k)
+                    for k in ("operands_sha256", "guarded_golden_sha256"))):
+            raise ValueError("paired timing requires the same inputs and pinned RTL build")
+        if any(r.passed and (r.cycles is None or r.cycles <= 0) for r in (row, base)):
+            raise ValueError("paired timing requires positive RTL cycles for each passing program")
     result = verdict(current, baseline)
     if confirm and result["passed"]:
-        base_cycles, cycles = base.cycles, row.cycles
-        gained = 100 * base_cycles >= 102 * cycles
-        result["checks"].append({"name": "rtl-gain", "passed": gained,
-                                 "detail": f"functional baseline {base_cycles}, candidate {cycles}; require 1.02x"})
-        result["passed"] &= gained
+        for row, base in pairs:
+            gained = 100 * base.cycles >= 102 * row.cycles
+            result["checks"].append({"name": f"{row.program} rtl-gain", "passed": gained,
+                                     "detail": f"baseline {base.cycles}, candidate {row.cycles}; require 1.02x"})
+            result["passed"] &= gained
     return result
 
 

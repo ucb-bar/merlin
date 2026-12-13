@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import grade
 import pytest
@@ -25,6 +26,38 @@ def test_confirm_uses_unrounded_paired_cycles_and_requires_correct_outputs():
     assert speed.comparison(candidate, report(10_200), confirm=True)["passed"]
     wrong = speed.comparison(report(1, passed=False), report(10_200), confirm=True)
     assert not wrong["passed"] and wrong["metrics"]["speedup"] is None
+
+
+def test_private_gain_cannot_mask_a_public_regression():
+    candidate, baseline = report(101), report(100)
+    for run, cycles in ((candidate, 50), (baseline, 100)):
+        private = report(cycles).results[0]
+        private.program += "/held-out"
+        run.results.append(private)
+    result = speed.comparison(candidate, baseline, confirm=True)
+    assert result["metrics"]["speedup"] > 1.02 and not result["passed"]
+
+
+def test_confirmation_grades_the_same_image_on_both_inputs(monkeypatch, tmp_path):
+    calls = []
+    choice = SimpleNamespace(engine=SimpleNamespace(name="verilator-atlas", fidelity="cycle-accurate"),
+                             engine_build={"pinned": True}, choice={})
+
+    def compile_image(design, repo):
+        calls.append(("compile", repo))
+        return b"checked image"
+
+    def measure(design, image, choice, tools, seed, directory):
+        calls.append((directory.name, image, seed))
+        return report(100).results[0]
+
+    monkeypatch.setattr(grade, "compile_image", compile_image)
+    monkeypatch.setattr(grade, "grade_image", lambda design, image, **kwargs: calls.append(("penguin", image)))
+    monkeypatch.setattr(speed, "measure", measure)
+    checked = speed.evaluate("compiler", None, choice, None, [0, 7], tmp_path / "candidate")
+    assert calls == [("compile", "compiler"), ("penguin", b"checked image"),
+                     ("public", b"checked image", 0), ("held-out", b"checked image", 7)]
+    assert [r.program for r in checked.results] == [grade.MAPPING, f"{grade.MAPPING}/held-out"]
 
 
 def test_functional_and_unpaired_results_cannot_supply_an_objective():
