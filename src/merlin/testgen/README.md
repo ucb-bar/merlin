@@ -4,9 +4,16 @@ Start with the evidence you want to produce. Each entry point takes a loaded Mer
 
 Follow [fusion and dispatch discovery, numerical recipe selection, and OOT capture](../../../docs/fusion-dispatch-quantization.md) from a PyTorch test through workload placement.
 
-For ordered FP8 mappings, `design capsules` includes the declared matrix products and a crossing tail.
-Set `MERLIN_DESIGN_SPEC` for replay to rediscover the resident blocks and check every virtual schedule
-against the independent ordered reference. These conditional choices do not establish device execution.
+For ordered FP8 products, `design capsules` exercises the declared workload, crossing tails, independent batches
+and several products sharing an input. For example, three results using the same left SSA operand can be
+computed separately or by packing columns and splitting the result. Replay checks each packing against three
+independent ordered dots. A ReLU fanout keeps the raw result observable and exercises the declared readout.
+Set `MERLIN_DESIGN_SPEC` during replay to check the recorded choices on the virtual tiles.
+
+With `--section-bundle`, an FP32 workload bound by the design can supply live activation and weight windows
+to the mapping's quantizer. The capsule records the parent operation and window. Its golden uses the target
+arithmetic on those operands. The support report also records shape-only ATen matches for floating mappings
+that still need an executable numerical witness.
 
 With a compatible BF16 ReLU binding, the same command adds a signed-zero boundary tile and
 one- and two-panel products with a final ReLU. The standalone source adds positive zero
