@@ -69,13 +69,26 @@ def test_valid_instructions_with_wrong_results_fail(design, artifact, before, af
 @pytest.mark.parametrize(("before", "after", "reason"), [
     ("word_immediate = 2048", "word_immediate = 2049", "aligned to a beat"),
     ("word_immediate = 1024", "word_immediate = 1023", "whole number of beats"),
-    ("word_size_register = 6", "word_size_register = 5", "over the DMA's limit"),
     ("word_upper_immediate = 16 ", "word_upper_immediate = 96 ", "past the end of VMEM"),
     ('dma_wait_any"(%9) {word_channel = 0', 'dma_wait_any"(%9) {word_channel = 2', "RAW on vmem"),
-], ids=["unaligned-dram", "partial-beat", "oversize-transfer", "vmem-bound", "read-before-retirement"])
+], ids=["unaligned-dram", "partial-beat", "vmem-bound", "read-before-retirement"])
 def test_matmul_dma_contract(design, artifact, before, after, reason):
     source = (artifact / "stages/isa.mlir").read_text()
     assert before in source
     image = encode_word_stream(design, source.replace(before, after, 1))
     with pytest.raises(ValueError, match=reason):
         grade.grade_image(design, image)
+
+
+def test_matmul_transfer_one_beat_past_limit(design, artifact):
+    constants = design.configuration["constants"]
+    size = constants["DMA_MAX_BYTES"] + constants["DMA_BEAT_BYTES"]
+    # Keep the length representable in the ISA's 13-bit transfer field.
+    assert size < 1 << 13
+    source = (artifact / "stages/isa.mlir").read_text()
+    page, offset = (size + 0x800) >> 12, size & 0xfff  # ADDI sign-extends the low 12 bits.
+    source = source.replace("word_upper_immediate = 16 ", f"word_upper_immediate = {page} ", 1)
+    source = source.replace("word_rs1 = 0 : ui64, word_immediate = 1024",
+                            f"word_rs1 = 5 : ui64, word_immediate = {offset}", 1)
+    with pytest.raises(ValueError, match=f"{size} bytes is over the DMA's limit"):
+        grade.grade_image(design, encode_word_stream(design, source))
