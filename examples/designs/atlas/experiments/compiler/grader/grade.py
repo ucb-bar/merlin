@@ -16,6 +16,7 @@ from merlin.contracts.numerics.recipes import ordered_matrix_recipe
 from merlin.oot import engines
 from merlin.oot.engines import declarations
 from merlin.oot.grading import probe
+from merlin.oot.grading.run import RunReport, verdict
 from merlin.oot.repository.driver import run_command
 from merlin.oot.repository.manifest import ENCODED_ISA, load
 from merlin.testgen.quantization.floating import ordered_inputs
@@ -38,6 +39,18 @@ def operands(design, seed):
     return a.view(np.uint8), b.view(np.uint8)
 
 
+def buffers(design, seed):
+    """Return wire operands, poisoned output and independent guarded expectation for both engines."""
+    a, b = operands(design, seed)
+    words = (ordered_fp8(a, b).view(np.uint32) >> 16).astype("<u2")
+    line = design.software["configuration"]["vmem_line_bytes"]
+    lanes = line // words.itemsize
+    physical = words.reshape(len(a), -1, lanes).transpose(1, 0, 2).tobytes()
+    guard = b"\xa5" * line
+    initial = guard + b"\xff\x7f" * words.size + guard
+    return a.tobytes(), b.T.tobytes(), C_BASE - line, initial, guard + physical + guard
+
+
 def verified_image(design, build, record):
     """Bind the checked manifest record to an independently encoded physical program."""
     if record.get("abi") != ABI:
@@ -55,35 +68,31 @@ def verified_image(design, build, record):
 
 def execute(design, image, directory, seed):
     """Run a fixed image with new inputs and compare the entire guarded output in DRAM."""
-    a, b = operands(design, seed)
-    words = (ordered_fp8(a, b).view(np.uint32) >> 16).astype("<u2")
-    line = design.software["configuration"]["vmem_line_bytes"]
-    # Each matrix register holds one half of every row of the BF16 result.
-    lanes = line // words.itemsize
-    physical = words.reshape(len(a), -1, lanes).transpose(1, 0, 2).tobytes()
-    guard = b"\xa5" * line
-    expected = guard + physical + guard
-    start = C_BASE - line
+    a, w, start, initial, expected = buffers(design, seed)
     directory.mkdir()
-    (directory / "a.bin").write_bytes(a.tobytes())
-    (directory / "w.bin").write_bytes(b.T.tobytes())
+    (directory / "a.bin").write_bytes(a)
+    (directory / "w.bin").write_bytes(w)
     (directory / "expected.bin").write_bytes(expected)
     # No valid result on the finite domain can equal a BF16 NaN.
-    (directory / "initial.bin").write_bytes(guard + b"\xff\x7f" * words.size + guard)
+    (directory / "initial.bin").write_bytes(initial)
     option = declarations.option(ROOT / "sims", "penguin-functional")
     args = [*option.run["args"], "--dram", f"a.bin@{A_BASE:#x}", "--dram", f"w.bin@{W_BASE:#x}",
             "--dram", f"initial.bin@{start:#x}", "--dump-dram", f"actual.bin@{start:#x}:{len(expected)}"]
     outputs = [{"actual": "actual.bin", "expected": "expected.bin"}]
     engine = engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
-    declarations.check(engine, None)
-    outcome = engines.Outcome(MAPPING, "matmul", {"m": len(a), "n": len(b.T), "k": len(b)}, False)
+    build = declarations.check(engine, None)
+    m, n, k = design.software["mappings"][MAPPING]["tile"]
+    outcome = engines.Outcome(MAPPING, "matmul", {"m": m, "n": n, "k": k}, False)
     with engine.hold():
         engine.execute(None, [engines.Job(image, directory, design.name, outcome)], timeout_s=30)
     if not outcome.passed:
         raise ValueError(outcome.detail)
-    if outcome.profile["simulator"]["utilization"].get("Matrix0", 0) <= 0:
+    simulator = outcome.profile["simulator"]
+    if simulator["utilization"].get("Matrix0", 0) <= 0:
         raise ValueError("Penguin recorded no MXU0 activity")
-    return words.size
+    outcome.profile = {"retired_instructions": simulator["instructions"],
+                       "modeled_utilization": simulator["utilization"]}
+    return RunReport(engine.name, seed, results=[outcome], engine_build=build, fidelity=engine.fidelity)
 
 
 def grade_image(design, encoded):
@@ -94,11 +103,14 @@ def grade_image(design, encoded):
         image.write_bytes(encoded)
         public = execute(design, image, root / "public", PUBLIC_SEED)
         held_out = execute(design, image, root / "held-out", secrets.randbits(63) + 1)
-        return {"image_sha256": declarations.sha256(image), "public_words": public, "held_out_words": held_out}
+        shape = public.results[0].shape
+        return {**verdict(public)["metrics"], "image_sha256": declarations.sha256(image),
+                "public_words": shape["m"] * shape["n"],
+                "held_out_words": held_out.results[0].shape["m"] * held_out.results[0].shape["n"]}
 
 
-def grade(repo):
-    design = load_design(ROOT / "spec")
+def compile_image(design, repo):
+    """Freeze one sandbox-compiled image before generating any private operands."""
     manifest = load(repo)
     if manifest.target != design.name or manifest.output != ENCODED_ISA or manifest.chain != ["input", "tile", "isa"]:
         raise ValueError("expected an Atlas input to tile to encoded ISA compiler")
@@ -121,7 +133,12 @@ sys.exit("grader readable")
         build = Path(scratch) / "build"
         record = probe.compile(repo, ROOT / "public/program.mlir", build, timeout_s=90, sandbox=True)
         encoded = verified_image(design, build, record)
-    return grade_image(design, encoded)
+    return encoded
+
+
+def grade(repo):
+    design = load_design(ROOT / "spec")
+    return grade_image(design, compile_image(design, repo))
 
 
 def main():

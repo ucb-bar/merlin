@@ -41,6 +41,11 @@ def test_one_image_passes_public_and_fresh_operands(design, artifact):
     result = grade.grade_image(design, image)
     assert result["image_sha256"] == sha256_file(artifact / "program.bin")
     assert result["public_words"] == result["held_out_words"] == 1024
+    assert result["fidelity"] == "functional" and result["engine_build"]["pinned"]
+    assert result["cycles_by_program"][grade.MAPPING] > 0
+    profile = result["profile_by_program"][grade.MAPPING]
+    assert profile["retired_instructions"] > 0 and profile["modeled_utilization"]["DMA0"] > 0
+    assert "speedup" not in result
 
 
 def test_matching_digest_cannot_substitute_a_host_result(design, artifact, tmp_path):
