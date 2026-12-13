@@ -31,13 +31,12 @@ def binary_schemas():
     return inventory, selected
 
 
-def screen(operators, shape, batched, widened):
+def screen(operators, shape, batched, *, operand_dtype, result_dtype):
     """Run abstract kernels on storage-free tensors before considering numerical execution."""
     m, k, n = shape
     prefix = (2,) if batched else ()
-    dtype = torch.int32 if widened else torch.int8
     lhs, rhs = [
-        torch.empty((*prefix, *dims), device="meta", dtype=dtype)
+        torch.empty((*prefix, *dims), device="meta", dtype=operand_dtype)
         for dims in ((m, k), (k, n))
     ]
     outcomes = {}
@@ -61,13 +60,50 @@ def screen(operators, shape, batched, widened):
                 isinstance(result, torch.Tensor)
                 and result.device.type == "meta"
                 and result.layout == torch.strided
-                and result.dtype == torch.int32
+                and result.dtype == result_dtype
                 and tuple(result.shape) == (*prefix, m, n)
             ):
                 matches.append(op)
             else:
                 outcomes[str(op)] = "other_result_signature"
     return matches, outcomes
+
+
+def ordered_screens(operators, shape, recipe):
+    """Screen binary calls against a per-step BF16 dot, including a final-rounding counterexample."""
+    import numpy as np
+
+    from merlin.verification.design_reference import ordered_fp8
+
+    # Equal dot sums can have different ordered BF16 readouts: 256 + 1 - 256 versus 256 - 256 + 1.
+    lhs = torch.tensor([[16., 16., 16.]]).to(torch.float8_e4m3fn)
+    rhs = torch.tensor([[16., 16.], [1/16, -16.], [-16., 1/16]]).to(lhs.dtype)
+    codes = [x.view(torch.uint8).numpy() for x in (lhs, rhs)]
+    exponents = [(a & 0x7f) >> 3 for a in codes]
+    lo, hi = recipe["exponent_range"]
+    valid = all(np.all((a >= lo) & (a <= hi)) for a in exponents)
+    golden = torch.from_numpy(ordered_fp8(*codes)) if valid else None
+    for batched in (False, True):
+        for dtype, result in ((lhs.dtype, torch.bfloat16), (torch.bfloat16, torch.bfloat16),
+                              (torch.float32, torch.float32)):
+            matches, outcomes = screen(operators, shape, batched, operand_dtype=dtype, result_dtype=result)
+            inputs = [x.to(dtype) for x in (lhs, rhs)]
+            if batched:
+                inputs = [x.unsqueeze(0) for x in inputs]
+            for op in matches:
+                if golden is None:
+                    outcomes[str(op)] = "rounding_witness_outside_domain"
+                    continue
+                try:
+                    observed = op(*inputs).float()
+                except (RuntimeError, NotImplementedError, TypeError, ValueError):
+                    outcomes[str(op)] = "eager_refused"
+                else:
+                    expected = golden.unsqueeze(0) if batched else golden
+                    outcomes[str(op)] = ("sample_equal_unverified" if torch.equal(observed, expected)
+                                         else "different_numerics")
+            yield {"batched": batched, "operand_dtype": str(dtype), "result_dtype": str(result),
+                   "outcomes": outcomes, "candidates": [str(op) for op in matches]}
 
 
 class Witness(torch.nn.Module):

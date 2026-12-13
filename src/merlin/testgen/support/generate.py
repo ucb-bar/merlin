@@ -324,6 +324,8 @@ def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, 
 
 
 def _mapping(root, design, name, operators, rows):
+    import torch
+
     spec = design.software["mappings"][name]
     bindings = design.software.get("readout_bindings", {}).get(name, {})
     paths = design.numerics.get("readouts", {})
@@ -337,7 +339,11 @@ def _mapping(root, design, name, operators, rows):
             key for key in bindings if paths[key]["steps"] not in ([], SCALED)
         ],
     }
-    if ordered_matrix_recipe(design, name):
+    if recipe := ordered_matrix_recipe(design, name):
+        from merlin.testgen.support.registry import ordered_screens
+
+        m, n, k = spec["tile"]
+        result["screens"] = list(ordered_screens(operators, (m + 1, k + 2, n + 3), recipe))
         # A binary ATen mm does not specify per-step rounding. Probe the explicit recurrence.
         for geometry, shape, seed in _ordered_obligations(design, name):
             result["obligations"].append(_floating_obligation(root, design, rows, name, geometry, shape, seed))
@@ -370,7 +376,8 @@ def _mapping(root, design, name, operators, rows):
     winners = {}
     for batched in (False, True):
         for widened in (False, True):
-            candidates, outcomes = screen(operators, tail, batched, widened)
+            candidates, outcomes = screen(operators, tail, batched, operand_dtype=torch.int32 if widened else torch.int8,
+                                          result_dtype=torch.int32)
             result["screens"].append(
                 {
                     "batched": batched,

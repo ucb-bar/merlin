@@ -10,6 +10,18 @@ from merlin.contracts import load_design
 from merlin.testgen.support import generate_support, satisfies
 
 
+def test_registry_shape_matches_do_not_establish_ordered_arithmetic():
+    torch = pytest.importorskip("torch")
+    from merlin.testgen.support.registry import ordered_screens
+
+    mm, bmm = torch.ops.aten.mm.default, torch.ops.aten.bmm.default
+    screens = list(ordered_screens([mm, bmm], (3, 4, 5), {"exponent_range": [1, 14]}))
+    for row in screens:
+        if row["operand_dtype"] in ("torch.bfloat16", "torch.float32"):
+            op = str(bmm if row["batched"] else mm)
+            assert op in row["candidates"] and row["outcomes"][op] == "different_numerics"
+
+
 def test_registry_search_and_design_obligations(tmp_path):
     pytest.importorskip("m2m.api")
     pytest.importorskip("torch")
