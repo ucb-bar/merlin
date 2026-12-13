@@ -25,7 +25,7 @@ MERLIN_ATLAS_MXU0_FIXTURE=/private/control python -m pytest -q "$src/grader/test
 python -m merlin.agent doctor "$kit/run.json"
 ```
 
-Require both sandbox checks to pass before launching. A missing sandbox is a setup error (exit 2). The grader compiles once, independently re-encodes the ISA and runs only the verified bytes in Penguin. It chooses fresh operands after compilation. Each execution must use MXU0, write all 1,024 BF16 words exactly and preserve both guard lines. The golden comes from Merlin's independent numerical reference.
+Require both sandbox checks to pass before launching. A missing sandbox is a setup error (exit 2). During the round the agent can call `oot_check_public` for a Penguin verdict on the public operands. The submission grader compiles once, independently re-encodes the ISA and chooses fresh operands after compilation. Each execution must use MXU0, write all 1,024 BF16 words exactly and preserve both guard lines. The golden comes from Merlin's independent numerical reference. Both checks follow the issued instructions to verify channel and command-slot ownership through halt.
 
 ## Launch separately
 

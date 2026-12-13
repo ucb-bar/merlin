@@ -121,6 +121,22 @@ def _listing(broker):
     return {t["name"]: t["inputSchema"] for t in json.loads(out.getvalue())["result"]["tools"]}
 
 
+def test_public_check_runs_only_the_bound_grader_on_the_workspace(tmp_path, monkeypatch):
+    checker = tmp_path / "hidden" / "public.py"
+    checker.parent.mkdir()
+    checker.write_text("import json, os, sys\n"
+                       "assert sys.argv[1:] == ['--public'] and 'MERLIN_EVAL_SEED' not in os.environ\n"
+                       "print(json.dumps({'passed': True, 'summary': os.environ['MERLIN_LOOP_WORKSPACE']}))\n")
+    assert "oot_check_public" not in _listing(_broker(tmp_path, "oot"))
+    broker = _broker(tmp_path, "oot", bindings={"oot": {"public_check": checker}})
+    assert _listing(broker)["oot_check_public"]["properties"] == {}
+    monkeypatch.chdir(broker.workspace)
+    monkeypatch.setenv("MERLIN_EVAL_SEED", "41")
+    assert broker.call("oot_check_public", {"public_check": "elsewhere.py"})[1]
+    text, error = broker.call("oot_check_public", {})
+    assert not error and json.loads(text)["summary"] == str(broker.workspace)
+
+
 def test_bound_inputs_leave_the_schema_and_an_action_producing_one_is_not_served(tmp_path):
     hidden = _inputs(tmp_path)
     bindings = {"cca": {"target": hidden / "cca.json", "facts": hidden / "facts"}, "circt": {"facts": hidden}}

@@ -47,6 +47,13 @@ TOOLS = (
         module=__name__,
         actions=(
             Action(
+                "oot_check_public",
+                "Compile the current workspace and check the experiment's public case. Returns the grader verdict.",
+                ("check-public",),
+                (Param("public_check", "path", "operator-supplied public grader", required=True),),
+                requires_binding="public_check",
+            ),
+            Action(
                 "oot_check",
                 "Check the repository layout, the dialect-level chain and the compiler-not-library rules.",
                 ("check",),
@@ -134,6 +141,9 @@ def register(commands) -> None:
     from merlin.oot import cli
 
     cli.register(commands)
+    public = commands.add_parser("check-public", help="run the experiment's bound public check")
+    public.add_argument("--public-check", type=Path, required=True)
+    public.set_defaults(func=_check_public)
     commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
     commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
@@ -142,6 +152,19 @@ def register(commands) -> None:
 def agent_seed(seed: int | None) -> int:
     """Map the agent's seed into [2^30, 2^31), where no evaluation seed lies (config refuses them)."""
     return SEED_SPACE + (PUBLIC_SEED if seed is None else seed) % SEED_SPACE
+
+
+def _check_public(args) -> int:
+    from merlin.agent.config import GradeTier
+    from merlin.agent.nodes.steps.grade import CommandGrader
+
+    checker = args.public_check
+    tier = GradeTier("public", ("{python}", str(checker), "--public"), checker.parent, 240)
+    grader = CommandGrader(tier, env=cpu.env(cpu_pool.CHECK))
+    with _without(HIDDEN_ENV), tempfile.TemporaryDirectory() as work:
+        result = grader.grade(Path.cwd(), 0, Path(work))
+    print(json.dumps(result.to_dict()))
+    return 2 if result.error else int(not result.passed)
 
 
 def _probe(args) -> int:

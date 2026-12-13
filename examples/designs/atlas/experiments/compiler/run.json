@@ -12,6 +12,9 @@
       "PUBLIC": "public"
     },
     "tool_inputs": {
+      "oot": {
+        "public_check": "grader/grade.py"
+      },
       "cca": {
         "target": "cca.json",
         "facts": "facts"

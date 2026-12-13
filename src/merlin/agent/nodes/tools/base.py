@@ -107,6 +107,8 @@ class Action:
     background: bool = False
     # Answered by the broker from its background jobs ("status" or "result"), not a merlin subcommand.
     job: str | None = None
+    # This action is available only with the named operator-supplied input.
+    requires_binding: str | None = None
 
     def input_schema(self, bound: Collection[str] = ()) -> dict[str, Any]:
         """The JSON schema the agent sees; ``bound`` parameters are supplied by the run and left out."""
@@ -161,8 +163,9 @@ class ToolSpec:
     skill_dir: Path | None = None
 
     def served(self, bound: Collection[str] = ()) -> tuple[Action, ...]:
-        """The actions served when the run binds ``bound``: all but those that produce a bound input."""
-        return tuple(a for a in self.actions if a.produces is None or a.produces not in bound)
+        """Serve actions with their required inputs bound and their outputs still unbound."""
+        return tuple(a for a in self.actions if (a.produces is None or a.produces not in bound)
+                     and (a.requires_binding is None or a.requires_binding in bound))
 
     def bindable(self) -> set[str]:
         """The parameters a run may bind: its actions' inputs (``path``)."""
