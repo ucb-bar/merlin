@@ -2,7 +2,7 @@
 
 One file per fidelity level. Each file lists every simulator for that level in preference order (`merlin.oot.sims`; see `../../gemmini/sims/README.md` for how a level is chosen). Option names are unique across designs, so `--engine` names one simulator anywhere. An option with `"driver": null` is declared but not runnable: Merlin lists it with its pin state and never chooses it. An option with `unavailable` has a driver but no build yet (an FPGA image not built); it is listed with that reason and never chosen either.
 
-| level | file | options, in order | status on this host |
+| level | file | options, in order | reference configuration |
 |---|---|---|---|
 | functional | `functional.json` | `penguin-functional` runs Rust npu-model-rs with RTL arithmetic. `npu-model-functional` is the Python functional assembly interpreter (`.fs`) | Penguin runs raw instruction images with independent memory goldens. The Python interpreter still has no driver |
 | cycle-approx | `cycle-approx.json` | `npu-model`: npu_model's tick-based performance model (`scripts/run.py --hardware_config DefaultHardwareConfig`) | declared, no driver yet; the checkout matches its pin |
@@ -24,13 +24,17 @@ Building it once, with the chipyard-1.14.0 conda environment (Verilator 5.022, f
 
 ```sh
 git clone git@github.com:ucb-ee194-tapeout/bringup-chipyard.git atlas-chipyard && cd atlas-chipyard
+git checkout --detach 245f2a9d203be685176cc01e26e28029c5593202
 git submodule update --init generators/{testchipip,rocket-chip,boom,rocket-chip-blocks,rocket-chip-inclusive-cache,icenet,constellation,bar-fetchers,shuttle,rerocc,hardfloat,diplomacy,tacit,atlas-npu} \
     tools/{cde,firrtl2,dsptools,rocket-dsp-utils,fixedpoint,DRAMSim2} sims/firesim
 git submodule update --init --recursive generators/saturn
-git -C generators/atlas-npu checkout main && git -C generators/atlas-npu submodule update --init dependencies/fpex dependencies/sp26-fp-units npu-model
+git -C generators/atlas-npu checkout --detach eee27e2113e832ea9678500b1f33fb89fc29d569
+git -C generators/atlas-npu submodule update --init dependencies/fpex dependencies/sp26-fp-units npu-model
 PATH=$CHIPYARD/.conda-env/bin:$CHIPYARD/.conda-env/riscv-tools/bin:$PATH RISCV=$CHIPYARD/.conda-env/riscv-tools \
     make -C sims/verilator CONFIG=EE290SimConfig -j12      # about 21 minutes
 ```
+
+For a fresh toolchain, Chipyard's `build-setup.sh riscv-tools` includes the toolchain extras. Elaboration uses Espresso and the simulator links against `libriscv` and `libfesvr`. The Merlin host harness also needs the pinned `toolchains/riscv-tools/riscv-tests` submodule and its `env`. Check the elaborated FIRRTL against `build.firrtl_sha256` in `cycle-accurate.json`, then use `merlin oot sims --target atlas --check` to verify the executable pin.
 
 atlas-npu's baremetal tests build with `make -C generators/atlas-npu/baremetal <test>` (the npu-model `uv` environment assembles them; the matmul golden generators also need numpy, numba and torch through `PYTHON=`). On this host `alu_basic` passes in 39 s of wall time, and `perf_mm_mxu0_64x64x64` passes all 1024 DRAM checks in 90 s (65,972 `mcycle`, MXU0 87 % utilised).
 
