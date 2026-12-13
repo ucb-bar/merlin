@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import secrets
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,30 @@ HERE = Path(__file__).resolve().parent
 ATLAS = HERE.parents[1]
 
 
+def staged_config(functional):
+    """Add Gemmini's optimization stages to the same functional task and regression gates."""
+    gates = [tier["name"] for tier in functional["grader"]["tiers"]]
+    command = {"cwd": "grader", "timeout_s": 1800, "argv": ["{python}", "speed.py"]}
+    tiers = [
+        *functional["grader"]["tiers"],
+        dict(command, name="rtl-admit", final=True, argv=[*command["argv"], "--admit"]),
+        dict(command, name="rtl-speed", measure=True),
+        dict(command, name="rtl-confirm", final=True, argv=[*command["argv"], "--confirm"]),
+    ]
+    return {**functional, "name": "atlas-mxu0-staged", "grader": {**functional["grader"], "tiers": tiers},
+            "stages": [
+                {"name": "functional", "tiers": gates, "confirm": ["rtl-admit"], "budget": {"max_rounds": 4}},
+                {"name": "performance", "tiers": [*gates, "rtl-speed"], "confirm": ["rtl-confirm"],
+                 "objective": {"tier": "rtl-speed", "metric": "speedup", "min_gain": 0.02},
+                 "arms": 3, "generations": 3, "integration": True, "repair": {"max_rounds": 2},
+                 "focus": ["Data movement and tiling: reduce DMA traffic and reuse operands within the admitted product.",
+                           "Scheduling and synchronization: overlap independent work and remove redundant waits.",
+                           "Fusion and residency: keep operands and accumulators resident within legal boundaries."],
+                 "experiment": {"feedback_level": "profile"},
+                 "budget": {"max_rounds": 8, "plateau_rounds": 3}},
+            ]}
+
+
 def prepare(out, facts):
     """Use the tutorial snapshot, starter and support probe with a single physical product."""
     if out.exists():
@@ -28,8 +53,14 @@ def prepare(out, facts):
         shutil.copyfile(HERE / name, out / name)
     for name in ("grader", "sims", "facts"):
         (out / name).mkdir()
-    shutil.copyfile(HERE / "grader/grade.py", out / "grader/grade.py")
-    shutil.copyfile(ATLAS / "sims/functional.json", out / "sims/functional.json")
+    for name in ("grade.py", "speed.py", "mxu0_host.c"):
+        shutil.copyfile(HERE / "grader" / name, out / "grader" / name)
+    seeds = {tier: secrets.randbits(63) + 1 for tier in ("admit", "confirm")}
+    (out / "grader/held-out.json").write_text(json.dumps(seeds) + "\n")
+    for name in ("functional.json", "cycle-accurate.json"):
+        shutil.copyfile(ATLAS / "sims" / name, out / "sims" / name)
+    functional = json.loads((out / "run.json").read_text())
+    (out / "staged.json").write_text(json.dumps(staged_config(functional), indent=2) + "\n")
     shutil.copyfile(ATLAS / "cca.json", out / "cca.json")
     shutil.copyfile(facts / "facts.json", out / "facts/facts.json")
     engine = build(declarations.option(out / "sims", "penguin-functional"))
@@ -63,7 +94,7 @@ def prepare(out, facts):
     (public / "a.bin").write_bytes(a.tobytes())
     (public / "w.bin").write_bytes(b.T.tobytes())
     print(json.dumps({"design_sha256": design.sha256, "program_sha256": row["mlir_sha256"],
-                      "run": str(out / "run.json")}, indent=2))
+                      "run": str(out / "run.json"), "staged": str(out / "staged.json")}, indent=2))
 
 
 if __name__ == "__main__":
