@@ -242,75 +242,116 @@ def _blocks(design, mapping, problem):
     ]
 
 
+def _operand_binding(value, block):
+    """Identify a matrix argument or one complete batch plane selected by static tensor views."""
+    if value in block.args:
+        return [value.index]
+    shape = value.type.get_shape()
+    while isinstance(value.owner, (tensor.ExpandShapeOp, tensor.CollapseShapeOp)):
+        _require(len(value.owner.operands) == 1 and _metadata(value.owner))
+        value = value.owner.operands[0]
+    op = value.owner
+    _require(isinstance(op, tensor.ExtractSliceOp) and _metadata(op) and len(op.operands) == 1)
+    arg = op.source
+    _require(arg in block.args and len(arg.type.get_shape()) == 3 and arg.type.get_shape()[1:] == shape)
+    offsets = tuple(op.static_offsets.get_values())
+    _require(len(offsets) == 3 and offsets[1:] == (0, 0) and 0 <= offsets[0] < arg.type.get_shape()[0]
+             and tuple(op.static_sizes.get_values()) == (1, *shape)
+             and tuple(op.static_strides.get_values()) == (1, 1, 1))
+    return [arg.index, offsets[0]]
+
+
+def _ordered_result(design, name, recipe, block, positions, result, m, n, k, bias, product_only, describe_transfers):
+    try:
+        acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
+        stages = []
+        epilogue = {}
+        requirements = []
+        if (product := _relu_input(acc)) is not None:
+            # From +0, E4M3 products are multiples of 2^-18. Cancellation gives
+            # +0 and a nonzero sum cannot underflow BF16 to -0.
+            _require(product.has_one_use())
+            stages.append("relu")
+            epilogue["activation_op"] = positions[acc.owner]
+            acc = product
+        if bias is not None:
+            biased = acc
+            acc, column = _column_input(biased, bias, (m, n))
+            stages.insert(0, column)
+        if product_only:
+            epilogue.clear()
+        elif stages:
+            exit_name = "_".join(stages)
+            lane = bf16_vector_recipes(design, name).get(exit_name)
+            _require(lane is not None)
+            epilogue.update(epilogue=exit_name, instruction=lane["instruction"], dispatches=lane["dispatches"])
+            if bias is not None:
+                epilogue.update({f"{column}_argument": bias.index, f"{column}_op": positions[biased.owner],
+                                 "columns_per_register": lane["columns_per_register"]})
+                requirements.extend(_column_requirements(lane))
+                requirements.append("add the bias once after the final K panel, before any activation"
+                                    if column == "bias" else f"apply {column} once after the final K panel")
+                if "activation" in lane:
+                    epilogue["activation"] = lane["activation"]
+            if "activation_op" in epilogue:
+                requirements.append("apply BF16 ReLU after the last K panel and before widening")
+        (a, w), steps = _match(acc, recipe, positions, m, n, k)
+        bindings = [_operand_binding(v, block) for v in (a, _transpose(w))]
+        if bindings != [[0], [1]] or len(block.last_op.operands) != 1:
+            epilogue["operand_bindings"] = bindings
+    except _Mismatch:
+        return None
+    tm, tn, tk = recipe["tile_mnk"]
+    requests = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="columns_per_register" in epilogue))
+    if not requests:
+        return None
+    return {"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
+            "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": [r["block"] for r in requests],
+            **({"operand_requests": requests} if describe_transfers else {}),
+            "requirements": ["finite normal or signed-zero E4M3 inputs",
+                             "positive-zero padding and crop to logical M,N",
+                             "retain BF16 across increasing K panels, widen only after final panel", *requirements]}
+
+
 def ordered_matrices(design, module, *, product_only=False, describe_transfers=False):
-    """Recognize a complete ordered product followed by supported BF16 stages and exact widening."""
+    """Recover each observable ordered product, including independently stacked batch planes."""
     block = ir.entry_function(module).body.block
-    end = block.last_op
-    if len(block.args) not in (2, 3) or not isinstance(end, func.ReturnOp) or len(end.operands) != 1:
+    if not isinstance(block.last_op, func.ReturnOp):
         return []
-    lhs, rhs, *bias = block.args
-    result, = end.operands
-    if not all(isinstance(v.type, TensorType) and len(v.type.get_shape()) == 2 for v in (lhs, rhs, result)):
-        return []
-    m, k = lhs.type.get_shape()
-    _, n = rhs.type.get_shape()
     positions = {op: i for i, op in enumerate(block.ops)}
-    if min(m, n, k) < 1 or k > len(positions):
-        return []
+    # Stacking and reshaping outputs preserve elements. Inspect the individual
+    # matrices before those views while leaving their assembly in the host IR.
+    pending = list(reversed(block.last_op.operands))
+    outputs = []
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if value in seen:
+            continue
+        seen.add(value)
+        if isinstance(value.owner, (tensor.ConcatOp, tensor.ExpandShapeOp, tensor.CollapseShapeOp)):
+            pending.extend(reversed(value.owner.operands))
+        elif isinstance(value.type, TensorType) and len(value.type.get_shape()) == 2 and str(value.type.element_type) == "f32":
+            outputs.append(value)
     plans = []
     for name in design.software["mappings"]:
         recipe = ordered_matrix_recipe(design, name)
-        if recipe is None:
+        if not recipe:
             continue
-        try:
-            _dense(lhs, (m, k), recipe["operand_dtype"])
-            _dense(rhs, (k, n), recipe["operand_dtype"])
-            acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
-            stages = []
-            epilogue = {}
-            requirements = []
-            if (product := _relu_input(acc)) is not None:
-                # From +0, E4M3 products are multiples of 2^-18. Cancellation gives
-                # +0 and a nonzero sum cannot underflow BF16 to -0.
-                _require(product.has_one_use())
-                stages.append("relu")
-                epilogue["activation_op"] = positions[acc.owner]
-                acc = product
-            if bias:
-                biased = acc
-                acc, column = _column_input(biased, bias[0], (m, n))
-                stages.insert(0, column)
-            if product_only:
-                epilogue.clear()
-            elif stages:
-                exit_name = "_".join(stages)
-                lane = bf16_vector_recipes(design, name).get(exit_name)
-                _require(lane is not None)
-                epilogue.update(epilogue=exit_name, instruction=lane["instruction"], dispatches=lane["dispatches"])
-                if bias:
-                    epilogue.update({f"{column}_argument": bias[0].index, f"{column}_op": positions[biased.owner],
-                                     "columns_per_register": lane["columns_per_register"]})
-                    requirements.extend(_column_requirements(lane))
-                    requirements.append("add the bias once after the final K panel, before any activation"
-                                        if column == "bias" else f"apply {column} once after the final K panel")
-                    if "activation" in lane:
-                        epilogue["activation"] = lane["activation"]
-                if "activation_op" in epilogue:
-                    requirements.append("apply BF16 ReLU after the last K panel and before widening")
-            (a, w), steps = _match(acc, recipe, positions, m, n, k)
-            _require(a is lhs and _transpose(w) is rhs)
-        except _Mismatch:
-            continue
-        tm, tn, tk = recipe["tile_mnk"]
-        requests = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="columns_per_register" in epilogue))
-        if requests:
-            plans.append({"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
-                          "logical_mnk": [m, n, k], "tile_mnk": [tm, tn, tk], "blocks": [r["block"] for r in requests],
-                          **({"operand_requests": requests} if describe_transfers else {}),
-                          "requirements": ["finite normal or signed-zero E4M3 inputs",
-                                           "positive-zero padding and crop to logical M,N",
-                                           "retain BF16 across increasing K panels, widen only after final panel",
-                                           *requirements]})
+        shapes = [a.type.get_shape() for a in block.args if isinstance(a.type, TensorType)
+                  and str(a.type.element_type) == recipe["operand_dtype"] and len(a.type.get_shape()) in (2, 3)]
+        for result in outputs:
+            m, n = result.type.get_shape()
+            if min(m, n) < 1:
+                continue
+            depths = sorted({s[-1] for s in shapes if s[-2] == m and 0 < s[-1] <= len(positions)})
+            columns = [a for a in block.args if isinstance(a.type, TensorType) and a.type.get_shape() == (n,)]
+            for k in depths:
+                for bias in (None, *columns):
+                    plan = _ordered_result(design, name, recipe, block, positions, result, m, n, k, bias,
+                                              product_only, describe_transfers)
+                    if plan is not None and plan not in plans:
+                        plans.append(plan)
     return plans
 
 

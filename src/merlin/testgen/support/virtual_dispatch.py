@@ -1,5 +1,6 @@
 """Select and execute input-bound virtual regions of a generated support capsule."""
 
+from merlin.compiler.discovery.virtual import matrix_operands
 from merlin.compiler.frontend import ir
 from merlin.compiler.pipeline import load_plan, selected_plan
 from merlin.compiler.placement import place
@@ -15,6 +16,16 @@ def _execute(region, inputs, previous):
 
     parameters = region["parameters"]
     stages = parameters["stages"]
+    if "pack" in parameters:
+        matrices = region["packed_matrices"]
+        lhs, rhs = zip(*(matrix_operands(m, inputs) for m in matrices), strict=True)
+        axis = 1 if parameters["pack"] == "lhs" else 0
+        a = lhs[0] if axis == 1 else np.concatenate(lhs, axis=0)
+        b = np.concatenate(rhs, axis=1) if axis == 1 else rhs[0]
+        combined = dict(matrices[0], logical_mnk=[len(a), b.shape[1], len(b)])
+        result = tiled_product(combined, parameters["block"], a, b).astype(ml_dtypes.bfloat16)
+        cuts = np.cumsum([m["logical_mnk"][axis] for m in matrices[:-1]])
+        return np.split(result, cuts, axis=axis)
     matrix = region["matrix"]
     column = column_stage(matrix.get("epilogue", "").split("_"))
     if "product" in stages:
@@ -26,7 +37,8 @@ def _execute(region, inputs, previous):
             product.pop("activation_op", None)
         bias = inputs[matrix[f"{column}_argument"]] if column in stages else None
         fused = "fused" if "dispatches" in product else None
-        return tiled_product(product, parameters["block"], *inputs[:2], bias, dispatch=fused).astype(ml_dtypes.bfloat16)
+        operands = matrix_operands(matrix, inputs)
+        return tiled_product(product, parameters["block"], *operands, bias, dispatch=fused).astype(ml_dtypes.bfloat16)
     words = previous.view(np.uint16)
     if column in stages:
         words = column_planes(words, inputs[matrix[f"{column}_argument"]], matrix["columns_per_register"], column)
@@ -45,7 +57,9 @@ def replay(design, text, inputs, plan=None):
     module = ir.parse(text)
     block = ir.entry_function(module).body.block
     ops = list(block.ops)
-    ends = {r["roots"][-1]: r for _, r, _ in placed.regions}
+    # A packed result can have a user between two products. Its inputs are
+    # argument views, so all its outputs can be produced at the first root.
+    ends = {(min(r["roots"]) if "packed_matrices" in r else r["roots"][-1]): r for _, r, _ in placed.regions}
     covered = {i for region in ends.values() for i in region["ops"]}
     env = {}
     for arg, x in zip(block.args, inputs, strict=True):
@@ -59,14 +73,19 @@ def replay(design, text, inputs, plan=None):
             last[id(ops[root].results[0])] = end
     for i, op in enumerate(ops):
         if op.name == "func.return":
-            output, = op.operands
+            outputs = tuple(env[id(output)] for output in op.operands)
             placed.search["virtual_regions_executed"] = len(ends)
-            return placed.search, selected_plan(plan, [placed.search]), env[id(output)]
+            return placed.search, selected_plan(plan, [placed.search]), outputs[0] if len(outputs) == 1 else outputs
         if i in ends:
             region = ends[i]
             root = region["input_root"]
             previous = env[id(ops[root].results[0])] if root is not None else None
-            env[id(op.results[0])] = _execute(region, inputs, previous)
+            result = _execute(region, inputs, previous)
+            if "packed_matrices" in region:
+                for index, value in zip(region["roots"], result, strict=True):
+                    env[id(ops[index].results[0])] = value
+            else:
+                env[id(op.results[0])] = result
         elif i not in covered:
             for result, value in zip(op.results, reference.evaluate_op(op, env), strict=True):
                 env[id(result)] = value

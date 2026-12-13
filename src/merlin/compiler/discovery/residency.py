@@ -5,6 +5,14 @@ from itertools import groupby, pairwise, product
 from merlin.compiler.frontend.ir import integer_contraction
 
 
+def product_groups(run):
+    """Offer the whole compatible run and its adjacent pairs as bounded alternatives."""
+    if len(run) >= 2:
+        yield run
+    if len(run) > 2:
+        yield from pairwise(run)
+
+
 def shared_operand_regions(design, ops, regions, *, limit):
     position = {op: i for i, op in enumerate(ops)}
     results = []
@@ -102,11 +110,8 @@ def grouped_product_regions(ops, singles):
         }
 
     def emit(run, mode):
-        if len(run) >= 2:
-            yield merged(run, mode)
-        if len(run) > 2:
-            for left, right in pairwise(run):
-                yield merged([left, right], mode)
+        for group in product_groups(run):
+            yield merged(group, mode)
 
     plumbing = {"arith.constant", "tensor.empty", "tensor.splat", "tensor.cast", "tensor.extract_slice",
                 "tensor.collapse_shape", "tensor.expand_shape", "linalg.fill"}

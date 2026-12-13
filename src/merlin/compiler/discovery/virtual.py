@@ -1,5 +1,7 @@
 """Regions executable by the ordered virtual tiles for a concrete set of capsule inputs."""
 
+from collections import defaultdict
+
 import numpy as np
 from xdsl.traits import is_side_effect_free
 
@@ -7,10 +9,17 @@ from merlin.compiler.frontend import ir
 from merlin.contracts.numerics.recipes import column_stage
 
 from .finite_dot import ordered_matrices
+from .residency import product_groups
+
+
+def matrix_operands(matrix, inputs):
+    """Read exactly the argument or static batch plane identified on each side of this dot."""
+    return tuple(inputs[arg][plane[0]] if plane else inputs[arg]
+                 for arg, *plane in matrix.get("operand_bindings", ((0,), (1,))))
 
 
 def _input_domain(matrix, inputs):
-    for x in inputs[:2]:
+    for x in matrix_operands(matrix, inputs):
         mag = x & 0x7f
         if np.any((mag >= 0x78) | ((mag != 0) & (mag < 8))):
             return "E4M3 operands must be finite normals or signed zero"
@@ -31,7 +40,7 @@ def _members(ops, root, previous, arguments):
         if op in members:
             continue
         if op.name not in {"tensor.empty", "tensor.splat", "arith.constant", "tensor.extract_slice",
-                           "linalg.generic", "linalg.transpose"}:
+                           "tensor.collapse_shape", "tensor.expand_shape", "linalg.generic", "linalg.transpose"}:
             return []
         if op.regions and any(child.name != "linalg.yield" and not is_side_effect_free(child)
                               for child in op.walk() if child is not op):
@@ -54,6 +63,30 @@ def _intervals(stages, dispatches):
                 intervals.add((start, end))
                 start = end
     return sorted(intervals)
+
+
+def _packed_products(regions):
+    """Concatenate independent rows or columns without changing any output's K traversal."""
+    # A one-tile block has the same live footprint before and after packing;
+    # only the number of output tiles changes. Other blocking choices remain separate.
+    singles = [r for r in regions if r["parameters"] == {"stages": ["product"], "block": [1, 1]}
+               and not r["matrix"].get("epilogue")]
+    for side, name in enumerate(("lhs", "rhs")):
+        groups = defaultdict(list)
+        for region in singles:
+            binding = region["matrix"].get("operand_bindings", [[0], [1]])[side]
+            groups[region["mapping"], tuple(binding)].append(region)
+        for run in groups.values():
+            for group in product_groups(run):
+                matrices = [r["matrix"] for r in group]
+                roots = [r["roots"][0] for r in group]
+                if len(set(roots)) != len(roots):
+                    continue
+                yield {"execution": "virtual", "mapping": group[0]["mapping"], "exit": "product",
+                       "requirements": [*matrices[0]["requirements"], f"identical SSA {name} operand"],
+                       "roots": roots, "ops": sorted({i for r in group for i in r["ops"]}),
+                       "parameters": {"stages": ["product"], "pack": name, "block": [1, 1]},
+                       "packed_matrices": matrices, "input_root": None}
 
 
 def virtual_regions(design, module, inputs):
@@ -105,4 +138,7 @@ def virtual_regions(design, module, inputs):
                     **({"operand_requests": requests} if requests else {}),
                     "matrix": matrix, "input_root": stages[start-1][1] if start else None,
                 })
-    return {"regions": regions, "refusals": refusals}
+    packed = list(_packed_products(regions))
+    if len(matrices) > 1 and not packed:
+        refusals.append({"reason": "row or column packing requires independent products with an identical SSA operand"})
+    return {"regions": [*regions, *packed], "refusals": refusals}
