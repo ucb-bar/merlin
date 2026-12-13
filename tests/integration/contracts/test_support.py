@@ -23,15 +23,19 @@ def test_registry_shape_matches_do_not_establish_ordered_arithmetic():
             assert op in row["candidates"] and row["outcomes"][op] == "different_numerics"
 
 
-def test_block_scaled_mapping_reports_shape_evidence_without_admitting_a_plain_dot(tmp_path):
+def test_unsupported_rounding_reports_shape_evidence_without_admitting_a_plain_dot(tmp_path):
     pytest.importorskip("m2m")
-    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec")
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    case, = design.application["matmuls"]
+    mapping = case["mapping"]
+    design.reduction_policy(mapping)["rounding"] = "toward_zero"
+    design.validate()
     report = generate_support(design, tmp_path / "support")
-    projection, = report["mappings"]
-    assert not report["cases"] and not projection["obligations"]
-    assert "block-scaled" in projection["arithmetic_limitation"]
-    assert {"shared_lhs", "shared_rhs", "independent"} <= {r["form"] for r in projection["unverified_workloads"]}
-    assert any(s["outcomes"].get("aten.mm.default") == "shape_only_unverified" for s in projection["screens"])
+    result, = (m for m in report["mappings"] if m["mapping"] == mapping)
+    assert result["status"] == "no_generator_for_mapping"
+    assert not any(c["mapping"] == mapping for c in report["cases"])
+    assert {"shared_lhs", "shared_rhs", "independent"} <= {r["form"] for r in result["unverified_workloads"]}
+    assert any(s["outcomes"].get("aten.mm.default") == "shape_only_unverified" for s in result["screens"])
 
 
 def test_registry_search_and_design_obligations(tmp_path):
