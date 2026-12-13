@@ -52,6 +52,12 @@ completed product, column bias and ReLU. The baseline materializes the two
 BF16 intermediates. Fused regions run their stages together on the virtual
 tile. The reference interpreter executes operations assigned to the host.
 
+Select `ordered_scale` or `ordered_subtract` with geometry `two_panels` in the
+same index to replay a binary BF16 exit. Each offers a fused cover and a
+materialized product followed by a column operation. Both apply the exit
+after the final reduction panel. The scale rounds to nearest-even BF16.
+Subtraction retains the high half of the binary32 difference.
+
 The virtual matrix path checks the finite operand domain, accumulator slots,
 staging capacity and vector register bindings. Composed vector replay currently
 requires one full output tile and supports multiple K panels. Physical
@@ -60,7 +66,7 @@ register allocation, banks, synchronization and DMA. The ordinary device
 candidate report retains those conditions.
 
 For ordered matrix products, `operand_requests` describes the dense planner's
-input traffic for each output block. Logical bytes exclude padding and bias.
+matrix operand traffic for each output block. Logical bytes exclude padding and the epilogue operand.
 The tile counts expose weight and activation reuse. The storage check for two
 panel sets reserves result staging first. Actual bus transfers and overlap
 depend on the physical layouts, memory ports and completion of the emitted
