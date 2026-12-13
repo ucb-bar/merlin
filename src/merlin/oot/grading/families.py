@@ -526,6 +526,8 @@ def workload_witnesses(profile, root):
     """One size-bounded prepared-form test for each distinct observed geometry."""
     from merlin.common.digest import canonical_sha256
 
+    if profile.get("integer_template_mappings") == []:
+        return
     rng = random.Random(0)
     digest = canonical_sha256(profile)
     for kind, rows in sorted(profile["patterns"].items()):

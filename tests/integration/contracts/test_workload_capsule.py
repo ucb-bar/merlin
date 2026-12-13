@@ -38,7 +38,9 @@ def test_live_fp32_panel_uses_the_mapping_numerics(tmp_path):
     pytest.importorskip("torchao")
     pytest.importorskip("m2m")
     from merlin.api import load_bundle, prepare
+    from merlin.oot.grading.families import workload_witnesses
     from merlin.testgen.quantization.floating import verify_frontend_roundtrip
+    from merlin.testgen.workload.families import workload_profile
     from merlin.testgen.workload.panel import panel_from_program
 
     design = load_design(ROOT / "examples/designs/atlas/spec")
@@ -56,6 +58,9 @@ def test_live_fp32_panel_uses_the_mapping_numerics(tmp_path):
         np.testing.assert_array_equal(tensors["lhs"], lhs, strict=True)
         np.testing.assert_array_equal(tensors["rhs"], rhs.T, strict=True)
     verify_frontend_roundtrip(case)
+    profile = workload_profile(design, [path])
+    assert any(profile["patterns"].values())
+    assert not list(workload_witnesses(profile, tmp_path / "integer-templates"))
     limited = tmp_path / "limited"
     assert not workload_sections(design, path, {}, limited, max_macs=11)
     phase, = json.loads((limited / "selection.json").read_text())["phases"]

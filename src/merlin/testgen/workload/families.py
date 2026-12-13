@@ -9,6 +9,7 @@ from merlin.api import load_bundle
 from merlin.common.digest import sha256_file
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import prepare_program
+from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 
 # The templates generate these shapes. A match describes a sampling geometry, not
 # an equivalence proof between an entire source operator and an integer template.
@@ -186,7 +187,10 @@ def summarize(design, captures):
         for phase in capture["phases"]:
             for row in phase["observations"]:
                 counts[row["family"]][tuple(row["pattern"])] += phase["repeats"]
+    templates = [name for name, spec in design.software["mappings"].items()
+                 if spec["operation"] == "matmul" and bounded_signed_dot(design, name, spec["tile"][2])]
     return {"schema": "merlin.testgen.family-profile.v1", "design_sha256": design.sha256,
+            "integer_template_mappings": templates,
             "conditions": CONDITIONS, "captures": captures, "patterns": {
                 kind: [{"pattern": list(p), "count": n} for p, n in sorted(variants.items())]
                 for kind, variants in counts.items()}}
