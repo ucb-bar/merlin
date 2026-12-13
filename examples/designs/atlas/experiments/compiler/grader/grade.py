@@ -95,10 +95,10 @@ def execute(design, image, directory, seed):
     return RunReport(engine.name, seed, results=[outcome], engine_build=build, fidelity=engine.fidelity)
 
 
-def grade_image(design, encoded):
+def grade_image(design, encoded, *, scratch=None):
     """Choose the challenge only after freezing the image. Neither run invokes candidate code."""
-    with TemporaryDirectory() as scratch:
-        root = Path(scratch)
+    with TemporaryDirectory(dir=scratch) as work:
+        root = Path(work)
         image = root / "program.bin"
         image.write_bytes(encoded)
         public = execute(design, image, root / "public", PUBLIC_SEED)
@@ -138,7 +138,7 @@ sys.exit("grader readable")
 
 def grade(repo):
     design = load_design(ROOT / "spec")
-    return grade_image(design, compile_image(design, repo))
+    return grade_image(design, compile_image(design, repo), scratch=ROOT / "sims")
 
 
 def main():
