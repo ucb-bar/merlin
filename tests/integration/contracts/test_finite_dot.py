@@ -167,7 +167,8 @@ def test_shared_operands_follow_ssa_and_keep_each_observable_output(products):
     assert any("identical SSA operand" in r["reason"] for r in report["refusals"])
     raw_sites = {s["overload"] for s in forms["ordered"]["sites"]}
     shared_sites = {s["overload"] for s in shared["sites"]}
-    assert "aten.numpy_T.default" in raw_sites and "aten.transpose.int" in shared_sites
+    assert "aten.numpy_T.default" in raw_sites - shared_sites
+    assert "aten.transpose.int" in shared_sites
     fanout = forms["ordered_fanout"]
     assert fanout["outputs"] == 3 and all(not p.get("epilogue") for p in fanout["matrices"])
     with np.load(root / fanout["directory"] / "tensors.npz", allow_pickle=False) as data:
