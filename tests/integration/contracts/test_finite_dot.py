@@ -203,7 +203,7 @@ def test_shared_left_packing_splits_unequal_output_widths():
         np.testing.assert_array_equal(value, ordered_fp8(inputs[0], weight), strict=True)
 
 
-def test_another_mapping_inherits_only_available_product_obligations(tmp_path):
+def test_declared_dispatch_is_required_when_synthetic_multi_panel_cases_are_inapplicable(tmp_path):
     pytest.importorskip("m2m")
     from merlin.testgen.support import generate_support
 
@@ -218,6 +218,7 @@ def test_another_mapping_inherits_only_available_product_obligations(tmp_path):
     del mapping["result"]["conversion"]
     case, = design.application["matmuls"]
     case.update(mapping="projection", m=6, n=3, k=4)
+    design.application["matmuls"].append(dict(case, name="requires_continuation", k=5))
     continuation, = (s["instruction"] for s in mapping["stages"] if s["role"] == "next_product")
     op = next(i for i in design.isa["instructions"] if i["id"] == continuation)
     op["compiler_use"] = {"policy": "forbidden", "reason": "no continuation"}
@@ -226,7 +227,11 @@ def test_another_mapping_inherits_only_available_product_obligations(tmp_path):
     selected, = (r for r in report["mappings"] if r["mapping"] == "projection")
     assert {o["form"] for o in selected["obligations"]} == {
         "ordered", "ordered_shared_rhs", "ordered_shared_lhs", "ordered_independent", "ordered_batched"}
-    assert all(o["status"] == "satisfied" for o in selected["obligations"])
+    unmet, = (o for o in selected["obligations"] if o["status"] != "satisfied")
+    assert (unmet["application_case"], unmet["shape_mkn"], unmet["status"], unmet["reason"]) == (
+        "requires_continuation", (6, 5, 3), "unmet", "missing dispatch")
+    witness = report["cases"][unmet["case"]]
+    assert witness["eager_exact"] and witness["mlir_exact"] and not witness["matrices"]
     assert {(o["form"], tuple(o["shape_mkn"])) for o in selected["inapplicable"]} == {
         ("ordered", (3, 6, 4))}
     batch, = (r for r in report["cases"] if r["form"] == "ordered_batched")

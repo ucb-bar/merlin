@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from xdsl.utils.exceptions import VerifyException
 
-from merlin.compiler.discovery.finite_dot import ordered_block_requests
+from merlin.compiler.discovery.finite_dot import ordered_tile_resources
 from merlin.compiler.discovery.space import analyze_dispatch
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.contracts.numerics.readout import (
@@ -189,6 +189,8 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         search, selected, observed = replay(design, converted.mlir_text, stored)
         if not _exact(observed if isinstance(observed, tuple) else (observed,), wanted):
             raise ValueError(f"{mapping}: selected virtual dispatch differs from the independent golden")
+        if form == "ordered":
+            row["dispatchable"] = any(r["signature"].get("mapping") == mapping for r in search["alternatives"])
         if form in COMPOSED_PRODUCTS:
             row["packing_choices"] = sorted({r["signature"]["parameters"]["pack"] for r in search["alternatives"]
                                             if "pack" in r["signature"].get("parameters", {})})
@@ -293,23 +295,8 @@ def _region_matches(row, form, exit_name):
     return False
 
 
-def _ordered_obligations(design, mapping):
-    """A single crossing tail exercises all axes unless an application already does."""
-    m, n, k = design.software["mappings"][mapping]["tile"]
-    needs_tail = True
-    for case in design.application["matmuls"]:
-        if case["mapping"] != mapping:
-            continue
-        shape = case["m"], case["k"], case["n"]
-        if all(size > tile and size % tile for size, tile in zip(shape, (m, k, n), strict=True)):
-            needs_tail = False
-        yield case["name"], shape, case["seed"]
-    if needs_tail:
-        # Keep the axes asymmetric without accidentally making a small tile divide its test extent.
-        yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), 0
-
-
-def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, lane=None, epilogue=None, workload=None):
+def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, lane=None, epilogue=None,
+                         workload=None, declared=False, unavailable=None):
     """Use the same support probe for a standalone BF16 lane or a matrix with an optional exit."""
     sources = []
     if len(shape) == 2:
@@ -320,25 +307,32 @@ def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, 
         sources.extend([f"sw.mappings.{mapping}", f"nums.reductions.{spec['reduction']}"])
         form = "ordered_" + (epilogue or workload) if epilogue or workload else "ordered"
         op, output = "ordered-fp8", spec["result"]["application"]["dtype"]
-    index = len(rows)
-    row = _probe(root, design, mapping, op, False, shape, workload == "batched", form, output, index, seed=seed)
+    item = {"form": form, "mapping": mapping, "exit": output, "geometry": geometry,
+            "expect_match": True, "sources": sources}
+    if declared:
+        item.update(application_case=geometry, shape_mkn=shape)
+    if unavailable:
+        return dict(item, status="unmet", reason=unavailable)
+    item["case"] = len(rows)
+    row = _probe(root, design, mapping, op, False, shape, workload == "batched", form, output, len(rows), seed=seed)
     row.update(source="obligation", geometry=geometry)
     rows.append(row)
-    item = {"form": form, "mapping": mapping, "exit": output, "geometry": geometry,
-            "expect_match": True, "case": index, "sources": sources}
     if lane:
         sources.append(f"isa.{lane['instruction']}")
         if "activation" in lane:
             sources.append(f"isa.{lane['activation']}")
         item["dispatches"] = lane["dispatches"]
     item["status"] = "satisfied" if satisfies(row, item) else "unmet"
+    if item["status"] == "unmet":
+        item["reason"] = "missing dispatch" if row["status"] == "checked" else row.get("reason", row["status"])
     return item
 
 
-def _ordered_workloads(design, name):
+def _synthetic_ordered_workloads(design, name, declared_shapes):
     m, n, k = design.software["mappings"][name]["tile"]
-    for geometry, shape, seed in _ordered_obligations(design, name):
-        yield geometry, shape, seed, {}
+    if not any(all(size > tile and size % tile for size, tile in zip(shape, (m, k, n), strict=True))
+               for shape in declared_shapes):
+        yield "tail", (m + 1, k + (2 if k > 2 else 1), n + (3 if n > 3 else 1)), 0, {}
     # MLSys PF00/PF03 and AT5/BT1 (e7df771e8). The composed exit also tests
     # adding bias exactly once across panels, so avoid a duplicate PF03 case.
     exits = bf16_vector_recipes(design, name)
@@ -349,7 +343,7 @@ def _ordered_workloads(design, name):
         # One crossing K boundary in a batch, smaller rectangular products for operand identity.
         shape = ((m + 1, k + 1, n + 1) if workload == "batched" else
                  (max(1, m // 2), min(k, 4), max(1, n // 2)))
-        if workload == "batched" and not ordered_block_requests(design, name, shape):
+        if workload == "batched" and ordered_tile_resources(design, name, shape[1]) is None:
             shape = (m + 1, max(1, k - 1), n + 1)
         yield geometry, shape, 0, {"workload": workload}
     if "relu" in exits:
@@ -388,14 +382,21 @@ def _mapping(root, design, name, operators, rows):
 
         m, n, k = spec["tile"]
         result["screens"] = list(floating_screens(operators, (m + 1, k + 2, n + 3), formats, ordered_recipe=recipe))
-        if not recipe:
-            result["arithmetic_limitation"] = reduction.get("unsupported") or "no complete source witness for this reduction"
+        limitation = None if recipe else reduction.get("unsupported") or "no complete source witness for this reduction"
+        declared_shapes = []
+        for case in design.application["matmuls"]:
+            if case["mapping"] == name:
+                shape = case["m"], case["k"], case["n"]
+                declared_shapes.append(shape)
+                result["obligations"].append(_floating_obligation(root, design, rows, name, case["name"], shape,
+                                                                 case["seed"], declared=True, unavailable=limitation))
+        if limitation:
+            result["arithmetic_limitation"] = limitation
             result["unverified_workloads"] = [{"form": form, "geometry": geometry} for form, geometry in _product_obligations()]
             return dict(result, status="no_generator_for_mapping")
-    if recipe:
-        for geometry, shape, seed, options in _ordered_workloads(design, name):
+        for geometry, shape, seed, options in _synthetic_ordered_workloads(design, name, declared_shapes):
             column = column_stage(options.get("epilogue", "").split("_"))
-            if not ordered_block_requests(design, name, shape, column=bool(column)):
+            if ordered_tile_resources(design, name, shape[1], column=bool(column)) is None:
                 result.setdefault("inapplicable", []).append({"geometry": geometry, "shape_mkn": shape,
                     "form": options.get("workload") or options.get("epilogue") or "ordered",
                     "reason": "no available mapping stages and storage for this geometry"})
@@ -506,6 +507,8 @@ def satisfies(row, obligation):
                 and (len(bindings) == 1 or len(bindings) in row["batch_choices"]))
     if form in FLOATING_FORMS:
         m, k, n = row["shape_mkn"]
+        if "application_case" in obligation and not row.get("dispatchable"):
+            return False
         return row["status"] == "checked" and any(
             plan["mapping"] == obligation["mapping"] and plan["logical_mnk"] == [m, n, k] and plan["blocks"]
             and plan.get("epilogue") == (form.partition("_")[2] or None)

@@ -215,42 +215,50 @@ def _match(result, recipe, positions, m, n, k):
     return carriers, list(reversed(steps))
 
 
-def ordered_block_requests(design, mapping, shape_mkn, *, column=False):
+def ordered_tile_resources(design, mapping, depth, *, column=False):
     """Reserve one staging tile for readout and one addressable accumulator per live output."""
     spec = design.software["mappings"][mapping]
-    m, k, n = shape_mkn
     tm, tn, tk = spec["tile"]
-    problem = DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias=column)
     banned = forbidden(design)
     instructions = {op["id"]: op for op in design.isa["instructions"]}
     capacities = [(design.configuration or {}).get("constants", {}).get("ACCUMULATORS", 1)]
     for stage in spec["stages"]:
-        if stage["role"] == "next_product" and problem.k <= problem.tile_k:
+        if stage["role"] == "next_product" and depth <= tk:
             continue
         if stage["instruction"] in banned:
-            return []
+            return None
         fields = instructions[stage["instruction"]]["operands"]
         for control in stage["controls"]:
             if control.get("selector") == "accumulator":
                 capacities.append(next((1 << f["width"] for f in fields if f["name"] == control["field"]), 1))
     slots = min(capacities)
-    tile_bytes = problem.tile_m * problem.tile_n * problem.accumulator_bytes
+    tile_bytes = tm * tn * 2  # BF16 accumulator
     available = design.memory(spec["operand_storage"])["bytes"]
     # The vector add reads an expanded tile of BF16 bias. A single staging
     # slot can be reused for successive materialized BF16 intermediates.
-    staging = tile_bytes * (1 + problem.bias)
+    staging = tile_bytes * (1 + column)
     if design.memory(spec["result_storage"])["bytes"] < staging:
-        return []
+        return None
     if spec["operand_storage"] == spec["result_storage"]:
         available -= staging
-    if available <= 0 or slots <= 0:
+    if available < (tm + tn) * tk or slots <= 0:
+        return None
+    return DenseResources(available, slots * tile_bytes, max_m_blocks=slots, max_n_blocks=slots,
+                          partial_output_tiles=True, partial_output_blocks=True)
+
+
+def ordered_block_requests(design, mapping, shape_mkn, *, column=False):
+    """Enumerate legal blocks for the concrete product within the available tile resources."""
+    m, k, n = shape_mkn
+    tm, tn, tk = design.software["mappings"][mapping]["tile"]
+    problem = DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias=column)
+    resources = ordered_tile_resources(design, mapping, k, column=column)
+    if resources is None:
         return []
-    resources = DenseResources(available, slots * tile_bytes, max_m_blocks=slots, max_n_blocks=slots,
-                               partial_output_tiles=True, partial_output_blocks=True)
     return [
         {"block": [b.m, b.n], "lhs_tiles": b.lhs_loads, "rhs_tiles": b.rhs_loads,
          "logical_bytes": b.requested_operand_bytes, "live_panel_bytes": b.operand_bytes,
-         "two_panel_sets_fit_storage": 2 * b.operand_bytes <= available}
+         "two_panel_sets_fit_storage": 2 * b.operand_bytes <= resources.operand_bytes}
         for b in dense_blocks(problem, resources)
     ]
 

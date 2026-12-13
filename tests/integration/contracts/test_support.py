@@ -33,6 +33,9 @@ def test_unsupported_rounding_reports_shape_evidence_without_admitting_a_plain_d
     report = generate_support(design, tmp_path / "support")
     result, = (m for m in report["mappings"] if m["mapping"] == mapping)
     assert result["status"] == "no_generator_for_mapping"
+    obligation, = result["obligations"]
+    assert obligation["application_case"] == case["name"] and obligation["status"] == "unmet"
+    assert obligation["reason"] == result["arithmetic_limitation"]
     assert not any(c["mapping"] == mapping for c in report["cases"])
     assert {"shared_lhs", "shared_rhs", "independent"} <= {r["form"] for r in result["unverified_workloads"]}
     assert any(s["outcomes"].get("aten.mm.default") == "shape_only_unverified" for s in result["screens"])
