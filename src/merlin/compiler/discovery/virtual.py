@@ -47,9 +47,22 @@ def _members(ops, root, previous, arguments):
             return []
         members.add(op)
         pending.extend(v.owner for v in op.operands if v not in arguments and v is not previous)
-    if any(use.operation not in members for op in members if op is not ops[root]
-           for result in op.results for use in result.uses):
-        return []
+    # CSE can share input slices, casts and initializers across multiple products.
+    # Leave those producers in the host graph. A live partial sum still forbids fusion.
+    views = set(arguments)
+    for op in ops:
+        if op in members and all(v in views for v in op.operands) and (
+            op.name != "linalg.generic"
+            or [s.name for s in op.body.block.ops] == ["arith.extf", "linalg.yield"]
+        ):
+            views.update(op.results)
+    for op in reversed(ops):
+        if op in members and op is not ops[root] and any(
+            use.operation not in members for result in op.results for use in result.uses
+        ):
+            if not all(r in views for r in op.results):
+                return []
+            members.remove(op)
     return [i for i, op in enumerate(ops) if op in members]
 
 
@@ -65,28 +78,33 @@ def _intervals(stages, dispatches):
     return sorted(intervals)
 
 
-def _packed_products(regions):
-    """Concatenate independent rows or columns without changing any output's K traversal."""
-    # A one-tile block has the same live footprint before and after packing;
-    # only the number of output tiles changes. Other blocking choices remain separate.
-    singles = [r for r in regions if r["parameters"] == {"stages": ["product"], "block": [1, 1]}
-               and not r["matrix"].get("epilogue")]
-    for side, name in enumerate(("lhs", "rhs")):
-        groups = defaultdict(list)
-        for region in singles:
-            binding = region["matrix"].get("operand_bindings", [[0], [1]])[side]
-            groups[region["mapping"], tuple(binding)].append(region)
-        for run in groups.values():
-            for group in product_groups(run):
-                matrices = [r["matrix"] for r in group]
-                roots = [r["roots"][0] for r in group]
-                if len(set(roots)) != len(roots):
-                    continue
-                yield {"execution": "virtual", "mapping": group[0]["mapping"], "exit": "product",
-                       "requirements": [*matrices[0]["requirements"], f"identical SSA {name} operand"],
-                       "roots": roots, "ops": sorted({i for r in group for i in r["ops"]}),
-                       "parameters": {"stages": ["product"], "pack": name, "block": [1, 1]},
-                       "packed_matrices": matrices, "input_root": None}
+def _product_groups(regions):
+    """Group independent results by shape for batching or by a shared operand for packing."""
+    # A one-tile block has the same live footprint when traversing the grouped outputs.
+    # Grouping specifies neither simultaneous execution nor persistent physical storage.
+    groups = defaultdict(list)
+    for region in regions:
+        if region["parameters"] != {"stages": ["product"], "block": [1, 1]} or region["matrix"].get("epilogue"):
+            continue
+        matrix = region["matrix"]
+        lhs, rhs = matrix.get("operand_bindings", [[0], [1]])
+        for mode, key in (("batch", matrix["logical_mnk"]), ("lhs", lhs), ("rhs", rhs)):
+            groups[region["mapping"], mode, tuple(key)].append(region)
+    for (mapping, mode, _), run in groups.items():
+        for group in product_groups(run):
+            matrices = [r["matrix"] for r in group]
+            roots = [r["roots"][0] for r in group]
+            if len(set(roots)) != len(roots):
+                continue
+            if mode == "batch":
+                parameters, condition = {"batch_products": len(group)}, "identical product shapes with independent outputs"
+            else:
+                parameters, condition = {"pack": mode}, f"identical SSA {mode} operand"
+            yield {"execution": "virtual", "mapping": mapping, "exit": "product",
+                   "requirements": [*matrices[0]["requirements"], condition],
+                   "roots": roots, "ops": sorted({i for r in group for i in r["ops"]}),
+                   "parameters": {"stages": ["product"], "block": [1, 1], **parameters},
+                   "product_group": matrices, "input_root": None}
 
 
 def virtual_regions(design, module, inputs):
@@ -138,7 +156,7 @@ def virtual_regions(design, module, inputs):
                     **({"operand_requests": requests} if requests else {}),
                     "matrix": matrix, "input_root": stages[start-1][1] if start else None,
                 })
-    packed = list(_packed_products(regions))
-    if len(matrices) > 1 and not packed:
+    groups = list(_product_groups(regions))
+    if len(matrices) > 1 and not any("pack" in r["parameters"] for r in groups):
         refusals.append({"reason": "row or column packing requires independent products with an identical SSA operand"})
-    return {"regions": [*regions, *packed], "refusals": refusals}
+    return {"regions": [*regions, *groups], "refusals": refusals}

@@ -155,16 +155,18 @@ def floating_recipe(design, mapping):
 
 
 def ordered_matrix_recipe(design, mapping):
-    """Require a finite ordered product and bit-preserving BF16 to FP32 application readout."""
+    """Resolve the declared application readout of a finite, ordered BF16 matrix product."""
     recipe = floating_recipe(design, mapping)
     if not recipe or not recipe["transpose_weights"]:
         return None
     result = design.software["mappings"][mapping]["result"]
+    if result.get("application") == result["readout"] and not result.get("conversion"):
+        return dict(recipe, application_dtype="bf16")
     conversion = design.reduction_policy(mapping).get("conversion_contract", {})
     if (result.get("application") == {"dtype": "fp32.raw", "bits": 32}
             and result.get("conversion") == "lib.numerics.e4m3.widen_bf16"
             and conversion.get("bf16_readout") == {"result": "fp32.raw", "rule": "preserve BF16 bits in FP32 bits 31:16"}):
-        return recipe
+        return dict(recipe, application_dtype="f32")
     return None
 
 

@@ -16,8 +16,11 @@ def _execute(region, inputs, previous):
 
     parameters = region["parameters"]
     stages = parameters["stages"]
+    if "batch_products" in parameters:
+        return [tiled_product(matrix, parameters["block"], *matrix_operands(matrix, inputs)).astype(ml_dtypes.bfloat16)
+                for matrix in region["product_group"]]
     if "pack" in parameters:
-        matrices = region["packed_matrices"]
+        matrices = region["product_group"]
         lhs, rhs = zip(*(matrix_operands(m, inputs) for m in matrices), strict=True)
         axis = 1 if parameters["pack"] == "lhs" else 0
         a = lhs[0] if axis == 1 else np.concatenate(lhs, axis=0)
@@ -59,7 +62,7 @@ def replay(design, text, inputs, plan=None):
     ops = list(block.ops)
     # A packed result can have a user between two products. Its inputs are
     # argument views, so all its outputs can be produced at the first root.
-    ends = {(min(r["roots"]) if "packed_matrices" in r else r["roots"][-1]): r for _, r, _ in placed.regions}
+    ends = {(min(r["roots"]) if "product_group" in r else r["roots"][-1]): r for _, r, _ in placed.regions}
     covered = {i for region in ends.values() for i in region["ops"]}
     env = {}
     for arg, x in zip(block.args, inputs, strict=True):
@@ -81,7 +84,7 @@ def replay(design, text, inputs, plan=None):
             root = region["input_root"]
             previous = env[id(ops[root].results[0])] if root is not None else None
             result = _execute(region, inputs, previous)
-            if "packed_matrices" in region:
+            if "product_group" in region:
                 for index, value in zip(region["roots"], result, strict=True):
                     env[id(ops[index].results[0])] = value
             else:

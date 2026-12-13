@@ -110,7 +110,8 @@ def _column_input(result, operand, shape):
     """Recover the producer, column broadcast and exact BF16 readout from SSA."""
     # Extend MLSys find_bias_epilogues (e7df771e8) through the FP32 sum and its bit truncation.
     narrowed, = _point(result, shape, "bf16", "arith.truncf", [(shape, "f32")])
-    values = [result, narrowed]
+    # A region may return its result to multiple consumers. Only absorbed intermediates must be private.
+    values = [narrowed]
     total = narrowed
     if isinstance(narrowed.owner, GenericOp) and narrowed.owner.body.block.first_op.name == "arith.bitcast":
         masked, = _point(narrowed, shape, "f32", "arith.bitcast", [(shape, "i32")])
@@ -205,9 +206,12 @@ def _match(result, recipe, positions, m, n, k):
     return carriers, list(reversed(steps))
 
 
-def _blocks(design, mapping, problem):
+def ordered_block_requests(design, mapping, shape_mkn, *, column=False):
     """Reserve one staging tile for readout and one addressable accumulator per live output."""
     spec = design.software["mappings"][mapping]
+    m, k, n = shape_mkn
+    tm, tn, tk = spec["tile"]
+    problem = DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias=column)
     banned = forbidden(design)
     instructions = {op["id"]: op for op in design.isa["instructions"]}
     capacities = [(design.configuration or {}).get("constants", {}).get("ACCUMULATORS", 1)]
@@ -263,7 +267,9 @@ def _operand_binding(value, block):
 
 def _ordered_result(design, name, recipe, block, positions, result, m, n, k, bias, product_only, describe_transfers):
     try:
-        acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
+        acc = result
+        if str(result.type.element_type) == "f32":
+            acc, = _point(result, (m, n), "f32", "arith.extf", [((m, n), "bf16")])
         stages = []
         epilogue = {}
         requirements = []
@@ -302,7 +308,7 @@ def _ordered_result(design, name, recipe, block, positions, result, m, n, k, bia
     except _Mismatch:
         return None
     tm, tn, tk = recipe["tile_mnk"]
-    requests = _blocks(design, name, DenseProblem(m, k, n, tm, tk, tn, 1, 1, 2, bias="columns_per_register" in epilogue))
+    requests = ordered_block_requests(design, name, (m, k, n), column="columns_per_register" in epilogue)
     if not requests:
         return None
     return {"mapping": name, "status": "conditional", "source_steps": steps, **epilogue,
@@ -331,16 +337,20 @@ def ordered_matrices(design, module, *, product_only=False, describe_transfers=F
         seen.add(value)
         if isinstance(value.owner, (tensor.ConcatOp, tensor.ExpandShapeOp, tensor.CollapseShapeOp)):
             pending.extend(reversed(value.owner.operands))
-        elif isinstance(value.type, TensorType) and len(value.type.get_shape()) == 2 and str(value.type.element_type) == "f32":
+        elif (isinstance(value.type, TensorType) and len(value.type.get_shape()) == 2
+              and str(value.type.element_type) in ("bf16", "f32")):
             outputs.append(value)
     plans = []
     for name in design.software["mappings"]:
-        recipe = ordered_matrix_recipe(design, name)
+        recipe = floating_recipe(design, name)
         if not recipe:
             continue
+        application = ordered_matrix_recipe(design, name)
         shapes = [a.type.get_shape() for a in block.args if isinstance(a.type, TensorType)
                   and str(a.type.element_type) == recipe["operand_dtype"] and len(a.type.get_shape()) in (2, 3)]
         for result in outputs:
+            if str(result.type.element_type) == "f32" and (not application or application["application_dtype"] != "f32"):
+                continue
             m, n = result.type.get_shape()
             if min(m, n) < 1:
                 continue
