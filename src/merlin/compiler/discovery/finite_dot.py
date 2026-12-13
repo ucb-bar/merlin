@@ -54,7 +54,16 @@ def _point(value, shape, dtype, name, args, maps=None):
              and len(op.inputs) == len(args) and op.outputs[0].type == value.type
              and [v.data.value for v in op.iterator_types] == ["parallel"] * len(shape))
     identity = AffineMap.identity(len(shape))
-    _require([v.data for v in op.indexing_maps] == [*(maps or [identity] * len(args)), identity])
+    *reads, write = (v.data for v in op.indexing_maps)
+    _require(write == identity)
+    expected = maps or [identity] * len(args)
+    if reads != expected:
+        # The output identity fixes the iteration bounds. On a singleton axis
+        # an input can equivalently index the induction variable or constant zero.
+        _require(1 in shape and all(m.num_dims == len(shape) and not m.num_symbols for m in reads))
+        dims = AffineMap(len(shape), 0, tuple(AffineExpr.constant(0) if n == 1 else AffineExpr.dimension(i)
+                                              for i, n in enumerate(shape)))
+        _require([m.compose(dims) for m in reads] == [m.compose(dims) for m in expected])
     body = op.body.block
     _require(len(list(body.ops)) == 2)
     scalar, *tail = list(body.ops)

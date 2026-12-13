@@ -184,7 +184,7 @@ def test_another_mapping_inherits_only_available_product_obligations(tmp_path):
     design.software.pop("vector_bindings")
     mappings = design.software["mappings"]
     mapping = mappings["projection"] = mappings.pop("mxu0_matmul")
-    mapping["tile"] = [7, 5, 4]
+    mapping["tile"] = [2, 3, 4]
     mapping["result"]["application"] = mapping["result"]["readout"]
     del mapping["result"]["conversion"]
     case, = design.application["matmuls"]
@@ -199,9 +199,9 @@ def test_another_mapping_inherits_only_available_product_obligations(tmp_path):
         "ordered", "ordered_shared_rhs", "ordered_shared_lhs", "ordered_independent", "ordered_batched"}
     assert all(o["status"] == "satisfied" for o in selected["obligations"])
     assert {(o["form"], tuple(o["shape_mkn"])) for o in selected["inapplicable"]} == {
-        ("ordered", (8, 6, 8))}
+        ("ordered", (3, 6, 4))}
     batch, = (r for r in report["cases"] if r["form"] == "ordered_batched")
-    assert batch["shape_mkn"] == (8, 3, 6)
+    assert batch["shape_mkn"] == (3, 3, 4)
     assert batch["exit"] == "bf16.raw"
 
 
