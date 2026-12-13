@@ -174,6 +174,34 @@ def test_shared_operands_follow_ssa_and_keep_each_observable_output(products):
         np.testing.assert_array_equal(data["out0"].view(np.uint32), data["out2"].astype(np.uint32) << 16)
 
 
+def test_shared_left_packing_splits_unequal_output_widths():
+    import numpy as np
+
+    torch = pytest.importorskip("torch")
+    convert = pytest.importorskip("m2m.api").convert
+    from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+    from merlin.testgen.quantization.floating import _model, ordered_inputs
+    from merlin.testgen.support.virtual_dispatch import replay
+    from merlin.verification.design_reference import ordered_fp8
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    mapping = design.application["matmuls"][0]["mapping"]
+    recipe = ordered_matrix_recipe(design, mapping)
+    a, b = ordered_inputs((3, 4, 2), recipe, 42)
+    _, c = ordered_inputs((3, 4, 5), recipe, 57)
+    inputs = [x.view(np.uint8) for x in (a, b, c)]
+    args = tuple(torch.from_numpy(x).view(torch.float8_e4m3fn) for x in inputs)
+    source = convert(torch.export.export(_model(recipe, raw=True, stages=("shared", "lhs")), args), args).mlir_text
+    search, plan, _ = replay(design, source, inputs)
+    choices = search["alternatives"]
+    assert not any("batch_products" in r["signature"].get("parameters", {}) for r in choices)
+    packed, = (r for r in choices if r["signature"].get("parameters", {}).get("pack") == "lhs")
+    plan["placement"]["automatic"]["selections"][search["program_key"]] = [packed["id"]]
+    _, _, outputs = replay(design, source, inputs, plan)
+    for value, weight in zip(outputs, inputs[1:], strict=True):
+        np.testing.assert_array_equal(value, ordered_fp8(inputs[0], weight), strict=True)
+
+
 def test_another_mapping_inherits_only_available_product_obligations(tmp_path):
     pytest.importorskip("m2m")
     from merlin.testgen.support import generate_support
