@@ -10,6 +10,7 @@ import pytest
 from merlin.common.digest import sha256_file
 from merlin.contracts import load_design
 from merlin.contracts.dialects.machine import encode_word_stream
+from merlin.contracts.io import write_design
 from merlin.verification.design_reference import ordered_fp8
 
 
@@ -27,6 +28,18 @@ def artifact():
     return Path(os.environ["MERLIN_ATLAS_MXU0_FIXTURE"])
 
 
+@pytest.fixture
+def prepared_design(design, tmp_path, monkeypatch):
+    if "MERLIN_RTL_FACTS" not in os.environ:
+        pytest.skip("provide extracted Atlas RTL facts for the issued-path check")
+    write_design(design, tmp_path / "spec")
+    shutil.copyfile(grade.ROOT / "cca.json", tmp_path / "cca.json")
+    (tmp_path / "sims").symlink_to(grade.ROOT / "sims")
+    (tmp_path / "facts").symlink_to(Path(os.environ["MERLIN_RTL_FACTS"]).resolve())
+    monkeypatch.setattr(grade, "ROOT", tmp_path)
+    return design
+
+
 def test_host_answer_is_not_a_device_artifact(design, tmp_path):
     record = {"abi": grade.ABI, "artifact": "output.bin", "stages": [{"ir": "isa.mlir"}]}
     (tmp_path / "output.bin").write_bytes(bytes(2048))
@@ -35,7 +48,8 @@ def test_host_answer_is_not_a_device_artifact(design, tmp_path):
         grade.verified_image(design, tmp_path, record)
 
 
-def test_one_image_passes_public_and_fresh_operands(design, artifact):
+def test_one_image_passes_public_and_fresh_operands(prepared_design, artifact):
+    design = prepared_design
     record = {"abi": grade.ABI, "artifact": "program.bin", "stages": [{"ir": "stages/isa.mlir"}]}
     image = grade.verified_image(design, artifact, record)
     result = grade.grade_image(design, image)
@@ -46,6 +60,33 @@ def test_one_image_passes_public_and_fresh_operands(design, artifact):
     profile = result["profile_by_program"][grade.MAPPING]
     assert profile["retired_instructions"] > 0 and profile["modeled_utilization"]["DMA0"] > 0
     assert "speedup" not in result
+
+
+@pytest.mark.parametrize(("before", "after", "reason"), [
+    ("word_cycles = 95 ", "word_cycles = 0 ", "RAW on mxu0.acc"),
+    ('delay"(%11) {word_cycles = 35 : ui64}',
+     'vload"(%11) {word_destination = 1 : ui64, word_rs1 = 5 : ui64, word_immediate = 0 : ui64}', "MrfBankWrite(1) taken"),
+    ('dma_load_any"(%7) {word_local_address_register = 0 : ui64, word_channel = 1',
+     'dma_load_any"(%7) {word_local_address_register = 0 : ui64, word_channel = 0', "DmaChannel(0) taken"),
+    ('dma_wait_any"(%27) {word_channel = 0', 'dma_wait_any"(%27) {word_channel = 1', "DMA completion"),
+], ids=["early-accumulator-read", "overlapping-register-writes", "channel-reuse", "halt-before-retirement"])
+def test_schedule_feedback(prepared_design, artifact, before, after, reason):
+    source = (artifact / "stages/isa.mlir").read_text()
+    assert before in source
+    image = encode_word_stream(prepared_design, source.replace(before, after, 1))
+    with pytest.raises(ValueError) as error:
+        grade.grade_image(prepared_design, image, public_only=True)
+    assert reason in str(error.value)
+
+
+def test_independent_final_waits_can_be_reordered(prepared_design, artifact):
+    source = (artifact / "stages/isa.mlir").read_text()
+    for op, old, new in ((26, 1, 0), (27, 0, 1)):
+        wait = f'dma_wait_any"(%{op}) {{word_channel = '
+        assert wait + str(old) in source
+        source = source.replace(wait + str(old), wait + str(new))
+    result = grade.grade_image(prepared_design, encode_word_stream(prepared_design, source))
+    assert result["held_out_words"] == 1024
 
 
 def test_matching_digest_cannot_substitute_a_host_result(design, artifact, tmp_path):

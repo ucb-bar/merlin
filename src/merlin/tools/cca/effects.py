@@ -45,6 +45,37 @@ class EffectError(ValueError):
     pass
 
 
+def check_channel_retirement(events, *, launches, waits, channel_field, ring_slots):
+    """Check an issued path for a cyclic command queue with per-channel completion.
+
+    A wait releases the slot owned by its channel. Elapsed model cycles cannot
+    establish the completion of a transfer with unbounded response latency.
+    """
+    if ring_slots < 1:
+        raise ValueError("a command ring needs at least one slot")
+    owners = [None] * ring_slots
+    next_slot = 0
+    for event in events:
+        name = event["name"]
+        if name not in launches and name not in waits:
+            continue
+        channel = event["fields"][channel_field]
+        if channel is None:
+            raise EffectError(f"{name} at PC {event['pc']}: unresolved channel")
+        if name in waits:
+            if channel in owners:
+                owners[owners.index(channel)] = None
+            continue
+        if channel in owners or owners[next_slot] is not None:
+            raise EffectError(f"{name} at PC {event['pc']}: completion unproven before reuse of "
+                              f"channel {channel} or command slot {next_slot}")
+        owners[next_slot] = channel
+        next_slot = (next_slot + 1) % ring_slots
+    pending = [ch for ch in owners if ch is not None]
+    if pending:
+        raise EffectError(f"DMA completion at halt is unproven for channels {pending}")
+
+
 def _dotted(node) -> str | None:
     if isinstance(node, ast.Name):
         return node.id

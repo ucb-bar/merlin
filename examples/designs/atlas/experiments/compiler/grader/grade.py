@@ -1,5 +1,6 @@
 """Functional gate for one MXU0 product, adapted from the Atlas grader at 0b5fd11dd."""
 
+import argparse
 import json
 import os
 import secrets
@@ -20,6 +21,8 @@ from merlin.oot.grading.run import RunReport, verdict
 from merlin.oot.repository.driver import run_command
 from merlin.oot.repository.manifest import ENCODED_ISA, load
 from merlin.testgen.quantization.floating import ordered_inputs
+from merlin.tools.cca.effects import check_channel_retirement
+from merlin.tools.cca.lifting import lift, load_target, load_words
 from merlin.verification.design_reference import ordered_fp8
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,13 +98,35 @@ def execute(design, image, directory, seed):
     return RunReport(engine.name, seed, results=[outcome], engine_build=build, fidelity=engine.fidelity)
 
 
-def grade_image(design, encoded, *, scratch=None):
+def issued_events(design, image, directory):
+    """Lift the raw image once and establish DMA ownership through normal halt."""
+    words = directory / "program.hex"
+    words.write_text("".join(f"{word:08x}\n" for word in np.frombuffer(image, "<u4")))
+    target = load_target(ROOT / "cca.json", ROOT / "facts")
+    path = lift(load_words(words), target, budget=100_000)
+    status = path["status"]
+    if status["reason"] not in ("ebreak", "ecall") or status["truncated"] or status["assumptions"]:
+        raise ValueError(f"incomplete DMA execution path: {status['reason']}")
+    # DMA.scala at the design revision uses one cyclic slot per channel, with an independent enqueue index.
+    launches = {name for name, role in target.roles.items() if role in ("load", "store")}
+    waits = {name for name in design.software["programming"]["wait_instructions"] if target.roles.get(name) == "sync"}
+    if not launches or not waits:
+        raise ValueError(f"{ABI} requires DMA launches and a channel completion instruction")
+    check_channel_retirement(path["events"], launches=launches, waits=waits, channel_field="channel",
+                             ring_slots=design.configuration["constants"]["DMA_CHANNELS"])
+    return path["events"]
+
+
+def grade_image(design, encoded, *, scratch=None, public_only=False):
     """Choose the challenge only after freezing the image. Neither run invokes candidate code."""
     with TemporaryDirectory(dir=scratch) as work:
         root = Path(work)
         image = root / "program.bin"
         image.write_bytes(encoded)
         public = execute(design, image, root / "public", PUBLIC_SEED)
+        issued_events(design, encoded, root)
+        if public_only:
+            return verdict(public)["metrics"]
         held_out = execute(design, image, root / "held-out", secrets.randbits(63) + 1)
         shape = public.results[0].shape
         return {**verdict(public)["metrics"], "image_sha256": declarations.sha256(image),
@@ -136,16 +161,20 @@ sys.exit("grader readable")
     return encoded
 
 
-def grade(repo):
+def grade(repo, *, public_only=False):
     design = load_design(ROOT / "spec")
-    return grade_image(design, compile_image(design, repo), scratch=ROOT / "sims")
+    return grade_image(design, compile_image(design, repo), scratch=ROOT / "sims", public_only=public_only)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--public", action="store_true", help="grade only the public operands")
+    args = parser.parse_args()
     metrics = {}
     try:
-        metrics = grade(Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve())
-        passed, detail = True, "One MXU0 image passed public and fresh held-out Penguin executions"
+        metrics = grade(Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve(), public_only=args.public)
+        inputs = "public operands" if args.public else "public and fresh held-out operands"
+        passed, detail = True, f"MXU0 image passed Penguin on {inputs} with DMA completion checked"
     except declarations.ToolsMissing as exc:
         print(f"grader setup failed: {exc}", file=sys.stderr)
         return 2

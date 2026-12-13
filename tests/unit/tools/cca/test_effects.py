@@ -1,6 +1,25 @@
 import pytest
 
-from merlin.tools.cca.effects import EffectError, Expr, Footprint, LocalAddresses, LocalMemory, Region
+from merlin.tools.cca.effects import (
+    EffectError,
+    Expr,
+    Footprint,
+    LocalAddresses,
+    LocalMemory,
+    Region,
+    check_channel_retirement,
+)
+
+
+def test_channel_retirement_checks_ring_slots_independently_of_channel_numbers():
+    def check(commands):
+        events = ({"name": name, "pc": pc, "fields": {"tag": tag}} for pc, (name, tag) in enumerate(commands))
+        check_channel_retirement(events, launches={"copy"}, waits={"join"}, channel_field="tag", ring_slots=2)
+
+    open_ring = [("copy", 1), ("copy", 0), ("join", 0)]
+    with pytest.raises(EffectError, match="slot 0"):
+        check([*open_ring, ("copy", 0)])
+    check([*open_ring, ("join", 1), ("copy", 0), ("join", 0)])
 
 NAMES = {"a", "b", "CFG.store.stride", "sw.line"}
 
