@@ -87,6 +87,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.hardware.isa.spec",
     "merlin.compiler.ir.certificates",
     "merlin.compiler.dialects.dense_schedule",
+    "merlin.compiler.schedule.dense",
     "merlin.compiler.target.systolic.planning",
     "merlin.compiler.global_opt.transforms.structural_rewrites",
     "merlin.compiler.ir.pipeline_state",

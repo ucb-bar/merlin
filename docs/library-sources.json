@@ -433,11 +433,11 @@
    "module": "merlin.compiler.target.systolic.panels.verification"
   },
   {
-   "path": "lib/transformations/target/systolic/planning.py",
+   "path": "src/merlin/compiler/schedule/dense.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/transforms/dense/planning.py",
    "donor_sha256": "3de33f71fafc9474547bc5ab93f39a1b255954e1fb613c0b2e848487d1a90725",
-   "module": "merlin.compiler.target.systolic.planning"
+   "module": "merlin.compiler.schedule.dense"
   },
   {
    "path": "lib/transformations/target/systolic/shared_operands/projections.py",

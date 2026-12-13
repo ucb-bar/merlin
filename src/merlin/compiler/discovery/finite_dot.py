@@ -10,7 +10,7 @@ from xdsl.ir.affine import AffineExpr, AffineMap
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.target.systolic.planning import (
+from merlin.compiler.schedule.dense import (
     DenseProblem,
     DenseResources,
     dense_blocks,

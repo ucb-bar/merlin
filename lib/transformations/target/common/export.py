@@ -62,6 +62,7 @@ PUBLIC_MODULES = (
     "merlin.compiler.hardware.isa.dialect_generation",
     "merlin.compiler.hardware.isa.spec",
     "merlin.compiler.dialects.dense_schedule",
+    "merlin.compiler.schedule.dense",
     "merlin.compiler.target.systolic.planning",
     "merlin.compiler.ir.pipeline_state",
     "merlin.compiler.target.systolic.spatial.producer",
@@ -338,7 +339,7 @@ def export_dense_planner(directory: Path, *, include_block_schedule: bool = Fals
     for name in ("dense_planning", "dense_ir"):
         source = module_source_path(
             {
-                "dense_planning": "merlin.compiler.target.systolic.planning",
+                "dense_planning": "merlin.compiler.schedule.dense",
                 "dense_ir": "merlin.compiler.dialects.dense_schedule",
             }[name]
         ).read_bytes()
