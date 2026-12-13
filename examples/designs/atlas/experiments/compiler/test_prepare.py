@@ -4,6 +4,7 @@ from pathlib import Path
 from prepare import staged_config
 
 from merlin.agent import stages
+from merlin.agent.architect import hidden_paths
 from merlin.agent.config import load_config
 
 
@@ -15,6 +16,7 @@ def test_performance_inherits_functional_gates_and_confirms_on_held_out_rtl(tmp_
     path = tmp_path / "staged.json"
     path.write_text(json.dumps(staged_config(functional)))
     base = load_config(path, run_dir=tmp_path / "run")
+    assert tmp_path / ".env" in hidden_paths(base)
     plan = stages.load(path, base)
     first, perf = plan.stages
     assert functional["budget"]["max_rounds"] == 1 and "stages" not in functional

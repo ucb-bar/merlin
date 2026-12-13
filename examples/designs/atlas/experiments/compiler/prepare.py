@@ -13,7 +13,9 @@ import numpy as np
 from grader.grade import MAPPING, PUBLIC_SEED, operands
 
 from merlin.contracts import load_design
+from merlin.oot import designs
 from merlin.oot.engines import build, declarations
+from merlin.oot.engines.setup import write_env
 from merlin.testgen.support.generate import _probe
 
 HERE = Path(__file__).resolve().parent
@@ -63,8 +65,11 @@ def prepare(out, facts):
     (out / "staged.json").write_text(json.dumps(staged_config(functional), indent=2) + "\n")
     shutil.copyfile(ATLAS / "cca.json", out / "cca.json")
     shutil.copyfile(facts / "facts.json", out / "facts/facts.json")
-    engine = build(declarations.option(out / "sims", "penguin-functional"))
-    declarations.check(engine, None)
+    # The public-check broker can start without the operator's simulator environment.
+    penguin = declarations.option(out / "sims", "penguin-functional")
+    write_env(out / ".env", {key: str(Path(value).resolve()) for key in penguin.variables()
+                             if (value := designs.env(key, ATLAS))})
+    declarations.check(build(penguin), None)
     spec, starter = out / "spec", out / "starter"
     cli = [sys.executable, "-m", "merlin.cli"]
     subprocess.run([*cli, "design", "export", ATLAS / "spec", "--out", spec], check=True)

@@ -18,7 +18,7 @@ Preparation exports the design, checks it against RTL facts and generates a star
 
 ## Check privately
 
-Keep saved images, reference repositories and prior runs outside the experiment. Set `MERLIN_AGENT_DENY` to their colon-separated absolute paths. For the optional regression controls, point the fixture variable at a private validated capture containing `program.bin` and `stages/isa.mlir`.
+Keep saved images, simulator checkouts, reference repositories and prior runs outside the experiment. Set `MERLIN_AGENT_DENY` to their colon-separated absolute paths. The kit's private `.env` records the pinned Penguin locations for the public-check broker. For the optional regression controls, set `MERLIN_RTL_FACTS` to the extracted facts directory and point the fixture variable at a private validated capture containing `program.bin` and `stages/isa.mlir`.
 
 ```sh
 MERLIN_ATLAS_MXU0_FIXTURE=/private/control python -m pytest -q "$src/grader/test_grade.py"
