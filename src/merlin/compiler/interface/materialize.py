@@ -13,6 +13,7 @@ region that fails this is refused before anything is changed.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from xdsl.dialects.builtin import (
@@ -30,7 +31,8 @@ from xdsl.ir import Block, BlockArgument, Operation, Region
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import COMMIT, DISPATCH, MATMUL, YIELD, op_name
+from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, YIELD, op_name
+from merlin.compiler.interface.window import attributes as window_attributes
 from merlin.compiler.normalize.canonical import eliminate_dead
 
 #: Bundle argument kinds stored in the bundle. A program is a pure function (state such as a
@@ -69,32 +71,45 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
         products = [[m.inputs[0], m.inputs[1], None, [], None, None] for m in members]
         return products, [m.results[0] for m in members], members
     contraction = members[0]
-    bias = members[1].inputs[1] if "bias_argument" in parameters else None
+    bias = None
+    if "bias_argument" in parameters:
+        if "direct_convolution" in parameters:
+            from merlin.compiler.discovery.convolution_epilogue import epilogue
+            from merlin.compiler.discovery.convolution_window import match
+
+            window = match(*contraction.inputs, contraction.results[0])
+            fused = epilogue(window, contraction.results[0]) if window is not None else None
+            if fused is None or fused.members != tuple(members[1:]):
+                raise OutlineError("selected convolution epilogue no longer matches")
+            bias = fused.bias
+        else:
+            bias = members[1].inputs[1]
     epilogue = (["relu"] if parameters.get("relu") else []) + (["scale"] if "scale" in parameters else [])
     anchor = members[-1].attributes.get(ANCHOR) if "scale" in parameters else None
     product = [contraction.inputs[0], contraction.inputs[1], bias, epilogue, parameters.get("scale"), anchor]
     return [product], [members[-1].results[0]], members
 
 
-def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, output_types, kinds) -> Operation:
+def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, output_types, kinds, *, convolution=None) -> Operation:
     operands: list[Any] = []
     for value in (v for p in products for v in p[:3] if v is not None):
         if all(value is not o for o in operands):
             operands.append(value)
     block = Block(arg_types=[v.type for v in operands])
     inner = {id(v): a for v, a in zip(operands, block.args, strict=True)}
+    compute, geometry = (MATMUL, {}) if convolution is None else (CONV2D, window_attributes(convolution))
     yielded = []
     for (lhs, rhs, bias, epilogue, scale, anchor), output_type in zip(products, output_types, strict=True):
         acc_type = _with_element(output_type, "i32")
         args = [inner[id(lhs)], inner[id(rhs)]] + ([inner[id(bias)]] if bias is not None else [])
-        matmul = _op(MATMUL, operands=args, result_types=[acc_type])
+        accumulator = _op(compute, operands=args, result_types=[acc_type], attributes=geometry)
         attributes: dict[str, Any] = {"epilogue": _strings(epilogue)}
         if scale is not None:
             attributes["scale"] = FloatAttr(scale, Float32Type())
         if anchor is not None:
             attributes[ANCHOR] = anchor
-        commit = _op(COMMIT, operands=[matmul.results[0]], result_types=[output_type], attributes=attributes)
-        block.add_ops([matmul, commit])
+        commit = _op(COMMIT, operands=[accumulator.results[0]], result_types=[output_type], attributes=attributes)
+        block.add_ops([accumulator, commit])
         yielded.append(commit.results[0])
     block.add_op(_op(YIELD, operands=yielded))
     resident = [i for i, v in enumerate(operands) if kinds.get(_argument_index(v)) in STORED]
@@ -197,7 +212,20 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         if region["parameters"].keys() & PACKING:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point)
         else:
-            dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds)
+            convolution = None
+            if "direct_convolution" in region["parameters"]:
+                from merlin.compiler.discovery.convolution_window import match
+
+                lhs, rhs, *tail = products[0]
+                convolution = match(lhs, rhs, members[0].results[0])
+                if convolution is None:
+                    raise OutlineError(f"{sites}: selected convolution window no longer matches")
+                if tail[0] is not None:
+                    # The narrowing chain already exposes spatial rows by filter.
+                    convolution = replace(convolution, transpose_output=False)
+                products = [[convolution.image, convolution.weights, *tail]]
+            dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds,
+                                 convolution=convolution)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         for output, result in zip(outputs, results, strict=True):

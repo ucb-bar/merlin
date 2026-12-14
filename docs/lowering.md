@@ -80,6 +80,7 @@ There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow
 | Operation | Meaning |
 | --- | --- |
 | `merlin_iface.dispatch(operands...)` | Runs its body on one unit. The body reads only its block arguments. Attributes: `unit` (a key of `merlin_iface.units`), `mapping` (the unit's mapping the region matched), `sites` (the contractions' `prov.region_id`), `resident` (operands stored in the bundle, so invariant across calls: pack once, keep on the unit), `resident_results` (results read only by later dispatches on the same unit) |
+| `merlin_iface.conv2d(image, weights[, bias])` | Signed INT8 convolution with an INT32 accumulator. Carries zero padding, kernel, stride, dilation, operand permutations, and result layout. The enclosing dispatch selects `direct_convolution` and passes the verified image and weights. A matched per-filter bias and byte saturation can use a gain-one commit. |
 | `merlin_iface.matmul(lhs, rhs[, bias])` | `i8 x i8 -> i32`, rank 2 or 3 with equal batch dimensions, computed as an exact sum. `bias` is `i32`, one per column, preloaded into the accumulator, and wraps in two's complement |
 | `merlin_iface.commit(acc) {epilogue, scale}` | The accumulator leaving the unit. `epilogue` is an ordered subset of `["relu", "scale"]`. `relu` is `max(acc, 0)` in `i32`. `scale` is `fptosi(min(max(roundeven(f32(acc) * scale), -128), 127))` to `i8`. It may carry `prov.int8_conversion` |
 | `merlin_iface.tile` | Bound tile calculation with a design and mapping contract, including its typed inputs and results |

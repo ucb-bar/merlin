@@ -29,6 +29,7 @@ from typing import Any
 FEATURES = ("batched", "shared", "bias", "relu", "scale")
 PREFIX = "dispatch"
 DIALECT = "merlin_iface"
+DIRECT_CONVOLUTION = "direct_convolution"
 
 
 class FormError(ValueError):
@@ -69,7 +70,7 @@ def region_form(region: dict[str, Any]) -> str:
 def supports_region(manifest, region):
     params = region["parameters"]
     return region_form(region) in manifest.accepts and (
-        "direct_convolution" not in params or "direct_convolution" in manifest.dispatch_schedules
+        DIRECT_CONVOLUTION not in params or DIRECT_CONVOLUTION in manifest.dispatch_schedules
     )
 
 
@@ -84,14 +85,14 @@ def _name(op: Any) -> str:
 def form_of(dispatch: Any) -> str:
     """The form of one parsed ``merlin_iface.dispatch`` operation."""
     body = list(dispatch.regions[0].blocks[0].ops)
-    matmuls = [op for op in body if _name(op) == f"{DIALECT}.matmul"]
+    products = [op for op in body if _name(op) in (f"{DIALECT}.matmul", f"{DIALECT}.conv2d")]
     commits = [op for op in body if _name(op) == f"{DIALECT}.commit"]
     features = set()
-    if any(len(op.results[0].type.get_shape()) == 3 for op in matmuls):
+    if any(len(op.results[0].type.get_shape()) == 3 for op in products):
         features.add("batched")
-    if len(matmuls) > 1:
+    if len(products) > 1:
         features.add("shared")
-    if any(len(op.operands) == 3 for op in matmuls):
+    if any(len(op.operands) == 3 for op in products):
         features.add("bias")
     for commit in commits:
         features.update(a.data for a in commit.attributes["epilogue"].data)

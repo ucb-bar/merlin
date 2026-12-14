@@ -55,6 +55,20 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
             return args
         if name == PREFIX + "matmul":
             result = matmul(*args)
+        elif name == PREFIX + "conv2d":
+            from merlin.compiler.interface.window import decode
+
+            convolution = decode(inner)
+            image, weights, *bias = args
+            if convolution.image_permutation is not None:
+                image = image.transpose(convolution.image_permutation)
+            if convolution.weight_permutation is not None:
+                weights = weights.transpose(convolution.weight_permutation)
+            result = _conv2d(image, weights, convolution.window, convolution.filters)
+            if bias:
+                result = _wrap_i32(result.astype(np.int64) + bias[0])
+            if convolution.transpose_output:
+                result = np.ascontiguousarray(result.T)
         elif name == PREFIX + "commit":
             epilogue = [a.data for a in inner.attributes["epilogue"].data]
             scale = inner.attributes["scale"].value.data if "scale" in inner.attributes else None
@@ -65,6 +79,23 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
             raise ValueError(f"{name} is not a merlin_iface body operation")
         local[id(inner.results[0])] = result
     raise ValueError("a dispatch body ends with merlin_iface.yield")
+
+
+def _conv2d(image, weights, window, filters):
+    batch, _, _, channels = window.input_shape
+    kh, kw = window.kernel
+    oh, ow = window.output_spatial
+    sh, sw = window.stride
+    dh, dw = window.dilation
+    top, left, bottom, right = window.padding
+    padded = np.pad(image, ((0, 0), (top, bottom), (left, right), (0, 0))).astype(np.int64)
+    weights = weights.reshape(kh, kw, channels, filters).astype(np.int64)
+    total = np.zeros((batch, oh, ow, filters), dtype=np.int64)
+    for y in range(kh):
+        for x in range(kw):
+            iy, ix = y * dh, x * dw
+            total += padded[:, iy:iy + oh * sh:sh, ix:ix + ow * sw:sw, :] @ weights[y, x]
+    return _wrap_i32(total.reshape(-1, filters))
 
 
 __all__ = ["commit", "evaluate_dispatch", "matmul"]

@@ -80,7 +80,11 @@ def match(lhs, rhs, result):
 
 
 def direct_regions(design, ops, regions):
-    """Expose the existing dot's window schedule without changing its numerical boundary."""
+    """Offer a direct window and any exact bias and narrow exit it can cover."""
+    from merlin.compiler.discovery.convolution_epilogue import epilogue
+    from merlin.contracts.numerics.readout import SCALED
+
+    position = {op: i for i, op in enumerate(ops)}
     for region in regions:
         if not has_raw_readout(design, region["mapping"]):
             continue
@@ -95,7 +99,25 @@ def direct_regions(design, ops, regions):
         root = ops[region["ops"][0]]
         if conv := match(*root.inputs, root.results[0]):
             geometry = {**asdict(conv.window), "filters": conv.filters}
-            yield {**region, "parameters": {"direct_convolution": geometry}}
+            parameters = {"direct_convolution": geometry}
+            yield {**region, "parameters": parameters}
+            bindings = design.software["readout_bindings"][region["mapping"]]
+            preload = next((entry["bias_preload"] for entry in bindings.values() if "bias_preload" in entry), None)
+            if preload is None or (fused := epilogue(conv, root.results[0])) is None:
+                continue
+            for exit_name, binding in bindings.items():
+                readout = design.numerics["readouts"][exit_name]
+                output = design.numerics["formats"][readout["output"]]
+                if readout["steps"] != SCALED or (output["kind"], output["bits"]) != ("signed_integer", 8):
+                    continue
+                members = [region["ops"][0], *(position[op] for op in fused.members)]
+                original = sorted({attr.data for i in members for attr in ops[i].attributes.get("prov.original_sites", ())})
+                yield {**region, "ops": members, "exit": exit_name, "fields": binding,
+                       "original_sites": original,
+                       "derivation": {**region["derivation"], "readout": "gain_one_matches_signed_saturation",
+                                      "bias": "modular_i32_per_filter"},
+                       "parameters": {**parameters, "bias_argument": fused.bias.index, "preload": preload,
+                                      "scale": 1.0}}
 
 
 def _affine_windows(lhs, rhs, shape):

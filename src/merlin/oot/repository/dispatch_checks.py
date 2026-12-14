@@ -1,0 +1,140 @@
+"""Check that specialized interface dispatches reach callable device routines."""
+
+from xdsl.dialects import bufferization, func, llvm, memref
+from xdsl.ir import BlockArgument
+
+from merlin.common.digest import sha256_text
+from merlin.compiler.frontend import ir
+from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, op_name
+from merlin.compiler.interface import verify as verify_interface
+from merlin.compiler.interface.window import decode
+
+
+def requirements(text, *, dialects=()):
+    """Index dispatches in entry-block order, including ordinary and bound dispatches."""
+    module = ir.parse(text, dialects=dialects)
+    dispatches = [op for op in ir.entry_function(module).body.block.ops
+                  if op_name(op) in (DISPATCH, "merlin_iface.tile")]
+    found = {}
+    if dispatches:
+        verify_interface(module)
+    for index, dispatch in enumerate(dispatches):
+        if op_name(dispatch) != DISPATCH:
+            continue
+        body = dispatch.regions[0].block
+        scaled = any(op_name(op) == COMMIT and "scale" in op.attributes for op in body.ops)
+        retained = "retain" in dispatch.attributes
+        schedule = dispatch.attributes.get("schedule")
+        if not (schedule or scaled or retained):
+            continue
+        conv = None
+        if schedule:
+            if op_name(body.first_op) == CONV2D:
+                conv = decode(body.first_op, dispatch.operands)
+            else:
+                from merlin.compiler.discovery.convolution_window import match
+
+                conv = match(*dispatch.operands, dispatch.results[0])
+        operands = (conv.image, conv.weights, *dispatch.operands[2:]) if conv else dispatch.operands
+        layouts = (None,) * len(operands)
+        if conv:
+            layouts = (conv.image_permutation, conv.weight_permutation, *layouts[2:])
+        inputs = [(value.type, axes, value.index if isinstance(value, BlockArgument) else None)
+                  for value, axes in zip(operands, layouts, strict=True)]
+        result_axes = (1, 0) if conv and conv.transpose_output else None
+        outputs = [(value.type, result_axes, None) for value in dispatch.results]
+        found[index] = (inputs, outputs, schedule.data if schedule else None, scaled, retained)
+    return found
+
+
+def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
+    """Bind required ABI shapes to actual host calls and defined LLVM symbols.
+
+    One synchronous call per dispatch preserves all live results. The optional
+    convolution layout adaptations may permute an operand or transpose the result.
+    """
+    if not needed:
+        return []
+    evidence = record.get("dispatch_lowerings", {})
+    if not isinstance(evidence, dict) or set(evidence) != {str(index) for index in needed}:
+        raise ValueError(f"dispatch_lowerings must bind special dispatch indices {list(needed)} to device symbols")
+    if (any(not isinstance(symbol, str) or not symbol for symbol in evidence.values())
+            or len(set(evidence.values())) != len(evidence)):
+        raise ValueError("dispatch_lowerings requires distinct device symbols")
+    host = ir.parse(host_graph, dialects=(bufferization.Bufferization, memref.MemRef))
+    entry = ir.entry_function(host)
+    device = ir.parse(device_ir, dialects=(llvm.LLVM,))
+    definitions = {op.sym_name.data: op for op in device.ops if isinstance(op, llvm.FuncOp) and op.body.blocks}
+    calls = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)]
+    hashes = {"host_graph_sha256": sha256_text(host_graph), "device_ir_sha256": device_sha256 or sha256_text(device_ir)}
+    verified = []
+    for index, (inputs, outputs, schedule, scaled, retained) in needed.items():
+        symbol = evidence[str(index)]
+        ports = inputs + outputs
+        matches = [op for op in calls if op.callee.root_reference.data == symbol]
+        if (symbol not in definitions or len(matches) != 1 or matches[0].results
+                or len(matches[0].operands) != len(ports)):
+            raise ValueError(f"dispatch {index}: expected one host call to defined device routine {symbol!r}")
+        routine = definitions[symbol]
+        signature = routine.function_type
+        pointer = llvm.LLVMPointerType()
+        if (tuple(signature.inputs.data) != (pointer,) * len(ports)
+                or not isinstance(signature.output, llvm.LLVMVoidType) or signature.is_variadic
+                or routine.CConv.cconv_name != "ccc"):
+            raise ValueError(f"dispatch {index}: {symbol} requires an ordinary bare-pointer ABI")
+        if not _has_command(routine, definitions, set()):
+            raise ValueError(f"dispatch {index}: {symbol} contains no device command")
+        for value, (tensor, axes, origin) in zip(matches[0].operands, ports, strict=True):
+            shape = tensor.get_shape()
+            layouts = (shape,) if axes is None else (shape, tuple(shape[axis] for axis in axes))
+            if not any(value.type == memref.MemRefType(tensor.element_type, layout) for layout in layouts):
+                raise ValueError(f"dispatch {index}: {symbol} has a host buffer outside the interface ABI")
+            if origin is not None and _entry_argument(value, axes) is not entry.args[origin]:
+                raise ValueError(f"dispatch {index}: {symbol} does not use interface argument {origin}")
+        call = matches[0]
+        for buffer in call.operands[len(inputs):]:
+            if not any(isinstance(use.operation, bufferization.ToTensorOp)
+                       and any(call.is_before_in_block(top) for reader in use.operation.tensor.uses
+                               if (top := _entry_op(reader.operation, call.parent)) is not None)
+                       for use in buffer.uses):
+                raise ValueError(f"dispatch {index}: {symbol} does not expose a live device output buffer")
+        verified.append({"index": index, "symbol": symbol, "schedule": schedule, "scaled": scaled, "retained": retained,
+                         **hashes})
+    return verified
+
+
+def _entry_op(op, block):
+    while op is not None and op.parent is not block:
+        op = op.parent_op()
+    return op
+
+
+def _entry_argument(value, axes):
+    from xdsl.dialects.linalg.ops import TransposeOp
+
+    while True:
+        op = value.owner
+        if isinstance(op, bufferization.ToBufferOp):
+            value = op.tensor
+        elif isinstance(op, TransposeOp) and tuple(op.permutation.get_values()) == axes:
+            value, = op.inputs
+            axes = None
+        else:
+            return value
+
+
+def _has_command(function, definitions, visited):
+    if function in visited:
+        return False
+    visited.add(function)
+    for op in function.walk():
+        if op_name(op) == "llvm.inline_asm":
+            assembly = op.get_attr_or_prop("asm_string")
+            if assembly is not None and any(line.lstrip().startswith((".insn", ".word"))
+                                            for line in assembly.data.splitlines()):
+                return True
+        if op_name(op) == "llvm.call" and (callee := op.get_attr_or_prop("callee")) is not None:
+            target = definitions.get(callee.root_reference.data)
+            if target is not None and _has_command(target, definitions, visited):
+                return True
+    return False

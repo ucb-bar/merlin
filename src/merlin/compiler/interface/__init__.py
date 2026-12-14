@@ -28,6 +28,10 @@ Operations (only inside a dispatch body, which reads nothing from outside it):
 * ``merlin_iface.matmul(lhs, rhs[, bias])``: ``i8 x i8 -> i32``, rank 2 or 3 (equal batch
   dimensions); the exact sum. ``bias`` (``i32``, one per column) is preloaded into the
   accumulator and added with two's-complement wrap.
+* ``merlin_iface.conv2d(image, weights[, bias])``: signed INT8 convolution with zero padding,
+  explicit kernel, stride, dilation and layouts, and an INT32 result. The permutations
+  describe how to interpret the original operands in NHWC and HWIO order. The optional
+  INT32 bias adds per filter with two's-complement wrap.
 * ``merlin_iface.commit(acc) {epilogue, scale}``: the accumulator leaving the unit. ``epilogue``
   is an ordered subset of ``["relu", "scale"]``. ``relu`` is ``max(acc, 0)`` in ``i32``;
   ``scale`` is ``fptosi(min(max(roundeven(f32(acc) * scale), -128), 127))`` to ``i8``. Without
@@ -48,6 +52,7 @@ from typing import Any
 
 DIALECT = "merlin_iface"
 DISPATCH, MATMUL, COMMIT, YIELD = (f"{DIALECT}.{name}" for name in ("dispatch", "matmul", "commit", "yield"))
+CONV2D = f"{DIALECT}.conv2d"
 EPILOGUE = ("relu", "scale")
 
 
@@ -124,25 +129,39 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
     if [v.type for v in inner[-1].operands] != [r.type for r in op.results]:
         raise InterfaceError("yield types must match the dispatch results")
     if schedule := op.attributes.get("schedule"):
-        from merlin.compiler.discovery.convolution_window import match
-
-        if (schedule.data != "direct_convolution" or len(op.operands) != 2 or len(op.results) != 1
-                or tuple(map(op_name, inner)) != (MATMUL, COMMIT, YIELD)
+        if (schedule.data != "direct_convolution" or len(op.operands) not in (2, 3) or len(op.results) != 1
+                or tuple(map(op_name, inner)) not in ((CONV2D, COMMIT, YIELD), (MATMUL, COMMIT, YIELD))
                 or tuple(inner[0].operands) != tuple(block.args)
                 or tuple(inner[1].operands) != tuple(inner[0].results)
-                or tuple(inner[-1].operands) != tuple(inner[1].results)
-                or "epilogue" not in inner[1].attributes or _strings(inner[1].attributes["epilogue"])
-                or match(*op.operands, op.results[0]) is None):
-            raise InterfaceError("direct convolution requires a verified raw convolution window")
+                or tuple(inner[-1].operands) != tuple(inner[1].results)):
+            raise InterfaceError("direct convolution requires one convolution, commit and yield")
+        if op_name(inner[0]) == MATMUL:
+            # Saved interface programs used a schedule attribute on the flattened dot.
+            from merlin.compiler.discovery.convolution_window import match
+
+            if (len(op.operands) != 2 or "epilogue" not in inner[1].attributes
+                    or _strings(inner[1].attributes["epilogue"]) or match(*op.operands, op.results[0]) is None):
+                raise InterfaceError("legacy direct convolution has no verified window")
     defined = {id(a) for a in block.args}
-    matmuls = 0
+    contractions = 0
+    convolution = None
     for body_op in inner:
         name = op_name(body_op)
         if any(id(v) not in defined for v in body_op.operands):
             raise InterfaceError(f"{name} reads a value from outside its dispatch")
         if name == MATMUL:
             _check_matmul(body_op)
-            matmuls += 1
+            contractions += 1
+        elif name == CONV2D:
+            from .window import decode
+
+            if schedule is None:
+                raise InterfaceError("conv2d requires the direct_convolution schedule")
+            try:
+                convolution = decode(body_op)
+            except ValueError as exc:
+                raise InterfaceError(str(exc)) from exc
+            contractions += 1
         elif name == COMMIT:
             _check_commit(body_op)
         elif name != YIELD or body_op is not inner[-1]:
@@ -155,7 +174,7 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
         slot = int(retain.data == "rhs")
         if any(product.operands[slot] is not products[0].operands[slot] for product in products):
             raise InterfaceError("retention requires the same operand on every product")
-    return {"unit": unit, "matmuls": matmuls}
+    return {"unit": unit, "contractions": contractions, "convolution": convolution}
 
 
 def verify(module: Any, designs=None) -> dict[str, Any]:
@@ -193,8 +212,32 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
             continue
         if name == DISPATCH:
             row = _check_dispatch(op, units)
+            if designs is not None and (convolution := row["convolution"]) is not None:
+                from math import prod
+
+                from merlin.compiler.discovery.padded_dot import has_raw_readout
+                from merlin.contracts.numerics.arithmetic import bounded_signed_dot
+                from merlin.contracts.numerics.readout import SCALED
+
+                geometry = convolution.window
+                design = next((d for d in designs if d.name == row["unit"]), None)
+                mapping = op.attributes["mapping"].data
+                if (design is None or mapping not in design.software["mappings"]
+                        or not has_raw_readout(design, mapping)
+                        or not bounded_signed_dot(design, mapping, prod(geometry.kernel) * geometry.input_shape[-1])):
+                    raise InterfaceError("conv2d has no bounded signed-dot mapping with a raw readout")
+                bindings = design.software["readout_bindings"][mapping]
+                if len(op.operands) == 3 and not any("bias_preload" in binding for binding in bindings.values()):
+                    raise InterfaceError("conv2d bias requires a declared accumulator preload")
+                commit = op.regions[0].block.last_op.prev_op
+                if "scale" in commit.attributes and not any(
+                    design.numerics["readouts"][exit_name]["steps"] == SCALED
+                    and ("relu" not in _strings(commit.attributes["epilogue"]) or "relu_after_narrow" in binding)
+                    for exit_name, binding in bindings.items()
+                ):
+                    raise InterfaceError("conv2d commit requires a matching declared scaled readout")
             dispatches[row["unit"]] = dispatches.get(row["unit"], 0) + 1
-            contractions[row["unit"]] = contractions.get(row["unit"], 0) + row["matmuls"]
+            contractions[row["unit"]] = contractions.get(row["unit"], 0) + row["contractions"]
             continue
         if any(op_name(inner).startswith(f"{DIALECT}.") for inner in op.walk()):
             raise InterfaceError(f"{name}: {DIALECT} operations other than dispatch belong inside a dispatch")
@@ -205,4 +248,4 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
     return {"dispatches": dispatches, "contractions": contractions, "host_ops": host - 1}
 
 
-__all__ = ["COMMIT", "DISPATCH", "EPILOGUE", "MATMUL", "YIELD", "InterfaceError", "op_name", "verify"]
+__all__ = ["COMMIT", "CONV2D", "DISPATCH", "EPILOGUE", "MATMUL", "YIELD", "InterfaceError", "op_name", "verify"]
