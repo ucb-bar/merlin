@@ -62,6 +62,7 @@ from merlin.api import load_bundle
 from merlin.common import cache
 from merlin.compiler.frontend import prepare
 from merlin.compiler.frontend import sections as cut
+from merlin.compiler.frontend.bundle import numpy_element_type
 from merlin.infra.artifacts import file_sha256
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy, compare, conversion_index, load_program
@@ -382,8 +383,9 @@ def _bundle(dest: Path, source: dict, found: Survey, rows: list[dict], kind: str
 
 
 def _element(array: np.ndarray) -> str:
-    return {np.dtype(v): k for k, v in reference._STORAGE.items() if k != "index"}[np.asarray(array).dtype]
-
+    # Section archives store NumPy tensors. Several interpreter types share
+    # each carrier, so reversing that table would use an arbitrary logical type.
+    return numpy_element_type(np.asarray(array).dtype)
 
 def _plain(value: Any) -> Any:
     return json.loads(json.dumps(value, default=lambda v: v.item() if hasattr(v, "item") else str(v)))

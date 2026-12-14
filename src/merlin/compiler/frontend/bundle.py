@@ -123,6 +123,11 @@ def safetensors_header(path: Path) -> tuple[dict[str, Any], int]:
     return header, 8 + size
 
 
+def numpy_element_type(dtype) -> str:
+    """Return the canonical bundle spelling of an array's storage dtype."""
+    return _NUMPY_DTYPES.get(dtype.name, dtype.name)
+
+
 def npz_headers(path: Path) -> dict[str, tuple[str, tuple[int, ...]]]:
     """``{key: (dtype, shape)}`` of an ``.npz`` archive, read from each member's header."""
     headers = {}
@@ -132,7 +137,7 @@ def npz_headers(path: Path) -> dict[str, tuple[str, tuple[int, ...]]]:
                 major, _minor = np.lib.format.read_magic(member)
                 read = np.lib.format.read_array_header_1_0 if major == 1 else np.lib.format.read_array_header_2_0
                 shape, _fortran, dtype = read(member)
-            headers[name.removesuffix(".npy")] = (_NUMPY_DTYPES.get(dtype.name, dtype.name), tuple(shape))
+            headers[name.removesuffix(".npy")] = (numpy_element_type(dtype), tuple(shape))
     return headers
 
 
