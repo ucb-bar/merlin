@@ -1,6 +1,5 @@
 """Exercise seeded MX application arithmetic that has independent phase oracles."""
 
-import importlib.util
 from pathlib import Path
 
 import pytest
@@ -11,13 +10,11 @@ from merlin.contracts import load_design
 @pytest.fixture(scope="module")
 def workloads():
     pytest.importorskip("torch")
+    from merlin.testgen.workload import fixtures
+
     examples = Path(__file__).resolve().parents[3] / "examples"
-    source = examples / "designs/corpus/workloads.py"
-    spec = importlib.util.spec_from_file_location("workloads", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     design = load_design(examples / "designs/mx_gemmini/spec")
-    return module, {item["id"]: item for item in design.application["workloads"]}
+    return fixtures, {item["id"]: item for item in design.application["workloads"]}
 
 
 def test_llama3_rotary_uses_all_frequency_bands(workloads):

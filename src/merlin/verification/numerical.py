@@ -58,7 +58,7 @@ def read_safetensors(path: Path) -> dict[str, np.ndarray]:
     tensors = {}
     for key, entry in header.items():
         start, end = entry["data_offsets"]
-        element = {"F8_E4M3": "f8E4M3FN", "BF16": "bf16"}.get(entry["dtype"])
+        element = {"F8_E4M3": "f8E4M3FN", "F8_E5M2": "f8E5M2", "BF16": "bf16"}.get(entry["dtype"])
         dtype = reference.storage_dtype(element) if element else _SAFETENSORS[entry["dtype"]]
         if end == start:
             tensors[key] = np.zeros(entry["shape"], dtype)

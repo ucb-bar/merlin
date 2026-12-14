@@ -58,18 +58,25 @@ class FloatingTileQuantization(torch.nn.Module):
         self.identity = (design.name, mapping, design.sha256, self.recipe["contract_sha256"])
         self.profile = floating_recipe(design, mapping)
         self.scale = design.numerics["policy"].get("operand_scale")
+        self.encoding = None
         if self.signature.lane_precision:
             if self.scale is None or self.scale["exponent_shift"] != 0:
                 raise ValueError("the selected MX operand encoder requires unshifted E8M0 scales")
-            self.encoding = canonical_sha256({"tile": self.identity, "scale": self.scale})
-            _encoders[self.encoding] = self.signature, self.scale.copy()
+            if self.signature.packed_format and self.signature.packed_format != "fp4":
+                self.encoding = canonical_sha256({"tile": self.identity, "scale": self.scale})
+                _encoders[self.encoding] = self.signature, self.scale.copy()
+            else:
+                from mx_gemmini_support.torchao_block import DirectTileOperands
+
+                self.direct_operands = DirectTileOperands(self.signature, self.scale)
         elif self.profile is None:
             raise ValueError(f"{design.name}.{mapping} has no executable floating operand encoder")
 
     def encode(self, lhs, rhs):
         """Pack both live operands to their physical tile types."""
         if self.signature.lane_precision:
-            return mx_operands(lhs, rhs, self.encoding)
+            return (mx_operands(lhs, rhs, self.encoding) if self.encoding is not None
+                    else self.direct_operands(lhs, rhs))
         torch._assert_async(torch.isfinite(lhs).all() & torch.isfinite(rhs).all(),
                             "the selected FP8 operand encoder requires finite inputs")
         weight = rhs.T if self.signature.transposed else rhs
@@ -83,6 +90,8 @@ class FloatingTileQuantization(torch.nn.Module):
 
     def _check(self, node):
         m, n, k = self.signature.mnk
+        if len(node.args) != 2 or node.kwargs:
+            return "expected two positional matmul operands"
         for operand, shape in zip(node.args, ((m, k), (k, n)), strict=True):
             value = operand.meta.get("val") if isinstance(operand, torch.fx.Node) else None
             if (not isinstance(value, torch.Tensor) or value.shape != shape
