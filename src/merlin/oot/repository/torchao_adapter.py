@@ -56,7 +56,7 @@ def quantization_profile(spec, mapping, *, design_sha256, **options):
 
 
 def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inputs=None, **options):
-    """Return the quantizer used by model2MLIR for the selected mapping."""
+    """Build a quantizer for capture or a TorchAO module configuration for frozen linears."""
     design = _design(spec, design_sha256)
     if mapping not in design.software["mappings"]:
         raise ValueError(f"unknown design mapping {mapping!r}")
@@ -77,7 +77,9 @@ def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inp
         from atlas_mlir_native.mxu1_capture import CalibratedMatmul
 
         if calibration_inputs is None or options:
-            raise ValueError("the anchored quantizer requires a logical calibration operand pair")
+            raise ValueError("expected calibration samples for a model or a logical operand pair for a tile")
+        if model is not None:
+            return CalibratedMatmul.linear_config(design, mapping, model, calibration_inputs)
         return CalibratedMatmul(design, *calibration_inputs).quantizer()
 
     return _floating(design, mapping, options).quantizer()
