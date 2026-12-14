@@ -1,0 +1,51 @@
+{
+  "schema": "merlin.oot",
+  "target": "atlas",
+  "kind": "compiler",
+  "flavor": "xdsl",
+  "input": "merlin.prepared",
+  "dialects": [
+    {
+      "level": "tile",
+      "name": "atlas_tile",
+      "path": "dialect/tile",
+      "summary": "Typed tile computations with executable semantics derived from the design contract."
+    },
+    {
+      "level": "isa",
+      "name": "atlas_isa",
+      "path": "dialect/isa",
+      "summary": "Instruction encodings, operand constraints and verifier rules derived from isa.py."
+    }
+  ],
+  "conversions": [
+    {
+      "from": "input",
+      "to": "tile",
+      "path": "conversion/input_to_tile",
+      "pass": "convert-input-to-atlas-tile"
+    },
+    {
+      "from": "tile",
+      "to": "isa",
+      "path": "conversion/tile_to_isa",
+      "pass": "lower-atlas-tile-to-atlas-isa"
+    }
+  ],
+  "global_opt": {
+    "pipeline": "global-opt/pipeline.json"
+  },
+  "compiler": {
+    "build": [],
+    "compile": [
+      "{python}",
+      "tools/compile.py",
+      "{input}",
+      "--out",
+      "{out}",
+      "--context",
+      "{context}"
+    ]
+  },
+  "output": "encoded_isa"
+}

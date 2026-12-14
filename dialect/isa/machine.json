@@ -1,0 +1,9049 @@
+{
+ "schema": "merlin.machine",
+ "target": "atlas",
+ "design_sha256": "33ed591bd8b4ad4e931466d9fda27153c4da77b1759851d80384db7187136e04",
+ "isa_sha256": "45bb3a7ff397274573d6819f4f3e3b8a3526fe34b255f6c5eef3412f78af7d5c",
+ "instructions": [
+  {
+   "id": "ADD",
+   "priority": 0,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 51,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Add modulo 2^32.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SUB",
+   "priority": 1,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 1073741875,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Subtract modulo 2^32.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SLL",
+   "priority": 2,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 4147,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Shift left by the low five bits.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SLT",
+   "priority": 3,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 8243,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Compare signed operands.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SLTU",
+   "priority": 4,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 12339,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Compare unsigned operands.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "XOR",
+   "priority": 5,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 16435,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Bitwise exclusive or.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SRL",
+   "priority": 6,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 20531,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Logical shift right by the low five bits.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SRA",
+   "priority": 7,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 1073762355,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Arithmetic shift right by the low five bits.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "OR",
+   "priority": 8,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 24627,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Bitwise or.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "AND",
+   "priority": 9,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 28723,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Bitwise and.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "ADDI",
+   "priority": 10,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 19,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "immediate",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "integer",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Add modulo 2^32.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SLTI",
+   "priority": 11,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 8211,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "immediate",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "integer",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Compare signed operands.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SLTIU",
+   "priority": 12,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 12307,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "immediate",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "integer",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Compare unsigned operands.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "XORI",
+   "priority": 13,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 16403,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "immediate",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "integer",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Bitwise exclusive or.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "ORI",
+   "priority": 14,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 24595,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "immediate",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "integer",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Bitwise or.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "ANDI",
+   "priority": 15,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 28691,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "immediate",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "integer",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Bitwise and.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SLLI",
+   "priority": 16,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 4115,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "shift",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "shift_bit"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Shift left by the low five bits.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SRLI",
+   "priority": 17,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 20499,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "shift",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "shift_bit"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Logical shift right by the low five bits.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SRAI",
+   "priority": 18,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261441663,
+   "match": 1073762323,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "shift",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "shift_bit"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Arithmetic shift right by the low five bits.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "BEQ",
+   "priority": 19,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 99,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_4_1",
+     "offset": 8,
+     "width": 4,
+     "step": 1
+    },
+    {
+     "name": "immediate_10_5",
+     "offset": 25,
+     "width": 6,
+     "step": 1
+    },
+    {
+     "name": "immediate_11",
+     "offset": 7,
+     "width": 1,
+     "step": 1
+    },
+    {
+     "name": "immediate_12",
+     "offset": 31,
+     "width": 1,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_4_1",
+      "immediate_10_5",
+      "immediate_11",
+      "immediate_12"
+     ],
+     "unit": "instruction_word",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Branch if equal.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "BNE",
+   "priority": 20,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 4195,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_4_1",
+     "offset": 8,
+     "width": 4,
+     "step": 1
+    },
+    {
+     "name": "immediate_10_5",
+     "offset": 25,
+     "width": 6,
+     "step": 1
+    },
+    {
+     "name": "immediate_11",
+     "offset": 7,
+     "width": 1,
+     "step": 1
+    },
+    {
+     "name": "immediate_12",
+     "offset": 31,
+     "width": 1,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_4_1",
+      "immediate_10_5",
+      "immediate_11",
+      "immediate_12"
+     ],
+     "unit": "instruction_word",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Branch if unequal.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "BLT",
+   "priority": 21,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 16483,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_4_1",
+     "offset": 8,
+     "width": 4,
+     "step": 1
+    },
+    {
+     "name": "immediate_10_5",
+     "offset": 25,
+     "width": 6,
+     "step": 1
+    },
+    {
+     "name": "immediate_11",
+     "offset": 7,
+     "width": 1,
+     "step": 1
+    },
+    {
+     "name": "immediate_12",
+     "offset": 31,
+     "width": 1,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_4_1",
+      "immediate_10_5",
+      "immediate_11",
+      "immediate_12"
+     ],
+     "unit": "instruction_word",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Signed less than.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "BGE",
+   "priority": 22,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 20579,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_4_1",
+     "offset": 8,
+     "width": 4,
+     "step": 1
+    },
+    {
+     "name": "immediate_10_5",
+     "offset": 25,
+     "width": 6,
+     "step": 1
+    },
+    {
+     "name": "immediate_11",
+     "offset": 7,
+     "width": 1,
+     "step": 1
+    },
+    {
+     "name": "immediate_12",
+     "offset": 31,
+     "width": 1,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_4_1",
+      "immediate_10_5",
+      "immediate_11",
+      "immediate_12"
+     ],
+     "unit": "instruction_word",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Signed greater than or equal.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "BLTU",
+   "priority": 23,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 24675,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_4_1",
+     "offset": 8,
+     "width": 4,
+     "step": 1
+    },
+    {
+     "name": "immediate_10_5",
+     "offset": 25,
+     "width": 6,
+     "step": 1
+    },
+    {
+     "name": "immediate_11",
+     "offset": 7,
+     "width": 1,
+     "step": 1
+    },
+    {
+     "name": "immediate_12",
+     "offset": 31,
+     "width": 1,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_4_1",
+      "immediate_10_5",
+      "immediate_11",
+      "immediate_12"
+     ],
+     "unit": "instruction_word",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Unsigned less than.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "BGEU",
+   "priority": 24,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 28771,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_4_1",
+     "offset": 8,
+     "width": 4,
+     "step": 1
+    },
+    {
+     "name": "immediate_10_5",
+     "offset": 25,
+     "width": 6,
+     "step": 1
+    },
+    {
+     "name": "immediate_11",
+     "offset": 7,
+     "width": 1,
+     "step": 1
+    },
+    {
+     "name": "immediate_12",
+     "offset": 31,
+     "width": 1,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_4_1",
+      "immediate_10_5",
+      "immediate_11",
+      "immediate_12"
+     ],
+     "unit": "instruction_word",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Unsigned greater than or equal.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "JAL",
+   "priority": 25,
+   "encoding": "word",
+   "width": 32,
+   "mask": 127,
+   "match": 111,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_10_1",
+     "offset": 21,
+     "width": 10,
+     "step": 1
+    },
+    {
+     "name": "immediate_11",
+     "offset": 20,
+     "width": 1,
+     "step": 1
+    },
+    {
+     "name": "immediate_19_12",
+     "offset": 12,
+     "width": 8,
+     "step": 1
+    },
+    {
+     "name": "immediate_20",
+     "offset": 31,
+     "width": 1,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_10_1",
+      "immediate_11",
+      "immediate_19_12",
+      "immediate_20"
+     ],
+     "unit": "instruction_word",
+     "minimum": -524288,
+     "maximum": 524287,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Jump relative and link.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "JALR",
+   "priority": 26,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 103,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "instruction_word",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Jump indirect and link.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "DELAY",
+   "priority": 27,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 4199,
+   "operands": [
+    {
+     "name": "cycles",
+     "offset": 20,
+     "width": 12,
+     "step": 1,
+     "unit": "cycle"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Delay the next scalar instruction by the encoded cycle count."
+  },
+  {
+   "id": "LUI",
+   "priority": 28,
+   "encoding": "word",
+   "width": 32,
+   "mask": 127,
+   "match": 55,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "upper_immediate",
+     "offset": 12,
+     "width": 20,
+     "step": 1,
+     "unit": "raw_bits"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Load the upper immediate.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "AUIPC",
+   "priority": 29,
+   "encoding": "word",
+   "width": 32,
+   "mask": 127,
+   "match": 23,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "upper_immediate",
+     "offset": 12,
+     "width": 20,
+     "step": 1,
+     "unit": "raw_bits"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Add the upper immediate to the word PC.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "CSRRW",
+   "priority": 30,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 4211,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "csr",
+     "offset": 20,
+     "width": 12,
+     "step": 1,
+     "unit": "csr_index"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Read then replace. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "CSRRS",
+   "priority": 31,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 8307,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "csr",
+     "offset": 20,
+     "width": 12,
+     "step": 1,
+     "unit": "csr_index"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Read then set bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "CSRRC",
+   "priority": 32,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 12403,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "csr",
+     "offset": 20,
+     "width": 12,
+     "step": 1,
+     "unit": "csr_index"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Read then clear bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "CSRRWI",
+   "priority": 33,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 20595,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "raw_bits"
+    },
+    {
+     "name": "csr",
+     "offset": 20,
+     "width": 12,
+     "step": 1,
+     "unit": "csr_index"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Read then replace. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "CSRRSI",
+   "priority": 34,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 24691,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "raw_bits"
+    },
+    {
+     "name": "csr",
+     "offset": 20,
+     "width": 12,
+     "step": 1,
+     "unit": "csr_index"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Read then set bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "CSRRCI",
+   "priority": 35,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 28787,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "raw_bits"
+    },
+    {
+     "name": "csr",
+     "offset": 20,
+     "width": 12,
+     "step": 1,
+     "unit": "csr_index"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Read then clear bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "ECALL",
+   "priority": 36,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4294967295,
+   "match": 115,
+   "operands": [],
+   "operand_domains": [],
+   "effect": "Halt without retiring this instruction, reason 2."
+  },
+  {
+   "id": "EBREAK",
+   "priority": 37,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4294967295,
+   "match": 1048691,
+   "operands": [],
+   "operand_domains": [],
+   "effect": "Halt without retiring this instruction, reason 3."
+  },
+  {
+   "id": "FENCE",
+   "priority": 38,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 15,
+   "operands": [],
+   "operand_domains": [],
+   "effect": "Advance scalar execution without waiting for accelerator completion."
+  },
+  {
+   "id": "LB",
+   "priority": 39,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 3,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Load signed byte. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "LH",
+   "priority": 40,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 4099,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Load signed halfword. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "LW",
+   "priority": 41,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 8195,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Load word. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "LBU",
+   "priority": 42,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 16387,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Load unsigned byte. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "LHU",
+   "priority": 43,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 20483,
+   "operands": [
+    {
+     "name": "rd",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Load unsigned halfword. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rd",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SELD",
+   "priority": 44,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 24579,
+   "operands": [
+    {
+     "name": "scale_register",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "e8m0_scale_register"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Load the low byte into a scale register. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "scale_register",
+     "register_file": "e8m0_scale_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SELI",
+   "priority": 45,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 28675,
+   "operands": [
+    {
+     "name": "scale_register",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "e8m0_scale_register"
+    },
+    {
+     "name": "scale_bits",
+     "offset": 20,
+     "width": 8,
+     "step": 1,
+     "unit": "e8m0_bits"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Write the low byte to a scale register.",
+   "register_operands": [
+    {
+     "field": "scale_register",
+     "register_file": "e8m0_scale_register",
+     "offset": 7,
+     "width": 5,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SB",
+   "priority": 46,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 35,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_low",
+     "offset": 7,
+     "width": 5,
+     "step": 1
+    },
+    {
+     "name": "immediate_high",
+     "offset": 25,
+     "width": 7,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_low",
+      "immediate_high"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Store byte. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SH",
+   "priority": 47,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 4131,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_low",
+     "offset": 7,
+     "width": 5,
+     "step": 1
+    },
+    {
+     "name": "immediate_high",
+     "offset": 25,
+     "width": 7,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_low",
+      "immediate_high"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Store halfword. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "SW",
+   "priority": 48,
+   "encoding": "word",
+   "width": 32,
+   "mask": 28799,
+   "match": 8227,
+   "operands": [
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "rs2",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate_low",
+     "offset": 7,
+     "width": 5,
+     "step": 1
+    },
+    {
+     "name": "immediate_high",
+     "offset": 25,
+     "width": 7,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate_low",
+      "immediate_high"
+     ],
+     "unit": "vmem_byte",
+     "minimum": -2048,
+     "maximum": 2047,
+     "step": 1,
+     "signed": true
+    }
+   ],
+   "effect": "Store word. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.",
+   "register_operands": [
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs2",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VLOAD",
+   "priority": 49,
+   "encoding": "word",
+   "width": 32,
+   "mask": 24703,
+   "match": 7,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_word",
+     "minimum": -65536,
+     "maximum": 65504,
+     "step": 32,
+     "signed": true
+    }
+   ],
+   "effect": "Load VMEM lines into MREG rows. Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": false
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VSTORE",
+   "priority": 50,
+   "encoding": "word",
+   "width": 32,
+   "mask": 24703,
+   "match": 8199,
+   "operands": [
+    {
+     "name": "source",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "rs1",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "immediate",
+     "offset": 20,
+     "width": 12,
+     "step": 1
+    }
+   ],
+   "operand_domains": [
+    {
+     "name": "offset",
+     "fields": [
+      "immediate"
+     ],
+     "unit": "vmem_word",
+     "minimum": -65536,
+     "maximum": 65504,
+     "step": 32,
+     "signed": true
+    }
+   ],
+   "effect": "Store MREG rows into VMEM lines. Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.",
+   "register_operands": [
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rs1",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "DMA_LOAD_ANY",
+   "priority": 51,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 123,
+   "operands": [
+    {
+     "name": "local_address_register",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "channel",
+     "offset": 12,
+     "width": 3,
+     "step": 1,
+     "unit": "dma_channel"
+    },
+    {
+     "name": "host_address_register",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "size_register",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Transfer host bytes to VMEM. The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.",
+   "register_operands": [
+    {
+     "field": "local_address_register",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "host_address_register",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "size_register",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "DMA_STORE_ANY",
+   "priority": 52,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 33554555,
+   "operands": [
+    {
+     "name": "host_address_register",
+     "offset": 7,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "channel",
+     "offset": 12,
+     "width": 3,
+     "step": 1,
+     "unit": "dma_channel"
+    },
+    {
+     "name": "local_address_register",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    },
+    {
+     "name": "size_register",
+     "offset": 20,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Transfer VMEM bytes to the host. The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.",
+   "register_operands": [
+    {
+     "field": "host_address_register",
+     "register_file": "scalar_register",
+     "offset": 7,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "local_address_register",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    },
+    {
+     "field": "size_register",
+     "register_file": "scalar_register",
+     "offset": 20,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "DMA_CONFIG_ANY",
+   "priority": 53,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4293922815,
+   "match": 127,
+   "operands": [
+    {
+     "name": "channel",
+     "offset": 12,
+     "width": 3,
+     "step": 1,
+     "unit": "dma_channel"
+    },
+    {
+     "name": "host_base_register",
+     "offset": 15,
+     "width": 5,
+     "step": 1,
+     "unit": "scalar_register"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Set the shared upper host address.",
+   "register_operands": [
+    {
+     "field": "host_base_register",
+     "register_file": "scalar_register",
+     "offset": 15,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": true,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "DMA_WAIT_ANY",
+   "priority": 54,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4294938623,
+   "match": 33554559,
+   "operands": [
+    {
+     "name": "channel",
+     "offset": 12,
+     "width": 3,
+     "step": 1,
+     "unit": "dma_channel"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Wait for all earlier transfers on the selected channel to complete."
+  },
+  {
+   "id": "VMATPUSH_W_MXU0",
+   "priority": 55,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 119,
+   "operands": [
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "weight_slot",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_weight_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Load a resident column of weights.",
+   "register_operands": [
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "weight_slot",
+     "register_file": "mxu_weight_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPUSH_AFP8_MXU0",
+   "priority": 56,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 67108983,
+   "operands": [
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Seed from FP8.",
+   "register_operands": [
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPUSH_ABF16_MXU0",
+   "priority": 57,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 134217847,
+   "operands": [
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Seed from a wrapped MREG pair.",
+   "register_operands": [
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPOP_FP8_MXU0",
+   "priority": 58,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 201326711,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "scale_register",
+     "offset": 13,
+     "width": 5,
+     "step": 1,
+     "unit": "e8m0_scale_register"
+    },
+    {
+     "name": "accumulator",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Scale and narrow the accumulator.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "scale_register",
+     "register_file": "e8m0_scale_register",
+     "offset": 13,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPOP_BF16_MXU0",
+   "priority": 59,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 268435575,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Write a wrapped MREG pair.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATMUL_MXU0",
+   "priority": 60,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 335544439,
+   "operands": [
+    {
+     "name": "activation",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    },
+    {
+     "name": "weight_slot",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_weight_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Replace the accumulator.",
+   "register_operands": [
+    {
+     "field": "activation",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "weight_slot",
+     "register_file": "mxu_weight_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATMUL_ACC_MXU0",
+   "priority": 61,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 402653303,
+   "operands": [
+    {
+     "name": "activation",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    },
+    {
+     "name": "weight_slot",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_weight_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Include the resident accumulator.",
+   "register_operands": [
+    {
+     "field": "activation",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "read_write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "weight_slot",
+     "register_file": "mxu_weight_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPUSH_W_MXU1",
+   "priority": 62,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 33554551,
+   "operands": [
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "weight_slot",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_weight_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Load a resident column of weights.",
+   "register_operands": [
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "weight_slot",
+     "register_file": "mxu_weight_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPUSH_AFP8_MXU1",
+   "priority": 63,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 100663415,
+   "operands": [
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Seed from FP8.",
+   "register_operands": [
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPUSH_ABF16_MXU1",
+   "priority": 64,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 167772279,
+   "operands": [
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Seed from a wrapped MREG pair.",
+   "register_operands": [
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPOP_FP8_MXU1",
+   "priority": 65,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 234881143,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "scale_register",
+     "offset": 13,
+     "width": 5,
+     "step": 1,
+     "unit": "e8m0_scale_register"
+    },
+    {
+     "name": "accumulator",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Scale and narrow the accumulator.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "scale_register",
+     "register_file": "e8m0_scale_register",
+     "offset": 13,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATPOP_BF16_MXU1",
+   "priority": 66,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 301990007,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Write a wrapped MREG pair.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATMUL_MXU1",
+   "priority": 67,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 369098871,
+   "operands": [
+    {
+     "name": "activation",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    },
+    {
+     "name": "weight_slot",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_weight_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Replace the accumulator.",
+   "register_operands": [
+    {
+     "field": "activation",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "weight_slot",
+     "register_file": "mxu_weight_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMATMUL_ACC_MXU1",
+   "priority": 68,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 436207735,
+   "operands": [
+    {
+     "name": "activation",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "accumulator",
+     "offset": 7,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_accumulator_slot"
+    },
+    {
+     "name": "weight_slot",
+     "offset": 19,
+     "width": 1,
+     "step": 1,
+     "unit": "mxu_weight_slot"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Include the resident accumulator.",
+   "register_operands": [
+    {
+     "field": "activation",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "accumulator",
+     "register_file": "mxu_accumulator_slot",
+     "offset": 7,
+     "width": 1,
+     "access": "read_write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "weight_slot",
+     "register_file": "mxu_weight_slot",
+     "offset": 19,
+     "width": 1,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VADD_BF16",
+   "priority": 69,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 87,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "lhs",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "rhs",
+     "offset": 19,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Lane sum.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "lhs",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rhs",
+     "register_file": "mreg",
+     "offset": 19,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VSUB_BF16",
+   "priority": 70,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 67108951,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "lhs",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "rhs",
+     "offset": 19,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Lane difference.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "lhs",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rhs",
+     "register_file": "mreg",
+     "offset": 19,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMUL_BF16",
+   "priority": 71,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 100663383,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "lhs",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "rhs",
+     "offset": 19,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Lane product.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "lhs",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rhs",
+     "register_file": "mreg",
+     "offset": 19,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMIN_BF16",
+   "priority": 72,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 134217815,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "lhs",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "rhs",
+     "offset": 19,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Lane minimum.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "lhs",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rhs",
+     "register_file": "mreg",
+     "offset": 19,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMAX_BF16",
+   "priority": 73,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 201326679,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "lhs",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "rhs",
+     "offset": 19,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Lane maximum.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "lhs",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "rhs",
+     "register_file": "mreg",
+     "offset": 19,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VREDSUM_BF16",
+   "priority": 74,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 33554519,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Sum down columns in FP32, truncate to BF16.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VREDMIN_BF16",
+   "priority": 75,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 167772247,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Column minimum.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VREDMAX_BF16",
+   "priority": 76,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 234881111,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Column maximum.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VREDSUM_ROW_BF16",
+   "priority": 77,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 1107296343,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Pairwise FP32 sum rounded to BF16.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VREDMIN_ROW_BF16",
+   "priority": 78,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 1207959639,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Row minimum.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VREDMAX_ROW_BF16",
+   "priority": 79,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 1275068503,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Row maximum.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VMOV",
+   "priority": 80,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2147483735,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Copy every BF16 encoding.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VRECIP_BF16",
+   "priority": 81,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2181038167,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Reciprocal.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VEXP",
+   "priority": 82,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2214592599,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Exponential.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VEXP2",
+   "priority": 83,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2248147031,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Base-two exponential.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VSQUARE_BF16",
+   "priority": 84,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2348810327,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Square.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VCUBE_BF16",
+   "priority": 85,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2382364759,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Cube.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VFP8PACK",
+   "priority": 86,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2281701463,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "scale_register",
+     "offset": 13,
+     "width": 5,
+     "step": 1,
+     "unit": "e8m0_scale_register"
+    },
+    {
+     "name": "source",
+     "offset": 19,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Scale and pack BF16 to FP8.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "scale_register",
+     "register_file": "e8m0_scale_register",
+     "offset": 13,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 19,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VFP8UNPACK",
+   "priority": 87,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2315255895,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "scale_register",
+     "offset": 13,
+     "width": 5,
+     "step": 1,
+     "unit": "e8m0_scale_register"
+    },
+    {
+     "name": "source",
+     "offset": 19,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Widen and scale FP8.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "scale_register",
+     "register_file": "e8m0_scale_register",
+     "offset": 13,
+     "width": 5,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 19,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VRELU",
+   "priority": 88,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2415919191,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Clear sign-set BF16 lanes.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VSIN",
+   "priority": 89,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2449473623,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Sine.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VCOS",
+   "priority": 90,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2483028055,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Cosine.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VTANH",
+   "priority": 91,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2516582487,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Hyperbolic tangent.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VLOG2",
+   "priority": 92,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2550136919,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Base-two logarithm.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VSQRT",
+   "priority": 93,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 2583691351,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Square root.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VLI_ALL",
+   "priority": 94,
+   "encoding": "word",
+   "width": 32,
+   "mask": 57471,
+   "match": 95,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "immediate",
+     "offset": 16,
+     "width": 16,
+     "step": 1,
+     "unit": "bf16_bits"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Fill both registers.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VLI_ROW",
+   "priority": 95,
+   "encoding": "word",
+   "width": 32,
+   "mask": 57471,
+   "match": 8287,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 2,
+     "unit": "mreg"
+    },
+    {
+     "name": "immediate",
+     "offset": 16,
+     "width": 16,
+     "step": 1,
+     "unit": "bf16_bits"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Fill row zero of both registers.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 2,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VLI_COL",
+   "priority": 96,
+   "encoding": "word",
+   "width": 32,
+   "mask": 57471,
+   "match": 16479,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "immediate",
+     "offset": 16,
+     "width": 16,
+     "step": 1,
+     "unit": "bf16_bits"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Fill lane zero in each row.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VLI_ONE",
+   "priority": 97,
+   "encoding": "word",
+   "width": 32,
+   "mask": 57471,
+   "match": 24671,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "immediate",
+     "offset": 16,
+     "width": 16,
+     "step": 1,
+     "unit": "bf16_bits"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Fill lane zero in row zero.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  },
+  {
+   "id": "VTRPOSE_XLU",
+   "priority": 98,
+   "encoding": "word",
+   "width": 32,
+   "mask": 4261412991,
+   "match": 107,
+   "operands": [
+    {
+     "name": "destination",
+     "offset": 7,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    },
+    {
+     "name": "source",
+     "offset": 13,
+     "width": 6,
+     "step": 1,
+     "unit": "mreg"
+    }
+   ],
+   "operand_domains": [],
+   "effect": "Transpose an FP8 tile.",
+   "register_operands": [
+    {
+     "field": "destination",
+     "register_file": "mreg",
+     "offset": 7,
+     "width": 6,
+     "access": "write",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    },
+    {
+     "field": "source",
+     "register_file": "mreg",
+     "offset": 13,
+     "width": 6,
+     "access": "read",
+     "span": 1,
+     "hardwired_zero": false,
+     "wait_for_readers": true
+    }
+   ]
+  }
+ ],
+ "operations": {
+  "add": {
+   "mode": "ADD",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 51,
+   "shadow": []
+  },
+  "sub": {
+   "mode": "SUB",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 1073741875,
+   "shadow": []
+  },
+  "sll": {
+   "mode": "SLL",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 4147,
+   "shadow": []
+  },
+  "slt": {
+   "mode": "SLT",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 8243,
+   "shadow": []
+  },
+  "sltu": {
+   "mode": "SLTU",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 12339,
+   "shadow": []
+  },
+  "xor": {
+   "mode": "XOR",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 16435,
+   "shadow": []
+  },
+  "srl": {
+   "mode": "SRL",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 20531,
+   "shadow": []
+  },
+  "sra": {
+   "mode": "SRA",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 1073762355,
+   "shadow": []
+  },
+  "or": {
+   "mode": "OR",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 24627,
+   "shadow": []
+  },
+  "and": {
+   "mode": "AND",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ]
+   },
+   "match": 28723,
+   "shadow": []
+  },
+  "addi": {
+   "mode": "ADDI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 19,
+   "shadow": []
+  },
+  "slti": {
+   "mode": "SLTI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 8211,
+   "shadow": []
+  },
+  "sltiu": {
+   "mode": "SLTIU",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 12307,
+   "shadow": []
+  },
+  "xori": {
+   "mode": "XORI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 16403,
+   "shadow": []
+  },
+  "ori": {
+   "mode": "ORI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 24595,
+   "shadow": []
+  },
+  "andi": {
+   "mode": "ANDI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 28691,
+   "shadow": []
+  },
+  "slli": {
+   "mode": "SLLI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_shift": [
+     0,
+     31,
+     1,
+     "word",
+     "shift",
+     20
+    ]
+   },
+   "match": 4115,
+   "shadow": []
+  },
+  "srli": {
+   "mode": "SRLI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_shift": [
+     0,
+     31,
+     1,
+     "word",
+     "shift",
+     20
+    ]
+   },
+   "match": 20499,
+   "shadow": []
+  },
+  "srai": {
+   "mode": "SRAI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_shift": [
+     0,
+     31,
+     1,
+     "word",
+     "shift",
+     20
+    ]
+   },
+   "match": 1073762323,
+   "shadow": []
+  },
+  "beq": {
+   "mode": "BEQ",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_4_1": [
+     0,
+     15,
+     1,
+     "word",
+     "immediate_4_1",
+     8
+    ],
+    "word_immediate_10_5": [
+     0,
+     63,
+     1,
+     "word",
+     "immediate_10_5",
+     25
+    ],
+    "word_immediate_11": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_11",
+     7
+    ],
+    "word_immediate_12": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_12",
+     31
+    ]
+   },
+   "match": 99,
+   "shadow": []
+  },
+  "bne": {
+   "mode": "BNE",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_4_1": [
+     0,
+     15,
+     1,
+     "word",
+     "immediate_4_1",
+     8
+    ],
+    "word_immediate_10_5": [
+     0,
+     63,
+     1,
+     "word",
+     "immediate_10_5",
+     25
+    ],
+    "word_immediate_11": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_11",
+     7
+    ],
+    "word_immediate_12": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_12",
+     31
+    ]
+   },
+   "match": 4195,
+   "shadow": []
+  },
+  "blt": {
+   "mode": "BLT",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_4_1": [
+     0,
+     15,
+     1,
+     "word",
+     "immediate_4_1",
+     8
+    ],
+    "word_immediate_10_5": [
+     0,
+     63,
+     1,
+     "word",
+     "immediate_10_5",
+     25
+    ],
+    "word_immediate_11": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_11",
+     7
+    ],
+    "word_immediate_12": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_12",
+     31
+    ]
+   },
+   "match": 16483,
+   "shadow": []
+  },
+  "bge": {
+   "mode": "BGE",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_4_1": [
+     0,
+     15,
+     1,
+     "word",
+     "immediate_4_1",
+     8
+    ],
+    "word_immediate_10_5": [
+     0,
+     63,
+     1,
+     "word",
+     "immediate_10_5",
+     25
+    ],
+    "word_immediate_11": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_11",
+     7
+    ],
+    "word_immediate_12": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_12",
+     31
+    ]
+   },
+   "match": 20579,
+   "shadow": []
+  },
+  "bltu": {
+   "mode": "BLTU",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_4_1": [
+     0,
+     15,
+     1,
+     "word",
+     "immediate_4_1",
+     8
+    ],
+    "word_immediate_10_5": [
+     0,
+     63,
+     1,
+     "word",
+     "immediate_10_5",
+     25
+    ],
+    "word_immediate_11": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_11",
+     7
+    ],
+    "word_immediate_12": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_12",
+     31
+    ]
+   },
+   "match": 24675,
+   "shadow": []
+  },
+  "bgeu": {
+   "mode": "BGEU",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_4_1": [
+     0,
+     15,
+     1,
+     "word",
+     "immediate_4_1",
+     8
+    ],
+    "word_immediate_10_5": [
+     0,
+     63,
+     1,
+     "word",
+     "immediate_10_5",
+     25
+    ],
+    "word_immediate_11": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_11",
+     7
+    ],
+    "word_immediate_12": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_12",
+     31
+    ]
+   },
+   "match": 28771,
+   "shadow": []
+  },
+  "jal": {
+   "mode": "JAL",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_immediate_10_1": [
+     0,
+     1023,
+     1,
+     "word",
+     "immediate_10_1",
+     21
+    ],
+    "word_immediate_11": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_11",
+     20
+    ],
+    "word_immediate_19_12": [
+     0,
+     255,
+     1,
+     "word",
+     "immediate_19_12",
+     12
+    ],
+    "word_immediate_20": [
+     0,
+     1,
+     1,
+     "word",
+     "immediate_20",
+     31
+    ]
+   },
+   "match": 111,
+   "shadow": []
+  },
+  "jalr": {
+   "mode": "JALR",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 103,
+   "shadow": []
+  },
+  "delay": {
+   "mode": "DELAY",
+   "payload": null,
+   "attributes": {
+    "word_cycles": [
+     0,
+     4095,
+     1,
+     "word",
+     "cycles",
+     20
+    ]
+   },
+   "match": 4199,
+   "shadow": []
+  },
+  "lui": {
+   "mode": "LUI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_upper_immediate": [
+     0,
+     1048575,
+     1,
+     "word",
+     "upper_immediate",
+     12
+    ]
+   },
+   "match": 55,
+   "shadow": []
+  },
+  "auipc": {
+   "mode": "AUIPC",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_upper_immediate": [
+     0,
+     1048575,
+     1,
+     "word",
+     "upper_immediate",
+     12
+    ]
+   },
+   "match": 23,
+   "shadow": []
+  },
+  "csrrw": {
+   "mode": "CSRRW",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_csr": [
+     0,
+     4095,
+     1,
+     "word",
+     "csr",
+     20
+    ]
+   },
+   "match": 4211,
+   "shadow": []
+  },
+  "csrrs": {
+   "mode": "CSRRS",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_csr": [
+     0,
+     4095,
+     1,
+     "word",
+     "csr",
+     20
+    ]
+   },
+   "match": 8307,
+   "shadow": []
+  },
+  "csrrc": {
+   "mode": "CSRRC",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_csr": [
+     0,
+     4095,
+     1,
+     "word",
+     "csr",
+     20
+    ]
+   },
+   "match": 12403,
+   "shadow": []
+  },
+  "csrrwi": {
+   "mode": "CSRRWI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_immediate": [
+     0,
+     31,
+     1,
+     "word",
+     "immediate",
+     15
+    ],
+    "word_csr": [
+     0,
+     4095,
+     1,
+     "word",
+     "csr",
+     20
+    ]
+   },
+   "match": 20595,
+   "shadow": []
+  },
+  "csrrsi": {
+   "mode": "CSRRSI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_immediate": [
+     0,
+     31,
+     1,
+     "word",
+     "immediate",
+     15
+    ],
+    "word_csr": [
+     0,
+     4095,
+     1,
+     "word",
+     "csr",
+     20
+    ]
+   },
+   "match": 24691,
+   "shadow": []
+  },
+  "csrrci": {
+   "mode": "CSRRCI",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_immediate": [
+     0,
+     31,
+     1,
+     "word",
+     "immediate",
+     15
+    ],
+    "word_csr": [
+     0,
+     4095,
+     1,
+     "word",
+     "csr",
+     20
+    ]
+   },
+   "match": 28787,
+   "shadow": []
+  },
+  "ecall": {
+   "mode": "ECALL",
+   "payload": null,
+   "attributes": {},
+   "match": 115,
+   "shadow": []
+  },
+  "ebreak": {
+   "mode": "EBREAK",
+   "payload": null,
+   "attributes": {},
+   "match": 1048691,
+   "shadow": []
+  },
+  "fence": {
+   "mode": "FENCE",
+   "payload": null,
+   "attributes": {},
+   "match": 15,
+   "shadow": []
+  },
+  "lb": {
+   "mode": "LB",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 3,
+   "shadow": []
+  },
+  "lh": {
+   "mode": "LH",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 4099,
+   "shadow": []
+  },
+  "lw": {
+   "mode": "LW",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 8195,
+   "shadow": []
+  },
+  "lbu": {
+   "mode": "LBU",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 16387,
+   "shadow": []
+  },
+  "lhu": {
+   "mode": "LHU",
+   "payload": null,
+   "attributes": {
+    "word_rd": [
+     0,
+     31,
+     1,
+     "word",
+     "rd",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 20483,
+   "shadow": []
+  },
+  "seld": {
+   "mode": "SELD",
+   "payload": null,
+   "attributes": {
+    "word_scale_register": [
+     0,
+     31,
+     1,
+     "word",
+     "scale_register",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 24579,
+   "shadow": []
+  },
+  "seli": {
+   "mode": "SELI",
+   "payload": null,
+   "attributes": {
+    "word_scale_register": [
+     0,
+     31,
+     1,
+     "word",
+     "scale_register",
+     7
+    ],
+    "word_scale_bits": [
+     0,
+     255,
+     1,
+     "word",
+     "scale_bits",
+     20
+    ]
+   },
+   "match": 28675,
+   "shadow": []
+  },
+  "sb": {
+   "mode": "SB",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_low": [
+     0,
+     31,
+     1,
+     "word",
+     "immediate_low",
+     7
+    ],
+    "word_immediate_high": [
+     0,
+     127,
+     1,
+     "word",
+     "immediate_high",
+     25
+    ]
+   },
+   "match": 35,
+   "shadow": []
+  },
+  "sh": {
+   "mode": "SH",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_low": [
+     0,
+     31,
+     1,
+     "word",
+     "immediate_low",
+     7
+    ],
+    "word_immediate_high": [
+     0,
+     127,
+     1,
+     "word",
+     "immediate_high",
+     25
+    ]
+   },
+   "match": 4131,
+   "shadow": []
+  },
+  "sw": {
+   "mode": "SW",
+   "payload": null,
+   "attributes": {
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_rs2": [
+     0,
+     31,
+     1,
+     "word",
+     "rs2",
+     20
+    ],
+    "word_immediate_low": [
+     0,
+     31,
+     1,
+     "word",
+     "immediate_low",
+     7
+    ],
+    "word_immediate_high": [
+     0,
+     127,
+     1,
+     "word",
+     "immediate_high",
+     25
+    ]
+   },
+   "match": 8227,
+   "shadow": []
+  },
+  "vload": {
+   "mode": "VLOAD",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 7,
+   "shadow": []
+  },
+  "vstore": {
+   "mode": "VSTORE",
+   "payload": null,
+   "attributes": {
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     7
+    ],
+    "word_rs1": [
+     0,
+     31,
+     1,
+     "word",
+     "rs1",
+     15
+    ],
+    "word_immediate": [
+     0,
+     4095,
+     1,
+     "word",
+     "immediate",
+     20
+    ]
+   },
+   "match": 8199,
+   "shadow": []
+  },
+  "dma_load_any": {
+   "mode": "DMA_LOAD_ANY",
+   "payload": null,
+   "attributes": {
+    "word_local_address_register": [
+     0,
+     31,
+     1,
+     "word",
+     "local_address_register",
+     7
+    ],
+    "word_channel": [
+     0,
+     7,
+     1,
+     "word",
+     "channel",
+     12
+    ],
+    "word_host_address_register": [
+     0,
+     31,
+     1,
+     "word",
+     "host_address_register",
+     15
+    ],
+    "word_size_register": [
+     0,
+     31,
+     1,
+     "word",
+     "size_register",
+     20
+    ]
+   },
+   "match": 123,
+   "shadow": []
+  },
+  "dma_store_any": {
+   "mode": "DMA_STORE_ANY",
+   "payload": null,
+   "attributes": {
+    "word_host_address_register": [
+     0,
+     31,
+     1,
+     "word",
+     "host_address_register",
+     7
+    ],
+    "word_channel": [
+     0,
+     7,
+     1,
+     "word",
+     "channel",
+     12
+    ],
+    "word_local_address_register": [
+     0,
+     31,
+     1,
+     "word",
+     "local_address_register",
+     15
+    ],
+    "word_size_register": [
+     0,
+     31,
+     1,
+     "word",
+     "size_register",
+     20
+    ]
+   },
+   "match": 33554555,
+   "shadow": []
+  },
+  "dma_config_any": {
+   "mode": "DMA_CONFIG_ANY",
+   "payload": null,
+   "attributes": {
+    "word_channel": [
+     0,
+     7,
+     1,
+     "word",
+     "channel",
+     12
+    ],
+    "word_host_base_register": [
+     0,
+     31,
+     1,
+     "word",
+     "host_base_register",
+     15
+    ]
+   },
+   "match": 127,
+   "shadow": []
+  },
+  "dma_wait_any": {
+   "mode": "DMA_WAIT_ANY",
+   "payload": null,
+   "attributes": {
+    "word_channel": [
+     0,
+     7,
+     1,
+     "word",
+     "channel",
+     12
+    ]
+   },
+   "match": 33554559,
+   "shadow": []
+  },
+  "vmatpush_w_mxu0": {
+   "mode": "VMATPUSH_W_MXU0",
+   "payload": null,
+   "attributes": {
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     13
+    ],
+    "word_weight_slot": [
+     0,
+     1,
+     1,
+     "word",
+     "weight_slot",
+     7
+    ]
+   },
+   "match": 119,
+   "shadow": []
+  },
+  "vmatpush_afp8_mxu0": {
+   "mode": "VMATPUSH_AFP8_MXU0",
+   "payload": null,
+   "attributes": {
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ]
+   },
+   "match": 67108983,
+   "shadow": []
+  },
+  "vmatpush_abf16_mxu0": {
+   "mode": "VMATPUSH_ABF16_MXU0",
+   "payload": null,
+   "attributes": {
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ]
+   },
+   "match": 134217847,
+   "shadow": []
+  },
+  "vmatpop_fp8_mxu0": {
+   "mode": "VMATPOP_FP8_MXU0",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_scale_register": [
+     0,
+     31,
+     1,
+     "word",
+     "scale_register",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     19
+    ]
+   },
+   "match": 201326711,
+   "shadow": []
+  },
+  "vmatpop_bf16_mxu0": {
+   "mode": "VMATPOP_BF16_MXU0",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     19
+    ]
+   },
+   "match": 268435575,
+   "shadow": []
+  },
+  "vmatmul_mxu0": {
+   "mode": "VMATMUL_MXU0",
+   "payload": null,
+   "attributes": {
+    "word_activation": [
+     0,
+     63,
+     1,
+     "word",
+     "activation",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ],
+    "word_weight_slot": [
+     0,
+     1,
+     1,
+     "word",
+     "weight_slot",
+     19
+    ]
+   },
+   "match": 335544439,
+   "shadow": []
+  },
+  "vmatmul_acc_mxu0": {
+   "mode": "VMATMUL_ACC_MXU0",
+   "payload": null,
+   "attributes": {
+    "word_activation": [
+     0,
+     63,
+     1,
+     "word",
+     "activation",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ],
+    "word_weight_slot": [
+     0,
+     1,
+     1,
+     "word",
+     "weight_slot",
+     19
+    ]
+   },
+   "match": 402653303,
+   "shadow": []
+  },
+  "vmatpush_w_mxu1": {
+   "mode": "VMATPUSH_W_MXU1",
+   "payload": null,
+   "attributes": {
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     13
+    ],
+    "word_weight_slot": [
+     0,
+     1,
+     1,
+     "word",
+     "weight_slot",
+     7
+    ]
+   },
+   "match": 33554551,
+   "shadow": []
+  },
+  "vmatpush_afp8_mxu1": {
+   "mode": "VMATPUSH_AFP8_MXU1",
+   "payload": null,
+   "attributes": {
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ]
+   },
+   "match": 100663415,
+   "shadow": []
+  },
+  "vmatpush_abf16_mxu1": {
+   "mode": "VMATPUSH_ABF16_MXU1",
+   "payload": null,
+   "attributes": {
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ]
+   },
+   "match": 167772279,
+   "shadow": []
+  },
+  "vmatpop_fp8_mxu1": {
+   "mode": "VMATPOP_FP8_MXU1",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_scale_register": [
+     0,
+     31,
+     1,
+     "word",
+     "scale_register",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     19
+    ]
+   },
+   "match": 234881143,
+   "shadow": []
+  },
+  "vmatpop_bf16_mxu1": {
+   "mode": "VMATPOP_BF16_MXU1",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     19
+    ]
+   },
+   "match": 301990007,
+   "shadow": []
+  },
+  "vmatmul_mxu1": {
+   "mode": "VMATMUL_MXU1",
+   "payload": null,
+   "attributes": {
+    "word_activation": [
+     0,
+     63,
+     1,
+     "word",
+     "activation",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ],
+    "word_weight_slot": [
+     0,
+     1,
+     1,
+     "word",
+     "weight_slot",
+     19
+    ]
+   },
+   "match": 369098871,
+   "shadow": []
+  },
+  "vmatmul_acc_mxu1": {
+   "mode": "VMATMUL_ACC_MXU1",
+   "payload": null,
+   "attributes": {
+    "word_activation": [
+     0,
+     63,
+     1,
+     "word",
+     "activation",
+     13
+    ],
+    "word_accumulator": [
+     0,
+     1,
+     1,
+     "word",
+     "accumulator",
+     7
+    ],
+    "word_weight_slot": [
+     0,
+     1,
+     1,
+     "word",
+     "weight_slot",
+     19
+    ]
+   },
+   "match": 436207735,
+   "shadow": []
+  },
+  "vadd_bf16": {
+   "mode": "VADD_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_lhs": [
+     0,
+     63,
+     2,
+     "word",
+     "lhs",
+     13
+    ],
+    "word_rhs": [
+     0,
+     63,
+     2,
+     "word",
+     "rhs",
+     19
+    ]
+   },
+   "match": 87,
+   "shadow": []
+  },
+  "vsub_bf16": {
+   "mode": "VSUB_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_lhs": [
+     0,
+     63,
+     2,
+     "word",
+     "lhs",
+     13
+    ],
+    "word_rhs": [
+     0,
+     63,
+     2,
+     "word",
+     "rhs",
+     19
+    ]
+   },
+   "match": 67108951,
+   "shadow": []
+  },
+  "vmul_bf16": {
+   "mode": "VMUL_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_lhs": [
+     0,
+     63,
+     2,
+     "word",
+     "lhs",
+     13
+    ],
+    "word_rhs": [
+     0,
+     63,
+     2,
+     "word",
+     "rhs",
+     19
+    ]
+   },
+   "match": 100663383,
+   "shadow": []
+  },
+  "vmin_bf16": {
+   "mode": "VMIN_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_lhs": [
+     0,
+     63,
+     2,
+     "word",
+     "lhs",
+     13
+    ],
+    "word_rhs": [
+     0,
+     63,
+     2,
+     "word",
+     "rhs",
+     19
+    ]
+   },
+   "match": 134217815,
+   "shadow": []
+  },
+  "vmax_bf16": {
+   "mode": "VMAX_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_lhs": [
+     0,
+     63,
+     2,
+     "word",
+     "lhs",
+     13
+    ],
+    "word_rhs": [
+     0,
+     63,
+     2,
+     "word",
+     "rhs",
+     19
+    ]
+   },
+   "match": 201326679,
+   "shadow": []
+  },
+  "vredsum_bf16": {
+   "mode": "VREDSUM_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 33554519,
+   "shadow": []
+  },
+  "vredmin_bf16": {
+   "mode": "VREDMIN_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 167772247,
+   "shadow": []
+  },
+  "vredmax_bf16": {
+   "mode": "VREDMAX_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 234881111,
+   "shadow": []
+  },
+  "vredsum_row_bf16": {
+   "mode": "VREDSUM_ROW_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 1107296343,
+   "shadow": []
+  },
+  "vredmin_row_bf16": {
+   "mode": "VREDMIN_ROW_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 1207959639,
+   "shadow": []
+  },
+  "vredmax_row_bf16": {
+   "mode": "VREDMAX_ROW_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 1275068503,
+   "shadow": []
+  },
+  "vmov": {
+   "mode": "VMOV",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2147483735,
+   "shadow": []
+  },
+  "vrecip_bf16": {
+   "mode": "VRECIP_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2181038167,
+   "shadow": []
+  },
+  "vexp": {
+   "mode": "VEXP",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2214592599,
+   "shadow": []
+  },
+  "vexp2": {
+   "mode": "VEXP2",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2248147031,
+   "shadow": []
+  },
+  "vsquare_bf16": {
+   "mode": "VSQUARE_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2348810327,
+   "shadow": []
+  },
+  "vcube_bf16": {
+   "mode": "VCUBE_BF16",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2382364759,
+   "shadow": []
+  },
+  "vfp8pack": {
+   "mode": "VFP8PACK",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_scale_register": [
+     0,
+     31,
+     1,
+     "word",
+     "scale_register",
+     13
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     19
+    ]
+   },
+   "match": 2281701463,
+   "shadow": []
+  },
+  "vfp8unpack": {
+   "mode": "VFP8UNPACK",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_scale_register": [
+     0,
+     31,
+     1,
+     "word",
+     "scale_register",
+     13
+    ],
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     19
+    ]
+   },
+   "match": 2315255895,
+   "shadow": []
+  },
+  "vrelu": {
+   "mode": "VRELU",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2415919191,
+   "shadow": []
+  },
+  "vsin": {
+   "mode": "VSIN",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2449473623,
+   "shadow": []
+  },
+  "vcos": {
+   "mode": "VCOS",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2483028055,
+   "shadow": []
+  },
+  "vtanh": {
+   "mode": "VTANH",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2516582487,
+   "shadow": []
+  },
+  "vlog2": {
+   "mode": "VLOG2",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2550136919,
+   "shadow": []
+  },
+  "vsqrt": {
+   "mode": "VSQRT",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     2,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 2583691351,
+   "shadow": []
+  },
+  "vli_all": {
+   "mode": "VLI_ALL",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_immediate": [
+     0,
+     65535,
+     1,
+     "word",
+     "immediate",
+     16
+    ]
+   },
+   "match": 95,
+   "shadow": []
+  },
+  "vli_row": {
+   "mode": "VLI_ROW",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     2,
+     "word",
+     "destination",
+     7
+    ],
+    "word_immediate": [
+     0,
+     65535,
+     1,
+     "word",
+     "immediate",
+     16
+    ]
+   },
+   "match": 8287,
+   "shadow": []
+  },
+  "vli_col": {
+   "mode": "VLI_COL",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_immediate": [
+     0,
+     65535,
+     1,
+     "word",
+     "immediate",
+     16
+    ]
+   },
+   "match": 16479,
+   "shadow": []
+  },
+  "vli_one": {
+   "mode": "VLI_ONE",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_immediate": [
+     0,
+     65535,
+     1,
+     "word",
+     "immediate",
+     16
+    ]
+   },
+   "match": 24671,
+   "shadow": []
+  },
+  "vtrpose_xlu": {
+   "mode": "VTRPOSE_XLU",
+   "payload": null,
+   "attributes": {
+    "word_destination": [
+     0,
+     63,
+     1,
+     "word",
+     "destination",
+     7
+    ],
+    "word_source": [
+     0,
+     63,
+     1,
+     "word",
+     "source",
+     13
+    ]
+   },
+   "match": 107,
+   "shadow": []
+  }
+ },
+ "delay_slots": 1,
+ "stream_rules": {
+  "ADD": {
+   "align": {}
+  },
+  "SUB": {
+   "align": {}
+  },
+  "SLL": {
+   "align": {}
+  },
+  "SLT": {
+   "align": {}
+  },
+  "SLTU": {
+   "align": {}
+  },
+  "XOR": {
+   "align": {}
+  },
+  "SRL": {
+   "align": {}
+  },
+  "SRA": {
+   "align": {}
+  },
+  "OR": {
+   "align": {}
+  },
+  "AND": {
+   "align": {}
+  },
+  "ADDI": {
+   "align": {}
+  },
+  "SLTI": {
+   "align": {}
+  },
+  "SLTIU": {
+   "align": {}
+  },
+  "XORI": {
+   "align": {}
+  },
+  "ORI": {
+   "align": {}
+  },
+  "ANDI": {
+   "align": {}
+  },
+  "SLLI": {
+   "align": {}
+  },
+  "SRLI": {
+   "align": {}
+  },
+  "SRAI": {
+   "align": {}
+  },
+  "BEQ": {
+   "redirect": true,
+   "align": {}
+  },
+  "BNE": {
+   "redirect": true,
+   "align": {}
+  },
+  "BLT": {
+   "redirect": true,
+   "align": {}
+  },
+  "BGE": {
+   "redirect": true,
+   "align": {}
+  },
+  "BLTU": {
+   "redirect": true,
+   "align": {}
+  },
+  "BGEU": {
+   "redirect": true,
+   "align": {}
+  },
+  "JAL": {
+   "redirect": true,
+   "align": {}
+  },
+  "JALR": {
+   "redirect": true,
+   "align": {}
+  },
+  "DELAY": {
+   "align": {}
+  },
+  "LUI": {
+   "align": {}
+  },
+  "AUIPC": {
+   "align": {}
+  },
+  "CSRRW": {
+   "align": {},
+   "access": {
+    "field": "word_csr",
+    "writable": [
+     3072,
+     3073,
+     3088,
+     3089
+    ],
+    "read_only": [
+     3074,
+     3075
+    ],
+    "source": null
+   }
+  },
+  "CSRRS": {
+   "align": {},
+   "access": {
+    "field": "word_csr",
+    "writable": [
+     3072,
+     3073,
+     3088,
+     3089
+    ],
+    "read_only": [
+     3074,
+     3075
+    ],
+    "source": "word_rs1"
+   }
+  },
+  "CSRRC": {
+   "align": {},
+   "access": {
+    "field": "word_csr",
+    "writable": [
+     3072,
+     3073,
+     3088,
+     3089
+    ],
+    "read_only": [
+     3074,
+     3075
+    ],
+    "source": "word_rs1"
+   }
+  },
+  "CSRRWI": {
+   "align": {},
+   "access": {
+    "field": "word_csr",
+    "writable": [
+     3072,
+     3073,
+     3088,
+     3089
+    ],
+    "read_only": [
+     3074,
+     3075
+    ],
+    "source": null
+   }
+  },
+  "CSRRSI": {
+   "align": {},
+   "access": {
+    "field": "word_csr",
+    "writable": [
+     3072,
+     3073,
+     3088,
+     3089
+    ],
+    "read_only": [
+     3074,
+     3075
+    ],
+    "source": "word_immediate"
+   }
+  },
+  "CSRRCI": {
+   "align": {},
+   "access": {
+    "field": "word_csr",
+    "writable": [
+     3072,
+     3073,
+     3088,
+     3089
+    ],
+    "read_only": [
+     3074,
+     3075
+    ],
+    "source": "word_immediate"
+   }
+  },
+  "ECALL": {
+   "align": {}
+  },
+  "EBREAK": {
+   "align": {}
+  },
+  "FENCE": {
+   "align": {}
+  },
+  "LB": {
+   "align": {}
+  },
+  "LH": {
+   "align": {}
+  },
+  "LW": {
+   "align": {}
+  },
+  "LBU": {
+   "align": {}
+  },
+  "LHU": {
+   "align": {}
+  },
+  "SELD": {
+   "align": {}
+  },
+  "SELI": {
+   "align": {}
+  },
+  "SB": {
+   "align": {}
+  },
+  "SH": {
+   "align": {}
+  },
+  "SW": {
+   "align": {}
+  },
+  "VLOAD": {
+   "align": {}
+  },
+  "VSTORE": {
+   "align": {}
+  },
+  "DMA_LOAD_ANY": {
+   "align": {}
+  },
+  "DMA_STORE_ANY": {
+   "align": {}
+  },
+  "DMA_CONFIG_ANY": {
+   "align": {}
+  },
+  "DMA_WAIT_ANY": {
+   "align": {}
+  },
+  "VMATPUSH_W_MXU0": {
+   "align": {}
+  },
+  "VMATPUSH_AFP8_MXU0": {
+   "align": {}
+  },
+  "VMATPUSH_ABF16_MXU0": {
+   "align": {
+    "word_source": 2
+   }
+  },
+  "VMATPOP_FP8_MXU0": {
+   "align": {}
+  },
+  "VMATPOP_BF16_MXU0": {
+   "align": {
+    "word_destination": 2
+   }
+  },
+  "VMATMUL_MXU0": {
+   "align": {}
+  },
+  "VMATMUL_ACC_MXU0": {
+   "align": {}
+  },
+  "VMATPUSH_W_MXU1": {
+   "align": {}
+  },
+  "VMATPUSH_AFP8_MXU1": {
+   "align": {}
+  },
+  "VMATPUSH_ABF16_MXU1": {
+   "align": {
+    "word_source": 2
+   }
+  },
+  "VMATPOP_FP8_MXU1": {
+   "align": {}
+  },
+  "VMATPOP_BF16_MXU1": {
+   "align": {
+    "word_destination": 2
+   }
+  },
+  "VMATMUL_MXU1": {
+   "align": {}
+  },
+  "VMATMUL_ACC_MXU1": {
+   "align": {}
+  },
+  "VADD_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_lhs": 2,
+    "word_rhs": 2
+   }
+  },
+  "VSUB_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_lhs": 2,
+    "word_rhs": 2
+   }
+  },
+  "VMUL_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_lhs": 2,
+    "word_rhs": 2
+   }
+  },
+  "VMIN_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_lhs": 2,
+    "word_rhs": 2
+   }
+  },
+  "VMAX_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_lhs": 2,
+    "word_rhs": 2
+   }
+  },
+  "VREDSUM_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VREDMIN_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VREDMAX_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VREDSUM_ROW_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VREDMIN_ROW_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VREDMAX_ROW_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VMOV": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VRECIP_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VEXP": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VEXP2": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VSQUARE_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VCUBE_BF16": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VFP8PACK": {
+   "align": {
+    "word_source": 2
+   }
+  },
+  "VFP8UNPACK": {
+   "align": {
+    "word_destination": 2
+   }
+  },
+  "VRELU": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VSIN": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VCOS": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VTANH": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VLOG2": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VSQRT": {
+   "align": {
+    "word_destination": 2,
+    "word_source": 2
+   }
+  },
+  "VLI_ALL": {
+   "align": {
+    "word_destination": 2
+   }
+  },
+  "VLI_ROW": {
+   "align": {
+    "word_destination": 2
+   }
+  },
+  "VLI_COL": {
+   "align": {}
+  },
+  "VLI_ONE": {
+   "align": {}
+  },
+  "VTRPOSE_XLU": {
+   "align": {}
+  }
+ }
+}

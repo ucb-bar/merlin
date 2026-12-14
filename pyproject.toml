@@ -1,0 +1,22 @@
+[project]
+name = "atlas-mlir"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["xdsl"]
+
+[tool.setuptools]
+packages = ["atlas_mlir", "atlas_mlir.dialect", "atlas_mlir.conversion", "atlas_mlir.global_opt", "atlas_mlir.dialect.tile", "atlas_mlir.dialect.isa", "atlas_mlir.conversion.input_to_tile", "atlas_mlir.conversion.tile_to_isa", "atlas_mlir.global_opt.passes"]
+
+[tool.setuptools.package-dir]
+"atlas_mlir" = "tools/package"
+"atlas_mlir.dialect" = "dialect"
+"atlas_mlir.conversion" = "conversion"
+"atlas_mlir.global_opt" = "global-opt"
+"atlas_mlir.dialect.tile" = "dialect/tile"
+"atlas_mlir.dialect.isa" = "dialect/isa"
+"atlas_mlir.conversion.input_to_tile" = "conversion/input_to_tile"
+"atlas_mlir.conversion.tile_to_isa" = "conversion/tile_to_isa"
+"atlas_mlir.global_opt.passes" = "global-opt/passes"
+
+[tool.setuptools.package-data]
+"atlas_mlir.dialect.isa" = ["machine.json"]

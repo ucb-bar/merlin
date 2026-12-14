@@ -1,0 +1,7 @@
+{
+  "schema": "merlin.oot.derived_quantization.v1",
+  "design_sha256": "33ed591bd8b4ad4e931466d9fda27153c4da77b1759851d80384db7187136e04",
+  "contracts": {
+    "7faba1f75367fff326aa53cb7b8ea04b7cde43f8ad1e5ed91fee94c324738b81": "mxu0_matmul / f8E4M3FN / per_step"
+  }
+}
