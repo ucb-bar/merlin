@@ -523,7 +523,7 @@ def archive_one(design: str, name: str, run: str | None = None, *, dry_run: bool
     if result.problems or dry_run:
         return result
     archive_dir.mkdir(parents=True, exist_ok=True)
-    partial = archive_dir / f".{result.archive}.part-{os.getpid()}"
+    partial = archive_dir / f".{final.stem}.part-{os.getpid()}{final.suffix}"
     arcroot = source.relative_to(paths.out_dir().absolute()).as_posix()
     try:
         expected = _pack(source, arcroot, partial)

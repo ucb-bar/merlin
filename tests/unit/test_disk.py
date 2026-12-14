@@ -24,6 +24,8 @@ def test_compress_replaces_the_file_and_reads_back_transparently(tmp_path):
     assert not log.exists() and target.name == "events.raw.jsonl" + disk.suffix()
     assert before == 11 * 5000 and after < before // 10
     assert disk.resolve(log) == target and disk.read_text(log) == '{"seq": 1}\n' * 5000
+    if target.suffix == ".zst":
+        assert target.read_bytes().startswith(bytes.fromhex("28b52ffd"))
 
 
 def test_compressing_again_appends_so_a_resumed_run_loses_nothing(tmp_path):
@@ -41,6 +43,17 @@ def test_a_gzip_file_reads_back_on_any_interpreter(tmp_path):
     assert disk.read_text(tmp_path / "x.log") == "hello\n"
     (tmp_path / "plain.log").write_text("plain\n")
     assert disk.read_text(tmp_path / "plain.log") == "plain\n"
+
+
+def test_legacy_zst_named_gzip_log_can_be_read_and_appended(tmp_path, monkeypatch):
+    log = tmp_path / "events.jsonl"
+    target = log.with_suffix(".jsonl.zst")
+    target.write_bytes(gzip.compress(b"first\n"))
+    monkeypatch.setattr(disk, "suffix", lambda: ".zst")
+    assert disk.read_text(log) == "first\n"
+    log.write_text("second\n")
+    disk.compress(log)
+    assert gzip.decompress(target.read_bytes()) == b"first\nsecond\n"
 
 
 def test_finish_run_compresses_large_logs_only(tmp_path):

@@ -96,8 +96,18 @@ def suffix() -> str:
     return ".zst" if _zstd() is not None else ".gz"
 
 
+def _encoding(path: Path) -> str:
+    # Older writers left the codec suffix off the staging path and wrote gzip under .zst.
+    if path.suffix == ".zst" and path.is_file():
+        with path.open("rb") as stream:
+            if stream.read(2) == b"\x1f\x8b":
+                return ".gz"
+    return path.suffix
+
+
 def _open_compressed(path: Path, mode: str) -> IO:
-    if path.suffix == ".zst":
+    encoding = _encoding(path) if mode.startswith("r") else path.suffix
+    if encoding == ".zst":
         zstd = _zstd()
         if zstd is None:
             raise RuntimeError(f"{path} is zstd-compressed and this Python has no zstd (install zstandard)")
@@ -118,7 +128,7 @@ def compress(path: Path) -> tuple[Path, int, int]:
     """
     target = path.with_name(path.name + suffix())
     before = path.stat().st_size
-    partial = target.with_name(f".{target.name}.part-{os.getpid()}")
+    partial = target.with_name(f".{target.stem}.part-{os.getpid()}{_encoding(target)}")
     with path.open("rb") as src, _open_compressed(partial, "wb") as dst:
         shutil.copyfileobj(src, dst, _CHUNK)
     if target.exists():

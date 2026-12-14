@@ -152,6 +152,8 @@ def test_archive_verifies_then_leaves_a_stub_and_restore_brings_it_back(root, ca
     assert main(["out", "archive", "gemmini/raw-matmul"]) == 0
     archive = root / "archive" / out.archive_name("gemmini", "raw-matmul")
     assert archive.is_file() and sorted(p.name for p in exp.iterdir()) == ["ARCHIVED.json"]
+    if archive.suffix == ".zst":
+        assert archive.read_bytes().startswith(bytes.fromhex("28b52ffd"))
     stub = json.loads((exp / "ARCHIVED.json").read_text())
     [row] = out.archive_rows()
     assert row["sha256"] == stub["sha256"] and row["source"] == "experiments/gemmini/raw-matmul"
