@@ -73,6 +73,7 @@ def _products(block, design, *, placed):
 
 def _schedule_commands(text, design, tile, parameter_count):
     """Check the actual control fields before projecting commands into Lean's state model."""
+    _check_straight_line(text, "func.func", "ISA")
     module = ir.parse(text, dialects=(llvm.LLVM,))
     block = _block(module, func.FuncOp, func.ReturnOp)
     if list(block.arg_types) != [llvm.LLVMPointerType()] * parameter_count or block.last_op.operands:
@@ -150,7 +151,21 @@ def _schedule_commands(text, design, tile, parameter_count):
     return commands, [("start",), *steps], {catalog[name]["mode"] for name in operations_seen if name != "fence"}
 
 
+def _check_straight_line(text, function, level):
+    # Check the structural scope before interpreting dialect properties. In
+    # particular, globals and control flow are outside this proof regardless
+    # of the LLVM dialect version that printed them.
+    # Upstream generic IR can carry properties unknown to the local xDSL
+    # definitions. Custom syntax still needs the registered LLVM dialect.
+    structure = ir.parse(text, dialects=() if '"llvm.func"' in text else (llvm.LLVM,))
+    functions = list(structure.ops)
+    if (len(functions) != 1 or ir.op_name(functions[0]) != function
+            or len(functions[0].regions) != 1 or len(functions[0].regions[0].blocks) != 1):
+        raise ValueError(f"raw DIM16 proof requires one straight-line {level} forward function")
+
+
 def _llvm_commands(text, parameters):
+    _check_straight_line(text, "llvm.func", "LLVM")
     block = _block(ir.parse(text, dialects=(llvm.LLVM,)), llvm.FuncOp, llvm.ReturnOp)
     if list(block.arg_types) != [llvm.LLVMPointerType()] * parameters or block.last_op.operands:
         raise ValueError("LLVM pointer ABI differs from the interface")
