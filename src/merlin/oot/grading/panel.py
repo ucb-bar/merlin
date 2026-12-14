@@ -319,11 +319,13 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     interface = compiled / "input.interface.mlir"
                     params = run.signature(interface.read_text())
                     record = json.loads((compiled / "compile.json").read_text())
-                    layouts = json.loads((compiled / "input.lowering.json").read_text())["normalized"]["weight_layouts"]
+                    lowering = json.loads((compiled / "input.lowering.json").read_text())
+                    layouts = [WeightLayout.from_record(row) for row in lowering["normalized"]["weight_layouts"]]
+                    bound = bind_layouts(layouts, arguments)
                     weight = shared_weight_argument(program.text)
                     artifact, libraries = run._grading_artifact(compiled, record, len(params), selected_tools, candidate)
                     result.profile["command_trace"] = count_weight_commands(
-                        selected_tools, artifact, dest, params, bind_layouts([WeightLayout(**r) for r in layouts], arguments),
+                        selected_tools, artifact, dest, params, bound,
                         None, libraries=libraries, timeout=timeout_s, weight_arguments=(weight,),
                         load_instructions=move_instructions)
                 except (OSError, ValueError, RuntimeError) as exc:

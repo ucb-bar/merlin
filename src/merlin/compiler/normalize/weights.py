@@ -29,6 +29,11 @@ class WeightLayout:
     stored_shape: tuple[int, ...]
     bound_shape: tuple[int, ...]
 
+    @classmethod
+    def from_record(cls, record: dict[str, Any]) -> WeightLayout:
+        return cls(record["argument"], record["name"], tuple(record["permutation"]),
+                   tuple(record["stored_shape"]), tuple(record["bound_shape"]))
+
     def record(self) -> dict[str, Any]:
         return {"argument": self.argument, "name": self.name, "permutation": list(self.permutation),
                 "stored_shape": list(self.stored_shape), "bound_shape": list(self.bound_shape)}

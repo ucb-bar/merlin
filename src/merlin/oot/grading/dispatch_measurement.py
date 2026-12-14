@@ -81,16 +81,7 @@ def measure(request):
     if sha256_file(admitted.path / "bundle.json") != request["bundle_sha256"]:
         raise ValueError("trial bundle differs from the pinned capture")
     captured = load_program(admitted.path, request["program"], io_only=True)
-    layouts = [
-        WeightLayout(
-            row["argument"],
-            row["name"],
-            tuple(row["permutation"]),
-            tuple(row["stored_shape"]),
-            tuple(row["bound_shape"]),
-        )
-        for row in request["normalized"]["weight_layouts"]
-    ]
+    layouts = [WeightLayout.from_record(row) for row in request["normalized"]["weight_layouts"]]
     arrays = bind_layouts(layouts, captured.arguments)
     source = Path(request["interface"] if manifest.input == IFACE else request["prepared"])
     hash_key = "interface_sha256" if manifest.input == IFACE else "prepared_sha256"
