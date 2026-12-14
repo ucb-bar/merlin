@@ -312,7 +312,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     result.passed, result.detail = False, "the panel requires a device dispatch"
             if result.passed and require_weight_reuse:
                 from merlin.compiler.normalize import WeightLayout, bind_layouts
-                from merlin.oot.grading.dispatch_measurement import count_weight_commands
+                from merlin.oot.grading.dispatch_measurement import count_weight_commands, shared_weight_argument
 
                 try:
                     compiled = dest / "compile"
@@ -320,14 +320,13 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     params = run.signature(interface.read_text())
                     record = json.loads((compiled / "compile.json").read_text())
                     layouts = json.loads((compiled / "input.lowering.json").read_text())["normalized"]["weight_layouts"]
-                    weight = next(i for i, arg in enumerate(program.captured.program.arguments)
-                                  if arg.name == "weight")
+                    weight = shared_weight_argument(program.text)
                     artifact, libraries = run._grading_artifact(compiled, record, len(params), selected_tools, candidate)
                     result.profile["command_trace"] = count_weight_commands(
                         selected_tools, artifact, dest, params, bind_layouts([WeightLayout(**r) for r in layouts], arguments),
                         None, libraries=libraries, timeout=timeout_s, weight_arguments=(weight,),
                         load_instructions=move_instructions)
-                except (OSError, ValueError, StopIteration, RuntimeError) as exc:
+                except (OSError, ValueError, RuntimeError) as exc:
                     result.profile["command_trace_error"] = str(exc)
             result.program = name
             if session:

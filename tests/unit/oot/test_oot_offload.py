@@ -63,8 +63,10 @@ def test_the_cli_registers_offload(capsys):
 
 
 def test_every_arm_of_the_compiler_experiment_is_gated_on_offload():
+    from merlin.agent.config import read_settings
+
     for name in ("run.json", "run-fpga.json"):
-        tiers = {t["name"]: t for t in json.loads((EXPERIMENT / name).read_text())["grader"]["tiers"]}
+        tiers = {t["name"]: t for t in read_settings(EXPERIMENT / name)["grader"]["tiers"]}
         gate, final = tiers["offload"], tiers["offload-final"]
         assert not gate.get("advisory") and not gate.get("final") and "--min-level" not in gate["argv"]
         assert final["final"] and "matmul_bias" in final["argv"][final["argv"].index("--families") + 1]

@@ -5,9 +5,11 @@ import json
 import os
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from xdsl.dialects.builtin import StringAttr
+from xdsl.ir import BlockArgument
 
 from merlin.api import load_bundle
 from merlin.common import cache
@@ -21,6 +23,21 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import IFACE, load
 from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 from merlin.verification.numerical import load_program
+
+
+def shared_weight_argument(text):
+    """Identify the shared RHS in the captured graph before placement changes its storage."""
+    block = ir.entry_function(ir.parse(text)).body.block
+    uses = Counter()
+    for op in block.ops:
+        if ir.integer_contraction(op):
+            rhs = op.inputs[1]
+            if isinstance(rhs, BlockArgument) and rhs.block is block:
+                uses[rhs.index] += 1
+    shared = [index for index, count in uses.items() if count > 1]
+    if len(shared) != 1:
+        raise ValueError("the shared-projection case requires one identifiable shared RHS argument")
+    return shared[0]
 
 
 def count_weight_commands(tools, artifact, directory, params, arrays, instruction, *, host=False, libraries=None,
