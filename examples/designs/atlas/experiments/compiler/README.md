@@ -75,3 +75,5 @@ jq -r '.programs[] | select(.origin.mapping == "mxu0_matmul") |
 Only the single product has the physical grader ABI in this kit. Admit each larger workload after its baseline passes both functional and RTL output checks on the same contract. Keep optimization inputs public and reserve separate inputs for confirmation.
 
 For an eventual atlas-mlir comparison, compile the identical ordered recurrence with `atlas-opt` and `atlas-emit`. Check the emitted binary and layout manifest against the same A, transposed W, two-plane BF16 output and guard addresses, then pass its image through the same numerical checks and RTL harness. Record both compiler revisions and use the same kit, SoC binary, memory model, initialization and timing window.
+
+For the 21-capsule backend, the [dispatch experiments](../dispatches/README.md) include the published OOT, measured fusion and weight reuse, and the TinyLlama layer replay.
