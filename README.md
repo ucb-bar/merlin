@@ -22,7 +22,7 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
 
 The first command validates the design. The second writes MLIR, inputs, and an exact reference result for a Gemmini matrix product. The third lowers a checked-in capture and writes the interface, placement, and numerical comparison. These examples run on the CPU.
 
-To capture new models, install a compatible [model2MLIR checkout](https://github.com/ucb-bar/model2MLIR) and set `MERLIN_M2M_DIR` if it lives elsewhere. Native compilation and simulator replay use the toolchains declared by the target. See [lowering](docs/lowering.md), [runtime](docs/runtime.md), and [example configuration](.env.example). `merlin setup` can reuse an already configured checkout.
+To capture new models, initialize the pinned [model2MLIR submodule](https://github.com/ucb-bar/model2MLIR) with `git submodule update --init third_party/model2MLIR`. Set `MERLIN_M2M_DIR` to use a separate checkout. Native compilation and simulator replay use the toolchains declared by the target. See [lowering](docs/lowering.md), [runtime](docs/runtime.md), and [example configuration](.env.example). `merlin setup` can reuse an already configured checkout.
 
 For native verification, build the pinned LLVM with CMake 3.31 or newer and Ninja. Use the same install for host-phase compilation and put its `bin` directory first on `PATH` for `merlin verify --native` and native tests. Update any `MERLIN_MLIR_OPT`, `MERLIN_MLIR_TRANSLATE`, or `MERLIN_CLANG` overrides to point to this install.
 
@@ -52,10 +52,10 @@ uv pip install --python .venv/bin/python jupyterlab ipykernel ml_dtypes pygments
 .venv/bin/jupyter-lab
 ```
 
-The notebooks list additional tool and backend requirements where they are used. Run them from a checkout to regenerate the artifacts linked in their outputs under `out/tutorials/`. The [example support](examples/tutorials/support/README.md) explains the shared fixtures and run directories.
+Run the notebooks from a checkout to regenerate the artifacts linked in their outputs under `out/tutorials/`. The notebooks list the requirements for each example. Backend sources default to sibling checkouts named `gemmini-mlir`, `mx-gemmini-mlir` and `atlas-mlir`. Use the corresponding `MERLIN_*_OOT_SOURCE` settings in [.env.example](.env.example) to choose another location. The [example support](examples/tutorials/support/README.md) explains the shared fixtures and run directories.
 
 1. [PyTorch to `merlin_iface`](examples/tutorials/01-pytorch-to-merlin-iface.ipynb) · [Numerical specs to TorchAO](examples/tutorials/01a-nums-to-torchao.ipynb)
-2. [Experiment preparation](examples/tutorials/02-experiment-prep.ipynb) · [RTL and numerical checks](examples/tutorials/02a-rtl-and-numerical-validation.ipynb) · [Dispatch and native checks](examples/tutorials/02b-dispatch-and-native-validation.ipynb) · [Coverage and handoff](examples/tutorials/02c-coverage-and-study-handoff.ipynb)
+2. [Experiment preparation](examples/tutorials/02-experiment-prep.ipynb) · [RTL and numerical checks](examples/tutorials/02a-rtl-and-numerical-validation.ipynb) · [Dispatch and native checks](examples/tutorials/02b-dispatch-and-native-validation.ipynb) · [Coverage and handoff](examples/tutorials/02c-coverage-and-study-handoff.ipynb) · [Operand shapes](examples/tutorials/02d-operand-shapes.ipynb)
 3. [Agentic loop](examples/tutorials/03-agentic-loop-experiment.ipynb)
 4. [Fusion and dispatches](examples/tutorials/04-fusion-and-dispatches.ipynb)
 5. [Scheduling dialect](examples/tutorials/05-scheduling-dialect.ipynb)
