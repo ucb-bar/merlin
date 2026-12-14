@@ -1,0 +1,22 @@
+{
+  "name": "atlas-mxu-image-pilot",
+  "run": "run-pilot.json",
+  "eval_seed": 20261213,
+  "repeats": 1,
+  "arms": [{"level": 2}],
+  "full_stages": true,
+  "preparation": {
+    "development": "MERLIN_ATLAS_DEVELOPMENT",
+    "qualification": "MERLIN_ATLAS_QUALIFICATION",
+    "files": {
+      "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
+      "MERLIN_RTL_FACTS": "facts.json",
+      "MERLIN_IMAGE_PANEL": null,
+      "MERLIN_IMAGE_QUALIFICATION_PANEL": null,
+      "MERLIN_IMAGE_RUNNER": null,
+      "MERLIN_IMAGE_CHECKER": null,
+      "MERLIN_IMAGE_BASELINE": null,
+      "MERLIN_IMAGE_QUALIFICATION_BASELINE": null
+    }
+  }
+}

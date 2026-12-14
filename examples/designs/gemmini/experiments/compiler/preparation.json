@@ -48,14 +48,9 @@
                        "oot/specs/gemmini/nums.py", "oot/specs/gemmini/sources.json", "oot/specs/gemmini/sw.py"]
         },
         "rtl_facts": {"required": ["rtl/gemmini/facts.json"]},
-        "compiler_manifest": {"required": ["oot/gemmini-native/merlin-oot.json"]},
+        "compiler_manifest": {"required": ["oot/gemmini/merlin-oot.json"]},
         "functional_bundles": {"required": ["dispatch-replay/gemmini/resnet50-k16/bound/bundle/bundle.json"]},
-        "native_checks": {"optional": ["dispatch-replay/gemmini/resnet50-k16/verilator/verification.json"]},
-        "admission_indexes": {"optional": ["oot/gemmini/experiment/dispatch/aten-admission.json"]},
-        "promoted_plans": {
-          "optional": ["dispatch-selection/gemmini/selected-plan.json", "catalog-tuning/gemmini/selected-plan.json"]
-        },
-        "catalog_tuning": {"optional": ["catalog-tuning/gemmini/catalog-tuning.json"]}
+        "admission_indexes": {"optional": ["oot/gemmini/experiment/dispatch/aten-admission.json"]}
       },
       "atlas": {
         "spec": {

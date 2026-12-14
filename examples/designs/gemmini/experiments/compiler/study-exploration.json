@@ -1,0 +1,9 @@
+{
+  "name": "gemmini-compiler-exploration",
+  "run": "run-exploration.json",
+  "repeats": 3,
+  "parallel": 2,
+  "full_stages": true,
+  "eval_seed": 1,
+  "arms": [{"level": 1}, {"level": 2}, {"level": 3}, {"level": 4}]
+}

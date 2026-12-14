@@ -1,0 +1,78 @@
+{
+  "name": "atlas-mxu-image-compiler",
+  "loop": "compiler",
+  "task": {
+    "prompt_file": "task.md",
+    "tools": ["oot", "development", "circt"],
+    "paths": {"DESIGN": "../../spec"},
+    "tool_inputs": {
+      "development": {"catalog": "$MERLIN_DEVELOPMENT_DISPATCH_CATALOG"},
+      "circt": {"facts": "$MERLIN_RTL_FACTS"}
+    }
+  },
+  "oot": {
+    "target": "atlas",
+    "flavor": "xdsl",
+    "input": "merlin_iface",
+    "design_input": "DESIGN",
+    "author_lowering": true,
+    "levels": ["tile", "isa"]
+  },
+  "codex": {
+    "runner": "exec",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "thread": "continue",
+    "cli_version": "0.167.1",
+    "helpers": 2,
+    "deny_read": [
+      "../../../../../../private",
+      "../../../../../out/tutorials",
+      "../../../../../out/development"
+    ]
+  },
+  "grader": {
+    "snapshot": true,
+    "private_inputs": [
+      "$MERLIN_ATLAS_DEVELOPMENT", "$MERLIN_ATLAS_QUALIFICATION",
+      "$MERLIN_IMAGE_PANEL", "$MERLIN_IMAGE_QUALIFICATION_PANEL",
+      "$MERLIN_IMAGE_RUNNER", "$MERLIN_IMAGE_CHECKER",
+      "$MERLIN_IMAGE_BASELINE", "$MERLIN_IMAGE_QUALIFICATION_BASELINE"
+    ],
+    "tiers": [
+      {
+        "name": "format",
+        "argv": ["{python}", "-m", "merlin.oot", "check", "--input", "merlin_iface", "--verdict"]
+      },
+      {
+        "name": "functional",
+        "argv": ["{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict"]
+      },
+      {
+        "name": "speed",
+        "measure": true,
+        "argv": ["{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec",
+                 "--baseline-env", "MERLIN_IMAGE_BASELINE", "--verdict"]
+      },
+      {
+        "name": "heldout",
+        "final": true,
+        "argv": ["{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec",
+                 "--panel-env", "MERLIN_IMAGE_QUALIFICATION_PANEL",
+                 "--baseline-env", "MERLIN_IMAGE_QUALIFICATION_BASELINE", "--verdict"]
+      }
+    ]
+  },
+  "budget": {"max_rounds": 4, "min_rounds": 1, "round_timeout_s": 1500},
+  "stages": [
+    {"name": "functional", "tiers": ["format", "functional"]},
+    {
+      "name": "performance",
+      "tiers": ["format", "functional", "speed"],
+      "arms": 2,
+      "experiment": {"feedback_level": "performance"},
+      "focus": ["Reduce VMEM and DMA bank pressure.", "Keep BF16 partial results resident across the K reduction."],
+      "objective": {"tier": "speed", "metric": "speedup"}
+    }
+  ]
+}

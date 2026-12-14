@@ -1,0 +1,24 @@
+{
+  "name": "mx-gemmini-profiled-compiler-pilot",
+  "run": "run-pilot.json",
+  "eval_seed": 20261213,
+  "repeats": 1,
+  "arms": [{"level": 2}],
+  "full_stages": true,
+  "preparation": {
+    "development": "MERLIN_MX_DEVELOPMENT",
+    "qualification": "MERLIN_MX_QUALIFICATION",
+    "files": {
+      "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
+      "MERLIN_RTL_FACTS": "facts.json",
+      "MERLIN_RV64_PANEL": null,
+      "MERLIN_RV64_QUALIFICATION_PANEL": null,
+      "MERLIN_RV64_SIMS": "cycle-approx.json",
+      "MERLIN_MX_MASTER_SPIKE": null,
+      "MERLIN_MX_MASTER_LIBGEMMINI": null,
+      "MERLIN_MX_MASTER_PROFILES": "profiles.json",
+      "MERLIN_RV64_BASELINE": null,
+      "MERLIN_RV64_QUALIFICATION_BASELINE": null
+    }
+  }
+}

@@ -26,6 +26,7 @@
     "input": "merlin_iface",
     "accepts": ["dispatch", "dispatch_bias"],
     "design_input": "DESIGN",
+    "author_lowering": true,
     "levels": [
       "tile",
       "isa"
@@ -36,13 +37,38 @@
   },
   "codex": {
     "runner": "exec",
-    "model": "gpt-6.2-astra",
-    "effort": "medium",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
     "thread": "continue",
-    "cli_version": "0.167.1"
+    "cli_version": "0.167.1",
+    "deny_read": [
+      "../../../../../../private",
+      "../../../../tutorials",
+      "../../../../../out/development",
+      "../../../../../out/tutorials",
+      "../../../../../out/gemmini-experiment",
+      "../../../../../out/design-derivation",
+      "../../../../../out/design-derivation/full-run"
+    ]
   },
   "grader": {
     "snapshot": true,
+    "private_inputs": [
+      "$MERLIN_BUNDLE_RESNET50",
+      "$MERLIN_QUALIFY_BUNDLE",
+      "$MERLIN_PAPER_FIXTURES",
+      "$MERLIN_PAPER_CAPTURES",
+      "$MERLIN_FUNCTIONAL_PANEL",
+      "$MERLIN_PERFORMANCE_PANEL",
+      "$MERLIN_DENSE_PANEL_BUNDLE",
+      "$MERLIN_STUDY_TIMING_PANEL",
+      "../../../../../out/development/pytorch-first-oot-tests",
+      "../../../../../out/development/study-operand-coverage",
+      "../../../../../out/development/gemmini-performance-gate",
+      "../../../../../out/development/gemmini-staged-migration",
+      "../../../../../out/experiments/multi/design-derivation/historical-replay",
+      "../../../../../out/experiments/gemmini/compiler/review"
+    ],
     "tiers": [
       {
         "name": "format",
@@ -115,7 +141,7 @@
           "--fidelity",
           "cycle-approx",
           "--escalate",
-          "cycle-accurate",
+          "functional",
           "--count",
           "3",
           "--families",
@@ -153,6 +179,15 @@
         ]
       },
       {
+        "name": "translation-proof",
+        "cwd": "grader",
+        "timeout_s": 360,
+        "advisory": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "prove-raw-tile", "--verdict", "--sandbox"
+        ]
+      },
+      {
         "name": "public-phase",
         "cwd": "../../../../../tests/fixtures/frontend/int8",
         "timeout_s": 1200,
@@ -166,14 +201,14 @@
           "--whole-phase",
           "--verdict",
           "--fidelity",
-          "cycle-accurate",
+          "functional",
           "--timeout",
           "900",
           "--sandbox"
         ]
       },
       {
-        "name": "model-compile",
+        "name": "model-phase",
         "cwd": "grader",
         "timeout_s": 5400,
         "argv": [
@@ -183,7 +218,8 @@
           "qualify",
           "--verdict",
           "--whole-phase",
-          "--compile-only",
+          "--fidelity",
+          "functional",
           "--bundle-env",
           "MERLIN_BUNDLE_RESNET50",
           "--timeout",
@@ -192,32 +228,22 @@
         ]
       },
       {
+        "name": "functional-panel",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "functional", "--verdict"
+        ]
+      },
+      {
         "name": "speed",
         "cwd": "grader",
-        "timeout_s": 1200,
+        "timeout_s": 7200,
         "measure": true,
         "argv": [
-          "{python}",
-          "-m",
-          "merlin.oot",
-          "run",
-          "--verdict",
-          "--fidelity",
-          "cycle-approx",
-          "--count",
-          "24",
-          "--families",
-          "matmul,matmul_bias,matmul_chain",
-          "--max-dim",
-          "48",
-          "--seed",
-          "20261130",
-          "--baseline-from-env",
-          "--escalate",
-          "cycle-accurate",
-          "--timeout",
-          "240",
-          "--sandbox"
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "dense",
+          "--panel-env", "MERLIN_PERFORMANCE_PANEL", "--fidelity", "cycle-approx",
+          "--baseline-from-env", "--verdict"
         ]
       },
       {
@@ -243,7 +269,7 @@
           "20261130",
           "--baseline-from-env",
           "--escalate",
-          "cycle-accurate",
+          "functional",
           "--timeout",
           "240",
           "--sandbox"
@@ -345,6 +371,7 @@
       },
       {
         "name": "speed-rtl",
+        "final": true,
         "cwd": "grader",
         "timeout_s": 1800,
         "argv": [
@@ -453,7 +480,7 @@
           "--max-dim",
           "48",
           "--escalate",
-          "cycle-accurate",
+          "functional",
           "--timeout",
           "240",
           "--sandbox"
@@ -505,6 +532,15 @@
         ]
       },
       {
+        "name": "paper-correctness",
+        "cwd": "grader",
+        "timeout_s": 14400,
+        "final": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "paper", "--verdict"
+        ]
+      },
+      {
         "name": "whole-phase",
         "cwd": "grader",
         "timeout_s": 21600,
@@ -540,6 +576,8 @@
         "offload",
         "rtl",
         "rtl-checks",
+        "translation-proof",
+        "functional-panel",
         "public-phase"
       ]
     },
@@ -551,6 +589,8 @@
         "offload",
         "rtl",
         "rtl-checks",
+        "translation-proof",
+        "functional-panel",
         "public-phase",
         "speed",
         "model-families",
@@ -583,10 +623,7 @@
       "integration": true,
       "repair": {
         "max_rounds": 2
-      },
-      "confirm": [
-        "speed-rtl"
-      ]
+      }
     },
     {
       "name": "full-model",
@@ -596,8 +633,10 @@
         "offload",
         "rtl",
         "rtl-checks",
+        "translation-proof",
+        "functional-panel",
         "public-phase",
-        "model-compile",
+        "model-phase",
         "speed",
         "model-families",
         "public-phase-speed",
@@ -610,7 +649,7 @@
         "metric": "speedup",
         "min_gain": 0.02
       },
-      "goal": "Goal: compile every phase of the model whole, reason about where its time goes section by section, and make its contraction sites faster without losing anything the earlier stages achieved.",
+      "goal": "Goal: compile and execute every model phase whole, reason about where its time goes section by section, and make its contraction sites faster without losing anything the earlier stages achieved.",
       "experiment": {
         "feedback_level": "performance"
       },

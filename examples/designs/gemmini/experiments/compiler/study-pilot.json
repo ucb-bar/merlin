@@ -1,0 +1,8 @@
+{
+  "name": "gemmini-compiler-pilot",
+  "run": "run-exploration.json",
+  "repeats": 1,
+  "full_stages": true,
+  "eval_seed": 1,
+  "arms": [{"level": 2}]
+}

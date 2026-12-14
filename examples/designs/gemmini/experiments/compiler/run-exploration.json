@@ -1,0 +1,162 @@
+{
+  "extends": "run.json",
+  "name": "gemmini-compiler-exploration",
+  "task": {
+    "tools": ["oot", "development"],
+    "tool_inputs": {
+      "development": {
+        "catalog": "$MERLIN_DEVELOPMENT_DISPATCH_CATALOG",
+        "witness_catalog": "$MERLIN_DEVELOPMENT_WITNESS_CATALOG",
+        "panel": "$MERLIN_PERFORMANCE_PANEL",
+        "bundle": "$MERLIN_DENSE_PANEL_BUNDLE"
+      }
+    }
+  },
+  "codex": {"helpers": 2},
+  "budget": {"accept_author_stop": false},
+  "grader": {
+    "group_failures": true,
+    "parallel_measures": 2,
+    "tiers": {
+      "public-phase": {"gate_group": "coverage"},
+      "functional-panel": {"gate_group": "coverage"},
+      "model-phase": {"gate_group": "coverage"},
+      "speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "dense",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--reuse-baseline", "--verdict"
+        ]
+      },
+      "public-phase-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "qualify", "--bundle", ".", "--whole-phase",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--placement-evidence",
+          "--timeout", "900", "--sandbox", "--verdict"
+        ]
+      },
+      "speed-rtl": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "run", "--fidelity", "cycle-approx", "--baseline-from-env",
+          "--count", "4", "--families", "matmul,matmul_bias,matmul_chain", "--max-dim", "24",
+          "--min-speedup", "1.0", "--timeout", "480", "--sandbox", "--verdict"
+        ]
+      },
+      "model-families": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "run", "--verdict",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--count", "10",
+          "--families", "conv,residual,pool,fc,block", "--max-dim", "32",
+          "--seed", "20261130", "--timeout", "240", "--sandbox"
+        ]
+      },
+      "int8-readout-speed": {
+        "cwd": "grader",
+        "timeout_s": 1800,
+        "measure": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "int8-readout",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--reuse-baseline", "--require-reusable-plan",
+          "--timeout", "600", "--verdict"
+        ]
+      },
+      "shared-projection-speed": {
+        "cwd": "grader",
+        "timeout_s": 1800,
+        "measure": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "shared-projection",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--reuse-baseline", "--require-reusable-plan",
+          "--require-weight-reuse", "--timeout", "600", "--verdict"
+        ]
+      },
+      "convolution-speed": {
+        "cwd": "grader",
+        "timeout_s": 2400,
+        "measure": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "convolution",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--reuse-baseline", "--require-reusable-plan",
+          "--baseline-timing-domain", "--timeout", "900", "--verdict"
+        ]
+      },
+      "cycle-accurate": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "run", "--fidelity", "cycle-approx",
+          "--count", "4", "--families", "matmul,matmul_bias,matmul_chain,residual", "--max-dim", "24",
+          "--timeout", "480", "--sandbox", "--verdict"
+        ]
+      },
+      "model-block-speed": {
+        "cwd": "grader",
+        "timeout_s": 10800,
+        "measure": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "qualify", "--blocks", "--bundle-env", "MERLIN_BUNDLE_RESNET50",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--sites", "2",
+          "--seed", "20261212", "--timeout", "1200", "--sandbox", "--verdict"
+        ]
+      },
+      "paper-correctness": {
+        "timeout_s": 43200,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "paper",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--paired", "--timeout", "3600", "--verdict"
+        ]
+      },
+      "whole-phase": {
+        "timeout_s": 43200,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "qualify", "--whole-phase",
+          "--fidelity", "cycle-approx", "--baseline-from-env", "--placement-evidence", "--paired",
+          "--timeout", "18000", "--sandbox", "--verdict"
+        ]
+      }
+    }
+  },
+  "stages": {
+    "performance": {
+      "generations": 1,
+      "budget": {"max_rounds": 4},
+      "integration": {"max_rounds": 1},
+      "tiers": [
+        "format", "probe", "offload", "rtl", "rtl-checks", "translation-proof",
+        "functional-panel", "public-phase", "speed", "model-families", "public-phase-speed",
+        "int8-readout-speed", "shared-projection-speed", "convolution-speed"
+      ],
+      "assign_cases": true,
+      "guides": [
+        ["compute/systolic", "mechanisms/storage", "mechanisms/movement"],
+        ["mechanisms/issue", "method/schedule-exploration"],
+        ["mechanisms/scheduling", "mechanisms/synchronization", "mechanisms/fusion", "method/generalization"]
+      ],
+      "focus": [
+        "Keep large matrix schedules compact and reduce operand transfers and host issue overhead.",
+        "Compare direct convolution window transfers with tiled matmul on strided, padded and channel-tail inputs.",
+        "Fuse legal readout and neighboring operators and keep intermediate data on the device where it saves cycles."
+      ],
+      "objective": {
+        "minimums": {
+          "public-phase-speed": 0.99, "int8-readout-speed": 0.99, "shared-projection-speed": 0.99,
+          "convolution-speed": 0.99
+        }
+      }
+    },
+    "full-model": {
+      "budget": {"max_rounds": 4},
+      "tiers": [
+        "format", "probe", "offload", "rtl", "rtl-checks", "translation-proof",
+        "functional-panel", "public-phase", "model-phase",
+        "speed", "public-phase-speed", "model-families", "model-block-speed",
+        "int8-readout-speed", "shared-projection-speed", "convolution-speed"
+      ],
+      "objective": {
+        "tier": "model-block-speed",
+        "minimums": {
+          "speed": 0.99, "public-phase-speed": 0.99, "int8-readout-speed": 0.99,
+          "shared-projection-speed": 0.99, "convolution-speed": 0.99
+        }
+      },
+      "goal": "Improve representative connected model blocks while preserving whole-phase numerical correctness. The frozen compiler is timed on the entire held-out phase."
+    }
+  }
+}
