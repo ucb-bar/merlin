@@ -93,6 +93,7 @@ class BrokerLaunch:
     bindings: Mapping[str, Mapping[str, Path]] = field(default_factory=dict)
     # Background jobs (oot_run with wait=false) the session runs at once (codex.jobs).
     jobs: int = 2
+    author_lowering: bool = False
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
@@ -107,6 +108,8 @@ class BrokerLaunch:
         env = {**cache.env(), "PYTHONPATH": str(src), **cpu.env(cpu_pool.CHECK)}
         if self.design is not None:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
+        if self.author_lowering:
+            env["MERLIN_AGENT_AUTHORS_LOWERING"] = "1"
         return McpServer(
             name=BROKER_SERVER,
             command=tuple(command),

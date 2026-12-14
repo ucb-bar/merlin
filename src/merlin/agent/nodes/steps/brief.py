@@ -83,10 +83,10 @@ def _at_least(level: str, floor: str) -> bool:
     return order.index(level) >= order.index(floor)
 
 
-def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL) -> str | None:
+def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failures: bool = False) -> str | None:
     """The feedback brief from the recorded rounds (or the seed's grade before round 0)."""
     if not state.rounds:
-        return seed_brief(state.seed, level) if state.seed else None
+        return seed_brief(state.seed, level, group_failures=group_failures) if state.seed else None
     names = _at_least(level, "checks")
     graded = [r for r in state.rounds if not r.pending]
     columns = _cycle_columns(graded) if _at_least(level, "performance") else []
@@ -113,7 +113,7 @@ def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL) -> str | None:
         lines += _column_legend(columns)
     lines += _pending_lines(state.rounds, graded)
     if graded:
-        lines += _verdict_lines(graded, level)
+        lines += _verdict_lines(graded, level, group_failures=group_failures)
     lines += _round_lines(state.rounds[-1])
     return "\n".join(lines) + "\n"
 
@@ -129,7 +129,7 @@ def _pending_lines(rounds, graded) -> list[str]:
     return ["", f"The grade of {which} still running; it will appear in a later brief. {latest}"]
 
 
-def _verdict_lines(graded, level: str) -> list[str]:
+def _verdict_lines(graded, level: str, *, group_failures: bool = False) -> list[str]:
     """What the latest graded round's verdict says, at the feedback level."""
     names = _at_least(level, "checks")
     lines: list[str] = []
@@ -145,7 +145,7 @@ def _verdict_lines(graded, level: str) -> list[str]:
         failing = v.failing()
         if failing:
             lines += ["", f"## Failing checks after round {last.index}", ""]
-            lines += _check_lines(failing)
+            lines += _check_lines(failing, group=group_failures)
         if regressed:
             lines += ["", "## Regressions", "", "These passed in an earlier round and fail now:", ""]
             lines += [f"- `{name}`" for name in regressed]
@@ -181,7 +181,7 @@ def _round_lines(last) -> list[str]:
     return lines
 
 
-def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL) -> str:
+def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failures: bool = False) -> str:
     """The first brief of a seeded run: where it starts, and the seed's grade before round 0."""
     verdict = Verdict.from_dict(seed["verdict"])
     if verdict.error:
@@ -191,7 +191,7 @@ def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL) -> str:
         grade = f"It {state} {verdict.n_passed}/{len(verdict.checks)} checks."
         failing = verdict.failing()
         if failing and _at_least(level, "checks"):
-            grade += "\n\n" + "\n".join(_check_lines(failing))
+            grade += "\n\n" + "\n".join(_check_lines(failing, group=group_failures))
     text = prompts.render("turns/seed", source=seed["source"], commit=seed["commit"][:12], grade=grade)
     return text + "\n"
 
@@ -209,6 +209,9 @@ def objective_brief(state: RunState, config: RunConfig, index: int) -> str | Non
         "it passes every gating tier. A round that fails one is a regression and does not count, whatever "
         "it measures. Passing does not end the run: the round with the best score is the result.",
     ]
+    if o.minimums:
+        floors = ", ".join(f"`{tier}` ≥ {value:g}" for tier, value in o.minimums.items())
+        lines += ["", f"A scored round also needs these timing floors for {metric}: {floors}."]
     graded = [r for r in state.rounds if not r.pending]
     if state.rounds:
         lines += ["", f"| round | {o.metric} |", "|---|---|"]
@@ -303,10 +306,19 @@ def take_notice(run_dir: Path, round_dir: Path) -> str | None:
     return f"## Note from the operator\n\n{kept.read_text().strip()}\n"
 
 
-def _check_lines(failing) -> list[str]:
-    lines = [f"- `{c.name}`" + (f": {clip(c.detail, DETAIL_CAP)}" if c.detail else "") for c in failing[:MAX_FAILURES]]
-    if len(failing) > MAX_FAILURES:
-        lines.append(f"- ... and {len(failing) - MAX_FAILURES} more")
+def _check_lines(failing, *, group: bool = False) -> list[str]:
+    groups = {}
+    for check in failing:
+        key = (check.name.partition("/")[0], check.detail) if group and check.detail else (check.name, "")
+        groups.setdefault(key, []).append(check)
+    lines = []
+    for checks in list(groups.values())[:MAX_FAILURES]:
+        first, *rest = checks
+        entry = f"- `{first.name}`" + (f": {clip(first.detail, DETAIL_CAP)}" if first.detail else "")
+        lines.append(entry + (f" ({len(rest)} more with this diagnostic)" if rest else ""))
+    remaining = sum(len(checks) for checks in list(groups.values())[MAX_FAILURES:])
+    if remaining:
+        lines.append(f"- ... and {remaining} more")
     return lines
 
 
@@ -551,7 +563,8 @@ class Brief:
             from merlin.agent.nodes.steps.background import collect
 
             collect(ctx.state, ctx.grades, ctx.run_dir)
-        parts = [build(ctx.state, ctx.config.experiment.feedback_level)]
+        parts = [build(ctx.state, ctx.config.experiment.feedback_level,
+                       group_failures=ctx.config.grading.group_failures)]
         parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
         parts.append(ctx.config.stage_brief)
         if "unused-tools" in ctx.config.experiment.feedback:

@@ -38,8 +38,9 @@ machine path from the environment or ``.env`` (:func:`merlin.common.paths.env`).
 from __future__ import annotations
 
 import json
+import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from string import Template
 
@@ -87,6 +88,8 @@ class GradeTier:
     # A host-wide resource only one tier may use at a time (e.g. "fpga"): the tier holds
     # merlin.common.cpu_pool.limit(exclusive, 1) while it runs, so parallel pipelines queue for it.
     exclusive: str | None = None
+    # Consecutive correctness tiers in one group all run after earlier gates pass.
+    gate_group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,9 @@ class GradeSchedule:
     lanes: int = 2
     # Rounds the author may run past the last decided round (background only).
     ahead: int = 1
+    group_failures: bool = False
+    # Independent measure tiers after correctness, sharing the same CPU pool.
+    parallel_measures: int = 1
 
 
 @dataclass(frozen=True)
@@ -121,6 +127,7 @@ class Budget:
     rate_limit_wait_s: float = 300.0
     # With an objective: after this many rounds in a row that do not count, put the best round's files back.
     restore_after: int | None = None
+    accept_author_stop: bool = True
 
 
 @dataclass(frozen=True)
@@ -138,6 +145,19 @@ class Objective:
     metric: str = "speedup"
     min_gain: float = 0.02
     target: float | None = None
+    # Minimum values of this same metric on additional measure tiers.
+    minimums: dict[str, float] = field(default_factory=dict)
+
+    def __setstate__(self, state: dict) -> None:
+        # A running study may spawn a worker with an Objective pickled before
+        # timing floors existed. Its missing field retains the original policy.
+        self.__dict__.update({"minimums": {}, **state})
+
+    def to_dict(self) -> dict:
+        record = asdict(self)
+        if not self.minimums:
+            record.pop("minimums")
+        return record
 
 
 # Optional feedback treatments: extra lines in the brief. One that is on is named in the grant id.
@@ -221,6 +241,7 @@ class OotSpec:
     design_input: str | None = None
     input: str = PREPARED
     accepts: tuple[str, ...] = ()
+    author_lowering: bool = False
 
 
 @dataclass(frozen=True)
@@ -239,6 +260,8 @@ class RunConfig:
     inputs: dict[str, Path] = field(default_factory=dict)
     # Tool parameters the run supplies (task.tool_inputs): injected by the broker, hidden from the agent.
     tool_inputs: tuple[BoundInput, ...] = ()
+    # Inputs owned by grading. They must never be visible to the candidate or author.
+    private_inputs: tuple[Path, ...] = ()
     oot: OotSpec | None = None
     seed: Seed | None = None
     source: Path | None = None
@@ -259,6 +282,10 @@ class RunConfig:
     stage: str | None = None
     # The stage section of every round's brief, written by the stage driver (merlin.agent.stages).
     stage_brief: str | None = None
+    # Stage-owned evaluator records shared by all of its candidate rounds.
+    baseline_receipts: Path | None = None
+    comparison_baseline: Path | None = None
+    optimization_guides: tuple[str, ...] = ()
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
@@ -275,6 +302,16 @@ class RunConfig:
         mixed = [t.name for t in self.tiers if t.measure and (t.final or t.advisory)]
         if mixed:
             raise ConfigError(f"grader tiers {mixed} are measure and also final or advisory; a tier is one of them")
+        for tier in self.tiers:
+            if tier.gate_group is not None and (
+                tier.final or tier.measure or tier.advisory or not _STAGE.fullmatch(tier.gate_group)
+            ):
+                raise ConfigError(f"grader tier {tier.name!r}: gate_group requires a named correctness group")
+        groups = [t.gate_group for t in self.tiers if not (t.final or t.measure or t.advisory)]
+        for group in set(groups) - {None}:
+            first, count = groups.index(group), groups.count(group)
+            if groups[first:first + count] != [group] * count:
+                raise ConfigError(f"grader correctness group {group!r} must be consecutive")
         unnamed = [t.name for t in self.tiers if t.exclusive is not None and not _STAGE.fullmatch(t.exclusive)]
         if unnamed:
             raise ConfigError(f"grader tiers {unnamed}: exclusive must name a resource (letters, digits, '.', '_', '-')")
@@ -284,8 +321,8 @@ class RunConfig:
             )
         self._validate_objective()
         g = self.grading
-        if g.lanes < 1 or g.ahead < 1:
-            raise ConfigError("grader.lanes and grader.ahead must be at least 1")
+        if g.lanes < 1 or g.ahead < 1 or g.parallel_measures < 1:
+            raise ConfigError("grader.lanes, grader.ahead and grader.parallel_measures must be at least 1")
         if g.background and not self.snapshot:
             raise ConfigError("grader.background needs grader.snapshot: a grade cannot run on a workspace being edited")
         unknown = [f for f in self.experiment.feedback if f not in FEEDBACK]
@@ -299,6 +336,8 @@ class RunConfig:
         if not self.task.strip():
             raise ConfigError("task prompt is empty")
         b = self.budget
+        if type(b.accept_author_stop) is not bool:
+            raise ConfigError("budget.accept_author_stop must be a boolean")
         if b.max_rounds < 1 or b.min_rounds < 0 or b.min_rounds > b.max_rounds:
             raise ConfigError("budget needs max_rounds >= 1 and 0 <= min_rounds <= max_rounds")
         if b.max_cost_usd is not None and self.price is None:
@@ -310,6 +349,9 @@ class RunConfig:
         for path in c.deny_read:
             if inside(ws, path.resolve()):
                 raise ConfigError(f"deny_read path {path} contains the workspace")
+        for path in self.private_inputs:
+            if inside(ws, path) or inside(path, ws):
+                raise ConfigError(f"grader.private_inputs path {path} overlaps the workspace")
         for bound in self.tool_inputs:
             if bound.path is not None and (inside(ws, bound.path) or inside(bound.path, ws)):
                 raise ConfigError(f"task.tool_inputs {bound.name}: {bound.path} overlaps the workspace")
@@ -336,6 +378,8 @@ class RunConfig:
             raise ConfigError(f"design_input {self.oot.design_input!r} is missing from task.paths")
         if self.seed is not None and self.workspace_template is not None:
             raise ConfigError("give either seed or workspace_template, not both")
+        if self.oot and self.oot.author_lowering and (self.workspace_template or self.oot.extends):
+            raise ConfigError("author_lowering uses the generated scaffold and its agent-authored descendants")
         # The agent's oot tools draw from [2^30, 2^31), so they can never reproduce an evaluation draw.
         if self.eval_seed is not None and not 0 <= self.eval_seed < 2**30:
             raise ConfigError("eval.seed must be in [0, 2^30): larger seeds are the agent's own")
@@ -352,6 +396,8 @@ class RunConfig:
                 raise ConfigError("objective.metric must name a metric of the measure tier")
             if not o.min_gain >= 0:
                 raise ConfigError("objective.min_gain must be at least 0")
+            if set(o.minimums) - {t.name for t in self.tiers if t.measure}:
+                raise ConfigError("objective.minimums must name measure tiers")
         if restore_after is not None:
             if o is None:
                 raise ConfigError("budget.restore_after needs an objective: only then is there a best round to restore")
@@ -378,12 +424,17 @@ def _objective(data: dict | None) -> Objective | None:
     if "tier" not in data:
         raise ConfigError("objective.tier must name the measure tier that scores rounds")
     target = data.get("target")
+    minimums = data.get("minimums", {})
+    if not isinstance(minimums, dict) or any(type(v) not in (int, float) or not math.isfinite(v)
+                                             for v in minimums.values()):
+        raise ConfigError("objective.minimums must map measure tiers to finite numbers")
     try:
         return Objective(
             tier=str(data["tier"]),
             metric=str(data.get("metric", Objective.metric)),
             min_gain=float(data.get("min_gain", Objective.min_gain)),
             target=None if target is None else float(target),
+            minimums=minimums,
         )
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"objective: {exc}") from exc
@@ -393,6 +444,9 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
     if not data:
         return None
     extends = data.get("extends")
+    author_lowering = data.get("author_lowering", False)
+    if type(author_lowering) is not bool:
+        raise ConfigError("oot.author_lowering must be a boolean")
     return OotSpec(
         target=str(data["target"]),
         flavor=str(data["flavor"]),
@@ -402,6 +456,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         design_input=data.get("design_input"),
         input=str(data.get("input", PREPARED)),
         accepts=tuple(str(form) for form in data.get("accepts", ())),
+        author_lowering=author_lowering,
     )
 
 
@@ -453,18 +508,79 @@ def default_run_dir(path: Path, name: str, *, design: str | None = None, latest:
     return paths.run_dir(exp_design, exp_name, path.stem, create=False)
 
 
+def _read_settings(path: Path) -> dict:
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: expected a run settings object")
+    return raw
+
+
+def _parent_settings(path: Path, raw: dict) -> Path | None:
+    if "extends" not in raw:
+        return None
+    name = raw["extends"]
+    if not isinstance(name, str) or Path(name).name != name or not name.endswith(".json"):
+        raise ConfigError(f"{path}: extends must name a sibling JSON file")
+    parent = (path.parent / name).resolve()
+    if parent.parent != path.parent or parent == path:
+        raise ConfigError(f"{path}: extends must name a different sibling JSON file")
+    return parent
+
+
+def _merge_settings(base: dict, patch: dict) -> dict:
+    merged = dict(base)
+    for field, value in patch.items():
+        previous = merged.get(field)
+        if isinstance(previous, dict) and isinstance(value, dict):
+            value = _merge_settings(previous, value)
+        elif field in {"tiers", "stages"} and isinstance(previous, list) and isinstance(value, dict):
+            rows = {row["name"]: row for row in previous}
+            for name, changes in value.items():
+                if not isinstance(changes, dict) or "name" in changes:
+                    raise ConfigError(f"{field}.{name}: use the object key to name the entry")
+                rows[name] = _merge_settings(rows.get(name, {"name": name}), changes)
+            value = list(rows.values())
+        merged[field] = value
+    return merged
+
+
+def read_settings(path: Path) -> dict:
+    """A run may extend one sibling, merging objects and patching named stages or grader tiers."""
+    path = path.resolve()
+    raw = _read_settings(path)
+    parent = _parent_settings(path, raw)
+    if parent is None:
+        return raw
+    base = _read_settings(parent)
+    if "extends" in base:
+        raise ConfigError(f"{path}: a run config may extend only one base file")
+    return _merge_settings(base, {k: v for k, v in raw.items() if k != "extends"})
+
+
+def settings_digest(path: Path) -> str:
+    """Pin both files when the study uses an overlay. Preserve existing standalone receipts."""
+    from merlin.common.digest import sha256_bytes, sha256_file
+
+    path = path.resolve()
+    own = sha256_file(path)
+    parent = _parent_settings(path, _read_settings(path))
+    return own if parent is None else sha256_bytes((own + sha256_file(parent)).encode())
+
+
 def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False) -> RunConfig:
     """Read a run config from JSON. ``run_dir`` overrides the file's value.
 
     Without either, the run goes to :func:`default_run_dir` (``latest``: the newest existing run).
     A config may name its ``"design"`` when its folder does not say it.
+    An overlay can extend a sibling config with ``"extends"``. Objects merge, lists replace,
+    and an object keyed by stage or grader-tier name patches entries without moving them.
     """
     path = path.resolve()
     base = path.parent
-    try:
-        raw = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    raw = read_settings(path)
     if "tools" in raw:
         raise ConfigError("the 'tools' section is gone: grant tools with experiment.level, 'with' and 'without'")
 
@@ -492,8 +608,24 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     if unknown:
         raise ConfigError(f"unknown budget fields: {', '.join(sorted(unknown))}")
 
+    oot = _oot(raw.get("oot"), rel)
+    if oot and oot.author_lowering and raw.get("seed"):
+        raise ConfigError("author_lowering starts from a fresh scaffold; only later stages may inherit a candidate")
+
     resolved_run_dir = (run_dir or rel(raw.get("run_dir"))
                         or default_run_dir(path, name, design=raw.get("design"), latest=latest))  # fmt: skip
+    private_inputs = []
+    declared_private_inputs = grader.get("private_inputs", [])
+    if not isinstance(declared_private_inputs, list):
+        raise ConfigError("grader.private_inputs must be a list")
+    for value in declared_private_inputs:
+        if not isinstance(value, str) or not value:
+            raise ConfigError("grader.private_inputs entries must be paths or $VARIABLE references")
+        if value.startswith("$"):
+            value = config_env(value[1:])
+            if not value:
+                continue  # Optional evaluator inputs can be absent for planning; their tiers check availability.
+        private_inputs.append(rel(value))
     config = RunConfig(
         name=name,
         task=text(task, "prompt"),
@@ -512,7 +644,8 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         task_tools=tuple(str(t) for t in task.get("tools", ())),
         inputs={k: Path(v) for k, v in paths.items()},
         tool_inputs=_tool_inputs(task.get("tool_inputs", {}), rel),
-        oot=_oot(raw.get("oot"), rel),
+        private_inputs=tuple(private_inputs),
+        oot=oot,
         seed=Seed(rel(raw["seed"]["from"]), raw["seed"].get("ref")) if raw.get("seed") else None,
         source=path,
         workspace_template=rel(raw.get("workspace_template")),
@@ -527,6 +660,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
                 advisory=bool(t.get("advisory", False)),
                 measure=bool(t.get("measure", False)),
                 exclusive=None if t.get("exclusive") is None else str(t["exclusive"]),
+                gate_group=None if t.get("gate_group") is None else str(t["gate_group"]),
             )
             for t in map(_tier, grader.get("tiers", ()))
         ),
@@ -535,6 +669,8 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
             background=bool(grader.get("background", False)),
             lanes=int(grader.get("lanes", GradeSchedule.lanes)),
             ahead=int(grader.get("ahead", GradeSchedule.ahead)),
+            group_failures=bool(grader.get("group_failures", False)),
+            parallel_measures=int(grader.get("parallel_measures", 1)),
         ),
         budget=Budget(**budget),
         forbidden=tuple(str(p) for p in raw.get("audit", {}).get("forbidden", ())),

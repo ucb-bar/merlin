@@ -26,15 +26,15 @@ resumes, do not depend on N. The heavy work inside each run (grading) takes slot
 CPU allowance (:mod:`merlin.common.cpu_pool`), so N mainly bounds how many agent sessions run.
 The default, 1, runs one after another in this process, with the console on the terminal.
 
-A run config with ``"stages"`` (:mod:`merlin.agent.stages`) is studied on its first stage: each arm
+A run config with ``"stages"`` (:mod:`merlin.agent.stages`) is studied on its first stage by default: each arm
 grades rounds with that stage's tiers and budget, and the config's final tiers grade it once at the
-end, so the levels are compared on the task every pipeline starts with.
+end. Set ``"full_stages": true`` to compare complete pipelines.
 
 ``"eval_seed": N`` grades every arm's final tiers on the same programs, and
 ``"price"`` (see :mod:`merlin.agent.prices`) turns tokens into cost. The finished
 runs are reported per grant id in ``results.json`` and ``results.md`` (pass rates
 with Wilson intervals, medians and quartiles, never p-values), one row per round
-in ``results.csv``, and checks passed per round in ``progress.svg``.
+in ``results.csv``, and checks passed per round in ``progress.svg`` for single-stage studies.
 
 Cycles that verdicts report are summarised per grade (final or last round), tier,
 fidelity and engine, never pooled across them, and the report warns when a tier's
@@ -95,6 +95,7 @@ class Study:
     price: Price | None = None
     # Runs at once (``"parallel"``, ``--parallel``); 1 runs them one after another in this process.
     parallel: int = 1
+    full_stages: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,10 +105,18 @@ class PlannedRun:
     experiment: Experiment
     run_dir: Path
     tools: tuple[str, ...] = ()
+    full_stages: bool = False
 
     @property
     def status(self) -> str:
         """``new``, ``resume`` (interrupted, resumable) or ``done``."""
+        if self.full_stages:
+            path = self.run_dir / "stages.json"
+            if not path.is_file():
+                return "new"
+            record = _read(path)
+            complete = record.get("status") in {"done", "failed"} and not record.get("final_error")
+            return "done" if complete else "resume"
         if not (self.run_dir / STATE_FILE).is_file():
             return "new"
         reason = RunState.load(self.run_dir).stop_reason
@@ -167,6 +176,9 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     parallel = raw.get("parallel", 1)
     if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
         raise ConfigError(f"{path}: parallel must be a whole number of at least 1")
+    full_stages = raw.get("full_stages", False)
+    if not isinstance(full_stages, bool):
+        raise ConfigError("study.full_stages must be a boolean")
     return Study(
         name,
         path,
@@ -177,6 +189,7 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
         eval_seed=None if seed is None else int(seed),
         price=Price.from_dict(raw.get("price")),
         parallel=parallel,
+        full_stages=full_stages,
     )
 
 
@@ -184,7 +197,10 @@ def arm_config(study: Study, experiment: Experiment, run_dir: Path) -> RunConfig
     config = load_config(study.run_config, run_dir=run_dir)
     from merlin.agent import stages  # stages runs its arms with this module's processes
 
-    if stages.declared(study.run_config):  # the first stage, with the config's held-out final tiers
+    staged = stages.declared(study.run_config)
+    if study.full_stages and not staged:
+        raise ConfigError("study.full_stages requires a staged run configuration")
+    if staged and not study.full_stages:
         plan = stages.load(study.run_config, config)
         first = stages.stage_config(plan, plan.stages[0], run_dir, seed=None)
         config = dataclasses.replace(first, tiers=tuple(t for t in config.tiers if t in first.tiers or t.final))
@@ -218,8 +234,19 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
         problems += [f"arm {grant.id}: {p}" for p in tool_input_problems(config, grant)]
         for k in range(study.repeats):
             tools = tuple(t.name for t in grant.tools)
-            runs.append(PlannedRun(grant.id, k, experiment, study.out / grant.id / f"rep-{k}", tools))
+            runs.append(PlannedRun(grant.id, k, experiment, study.out / grant.id / f"rep-{k}", tools,
+                                   full_stages=study.full_stages))
     base = arm_config(study, study.arms[0], study.out / "_plan")
+    if study.full_stages:
+        from merlin.agent import stages
+        from merlin.oot.grading.panel import required_inputs
+
+        stages.load(study.run_config, base)
+        for tier in base.tiers:
+            if "grade-panel" in tier.argv:
+                for variable, path in required_inputs(tier.argv, tier.cwd):
+                    if not path or not path.is_file():
+                        problems.append(f"{tier.name}: missing {path or variable}, expected a prepared panel input")
     if base.codex.model is None:
         problems.append("codex.model is not pinned: runs use Codex's default model, which can change mid-study")
     if base.codex.effort is None:
@@ -273,9 +300,8 @@ def _others(runs: list[PlannedRun], planned: PlannedRun) -> list[Path]:
 def _in_turn(study, runs, todo, architect, width) -> list[tuple[PlannedRun, str]]:
     failed = []
     for planned, status in todo:
-        config = arm_config(study, planned.experiment, planned.run_dir)
         try:
-            architect(config, extra_deny=_others(runs, planned)).run(resume=status == "resume")
+            _arm(study, planned, status == "resume", _others(runs, planned), architect)
         except Exception as exc:  # noqa: BLE001 - one run's failure must not stop the others
             failed.append((planned, f"{type(exc).__name__}: {exc}"))
     return failed
@@ -360,10 +386,19 @@ def _in_console(run_dir: Path, target, args: tuple) -> None:
 def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], architect) -> None:
     """One run of a study, in its own process (:func:`in_processes`)."""
     config = arm_config(study, planned.experiment, planned.run_dir)
+    if planned.full_stages:
+        from merlin.agent import stages
+
+        driver = stages.StageDriver(stages.load(study.run_config, config), architect=architect, extra_deny=others)
+        if driver.run(resume=resume) == "interrupted" or driver.record.get("final_error"):
+            raise RunError("staged run interrupted or its final grader failed")
+        return
     architect(config, extra_deny=others).run(resume=resume)
 
 
 def _stopped(run_dir: Path) -> str:
+    if staged := _read(run_dir / "stages.json"):
+        return staged.get("status") or "no stop reason"
     try:
         return RunState.load(run_dir).stop_reason or "no stop reason"
     except (OSError, ValueError, KeyError):
@@ -391,16 +426,50 @@ def _compress_console(run_dir: Path) -> None:
 # ---- results ------------------------------------------------------------------------------
 
 
+def _staged_state(run: PlannedRun) -> tuple[RunState, dict]:
+    record = _read(run.run_dir / "stages.json")
+    state = RunState(record["name"], stop_reason="solved" if record["status"] == "done" else "stage_failed",
+                     final=record.get("final"))
+    # Account for every author branch, including candidates discarded at selection.
+    for path in sorted((run.run_dir / "stages").rglob(STATE_FILE)):
+        child = RunState.load(path.parent)
+        state.usage = (Usage(**state.usage) + Usage(**child.usage)).to_dict()
+        state.usage_complete &= child.usage_complete
+        for round_record in (*child.rounds, *child.overrun):
+            state.rounds.append(dataclasses.replace(round_record, index=len(state.rounds)))
+    return state, record
+
 def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
     """Aggregate the finished runs into results.json, results.md, results.csv and progress.svg."""
-    finished = [(r, RunState.load(r.run_dir)) for r in runs if r.status == "done"]
+    finished, staged = [], {}
+    for run in runs:
+        if run.status != "done":
+            continue
+        if run.full_stages:
+            state, record = _staged_state(run)
+            staged[run.run_dir] = record
+        else:
+            state = RunState.load(run.run_dir)
+        finished.append((run, state))
     rows, progress = [], {}
     for grant in dict.fromkeys(r.grant for r in runs):
         mine = [(r, s) for r, s in finished if r.grant == grant]
         tools = next(r.tools for r in runs if r.grant == grant)
         planned = sum(r.grant == grant for r in runs)
-        rows.append(_row(grant, planned, tools, [_run(r, s, study.price) for r, s in mine]))
-        progress[grant] = [[rd.verdict_obj.n_passed for rd in s.rounds] for _, s in mine]
+        reports = []
+        for run, state in mine:
+            record = staged.get(run.run_dir)
+            report = _run(run, state, study.price, stages=record["stages"] if record else None)
+            if run.full_stages:
+                report["stages"] = [{k: stage[k] for k in ("name", "status", "commit", "score", "measured") if k in stage}
+                                    for stage in record["stages"]]
+                report["selected_commit"] = (record.get("incumbent") or {}).get("commit")
+                settings = arm_config(study, run.experiment, run.run_dir).codex
+                report["settings"].update(model=settings.model, effort=settings.effort, codex_cli=settings.cli_version)
+            reports.append(report)
+        rows.append(_row(grant, planned, tools, reports))
+        if not study.full_stages:
+            progress[grant] = [[rd.verdict_obj.n_passed for rd in s.rounds] for _, s in mine]
     differs = {}
     for key in CONSTANT:
         seen = {row["grant"]: sorted({str(r["settings"][key]) for r in row["runs"]} - {"None"}) for row in rows}
@@ -414,7 +483,8 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
     study.out.mkdir(parents=True, exist_ok=True)
     (study.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     (study.out / "results.md").write_text(_table(study, rows, differs, _feedback_note(runs)))
-    (study.out / "progress.svg").write_text(progress_svg(progress))
+    if not study.full_stages:
+        (study.out / "progress.svg").write_text(progress_svg(progress))
     with (study.out / "results.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(CSV_COLUMNS)
@@ -451,10 +521,14 @@ def _build_id(build: Any) -> str | None:
     return sha[:12] + ("" if build.get("pinned", True) else " (unpinned)")
 
 
-def _measurements(state: RunState) -> list[dict[str, Any]]:
-    """The cycles each tier measured in the final grade and the last round, with what they were measured on."""
+def _measurements(state: RunState, stages=None) -> list[dict[str, Any]]:
+    """Cycles from final grading and the selected stages or the single run's last round."""
+    sources = [("final", (state.final or {}).get("verdict"))]
+    if stages is None:
+        sources.append(("last round", state.last and state.last.verdict))
+    else:
+        sources.extend((stage["name"], {"metrics_by_tier": stage.get("measured", {})}) for stage in stages)
     found = []
-    sources = [("final", (state.final or {}).get("verdict")), ("last round", state.last and state.last.verdict)]
     for source, data in sources:
         if not data:
             continue
@@ -502,7 +576,7 @@ def _read(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _run(planned: PlannedRun, state: RunState, price: Price | None) -> dict[str, Any]:
+def _run(planned: PlannedRun, state: RunState, price: Price | None, *, stages=None) -> dict[str, Any]:
     """One finished run, from state.json; summary.json and reproduce.json only fill gaps."""
     summary = _read(planned.run_dir / "summary.json")
     final = state.final or {}
@@ -533,7 +607,7 @@ def _run(planned: PlannedRun, state: RunState, price: Price | None) -> dict[str,
             "eval_seed": final.get("seed"),
             "feedback_level": planned.experiment.feedback_level,
         },
-        "measurements": _measurements(state),
+        "measurements": _measurements(state, stages),
     }
 
 
@@ -639,6 +713,13 @@ def _table(
     for r in rows:
         calls = ", ".join(f"{k} {v}" for k, v in r["tool_calls"].items()) or "-"
         lines.append(f"| {r['grant']} | {calls} | {', '.join(r['unused_tools']) or '-'} |")
+    if study.full_stages:
+        lines += ["", "| grant | repeat | stage | status | commit | objective |", "|---|---:|---|---|---|---:|"]
+        for row in rows:
+            for run in row["runs"]:
+                for stage in run["stages"]:
+                    lines.append(f'| {row["grant"]} | {run["repeat"]} | {stage["name"]} | {stage["status"]} | '
+                                 f'{stage.get("commit", "")[:12]} | {stage.get("score") or "—"} |')
     if any(r["cycles"] for r in rows):
         lines += ["", "| grant | cycles: median [IQR] per grade, tier, fidelity and engine |", "|---|---|"]
         for r in rows:
@@ -650,7 +731,8 @@ def _table(
     for key, by_grant in differs.items():
         values = "; ".join(f"{g}: {', '.join(v)}" for g, v in by_grant.items())
         lines.append(f"\n**Warning: {key} differs between runs** ({values}); the arms are not comparable.")
-    lines += ["", "![checks passed per round, median across repeats](progress.svg)", ""]
+    if not study.full_stages:
+        lines += ["", "![checks passed per round, median across repeats](progress.svg)", ""]
     return "\n".join(lines)
 
 

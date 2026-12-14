@@ -6,14 +6,15 @@ scripted author writes on the kernel's first line (``scored``). The final tier i
 
 import dataclasses
 import json
+import pickle
 
 import pytest
 from scripted import EXAMPLE, RIGHT, TRUNCATES, WRONG, ScriptedRunner, measure_tier, report, scored
 
 from merlin.agent import Architect, ConfigError, Objective, RunError, StopReason, load_config
 from merlin.agent.codex import TurnStatus
-from merlin.agent.config import Seed
-from merlin.agent.nodes.steps.decide import after_round
+from merlin.agent.config import Budget, Seed
+from merlin.agent.nodes.steps.decide import after_round, objective_value
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
 from merlin.agent.state import RoundRecord, RunState
 from merlin.oot.repository import versions
@@ -42,6 +43,32 @@ def make(tmp_path, steps, *, name="run", objective=Objective("perf"), loop="impr
 
 def scores(result):
     return [r.verdict_obj.measured.get("perf", {}).get("metrics", {}).get("speedup") for r in result.state.rounds]
+
+
+def test_regression_floor_requires_a_passing_matched_measure():
+    objective = Objective("dense", minimums={"phase": 0.99})
+    dense = {"passed": True, "metrics": {"speedup": 2.0}}
+    phase = {"passed": True, "metrics": {"speedup": 0.99}}
+    assert objective_value(Verdict(True, measured={"dense": dense, "phase": phase}), objective) == 2.0
+    for phase in ({}, {"metrics": {"speedup": 0.98}}, phase | {"passed": False}):
+        assert objective_value(Verdict(True, measured={"dense": dense, "phase": phase}), objective) is None
+
+
+def test_spawned_worker_accepts_objective_from_an_older_study_process():
+    old = Objective("dense")
+    object.__delattr__(old, "minimums")
+    restored = pickle.loads(pickle.dumps(old))
+    assert restored == Objective("dense")
+    assert "minimums" not in restored.to_dict()
+
+    current = Objective("dense", minimums={"phase": 0.99})
+    assert pickle.loads(pickle.dumps(current)) == current
+
+
+def test_failing_author_report_leaves_stopping_to_the_budget():
+    record = RoundRecord(0, "completed", None, Verdict(False).to_dict(), {}, {"status": "blocked"}, None, 0.0)
+    assert after_round(RunState("run"), Budget(), record) is StopReason.AGENT_STOPPED
+    assert after_round(RunState("run"), Budget(accept_author_stop=False), record) is None
 
 
 # ---- stopping --------------------------------------------------------------------------------------

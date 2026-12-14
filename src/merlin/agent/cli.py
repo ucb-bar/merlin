@@ -132,19 +132,57 @@ def _run_stages(args: argparse.Namespace) -> int:
 
 @_command
 def _study(args: argparse.Namespace) -> int:
-    if args.prepared_inputs is None:
-        return _run_study(args)
-    from merlin.agent.preflight import prepared_environment
+    from merlin.agent.preflight import declared_inputs, prepared_environment
 
-    with patch.dict(os.environ, prepared_environment(args.study, args.prepared_inputs)):
+    try:
+        if args.prepared_inputs is None and not args.report and not args.plan and declared_inputs(args.study) is not None:
+            raise ConfigError("this study requires --prepared-inputs from agent prepare")
+        environment = prepared_environment(args.study, args.prepared_inputs) if args.prepared_inputs is not None else None
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise ConfigError(str(exc)) from exc
+    if environment is None:
         return _run_study(args)
+    with patch.dict(os.environ, environment):
+        return _run_study(args)
+
+
+@_command
+def _prepare(args: argparse.Namespace) -> int:
+    import shutil
+    import subprocess
+
+    from merlin.agent.preflight import prepare_receipt, resolve_inputs
+    from merlin.common import disk
+    from merlin.common.digest import write_pretty_json
+
+    supplied = {}
+    for binding in args.input:
+        name, separator, value = binding.partition("=")
+        if not separator or not value or name in supplied:
+            raise ConfigError(f"expected one NAME=PATH binding for each input: {binding!r}")
+        supplied[name] = value
+    try:
+        study = args.study.resolve(strict=True)
+        environment = resolve_inputs(study, supplied)
+        args.out.mkdir(parents=True, exist_ok=True)
+        argv = [sys.executable, "-m", "merlin.agent", "doctor", str(study)]
+        with (args.out / "doctor.log").open("w") as log:
+            doctor = subprocess.run(argv, env=os.environ | environment, stdout=log, stderr=subprocess.STDOUT)
+        record = prepare_receipt(study, environment, doctor_exit=doctor.returncode,
+                                 free_bytes=shutil.disk_usage(args.out).free, minimum=disk.min_free())
+        write_pretty_json(args.out / "prep.json", record)
+    except (OSError, TypeError, ValueError, KeyError, RuntimeError) as exc:
+        raise ConfigError(str(exc)) from exc
+    print(args.out / "prep.json")
+    return 0 if record["compiler_preflight_passed"] else 1
 
 
 def _run_study(args: argparse.Namespace) -> int:
     study = load_study(args.study, out=args.out, latest=args.plan or args.report)
     runs, problems = plan(study)
     if args.plan:
-        print(f"{study.name}: {len(runs)} runs in {study.out}, {args.parallel or study.parallel} at once")
+        scope = " (all stages)" if study.full_stages else ""
+        print(f"{study.name}: {len(runs)} runs in {study.out}, {args.parallel or study.parallel} at once{scope}")
         for run in runs:
             print(f"  {run.status:<6} {run.grant:<28} rep {run.repeat}  {run.run_dir}")
         for problem in problems:
@@ -167,6 +205,12 @@ def _run_study(args: argparse.Namespace) -> int:
 
 @_command
 def _status(args: argparse.Namespace) -> int:
+    from merlin.oot.grading.measurement import INDEX, describe
+
+    for line in describe(args.run_dir):
+        print(line)
+    if (args.run_dir / INDEX).is_file():
+        return 0
     if (args.run_dir / stages.STAGES_FILE).is_file():
         print("\n".join(stages.describe(json.loads((args.run_dir / stages.STAGES_FILE).read_text()))))
         return 0
@@ -319,6 +363,11 @@ def register(commands) -> None:
     study.add_argument("--parallel", type=_positive, metavar="N",
                        help="runs at once, each in its own process (default: the study's \"parallel\", else 1)")  # fmt: skip
     study.set_defaults(func=_study)
+    prepare = commands.add_parser("prepare", help="check and pin a study's declared inputs without launching agents")
+    prepare.add_argument("study", type=Path)
+    prepare.add_argument("--input", action="append", default=[], metavar="NAME=PATH")
+    prepare.add_argument("--out", type=Path, required=True)
+    prepare.set_defaults(func=_prepare)
     qualify = commands.add_parser("qualify", help="screen recipes and verify selected captures on pinned inputs")
     checks = qualify.add_subparsers(dest="mode", required=True)
     for name, description, specific in (

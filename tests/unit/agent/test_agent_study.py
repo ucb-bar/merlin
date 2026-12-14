@@ -10,7 +10,7 @@ import pytest
 from scripted import EXAMPLE
 
 from merlin.agent import ConfigError, RunError
-from merlin.agent.preflight import check_study_inputs, prepared_environment
+from merlin.agent.preflight import _panel_digest, check_study_inputs, prepare_receipt, prepared_environment
 from merlin.agent.state import RoundRecord, RunState
 from merlin.agent.stats import quartiles, wilson
 from merlin.agent.study import arm_config, blocking, load_study, plan, progress_svg, run_study, write_results
@@ -42,7 +42,8 @@ def test_prepared_study_rejects_stale_inputs(tmp_path):
     fixture = repo_root() / "tests/fixtures/frontend/int8"
     receipt = tmp_path / "prep.json"
     environment = {"MERLIN_BUNDLE_RESNET50": "capture", "MERLIN_QUALIFY_BUNDLE": "qualification",
-                   "MERLIN_GEMMINI_FACTS": "facts", "MERLIN_RTL_FACTS": "facts"}
+                   "MERLIN_GEMMINI_FACTS": "facts", "MERLIN_RTL_FACTS": "facts",
+                   "MERLIN_PAPER_FIXTURES": "paper"}
     absolute = {key: str(tmp_path / value) for key, value in environment.items()}
     shutil.copytree(fixture, tmp_path / "capture")
     holdout = shutil.copytree(fixture, tmp_path / "qualification")
@@ -59,17 +60,81 @@ def test_prepared_study_rejects_stale_inputs(tmp_path):
     facts = tmp_path / "facts/facts.json"
     facts.parent.mkdir()
     facts.write_text("{}\n")
+    catalog = tmp_path / "paper/cases.json"
+    catalog.parent.mkdir()
+    catalog.write_text("{}\n")
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 2, 9, 8)
     assert not record["compiler_preflight_passed"]
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 0, 9, 8)
     assert record["compiler_preflight_passed"]
     receipt.write_text(json.dumps(record | {"environment": environment}))
     assert prepared_environment(study.path, receipt) == absolute
+    catalog.write_text("{}\n\n")
+    with pytest.raises(ConfigError, match="MERLIN_PAPER_FIXTURES changed"):
+        prepared_environment(study.path, receipt)
+    catalog.write_text("{}\n")
     facts.write_text("{}\n\n")
     with pytest.raises(ConfigError, match="MERLIN_GEMMINI_FACTS changed"):
         prepared_environment(study.path, receipt)
     study.run_config.write_text(study.run_config.read_text() + "\n")
     with pytest.raises(ConfigError, match="configuration changed"):
+        prepared_environment(study.path, receipt)
+
+
+def test_preflight_requires_an_untuned_development_catalog(tmp_path):
+    from merlin.oot.repository.dispatch_catalog import SCHEMA
+
+    search = tmp_path / "dispatch-search.json"
+    catalog = tmp_path / "catalog.json"
+    record = {"program_key": "program", "baseline": ["raw"], "selected": ["raw"], "comparisons": [],
+              "trial_queue": [], "components": []}
+
+    def write_catalog():
+        search.write_text(json.dumps(record))
+        catalog.write_text(json.dumps({"schema": SCHEMA, "bundle_sha256": "capture",
+                                      "programs": {"forward": {"program_key": "program", "search": search.name,
+                                                               "sha256": {"search": sha256_file(search)}}}}))
+
+    write_catalog()
+    variable = "MERLIN_DEVELOPMENT_DISPATCH_CATALOG"
+    assert _panel_digest(variable, catalog, "capture") == sha256_file(catalog)
+    for changes in ({"selected": ["fused"]}, {"selected": ["raw"], "comparisons": [{"cycles": 42}]}):
+        record.update(changes)
+        write_catalog()
+        with pytest.raises(ValueError, match="untuned baseline"):
+            _panel_digest(variable, catalog, "capture")
+
+
+def test_declared_preflight_refuses_reused_evidence(tmp_path):
+    study = _study(tmp_path, [{"level": 1}], preparation={
+        "development": "DEVELOPMENT", "qualification": "QUALIFICATION", "files": {"ENGINE_PIN": None},
+    })
+    fixture = repo_root() / "tests/fixtures/frontend/int8"
+    held = shutil.copytree(fixture, tmp_path / "held")
+    manifest = held / "bundle.json"
+    record = json.loads(manifest.read_text())
+    program = record["programs"][0]
+    inputs = held / program["dir"] / "inputs.npz"
+    pin = tmp_path / "engine.json"
+    pin.write_text("{}")
+    environment = {"DEVELOPMENT": str(fixture), "QUALIFICATION": str(held), "ENGINE_PIN": str(pin)}
+
+    def prepare():
+        return prepare_receipt(study.path, environment, doctor_exit=0, free_bytes=10, minimum=8)
+
+    assert not prepare()["compiler_preflight_passed"]
+    with np.load(inputs) as data:
+        updated = dict(data.items())
+    name = next(arg["key"] for arg in program["arguments"] if arg["kind"] == "input")
+    updated[name] += 1
+    np.savez(inputs, **updated)
+    program["files"]["inputs.npz"]["sha256"] = sha256_file(inputs)
+    manifest.write_text(json.dumps(record))
+    receipt = tmp_path / "prep.json"
+    receipt.write_text(json.dumps(prepare()))
+    assert prepared_environment(study.path, receipt) == environment
+    pin.write_text('{"changed":true}')
+    with pytest.raises(ConfigError, match="prepared study inputs or study configuration changed"):
         prepared_environment(study.path, receipt)
 
 

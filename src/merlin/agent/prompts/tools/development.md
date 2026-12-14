@@ -1,0 +1,11 @@
+Use `development_guides()` to list guides whose hardware requirements match the design. Read a guide with `development_guides(id=...)` and check its program prerequisites in the current IR.
+
+Use `development_choices()` when it is listed to inspect the prepared development model's legal dispatches. Pass a site ID, such as `matmul_0`, for its alternatives and covers. For a capture with multiple phases, include `program`, such as `prefill`. Rewrites that change the graph require a fresh search. Compare candidates through numerical execution and timing before selecting a policy.
+
+The Gemmini study also supplies public dispatch examples through this tool. Use their program names to inspect native INT8 readout, shared weights, and direct convolution. `requires_backend_support` lists discovered regions whose lowering still needs to be implemented.
+
+For an isolated replay, set `placement.automatic.covers[program_key][component_first_site]` to a returned `option` ID in the trial snapshot. Record which arithmetic, layouts, and storage conditions make it legal, and which workload shapes benefit.
+
+For promotion, remove the replay overrides and publish reusable transforms and placement rules in `global-opt/plan.json`. Use `placement.automatic.fusion` to prioritize supported region types under shape and reuse constraints. Run the normal compiler on fresh captures and compare correct whole-program results on the pinned engine. For weight reuse, check which weight loads and fences the executable issues.
+
+When replay is listed, call `development_replay(case=..., wait=false)` with an ID from the stage brief. The broker snapshots the compiler. Use `development_status` or `development_result` to collect numerical checks and estimated cycles from the pinned timing engine. Compare passing replays for the same case before and after a change. The grader evaluates compiler promotion separately.

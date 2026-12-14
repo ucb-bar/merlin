@@ -1,17 +1,146 @@
 """Pin and validate the inputs to a prepared compiler study."""
 
 import json
+import os
+import re
 from pathlib import Path
+from unittest.mock import patch
 
-from merlin.agent.config import ConfigError
+from merlin.agent.config import ConfigError, read_settings, settings_digest
 from merlin.agent.study import load_study
 from merlin.api import load_bundle
+from merlin.common import paths
 from merlin.common.digest import sha256_bytes, sha256_file
 from merlin.verification.numerical import load_arguments
 
 
 BUNDLE_VARIABLES = ("MERLIN_BUNDLE_RESNET50", "MERLIN_QUALIFY_BUNDLE")
 FACT_VARIABLES = ("MERLIN_GEMMINI_FACTS", "MERLIN_RTL_FACTS")
+PANEL_VARIABLES = {
+    "MERLIN_FUNCTIONAL_PANEL": None,
+    "MERLIN_PERFORMANCE_PANEL": None,
+    "MERLIN_DENSE_PANEL_BUNDLE": "bundle.json",
+    "MERLIN_STUDY_TIMING_PANEL": "panel.json",
+    "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": None,
+    "MERLIN_DEVELOPMENT_WITNESS_CATALOG": None,
+    "MERLIN_PAPER_FIXTURES": "cases.json",
+    "MERLIN_PAPER_CAPTURES": "summary.json",
+}
+PREPARATION_SCHEMA = "merlin.study_preflight.v2"
+
+
+def declared_inputs(study):
+    """Input roles from a study's preparation section, independent of its target."""
+    roles = json.loads(study.read_text()).get("preparation")
+    if roles is None:
+        return None
+    if not isinstance(roles, dict) or set(roles) != {"development", "qualification", "files"}:
+        raise ValueError("preparation needs development, qualification and files roles")
+    files = roles["files"]
+    if not isinstance(files, dict):
+        raise ValueError("preparation.files must map environment variables to relative filenames")
+    names = [roles["development"], roles["qualification"], *files]
+    if (any(not isinstance(k, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("preparation roles must name distinct environment variables")
+    for filename in files.values():
+        if filename is not None and (not isinstance(filename, str) or not filename
+                                     or Path(filename).is_absolute() or ".." in Path(filename).parts):
+            raise ValueError("preparation filenames must stay within their input directory")
+    return roles
+
+
+def resolve_inputs(study, supplied):
+    roles = declared_inputs(study)
+    if roles is None:
+        raise ValueError("study does not declare preparation inputs")
+    names = (roles["development"], roles["qualification"], *roles["files"])
+    if unknown := supplied.keys() - set(names):
+        raise ValueError(f"undeclared study inputs: {', '.join(sorted(unknown))}")
+    resolved = {}
+    for name in names:
+        value = supplied.get(name) or paths.env(name)
+        if not value:
+            raise ValueError(f"missing study input {name}")
+        resolved[name] = str(Path(value).expanduser().resolve(strict=True))
+    return resolved
+
+
+def _prepared_panels(environment, *, development, qualification):
+    from merlin.oot.grading import image_panel, rv64_panel
+
+    groups = (
+        (image_panel.IMAGE_PANEL, "MERLIN_IMAGE_PANEL", "MERLIN_IMAGE_QUALIFICATION_PANEL", image_panel),
+        (image_panel.RV64_PANEL, "MERLIN_RV64_PANEL", "MERLIN_RV64_QUALIFICATION_PANEL", rv64_panel),
+    )
+    for schema, public, held, verifier in groups:
+        if {public, held} <= environment.keys():
+            for panel, bundle in ((public, development), (held, qualification)):
+                _, cases = image_panel.load_panel(environment[panel], schema=schema)
+                if Path(environment[bundle]) not in {path for _, path, _ in cases.values()}:
+                    raise ValueError(f"{panel} does not use the declared {bundle} capture")
+            with patch.dict(os.environ, environment):
+                verifier.check_study_panels(environment)
+
+
+def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
+    roles = declared_inputs(study)
+    run_config = load_study(study).run_config
+    training, held = roles["development"], roles["qualification"]
+    phase_inputs = {name: _phase_inputs(load_bundle(environment[name])) for name in (training, held)}
+    bundle_digests = {name: sha256_file(Path(environment[name]) / "bundle.json") for name in (training, held)}
+    files = {}
+    for name, filename in roles["files"].items():
+        path = Path(environment[name])
+        member = (path / filename).resolve(strict=True) if filename else path
+        if filename is not None and not member.is_relative_to(path):
+            raise ValueError(f"{name}: declared input file escapes {path}")
+        if name == "MERLIN_DEVELOPMENT_DISPATCH_CATALOG":
+            files[name] = _panel_digest(name, member, bundle_digests[training])
+        else:
+            files[name] = sha256_file(member)
+    _prepared_panels(environment, development=training, qualification=held)
+    distinct = _distinct_inputs(phase_inputs, (training, held)) and not set(
+        map(tuple, phase_inputs[training].values())
+    ).intersection(map(tuple, phase_inputs[held].values()))
+    return {"schema": PREPARATION_SCHEMA, "study_sha256": sha256_file(study),
+            "run_config_sha256": settings_digest(run_config), "prompt_sha256s": _prompt_digests(run_config),
+            "bundle_sha256s": bundle_digests, "phase_input_sha256s": phase_inputs, "file_sha256s": files,
+            "environment": environment, "distinct_development_and_held_out_captures": distinct,
+            "doctor_exit": doctor_exit, "disk": {"free_bytes": free_bytes, "minimum_bytes": minimum},
+            "compiler_preflight_passed": doctor_exit == 0 and free_bytes >= minimum and distinct}
+
+
+def _panel_digest(variable, path, development_bundle):
+    leaf = PANEL_VARIABLES[variable]
+    catalog = path / leaf if leaf else path
+    digest = sha256_file(catalog)
+    if variable == "MERLIN_STUDY_TIMING_PANEL":
+        from merlin.oot.grading.panel import pinned
+        from merlin.testgen.workload.study_timing import SCHEMA
+
+        panel = json.loads(catalog.read_text())
+        if panel.get("schema") != SCHEMA or not panel.get("families"):
+            raise ValueError("expected a prepared study timing panel")
+        pinned(path, {"path": "bundle/bundle.json", "sha256": panel["bundle_sha256"]})
+    if variable not in {"MERLIN_DEVELOPMENT_DISPATCH_CATALOG", "MERLIN_DEVELOPMENT_WITNESS_CATALOG"}:
+        return digest
+    from merlin.oot.repository.dispatch_catalog import SCHEMA, choices
+
+    record = json.loads(path.read_text())
+    if record.get("schema") != SCHEMA or not record.get("programs"):
+        raise ValueError("expected a published development dispatch catalog")
+    if record.get("validation", {}).get("cpu_checked") is False:
+        raise ValueError("the development dispatch catalog needs a CPU-checked baseline")
+    if variable == "MERLIN_DEVELOPMENT_DISPATCH_CATALOG" and record.get("bundle_sha256") != development_bundle:
+        raise ValueError("development dispatch catalog names a different model capture")
+    for program, entry in record["programs"].items():
+        if not entry.get("sha256", {}).get("search"):
+            raise ValueError(f"{program}: development dispatch catalog has no search digest")
+        _, search = choices(path.parent, record, program)
+        if search["selected"] != search["baseline"] or search.get("comparisons"):
+            raise ValueError(f"{program}: development dispatch catalog must start from the untuned baseline")
+    return digest
 
 
 def _phase_inputs(bundle):
@@ -20,10 +149,27 @@ def _phase_inputs(bundle):
             for program in bundle.programs}
 
 
-def _distinct_inputs(phase_inputs):
-    training, held = map(phase_inputs.get, BUNDLE_VARIABLES)
+def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES):
+    training, held = map(phase_inputs.get, names)
     return bool(training and held and training.keys() == held.keys()
                 and all(training[name] and held[name] and training[name] != held[name] for name in training))
+
+
+def _prompt_digests(path):
+    """Pin the authored task, instructions and guide library used by the broker."""
+    raw = read_settings(path)
+    settings = raw.get("task", {})
+    files = {key: sha256_file(path.parent / settings[key])
+             for key in ("prompt_file", "instructions_file") if key in settings}
+    if "development" in settings.get("tools", ()):
+        from merlin.agent.nodes.tools.development import guides_for
+
+        name = raw.get("oot", {}).get("design_input")
+        spec = settings.get("paths", {}).get(name)
+        if spec is None:
+            raise ConfigError("development guides require an OOT design input")
+        files.update({name: sha256_file(guide.path) for name, guide in guides_for(path.parent / spec).items()})
+    return files
 
 
 def select_study_inputs(fact_path, *, development=None, qualification=None, selected=None):
@@ -68,6 +214,10 @@ def select_study_inputs(fact_path, *, development=None, qualification=None, sele
 
 def check_study_inputs(study, requested, fact_path, qualification_source, doctor_exit, free_bytes, minimum):
     """Check distinct input bytes and pin the exact configuration used by the doctor."""
+    requested = dict(requested)
+    for variable in PANEL_VARIABLES:
+        if value := requested.get(variable) or paths.env(variable):
+            requested[variable] = str(Path(value).resolve())
     study = Path(study).resolve()
     run_config = load_study(study).run_config
     bundle_digests = {
@@ -79,7 +229,8 @@ def check_study_inputs(study, requested, fact_path, qualification_source, doctor
     readiness = {
         "schema": "merlin.study_preflight.v1",
         "study_sha256": sha256_file(study),
-        "run_config_sha256": sha256_file(run_config),
+        "run_config_sha256": settings_digest(run_config),
+        "prompt_sha256s": _prompt_digests(run_config),
         "facts_sha256": sha256_file(fact_path / "facts.json"),
         "bundle_sha256s": bundle_digests,
         "environment": requested,
@@ -90,6 +241,9 @@ def check_study_inputs(study, requested, fact_path, qualification_source, doctor
         "disk": {"free_bytes": free_bytes, "minimum_bytes": minimum, "meets_minimum": free_bytes >= minimum},
         "compiler_preflight_passed": doctor_exit == 0 and free_bytes >= minimum and distinct,
     }
+    if panels := {key: _panel_digest(key, Path(requested[key]), bundle_digests.get(BUNDLE_VARIABLES[0]))
+                  for key in PANEL_VARIABLES if key in requested}:
+        readiness["panel_sha256s"] = panels
     return readiness
 
 
@@ -97,19 +251,32 @@ def prepared_environment(study, receipt):
     """Resolve a checked study environment and reject stale inputs before planning."""
     try:
         return _prepared_environment(Path(study), Path(receipt))
-    except (OSError, KeyError, TypeError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
         raise ConfigError(f"{receipt}: {error}") from error
 
 
 def _prepared_environment(study, receipt):
     record = json.loads(receipt.read_text())
+    if declared_inputs(study) is not None:
+        if record.get("schema") != PREPARATION_SCHEMA or record.get("compiler_preflight_passed") is not True:
+            raise ValueError("expected a passing declared-input preflight")
+        environment = {name: str((receipt.parent / path).resolve()) for name, path in record["environment"].items()}
+        environment = resolve_inputs(study, environment)
+        if environment.keys() != record["environment"].keys():
+            raise ValueError("the receipt is missing a declared study input")
+        disk = record["disk"]
+        checked = prepare_receipt(study, environment, doctor_exit=record["doctor_exit"],
+                                  free_bytes=disk["free_bytes"], minimum=disk["minimum_bytes"])
+        if not checked["compiler_preflight_passed"] or checked != (record | {"environment": environment}):
+            raise ValueError("prepared study inputs or study configuration changed")
+        return environment
     if record.get("schema") not in (None, "merlin.study_preflight.v1") or not (
         record.get("compiler_preflight_passed") is True
         and record.get("distinct_development_and_held_out_captures") is True
     ):
         raise ValueError("expected a passing compiler preflight")
-    if (record["study_sha256"] != sha256_file(study)
-            or record["run_config_sha256"] != sha256_file(load_study(study).run_config)):
+    run_config = load_study(study).run_config
+    if record["study_sha256"] != sha256_file(study) or record["run_config_sha256"] != settings_digest(run_config):
         raise ValueError("study or run configuration changed after preparation")
     if record["bundle_sha256s"].keys() != set(BUNDLE_VARIABLES):
         raise ValueError("expected development and qualification bundles")
@@ -129,4 +296,11 @@ def _prepared_environment(study, receipt):
         if sha256_file(facts / "facts.json") != record["facts_sha256"]:
             raise ValueError(f"{variable} changed after preparation")
         env[variable] = str(facts)
+    for variable, digest in record.get("panel_sha256s", {}).items():
+        path = (receipt.parent / record["environment"][variable]).resolve()
+        if _panel_digest(variable, path, record["bundle_sha256s"][BUNDLE_VARIABLES[0]]) != digest:
+            raise ValueError(f"{variable} changed after preparation")
+        env[variable] = str(path)
+    if "prompt_sha256s" in record and record["prompt_sha256s"] != _prompt_digests(run_config):
+        raise ValueError("task, instructions or optimization guides changed after preparation")
     return env

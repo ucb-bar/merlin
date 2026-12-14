@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import importlib
 import json
 import os
@@ -122,20 +123,36 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
       must not read what the tool would have been given.
     """
     run = config.run_dir
-    records = ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final", "baseline")
+    records = ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final", "baseline",
+               "measure", "oot-run")
     own = [run / name for name in records]
     siblings = []
     if run.parent.is_dir():
         siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
     machine = [Path(p) for p in os.environ.get("MERLIN_AGENT_DENY", "").split(os.pathsep) if p]
     bound = [b.path for b in config.tool_inputs if b.path is not None]
+    references = []
+    if config.oot and config.oot.author_lowering:
+        from merlin.common.paths import experiment_dir, repo_root
+        from merlin.oot.designs import backend_source
+
+        references.append(backend_source(config.oot.target))
+        archived = repo_root() / "out/tutorials/experiment-prep"
+        references.extend(sorted(archived.glob(f"*/oot/{config.oot.target}-native")))
+        if config.source:
+            design, name = experiment_record.identify(config.source, config.name)
+            runs = experiment_dir(design, name) / "runs"
+            references.extend(sorted(path for path in runs.glob("*") if path.is_dir() and path not in run.parents))
     workspace = config.workspace.resolve()
-    paths = [*config.codex.deny_read, merlin_source(), *own, *siblings, *extra, *machine, *bound]
+    references += [path for path in (config.baseline_receipts, config.comparison_baseline) if path is not None]
+    paths = [*config.codex.deny_read, *config.private_inputs, merlin_source(), *own, *siblings, *extra, *machine,
+             *bound, *references]
     # A path that contains the workspace would hide the workspace itself; such entries are dropped.
     kept = [
         p for p in dict.fromkeys(Path(p).resolve() for p in paths) if not (workspace == p or p in workspace.parents)
     ]
-    return tuple(kept)
+    kept_set = set(kept)
+    return tuple(path for path in kept if not kept_set.intersection(path.parents))
 
 
 def resolve_grant(config: RunConfig) -> Grant:
@@ -217,13 +234,14 @@ class Architect:
         # Final tiers never grade a round; they grade the best round once, after the run stops.
         self.final_tiers = tuple(t for t in config.tiers if t.final)
         self.oot_design = config.inputs[config.oot.design_input] if config.oot and config.oot.design_input else None
-        self.grader = grader or ladder_from_tiers([t for t in config.tiers if not t.final])
+        self.grader = grader or ladder_from_tiers([t for t in config.tiers if not t.final],
+                                                 parallel_measures=config.grading.parallel_measures)
         self.final_grader = final_grader or (
             ladder_from_tiers(self.final_tiers, complete=True) if self.final_tiers else None
         )
         # Sandboxed graders (merlin oot probe --sandbox) hide the same paths from the code under test,
         # except where graded trees live: the round directories, the baseline (and, for final tiers, final/).
-        graded = (self.run_dir / "rounds", self.baseline_dir)
+        graded = (self.run_dir / "rounds", self.baseline_dir, config.comparison_baseline, self.run_dir / "measure")
         grading_deny = os.pathsep.join(str(p) for p in self.deny if p not in graded)
         final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (*graded, self.final_dir))
         # Measure and advisory tiers grade the same round snapshot as the ladder, so they get the same environment.
@@ -236,15 +254,19 @@ class Architect:
             tier.env.setdefault("MERLIN_FINAL", "1")
             if config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
+        if config.oot and config.oot.author_lowering:
+            for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
+                tier.env["MERLIN_AGENT_AUTHORS_LOWERING"] = "1"
         if self.oot_design:
-            for tier in (*getattr(self.grader, "graders", ()), *getattr(self.grader, "measure", ()),
-                         *getattr(self.final_grader, "graders", ())):  # fmt: skip
+            for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
                 tier.env["MERLIN_OOT_DESIGN"] = str(self.oot_design)
         # A seeded run is compared with where it started: every tier may read the seed version
         # (merlin oot run --baseline-from-env). Without a seed there is no baseline.
         if config.seed is not None:
             for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
-                tier.env.setdefault("MERLIN_BASELINE", str(self.baseline_dir))
+                tier.env.setdefault("MERLIN_BASELINE", str(config.comparison_baseline or self.baseline_dir))
+                if config.baseline_receipts is not None:
+                    tier.env["MERLIN_BASELINE_RECEIPTS"] = str(config.baseline_receipts)
         self.merlin_tools = {
             t.name: tuple(a.name for a in t.served(self.bindings.get(t.name, {})))
             for t in self.grant.tools
@@ -314,15 +336,18 @@ class Architect:
             state.seed = {"source": str(cfg.seed.source), "ref": ref, "commit": commit}
             log.info("seeded from %s at %s (%s)", cfg.seed.source, ref, commit[:12])
             return
+        if cfg.oot and cfg.oot.author_lowering and cfg.workspace.exists() and any(cfg.workspace.iterdir()):
+            raise RunError("agent-authored lowering requires an empty starter workspace")
         if cfg.workspace_template is not None and not cfg.workspace.exists():
             cache.copy_tree(cfg.workspace_template, cfg.workspace, ignore=IGNORE)
             origin = f"template {cfg.workspace_template.name}"
-        elif cfg.oot is not None and not cfg.workspace.exists():
+        elif cfg.oot is not None and (not cfg.workspace.exists() or cfg.oot.author_lowering):
             o = cfg.oot
             base, pin = self._base(state) if o.extends else (None, None)
             scaffold.create(
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
                 base=base, base_commit=pin, unit=o.unit, design=self.oot_design, input=o.input, accepts=o.accepts,
+                author_lowering=o.author_lowering,
             )
             origin = f"merlin.oot scaffold ({o.flavor}, {o.input}, levels {', '.join(o.levels)})"
             if base is not None:
@@ -378,21 +403,32 @@ class Architect:
     def _sessions(self, state: RunState) -> dict[str, Session]:
         cfg = self.config
         base = replace(cfg.codex, deny_read=self.deny)
+        author_lowering = bool(cfg.oot and cfg.oot.author_lowering)
+        guide_instructions, guide_records = self._optimization_guides()
+        prompt_dir = self.run_dir / "prompts"
+        prompt_dir.mkdir(exist_ok=True)
+        if guide_records:
+            write_json(prompt_dir / "optimization-guides.json", guide_records)
         sessions = {}
         for role in self.loop.roles:
             subagent = ROLES[role]
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
-                                  design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs)  # fmt: skip
+                                  design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs,
+                                  author_lowering=author_lowering)
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
+            if role == "author" and guide_records:
+                guide_identity = json.dumps(guide_records, sort_keys=True)
+                fingerprint["optimization_guides"] = hashlib.sha256(guide_identity.encode()).hexdigest()
             if record.get("thread_id") and record.get("fingerprint") != fingerprint:
                 log.info("%s: settings or tools changed since its thread started; starting a new thread", role)
                 record.update(thread_id=None, thread_usage=None)
             record["fingerprint"] = fingerprint
             instructions = subagent.instructions(cfg.instructions, self.grant.tools, self.bindings)
-            (self.run_dir / "prompts").mkdir(exist_ok=True)
-            (self.run_dir / "prompts" / f"{role}.md").write_text(instructions)
+            if role == "author":
+                instructions += guide_instructions
+            (prompt_dir / f"{role}.md").write_text(instructions)
             runner = (
                 self._runners[role]
                 if self._runners is not None
@@ -400,6 +436,25 @@ class Architect:
             )
             sessions[role] = Session(subagent, runner, record, settings.thread == "continue", settings.tools)
         return sessions
+
+    def _optimization_guides(self) -> tuple[str, list[dict]]:
+        if not self.config.optimization_guides:
+            return "", []
+        from merlin.agent.nodes.tools.development import guides_for
+        from merlin.common.digest import sha256_file
+
+        if self.oot_design is None:
+            raise RunError("optimization guides require an OOT design input")
+        available = guides_for(self.oot_design)
+        guides = [available[name] for name in self.config.optimization_guides]
+        evidence = [{"id": item.id, "sha256": sha256_file(item.path), "sources": item.sources} for item in guides]
+        reading = "\n".join(f"- `{item.id}` — {item.title}" for item in guides)
+        return (
+            "\n\n### Optimization guides for this worker\n\n"
+            "Read the relevant guide using `development_guides(id=...)`. Check its prerequisites against "
+            "the input IR and target facts before choosing a transformation.\n\n" + reading + "\n",
+            evidence,
+        )
 
     # ---- run ------------------------------------------------------------------------------
 
@@ -800,7 +855,7 @@ class Architect:
             "experiment": {**self.grant.to_dict(), "grant": self.grant.id},
             "budget": dataclasses.asdict(cfg.budget),
             "grading": dataclasses.asdict(cfg.grading),
-            "objective": dataclasses.asdict(cfg.objective) if cfg.objective else None,
+            "objective": cfg.objective.to_dict() if cfg.objective else None,
             "stage": cfg.stage,
             "oot": dataclasses.asdict(cfg.oot) if cfg.oot else None,
             "task": {
@@ -814,6 +869,7 @@ class Architect:
                 "forbidden": list(cfg.forbidden),
                 "hidden_paths": [str(x) for x in self.deny],
                 "prompts": {p.stem: provenance.digest(p) for p in sorted((self.run_dir / "prompts").glob("*.md"))},
+                "optimization_guides": provenance.digest(self.run_dir / "prompts" / "optimization-guides.json"),
             },
             "seed": {k: v for k, v in (state.seed or {}).items() if k != "verdict"} or None,
             "base": state.base,

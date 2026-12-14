@@ -109,7 +109,7 @@ def after_round(
     agent_status = (record.report or {}).get("status")
     # A "done" or "blocked" self-report on a failing grade is a surrender. It is
     # honoured only after min_rounds, so an early give-up cannot end the run.
-    if agent_status in ("done", "blocked") and rounds_done >= budget.min_rounds:
+    if budget.accept_author_stop and agent_status in ("done", "blocked") and rounds_done >= budget.min_rounds:
         return StopReason.AGENT_STOPPED
 
     progress = list(verdict.progress_key())
@@ -122,6 +122,21 @@ def after_round(
     return None
 
 
+def objective_value(verdict, objective: Objective) -> float | None:
+    def read(tier):
+        measured = verdict.measured.get(tier) or {}
+        value = (measured.get("metrics") or {}).get(objective.metric)
+        if (not objective.minimums or measured.get("passed", True)) and type(value) in (int, float) and math.isfinite(value):
+            return float(value)
+        return None
+
+    for tier, minimum in objective.minimums.items():
+        value = read(tier)
+        if value is None or value < minimum:
+            return None
+    return read(objective.tier)
+
+
 def score(record: RoundRecord, objective: Objective) -> float | None:
     """The round's score under ``objective``; None when the round does not count.
 
@@ -131,11 +146,7 @@ def score(record: RoundRecord, objective: Objective) -> float | None:
     verdict = record.verdict_obj
     if record.pending or verdict.error or not verdict.passed or not record.audit.get("clean", True):
         return None
-    metrics = (verdict.measured.get(objective.tier) or {}).get("metrics") or {}
-    value = metrics.get(objective.metric)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return None
-    return float(value)
+    return objective_value(verdict, objective)
 
 
 def improves(value: float, best: float | None, min_gain: float) -> bool:
@@ -145,14 +156,15 @@ def improves(value: float, best: float | None, min_gain: float) -> bool:
 
 def _after_scored_round(state: RunState, budget: Budget, record: RoundRecord, objective: Objective) -> StopReason | None:
     verdict = record.verdict_obj
-    measured = verdict.measured.get(objective.tier) or {}
-    if verdict.passed and measured.get("error"):  # the measure tier failed to run: it says nothing about the work
+    measures = (objective.tier, *objective.minimums)
+    if verdict.passed and any((verdict.measured.get(t) or {}).get("error") for t in measures):
         return StopReason.GRADER_ERROR
     value = score(record, objective)
     if value is None:
         # A failing round. A surrender on it ends the run after min_rounds, as without an objective.
         agent_status = (record.report or {}).get("status")
-        if not verdict.passed and agent_status in ("done", "blocked") and record.index + 1 >= budget.min_rounds:
+        if (budget.accept_author_stop and not verdict.passed and agent_status in ("done", "blocked")
+                and record.index + 1 >= budget.min_rounds):
             return StopReason.AGENT_STOPPED
         state.failing_rounds += 1
         state.stalled_rounds += 1

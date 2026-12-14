@@ -319,7 +319,8 @@ def test_doctor_checks_inputs_per_arm_with_one_probe_per_tool(tmp_path, monkeypa
     assert calls == ["cca", "circt"]  # each probe runs once, whatever the number of arms
     assert checks["sandbox hides the tool inputs"].status == "ok"
     ((deny, paths),) = sandbox
-    assert set(paths) == {str(hidden / "cca.json"), str(hidden / "facts")} and hidden / "cca.json" in deny
+    assert set(paths) == {str(hidden / "cca.json"), str(hidden / "facts"), *map(str, config.codex.deny_read)}
+    assert hidden / "cca.json" in deny
 
     monkeypatch.setattr(doctor, "_in_sandbox", lambda deny, code, *paths: subprocess.CompletedProcess(
         [], 0, "".join(f"READABLE {p}\n" for p in paths), ""))  # fmt: skip

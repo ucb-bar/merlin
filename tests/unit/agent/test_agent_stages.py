@@ -15,6 +15,7 @@ import pytest
 from scripted import EXAMPLE, RIGHT, WRONG, ScriptedRunner, measure_tier, report, scored
 
 from merlin.agent import Architect, ConfigError, load_config, stages
+from merlin.agent.architect import RunError
 from merlin.agent.codex import TurnStatus
 from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
@@ -86,6 +87,35 @@ def calls(tmp_path):
 def tier_log(tmp_path):
     path = tmp_path / "tiers.jsonl"
     return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+
+def test_assignments_are_disjoint_and_prioritize_missing_and_regressed_cases():
+    metrics = {"cycles_by_program": {"large": 100, "regression": 20, "small": 10},
+               "speedup_by_program": {"regression": 0.9}, "lost_timing": ["untimed"],
+               "profile_by_program": {"large": {"busy_cycles": {"mesh": 90, "dma": 43}}}}
+    verdict = Verdict(True, measured={"perf": {"metrics": metrics}})
+    assignments = stages.assign_performance_cases(verdict, stages.Objective("perf"), 2)
+    assert [[row["case"] for row in arm] for arm in assignments] == [["untimed", "large"], ["regression", "small"]]
+    assert assignments[0][1]["busy_resource"] == "mesh"
+
+
+def test_overlay_pins_base_and_preserves_tier_order(tmp_path):
+    from merlin.agent.config import read_settings, settings_digest
+
+    base = tmp_path / "run.json"
+    base.write_text(json.dumps({"stages": [{"name": "performance", "arms": 2, "objective": {"tier": "dense"}}],
+                                "grader": {"tiers": [{"name": "public"}, {"name": "dense", "measure": True}]}}))
+    overlay = tmp_path / "exploration.json"
+    overlay.write_text(json.dumps({"extends": base.name, "stages": {"performance": {"assign_cases": True}},
+                                   "grader": {"tiers": {"public": {"gate_group": "coverage"}}}}))
+    settings = read_settings(overlay)
+    assert settings["stages"][0] == {"name": "performance", "arms": 2, "objective": {"tier": "dense"},
+                                    "assign_cases": True}
+    assert settings["grader"]["tiers"] == [{"name": "public", "gate_group": "coverage"},
+                                          {"name": "dense", "measure": True}]
+    pinned = settings_digest(overlay)
+    base.write_text(base.read_text() + "\n")
+    assert settings_digest(overlay) != pinned
 
 
 def write_config(tmp_path, stage_list, **changes):
@@ -310,6 +340,22 @@ def test_select_ranks_passing_versions_by_the_metric_then_failing_ones():
     assert stages.grade_error(crashed, None) is None and stages.grade_error(v(True, 1.0), stages.Objective("perf")) is None
 
 
+def test_select_rejects_a_dense_winner_that_regresses_on_a_required_phase():
+    def graded(dense, phase):
+        return Verdict(True, (Check("public/a", True),), tier="public", measured={
+            "dense": {"passed": True, "metrics": {"speedup": dense}},
+            "phase": {"passed": True, "metrics": {"speedup": phase}},
+        })
+
+    objective = stages.Objective("dense", minimums={"phase": 0.99})
+    fast, steady = graded(2.0, 0.95), graded(1.2, 1.0)
+    result = stages.select({"fast": fast, "steady": steady}, ["public"], objective)
+    assert result["winner"] == "steady"
+    assert result["passed"] == {"fast": True, "steady": True}
+    assert result["eligible"] == {"fast": False, "steady": True}
+    assert not stages.beats(fast, steady, ["public"], objective)
+
+
 def test_each_generation_starts_from_the_last_ones_result_and_the_incumbent_can_stay(tmp_path):
     p = plan(tmp_path, [PERFORMANCE | {"generations": 2}])
     script(tmp_path, {
@@ -427,6 +473,17 @@ def test_a_first_stage_with_no_passing_version_fails_the_run(tmp_path):
     assert rec["stages"][0]["generations"][0]["selection"]["reasons"]["arm-0"] == "fails gate public"
 
 
+def test_a_stage_cannot_promote_a_seed_that_fails_a_new_gate(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE | {"tiers": ["public", "whole", "perf"]}])
+    source = scored(1.2) + "# whole-fail\n"
+    script(tmp_path, {"functional/gen-0/arm-0": [source], "performance/gen-0/arm-0": [source, None]})
+    assert driver(p).run() == "failed"
+    rec = record(p)
+    assert rec["incumbent"]["commit"] == rec["stages"][0]["commit"]
+    assert rec["stages"][1]["fallbacks"][-1]["failed_gates"] == ["whole"]
+    assert "commit" not in rec["stages"][1] and "final" not in rec
+
+
 def test_an_exclusive_confirm_tier_runs_once_per_stage(tmp_path):
     p = plan(tmp_path, [PERFORMANCE | {"confirm": ["fpga", "confirm"]}])
     script(tmp_path, {
@@ -475,6 +532,19 @@ def test_held_out_tiers_wait_for_the_last_stage(tmp_path):
     assert "final" not in record(p) and not any(t["tier"] == "held" for t in tier_log(tmp_path))
 
 
+def test_resume_rejects_a_changed_stage_config(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})
+    assert driver(p).run(only="functional") == "done"
+    source = p.base.source
+    raw = json.loads(source.read_text())
+    raw["stages"][1]["goal"] = "changed after the first stage"
+    source.write_text(json.dumps(raw))
+    updated = stages.load(source, load_config(source, run_dir=p.run_dir))
+    with pytest.raises(RunError, match="configuration changed"):
+        driver(updated).run(resume=True)
+
+
 # ---- resuming -----------------------------------------------------------------------------------------
 
 
@@ -502,6 +572,31 @@ def test_an_interrupted_stage_resumes_its_unfinished_arm_only(tmp_path):
     assert len(RunState.load(Path(arms[1]["run_dir"])).rounds) == 2  # round 1 continued the interrupted run
 
 
+def test_performance_assignments_are_saved_before_launch_and_survive_resume(tmp_path):
+    stage = PERFORMANCE | {"arms": 2, "focus": ["tiling", "scheduling"], "assign_cases": True,
+                           "integration": False, "experiment": {"feedback_level": "performance"}}
+    p = plan(tmp_path, [FUNCTIONAL, stage])
+    grader = tmp_path / "graders/perf.py"
+    grader.write_text(grader.read_text().replace(
+        'print(json.dumps(', 'metrics["cycles_by_program"] = {"blocked": 90, "short": 25}\nprint(json.dumps(',
+    ))
+    script(tmp_path, {
+        "functional/gen-0/arm-0": [RIGHT],
+        "performance/gen-0/arm-0": [scored(1.2), scored(1.25)],
+        "performance/gen-0/arm-1": [{"source": None, "status": "did_not_run"}],
+    })
+    assert driver(p, parallel=1).run() == "interrupted"
+    generation = record(p)["stages"][1]["generations"][0]
+    assignments = generation["assignments"]
+    assert [[row["case"] for row in arm] for arm in assignments] == [["blocked"], ["short"]]
+    first_arm = Path(generation["arms"][0]["run_dir"])
+    assert "`blocked`" in (first_arm / "rounds/000/brief.md").read_text()
+
+    script(tmp_path, {"performance/gen-0/arm-1": [scored(1.1), scored(1.3)]})
+    assert driver(p, parallel=1).run(resume=True) == "done"
+    assert record(p)["stages"][1]["generations"][0]["assignments"] == assignments
+
+
 def test_one_stage_at_a_time(tmp_path):
     p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
     script(tmp_path, {"functional/gen-0/arm-0": [RIGHT], "performance/gen-0/arm-0": [scored(1.2), None]})
@@ -514,6 +609,30 @@ def test_one_stage_at_a_time(tmp_path):
     assert driver(p).run(only="functional") == "done"  # finished: nothing runs again
     with pytest.raises(stages.RunError, match="no stage 'nope'"):
         driver(p).run(only="nope")
+
+
+def test_full_stage_study_qualifies_only_the_frozen_result(tmp_path):
+    from merlin.agent.study import load_study, run_study
+
+    _with_held_out(tmp_path, [FUNCTIONAL, PERFORMANCE, FULL_MODEL | {"confirm": ["fpga-final"]}])
+    path = tmp_path / "study.json"
+    path.write_text(json.dumps({"run": "run.json", "full_stages": True, "eval_seed": 7,
+                                "arms": [{"level": 1}, {"level": 2}]}))
+    study = load_study(path, out=tmp_path / "batch")
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT],
+                      "performance/gen-0/arm-0": [scored(1.2), None],
+                      "full-model/gen-0/arm-0": [scored(1.4), None]})
+
+    reports = run_study(study, architect=Scripted)
+    for arm in reports:
+        result, = arm["runs"]
+        assert [stage["name"] for stage in result["stages"]] == ["functional", "performance", "full-model"]
+        assert result["selected_commit"] == result["stages"][-1]["commit"]
+        assert result["final_passed"] and result["settings"]["eval_seed"] == 7
+    assert str(study.out / "EL2/rep-0") in calls(tmp_path)[0]["deny"]
+    assert len([tier for tier in tier_log(tmp_path) if tier["tier"] == "held" and tier["final"] == "1"]) == 2
+    run_study(study, architect=Scripted)
+    assert len(calls(tmp_path)) == 6
 
 
 # ---- the command line, and configs without stages -----------------------------------------------------

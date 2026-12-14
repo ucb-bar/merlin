@@ -116,8 +116,10 @@ class Broker:
             path = (self.workspace / str(value)).resolve()
             if any(path == d or d in path.parents for d in self.deny):
                 raise Refused(f"{p.name}={value}: this path is not readable in this run")
-            if p.kind == "out" and not (path == self.workspace or self.workspace in path.parents):
-                raise Refused(f"{p.name}={value}: outputs must stay inside the workspace")
+            workspace_only = p.kind == "out" or (p.name == "repo" and action.workspace_repo)
+            if workspace_only and path != self.workspace and self.workspace not in path.parents:
+                what = "outputs" if p.kind == "out" else p.name
+                raise Refused(f"{p.name}={value}: {what} must stay inside the workspace")
             out[p.name] = str(path)
         # Injected after the checks: the broker reads bound inputs although the agent cannot.
         out.update({name: str(path) for name, path in bound.items()})

@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 
 from merlin.agent.config import GradeTier
 from merlin.agent.nodes.steps.grade import CommandGrader, Ladder, parse_verdict
@@ -38,6 +39,53 @@ def test_ladder_stops_at_first_failing_tier(tmp_path):
     assert v.tier == "fast"
     assert v.score == 1.5  # one tier passed plus half of the next
     assert [c.name for c in v.failing()] == ["slow/b"]
+
+
+def test_failed_group_grades_peers_and_suppresses_later_gates_and_measurement(tmp_path):
+    first, peer = [_tier(tmp_path, name, HALF) for name in ("public", "functional")]
+    for grader in (first, peer):
+        grader.tier = replace(grader.tier, gate_group="coverage")
+    never = _tier(tmp_path, "never", "raise SystemExit('should not run')")
+    ladder = Ladder([_tier(tmp_path, "fast", PASS), first, peer, never], measure=[never])
+    verdict = ladder.grade(tmp_path, 0, tmp_path)
+    assert verdict.error is None and not verdict.passed and not verdict.measured
+    assert verdict.tier == "fast"
+    assert [c.name for c in verdict.failing()] == ["public/b", "functional/b"]
+
+
+def test_parallel_measurements_use_isolated_trees_after_the_gate(tmp_path):
+    tree = tmp_path / "snapshot"
+    tree.mkdir()
+    (tree / "input.txt").write_text("source")
+    marker = tmp_path / "gate-passed"
+    gate = _tier(tmp_path, "gate", f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + PASS)
+    script = """
+import json
+import os
+import time
+from pathlib import Path
+
+tree = Path(os.environ["MERLIN_LOOP_WORKSPACE"])
+directory = Path(os.environ["MERLIN_LOOP_RUN_DIR"])
+peer = directory.with_name({peer!r})
+assert Path({marker!r}).is_file()
+assert str(peer) in os.environ["MERLIN_LOOP_DENY"].split(os.pathsep)
+assert (tree / "input.txt").read_text() == "source"
+(tree / "input.txt").write_text(directory.name)
+(directory / "started").touch()
+deadline = time.monotonic() + 5
+while not (peer / "started").exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+assert (peer / "started").exists()
+assert (tree / "input.txt").read_text() == directory.name
+print(json.dumps({{"passed": True}}))
+"""
+    measures = [_tier(tmp_path, name, script.format(peer=peer, marker=str(marker)))
+                for name, peer in (("dense", "phase"), ("phase", "dense"))]
+    verdict = Ladder([gate], measure=measures, parallel_measures=2).grade(tree, 3, tmp_path / "run")
+    assert verdict.passed
+    assert all(row["passed"] and row["wall_seconds"] > 0 for row in verdict.measured.values())
+    assert (tree / "input.txt").read_text() == "source"
 
 
 def test_a_complete_ladder_runs_every_tier_and_keeps_metrics_and_artifacts(tmp_path):

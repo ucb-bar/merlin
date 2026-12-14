@@ -107,6 +107,10 @@ class Action:
     background: bool = False
     # Answered by the broker from its background jobs ("status" or "result"), not a merlin subcommand.
     job: str | None = None
+    # Actions that use evaluator-owned data are served only with these inputs bound.
+    requires_bound: tuple[str, ...] = ()
+    # A caller may submit only its own checkout, including for background snapshots.
+    workspace_repo: bool = False
 
     def input_schema(self, bound: Collection[str] = ()) -> dict[str, Any]:
         """The JSON schema the agent sees; ``bound`` parameters are supplied by the run and left out."""
@@ -162,7 +166,7 @@ class ToolSpec:
 
     def served(self, bound: Collection[str] = ()) -> tuple[Action, ...]:
         """The actions served when the run binds ``bound``: all but those that produce a bound input."""
-        return tuple(a for a in self.actions if a.produces is None or a.produces not in bound)
+        return tuple(a for a in self.actions if a.produces not in bound and all(k in bound for k in a.requires_bound))
 
     def bindable(self) -> set[str]:
         """The parameters a run may bind: its actions' inputs (``path``)."""

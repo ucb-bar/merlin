@@ -235,7 +235,21 @@ def _probe_cca(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
 
 
 # A live check per tool whose inputs a run may bind: one real use of the bound inputs.
-PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {"circt": _probe_circt, "cca": _probe_cca}
+def _probe_development(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
+    name = "development_choices lists visible dispatches"
+    if "catalog" not in bound:
+        return Check(name, "skip", "no full-model catalog was supplied")
+    _, response = _broker_calls("development", bound, deny, [("development_choices", {})])
+    payload = response["content"][0]["text"]
+    if response.get("isError"):
+        return Check(name, "fail", payload)
+    models = json.loads(payload)
+    return Check(name, "ok" if models else "fail", ", ".join(sorted(models)))
+
+
+PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {
+    "circt": _probe_circt, "cca": _probe_cca, "development": _probe_development,
+}
 
 _READ = """import os, sys
 for p in sys.argv[1:]:
@@ -248,12 +262,14 @@ for p in sys.argv[1:]:
 
 
 def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
-    """Under the agent's sandbox profile (the run's hidden paths), no bound input can be read."""
-    name = "sandbox hides the tool inputs"
+    """Exercise sandbox denial for bound inputs and declared private artifacts."""
+    name = "sandbox hides the tool inputs" if not config.private_inputs else "sandbox hides broker and grader inputs"
     unset = [b.problem for b in config.tool_inputs if b.problem]
     if unset:
         return Check(name, "fail", "; ".join(unset) + ": cannot hide it from any arm")
-    paths = list(dict.fromkeys(str(b.path) for b in config.tool_inputs if b.path.exists()))
+    supplied = [b.path for b in config.tool_inputs if b.path is not None]
+    declared = (*supplied, *config.private_inputs, *config.codex.deny_read)
+    paths = list(dict.fromkeys(str(path) for path in declared if path.exists()))
     if not paths:
         return Check(name, "skip", "no bound input exists on this machine")
     if shutil.which("codex") is None:
@@ -265,14 +281,14 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     if leaked or unclear:
         detail = f"readable: {', '.join(leaked)}" if leaked else (proc.stderr or proc.stdout).strip()[-300:]
         return Check(name, "fail", detail)
-    return Check(name, "ok", f"{len(paths)} bound paths: Permission denied inside the sandbox")
+    return Check(name, "ok", f"{len(paths)} paths: Permission denied inside the sandbox")
 
 
 def _tool_inputs(config, experiments) -> list[Check]:
     """Per arm: the bound inputs its grant receives exist and work through the broker; once: none is readable."""
     from merlin.agent.architect import RunError, bindings, hidden_paths, resolve_grant, tool_input_problems
 
-    if not config.tool_inputs:
+    if not (config.tool_inputs or config.private_inputs or config.codex.deny_read):
         return []
     deny = hidden_paths(config)
     checks, probed = [], {}
@@ -341,6 +357,19 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
     pinned = c.model is not None and c.effort is not None
     checks.append(Check("model and effort pinned", "ok" if pinned else "fail", f"model={c.model} effort={c.effort}"))
     checks += [_cli_version(c), _helpers(c), _cpus(c, study.parallel if study else 1)]
+    if config.oot and any("cycle-approx" in tier.argv for tier in config.tiers):
+        from merlin.oot.engines import ToolsMissing, select
+
+        design = config.inputs.get(config.oot.design_input)
+        if design is not None and design.name == "spec":
+            design = design.parent
+        try:
+            timing = select(config.oot.target, fidelity="cycle-approx", design=design)
+            pinned = timing.engine_build.get("pinned")
+            checks.append(Check("cycle-approx engine", "ok" if pinned else "fail",
+                                f"{timing.engine.name} · {timing.engine_build['state']}"))
+        except (OSError, ValueError, ToolsMissing) as exc:
+            checks.append(Check("cycle-approx engine", "fail", str(exc)))
     for tier in config.tiers:
         hidden = any(
             tier.cwd.resolve() == p.resolve() or p.resolve() in tier.cwd.resolve().parents for p in c.deny_read
@@ -353,6 +382,19 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
         checks.append(Check(f"grader tier {tier.name}", status, detail))
         if bundle := _qualify_bundle(tier):
             checks.append(bundle)
+        if "grade-panel" in tier.argv or "grade-images" in tier.argv:
+            from merlin.oot.grading import image_panel, panel
+
+            required_inputs = image_panel.required_inputs if "grade-images" in tier.argv else panel.required_inputs
+            for variable, path in required_inputs(tier.argv, tier.cwd):
+                checks.append(Check(f"grader tier {tier.name} {variable}", "ok" if path and path.is_file() else "fail",
+                                    str(path) if path else f"set {variable}"))
+        if "grade-rv64-panel" in tier.argv:
+            from merlin.oot.grading.rv64_panel import required_inputs
+
+            for variable, path in required_inputs(tier.argv, tier.cwd):
+                checks.append(Check(f"grader tier {tier.name} {variable}", "ok" if path and path.is_file() else "fail",
+                                    str(path) if path else f"set {variable}"))
     return checks + _tool_inputs(config, experiments)
 
 
