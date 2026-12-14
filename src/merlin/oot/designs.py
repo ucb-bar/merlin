@@ -51,9 +51,10 @@ def directory(target: str, design: Path | None = None) -> Path | None:
 
 
 def backend_source(target: str, *, checkout: Path | None = None) -> Path:
-    """Resolve a backend's editable source, with a sibling checkout as the default."""
+    """Resolve an editable backend from a repo-relative setting or sibling checkout."""
+    root = checkout or repo_root()
     configured = env(target_env_name(target, "OOT_SOURCE"), directory(target))
-    return Path(configured) if configured else (checkout or repo_root()).parent / f"{target.replace('_', '-')}-mlir"
+    return root / configured if configured else root.parent / f"{target.replace('_', '-')}-mlir"
 
 
 @functools.lru_cache(maxsize=32)

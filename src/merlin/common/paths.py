@@ -401,10 +401,11 @@ def mlir_dir() -> Path | None:
 
 def model2mlir_dir() -> Path | None:
     """The model2MLIR checkout: ``MERLIN_M2M_DIR``, else the ``third_party/model2MLIR`` submodule once initialized."""
+    root = repo_root()
     explicit = env("MERLIN_M2M_DIR")
     if explicit:
-        return Path(explicit)
-    submodule = repo_root() / "third_party" / "model2MLIR"
+        return root / explicit
+    submodule = root / "third_party" / "model2MLIR"
     return submodule if (submodule / ".git").exists() else None
 
 
