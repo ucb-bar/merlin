@@ -73,6 +73,8 @@ An interface-input OOT can hand a standard MLIR host graph to Merlin. The
 graph preserves the original function signature and names synchronous device
 routines. Merlin compiles its control flow and tensor operations, allocates
 fixed temporaries, and combines the host object with the device object. The
+host pipeline folds layout changes into elementwise consumers and fuses
+elementwise operations where MLIR can preserve their indexing and scalar arithmetic. The
 session linker then links the resulting phase with the harness and platform
 runtime. [Host graph compilation](../src/merlin/runtime/host_calls.py) · [OOT format](oot-repository-format.md)
 
