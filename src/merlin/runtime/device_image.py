@@ -39,7 +39,8 @@ def _file(root, name):
     return path
 
 
-def _load_image(receipt, design, *, binary=None, digest=None):
+def load_image(receipt, design, *, binary=None, digest=None):
+    """Load an image and ABI only when they match the compile receipt and design."""
     raw = receipt.read_bytes()
     actual = sha256_bytes(raw)
     if digest is not None and actual != digest:
@@ -100,7 +101,7 @@ def emit_image_call(interface, receipt, destination, *, design):
     module.verify()
     verify(module, [design])
     receipt = Path(receipt).resolve()
-    image = _load_image(receipt, design)
+    image = load_image(receipt, design)
     if sha256_bytes(text) != image.record["input_sha256"]:
         raise ValueError("the compiled image was produced from a different MLIR interface")
     source = ir.entry_function(module)
@@ -123,6 +124,7 @@ def emit_image_call(interface, receipt, destination, *, design):
     linked_module = ModuleOp([device, entry])
     linked_module.verify()
     destination.write_text(ir.print_custom(linked_module) + "\n", encoding="utf-8")
+    return source.function_type
 
 
 def link_image_calls(source, *, design, bind):
@@ -163,8 +165,8 @@ def link_image_calls(source, *, design, bind):
             binary, receipt, digest = (declaration.attributes.get(key) for key in (IMAGE, RECEIPT, RECEIPT_DIGEST))
             if not all(isinstance(value, StringAttr) for value in (binary, receipt, digest)):
                 raise ValueError(f"missing device image, compile receipt or digest for @{name}")
-            image = _load_image(_file(source.parent, receipt.data), design,
-                                binary=_file(source.parent, binary.data), digest=digest.data)
+            image = load_image(_file(source.parent, receipt.data), design,
+                               binary=_file(source.parent, binary.data), digest=digest.data)
             implementations[name] = bind(image, declaration.function_type)
         return implementations[name]
 

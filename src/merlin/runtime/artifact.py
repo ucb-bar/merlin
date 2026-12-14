@@ -56,7 +56,8 @@ def _check_signature(llvm_ir: str, count: int) -> None:
 
 
 def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: str | None = None,
-               object_flags: tuple[str, ...] = (), compatible_triples: tuple[str, ...] = ()) -> Path:
+               object_flags: tuple[str, ...] = (), compatible_triples: tuple[str, ...] = (),
+               destination: Path | None = None) -> Path:
     """Return an OOT link input or compile its declared final LLVM-dialect MLIR to an object.
 
     The compile record and stage chain must already have passed the OOT probe. Compilers
@@ -77,8 +78,8 @@ def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: 
     if not source.is_relative_to(out) or not source.is_file():
         raise ValueError("final LLVM-dialect stage is missing or outside the compile directory")
     # Stage in the runtime's directory, then publish the complete object atomically.
-    destination = out.parent / (out.name + ".merlin.o")
-    with tempfile.TemporaryDirectory(prefix=".assemble-", dir=out.parent) as work:
+    destination = destination or out.parent / (out.name + ".merlin.o")
+    with tempfile.TemporaryDirectory(prefix=".assemble-", dir=destination.parent) as work:
         ir, obj = Path(work) / "forward.ll", Path(work) / "forward.o"
         try:
             run([llvm_tool("mlir-translate"), "--mlir-to-llvmir", source, "-o", ir])

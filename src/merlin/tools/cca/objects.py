@@ -97,7 +97,8 @@ class _Image:
         self.sections[index]["data"][offset:offset + size] = (value & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
 
 
-def load_object(path: Path, data: bytes, place: dict[str, int] | None = None, *, object_base: int = 0):
+def load_object(path: Path, data: bytes, place: dict[str, int] | None = None, *, object_base: int = 0,
+                allow_executable_relocations: bool = True):
     """A :class:`merlin.tools.cca.lifting.Program` from a relocatable ELF file's bytes."""
     from merlin.tools.cca.lifting import Program
 
@@ -201,6 +202,8 @@ def load_object(path: Path, data: bytes, place: dict[str, int] | None = None, *,
             raise ObjectError(f"{path}: {h['name']} holds REL relocations; RISC-V objects use RELA")
         if h["type"] != 4 or h["info"] not in placed:  # SHT_RELA of a placed section
             continue
+        if h["size"] and placed[h["info"]]["exec"] and not allow_executable_relocations:
+            raise ObjectError(f"{path}: relocation against an executable section")
         _relocate(path, h, data, is64, placed, image, values, applied, skipped)
 
     segments = [(s["address"], s["data"], s["name"]) for s in placed.values()]

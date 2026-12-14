@@ -14,7 +14,7 @@ def replay_elf(elf, target, engines, out, *, sha256=None, design=None, tools=Non
     The functional engine supplies a correctness result without a cycle measurement.
     """
     elf = Path(elf).resolve(strict=True)
-    out = Path(out)
+    out = Path(out).resolve()
     names = tuple(engines)
     if not names or len(set(names)) != len(names):
         raise ValueError("select distinct simulator engines")

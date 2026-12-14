@@ -81,3 +81,18 @@ def test_declared_assembly_keeps_its_original_path(tmp_path):
     (out / "custom.S").write_text(".globl forward\nforward: ret\n")
     record["artifact"] = "custom.S"
     assert link_input(out, record, parameter_count=2) == out / "custom.S"
+
+
+def test_compiler_subprocess_receives_configured_llvm(tmp_path, monkeypatch):
+    from merlin.runtime import toolchain
+
+    llvm = tmp_path / "llvm"
+    (llvm / "bin").mkdir(parents=True)
+    (llvm / "bin/llc").touch()
+    settings = {"MERLIN_MLIR_INSTALL": str(llvm)}
+    monkeypatch.setattr(toolchain, "config_env", settings.get)
+    tools = Tools(tmp_path / "riscv/bin", tmp_path / "riscv-tests")
+    assert tools.compile_env()["MERLIN_MLIR_INSTALL"] == str(llvm)
+    assert tools.compile_env()["LLVM_BIN"] == str(llvm / "bin")
+    settings["LLVM_BIN"] = str(tmp_path / "custom-bin")
+    assert tools.compile_env()["LLVM_BIN"] == settings["LLVM_BIN"]

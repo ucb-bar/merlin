@@ -111,8 +111,13 @@ class Tools:
         if self.native is None:
             env["RISCV"] = str(self.bin.parent)
         mlir = config_env("MERLIN_MLIR_INSTALL")
-        if not os.environ.get("LLVM_BIN") and mlir and (Path(mlir) / "bin" / "llc").exists():
-            env["LLVM_BIN"] = str(Path(mlir) / "bin")
+        if mlir:
+            env["MERLIN_MLIR_INSTALL"] = str(mlir)
+        llvm_bin = config_env("LLVM_BIN")
+        if not llvm_bin and mlir and (Path(mlir) / "bin" / "llc").is_file():
+            llvm_bin = str(Path(mlir) / "bin")
+        if llvm_bin:
+            env["LLVM_BIN"] = llvm_bin
         return env
 
     def child_env(self) -> dict[str, str]:
@@ -161,7 +166,13 @@ class Tools:
         support = [Path(__file__).with_name("memref_copy.c")] if host else []
         if link_inputs is None:
             link_inputs = ("-lgcc",) if self.native is None else ()
-        inputs = [*support, *self.runtime(), *link_inputs]
+        runtime = self.runtime()
+        inputs = [*support, *runtime, *link_inputs]
+        if self.native is None:
+            # Keep the default startup's short jump to _init within range even
+            # when the compiler emits a large .text section.
+            sources = [*runtime, *sources]
+            inputs = [*support, *link_inputs]
         driver = [str(self.cc), *self.cflags, *self._includes()]
         env = self.child_env()
         elf.unlink(missing_ok=True)
