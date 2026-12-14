@@ -114,8 +114,13 @@ def test_overlay_pins_base_and_preserves_tier_order(tmp_path):
     assert settings["grader"]["tiers"] == [{"name": "public", "gate_group": "coverage"},
                                           {"name": "dense", "measure": True}]
     pinned = settings_digest(overlay)
+    qualified = tmp_path / "qualified.json"
+    qualified.write_text(json.dumps({"extends": overlay.name, "grader": {"tiers": {"dense": {"timeout_s": 90}}}}))
+    assert read_settings(qualified)["grader"]["tiers"][-1] == {"name": "dense", "measure": True, "timeout_s": 90}
+    qualified_pin = settings_digest(qualified)
     base.write_text(base.read_text() + "\n")
     assert settings_digest(overlay) != pinned
+    assert settings_digest(qualified) != qualified_pin
 
 
 def write_config(tmp_path, stage_list, **changes):

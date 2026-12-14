@@ -21,6 +21,7 @@ PANEL_VARIABLES = {
     "MERLIN_PERFORMANCE_PANEL": None,
     "MERLIN_DENSE_PANEL_BUNDLE": "bundle.json",
     "MERLIN_STUDY_TIMING_PANEL": "panel.json",
+    "MERLIN_CONVOLUTION_TIMING_BASELINE": None,
     "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": None,
     "MERLIN_DEVELOPMENT_WITNESS_CATALOG": None,
     "MERLIN_PAPER_FIXTURES": "cases.json",
@@ -95,11 +96,12 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
         member = (path / filename).resolve(strict=True) if filename else path
         if filename is not None and not member.is_relative_to(path):
             raise ValueError(f"{name}: declared input file escapes {path}")
-        if name == "MERLIN_DEVELOPMENT_DISPATCH_CATALOG":
-            files[name] = _panel_digest(name, member, bundle_digests[training])
+        if name in PANEL_VARIABLES and PANEL_VARIABLES[name] == filename:
+            files[name] = _panel_digest(name, path, bundle_digests[training])
         else:
             files[name] = sha256_file(member)
     _prepared_panels(environment, development=training, qualification=held)
+    _check_timing_baseline(environment)
     distinct = _distinct_inputs(phase_inputs, (training, held)) and not set(
         map(tuple, phase_inputs[training].values())
     ).intersection(map(tuple, phase_inputs[held].values()))
@@ -226,6 +228,7 @@ def check_study_inputs(study, requested, fact_path, qualification_source, doctor
     }
     phase_inputs = {key: _phase_inputs(load_bundle(requested[key])) for key in bundle_digests}
     distinct = _distinct_inputs(phase_inputs)
+    _check_timing_baseline(requested)
     readiness = {
         "schema": "merlin.study_preflight.v1",
         "study_sha256": sha256_file(study),
@@ -245,6 +248,28 @@ def check_study_inputs(study, requested, fact_path, qualification_source, doctor
                   for key in PANEL_VARIABLES if key in requested}:
         readiness["panel_sha256s"] = panels
     return readiness
+
+
+def _check_timing_baseline(environment):
+    if baseline := environment.get("MERLIN_CONVOLUTION_TIMING_BASELINE"):
+        from merlin.oot.grading.panel import check_qualified_baseline
+
+        panel = environment.get("MERLIN_STUDY_TIMING_PANEL")
+        if not panel:
+            raise ValueError("a convolution timing baseline requires the prepared timing panel")
+        check_qualified_baseline(Path(panel), "convolution", Path(baseline))
+
+
+def require_timing_baselines(run_config, environment):
+    """Refuse a new performance study if its declared fixed comparator is absent."""
+    settings = read_settings(run_config)
+    for tier in settings["grader"].get("tiers", ()):
+        argv = tier.get("argv", ())
+        if "--qualified-baseline-env" not in argv:
+            continue
+        name = argv[argv.index("--qualified-baseline-env") + 1]
+        if name not in environment:
+            raise ConfigError(f"prepare and pin {name} before starting this study")
 
 
 def prepared_environment(study, receipt):
@@ -301,6 +326,7 @@ def _prepared_environment(study, receipt):
         if _panel_digest(variable, path, record["bundle_sha256s"][BUNDLE_VARIABLES[0]]) != digest:
             raise ValueError(f"{variable} changed after preparation")
         env[variable] = str(path)
+    _check_timing_baseline(env)
     if "prompt_sha256s" in record and record["prompt_sha256s"] != _prompt_digests(run_config):
         raise ValueError("task, instructions or optimization guides changed after preparation")
     return env

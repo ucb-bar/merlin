@@ -9,7 +9,7 @@ from pathlib import Path
 
 from merlin.api import load_bundle, prepare
 from merlin.common import cache, paths
-from merlin.common.digest import canonical_sha256, sha256_file
+from merlin.common.digest import canonical_sha256, is_sha256, sha256_file
 from merlin.contracts import load_design
 from merlin.oot.grading import forbidden, measurement, phase, run
 from merlin.oot.grading.input import design_path
@@ -24,6 +24,66 @@ PANEL_ENV = {"functional": "MERLIN_FUNCTIONAL_PANEL", "dense": "MERLIN_PERFORMAN
 DENSE_ENV = "MERLIN_DENSE_PANEL_BUNDLE"
 CAPTURES_ENV = "MERLIN_PAPER_CAPTURES"
 RECEIPTS_ENV = "MERLIN_BASELINE_RECEIPTS"
+QUALIFIED_BASELINE = "merlin.oot.performance_baseline.v1"
+
+
+def qualified_baseline(path, *, panel_sha256, family, engine):
+    """Read a fixed oracle-side baseline, bound to the roster, engine, and warm-call protocol."""
+    record = json.loads(path.read_text())
+    identity = (record.get("schema"), record.get("panel_sha256"), record.get("family"),
+                record.get("engine"), record.get("protocol"))
+    if identity != (QUALIFIED_BASELINE, panel_sha256, family, engine, measurement.WARM_PROTOCOL):
+        raise ValueError("qualified baseline belongs to a different timing panel, engine, or protocol")
+    cases = record.get("cases")
+    if not isinstance(cases, dict) or not cases:
+        raise ValueError("qualified baseline needs timed cases")
+    for name, row in cases.items():
+        if (not isinstance(row, dict) or not measurement.genuine_cycles(row.get("cycles"))
+                or row.get("passed") is not True or not is_sha256(row.get("elf_sha256"))
+                or not is_sha256(row.get("timing_sha256"))):
+            raise ValueError(f"{name}: qualified baseline needs a correct ELF with a valid timing estimate")
+    return cases
+
+
+def publish_qualified_baseline(path, *, catalog, family, engine, outcomes, compiler_sha256=None):
+    """Publish a full reference family from exact numerical and complete timing receipts."""
+    panel = json.loads(catalog.read_text())
+    if engine.get("pinned") is not True:
+        raise ValueError("qualified baselines require a pinned simulator")
+    if compiler_sha256 is not None and not is_sha256(compiler_sha256):
+        raise ValueError("invalid qualified baseline compiler identity")
+    cases = {}
+    for outcome in outcomes:
+        case = outcome.program
+        if case in cases or not _positive_cycles(outcome) or not outcome.elf:
+            raise ValueError(f"{case}: expected one correct and timed baseline run")
+        elf = Path(outcome.elf)
+        timing = Path(outcome.profile["report"])
+        evidence = json.loads(timing.read_text())
+        if (sha256_file(elf) != outcome.sha256 or not evidence.get("execution_completed")
+                or not evidence.get("timing_complete") or evidence.get("estimated_cycles") != outcome.cycles
+                or evidence.get("elf_sha256") != outcome.sha256):
+            raise ValueError(f"{case}: timing evidence differs from the executed ELF")
+        cases[case] = {"passed": True, "cycles": outcome.cycles, "elf_sha256": outcome.sha256,
+                       "timing_sha256": sha256_file(timing)}
+    if set(cases) != set(panel["families"][family]):
+        raise ValueError("qualified baseline must cover every case in the timing family")
+    measurement.write(path, {"schema": QUALIFIED_BASELINE, "panel_sha256": sha256_file(catalog),
+                             "family": family, "engine": engine, "protocol": measurement.WARM_PROTOCOL,
+                             "compiler_sha256": compiler_sha256, "cases": cases})
+
+
+def check_qualified_baseline(panel, family, path, *, design=None):
+    """Verify that a study can obtain a score for every case in a required timing family."""
+    catalog = panel / "panel.json"
+    record = json.loads(catalog.read_text())
+    if record.get("schema") != STUDY_TIMING_SCHEMA or not record.get("families", {}).get(family):
+        raise ValueError(f"the timing panel does not declare {family!r}")
+    engine = run.select(record["target"], fidelity="cycle-approx", tools=run.Tools.find(), design=design)
+    cases = qualified_baseline(path, panel_sha256=sha256_file(catalog), family=family, engine=engine.engine_build)
+    if set(cases) != set(record["families"][family]):
+        raise ValueError("qualified baseline must cover every case in the timing family")
+    return cases
 
 
 def required_inputs(argv, cwd):
@@ -37,6 +97,9 @@ def required_inputs(argv, cwd):
         entries.append((DENSE_ENV, paths.env(DENSE_ENV), "bundle.json"))
     if kind == "performance" and catalog:
         entries.append((f"{variable} bundle", catalog, "bundle/bundle.json"))
+    if "--qualified-baseline-env" in argv:
+        key = argv[argv.index("--qualified-baseline-env") + 1]
+        entries.append((key, paths.env(key), None))
     if kind == "paper":
         captures = argv[argv.index("--captures") + 1] if "--captures" in argv else paths.env(CAPTURES_ENV)
         entries.append((CAPTURES_ENV, captures, "summary.json"))
@@ -155,7 +218,8 @@ def _execute_baseline(job, choice, tools, timeout_s, directory, identity, *, cac
 
 def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False, baseline=None, names=None,
           fidelity, timeout_s, jobs, design=None, reuse_baseline=False, paired=False, strict_timing=False, family=None,
-          require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False):
+          require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False,
+          baseline_receipt=None, qualify_baseline=False):
     """Compile all cases through the candidate's shared plan and native backend."""
     panel = panel.resolve(strict=True)
     out = out.resolve()
@@ -174,8 +238,14 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     tools = run.Tools.find(repo=repo)
     primary = run.select(target, fidelity=fidelity, tools=tools, design=design)
     performance = kind == "performance"
-    if performance and (baseline is None or not family):
+    if qualify_baseline and (not performance or names or baseline is not None or baseline_receipt is not None):
+        raise ValueError("baseline qualification measures one complete performance family")
+    if performance and ((baseline is None and baseline_receipt is None and not qualify_baseline) or not family):
         raise ValueError("performance grading requires a family and a baseline")
+    if baseline_receipt is not None and (
+        not performance or baseline is not None or reuse_baseline or baseline_timing_domain or require_weight_reuse
+    ):
+        raise ValueError("a qualified baseline is a standalone fully timed performance reference")
     if require_weight_reuse and (not performance or family != "shared-projection" or target != "gemmini"):
         raise ValueError("weight-reuse evidence requires the paired Gemmini shared-projection performance family")
     if baseline_timing_domain and not performance:
@@ -221,6 +291,14 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     if not cases or (names and set(names) != {row[0] for row in cases}):
         raise ValueError("no cases found or requested case is outside the fixed panel")
     catalog_sha256 = sha256_file(catalog)
+    fixed = None
+    if baseline_receipt is not None:
+        baseline_receipt = baseline_receipt.resolve(strict=True)
+        fixed = qualified_baseline(baseline_receipt, panel_sha256=catalog_sha256, family=family,
+                                   engine=primary.engine_build)
+        if set(fixed) != set(record["families"][family]):
+            raise ValueError("qualified baseline must cover every case in the timing family")
+        private.append(baseline_receipt)
     if paired or performance:
         cases = [(name, replace(program, warmup=True), args, goldens) for name, program, args, goldens in cases]
     if reuse_baseline and (kind not in {"dense", "performance"} or fidelity != "cycle-approx" or baseline is None):
@@ -243,7 +321,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
 
     candidate_jail, baseline_jail = jail, jail
     baseline_tools = tools
-    if reuse_baseline or paired or performance:
+    if baseline is not None and (reuse_baseline or paired or performance):
         if resolve(baseline).manifest.target != target:
             raise ValueError("the baseline must compile for the same target as the candidate")
         if baseline.resolve() != repo.resolve():
@@ -333,7 +411,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             result.program = name
             if session:
                 session.finish(side, index, name, result)
-            result.pruned = phase.tidy(dest, result.passed, keep=bool(session and result.cycles))
+            result.pruned = phase.tidy(dest, result.passed, keep=qualify_baseline or bool(session and result.cycles))
             return result
 
         report.results = run.ordered(one, range(len(cases)), run.jobs_for(len(cases), jobs))
@@ -353,6 +431,16 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         candidate = measure(repo, out / "candidate", candidate_jail, tools, session=session)
         reference = (measure(baseline, out / "baseline", baseline_jail, baseline_tools,
                              cached=can_reuse, session=session) if baseline is not None else None)
+        if fixed is not None:
+            reference = replace(candidate, build_error=None, results=[
+                run.Outcome(name, program.family, program.shape, True, cycles=fixed[name]["cycles"],
+                            sha256=fixed[name]["elf_sha256"])
+                for name, program, *_ in cases
+            ])
+        if qualify_baseline:
+            publish_qualified_baseline(out / "baseline.json", catalog=catalog, family=family,
+                                       engine=primary.engine_build, outcomes=candidate.results,
+                                       compiler_sha256=measurement.compiler_identity(repo))
         if paired:
             from merlin.oot.grading.paper import coverage
 
@@ -376,6 +464,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             return verdict
     verdict = run.verdict(candidate, reference, gate=performance,
                           require_full_timing=performance and not baseline_timing_domain)
+    if fixed is not None:
+        verdict["metrics"]["qualified_baseline_sha256"] = sha256_file(baseline_receipt)
     excluded = []
     if baseline_timing_domain:
         excluded, missing = _baseline_domain(reference.results)

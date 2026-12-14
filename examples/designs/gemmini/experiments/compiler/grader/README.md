@@ -55,6 +55,15 @@ Each family contributes a separate speedup with a 0.99× floor against the stage
 baseline. Both compilers must produce exact outputs and complete warm-call
 estimates on pinned Annotated Spike for every selected case.
 
+Use [the qualified study](../study-qualified.json) when convolution is a promotion
+criterion. First run `merlin oot grade-panel BASE --kind performance --family convolution --panel TIMING_DIR --qualify-baseline --out BASELINE_DIR`.
+The command writes `baseline.json` only after every case matches the exact CPU
+reference and has a complete cycle estimate. Set `MERLIN_CONVOLUTION_TIMING_BASELINE`
+to that receipt before preparing the study. Every arm then measures against the
+same private baseline. Preparation checks the panel digest, the Annotated Spike
+build, the warm-call protocol and the case roster before authoring starts.
+The qualified study also uses Merlin's shared host compiler for mixed graphs.
+
 The public phase and functional panel collect independent failures after the quick checks pass. Two measurement tiers can run at once after the correctness gates pass. Each gets a copy of the candidate tree, and simulator work uses the shared CPU pool. A stage compares every worker with its starting compiler. [Agentic loop notebook](../../../../../tutorials/03-agentic-loop-experiment.ipynb)
 
 Notebook 02c publishes a fresh dispatch catalog for the selected development capture and runs the exploration preflight. The same catalog can be published from the CLI with `merlin oot dispatch REPO NAME --design SPEC --publish BUNDLE`. Set `MERLIN_DEVELOPMENT_DISPATCH_CATALOG` to its `catalog.json` when preparing from the command line. For `MERLIN_DEVELOPMENT_WITNESS_CATALOG`, use the public `oot/experiment/dispatch/examples/catalog.json` written by [Notebook 04](../../../../../tutorials/04-fusion-and-dispatches.ipynb). The broker exposes the choices in these untuned catalogs. The sandbox keeps grading inputs, reference compilers and prior results outside the author workspace.

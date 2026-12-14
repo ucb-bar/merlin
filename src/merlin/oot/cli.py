@@ -363,6 +363,12 @@ def _grade_panel(args) -> int:
         if args.kind == "dense" and not dense:
             raise ValueError("set MERLIN_DENSE_PANEL_BUNDLE to the prepared dense bundle")
         captures = (args.captures or paths.env(panel.CAPTURES_ENV)) if args.kind == "paper" else None
+        receipt = args.qualified_baseline
+        if args.qualified_baseline_env:
+            value = paths.env(args.qualified_baseline_env)
+            if not value:
+                raise ValueError(f"set {args.qualified_baseline_env} to a qualified timing baseline")
+            receipt = Path(value)
         if args.kind == "paper" and not captures:
             raise ValueError("set MERLIN_PAPER_CAPTURES or pass --captures")
         label = args.kind
@@ -384,7 +390,8 @@ def _grade_panel(args) -> int:
                              reuse_baseline=args.reuse_baseline, paired=args.paired, family=args.family,
                              require_reusable_plan=args.require_reusable_plan,
                              require_weight_reuse=args.require_weight_reuse,
-                             baseline_timing_domain=args.baseline_timing_domain)
+                             baseline_timing_domain=args.baseline_timing_domain, baseline_receipt=receipt,
+                             qualify_baseline=args.qualify_baseline)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1056,6 +1063,11 @@ def register(commands) -> None:
     fixed.add_argument("--out", type=Path)
     fixed.add_argument("--baseline", type=Path)
     fixed.add_argument("--baseline-from-env", action="store_true")
+    qualified = fixed.add_mutually_exclusive_group()
+    qualified.add_argument("--qualified-baseline", type=Path, help="fixed timing baseline checked before launch")
+    qualified.add_argument("--qualified-baseline-env", help="environment variable naming a fixed timing baseline")
+    qualified.add_argument("--qualify-baseline", action="store_true",
+                           help="measure and publish a reference for an entire performance family")
     fixed.add_argument("--reuse-baseline", action="store_true",
                        help="reuse a checked development baseline with the same compiler, inputs and engine")
     fixed.add_argument("--paired", action="store_true", help="measure the frozen paper cases on Annotated Spike")

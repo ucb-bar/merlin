@@ -1,0 +1,32 @@
+{
+  "extends": "run-exploration.json",
+  "name": "gemmini-compiler-qualified",
+  "task": {"prompt_file": "task-qualified.md"},
+  "oot": {
+    "host_compilation": "merlin"
+  },
+  "grader": {
+    "tiers": {
+      "convolution-speed": {
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "grade-panel",
+          "--kind",
+          "performance",
+          "--family",
+          "convolution",
+          "--fidelity",
+          "cycle-approx",
+          "--qualified-baseline-env",
+          "MERLIN_CONVOLUTION_TIMING_BASELINE",
+          "--require-reusable-plan",
+          "--timeout",
+          "900",
+          "--verdict"
+        ]
+      }
+    }
+  }
+}

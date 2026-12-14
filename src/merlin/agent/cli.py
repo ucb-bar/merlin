@@ -140,6 +140,10 @@ def _study(args: argparse.Namespace) -> int:
         environment = prepared_environment(args.study, args.prepared_inputs) if args.prepared_inputs is not None else None
     except (OSError, TypeError, ValueError, KeyError) as exc:
         raise ConfigError(str(exc)) from exc
+    if not args.plan and not args.report:
+        from merlin.agent.preflight import require_timing_baselines
+
+        require_timing_baselines(load_study(args.study).run_config, environment or {})
     if environment is None:
         return _run_study(args)
     with patch.dict(os.environ, environment):

@@ -1,0 +1,26 @@
+{
+  "name": "gemmini-compiler-qualified",
+  "run": "run-qualified.json",
+  "repeats": 3,
+  "parallel": 2,
+  "full_stages": true,
+  "eval_seed": 1,
+  "arms": [{"level": 1}, {"level": 2}, {"level": 3}, {"level": 4}],
+  "preparation": {
+    "development": "MERLIN_BUNDLE_RESNET50",
+    "qualification": "MERLIN_QUALIFY_BUNDLE",
+    "files": {
+      "MERLIN_GEMMINI_FACTS": "facts.json",
+      "MERLIN_RTL_FACTS": "facts.json",
+      "MERLIN_FUNCTIONAL_PANEL": null,
+      "MERLIN_PERFORMANCE_PANEL": null,
+      "MERLIN_DENSE_PANEL_BUNDLE": "bundle.json",
+      "MERLIN_STUDY_TIMING_PANEL": "panel.json",
+      "MERLIN_CONVOLUTION_TIMING_BASELINE": null,
+      "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
+      "MERLIN_DEVELOPMENT_WITNESS_CATALOG": null,
+      "MERLIN_PAPER_FIXTURES": "cases.json",
+      "MERLIN_PAPER_CAPTURES": "summary.json"
+    }
+  }
+}

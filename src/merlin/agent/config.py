@@ -555,26 +555,29 @@ def _merge_settings(base: dict, patch: dict) -> dict:
 
 
 def read_settings(path: Path) -> dict:
-    """A run may extend one sibling, merging objects and patching named stages or grader tiers."""
+    """Resolve sibling overlays and patch named grader tiers or stages in order."""
+    return _settings_stack(path)[0]
+
+
+def _settings_stack(path: Path, seen=frozenset()):
     path = path.resolve()
+    if path in seen:
+        raise ConfigError(f"{path}: cycle in run configuration overlays")
     raw = _read_settings(path)
     parent = _parent_settings(path, raw)
     if parent is None:
-        return raw
-    base = _read_settings(parent)
-    if "extends" in base:
-        raise ConfigError(f"{path}: a run config may extend only one base file")
-    return _merge_settings(base, {k: v for k, v in raw.items() if k != "extends"})
+        return raw, (path,)
+    base, inputs = _settings_stack(parent, seen | {path})
+    return _merge_settings(base, {k: v for k, v in raw.items() if k != "extends"}), (*inputs, path)
 
 
 def settings_digest(path: Path) -> str:
-    """Pin both files when the study uses an overlay. Preserve existing standalone receipts."""
+    """Pin every settings file, preserving existing standalone and one-overlay receipts."""
     from merlin.common.digest import sha256_bytes, sha256_file
 
-    path = path.resolve()
-    own = sha256_file(path)
-    parent = _parent_settings(path, _read_settings(path))
-    return own if parent is None else sha256_bytes((own + sha256_file(parent)).encode())
+    _, sources = _settings_stack(path)
+    digests = [sha256_file(source) for source in reversed(sources)]
+    return digests[0] if len(digests) == 1 else sha256_bytes("".join(digests).encode())
 
 
 def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False) -> RunConfig:
@@ -633,6 +636,12 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
             if not value:
                 continue  # Optional evaluator inputs can be absent for planning; their tiers check availability.
         private_inputs.append(rel(value))
+    for tier in grader.get("tiers", ()):
+        argv = tier.get("argv", ())
+        if "--qualified-baseline-env" in argv:
+            binding = argv[argv.index("--qualified-baseline-env") + 1]
+            if value := config_env(binding):
+                private_inputs.append(rel(value))
     config = RunConfig(
         name=name,
         task=text(task, "prompt"),
