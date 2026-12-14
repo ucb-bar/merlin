@@ -4,8 +4,11 @@ import pytest
 from xdsl.dialects.builtin import StringAttr
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError, verify
-from merlin.compiler.interface.tiles import SOURCE, TILE, materialize_tiles, tile_program
+from merlin.compiler.interface.tiles import SOURCE, TILE, materialize_tiles, reference_recipe, tile_program
+from merlin.compiler.pipeline import lower_prepared
+from merlin.compiler.placement import PlacementError
 from merlin.contracts import load_design
 from merlin.oot.repository.forms import forms_of
 
@@ -34,6 +37,33 @@ def test_seeding_requires_an_instruction_for_loading_the_partial():
         tile_program(design, "mxu0_matmul", seeded=True)
 
 
+@pytest.mark.parametrize(("target", "mapping"), [
+    ("gemmini", "matmul"), ("atlas", "mxu1_matmul"), ("mx_gemmini", "projection"),
+])
+def test_bound_tile_is_a_placement_site_with_only_its_verified_route(target, mapping):
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs" / target / "spec")
+    text = tile_program(design, mapping).replace(TILE, SOURCE)
+    prepared = FrontendProgram.from_prepared_ir("forward", text)
+    recipe = reference_recipe(design, mapping)
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+    lowered = lower_prepared(prepared, [design], plan, tile_recipe=recipe)
+    site, = lowered.placement["sites"]
+    assert (site["kind"], site["placed"], site["why"]) == ("bound_tile", design.name, "bound numerical recipe")
+    assert [row["unit"] for row in site["alternatives"]] == [design.name]
+    assert lowered.placement["sites_by_placement"] == {design.name: 1}
+    assert lowered.placement["dispatches"] == 1
+    search = lowered.dispatch_search
+    alternative, = search["alternatives"]
+    assert alternative["signature"]["contract_sha256"] == recipe["contract_sha256"]
+    assert search["selected"] == search["baseline"] == [alternative["id"]]
+    plan["placement"]["automatic"]["selections"] = {search["program_key"]: search["selected"]}
+    assert lower_prepared(prepared, [design], plan, tile_recipe=recipe).text == lowered.text
+    assert search["trial_queue"] == []
+    plan["placement"]["sites"] = {site["site"]: "host"}
+    with pytest.raises(PlacementError, match="only has its verified route"):
+        lower_prepared(prepared, [design], plan, tile_recipe=recipe)
+
+
 def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
     from xdsl.dialects import func
     from merlin.compiler.interface.tiles import reuse_candidates, tile_op
@@ -48,6 +78,15 @@ def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
     block.erase_op(ret)
     block.add_op(func.ReturnOp(second.results[0]))
     assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight", "retain_rounded_partial"]
+    source = ir.print_generic(module).replace(TILE, SOURCE)
+    prepared = FrontendProgram.from_prepared_ir("forward", source)
+    lowered = lower_prepared(prepared, [design], {"schema": "merlin.plan", "placement": {"automatic": {}}},
+                            tile_recipe=reference_recipe(design, "mxu1_matmul"))
+    search = lowered.dispatch_search
+    producer, consumer = search["selected"]
+    assert search["selected_edges"] == [
+        {"operation": 1, "operand": 2, "value": "op:0:0", "producer": producer, "consumer": consumer},
+    ]
     # Observing the intermediate output prevents folding its readout away.
     block.erase_op(block.last_op)
     block.add_op(func.ReturnOp(first.results[0], second.results[0]))

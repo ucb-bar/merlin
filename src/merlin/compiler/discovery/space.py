@@ -69,6 +69,8 @@ def _describe(text, module, found, deployed_sites):
                 "regions": membership[i],
                 "selected_regions": selected,
                 "placement": status,
+                "inputs": [names[v] for v in op.operands],
+                "results": [{"value": names[v], "type": str(v.type)} for v in op.results],
                 "body_ops": sorted({x.name for x in op.walk() if x is not op}),
                 "sites": sites,
             }
@@ -84,6 +86,7 @@ def _describe(text, module, found, deployed_sites):
     return {
         "schema": "merlin.dispatch_space",
         "prepared_sha256": sha256_text(text),
+        "arguments": [{"value": names[v], "type": str(v.type)} for v in block.args],
         "candidates": found,
         "region_boundaries": boundaries,
         "illustrative_partition": chosen,

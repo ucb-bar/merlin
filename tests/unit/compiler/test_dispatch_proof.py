@@ -6,10 +6,35 @@ from xdsl.dialects import func
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.discovery import discover
-from merlin.compiler.discovery.dispatch_proof import dispatch_certificate, dispatch_egraph, dispatch_evidence
+from merlin.compiler.discovery.dispatch_proof import dispatch_certificate, dispatch_egraph, dispatch_evidence, prefix_certificate
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.testgen import generate_matmul
+
+
+@pytest.mark.parametrize(("bound", "scaled"), [(127, True), (126, False)])
+def test_integer_saturating_narrowing_matches_only_the_exact_readout(bound, scaled):
+    from merlin.oot.grading.probe import matmul_program
+    from merlin.oot.repository.forms import region_form
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    source = matmul_program(2, 3, 4).replace("-> tensor<2x4xi32>", "-> tensor<2x4xi8>", 1)
+    source = source.replace("func.return %result : tensor<2x4xi32>", f"""
+    %out = tensor.empty() : tensor<2x4xi8>
+    %ret = linalg.generic {{indexing_maps = [affine_map<(m,n)->(m,n)>, affine_map<(m,n)->(m,n)>],
+                            iterator_types = ["parallel", "parallel"]}}
+        ins(%result : tensor<2x4xi32>) outs(%out : tensor<2x4xi8>) {{
+    ^bb0(%v: i32, %unused: i8):
+      %lo = arith.constant -128 : i32
+      %hi = arith.constant {bound} : i32
+      %floor = arith.maxsi %v, %lo : i32
+      %cap = arith.minsi %floor, %hi : i32
+      %byte = arith.trunci %cap : i32 to i8
+      linalg.yield %byte : i8
+    }} -> tensor<2x4xi8>
+    func.return %ret : tensor<2x4xi8>""")
+    found = discover(design, source, regions_only=True)
+    assert [region_form(r) for r in found["regions"]] == (["dispatch", "dispatch_scale"] if scaled else ["dispatch"])
 
 
 def test_shared_products_and_partitions_have_source_bound_witnesses():
@@ -29,7 +54,7 @@ def test_shared_products_and_partitions_have_source_bound_witnesses():
     evidence = dispatch_evidence(design, module, report)
     assert [r["definition"] for r in evidence["regions"]] == [f"region{i}" for i in range(len(report["regions"]))]
     assert len(evidence["partitions"]) == len(report["partitions"])
-    assert {r["laws"][-1] for r in evidence["grouped_products"]} == {"row_stack", "batch_products"}
+    assert {r["laws"][-1] for r in evidence["grouped_products"]} == {"row_stack", "column_stack", "batch_products"}
     retain = [r for r in evidence["regions"] if "immutable_read" in r["laws"]]
     assert retain and all(r["obligations"]["capacity"] for r in retain)
     assert dispatch_certificate(evidence).count("#print axioms ") == sum(map(len, evidence.values()))
@@ -75,3 +100,16 @@ def test_host_only_partition():
     assert graph.count('"func.constant"') == 1
     assert '"merlin_iface.dispatch"' not in graph
     assert "outlined_partition0" not in graph
+
+
+def test_prefix_certificate_preserves_panel_and_accumulator_domains():
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    proof = prefix_certificate(design, "matmul", smaller_k=15, larger_k=64)
+    assert "exactPrefix 64 128 32" in proof
+    assert "exactPrefix 16 128 20" in proof
+    assert "theorem wholeReduction : ExactPrefix 15 128 32" in proof
+    assert "theorem partialReduction : ExactPrefix 15 128 20" in proof
+    with pytest.raises(ValueError, match="positive reduction lengths"):
+        prefix_certificate(design, "matmul", smaller_k=64, larger_k=15)
+    with pytest.raises(ValueError, match="no bounded signed dot derivation"):
+        prefix_certificate(design, "matmul", smaller_k=15, larger_k=131072)

@@ -278,7 +278,8 @@ def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
 
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
-          elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None) -> list[Lowered]:
+          elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
+          supports_region=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from functools import partial
 
@@ -307,21 +308,21 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     intake_s = time.perf_counter() - start
     return _lower_programs(programs, bundle, designs, tile_designs, plan, intake_s=intake_s,
                            check_level=check_level, keep_stages=keep_stages, dispatch_runner=dispatch_runner,
-                           tile_recipe=tile_recipe, dialects=dialects)
+                           tile_recipe=tile_recipe, dialects=dialects, supports_region=supports_region)
 
 
-def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=None) -> Lowered:
+def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=None, supports_region=None) -> Lowered:
     """Apply the compiler pipeline to verified prepared IR whose oracle is checked by the caller."""
     plan = load_plan(plan)
     allowed_units = plan["placement"].get("units")
     tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
     return _lower_programs([prepared], bundle, designs, tile_designs, plan, intake_s=0,
                            check_level="none", keep_stages=False, dispatch_runner=None, tile_recipe=tile_recipe,
-                           dialects=prepared.dialects)[0]
+                           dialects=prepared.dialects, supports_region=supports_region)[0]
 
 
 def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, check_level, keep_stages,
-                    dispatch_runner, tile_recipe, dialects) -> list[Lowered]:
+                    dispatch_runner, tile_recipe, dialects, supports_region=None) -> list[Lowered]:
     from merlin.compiler.interface import verify as verify_interface
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.interface.tiles import SOURCE, materialize_tiles, reuse_options, select_reuse
@@ -405,7 +406,8 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             from merlin.common.digest import sha256_file
             source_sha = sha256_file(bundle.path / "bundle.json") if bundle else prepared.prepared_sha256
             identity = [source_sha, prepared.name, normalized.record()["weight_layouts"]]
-        placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity, dialects=dialects)
+        placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity,
+                          dialects=dialects, tile_recipe=tile_recipe, supports_region=supports_region)
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds)
@@ -433,7 +435,6 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                     study["status"] = "replayed"
             selected_reuse = select_reuse(module, options, requested)
             placed["bound_tiles"] = tiles
-            placed["dispatches"] += len(tiles)
             placed["tile_reuse_candidates"] = options
             placed["selected_tile_reuse"] = selected_reuse
             if placement.search is not None:
@@ -453,6 +454,11 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             "interface": {"sha256": hashlib.sha256(text.encode()).hexdigest(), **census},
             "placement": {k: v for k, v in placed.items() if k != "sites"},
         }
+        if prepared.program is not None:
+            captured = prepared.program.record.get("files", {})
+            record["source"] = {name: captured[name]["sha256"]
+                                for name in ("model.mlir", "program.pt2", "source.pt2", "program.py")
+                                if name in captured}
         if check_level != "none":
             report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound)
             record["check"] = {"transforms": checks, "final": report}
@@ -492,7 +498,7 @@ def write(lowered: list[Lowered], out: str | Path, plan: dict[str, Any] | str | 
             for result in lowered if (selected := result.placement.get("selected_tile_reuse"))
         }
         automatic = {k: v for k, v in resolved["placement"].get("automatic", {}).items()
-                     if k not in ("tile_reuse", "unmatched")} | {"selections": selections}
+                     if k not in ("covers", "tile_reuse", "unmatched")} | {"selections": selections}
         if reuse:
             automatic["tile_reuse"] = reuse
         replay = {**resolved, "placement": {**resolved["placement"], "automatic": automatic}}

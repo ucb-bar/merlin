@@ -189,7 +189,8 @@ class DispatchRunner:
         runner.command = [sys.executable, "-m", dispatch_measurement.__name__]
         return runner
 
-    def measure(self, bundle, program, units, text, normalized, prepared_text, regions, *, tile_reuse=None):
+    def measure(self, bundle, program, units, text, normalized, prepared_text, regions, *, tile_reuse=None,
+                trace_weights=False):
         with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temp:
             directory = Path(temp)
             interface = directory / "interface.mlir"
@@ -214,6 +215,8 @@ class DispatchRunner:
             }
             if tile_reuse is not None:
                 request["tile_reuse"] = tile_reuse
+            if trace_weights:
+                request["trace_weights"] = True
             request["trial_sha256"] = canonical_sha256(
                 {k: v for k, v in request.items() if k not in ("bundle", "interface", "prepared")}
             )

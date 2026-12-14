@@ -1,8 +1,73 @@
-"""Bounded two-product dispatches with one immutable operand tile kept in storage."""
+"""Discover legal ways to group independent products and reuse operands."""
 
 from itertools import groupby, pairwise, product
 
+from merlin.compiler.discovery.matrix_views import matrix_key
 from merlin.compiler.frontend.ir import integer_contraction
+
+
+def scaled_shared_regions(design, ops, singles):
+    """Keep each exact epilogue and group independent, equal-shape scaled products."""
+    from collections import defaultdict
+    from xdsl.traits import is_side_effect_free
+
+    position = {op: i for i, op in enumerate(ops)}
+    groups = defaultdict(list)
+    for row in singles:
+        params = row["parameters"]
+        if "scale" not in params or params.keys() - {"scale", "relu"}:
+            continue
+        root = row["ops"][0]
+        lhs, rhs = ops[root].inputs
+        mapping = design.software["mappings"][row["mapping"]]
+        if len(lhs.type.get_shape()) != 2 or "rhs" not in mapping.get("retained_inputs", ()):
+            continue
+        signature = (row["mapping"], row["exit"], rhs, lhs.type,
+                     float(params["scale"]).hex(), params.get("relu", False))
+        groups[signature].append(row)
+
+    def candidates(rows):
+        rows.sort(key=lambda row: row["ops"][0])
+        # A finite accumulator bounds useful cover length before enumeration.
+        mapping = rows[0]["mapping"]
+        acc = design.software["mappings"][mapping]["result_storage"]
+        storage = design.tile_storage(mapping)["bytes"].copy()
+        capacity = design.memory(acc)["bytes"] // storage[acc]
+        if any(size > design.memory(memory)["bytes"] for memory, size in storage.items()):
+            return
+        for length in range(2, min(len(rows), capacity) + 1):
+            for start in range(len(rows) - length + 1):
+                members = rows[start:start + length]
+                roots = [row["ops"][0] for row in members]
+                # A root can have several equivalent discovery paths.
+                if len(set(roots)) != length:
+                    continue
+                indices = sorted({i for row in members for i in row["ops"]})
+                if sum(len(row["ops"]) for row in members) != len(indices):
+                    continue
+                inside = {ops[i] for i in indices}
+                end = indices[-1]
+                outputs = {ops[row["ops"][-1]].results[0] for row in members}
+                if any(v.owner in inside for root in roots for v in ops[root].inputs):
+                    continue
+                if any(result not in outputs or position.get(use.operation, -1) < end
+                       for op in inside for result in op.results for use in result.uses
+                       if use.operation not in inside):
+                    continue
+                if any(not is_side_effect_free(op) for op in ops[indices[0]:end] if op not in inside):
+                    continue
+                live = storage | {acc: storage[acc] * length}
+                yield {
+                    **members[0], "ops": indices, "products": members,
+                    "parameters": {**members[0]["parameters"], "retain": "rhs"},
+                    "derivation": {"identity": "reuse_identical_ssa_operand", "operand": "rhs",
+                                   "constituent_roots": roots},
+                    "tile_storage": {"bytes": live, "fits": True},
+                    "original_sites": sorted({site for row in members for site in row["original_sites"]}),
+                }
+
+    for rows in groups.values():
+        yield from candidates(rows)
 
 
 def shared_operand_regions(design, ops, regions):
@@ -75,7 +140,7 @@ def shared_operand_regions(design, ops, regions):
 
 
 def grouped_product_regions(ops, singles):
-    """Group independent raw products by identical RHS (rows) or identical operand shapes (batch).
+    """Group independent raw products by a shared RHS, shared LHS, or equal operand shapes.
 
     Packing and output views are materialized in the surrounding host IR. This identity
     needs no persistent target storage; the mapping must already admit each raw dot.
@@ -90,12 +155,17 @@ def grouped_product_regions(ops, singles):
 
     def merged(rows, mode):
         roots = [r["ops"][0] for r in rows]
-        identity = "concatenate_rows_with_shared_rhs" if mode == "row_stack" else "independent_batch_products"
+        identities = {
+            "row_stack": ("concatenate_rows_with_shared_rhs", "rhs"),
+            "column_stack": ("concatenate_columns_with_shared_lhs", "lhs"),
+            "batch_products": ("independent_batch_products", len(rows)),
+        }
+        identity, parameter = identities[mode]
         return {
             **rows[0],
             "derivation": {"identity": identity, "constituent_roots": roots},
             "ops": roots,
-            "parameters": {mode: "rhs" if mode == "row_stack" else len(rows)},
+            "parameters": {mode: parameter},
             "original_sites": sorted({s for r in rows for s in r["original_sites"]}),
         }
 
@@ -106,8 +176,26 @@ def grouped_product_regions(ops, singles):
             for start in range(len(run) - length + 1):
                 yield merged(run[start:start + length], mode)
 
+    def row_batches(run):
+        if len(run) < 4:
+            return
+        keys = (matrix_key(ops[row["ops"][0]].inputs[1]) for row in run)
+        groups = [sum(1 for _ in group) for _, group in groupby(keys)]
+        if len(groups) < 2 or len(set(groups)) != 1 or groups[0] < 2:
+            return
+        candidate = merged(run, "batch_products")
+        candidate["parameters"] = {"row_batches": groups}
+        candidate["derivation"]["identity"] = "batch_row_stacks_with_shared_rhs"
+        yield candidate
+
     plumbing = {"arith.constant", "tensor.empty", "tensor.splat", "tensor.cast", "tensor.extract_slice",
                 "tensor.collapse_shape", "tensor.expand_shape", "linalg.fill"}
+
+    def options(run, mode):
+        yield from emit(run, mode)
+        if mode == "batch_products":
+            yield from row_batches(run)
+
     def scan(rows, mode):
         run = []
         last, first_user = -1, len(ops)
@@ -116,14 +204,15 @@ def grouped_product_regions(ops, singles):
             root = row["ops"][0]
             op = ops[root]
             if len(op.inputs[0].type.get_shape()) != 2:
-                yield from emit(run, mode)
+                yield from options(run, mode)
                 run = []
                 continue
-            key = op.inputs[1] if mode == "row_stack" else tuple(v.type for v in op.inputs)
+            key = {"row_stack": op.inputs[1], "column_stack": op.inputs[0],
+                   "batch_products": tuple(v.type for v in op.inputs)}[mode]
             if run and (key != signature or first_user <= root
                         or any(x.name not in plumbing or (x.name == "linalg.fill" and not x.results)
                                for x in ops[last+1:root])):
-                yield from emit(run, mode)
+                yield from options(run, mode)
                 run = []
             if not run:
                 first_user = len(ops)
@@ -131,8 +220,9 @@ def grouped_product_regions(ops, singles):
             first_user = min(first_user, min((position.get(u.operation, -1) for u in op.results[0].uses),
                                              default=len(ops)))
             last, signature = root, key
-        yield from emit(run, mode)
+        yield from options(run, mode)
 
     for rows in by_mapping.values():
         yield from scan(rows, "row_stack")
+        yield from scan(rows, "column_stack")
         yield from scan(rows, "batch_products")

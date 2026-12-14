@@ -123,6 +123,17 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
         raise InterfaceError("a dispatch body ends with merlin_iface.yield")
     if [v.type for v in inner[-1].operands] != [r.type for r in op.results]:
         raise InterfaceError("yield types must match the dispatch results")
+    if schedule := op.attributes.get("schedule"):
+        from merlin.compiler.discovery.convolution_window import match
+
+        if (schedule.data != "direct_convolution" or len(op.operands) != 2 or len(op.results) != 1
+                or tuple(map(op_name, inner)) != (MATMUL, COMMIT, YIELD)
+                or tuple(inner[0].operands) != tuple(block.args)
+                or tuple(inner[1].operands) != tuple(inner[0].results)
+                or tuple(inner[-1].operands) != tuple(inner[1].results)
+                or "epilogue" not in inner[1].attributes or _strings(inner[1].attributes["epilogue"])
+                or match(*op.operands, op.results[0]) is None):
+            raise InterfaceError("direct convolution requires a verified raw convolution window")
     defined = {id(a) for a in block.args}
     matmuls = 0
     for body_op in inner:
@@ -137,6 +148,13 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
         elif name != YIELD or body_op is not inner[-1]:
             raise InterfaceError(f"{name} inside a dispatch")
         defined.update(id(r) for r in body_op.results)
+    if retain := op.attributes.get("retain"):
+        products = [body_op for body_op in inner if op_name(body_op) == MATMUL]
+        if retain.data not in ("lhs", "rhs") or len(products) < 2:
+            raise InterfaceError("retention requires multiple products and a shared operand role")
+        slot = int(retain.data == "rhs")
+        if any(product.operands[slot] is not products[0].operands[slot] for product in products):
+            raise InterfaceError("retention requires the same operand on every product")
     return {"unit": unit, "matmuls": matmuls}
 
 

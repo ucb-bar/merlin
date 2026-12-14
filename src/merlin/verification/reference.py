@@ -53,9 +53,20 @@ _STORAGE = {
     "i32": np.int32,
     "i16": np.int16,
     "i8": np.int8,
+    "i6": np.int8,
+    "i4": np.int8,
     "ui8": np.uint8,
     "i1": np.bool_,
     "index": np.int64,
+}
+_REDUCED_FLOATS = {
+    "bf16": "bfloat16",
+    "f4E2M1FN": "float4_e2m1fn",
+    "f6E2M3FN": "float6_e2m3fn",
+    "f6E3M2FN": "float6_e3m2fn",
+    "f8E4M3FN": "float8_e4m3fn",
+    "f8E5M2": "float8_e5m2",
+    "f8E8M0FNU": "float8_e8m0fnu",
 }
 
 
@@ -70,12 +81,12 @@ def _elem(t) -> str:
 
 
 def storage_dtype(element: str):
-    if element in {"bf16", "f8E4M3FN"}:
+    if element in _REDUCED_FLOATS:
         try:
             import ml_dtypes
         except ImportError as error:
-            raise ReferenceError("bf16 and f8E4M3FN execution requires ml_dtypes") from error
-        return ml_dtypes.bfloat16 if element == "bf16" else ml_dtypes.float8_e4m3fn
+            raise ReferenceError(f"{element} execution requires ml_dtypes") from error
+        return getattr(ml_dtypes, _REDUCED_FLOATS[element])
     if element not in _STORAGE:
         raise ReferenceError(f"no numpy storage for element type {element!r}")
     return _STORAGE[element]
@@ -152,8 +163,10 @@ def _cmpf(predicate: int, a, b):
 
 def _unsigned(value, element: str):
     bits = int(element[1:]) if element.startswith("i") and element[1:].isdigit() else 64
-    kind = {1: np.uint8, 8: np.uint8, 16: np.uint16, 32: np.uint32, 64: np.uint64}[bits]
-    return np.asarray(value).astype(kind)
+    kind = {1: np.uint8, 4: np.uint8, 6: np.uint8, 8: np.uint8,
+            16: np.uint16, 32: np.uint32, 64: np.uint64}[bits]
+    unsigned = np.asarray(value).astype(kind)
+    return unsigned & ((1 << bits) - 1) if bits < 8 else unsigned
 
 
 _ERF = np.frompyfunc(math.erf, 1, 1)
@@ -208,7 +221,7 @@ def _constant(op):
         return _store(array, element)
     data = getattr(value, "value", None)
     raw = data.data if data is not None and hasattr(data, "data") else value
-    if element in ("f32", "f16", "f64", "bf16", "f8E4M3FN"):
+    if element in {"f32", "f16", "f64"} or element in _REDUCED_FLOATS:
         return np.asarray(float(raw), dtype=_compute_dtype(element))[()]
     if element == "i1":
         return np.bool_(int(raw) != 0)
@@ -346,12 +359,23 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
     if name in ("arith.extf", "arith.truncf"):
         return _cast_to(args[0], element)
     if name == "arith.bitcast":
-        raise LinalgNumpyError("arith.bitcast is not evaluated")
+        source_type = op.operands[0].type
+        source = _elem(source_type)
+        target_dtype = np.dtype(storage_dtype(element))
+        value = np.asarray(args[0], dtype=storage_dtype(source))
+        if (value.dtype.itemsize != target_dtype.itemsize or source == "index" or element == "index"
+                or source == "i1" or element == "i1"):
+            raise LinalgNumpyError(f"unsupported scalar bitcast from {source} to {element}")
+        if source in {"i4", "i6"}:
+            value = _unsigned(value, source)
+        return value.view(target_dtype)
     if name.startswith("math."):
         x = fl(args[0])
         with np.errstate(all="ignore"):
             if name == "math.exp":
                 y = np.exp(x)
+            elif name == "math.exp2":
+                y = np.exp2(x)
             elif name == "math.erf":
                 y = _erf(x)
             elif name == "math.tanh":
@@ -378,6 +402,8 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
                 y = np.cos(x)
             elif name == "math.log":
                 y = np.log(x)
+            elif name == "math.log2":
+                y = np.log2(x)
             elif name == "math.powf":
                 y = np.power(x, fl(args[1]))
             else:
@@ -523,11 +549,11 @@ def _ordered_float_reduction(split) -> bool:
     """Scalar fast-math permission belongs to the actual combiner, never provenance/shape."""
     for combiner, _ in split:
         element = _elem(combiner.results[0].type)
-        if element not in {"f16", "f32", "f64", "bf16", "f8E4M3FN"}:
+        if element not in {"f16", "f32", "f64"} and element not in _REDUCED_FLOATS:
             continue
         # NumPy promotes low-precision reduction intermediates. Reassociation does
         # not authorize changing each source operation's declared precision.
-        if element in {"f16", "bf16", "f8E4M3FN"}:
+        if element == "f16" or element in _REDUCED_FLOATS:
             return True
         flags = getattr(getattr(combiner, "fastmath", None), "data", ())
         if not any(getattr(flag, "value", None) == "reassoc" for flag in flags):
@@ -606,7 +632,7 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
     if reduced:
         contraction = _contraction(op, block, elements)
         if (contraction is not None and len(outputs) == 1
-                and not {"bf16", "f8E4M3FN"}.intersection(elements)):
+                and not _REDUCED_FLOATS.keys() & set(elements)):
             (li, lchain), (ri, rchain), product = contraction
             benv: dict[int, Any] = {}
 
@@ -873,7 +899,7 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
         maps = op.properties.get("indexing_maps")
         a, b, c = (env[id(o)] for o in op.operands)
         element = _elem(op.results[0].type)
-        if any(_elem(v.type) in {"bf16", "f8E4M3FN"} for v in op.operands):
+        if any(_elem(v.type) in _REDUCED_FLOATS for v in op.operands):
             raise LinalgNumpyError("low-precision matmul requires an explicit ordered reduction")
         if maps is not None:
             identity = [str(m.data) for m in maps.data] == [

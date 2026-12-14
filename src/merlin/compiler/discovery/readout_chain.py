@@ -59,6 +59,10 @@ def readout_witness(design, region):
             or fmt[exit_spec["input"]] != {"kind": "signed_integer", "bits": 32}
             or fmt[exit_spec["output"]] != {"kind": "signed_integer", "bits": 8}):
         return None
+    if derived["identity"] == "binary32_rne_fixes_signed_byte_interval":
+        # The floating-chain certificate takes a floating source expression.
+        # Keep the integer clamp law in the dispatch derivation.
+        return None
     scale = region["parameters"]["scale"]
     scale_units = _units(scale)
     if abs(scale_units) * 2**31 > (2**24 - 1) * 2**253:

@@ -41,8 +41,8 @@ def _elementwise_term(op, value, term):
             env[arg] = ("const", str(arg.type), c)
         else:
             return None
-    unary = {"arith.sitofp", "math.roundeven", "arith.fptosi"}
-    binary = {"arith.mulf", "arith.maximumf", "arith.minimumf", "arith.maxsi"}
+    unary = {"arith.sitofp", "math.roundeven", "arith.fptosi", "arith.trunci"}
+    binary = {"arith.mulf", "arith.maximumf", "arith.minimumf", "arith.maxsi", "arith.minsi"}
     for inst in body.ops:
         if inst.name == "arith.constant":
             env[inst.results[0]] = (
@@ -60,6 +60,8 @@ def _elementwise_term(op, value, term):
             return None
         if (flags := inst.properties.get("fastmath")) and flags.data:
             return None
+        if (flags := inst.properties.get("overflowFlags")) and flags.data:
+            return None
         name = inst.name
         if name in {"arith.cmpi", "arith.cmpf"}:
             name = (name, inst.predicate.value.data)
@@ -71,6 +73,7 @@ def _elementwise_term(op, value, term):
             # are signed. These forms are exactly max(x,b) and min(x,b).
             name = {
                 ("arith.cmpi", 2): "arith.maxsi",
+                ("arith.cmpi", 4): "arith.minsi",
                 ("arith.cmpf", 4): "arith.maximumf",
                 ("arith.cmpf", 2): "arith.minimumf",
             }.get(cond[0])
@@ -87,6 +90,20 @@ def _elementwise_term(op, value, term):
 
 class _CutRefused(Exception):
     """An observable consumer prevents this particular scaled exit."""
+
+
+def _saturating_integer_exit(term, start, bits):
+    """Recognize a signed integer clamp followed by narrowing."""
+    if term[:2] != ("arith.trunci", f"i{bits}"):
+        return False
+    lower, upper = signed_bounds(bits)
+    # The two clamps commute because their bounds are ordered.
+    clamps = (("arith.maxsi", lower), ("arith.minsi", upper))
+    for (other, other_bound), (kind, bound) in (clamps, clamps[::-1]):
+        if term[2] == (kind, "i32", (other, "i32", start, ("const", "i32", other_bound)),
+                       ("const", "i32", bound)):
+            return [[other, other_bound], [kind, bound]]
+    return None
 
 
 def _scaled_exit(producer, output_bits):
@@ -106,6 +123,17 @@ def _scaled_exit(producer, output_bits):
             raise _CutRefused("unsupported_consumer", consumer)
         value = consumer.results[0]
         members.append(consumer)
+        if term[:2] == ("arith.trunci", f"i{output_bits}"):
+            stages = _saturating_integer_exit(term, start, output_bits)
+            if stages is None:
+                raise _CutRefused("saturation_mismatch", consumer)
+            # Binary32 RNE fixes every integer in the signed-byte interval.
+            # Monotonicity keeps values outside the interval on the same side.
+            return members, 1.0, {
+                "source_stages": stages,
+                "rounded_interval": list(signed_bounds(output_bits)),
+                "identity": "binary32_rne_fixes_signed_byte_interval",
+            }
         if term[:2] == ("arith.fptosi", f"i{output_bits}"):
             break
     # Over finite f32, RNE is monotone: round(clamp(x,l,h)) =

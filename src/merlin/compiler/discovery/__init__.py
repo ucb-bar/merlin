@@ -3,11 +3,12 @@
 from merlin.compiler.frontend import ir
 
 from .contraction import dispatch_candidates
+from .convolution_window import direct_regions
 from .dispatch_proof import dispatch_evidence
 from .finite_dot import finite_dot_candidates
 from .readout_chain import readout_witness
 from .padded_dot import padded_candidates
-from .residency import grouped_product_regions
+from .residency import grouped_product_regions, scaled_shared_regions
 from .tile_rows import row_candidates
 
 
@@ -19,7 +20,11 @@ def discover(design, text, *, limit=256, regions_only=False):
     module.verify()
     ops = list(ir.entry_function(module).body.block.ops)
     report = dispatch_candidates(design, ops, limit=limit, regions_only=regions_only)
-    groups = list(grouped_product_regions(ops, report["regions"]))
+    direct = list(direct_regions(design, ops, report["regions"]))
+    if direct:
+        report["direct_convolutions"] = direct
+    groups = [*grouped_product_regions(ops, report["regions"]),
+              *scaled_shared_regions(design, ops, report["regions"])]
     if groups:
         report["grouped_products"] = groups
     rewrites = [*padded_candidates(design, module), *row_candidates(design, module)]

@@ -56,7 +56,11 @@ def _options(members, rows, initial, tokens, limit):
         for name in row["sites"]:
             by_site[name].append(row)
     baseline_rows = [r for r in rows if r["id"] in initial]
-    for row in sorted(rows, key=lambda r: (-len(r["sites"]), -len(r["ops"]))):
+    def rank(row):
+        parameters = row.get("signature", {}).get("parameters", {})
+        return -len(row["sites"]), -len(row["ops"]), "row_batches" not in parameters
+
+    for row in sorted(rows, key=rank):
         # Give a joint dispatch a chance before host/device combinations exhaust the budget.
         replaced = [r for r in baseline_rows if not set(row["sites"]).isdisjoint(r["sites"])]
         if {s for r in replaced for s in r["sites"]} != set(row["sites"]):

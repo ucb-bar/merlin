@@ -132,4 +132,10 @@ theorem exactPrefix (len magnitude bits : Nat) (width : 0 < bits)
   exact BitVec.toInt_ofInt_eq_self width (by omega : -(2 : Int)^(bits-1) ≤ value)
     (by omega : value < (2 : Int)^(bits-1))
 
+/-- A proof for a larger reduction domain also covers every smaller prefix. -/
+theorem restrictPrefix {small large magnitude bits : Nat} (le : small ≤ large)
+    (largeExact : ExactPrefix large magnitude bits) : ExactPrefix small magnitude bits := by
+  intro xs size operands
+  exact largeExact xs (Nat.le_trans size le) operands
+
 end Merlin.Dispatch

@@ -37,6 +37,7 @@ from merlin.compiler.normalize.canonical import eliminate_dead
 #: cache arrives as an ``input`` through a session binding), so these never change between calls.
 STORED = ("parameter", "buffer", "constant")
 ANCHOR = "prov.int8_conversion"
+PACKING = {"row_stack", "column_stack", "batch_products", "row_batches"}
 
 
 class OutlineError(ValueError):
@@ -61,7 +62,10 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
     """Per product (lhs, rhs, bias or None, epilogue, scale, anchor), the region's outputs, and its operations."""
     members = [ops[i] for i in region["ops"]]
     parameters = region["parameters"]
-    if parameters.keys() & {"retain", "row_stack", "batch_products"}:  # raw products with independent output tensors
+    if "products" in region:
+        entries = [_computation(ops, product) for product in region["products"]]
+        return [entry[0][0] for entry in entries], [entry[1][0] for entry in entries], members
+    if parameters.keys() & (PACKING | {"retain"}):
         products = [[m.inputs[0], m.inputs[1], None, [], None, None] for m in members]
         return products, [m.results[0] for m in members], members
     contraction = members[0]
@@ -98,6 +102,10 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
                   "resident": DenseArrayBase.from_list(i64, resident),
                   "resident_results": DenseArrayBase.from_list(i64, []),
                   "prov.original_sites": _strings(region["original_sites"])}
+    if "direct_convolution" in region["parameters"]:
+        attributes["schedule"] = StringAttr("direct_convolution")
+    if "retain" in region["parameters"]:
+        attributes["retain"] = StringAttr(region["parameters"]["retain"])
     return _op(DISPATCH, operands=operands, result_types=output_types, attributes=attributes,
                regions=[Region(block)])
 
@@ -110,21 +118,29 @@ def _group_products(unit, region, sites, products, outputs, kinds, point):
         Rewriter.insert_op(op, point)
         return op.results[0]
 
-    batch = len(products)
-    batched = "batch_products" in region["parameters"]
+    parameters = region["parameters"]
+    row_batches = parameters.get("row_batches")
+    batch = len(row_batches) if row_batches else len(products)
+    batched = "batch_products" in parameters or row_batches is not None
+    columns = "column_stack" in parameters
     groups = ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in axes]) for axes in ((0,1), (2,))])
 
-    def pack(values):
+    def pack(values, axis=0, expand=batched):
         first = values[0].type
-        flat = TensorType(first.element_type, (sum(v.type.get_shape()[0] for v in values), first.get_shape()[1]))
-        packed = insert(tensor.ConcatOp(values, 0, flat))
-        if batched:
-            shape = (batch, *first.get_shape())
+        shape = list(first.get_shape())
+        shape[axis] = sum(v.type.get_shape()[axis] for v in values)
+        flat = TensorType(first.element_type, shape)
+        packed = insert(tensor.ConcatOp(values, axis, flat))
+        if expand:
+            shape = (batch, shape[0] // batch, shape[1])
             return insert(tensor.ExpandShapeOp(packed, [], groups, shape, TensorType(first.element_type, shape)))
         return packed
 
-    lhs = pack([product[0] for product in products])
-    rhs = pack([product[1] for product in products]) if batched else products[0][1]
+    lhs = products[0][0] if columns else pack([product[0] for product in products])
+    weights = [product[1] for product in products]
+    if row_batches:
+        weights = weights[::row_batches[0]]
+    rhs = pack(weights, int(columns)) if batched or columns else weights[0]
     output_shape = (*lhs.type.get_shape()[:-1], rhs.type.get_shape()[-1])
     output_type = TensorType(outputs[0].type.element_type, output_shape)
     dispatch = _dispatch(unit, region, sites, [[lhs, rhs, None, [], None, None]], [output_type], kinds)
@@ -137,8 +153,9 @@ def _group_products(unit, region, sites, products, outputs, kinds, point):
     offset = 0
     for output in outputs:
         size = output.type.get_shape()
-        results.append(insert(tensor.ExtractSliceOp.from_static_parameters(flat, [offset, 0], size)))
-        offset += size[0]
+        results.append(insert(tensor.ExtractSliceOp.from_static_parameters(flat, [0, offset] if columns else [offset, 0],
+                                                                          size)))
+        offset += size[int(columns)]
     return dispatch, results
 
 
@@ -177,7 +194,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         # Earlier dispatches may have replaced inputs of this region.
         products, outputs, members = _computation(ops, region)
         point = InsertPoint.before(max(members, key=lambda m: position[id(m)]))
-        if region["parameters"].keys() & {"row_stack", "batch_products"}:
+        if region["parameters"].keys() & PACKING:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point)
         else:
             dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds)

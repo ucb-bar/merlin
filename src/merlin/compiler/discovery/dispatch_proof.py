@@ -22,8 +22,8 @@ def dispatch_evidence(design, module, report):
             mapping = region["mapping"]
             params = region["parameters"]
             members = region["ops"]
-            grouped = any(key in params for key in ("retain", "row_stack", "batch_products"))
-            roots = members if grouped else members[:1]
+            grouped = any(key in params for key in ("retain", "row_stack", "column_stack", "batch_products", "row_batches"))
+            roots = region.get("derivation", {}).get("constituent_roots", members) if grouped else members[:1]
             spec = design.software["mappings"][mapping]
             reduction = design.numerics["reductions"][spec["reduction"]]
             fmts = design.numerics["formats"]
@@ -59,7 +59,8 @@ def dispatch_evidence(design, module, report):
                                                for r in roots]
             if "retain" in params:
                 role = params["retain"]
-                if role not in spec.get("retained_inputs", ()) or products[0][role] != products[1][role]:
+                if (role not in spec.get("retained_inputs", ()) or len(products) < 2
+                        or any(product[role] != products[0][role] for product in products)):
                     raise ValueError("retained operand lacks a binding or a shared SSA definition")
                 laws.append("immutable_read")
                 facts["retained_operand"] = {"role": role, "value": products[0][role]}
@@ -68,11 +69,29 @@ def dispatch_evidence(design, module, report):
                 if any(p["rhs"] != products[0]["rhs"] for p in products):
                     raise ValueError("row packing requires one immutable RHS")
                 laws.append("row_stack")
-            if "batch_products" in params:
+            if "column_stack" in params:
+                if any(p["lhs"] != products[0]["lhs"] for p in products):
+                    raise ValueError("column packing requires one immutable LHS")
+                laws.append("column_stack")
+            if params.keys() & {"batch_products", "row_batches"}:
                 if any((p["lhs_shape"], p["rhs_shape"]) != (products[0]["lhs_shape"], products[0]["rhs_shape"])
                        for p in products):
                     raise ValueError("batch packing requires equal operand shapes")
                 laws.append("batch_products")
+            if "row_batches" in params:
+                from merlin.compiler.discovery.matrix_views import matrix_key
+
+                sizes = params["row_batches"]
+                if len(sizes) < 2 or sum(sizes) != len(products) or len(set(sizes)) != 1 or sizes[0] < 2:
+                    raise ValueError("row batches require equal-sized groups")
+                width = sizes[0]
+                weights = [matrix_key(ops[r].inputs[1]) for r in roots]
+                for start in range(0, len(products), width):
+                    if any(key != weights[start] for key in weights[start:start + width]):
+                        raise ValueError("a row batch requires one shared RHS per group")
+                facts["row_batches"] = sizes
+                assumptions.append("The bounded coordinate comparison establishes the identical RHS within each batch.")
+                laws.append("row_stack")
             evidence[section].append({"definition": f"{prefix}{i}", "mapping": mapping, "ops": list(members),
                                       "laws": laws, "obligations": facts, "assumptions": assumptions})
     for i, selected in enumerate(report.get("partitions", [])):
@@ -119,6 +138,10 @@ def _region_terms(row):
     if "row_stack" in row["laws"]:
         yield (f"∀ (weight : {wt}) (groups : List (List ({rt}))), groups.flatten.map ({f} weight) = "
                f"(groups.map (List.map ({f} weight))).flatten", f"fun weight groups => rowStack ({f} weight) groups")
+    if "column_stack" in row["laws"]:
+        scalar = f"(fun col => orderedRow {k} 1 {w} {a} (fun _ => col) row 0)"
+        yield (f"∀ (row : {rt}) (groups : List (List ({rt}))), groups.flatten.map {scalar} = "
+               f"(groups.map (List.map {scalar})).flatten", f"fun row groups => rowStack {scalar} groups")
     if "batch_products" in row["laws"]:
         dot = f"(fun (x : Fin {m} → {rt}) (weight : {wt}) (r : Fin {m}) => {f} weight (x r))"
         yield (f"∀ (pairs : List ((Fin {m} → {rt}) × {wt})), "
@@ -149,6 +172,33 @@ def dispatch_certificate(evidence):
         lines.extend([f"  exact {terms[-1][1]}", f"#print axioms {name}"])
     lines.append("end Merlin.Replay")
     return "\n".join(lines) + "\n"
+
+
+def prefix_certificate(design, mapping, *, smaller_k, larger_k):
+    """Certify reuse of the signed dot bound over a subdomain of one mapping."""
+    from merlin.compiler.discovery.certificate import projected_certificate
+    from merlin.contracts.numerics.arithmetic import signed_dot_derivation
+
+    if type(smaller_k) is not int or type(larger_k) is not int or not 0 < smaller_k <= larger_k:
+        raise ValueError("expected positive reduction lengths with smaller K ≤ larger K")
+    larger = signed_dot_derivation(design, mapping, larger_k)
+    if larger is None:
+        raise ValueError(f"{mapping}: K={larger_k} has no bounded signed dot derivation")
+    row = design.software["mappings"][mapping]
+    reduction = design.numerics["reductions"][row["reduction"]]
+    magnitude = 1 << (design.numerics["formats"][reduction["operand"]]["bits"] - 1)
+    panel_k = min(smaller_k, row["tile"][2])
+    terms = []
+    for name, small, large, width in (
+        ("wholeReduction", smaller_k, larger_k, larger["accumulator_signed_bits"]),
+        ("partialReduction", panel_k, larger["panel_length"], larger["partial_signed_bits"]),
+    ):
+        terms.extend((
+            f"theorem {name} : ExactPrefix {small} {magnitude} {width} :=",
+            f"  restrictPrefix (by decide : {small} ≤ {large}) (exactPrefix {large} {magnitude} {width} (by decide) (by decide))",
+            f"#print axioms {name}",
+        ))
+    return projected_certificate(["Dispatch.lean"], terms, open_namespace="Merlin.Dispatch")
 
 
 def dispatch_egraph(design, module, report, *, entries=None):

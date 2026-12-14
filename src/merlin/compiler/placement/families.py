@@ -111,13 +111,21 @@ def build_alternatives(ops, sites, menus, pairs, units):
         }
         if region is not None:
             signature.update(
-                {k: region[k] for k in ("mapping", "exit", "tile_storage", "fields") if k in region}
+                {k: region[k] for k in ("mapping", "exit", "tile_storage", "fields", "contract_sha256")
+                 if k in region}
             )
             signature["parameters"] = {
                 k: True if k == "bias_argument" else v for k, v in region["parameters"].items()
             }
             signature["members"] = [envelope.index(i) for i in covered]
+            if region["parameters"].get("retain") == "rhs":
+                from math import prod
+
+                weight = ops[roots[0]].inputs[1].type
+                # This retention rule matches signed byte matrix operands only.
+                signature["reused_weight_bytes"] = (len(roots) - 1) * prod(weight.get_shape())
         family = digest(signature)
+        inputs = set(ins)
         rows.append(
             {
                 "id": digest((roots, unit, variant, family)),
@@ -130,15 +138,22 @@ def build_alternatives(ops, sites, menus, pairs, units):
                 "region": region,
                 "inputs": [names[v] for v in ins],
                 "outputs": [names[v] for v in outs],
+                "input_edges": [
+                    {"operation": op, "operand": port, "value": names[value]}
+                    for op in covered for port, value in enumerate(ops[op].operands)
+                    if value in inputs
+                ],
                 "signature": signature,
             }
         )
 
     for i in sites:
-        add((i,), "host", None, None)
+        if sites[i].kind != "bound_tile":
+            add((i,), "host", None, None)
         for unit, options in menus[i].items():
             for variant, region in enumerate(options):
                 add((i,), unit, variant, region)
     for unit, region in pairs:
-        add(tuple(region["ops"]), unit, None, region)
+        roots = region.get("derivation", {}).get("constituent_roots", region["ops"])
+        add(tuple(roots), unit, None, region)
     return rows

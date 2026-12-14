@@ -30,10 +30,12 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     by_id = {r["id"]: r for r in rows}
     selected_regions = {id(region) for _, region, _ in regions}
     on_host = {s.site for s in result.sites if s.unit == HOST}
+    bound = {s.site for s in result.sites if s.kind == "bound_tile"}
     baseline = [
         r["id"]
         for r in rows
-        if id(r["region"]) in selected_regions or (r["unit"] == HOST and r["sites"][0] in on_host)
+        if (id(r["region"]) in selected_regions or r["sites"][0] in bound
+            or (r["unit"] == HOST and r["sites"][0] in on_host))
     ]
     components = comparisons(names, rows, baseline, auto.get("limit", 64))
     key = canonical_sha256([sha256_text(text), identity, units, baseline, list(by_id)])
@@ -52,7 +54,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
             used_ops.update(r["ops"])
             for name in r["sites"]:
                 covered_sites[name] = r
-            if r["unit"] != HOST:
+            if r["unit"] != HOST and r["sites"][0] not in bound:
                 new_regions.append((r["unit"], r["region"], r["sites"]))
                 if len(r["sites"]) > 1:
                     new_shared.append({"unit": r["unit"], "sites": r["sites"], **r["region"]["parameters"]})
@@ -63,13 +65,15 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
                 s,
                 unit=covered_sites[s.site]["unit"],
                 variant=covered_sites[s.site]["variant"],
-                why="automatic dispatch selection",
+                why=s.why if s.site in bound else "automatic dispatch selection",
             )
             for s in result.sites
         ]
         return Placement(updated, new_regions, new_shared, units)
 
     selections = auto.get("selections")
+    if (covers := auto.get("covers")) is not None:
+        selections = {key: _replace_covers(components, covers[key])} if key in covers else {}
     if selections is not None and (benchmark is not None
                                    or key not in selections and auto.get("unmatched", "refuse") == "refuse"):
         raise PlacementError("dispatch replay requires a matching pinned program and no benchmark runner")
@@ -100,15 +104,43 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     if selections is not None and key in selections:
         selected = selections[key]
         study["status"] = "replayed"
+    elif benchmark is None and auto.get("fusion", {}).get("prefer"):
+        from .policy import choose
+
+        selected = choose(rows, baseline, auto["fusion"])
+        study["status"] = "fusion_policy"
     output = materialize(selected) if selected != baseline else result
+    rows_selected = [by_id[id_] for id_ in selected]
+    producers = {value: row["id"] for row in rows_selected for value in row["outputs"]}
+    edges = [
+        {**port, "producer": producers[port["value"]], "consumer": row["id"]}
+        for row in rows_selected for port in row["input_edges"]
+        if port["value"] in producers
+    ]
     output.search = {
         "schema": "merlin.dispatch_search.v1",
         "program_key": key,
         "baseline": baseline,
         "selected": selected,
+        "selected_edges": edges,
         "components": components,
         "refusals": refusals,
+        **({"fusion_policy": auto["fusion"]} if auto.get("fusion") else {}),
         "alternatives": [{k: v for k, v in r.items() if k != "region"} for r in rows],
         **study,
     }
     return output
+
+
+def _replace_covers(components, requested):
+    """Change only the named components in the program's checked incumbent."""
+    from . import PlacementError
+
+    if not isinstance(requested, dict) or not requested:
+        raise PlacementError("dispatch covers require a mapping from first site to option ID")
+    by_site = {component["sites"][0]: component for component in components}
+    for site, option in requested.items():
+        if site not in by_site or not isinstance(option, str) or option not in by_site[site]["options"]:
+            raise PlacementError(f"unknown dispatch cover for {site!r}")
+    return [item for site, component in by_site.items()
+            for item in component["options"][requested.get(site, component["baseline"])]]

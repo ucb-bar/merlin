@@ -123,6 +123,20 @@ print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256=r["t
     replay = json.loads((tmp_path / "out/selected-plan.json").read_text())
     (same,) = lower(FIXTURE, [DESIGN], replay)
     assert same.text == result.text and same.dispatch_search["status"] == "replayed"
+    selections = result.dispatch_search["selected"]
+    components = result.dispatch_search["components"]
+    requested = {comp["sites"][0]: option for comp in components for option, ids in comp["options"].items()
+                 if option != comp["baseline"] and set(ids) <= set(selections)}
+    assert requested
+    compact = {"schema": "merlin.plan", "placement": {"automatic": {"covers": {study["program_key"]: requested}}}}
+    (sparse,) = lower(FIXTURE, [DESIGN], compact)
+    assert sparse.text == result.text
+    write([sparse], tmp_path / "compact", compact)
+    (stored,) = lower(FIXTURE, [DESIGN], tmp_path / "compact/selected-plan.json")
+    assert stored.text == result.text
+    requested["missing_site"] = "missing_option"
+    with pytest.raises(PlacementError, match="unknown dispatch cover"):
+        lower(FIXTURE, [DESIGN], compact)
     replay["placement"]["automatic"]["selections"] = {"stale": study["selected"]}
     with pytest.raises(PlacementError, match="matching pinned program"):
         lower(FIXTURE, [DESIGN], replay)
@@ -182,7 +196,7 @@ def test_device_first_prioritizes_coverage_then_consolidation_without_promoting_
     assert selected == ["incumbent"]
 
 
-@pytest.mark.parametrize("family", ["batch_products", "row_stack"])
+@pytest.mark.parametrize("family", ["batch_products", "row_stack", "column_stack", "row_batches"])
 def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
     import numpy as np
 
@@ -194,21 +208,26 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
     from merlin.oot.grading.probe import _dot
 
     count, m, k, n = 8, 1, 7, 5
-    a, b, c = f"tensor<{m}x{k}xi8>", f"tensor<{k}x{n}xi8>", f"tensor<{m}x{n}xi32>"
-    names = [f"%a{i}" for i in range(count)]
-    rhs = ["%rhs"] if family == "row_stack" else [f"%b{i}" for i in range(count)]
-    args = ", ".join([*(f"{v}: {a}" for v in names), *(f"{v}: {b}" for v in rhs)])
-    types = ", ".join([c] * count)
+    a = f"tensor<{m}x{k}xi8>"
+    widths = [n + i if family == "column_stack" else n for i in range(count)]
+    b = [f"tensor<{k}x{width}xi8>" for width in widths]
+    c = [f"tensor<{m}x{width}xi32>" for width in widths]
+    names = ["%lhs"] if family == "column_stack" else [f"%a{i}" for i in range(count)]
+    weights = [0] * count if family == "row_stack" else [i // 4 if family == "row_batches" else i for i in range(count)]
+    rhs = [f"%b{i}" for i in sorted(set(weights))]
+    args = ", ".join([*(f"{v}: {a}" for v in names), *(f"{v}: {b[i]}" for i, v in enumerate(rhs))])
+    types = ", ".join(c)
     text = f"module {{ func.func @forward({args}) -> ({types}) {{\n"
     for i in range(count):
-        text += _dot(a, b, c, names[i], rhs[i % len(rhs)], str(i))
+        text += _dot(a, b[i], c[i], names[i % len(names)], rhs[weights[i]], str(i))
     text += "func.return " + ", ".join(f"%result{i}" for i in range(count)) + f" : {types}\n}} }}"
     search = place(text, [DESIGN], {"automatic": {"limit": 2}}).search
     (comp,) = search["components"]
     group_sizes = [len(row["sites"]) for row in search["alternatives"]
                    if family in row["signature"].get("parameters", {})]
-    assert sorted(group_sizes) == sorted(length for length in range(2, count + 1)
-                                        for _ in range(count - length + 1))
+    expected = ([count] if family == "row_batches" else
+                sorted(length for length in range(2, count + 1) for _ in range(count - length + 1)))
+    assert sorted(group_sizes) == expected
     # One baseline plus one joint alternative suffices to exercise a long run.
     limited = [cover for cover in comp["options"].values() if len(cover) == 1]
     assert limited and not comp["complete_for_candidates"]
@@ -217,6 +236,9 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
         for r in search["alternatives"]
         if len(r["sites"]) == count and family in r["signature"].get("parameters", {})
     ]
+    if family == "row_batches":
+        assert [row["id"]] in comp["options"].values()
+        assert row["signature"]["parameters"]["row_batches"] == [4, 4]
     placement = place(text, [DESIGN], {"automatic": {"selections": {search["program_key"]: [row["id"]]}}})
     module = ir.parse(text)
     outline(ir.entry_function(module), placement.regions, {})
@@ -225,11 +247,11 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
     assert verify(module)["contractions"] == {"gemmini": 1}
     rng = np.random.default_rng(41)
     left = [rng.integers(-128, 128, (m, k), dtype=np.int8) for _ in names]
-    right = [rng.integers(-128, 128, (k, n), dtype=np.int8) for _ in rhs]
+    right = [rng.integers(-128, 128, (k, widths[i]), dtype=np.int8) for i, _ in enumerate(rhs)]
     outputs, _ = _run(ir.print_generic(module), left + right)
     for i, observed in enumerate(outputs):
         np.testing.assert_array_equal(
-            observed, left[i].astype(np.int32) @ right[i % len(rhs)].astype(np.int32)
+            observed, left[i % len(left)].astype(np.int32) @ right[weights[i]].astype(np.int32)
         )
 
 
