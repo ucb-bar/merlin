@@ -1,0 +1,113 @@
+"""Observe the specialized calls in the timed invocation of a checked ELF."""
+
+import json
+import subprocess
+import tempfile
+from collections import defaultdict, deque
+from pathlib import Path
+from threading import Timer
+
+from merlin.common.digest import sha256_file
+from merlin.infra.spike_log import commit_body, memory_write, record_body, register_writes
+from merlin.oot.grading import measurement, run
+from merlin.oot.grading.rtlchecks import CUSTOM, NM
+
+
+def _calls(lines, begin, end, entries, arities):
+    """Track RV64 call arguments and committed commands through out-of-line helpers."""
+    regs = [0] * 32
+    stack = {}
+    stack_window = max(arities.values()) * 8
+    active = None
+    scoped = False
+    calls = defaultdict(list)
+    for line in lines:
+        body = record_body(line)
+        if scoped and body.startswith(("trap", "exception")):
+            raise ValueError("functional command replay trapped inside the measured invocation")
+        if (record := commit_body(body)) is None:
+            continue
+        _, pc, word, effects = record
+        if pc == begin:
+            scoped = True
+        if scoped:
+            if pc == end:
+                if active is not None:
+                    raise ValueError("a specialized routine did not return inside the measured invocation")
+                return calls
+            if active is not None and pc == active[0]:
+                active = None
+            # A tail wrapper may jump to another named implementation on the same return address.
+            if pc in entries and active is not None and regs[1] != active[0]:
+                raise ValueError("specialized dispatch routines must have distinct call boundaries")
+            if pc in entries and active is None:
+                name = entries[pc]
+                count = arities[name]
+                arguments = regs[10:10 + min(count, 8)]
+                arguments += [stack.get(regs[2] + i * 8) for i in range(max(0, count - 8))]
+                if None in arguments or not regs[1]:
+                    raise ValueError(f"{name}: could not recover all native call arguments")
+                events = []
+                calls[name].append((arguments, events))
+                active = (regs[1], events)
+            if active is not None:
+                if word & 3 == 3 and word & 0x7f in CUSTOM:
+                    active[1].append((pc, word, regs[(word >> 15) & 31], regs[(word >> 20) & 31]))
+                elif word & 0x707f == 0x0f and (word >> 20) & 0x33 == 0x33:
+                    active[1].append((pc, None, 0, 0))
+        for register, value in register_writes(effects):
+            if 0 < register < len(regs):
+                regs[register] = value
+        if (write := memory_write(effects)) is not None:
+            address, value = write
+            if regs[2] <= address < regs[2] + stack_window:
+                stack[address] = value
+    raise ValueError("the measured counter window did not complete in the functional replay")
+
+
+def capture(outcome, rows, tools, target, design, *, timeout):
+    """Replay the identical ELF with the pinned functional accelerator enabled."""
+    elf = Path(outcome.elf).resolve(strict=True)
+    timing = json.loads(Path(outcome.profile["report"]).read_text())
+    scope = measurement.counter_scope(timing)
+    if (sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256
+            or timing.get("elf_sha256") != outcome.sha256 or not timing.get("timing_complete")
+            or not timing.get("execution_completed") or timing.get("estimated_cycles") != outcome.cycles
+            or timing.get("functional_status") != "PASS"):
+        raise ValueError("command replay requires a complete, digest-bound timing window")
+    names = {row["symbol"]: len(row["inputs"]) + len(row["outputs"]) for row in rows}
+    listing = subprocess.run([tools.bin / NM, "--defined-only", elf], check=True, capture_output=True,
+                             text=True, timeout=timeout).stdout
+    entries = {}
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1] in ("T", "t") and fields[2] in names:
+            address, _, symbol = fields
+            entries[int(address, 16)] = symbol
+    if set(entries.values()) != names.keys():
+        raise ValueError("the executed ELF must define every checked device symbol at its own address")
+    choice = run.select(target, engine="spike", tools=tools, design=design)
+    engine = choice.engine
+    command = engine.command(tools, elf)
+    if not choice.engine_build.get("pinned") or not any(arg.startswith("--extension=") for arg in command):
+        raise ValueError("command replay requires pinned functional Spike with its accelerator extension")
+    with engine.hold(label="dispatch command replay"), tempfile.TemporaryFile(mode="w+t", dir=elf.parent) as output:
+        with subprocess.Popen([command[0], "-l", "--log-commits", *command[1:]], cwd=elf.parent,
+                              stdout=output, stderr=subprocess.PIPE, text=True, env=run.cpu_pool.child_env()) as proc:
+            watchdog = Timer(timeout, proc.kill)
+            watchdog.start()
+            try:
+                calls = _calls(proc.stderr, scope["begin_pc"], scope["end_pc"], entries, names)
+                tail = "".join(deque((line for line in proc.stderr if not line.startswith("core")), maxlen=12))
+                status = proc.wait()
+                output.seek(0)
+                passed, _, detail = run.read_result(output.read() + tail, status, engine.name)
+                if not passed:
+                    raise ValueError(f"functional command replay: {detail}")
+            finally:
+                watchdog.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+    if any(len(calls.get(symbol, ())) != 1 for symbol in names):
+        raise ValueError("each checked dispatch must execute exactly once in the measured invocation")
+    return {name: invocations[0] for name, invocations in calls.items()}

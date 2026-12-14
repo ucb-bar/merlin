@@ -109,6 +109,16 @@ def merlin_source() -> Path:
     return Path(importlib.import_module("merlin").__file__).resolve().parent
 
 
+def grader_inputs(config: RunConfig) -> tuple[Path, ...]:
+    """Receipts and compiler sources held outside the authoring workspace."""
+    protected = [path for path in (config.baseline_receipts, config.comparison_baseline) if path is not None]
+    if config.oot and config.oot.author_lowering:
+        from merlin.oot.designs import backend_source
+
+        protected.append(backend_source(config.oot.target))
+    return tuple(Path(path).resolve() for path in protected)
+
+
 def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, ...]:
     """Everything the agent may not read, beyond what Codex hides itself.
 
@@ -131,12 +141,10 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
     machine = [Path(p) for p in os.environ.get("MERLIN_AGENT_DENY", "").split(os.pathsep) if p]
     bound = [b.path for b in config.tool_inputs if b.path is not None]
-    references = []
+    references = list(grader_inputs(config))
     if config.oot and config.oot.author_lowering:
         from merlin.common.paths import experiment_dir, repo_root
-        from merlin.oot.designs import backend_source
 
-        references.append(backend_source(config.oot.target))
         archived = repo_root() / "out/tutorials/experiment-prep"
         references.extend(sorted(archived.glob(f"*/oot/{config.oot.target}-native")))
         if config.source:
@@ -144,7 +152,6 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
             runs = experiment_dir(design, name) / "runs"
             references.extend(sorted(path for path in runs.glob("*") if path.is_dir() and path not in run.parents))
     workspace = config.workspace.resolve()
-    references += [path for path in (config.baseline_receipts, config.comparison_baseline) if path is not None]
     paths = [*config.codex.deny_read, *config.private_inputs, merlin_source(), *own, *siblings, *extra, *machine,
              *bound, *references]
     # A path that contains the workspace would hide the workspace itself; such entries are dropped.

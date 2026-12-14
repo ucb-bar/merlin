@@ -6,14 +6,17 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from xdsl.utils.exceptions import ParseError
+
 from merlin.common import cpu_pool
+from merlin.compiler.frontend import ir
+from merlin.infra.toolchains import ToolNotFound
 from merlin.oot.repository.manifest import IFACE, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
@@ -157,23 +160,31 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     names = plan.dialects
     for stage in stages:
         path = out / str(stage.get("ir", ""))
-        if not path.resolve().is_relative_to(out.resolve()) or not path.is_file() or not path.read_text().strip():
+        if not path.resolve().is_relative_to(out.resolve()) or not path.is_file():
             return f"stage {stage['level']}: IR file {stage.get('ir')!r} is missing or empty"
         prefix = "llvm." if stage["level"] == OUTPUT else names[stage["level"]] + "."
-        if not _has_ops(path.read_text(), prefix) and not (host_only and stage["level"] != OUTPUT):
+        try:
+            text = path.read_text()
+            if not text.strip():
+                return f"stage {stage['level']}: IR file {stage.get('ir')!r} is missing or empty"
+            module = ir.parse_stage(text, timeout=timeout_s)
+            operations = {ir.op_name(op) for op in module.walk()}
+        except (OSError, ValueError, ParseError, ToolNotFound, subprocess.TimeoutExpired) as exc:
+            return f"stage {stage['level']}: {stage['ir']} is not readable MLIR: {exc}"
+        if not any(op.startswith(prefix) for op in operations) and not (host_only and stage["level"] != OUTPUT):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
-    final = (out / str(stages[-1]["ir"])).read_text()
+    final = text
     from merlin.oot.repository.hooks import check_record, staged_pass_names
     from merlin.oot.repository.hooks import load as load_hooks
 
     hooks = load_hooks(plan.root, plan.manifest)
     if through:
         passes = staged_pass_names(hooks, through)
-        if record.get("passes") != passes or _has_ops(final, "merlin_iface."):
+        if record.get("passes") != passes or any(op.startswith("merlin_iface.") for op in operations):
             return "the virtual tile receipt does not describe the declared tile conversion"
         return check_record(hooks, record, plan)
     leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in names.values()))
-                if _has_ops(final, p)]
+                if any(op.startswith(p) for op in operations)]
     if leftover:
         return f"the final stage is not fully lowered: it still holds {', '.join(x + '*' for x in leftover)} operations"
     reported = record.get("passes") or []
@@ -188,31 +199,18 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         if Path(graph).is_absolute() or not path.is_relative_to(out.resolve()) or not path.is_file():
             return "the host graph must be inside the compile directory"
         if interface_text is not None:
-            from xdsl.utils.exceptions import ParseError
-
             from merlin.common.digest import sha256_text
-            from merlin.infra.processes import ToolError, run
-            from merlin.infra.toolchains import ToolNotFound
             from merlin.oot.repository.dispatch_checks import requirements, verify
-            from merlin.runtime.artifact import llvm_tool
 
             receipt = out / "dispatch-lowering.json"
             receipt.unlink(missing_ok=True)
             try:
                 needed = requirements(interface_text, dialects=interface_dialects)
                 if needed:
-                    generic = run([llvm_tool("mlir-opt"), out / stages[-1]["ir"], "--mlir-print-op-generic"],
-                                  timeout=timeout_s).output
-                    evidence = verify(needed, path.read_text(), record, generic, device_sha256=sha256_text(final))
+                    evidence = verify(needed, path.read_text(), record, module, device_sha256=sha256_text(final))
                     receipt.write_text(json.dumps(evidence, indent=2) + "\n")
-            except (OSError, ValueError, ParseError, ToolError, ToolNotFound, subprocess.TimeoutExpired) as exc:
+            except (OSError, ValueError, ParseError) as exc:
                 return f"dispatch lowering: {exc}"
     elif "host_graph" in record:
         return "declare host_compilation: merlin to return a host graph"
     return check_record(hooks, record, plan) or check_artifact(record, out)
-
-
-def _has_ops(text: str, prefix: str) -> bool:
-    """Whether ``text`` holds an operation of ``prefix`` at the start of a statement (not in a comment or string)."""
-    op = re.escape(prefix) + r"\w"
-    return re.search(rf'^\s*(?:%[^=\n]*=\s*)?(?:"{op}|{op})', text, re.MULTILINE) is not None

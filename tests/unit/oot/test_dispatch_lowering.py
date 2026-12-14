@@ -2,7 +2,7 @@ import random
 from pathlib import Path
 
 import numpy as np
-import pytest
+from tests.assertions import raises
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
@@ -32,7 +32,7 @@ def test_convolution_outline_removes_host_window_materialization():
                                 reference.evaluate(prepared.module, inputs), strict=True):
         np.testing.assert_array_equal(actual, expected)
     del compute.attributes["stride"]
-    with pytest.raises(InterfaceError, match="stride"):
+    with raises(InterfaceError, contains="stride"):
         verify_interface(module)
 
 
@@ -59,11 +59,38 @@ def test_checked_dispatch_abi_refuses_packed_input_dead_output_and_missing_comma
     }"""
     receipt = {"dispatch_lowerings": {"0": "run"}}
     assert verify(needed, host, receipt, device)[0]["scaled"]
-    with pytest.raises(ValueError, match="dispatch_lowerings"):
+    with raises(ValueError, contains="dispatch_lowerings"):
         verify(needed, host, {}, device)
-    with pytest.raises(ValueError, match="does not use interface argument"):
+    with raises(ValueError, contains="does not use interface argument"):
         verify(needed, host.replace("@run(%a, %b", "@run(%wrong_input, %b"), receipt, device)
-    with pytest.raises(ValueError, match="live device output"):
+    with raises(ValueError, contains="live device output"):
         verify(needed, host.replace("to_tensor %c", "to_tensor %unused"), receipt, device)
-    with pytest.raises(ValueError, match="no device command"):
+    with raises(ValueError, contains="no device command"):
         verify(needed, host, receipt, device.replace(".insn r 0x7b, 3, 3, x0, x0, x0", "nop"))
+
+
+def test_command_replay_attributes_tail_calls_to_the_dispatch_that_owns_them():
+    from merlin.oot.grading.dispatch_trace import _calls
+
+    def retired(pc, word, effect=""):
+        return f"core 0: 3 0x{pc:x} (0x{word:x}) {effect}"
+
+    trace = [
+        retired(0xf0, 0x13, "x2 0x1000"),
+        retired(0xf4, 0x13, "x 10 0x2000"),
+        retired(0xf8, 0x23, "mem 0x1000 0x3000"),
+        retired(0x100, 0x13),
+        retired(0x104, 0x6f, "x1 0x108"),
+        retired(0x200, 0x6f),
+        retired(0x300, 0x5007b),
+        retired(0x304, 0x0330000f),
+        retired(0x308, 0x8067),
+        retired(0x108, 0x13),
+        retired(0x10c, 0x5007b),
+        retired(0x110, 0x13),
+    ]
+    calls = _calls(trace, 0x100, 0x110, {0x200: "wrapper", 0x300: "worker"}, {"wrapper": 9, "worker": 2})
+    assert list(calls) == ["wrapper"]
+    (arguments, events), = calls["wrapper"]
+    assert arguments == [0x2000, 0, 0, 0, 0, 0, 0, 0, 0x3000]
+    assert events == [(0x300, 0x5007b, 0x2000, 0), (0x304, None, 0, 0)]

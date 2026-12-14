@@ -1,16 +1,18 @@
 """Check that specialized interface dispatches reach callable device routines."""
 
+from dataclasses import asdict
+
 from xdsl.dialects import bufferization, func, llvm, memref
 from xdsl.ir import BlockArgument
 
 from merlin.common.digest import sha256_text
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, op_name
+from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, op_name
 from merlin.compiler.interface import verify as verify_interface
 from merlin.compiler.interface.window import decode
 
 
-def requirements(text, *, dialects=()):
+def requirements(text, *, dialects=(), contracts=None):
     """Index dispatches in entry-block order, including ordinary and bound dispatches."""
     module = ir.parse(text, dialects=dialects)
     dispatches = [op for op in ir.entry_function(module).body.block.ops
@@ -44,6 +46,22 @@ def requirements(text, *, dialects=()):
         result_axes = (1, 0) if conv and conv.transpose_output else None
         outputs = [(value.type, result_axes, None) for value in dispatch.results]
         found[index] = (inputs, outputs, schedule.data if schedule else None, scaled, retained)
+        if contracts is not None:
+            commits = [op for op in body.ops if op_name(op) == COMMIT]
+            held = dispatch.attributes.get("retain")
+            retained_port = None
+            if held is not None:
+                first = next(op for op in body.ops if op_name(op) == MATMUL)
+                retained_port = first.operands[int(held.data == "rhs")].index
+            contracts[index] = {
+                "mapping": dispatch.attributes["mapping"].data,
+                "window": asdict(conv.window) if conv else None,
+                "retained_port": retained_port,
+                "readouts": [{"scale": op.attributes["scale"].value.data
+                              if "scale" in op.attributes else None,
+                              "relu": any(step.data == "relu" for step in op.attributes["epilogue"])}
+                             for op in commits],
+            }
     return found
 
 
@@ -63,10 +81,16 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
         raise ValueError("dispatch_lowerings requires distinct device symbols")
     host = ir.parse(host_graph, dialects=(bufferization.Bufferization, memref.MemRef))
     entry = ir.entry_function(host)
-    device = ir.parse(device_ir, dialects=(llvm.LLVM,))
+    if isinstance(device_ir, str):
+        device = ir.parse(device_ir, dialects=(llvm.LLVM,))
+        device_sha256 = device_sha256 or sha256_text(device_ir)
+    else:
+        device = device_ir
+        if device_sha256 is None:
+            raise ValueError("a parsed device module needs its source digest")
     definitions = {op.sym_name.data: op for op in device.ops if isinstance(op, llvm.FuncOp) and op.body.blocks}
     calls = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)]
-    hashes = {"host_graph_sha256": sha256_text(host_graph), "device_ir_sha256": device_sha256 or sha256_text(device_ir)}
+    hashes = {"host_graph_sha256": sha256_text(host_graph), "device_ir_sha256": device_sha256}
     verified = []
     for index, (inputs, outputs, schedule, scaled, retained) in needed.items():
         symbol = evidence[str(index)]
@@ -99,8 +123,13 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
                        for use in buffer.uses):
                 raise ValueError(f"dispatch {index}: {symbol} does not expose a live device output buffer")
         verified.append({"index": index, "symbol": symbol, "schedule": schedule, "scaled": scaled, "retained": retained,
-                         **hashes})
+                         "inputs": [_buffer(value) for value in call.operands[:len(inputs)]],
+                         "outputs": [_buffer(value) for value in call.operands[len(inputs):]], **hashes})
     return verified
+
+
+def _buffer(value):
+    return {"shape": list(value.type.get_shape()), "element": str(value.type.element_type)}
 
 
 def _entry_op(op, block):

@@ -263,13 +263,17 @@ for p in sys.argv[1:]:
 
 def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     """Exercise sandbox denial for bound inputs and declared private artifacts."""
-    name = "sandbox hides the tool inputs" if not config.private_inputs else "sandbox hides broker and grader inputs"
+    from merlin.agent.architect import grader_inputs
+
+    protected = grader_inputs(config)
+    name = ("sandbox hides broker and grader inputs" if config.private_inputs or protected
+            else "sandbox hides the tool inputs")
     unset = [b.problem for b in config.tool_inputs if b.problem]
     if unset:
         return Check(name, "fail", "; ".join(unset) + ": cannot hide it from any arm")
     supplied = [b.path for b in config.tool_inputs if b.path is not None]
-    declared = (*supplied, *config.private_inputs, *config.codex.deny_read)
-    paths = list(dict.fromkeys(str(path) for path in declared if path.exists()))
+    declared = (*supplied, *config.private_inputs, *config.codex.deny_read, *protected)
+    paths = list(dict.fromkeys(str(path.resolve()) for path in declared if path.exists()))
     if not paths:
         return Check(name, "skip", "no bound input exists on this machine")
     if shutil.which("codex") is None:
@@ -286,9 +290,16 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
 
 def _tool_inputs(config, experiments) -> list[Check]:
     """Per arm: the bound inputs its grant receives exist and work through the broker; once: none is readable."""
-    from merlin.agent.architect import RunError, bindings, hidden_paths, resolve_grant, tool_input_problems
+    from merlin.agent.architect import (
+        RunError,
+        bindings,
+        grader_inputs,
+        hidden_paths,
+        resolve_grant,
+        tool_input_problems,
+    )
 
-    if not (config.tool_inputs or config.private_inputs or config.codex.deny_read):
+    if not (config.tool_inputs or config.private_inputs or config.codex.deny_read or grader_inputs(config)):
         return []
     deny = hidden_paths(config)
     checks, probed = [], {}

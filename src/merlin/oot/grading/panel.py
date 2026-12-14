@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import subprocess
 from contextlib import nullcontext
 from dataclasses import replace
 from fcntl import LOCK_EX, flock
@@ -18,7 +19,6 @@ from merlin.oot.grading.probe import Program, _jail, _run
 from merlin.oot.repository.composition import resolve
 from merlin.testgen.workload.study_timing import SCHEMA as STUDY_TIMING_SCHEMA
 from merlin.verification.numerical import load_program, read_npz
-
 
 PANEL_ENV = {"functional": "MERLIN_FUNCTIONAL_PANEL", "dense": "MERLIN_PERFORMANCE_PANEL",
              "paper": "MERLIN_PAPER_FIXTURES", "performance": "MERLIN_STUDY_TIMING_PANEL"}
@@ -153,21 +153,38 @@ def _case_floor(verdict, names, floor):
                                         + (f". Below floor or untimed: {', '.join(misses)}" if misses else "")})
 
 
-def _require_dispatch(outcome, compiled, requirement, *, expected_groups=1):
+def _require_dispatch(outcome, compiled, requirement, *, expected_groups, tools, spec, design, timeout):
+    from merlin.oot.grading import dispatch_commands, dispatch_trace, rtlchecks
+    from merlin.oot.repository.dispatch_checks import requirements
+
     path = compiled / "dispatch-lowering.json"
+    proof = compiled / "dispatch-commands.json"
+    proof.unlink(missing_ok=True)
     rows = json.loads(path.read_text()) if path.is_file() else []
     predicates = {
         "direct_convolution": lambda row: row["schedule"] == "direct_convolution",
         "scaled": lambda row: row["scaled"],
         "shared_scaled": lambda row: row["scaled"] and row["retained"],
     }
-    commands = outcome.profile.get("target_commands", {})
-    computed = any(count > 0 for name, count in commands.items() if name.startswith("compute"))
-    if sum(map(predicates[requirement], rows)) < expected_groups or not computed:
-        outcome.passed = False
-        outcome.detail = f"the panel requires {expected_groups} checked {requirement} lowerings and executed device commands"
-    else:
-        outcome.profile["dispatch_lowering"] = rows
+    if sum(map(predicates[requirement], rows)) < expected_groups:
+        raise ValueError(f"the panel requires {expected_groups} checked {requirement} lowerings")
+    contracts = {}
+    requirements((compiled / "input.interface.mlir").read_text(), contracts=contracts)
+    protocol = rtlchecks.protocol_for(spec.name, design)
+    calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout)
+    observed = []
+    for row in rows:
+        try:
+            summary = dispatch_commands.verify(spec, protocol, row, contracts[row["index"]], *calls[row["symbol"]])
+        except ValueError as exc:
+            raise ValueError(f"{row['symbol']}: {exc}") from exc
+        observed.append({"index": row["index"], "symbol": row["symbol"], **summary})
+    evidence = {"schema": "merlin.oot.dispatch_commands.v1", "elf_sha256": outcome.sha256,
+                "interface_sha256": sha256_file(compiled / "input.interface.mlir"),
+                "lowering_sha256": sha256_file(path), "timing_sha256": sha256_file(outcome.profile["report"]),
+                "calls": observed}
+    measurement.write(proof, evidence)
+    outcome.profile["dispatch_commands"] = evidence
 
 
 def load_cases(panel, kind, *, dense=None, names=None, family=None):
@@ -293,6 +310,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError("a per-case speedup floor requires a positive finite value and complete paired timing")
     if require_dispatch and (fidelity != "cycle-approx" or chain.manifest.host_compilation != "merlin"):
         raise ValueError("required dispatches need shared host compilation and cycle-approx command evidence")
+    spec = load_design(design_path(target, design)) if require_dispatch else None
     minimum_groups = record.get("minimum_groups", {}) if performance else {}
     if (not isinstance(minimum_groups, dict) or any(type(count) is not int or count < 1
                                                    for count in minimum_groups.values())):
@@ -449,11 +467,18 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 if not placement.is_file() or not json.loads(placement.read_text())["dispatches"]:
                     result.passed, result.detail = False, "the panel requires a device dispatch"
             if result.passed and require_dispatch and candidate == repo:
-                _require_dispatch(result, dest / "compile", require_dispatch,
-                                  expected_groups=minimum_groups.get(name, 1))
+                try:
+                    _require_dispatch(
+                        result, dest / "compile", require_dispatch, tools=selected_tools, spec=spec,
+                        design=design, timeout=timeout_s, expected_groups=minimum_groups.get(name, 1))
+                except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    result.passed, result.detail = False, f"dispatch command evidence: {exc}"
             if result.passed and require_weight_reuse:
                 from merlin.compiler.normalize import WeightLayout, bind_layouts
-                from merlin.oot.grading.dispatch_measurement import count_weight_commands, shared_weight_argument
+                from merlin.oot.grading.dispatch_measurement import (
+                    count_weight_commands,
+                    shared_weight_argument,
+                )
 
                 try:
                     compiled = dest / "compile"
