@@ -2,8 +2,9 @@
 from pathlib import Path
 
 from .elf import replay_elf
+from .host_phase import HostProfile, compile_host
 from .native import run_host_session, run_oot_session
-from .toolchain import Tools
+from .toolchain import Tools, host_link_inputs
 
 
 def _run(args):
@@ -23,6 +24,20 @@ def _run(args):
 
 
 def register(commands):
+    parser = commands.add_parser("compile-host", help="compile standard scalar or tensor MLIR to a host object")
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--entry", default="forward")
+    parser.add_argument("--repo", type=Path, help="load the target options from the OOT runtime profile")
+    parser.add_argument("--out", type=Path, required=True, help="new directory for the object and lowering artifacts")
+    parser.add_argument("--timeout", type=float, default=300)
+    parser.set_defaults(func=_compile_host)
+
+    parser = commands.add_parser("link", help="link host and device objects into a native executable")
+    parser.add_argument("inputs", nargs="+", type=Path, help="ordered objects and optional C or assembly sources")
+    parser.add_argument("--repo", type=Path, help="load toolchain and link inputs from the OOT runtime profile")
+    parser.add_argument("--out", type=Path, required=True, help="output ELF")
+    parser.set_defaults(func=_link)
+
     parser = commands.add_parser("run-oot", help="compile OOT phases, assemble the session ELF and execute it")
     parser.add_argument("repo", type=Path)
     _session_options(parser, design_required=False)
@@ -51,6 +66,27 @@ def _session_options(parser, *, design_required):
     select.add_argument("--fidelity")
     parser.add_argument("--timeout", type=float, default=600)
     parser.set_defaults(func=_run)
+
+
+def _compile_host(args):
+    source = args.source.resolve(strict=True)
+    profile = HostProfile.load(args.repo) if args.repo is not None else HostProfile()
+    args.out.mkdir(parents=True)
+    artifact = compile_host(source, args.out, None, args.timeout, profile=profile, entry=args.entry,
+                            destination=args.out / "host.o")
+    print(artifact)
+
+
+def _link(args):
+    inputs = [source.resolve(strict=True) for source in args.inputs]
+    output = args.out.resolve()
+    if output in inputs:
+        raise ValueError("the link output must differ from each input")
+    tools = Tools.find(repo=args.repo)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if error := tools.link(inputs, output, link_inputs=host_link_inputs(tools.profile, include_device=True)):
+        raise RuntimeError(f"native link: {error}")
+    print(args.out)
 
 
 def _replay(args):

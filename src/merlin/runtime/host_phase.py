@@ -20,7 +20,7 @@ from merlin.compiler.frontend.ir import print_generic
 from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.processes import run
 
-from .artifact import llvm_tool, link_input
+from .artifact import assemble_llvm, llvm_tool
 from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
@@ -126,17 +126,24 @@ def phase_placement(program, contract, forms):
             "dispatch_candidates": counts}
 
 
-def compile_host(source, directory, count, timeout, *, profile=HostProfile(), stack_limit=None):
-    """Compile the prepared host computation, preserving the same bare-pointer ABI as OOT regions."""
+def compile_host(source, directory, count, timeout, *, profile=HostProfile(), stack_limit=None,
+                 entry="forward", destination=None):
+    """Compile standard MLIR, with the bare-pointer buffer ABI when count is given."""
     llvm = directory / "host.llvm.mlir"
     pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16, stack_limit=stack_limit)
     run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
         log=directory / "mlir-opt.log")
-    record = {"schema": "merlin.runtime.host-phase.v1", "abi": "merlin.c",
+    destination = destination or directory.parent / (directory.name + ".merlin.o")
+    artifact = assemble_llvm(llvm, destination, parameter_count=count, entry=entry,
+                             target_triple=profile.target_triple, object_flags=profile.object_flags,
+                             compatible_triples=profile.compatible_triples, timeout=timeout)
+    record = {"schema": "merlin.runtime.host-phase.v1", "abi": "merlin.c" if count is not None else "target.c",
+              "entry": entry,
               "pipeline": pipeline, "stages": [{"level": "llvm", "ir": llvm.name}]}
+    if artifact.is_relative_to(directory):
+        record["artifact"] = artifact.relative_to(directory).as_posix()
     (directory / "compile.json").write_text(json.dumps(record, indent=2) + "\n")
-    return link_input(directory, record, parameter_count=count, target_triple=profile.target_triple,
-                      object_flags=profile.object_flags, compatible_triples=profile.compatible_triples)
+    return artifact
 
 
 def outline_host(inputs, outputs, operations):

@@ -99,6 +99,8 @@ Names and order must match the manifest and pipeline. Stage files are relative t
 
 The `merlin.c` entry `forward` takes one pointer per static, row-major argument, then one per caller-owned result. The host-facing compiler may return LLVM-dialect IR or name a relocatable object or assembly file in `artifact`. Complete device writes before returning. A device with its own instruction format can return an image and ABI through the [runtime adapter](runtime.md#calling-an-oot-device-image-from-mlir).
 
+Fresh xDSL scaffolds for `merlin_iface` set `host_compilation` to `merlin`. The backend lowers device operations through every target stage. Its final conversion's `host_graph(source, device_llvm)` returns standard MLIR with a tensor-typed `forward` and synchronous calls to device routines. The compile receipt names that file in `host_graph` and can supply a device object in `artifact`. Otherwise Merlin assembles the final device LLVM dialect. Merlin compiles the common host entry, checks the bare-pointer ABI and links the two objects. [Host graph compiler](../src/merlin/runtime/host_calls.py) · [Host lowering pipeline](../src/merlin/infra/mlir.py)
+
 Recipe admission accepts whole contracts keyed by design and recipe digest, or the supported fields of `merlin.oot.quantization`. A recipe controls numerical behavior before placement. The [TorchAO notebook](../examples/tutorials/01a-nums-to-torchao.ipynb) shows how the authored rules reach the framework quantizer. [Manifest parser](../src/merlin/oot/repository/manifest.py) · [Hook validation](../src/merlin/oot/repository/hooks.py)
 
 ## Check and execute

@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,7 +8,8 @@ from merlin.compiler.frontend import ir
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
-from merlin.runtime.host_calls import bufferize, replace_with_call
+from merlin.runtime.host_calls import bufferize, finish_host_graph, replace_with_call
+from merlin.runtime.host_phase import HostProfile
 
 
 def test_native_host_calls_preserve_float_global_bits_and_ssa_edges(tmp_path):
@@ -56,4 +58,90 @@ int main(void) {{
 """)
     binary = tmp_path / "test"
     run([cc, source, obj, "-o", binary])
+    run([binary])
+
+
+@pytest.mark.parametrize("device_format", ["object", "llvm"])
+def test_mixed_host_entry_preserves_loop_values_and_i1_signed_casts(tmp_path, device_format):
+    cc = shutil.which("cc")
+    if not cc:
+        pytest.skip("C compiler unavailable")
+    try:
+        for name in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    source_text = """
+    module {
+      func.func @forward(%mask: tensor<2xi1>, %data: tensor<2xi32>) -> tensor<2xi32> {
+        %sum = "test.device"(%data) : (tensor<2xi32>) -> tensor<2xi32>
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %c2 = arith.constant 2 : index
+        %out = scf.for %i = %c0 to %c2 step %c1 iter_args(%acc = %sum) -> (tensor<2xi32>) {
+          %flag = tensor.extract %mask[%i] : tensor<2xi1>
+          %signed = arith.extsi %flag : i1 to i32
+          %value = tensor.extract %acc[%i] : tensor<2xi32>
+          %next = arith.addi %value, %signed : i32
+          %updated = tensor.insert %next into %acc[%i] : tensor<2xi32>
+          scf.yield %updated : tensor<2xi32>
+        }
+        return %out : tensor<2xi32>
+      }
+    }
+    """
+    module = ir.parse(source_text)
+    op = next(op for op in module.walk() if ir.op_name(op) == "test.device")
+    replace_with_call(module, op, "device")
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    tools = SimpleNamespace(cc=cc, cflags=(), profile=HostProfile(target_triple=triple))
+    (tmp_path / "graph.mlir").write_text(ir.print_generic(module))
+    record = {"abi": "merlin.c", "host_graph": "graph.mlir", "stages": [{"level": "llvm"}]}
+    if device_format == "object":
+        device = tmp_path / "device.c"
+        device.write_text("""
+#include <stdint.h>
+void device(const int32_t *input, int32_t *output) {
+    output[0] = input[0] + 10;
+    output[1] = input[1] + 20;
+}
+""")
+        run([cc, "-c", device, "-o", device.with_suffix(".o")])
+        record["artifact"] = "device.o"
+    else:
+        record["stages"][0]["ir"] = "device.mlir"
+        (tmp_path / "device.mlir").write_text("""
+module {
+  llvm.func @device(%src: !llvm.ptr, %dst: !llvm.ptr) {
+    %src1 = llvm.getelementptr %src[1] : (!llvm.ptr) -> !llvm.ptr, i32
+    %dst1 = llvm.getelementptr %dst[1] : (!llvm.ptr) -> !llvm.ptr, i32
+    %x = llvm.load %src : !llvm.ptr -> i32
+    %y = llvm.load %src1 : !llvm.ptr -> i32
+    %ten = llvm.mlir.constant(10 : i32) : i32
+    %twenty = llvm.mlir.constant(20 : i32) : i32
+    %a = llvm.add %x, %ten : i32
+    %b = llvm.add %y, %twenty : i32
+    llvm.store %a, %dst : i32, !llvm.ptr
+    llvm.store %b, %dst1 : i32, !llvm.ptr
+    llvm.return
+  }
+}
+""")
+    finish_host_graph(tmp_path, record, tools, source_text=source_text, timeout=30)
+    assert record["host_compilation"]["temporary_bytes"] > 0
+    assert record["artifact"] == "host/linked.o"
+    source = tmp_path / "test.c"
+    source.write_text("""
+#include <stdint.h>
+extern void forward(const uint8_t *, const int32_t *, int32_t *);
+int main(void) {
+    const uint8_t mask[] = {1, 0};
+    const int32_t input[] = {2, 3};
+    int32_t output[] = {0, 0};
+    forward(mask, input, output);
+    return !(output[0] == 11 && output[1] == 23);
+}
+""")
+    binary = tmp_path / "test"
+    run([cc, "-no-pie", source, tmp_path / record["artifact"], "-o", binary])
     run([binary])

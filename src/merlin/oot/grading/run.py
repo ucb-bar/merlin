@@ -655,6 +655,10 @@ def _grading_artifact(directory, record, count, tools, repo):
     profile = getattr(tools, "profile", None) or HostProfile.load(repo)
     artifact = link_input(directory, record, parameter_count=count, target_triple=profile.target_triple,
                           object_flags=profile.object_flags, compatible_triples=profile.compatible_triples)
+    if "host_compilation" in record and load(repo).host_compilation == "merlin":
+        from merlin.runtime.toolchain import host_link_inputs
+
+        return artifact, host_link_inputs(profile, include_device=True)
     return artifact, profile.device_link_inputs
 
 

@@ -35,6 +35,17 @@ CFLAGS = (
 )  # fmt: skip
 
 
+def host_link_inputs(profile, *, include_device=False):
+    """Link platform-provided host services and any additional device dependencies."""
+    support = [Path(__file__).with_name("memref_copy.c")]
+    host = profile.link_inputs or ()
+    if profile.toolchain is None and profile.link_inputs is None:
+        support.append(Path(__file__).with_name("rv64_libc.c"))
+        host = ("-lm", "-lc", "-lgcc")
+    device = (profile.device_link_inputs or ()) if include_device else ()
+    return (*support, *device, *host)
+
+
 @dataclass(frozen=True)
 class NativeToolchain:
     """Compiler-repository choices for assembling and linking a native session."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 from xdsl.utils.exceptions import ParseError, VerifyException
@@ -87,6 +88,18 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         command, repo, values, timeout_s, jail)
     if plan is not None and not error:
         error = check_compile_record(plan, out, host_only=host_only)
+        if not error and manifest.host_compilation == "merlin":
+            from merlin.infra.processes import ToolError
+            from merlin.runtime.host_calls import finish_host_graph
+            from merlin.runtime.toolchain import Tools, ToolsMissing
+
+            record = json.loads((out / "compile.json").read_text())
+            try:
+                finish_host_graph(out, record, Tools.find(repo=repo), source_text=text, timeout=timeout_s)
+            except (OSError, ValueError, ToolError, ToolsMissing, ParseError, VerifyException,
+                    subprocess.TimeoutExpired) as exc:
+                return f"host compilation: {exc}"
+            (out / "compile.json").write_text(json.dumps(record, indent=2) + "\n")
     if not error and lowered is not None:
         (out / "input.interface.mlir").write_text(lowered.text)
         (out / "input.lowering.json").write_text(json.dumps(lowered.record, indent=2) + "\n")

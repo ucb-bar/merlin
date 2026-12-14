@@ -37,13 +37,18 @@ def llvm_tool(name: str) -> Path:
     return resolve(name, configured).path
 
 
-def _check_signature(llvm_ir: str, count: int) -> None:
+def _check_signature(llvm_ir: str, count: int | None, *, entry: str = "forward") -> None:
     """Read canonical mlir-translate output. The bare-pointer C ABI admits no hidden arguments."""
     # Function names, argument types and attributes come from the verified LLVM module printer.
     # Require the ordinary C argument convention. Attributes like byval, inalloca or a
     # nonzero address space alter the ABI, even though the underlying LLVM type is a pointer.
+    if count is None:
+        definition = re.search(rf'^define ([^\n]+) @{re.escape(entry)}\(', llvm_ir, re.MULTILINE)
+        if definition and {"internal", "private"}.isdisjoint(definition[1].split()):
+            return
+        raise ValueError(f"host program requires an external definition of {entry}")
     signature = re.search(
-        r'^define (?:(?:dso_local|hidden|protected|ccc|external) )*void @forward\(([^\n]*?)\)'
+        rf'^define (?:(?:dso_local|hidden|protected|ccc|external) )*void @{re.escape(entry)}\(([^\n]*?)\)'
         r'(?: [^\n]*)? \{$', llvm_ir, re.MULTILINE)
     if signature:
         arguments = signature.group(1).split(",") if signature.group(1) else []
@@ -52,7 +57,7 @@ def _check_signature(llvm_ir: str, count: int) -> None:
                    r' %(?:[-a-zA-Z$._0-9]+|"[^"]+")')
         if len(arguments) == count and all(re.fullmatch(pointer, arg.strip()) for arg in arguments):
             return
-    raise ValueError(f"merlin.c requires an external C void forward with {count} ordinary pointer parameters")
+    raise ValueError(f"merlin.c requires an external C void {entry} with {count} ordinary pointer parameters")
 
 
 def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: str | None = None,
@@ -79,12 +84,21 @@ def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: 
         raise ValueError("final LLVM-dialect stage is missing or outside the compile directory")
     # Stage in the runtime's directory, then publish the complete object atomically.
     destination = destination or out.parent / (out.name + ".merlin.o")
+    return assemble_llvm(source, destination, parameter_count=parameter_count, target_triple=target_triple,
+                         object_flags=object_flags, compatible_triples=compatible_triples)
+
+
+def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | None, entry: str | None = "forward",
+                  target_triple: str | None = None, object_flags: tuple[str, ...] = (),
+                  compatible_triples: tuple[str, ...] = (), timeout: float | None = None) -> Path:
+    """Assemble LLVM-dialect MLIR after checking the entry and any declared buffer ABI."""
     with tempfile.TemporaryDirectory(prefix=".assemble-", dir=destination.parent) as work:
         ir, obj = Path(work) / "forward.ll", Path(work) / "forward.o"
         try:
-            run([llvm_tool("mlir-translate"), "--mlir-to-llvmir", source, "-o", ir])
+            run([llvm_tool("mlir-translate"), "--mlir-to-llvmir", source, "-o", ir], timeout=timeout)
             text = ir.read_text()
-            _check_signature(text, parameter_count)
+            if entry is not None:
+                _check_signature(text, parameter_count, entry=entry)
             triple = re.search(r'^target triple = "([^"]+)"$', text, re.MULTILINE)
             if target_triple is None:
                 target_triple = "riscv64-unknown-elf"
@@ -96,7 +110,7 @@ def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: 
             if triple and triple[1] not in (target_triple, *compatible_triples):
                 raise ValueError(f"target triple {triple[1]} is incompatible with {target_description}")
             run([llvm_tool("llc"), "-O2", f"-mtriple={target_triple}", *object_flags,
-                 "-filetype=obj", ir, "-o", obj])
+                 "-filetype=obj", ir, "-o", obj], timeout=timeout)
         except (ToolNotFound, ToolError) as error:
             raise ValueError(f"assembling OOT LLVM dialect: {error}") from error
         obj.replace(destination)

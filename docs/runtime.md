@@ -10,6 +10,26 @@ A compiler that implements the native `merlin.c` ABI writes a `compile.json` con
 
 Merlin validates the returned stages, translates LLVM-dialect MLIR, checks the entry signature, emits an object for the selected toolchain and links the executable. An OOT that emits a relocatable object or assembly can return its path in the same record. In that case the compiler is responsible for the binary calling convention. A device with its own instruction format supplies an adapter that binds its compiled image and ABI to an executable graph region. [Artifact handling](../src/merlin/runtime/artifact.py) · [Native linker](../src/merlin/runtime/toolchain.py)
 
+## Compiling scalar host code
+
+`compile-host` accepts standard MLIR with scalar arguments and results. The
+MLIR passes lower control flow, arithmetic, math, tensors, and buffers to LLVM.
+An optional `--repo` selects the target options declared in `runtime/host.json`.
+The example compiles a host entry and links it with an accelerator object for
+the same target. The entry can call the accelerator object's exported symbols
+using `func.call` and the platform calling convention.
+
+```sh
+merlin runtime compile-host host.mlir --entry main --out out/scratch/host
+merlin runtime link out/scratch/host/host.o device.o --out out/scratch/program.elf
+```
+
+The compile directory contains the LLVM-dialect IR, lowering log, compile
+receipt, and `host.o`. The linker adds the selected startup and runtime
+libraries. The default RV64 runtime links Newlib math and supplies a bounded
+heap and an HTIF output console. Use `run-elf` to replay an ELF that implements Merlin's self-checking
+harness protocol. [Host compiler](../src/merlin/runtime/host_phase.py) · [MLIR pipeline](../src/merlin/infra/mlir.py)
+
 ## Running a captured session
 
 The entry point takes an OOT compiler repository, a model2MLIR bundle and a new output directory. The example below uses the checked-in three-phase int8 capture, a compatible Gemmini compiler and the simulator declared in the design. It requires the configured MLIR tools, RV64 bare-metal toolchain and simulator.
@@ -48,6 +68,13 @@ object.
 The generated `session.elf` contains the phase implementations, initial arguments, state buffers, and ordered calls. `phase-*/` holds the compiler inputs and returned code. `session.json` records placements, bindings, repeat counts, engine identity and ELF digest. `outputs.npz` contains the tensors read from the final invocation. Timing claims depend on the selected engine’s fidelity.
 
 ## Running mixed host/device regions
+
+An interface-input OOT can hand a standard MLIR host graph to Merlin. The
+graph preserves the original function signature and names synchronous device
+routines. Merlin compiles its control flow and tensor operations, allocates
+fixed temporaries, and combines the host object with the device object. The
+session linker then links the resulting phase with the harness and platform
+runtime. [Host graph compilation](../src/merlin/runtime/host_calls.py) · [OOT format](oot-repository-format.md)
 
 For a backend with native image and host bindings, `assemble_regions` takes ordered operations with SSA reads and writes. It groups consecutive host operations and keeps device calls and explicit intrinsic boundaries in order. `link_regions` checks graph inputs, definitions and returns before binding any call. During execution, each result becomes the next consumer’s input and its slot is released after the final reader. `link_calls` applies the same execution contract across phases and application state updates. [Graph executor](../src/merlin/runtime/graph.py) · [Region and state tests](../tests/unit/runtime/test_graph.py)
 

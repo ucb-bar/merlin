@@ -33,6 +33,8 @@ Optional fields:
 - ``families``: the library schedule families the compiler uses
   (``lib/transformations/target/<family>``); ``merlin oot check --design`` checks the
   traits each requires.
+- ``host_compilation``: ``"merlin"`` delegates standard host IR to Merlin for an
+  interface-input compiler. The default ``"backend"`` accepts a complete native entry.
 - ``extends``: inherit a base repository vendored at ``path`` (``base/<target>-mlir``),
   pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.repository.composition`.
 - ``units``: hardware units this repository adds (an SoC's accelerators).
@@ -63,7 +65,7 @@ PREPARED, IFACE = "merlin.prepared", "merlin_iface"
 INPUTS = (PREPARED, IFACE)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
         "families", "tile_mappings", "dispatch_schedules", "extends", "units", "operations", "kernels", "summary",
-        "target_pipeline"}
+        "target_pipeline", "host_compilation"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
@@ -137,6 +139,7 @@ class Manifest:
     kernels: tuple[Kernel, ...] = ()
     tile_mappings: tuple[str, ...] = ()
     dispatch_schedules: tuple[str, ...] = ()
+    host_compilation: str = "backend"
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
     @property
@@ -235,6 +238,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
     if (not isinstance(schedules, list) or any(name != "direct_convolution" for name in schedules)
             or len(schedules) > 1 or (schedules and source != IFACE)):
         raise ManifestError("dispatch_schedules can declare direct_convolution for interface input")
+    host_compilation = raw.get("host_compilation", "backend")
+    if host_compilation not in ("backend", "merlin") or (host_compilation == "merlin" and source != IFACE):
+        raise ManifestError("host_compilation must be backend, or merlin for interface input")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
@@ -249,6 +255,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         families=_families(raw.get("families", ())),
         tile_mappings=tuple(tile_mappings),
         dispatch_schedules=tuple(schedules),
+        host_compilation=host_compilation,
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
         operations=_operations(raw.get("operations", ()), need),

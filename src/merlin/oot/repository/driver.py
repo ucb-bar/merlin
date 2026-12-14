@@ -179,6 +179,15 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
+    if plan.manifest.host_compilation == "merlin":
+        graph = record.get("host_graph")
+        if record.get("abi") != "merlin.c" or not isinstance(graph, str) or not graph:
+            return "shared host compilation requires a merlin.c host_graph file"
+        path = (out / graph).resolve()
+        if Path(graph).is_absolute() or not path.is_relative_to(out.resolve()) or not path.is_file():
+            return "the host graph must be inside the compile directory"
+    elif "host_graph" in record:
+        return "declare host_compilation: merlin to return a host graph"
     return check_record(hooks, record, plan) or check_artifact(record, out)
 
 

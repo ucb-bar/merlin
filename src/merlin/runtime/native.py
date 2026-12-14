@@ -22,10 +22,11 @@ from merlin.oot.grading import forbidden
 from merlin.oot.repository import driver, hooks
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import IFACE, load
-from merlin.runtime.toolchain import Tools
+from merlin.runtime.toolchain import Tools, host_link_inputs
 
 from .abi import signature
 from .artifact import link_input
+from .host_calls import finish_host_graph
 from .host_phase import compile_host, phase_placement
 from .native_session import read_outputs, write_harness
 
@@ -167,6 +168,9 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 if not outcome.passed:
                     raise ValueError(outcome.detail)
                 record = json.loads((compiled / "compile.json").read_text())
+                if manifest.host_compilation == "merlin":
+                    finish_host_graph(compiled, record, tools, source_text=source.read_text(), timeout=timeout_s)
+                    (compiled / "compile.json").write_text(json.dumps(record, indent=2) + "\n")
                 artifact = link_input(compiled, record, parameter_count=len(params), target_triple=host_profile.target_triple,
                                       object_flags=host_profile.object_flags,
                                       compatible_triples=host_profile.compatible_triples)
@@ -176,8 +180,14 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                                            cycle_reader=host_profile.cycle_reader, storage_type=storage_type)
         elf = out / "session.elf"
         host = any(p["executor"] == "host" for p in placements)
-        link_inputs = host_profile.link_inputs if host else host_profile.device_link_inputs
-        if error := tools.link([harness, arguments, *objects], elf, host=host, link_inputs=link_inputs):
+        shared_host = manifest is not None and manifest.host_compilation == "merlin"
+        use_merlin_runtime = shared_host or manifest is None
+        if use_merlin_runtime:
+            link_inputs = host_link_inputs(host_profile, include_device=shared_host)
+        else:
+            link_inputs = host_profile.link_inputs if host else host_profile.device_link_inputs
+        if error := tools.link([harness, arguments, *objects], elf, host=host and not use_merlin_runtime,
+                               link_inputs=link_inputs):
             raise RuntimeError(f"session link: {error}")
     outcome = Outcome("session", "session", {}, False)
     with runner.hold(label="execute OOT graph"):

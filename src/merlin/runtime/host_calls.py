@@ -1,5 +1,7 @@
 """Lower tensor graphs with synchronous calls to native device routines."""
 
+from pathlib import Path
+
 from xdsl.dialects import bufferization, builtin, func, memref
 from xdsl.parser import Parser
 from xdsl.rewriter import Rewriter
@@ -46,6 +48,11 @@ def _reserve_globals(text):
     context = ir.context(dialects=(memref.MemRef,))
     for line in text.splitlines():
         if not line.startswith('  "memref.global"()'):
+            if '"memref.load"' in line:
+                # xDSL does not model these upstream defaulted properties.
+                line = line.replace(' <{invariant = false, nontemporal = false}>', '')
+            if '"memref.store"' in line:
+                line = line.replace(' <{nontemporal = false}>', '')
             if '"arith.trunci"' in line:
                 # This xDSL revision has no truncation overflow properties.
                 # Only remove LLVM's default, which attaches no promise.
@@ -59,7 +66,7 @@ def _reserve_globals(text):
     return globals_, "\n".join(other)
 
 
-def bufferize(module, source, directory, *, timeout=300):
+def bufferize(module, source, directory, *, expand_bf16=False, timeout=300):
     """Keep fixed host temporaries in a caller-owned arena and lower all remaining host IR."""
     from merlin.infra.mlir import tensor_to_llvm
     from merlin.infra.processes import run
@@ -77,7 +84,7 @@ def bufferize(module, source, directory, *, timeout=300):
     module.verify()
     source.write_text(ir.print_generic(module))
 
-    pipeline = tensor_to_llvm(bare_pointers=True)
+    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=expand_bf16)
     boundary = "buffer-deallocation-pipeline,"
     ahead, tail = pipeline.split(boundary, 1)
     buffered = directory / "buffers.mlir"
@@ -118,3 +125,90 @@ def bufferize(module, source, directory, *, timeout=300):
     if temporary_bytes and public is not None and public.data != "public":
         raise ValueError("a native entry using scratch must be public")
     return final, temporary_bytes
+
+
+def compile_host_graph(module, directory: Path, tools, *, timeout=300):
+    """Compile the host of a mixed graph after replacing device operations with typed calls.
+
+    Device symbols remain external. A private scratch arena backs the fixed
+    buffers used by one invocation of the public bare-pointer entry.
+    """
+    from merlin.infra.processes import run
+    from merlin.runtime.artifact import assemble_llvm
+    from merlin.runtime.host_phase import HostProfile
+
+    function = ir.entry_function(module)
+    if function.sym_name.data != "forward":
+        raise ValueError("the host graph entry must be forward")
+    inputs, outputs = function.function_type.inputs, function.function_type.outputs
+    count = len(inputs) + len(outputs)
+    profile = tools.profile or HostProfile()
+    final, scratch = bufferize(module, directory / "host.mlir", directory, expand_bf16=profile.expand_bf16,
+                               timeout=timeout)
+    name = "forward_with_scratch" if scratch else "forward"
+    host = assemble_llvm(final, directory / "host.o", parameter_count=count + bool(scratch), entry=name,
+                         target_triple=profile.target_triple, object_flags=profile.object_flags,
+                         compatible_triples=profile.compatible_triples, timeout=timeout)
+    if not scratch:
+        return host, scratch
+
+    declarations = [f"void *arg{i}" for i in range(count)]
+    arguments = [f"arg{i}" for i in range(count)]
+    source = directory / "host-entry.c"
+    source.write_text(
+        f"static _Alignas({HOST_TEMPORARY_ALIGNMENT}) unsigned char scratch[{scratch}];\n"
+        f"extern void {name}({', '.join([*declarations, 'void *scratch'])});\n"
+        f"void forward({', '.join(declarations) or 'void'}) {{\n"
+        f"    {name}({', '.join([*arguments, 'scratch'])});\n"
+        "}\n"
+    )
+    entry = source.with_suffix(".o")
+    run([tools.cc, *tools.cflags, "-c", source, "-o", entry], timeout=timeout)
+    artifact = directory / "host-graph.o"
+    run([tools.cc, "-nostdlib", "-r", host, entry, "-o", artifact], timeout=timeout)
+    return artifact, scratch
+
+
+def finish_host_graph(directory: Path, record, tools, *, source_text: str, timeout):
+    """Compile the standard host IR of a checked backend record and link its target object."""
+    from merlin.infra.processes import run
+    from merlin.runtime.artifact import assemble_llvm, check_artifact
+    from merlin.runtime.host_phase import HostProfile
+
+    stages = record["stages"]
+    if stages[-1].get("level") != "llvm" or "host_graph" not in record:
+        raise ValueError("shared host compilation requires a host graph and a final LLVM stage")
+    graph = Path(record["host_graph"])
+    source = (directory / graph).resolve(strict=True)
+    if graph.is_absolute() or not source.is_relative_to(directory.resolve()) or not source.is_file():
+        raise ValueError("the host graph must be a file inside the compile directory")
+    module = ir.parse(source.read_text())
+    original = ir.entry_function(ir.parse(source_text)).function_type
+    if ir.entry_function(module).function_type != original:
+        raise ValueError("the host graph signature differs from the compile input")
+    error = check_artifact(record, directory)
+    if error:
+        raise ValueError(error)
+    device = directory / record["artifact"] if "artifact" in record else None
+    work = directory / "host"
+    work.mkdir()
+    if device is None:
+        final = Path(stages[-1]["ir"])
+        device_ir = (directory / final).resolve(strict=True)
+        if final.is_absolute() or not device_ir.is_relative_to(directory.resolve()):
+            raise ValueError("the device LLVM IR must be inside the compile directory")
+        profile = tools.profile or HostProfile()
+        device = assemble_llvm(device_ir, work / "device.o", entry=None, parameter_count=None,
+                               target_triple=profile.target_triple, object_flags=profile.object_flags,
+                               compatible_triples=profile.compatible_triples, timeout=timeout)
+    host, scratch = compile_host_graph(module, work, tools, timeout=timeout)
+    if device.suffix != ".o":
+        device_object = work / "device.o"
+        run([tools.cc, *tools.cflags, "-c", device, "-o", device_object], timeout=timeout)
+        device = device_object
+    artifact = work / "linked.o"
+    run([tools.cc, "-nostdlib", "-r", host, device, "-o", artifact], timeout=timeout, log=work / "link.log")
+    record["artifact"] = artifact.relative_to(directory).as_posix()
+    record["host_compilation"] = {"source": record["host_graph"], "temporary_bytes": scratch,
+                                  "device_artifact": device.relative_to(directory).as_posix()}
+    return record

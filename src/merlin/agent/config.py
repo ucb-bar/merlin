@@ -242,6 +242,7 @@ class OotSpec:
     input: str = PREPARED
     accepts: tuple[str, ...] = ()
     author_lowering: bool = False
+    host_compilation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -447,6 +448,11 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
     author_lowering = data.get("author_lowering", False)
     if type(author_lowering) is not bool:
         raise ConfigError("oot.author_lowering must be a boolean")
+    host_compilation = data.get("host_compilation", "backend")
+    if host_compilation not in ("backend", "merlin"):
+        raise ConfigError("oot.host_compilation must be backend or merlin")
+    if host_compilation == "merlin" and (data["flavor"] != "xdsl" or data.get("input") != "merlin_iface"):
+        raise ConfigError("oot.host_compilation: merlin requires an xDSL interface compiler")
     return OotSpec(
         target=str(data["target"]),
         flavor=str(data["flavor"]),
@@ -457,6 +463,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         input=str(data.get("input", PREPARED)),
         accepts=tuple(str(form) for form in data.get("accepts", ())),
         author_lowering=author_lowering,
+        host_compilation=host_compilation,
     )
 
 

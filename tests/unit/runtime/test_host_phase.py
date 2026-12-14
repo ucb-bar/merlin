@@ -128,6 +128,54 @@ int main(void) {
     subprocess.run([exe], check=True, capture_output=True, timeout=30)
 
 
+def test_compile_and_link_scalar_program_cli(tmp_path, cc):
+    from merlin.cli import main
+
+    try:
+        for name in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    objcopy = shutil.which("objcopy")
+    if objcopy is None:
+        pytest.skip("objcopy required to load a native toolchain")
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (runtime / "cc").symlink_to(cc)
+    (runtime / "objcopy").symlink_to(objcopy)
+    (runtime / "script.ld").write_text(_LINKER_SCRIPT)
+    (runtime / "cycle.h").touch()
+    (runtime / "host.json").write_text(json.dumps({
+        "target_triple": subprocess.check_output([cc, "-dumpmachine"], text=True).strip(),
+        "cycle_reader": "cycle.h", "link_inputs": [], "device_link_inputs": [],
+        "toolchain": {"cc": "cc", "objcopy": "objcopy", "bin_dir": "runtime", "runtime_root": "runtime",
+                      "cflags": [], "includes": [], "startup": [], "linker_script": "script.ld"},
+    }))
+    source = tmp_path / "scalar.mlir"
+    source.write_text("""
+module {
+  func.func private @device(i32) -> i32
+  func.func @main() -> i32 {
+    %mask = arith.constant true
+    %x = arith.extsi %mask : i1 to i32
+    %y = func.call @device(%x) : (i32) -> i32
+    return %y : i32
+  }
+}
+""")
+    device = tmp_path / "device.c"
+    device.write_text("int device(int value) { return value != -1; }\n")
+    subprocess.run([cc, "-c", device, "-o", device.with_suffix(".o")], check=True)
+    compiled = tmp_path / "compile"
+    assert main(["runtime", "compile-host", str(source), "--repo", str(tmp_path), "--entry", "main",
+                 "--out", str(compiled)]) == 0
+    exe = tmp_path / "program.elf"
+    assert main(["runtime", "link", str(compiled / "host.o"), str(device.with_suffix(".o")),
+                 "--repo", str(tmp_path), "--out", str(exe)]) == 0
+    subprocess.run([exe], check=True, capture_output=True, timeout=30)
+
+
 @pytest.mark.parametrize(("suffix", "option", "link_only"), [
     (".c", "-include", False),
     (".c", "-specs", False),
@@ -227,7 +275,7 @@ def test_llvm_object_uses_provider_triple_aliases_and_flags(tmp_path, monkeypatc
     commands = []
     triple = "fixture-alias"
 
-    def run(command):
+    def run(command, **kwargs):
         commands.append(command)
         output = command[-1]
         if command[0] == "mlir-translate":

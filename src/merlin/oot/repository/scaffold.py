@@ -102,12 +102,14 @@ def create(
     accepts: tuple[str, ...] = (),
     dispatch_schedules: tuple[str, ...] = (),
     author_lowering: bool = False,
+    host_compilation: str | None = None,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
     Pass ``levels=None`` to declare only levels generated from ``design``. With
     explicit levels, any level without generated definitions is a starter stub.
     Pass ``author_lowering=True`` to leave all conversion entry points unimplemented.
+    Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
 
     With ``base``, the new repository extends that repository: the base is copied to
     ``base/<base target>-mlir/`` and pinned by commit (its git HEAD, or ``base_commit``)
@@ -154,6 +156,12 @@ def create(
     raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
     if accepts:
         raw["accepts"] = list(accepts)
+    if host_compilation is None:
+        host_compilation = "merlin" if author_lowering and input == IFACE and flavor == "xdsl" else "backend"
+    if host_compilation != "backend":
+        if flavor != "xdsl":
+            raise ValueError("the generated host graph driver requires xDSL")
+        raw["host_compilation"] = host_compilation
     if dispatch_schedules:
         raw["dispatch_schedules"] = list(dispatch_schedules)
     if input == IFACE and "dialect/tile/tile.py" in generated:
@@ -188,6 +196,13 @@ def create(
         "experiment/README.md": EXPERIMENT,
         "tests/README.md": TESTS,
     }
+    if manifest.host_compilation == "merlin":
+        files["README.md"] += (
+            "\n## Host compilation\n\n"
+            "Return standard host MLIR from `host_graph(source, device_llvm)`. Keep the entry's tensor ABI "
+            "and replace lowered dispatches with typed device calls. Define target routines in LLVM or a device object. "
+            "Merlin lowers standard host operations and links the entry.\n"
+        )
     if design is not None:
         files["global-opt/quantization/README.md"] = DERIVED_QUANTIZATION
         files["tests/README.md"] += (
@@ -508,6 +523,10 @@ wrote in ``out`` as the ``artifact`` (a RISC-V object or assembly defining ``for
 with the ``merlin.c`` C signature), which ``merlin oot run`` links and executes.
 An optional ``finalize(input, out, record)`` on that conversion binds backend-specific
 evidence to the completed stage chain before the compile record is written.
+With ``host_compilation: merlin``, the final conversion supplies
+``host_graph(source, device_llvm)``, a standard MLIR graph with typed calls to device symbols.
+The final LLVM IR defines the device routines called by the graph. An optional
+``emit`` can supply the device object instead. The host owns the ``forward`` entry.
 Use ``--through tile`` to produce only the checked virtual tile stage.
 """
 
@@ -587,6 +606,10 @@ def main() -> int:
         if artifact:
             record["artifact"] = artifact
         record["abi"] = "merlin.c"
+        if manifest.get("host_compilation") == "merlin":
+            graph = "host.graph.mlir"
+            (args.out / graph).write_text(module.host_graph(args.input.read_text(), text))
+            record["host_graph"] = graph
         finalize = getattr(module, "finalize", None)
         if finalize is not None:
             finalize(args.input, args.out, record)
@@ -631,16 +654,24 @@ from xdsl.ir import Dialect
 '''
     for c in manifest.conversions:
         last = c.target == OUTPUT
+        host = '''
+
+def host_graph(source: str, device_llvm: str) -> str:
+    """Return the standard MLIR graph with calls to the generated device routines."""
+    raise NotImplementedError("provide the host graph with typed device calls")
+''' if last and manifest.host_compilation == "merlin" else ""
+        codegen = (" Return final LLVM dialect defining the device routines."
+                   if host else CODEGEN) if last else ""
         files[f"{c.path}/__init__.py"] = f'''"""Conversion `{c.pass_name}`: {c.source} -> {c.target}.
 
-Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{CODEGEN if last else ""}
+Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{codegen}
 """
 PASS = "{c.pass_name}"
 
 
 def convert(text: str) -> str:
     raise NotImplementedError("{c.pass_name} is not implemented yet")
-'''
+''' + host
     return files
 
 
