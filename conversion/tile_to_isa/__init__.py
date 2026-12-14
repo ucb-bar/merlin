@@ -36,6 +36,7 @@ class MachineBuilder:
         self.host_high = None
         self.next_address = 0
         self.addresses = {}
+        self.resident_weight = None
 
     def inst(self, name, **fields):
         op = self.instructions[name].create(
@@ -97,18 +98,22 @@ class MachineBuilder:
             raise ValueError("tile working set exceeds VMEM")
         return address
 
-    def product(self, operands, address):
+    def product(self, operands, address, *, reuse_weight=False):
         for panel in range(0, len(operands), 2):
             self.memory("load", LHS, self.addresses[operands[panel]], MREG_BYTES)
-            self.memory("load", RHS, self.addresses[operands[panel + 1]], MREG_BYTES)
-            self.inst("vmatpush_w_mxu0", source=RHS, weight_slot=0)
-            self.delay(VECTOR_COMPUTE_DELAY)
+            weight = operands[panel + 1]
+            if not reuse_weight or self.resident_weight is not weight:
+                self.memory("load", RHS, self.addresses[weight], MREG_BYTES)
+                self.inst("vmatpush_w_mxu0", source=RHS, weight_slot=0)
+                self.delay(VECTOR_COMPUTE_DELAY)
+                self.resident_weight = weight
             opcode = "vmatmul_acc_mxu0" if panel else "vmatmul_mxu0"
             self.inst(opcode, activation=LHS, accumulator=0, weight_slot=0)
             self.delay(MXU_COMPUTE_DELAY)
         self.inst("vmatpop_bf16_mxu0", destination=RESULT, accumulator=0)
         self.delay(VECTOR_COMPUTE_DELAY)
-        self.memory("store", RESULT, address, TILE_BYTES[tile.BF16])
+        if address is not None:
+            self.memory("store", RESULT, address, TILE_BYTES[tile.BF16])
 
     def scalar_load(self, name, rd, base, offset=0):
         self.inst(name, rd=rd, rs1=base, immediate=offset & 0xfff)

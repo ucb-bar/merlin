@@ -500,12 +500,17 @@ class Lowering:
         return str(module)
 
 
-def convert(text: str) -> str:
+def entry_function(text):
     ctx = Context(allow_unregistered=True)
     for dialect in (Builtin, Func, Tensor, tile.Tile):
         ctx.load_dialect(dialect)
     module = Parser(ctx, text).parse_module()
     forward, = (op for op in module.ops if isinstance(op, FuncOp) and op.sym_name.data == "forward")
+    return forward
+
+
+def convert(text: str) -> str:
+    forward = entry_function(text)
     abi = json.loads(Path(os.environ["ATLAS_TENSOR_ABI"]).read_text())
     dispatch = json.loads(Path(os.environ["MERLIN_DISPATCH_CANDIDATES"]).read_text())
     require(abi["abi"] == "atlas.capsules.tiled", "unexpected tensor ABI")

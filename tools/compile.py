@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -46,6 +47,29 @@ def main() -> int:
     context = json.loads(args.context.read_text()) if args.context else {}
     steps = plan(_repo.ROOT)
     text = args.input.read_text()
+    selected = os.environ.get("MERLIN_DISPATCH_SELECTION")
+    if selected:
+        from compile_dispatches import compile_selection
+
+        selection = json.loads(Path(selected).read_text())
+        if len(selection["regions"]) != 1:
+            raise ValueError("multi-launch selections require tools/compile_dispatches.py and a launch-list runner")
+        if [kind for kind, _, _ in steps] != ["conversion", "conversion"]:
+            raise ValueError("regional lowering requires the direct input-to-tile-to-ISA pipeline")
+        args.out.mkdir(parents=True, exist_ok=True)
+        abi = json.loads(Path(os.environ["ATLAS_TENSOR_ABI"]).read_text())
+        candidates = json.loads(Path(os.environ["MERLIN_DISPATCH_CANDIDATES"]).read_text())
+        record = compile_selection(text, abi, candidates, selection, args.out / "selected", 0, 0)
+        launch, = record["launches"]
+        result = {
+            "schema": "merlin.oot.compile", "abi": abi["abi"],
+            "artifact": "selected/" + launch["image"], "image_sha256": launch["sha256"],
+            "dispatch_trial_sha256": record["dispatch_trial_sha256"],
+            "stages": [{"level": level, "ir": f"selected/0/{level}.mlir"} for level in ("tile", "isa")],
+            "passes": [entry["pass"] for _, _, entry in steps], "knobs": context.get("knobs", {}),
+        }
+        (args.out / "compile.json").write_text(json.dumps(result, indent=2) + "\n")
+        return 0
     (args.out / "ir").mkdir(parents=True, exist_ok=True)
     passes, stages = [], []
     for index, (kind, package, entry) in enumerate(steps, start=1):
