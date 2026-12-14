@@ -7,6 +7,7 @@ from tests.assertions import raises
 from merlin.compiler.discovery.finite_dot import finite_dot_candidates, finite_dot_graph
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
+from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.testgen.float_quant import capture
 
 
@@ -15,8 +16,7 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     pytest.importorskip("ml_dtypes")
     pytest.importorskip("torchao.float8.float8_utils")
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
-    from merlin.contracts.virtual import virtual_tile_signatures
-    mapping, = virtual_tile_signatures(design)
+    mapping, = (name for name in design.software["mappings"] if floating_recipe(design, name) is not None)
     report = capture(design, mapping, tmp_path / "capsule")
     assert report["checked_operand_bytes"] == 2048 and report["checked_result_words"] == 1024
     text = (tmp_path / "capsule/program.mlir").read_text()
