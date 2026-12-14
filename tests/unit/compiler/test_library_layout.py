@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 LIB = ROOT / "lib"
-CORE = [ROOT / "src/merlin/compiler" / d for d in ("schedule", "dialects", "ir", "normalize", "discovery", "placement")] + [ROOT / "src/merlin/contracts"]
+CORE = [ROOT / "src/merlin/compiler" / d for d in ("schedule", "dialects", "ir", "normalize", "discovery", "placement", "semantic")] + [ROOT / "src/merlin/contracts"]
 LIBRARY_PACKAGES = ("merlin.compiler.global_opt", "merlin.compiler.target")
 #: Load-time imports of shared library roster members that are not on the roster, each with the
 #: reason; the list may only shrink.

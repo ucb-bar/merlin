@@ -804,6 +804,13 @@
    "module": "merlin.compiler.semantic.allocation_types"
   },
   {
+   "path": "src/merlin/compiler/semantic/convolution.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/windows.py",
+   "donor_sha256": "ccf0b62c7a515d108e61208521b72ea197bef4fe73166e74f642e5c5e636bd4c",
+   "module": "merlin.compiler.semantic.convolution"
+  },
+  {
    "path": "src/merlin/compiler/semantic/instruction.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/semantic/instruction.py",

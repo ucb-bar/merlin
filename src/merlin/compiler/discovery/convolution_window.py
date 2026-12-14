@@ -10,7 +10,7 @@ from xdsl.ir import SSAValue
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.discovery.padded_dot import has_raw_readout
-from merlin.compiler.target.systolic.convolution.windows import Window2D
+from merlin.compiler.semantic.convolution import Window2D
 
 
 @dataclass(frozen=True)

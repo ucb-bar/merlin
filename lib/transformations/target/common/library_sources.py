@@ -81,6 +81,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.schedule.kernel_ir.parse",
     "merlin.compiler.semantic.search.allocation",
     "merlin.compiler.semantic.allocation_types",
+    "merlin.compiler.semantic.convolution",
     "merlin.compiler.semantic.model",
     "merlin.compiler.semantic.rules",
     "merlin.compiler.hardware.isa.dialect_generation",
