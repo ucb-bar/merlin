@@ -7,6 +7,7 @@ import subprocess
 from contextlib import nullcontext
 from dataclasses import replace
 from fcntl import LOCK_EX, flock
+from functools import partial
 from pathlib import Path
 
 from merlin.api import load_bundle, prepare
@@ -187,8 +188,19 @@ def _require_dispatch(outcome, compiled, requirement, *, expected_groups, tools,
     outcome.profile["dispatch_commands"] = evidence
 
 
+def _bundle_io(directory, name):
+    data = load_program(directory, name, io_only=True)
+    return data.arguments, data.goldens
+
+
+def _fixture_io(path, inputs, outputs):
+    arrays = read_npz(path)
+    return ([arrays[f"arg{i}"] for i in range(inputs)],
+            [arrays[f"out{i}"] for i in range(outputs)])
+
+
 def load_cases(panel, kind, *, dense=None, names=None, family=None):
-    """Yield the exact IR, fixtures and reference outputs for each selected case."""
+    """Yield checked programs and a per-job reader for their captured inputs and outputs."""
     record = json.loads(panel.read_text())
     bundles, prepared = {}, {}
 
@@ -197,10 +209,9 @@ def load_cases(panel, kind, *, dense=None, names=None, family=None):
             bundles[manifest] = load_bundle(manifest.parent)
             prepared[manifest] = {item.name: item for item in prepare(bundles[manifest])}
         bundle, item = bundles[manifest], prepared[manifest][name]
-        data = load_program(bundle.path, name, io_only=True)
         program = Program("forward", phase._forward(item), {}, kind, bundle=bundle, captured=item,
                           exact_float=exact_float)
-        return program, data.arguments, data.goldens
+        return program, partial(_bundle_io, bundle.path, name)
 
     if kind == "dense":
         manifest = dense.resolve(strict=True) / "bundle.json"
@@ -237,10 +248,8 @@ def load_cases(panel, kind, *, dense=None, names=None, family=None):
         if "bundle" in artifacts:
             yield name, *capture(artifacts["bundle"], case["program"], exact_float=exact)
             continue
-        arrays = read_npz(artifacts["tensors"])
-        inputs = [arrays[f"arg{i}"] for i in range(case["inputs"])]
-        goldens = [arrays[f"out{i}"] for i in range(case["outputs"])]
-        yield name, Program("forward", artifacts["mlir"].read_text(), {}, case["family"], exact_float=exact), inputs, goldens
+        program = Program("forward", artifacts["mlir"].read_text(), {}, case["family"], exact_float=exact)
+        yield name, program, partial(_fixture_io, artifacts["tensors"], case["inputs"], case["outputs"])
 
 
 def _positive_cycles(outcome):
@@ -378,7 +387,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             raise ValueError("the shared projection baseline requires observed weight loads")
         private.append(baseline_receipt)
     if paired or performance or qualified:
-        cases = [(name, replace(program, warmup=True), args, goldens) for name, program, args, goldens in cases]
+        cases = [(name, replace(program, warmup=True), load_io) for name, program, load_io in cases]
     if reuse_baseline and (kind not in {"dense", "performance"} or fidelity != "cycle-approx" or baseline is None):
         raise ValueError("--reuse-baseline needs a timed development panel and a baseline")
     receipts = None
@@ -422,7 +431,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 return report
 
         def one(index):
-            name, program, arguments, goldens = cases[index]
+            name, program, load_io = cases[index]
             if session:
                 if previous := session.completed(side, index, name):
                     return previous
@@ -432,8 +441,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             if require_reusable_plan and candidate == repo:
                 env["MERLIN_REQUIRE_REUSABLE_PLAN"] = "1"
             options = dict(tools=selected_tools, engine=primary.engine, target=target, timeout_s=timeout_s,
-                           jail=compile_jail, env=env, isa=None, inputs=arguments,
-                           goldens=goldens)
+                           jail=compile_jail, env=env, isa=None, load_io=load_io)
             compile_args = (candidate, composition.manifest.compile, composition, program, index, 0, dest)
             receipt = None
             if cached and not require_weight_reuse:
@@ -487,6 +495,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     record = json.loads((compiled / "compile.json").read_text())
                     lowering = json.loads((compiled / "input.lowering.json").read_text())
                     layouts = [WeightLayout.from_record(row) for row in lowering["normalized"]["weight_layouts"]]
+                    arguments, _ = load_io()
                     bound = bind_layouts(layouts, arguments)
                     weight = shared_weight_argument(program.text)
                     artifact, libraries = run._grading_artifact(compiled, record, len(params), selected_tools, candidate)

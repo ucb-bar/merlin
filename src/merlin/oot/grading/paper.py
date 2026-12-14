@@ -2,16 +2,28 @@
 
 import json
 from collections import Counter
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
-from merlin.common.digest import sha256_bytes
+from merlin.common.digest import sha256_bytes, sha256_file
 from merlin.oot.grading.panel import pinned
 from merlin.oot.grading.probe import Program
 
 CATALOG_SHA256 = "3b75c1bed23621764cbe5e7196f4c90d91da34ab0b46f8b67de1b39f15f8336e"
 DTYPES = {"i8": "i1", "i32": "<i4", "f32": "<f4"}
+
+
+def _fixture_io(fixture, tensors, operands, outputs):
+    def tensor(key):
+        field = tensors[key]
+        raw = (fixture / f"{key}.bin").read_bytes()
+        if sha256_bytes(raw) != field["sha256"]:
+            raise ValueError(f"{fixture.name}/{key}: tensor differs from the frozen paper fixture")
+        return np.frombuffer(raw, dtype=DTYPES[field["dtype"]]).reshape(field["shape"])
+
+    return [tensor(key) for key in operands], [tensor(key) for key in outputs]
 
 
 def cases(root: Path, captures: Path, *, names=None, main_only=False):
@@ -37,17 +49,13 @@ def cases(root: Path, captures: Path, *, names=None, main_only=False):
             raise ValueError(f"{name}: the replay changed the paper ABI or tensors")
         fixture = root / "fixtures" / name
         pinned(fixture, {"path": "input.mlir", "sha256": case["interface_sha256"]})
-
-        def tensor(key):
-            field = case["tensors"][key]
-            raw = (fixture / f"{key}.bin").read_bytes()
-            if sha256_bytes(raw) != field["sha256"]:
+        for key, digest in (*input_hashes.items(), *output_hashes.items()):
+            if sha256_file(fixture / f"{key}.bin") != digest:
                 raise ValueError(f"{name}/{key}: tensor differs from the frozen paper fixture")
-            return np.frombuffer(raw, dtype=DTYPES[field["dtype"]]).reshape(field["shape"])
 
         ir = pinned(source, {"path": "forward.mlir", "sha256": receipt["mlir_sha256"]})
         yield (name, Program("forward", ir.read_text(), {}, case["family"], exact_float=True),
-               [tensor(key) for key in operands], [tensor(key) for key in outputs])
+               partial(_fixture_io, fixture, case["tensors"], operands, outputs))
 
 
 def coverage(candidate, baseline, catalog):

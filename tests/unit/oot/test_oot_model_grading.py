@@ -73,6 +73,32 @@ def test_paper_coverage_includes_failed_and_untimed_cases():
     assert report["cases"][1]["candidate"]["detail"] == "unsupported result"
 
 
+def test_functional_panel_defers_the_tensors_until_a_case_is_built(tmp_path, monkeypatch):
+    ir, tensors = tmp_path / "forward.mlir", tmp_path / "capture.npz"
+    ir.write_text("module {}")
+    np.savez(tensors, arg0=np.array([1], dtype=np.int8), out0=np.array([2], dtype=np.int32))
+    artifacts = {name: {"path": path.name, "sha256": sha256_file(path)}
+                 for name, path in (("mlir", ir), ("tensors", tensors))}
+    source = tmp_path / "gate.json"
+    measurement.write(source, {"schema": "merlin.functional_gate.v1", "selected": ["example"],
+                               "uncovered": [], "replay": {"ok": True}, "full_cases": {"example": {
+                                   "comparison": "exact", "family": "test", "inputs": 1, "outputs": 1,
+                                   "artifacts": artifacts,
+                               }}})
+    reads = []
+    read = panel.read_npz
+
+    def read_fixture(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(panel, "read_npz", read_fixture)
+    [(name, program, load_io)] = panel.load_cases(source, "functional")
+    assert name == "example" and program.exact_float and not reads
+    arguments, goldens = load_io()
+    assert reads == [tensors] and arguments[0].tolist() == [1] and goldens[0].tolist() == [2]
+
+
 def test_phase_requires_eligible_placement_and_compute_from_the_same_elf():
     site = {"site": "matmul_0", "kind": "integer", "shape": [2, 3, 3, 4],
             "placed": "gemmini", "alternatives": [{"unit": "gemmini"}]}

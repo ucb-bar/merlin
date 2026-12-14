@@ -68,6 +68,7 @@ import tempfile
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import Event, Timer
 
 from merlin.common import cpu_pool
 from merlin.oot import designs
@@ -436,20 +437,32 @@ def spike(tools: Tools) -> Path:
 
 def capture(tools: Tools, elf: Path, params: list[Param], program: str, *, timeout_s: float = 300.0,
             isa: str | None = None) -> Trace:  # fmt: skip
-    """Run ``elf`` (a trace harness) on Spike with a commit log and parse what ``forward`` did."""
+    """Stream Spike's commit log and retain the events in ``forward``."""
     entry, stack_args = _trace_symbols(tools, elf, params)
-    log = elf.with_suffix(".log")
-    command = [str(spike(tools)), "-l", "--log-commits", f"--log={log}", *([f"--isa={isa}"] if isa else []), str(elf)]
-    try:
-        subprocess.run(command, capture_output=True, text=True, timeout=timeout_s, env=cpu_pool.child_env())
-    except subprocess.TimeoutExpired:
-        log.unlink(missing_ok=True)
+    command = [str(spike(tools)), "-l", "--log-commits", *([f"--isa={isa}"] if isa else []), str(elf)]
+    timed_out = Event()
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                          errors="replace", env=cpu_pool.child_env()) as proc:
+        def stop():
+            if proc.poll() is None:
+                timed_out.set()
+                proc.kill()
+
+        watchdog = Timer(timeout_s, stop)
+        watchdog.start()
+        try:
+            trace = parse_log(proc.stderr, entry, params, program, stack_args=stack_args)
+            for _ in proc.stderr:
+                pass  # Spike can still log its exit path after forward returns.
+            proc.wait()
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+            if proc.poll() is None:
+                proc.kill()
+    if timed_out.is_set():
         return Trace(program, error=f"spike timed out after {timeout_s:.0f}s")
-    try:
-        with log.open(errors="replace") as lines:
-            return parse_log(lines, entry, params, program, stack_args=stack_args)
-    finally:
-        log.unlink(missing_ok=True)
+    return trace
 
 
 # ---- decoding ---------------------------------------------------------------------------------

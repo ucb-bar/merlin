@@ -61,13 +61,13 @@ toolchain they are linked with is :class:`~merlin.runtime.toolchain.Tools`.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -78,7 +78,7 @@ from merlin.api import load_bundle
 from merlin.compiler.frontend import Bundle
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.common import cache, cpu_pool
-from merlin.common.digest import sha256_text
+from merlin.common.digest import sha256_file, sha256_text
 from merlin.oot.engines import (
     DEFAULT_FIDELITY,
     MARKER,
@@ -107,6 +107,8 @@ from merlin.runtime.host_phase import HostProfile
 from merlin.runtime.toolchain import Tools
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
+
+LoadIO = Callable[[], tuple[list[np.ndarray], list[np.ndarray]]]
 
 ABI = ABIS[0]
 FLOATS = ("f32", "f64")
@@ -618,12 +620,13 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
          goldens: list[np.ndarray] | None = None, priority: int | None = None,
-         expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = ()) -> Outcome:  # fmt: skip
+         expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = (),
+         load_io: LoadIO | None = None) -> Outcome:  # fmt: skip
     """Build ``program`` (:func:`_build`), then execute it under the engine's share of the CPU pool."""
     level = cpu_pool.priority() if priority is None else priority
     outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
                           timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens,
-                          priority=level, expected=expected, private=private)  # fmt: skip
+                          priority=level, expected=expected, private=private, load_io=load_io)  # fmt: skip
     if job is not None:
         with engine.hold(priority=level, label=f"{engine.name} {program.name}"):
             start = time.monotonic()
@@ -635,18 +638,22 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
 def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
            target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
            goldens: list[np.ndarray] | None = None, priority: int | None = None,
-           expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = ()) -> tuple[Outcome, Job | None]:  # fmt: skip
+           expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = (),
+           load_io: LoadIO | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
     """Compile ``program``, write its harness and link the ELF, holding one CPU slot: the outcome so far, and the job.
 
     ``inputs`` and ``expected`` (the reference outputs on them) may be computed once for several
     compilers of the same program (:mod:`merlin.oot.grading.versions`); by default they come from the seed.
+    ``load_io`` reads the captured inputs and goldens under the build slot, so queued simulations
+    only retain their linked harness.
     """
     level = cpu_pool.priority() if priority is None else priority
     with cpu_pool.slot(priority=level, label=f"compile {program.name}"):
         start = time.monotonic()
         outcome, job = _compile_and_link(repo, command, plan, program, index, seed, dest, tools=tools, target=target,
                                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs,
-                                         goldens=goldens, expected=expected, private=private)  # fmt: skip
+                                         goldens=goldens, expected=expected, private=private,
+                                         load_io=load_io)  # fmt: skip
         outcome.seconds = round(time.monotonic() - start, 2)
         return outcome, job
 
@@ -665,7 +672,8 @@ def _grading_artifact(directory, record, count, tools, repo):
 def _compile_and_link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
                       target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None,
                       goldens: list[np.ndarray] | None,
-                      expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = ()) -> tuple[Outcome, Job | None]:  # fmt: skip
+                      expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = (),
+                      load_io: LoadIO | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
     outcome = Outcome(program.name, program.family, program.shape, False)
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     try:
@@ -692,6 +700,8 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     except ValueError as exc:
         outcome.detail = f"link: {exc}"
         return outcome, None
+    if load_io is not None:
+        inputs, goldens = load_io()
     if inputs is None:
         inputs = inputs_for(original_params, seed, index)
     if goldens is None and expected is None:
@@ -715,7 +725,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     if error:
         outcome.detail = f"link: {error}"
         return outcome, None
-    outcome.elf, outcome.sha256 = str(elf.resolve()), hashlib.sha256(elf.read_bytes()).hexdigest()
+    outcome.elf, outcome.sha256 = str(elf.resolve()), sha256_file(elf)
     return outcome, Job(elf, dest, target, outcome, isa)
 
 

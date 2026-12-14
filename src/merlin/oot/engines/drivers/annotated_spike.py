@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from merlin.common import cpu_pool
+from merlin.common.digest import sha256_file
 from merlin.infra.disassembly import assembly, function_header, instruction_line
 from merlin.oot.engines.base import Engine, Job, ToolsMissing, register
 
@@ -197,7 +198,7 @@ class AnnotatedSpike(Engine):
         if proc.returncode != 0:
             raise ScopeError(f"objdump failed: {proc.stderr.strip()[-200:]}")
         model = json.loads(self.files()["model"].read_text())
-        elf_sha256 = hashlib.sha256(job.elf.read_bytes()).hexdigest()
+        elf_sha256 = sha256_file(job.elf)
         function, callee = self.scope()
         window = counter_window(proc.stdout, function=function, callee=callee)
         binding, evidence = scope_binding(window, elf_sha256=elf_sha256, scope_sha256=model["domain"]["scope_sha256"])
