@@ -24,6 +24,39 @@ from merlin.oot.repository.scaffold import create
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeypatch):
+    import tempfile
+
+    from merlin.oot import cli
+    from merlin.oot.grading import probe
+    from merlin.oot.repository import translation_validation
+
+    spec = ROOT / "examples/designs/gemmini/spec"
+    repo, out = tmp_path / "candidate", tmp_path / "proof"
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=spec, input="merlin_iface")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def compile_in_scratch(candidate, source, build, *, sandbox, deny, scratch, **kwargs):
+        assert candidate == repo and sandbox and deny == (out,)
+        assert source.parent == build.parent == scratch and scratch != out
+        build.mkdir()
+        (build / "compile.json").write_text("{}")
+
+    def validate(design, facts, commands, source, build, destination, **kwargs):
+        assert source.parent == build.parent == out
+        assert (build / "compile.json").read_text() == "{}"
+        assert not list(tmp_path.glob("merlin-raw-tile-*"))
+        destination.mkdir()
+        receipt = destination / "validation.json"
+        receipt.write_text("{}")
+        return receipt
+
+    monkeypatch.setattr(probe, "compile", compile_in_scratch)
+    monkeypatch.setattr(translation_validation, "validate", validate)
+    assert cli.main(["prove-raw-tile", str(repo), "--design", str(spec), "--facts", str(tmp_path / "facts.json"),
+                     "--lean-project", str(tmp_path), "--sandbox", "--out", str(out)]) == 0
+
+
 @pytest.mark.parametrize("target", ["gemmini", "atlas", "mx_gemmini"])
 def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path, monkeypatch, target):
     spec = ROOT / "examples/designs" / target / "spec"

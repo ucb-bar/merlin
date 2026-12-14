@@ -165,6 +165,7 @@ def _validate_translation(args, *, build=None, destination=None) -> int:
 
 def _prove_raw_tile(args) -> int:
     from contextlib import nullcontext
+    from shutil import copytree
     from tempfile import TemporaryDirectory, mkdtemp
 
     from xdsl.utils.exceptions import ParseError, VerifyException
@@ -210,13 +211,19 @@ def _prove_raw_tile(args) -> int:
         source.write_text(expected)
         build = out / "compile"
         scratch = TemporaryDirectory(prefix="merlin-raw-tile-") if args.sandbox else nullcontext(str(out))
-        with scratch as work:
-            work = Path(work)
-            compile_input = work / source.name
-            compile_input.write_text(expected)
-            probe.compile(repo, compile_input, build, timeout_s=args.timeout, sandbox=args.sandbox, design=view)
+        with scratch as directory:
+            work = Path(directory)
+            compile_input, compiled = work / source.name, work / build.name
+            if args.sandbox:
+                compile_input.write_text(expected)
+            probe.compile(repo, compile_input, compiled, timeout_s=args.timeout, sandbox=args.sandbox,
+                          design=view, deny=(out,) if args.sandbox else (), scratch=work if args.sandbox else None)
             if compile_input.is_symlink() or compile_input.read_text() != expected:
                 raise ValueError("the candidate modified its interface input")
+            if args.sandbox:
+                if compiled.is_symlink() or any(path.is_symlink() for path in compiled.rglob("*")):
+                    raise ValueError("the proof requires regular compiler outputs")
+                copytree(compiled, build)
         receipt = validate(view, facts, commands, source, build, out / "validated",
                            lean_project=Path(lean), lake=args.lake or paths.env("MERLIN_LAKE") or "lake")
         detail = "Lean checked the raw DIM16 schedule and the emitted RV64 command trace."

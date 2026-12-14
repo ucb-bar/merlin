@@ -271,7 +271,7 @@ def validate(design_path, facts, binding, source, build, destination, *, lean_pr
         staging.mkdir()
         obj = link_input(build, record, parameter_count=parameters, target_triple="riscv64-unknown-elf",
                          object_flags=("-mattr=+m,+a,+f,+d,-c", "-target-abi=lp64d", "-code-model=medium",
-                                       "--riscv-disable-using-constant-pool-for-large-ints"),
+                                       "--riscv-constant-pool-for-large-ints=false"),
                          destination=staging / "forward.o")
         if obj.suffix != ".o":
             raise ValueError("expected a local relocatable object")
