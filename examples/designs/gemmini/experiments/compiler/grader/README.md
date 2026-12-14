@@ -51,9 +51,13 @@ Generate the scored INT8 readout, shared-projection and convolution probes with
 `merlin design study-panel SPEC --facts FACTS --bundle CAPTURE --out ROSTER --emit-performance TIMING_DIR`.
 Set `MERLIN_STUDY_TIMING_PANEL` to `TIMING_DIR`. Merlin caches the
 PyTorch exports, exact CPU goldens and checked interfaces in that directory.
-Each family contributes a separate speedup with a 0.99× floor against the stage
-baseline. Both compilers must produce exact outputs and complete warm-call
-estimates on pinned Annotated Spike for every selected case.
+The qualified study requires at least 0.99× the baseline speed on every case,
+as well as the family speedup floor. Both compilers must produce exact outputs
+and complete warm-call estimates on pinned Annotated Spike. The candidate must
+also show the requested direct window, scaled readout, or shared scaled dispatch
+at its host call and device routine. The shared-projection tier checks measured
+weight loads. The generated roster includes padded and unpadded spatial windows
+and a projection group that crosses the accumulator capacity boundary.
 
 Use `--qualify-baseline` to prepare the six private comparison receipts for
 [the qualified study](../study-qualified.json). A receipt requires a complete

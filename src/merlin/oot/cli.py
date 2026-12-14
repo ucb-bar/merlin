@@ -398,6 +398,7 @@ def _grade_panel(args) -> int:
                              reuse_baseline=args.reuse_baseline, paired=args.paired, family=args.family,
                              require_reusable_plan=args.require_reusable_plan,
                              require_weight_reuse=args.require_weight_reuse,
+                             require_dispatch=args.require_dispatch, min_case_speedup=args.min_case_speedup,
                              baseline_timing_domain=args.baseline_timing_domain, baseline_receipt=receipt,
                              qualify_baseline=args.qualify_baseline)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
@@ -1070,6 +1071,10 @@ def register(commands) -> None:
                        help="refuse per-input fusion selections in the compiler being graded")
     fixed.add_argument("--require-weight-reuse", action="store_true",
                        help="verify weight-load reduction for a shared-projection speedup")
+    fixed.add_argument("--require-dispatch", choices=("direct_convolution", "scaled", "shared_scaled"),
+                       help="require verified lowering and device commands for this dispatch on every case")
+    fixed.add_argument("--min-case-speedup", type=float,
+                       help="require this paired speedup on every case")
     fixed.add_argument("--baseline-timing-domain", action="store_true",
                        help="score only on cases the pinned baseline timing model supports; check all outputs")
     fixed.add_argument("--panel", type=Path)

@@ -172,19 +172,27 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     for design in designs:
         found = discover(design, module, regions_only=True)
         refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
-        available = [r for r in found["regions"] if supports_region is None or supports_region(r)]
+
+        def admitted(regions):
+            for region in regions:
+                if supports_region is None or supports_region(region):
+                    yield region
+                else:
+                    refusals.append({"code": "backend_capability", "unit": design.name, "ops": region["ops"],
+                                     "sites": [site_name[i] for i in region["ops"] if i in site_name],
+                                     "mapping": region["mapping"], "parameters": region["parameters"]})
+
+        available = list(admitted(found["regions"]))
         base = [r for r in available if "retain" not in r["parameters"]]
         pairs.extend((design.name, r) for r in available if "retain" in r["parameters"])
         if plan["automatic"] is not None:
-            stacks.extend((design.name, r) for r in found.get("grouped_products", ())
-                          if supports_region is None or supports_region(r))
+            stacks.extend((design.name, r) for r in admitted(found.get("grouped_products", ())))
         for region in base:
             root = region["ops"][0]
             menus[root].setdefault(design.name, []).append(region)
         if plan["automatic"] is not None:
-            for region in found.get("direct_convolutions", ()):
-                if supports_region is None or supports_region(region):
-                    menus[region["ops"][0]].setdefault(design.name, []).append(region)
+            for region in admitted(found.get("direct_convolutions", ())):
+                menus[region["ops"][0]].setdefault(design.name, []).append(region)
     for index, site in sites.items():
         site.alternatives = [
             _summary(region, k, unit) for unit in names for k, region in enumerate(menus[index].get(unit, []))]

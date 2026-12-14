@@ -34,7 +34,7 @@ def _dense(design, report):
 
 
 def _convolutions(design, report, mapping):
-    """Keep the most frequent captured shape from each common spatial regime."""
+    """Keep captured convolution regimes and a matched unpadded spatial control."""
     geometries = Counter()
     options_by_key = {}
     for capture in report["captures"]:
@@ -48,14 +48,28 @@ def _convolutions(design, report, mapping):
                 key = canonical_sha256(options)
                 options_by_key[key] = options
                 geometries[key] += max(1, len(signature["sites"]))
+    ordered = [options_by_key[key] for key in sorted(geometries, key=lambda key: (-geometries[key], key))]
     seen = set()
-    for key in sorted(geometries, key=lambda key: (-geometries[key], key)):
-        options = options_by_key[key]
+    for options in ordered:
+        padded = _padded(options)
         spatial = prod(options["weight"][-2:]) > 1
-        regime = (spatial, any(step > 1 for step in options["stride"]))
+        regime = (spatial, any(step > 1 for step in options["stride"]), padded)
         if regime not in seen:
             seen.add(regime)
             yield options
+    for options in ordered:
+        stride = any(step > 1 for step in options["stride"])
+        regime = (True, stride, False)
+        if (regime not in seen and prod(options["weight"][-2:]) > 1 and _padded(options)
+                and all(size >= dilation * (kernel - 1) + 1 for size, dilation, kernel in
+                        zip(options["input"][-2:], options["dilation"], options["weight"][-2:], strict=True))):
+            seen.add(regime)
+            yield options | {"padding": [0, 0]}
+
+
+def _padded(options):
+    padding = options["padding"]
+    return padding == "same" if isinstance(padding, str) else any(padding)
 
 
 def emit_performance(design, report, destination):
@@ -91,6 +105,7 @@ def emit_performance(design, report, destination):
     if not dense:
         raise ValueError("the design has no supported signed INT8 scaled projection")
     families = {family: [] for family in FAMILIES}
+    minimum_groups = {}
     cases = []
 
     def capture(family, name, model, shapes, operand_bounds, *, bias=False):
@@ -119,7 +134,20 @@ def emit_performance(design, report, destination):
         shape = f"{m}x{k}x{n}"
         model = Projection(signed_bounds(output["bits"]), 0.5)
         capture("int8-readout", f"int8_{mapping}_{shape}", model, [(k, n), (m, k)], bounds[mapping])
+        spec = design.software["mappings"][mapping]
+        if "rhs" not in spec.get("retained_inputs", ()):
+            continue
         capture("shared-projection", f"shared_{mapping}_{shape}", model, [(k, n), (m, k), (m, k)], bounds[mapping])
+        storage = spec["result_storage"]
+        capacity = design.memory(storage)["bytes"] // design.tile_storage(mapping)["bytes"][storage]
+        tile_m, tile_n, tile_k = spec["tile"]
+        if capacity > 2 and (m, n, k) == (tile_m, tile_n, tile_k):
+            # Cross capacity with a tail that can still share one weight load.
+            count = capacity + 2
+            case = f"shared_{mapping}_{shape}_capacity_tail"
+            capture("shared-projection", case, model,
+                    [(k, n), *([(m, k)] * count)], bounds[mapping])
+            minimum_groups[case] = 2
     for mapping, operand_bounds in bounds.items():
         for options in _convolutions(design, report, mapping):
             flags = {key: options[key] for key in ("stride", "padding", "dilation", "groups")}
@@ -131,6 +159,7 @@ def emit_performance(design, report, destination):
         raise ValueError("a performance probe failed its interface golden")
     panel = {"schema": SCHEMA, "target": design.name, "design_sha256": design.sha256,
              "study_panel_sha256": canonical_sha256(report), "bundle_sha256": receipt["bundle_sha256"],
-             "families": {name: cases for name, cases in families.items() if cases}}
+             "families": {name: cases for name, cases in families.items() if cases},
+             "minimum_groups": minimum_groups}
     write_pretty_json(destination / "panel.json", panel)
     return panel

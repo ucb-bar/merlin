@@ -144,8 +144,13 @@ def _choices(args):
                         for row in alternative_rows}
             needs_lowering = [row for row in design_regions if site_ops.intersection(row["ops"])
                               and (tuple(row["ops"]), json.dumps(row["parameters"], sort_keys=True)) not in admitted]
+            from merlin.oot.repository.forms import DIRECT_CONVOLUTION, region_form
+
             report["requires_backend_support"] = [
-                {key: row[key] for key in ("mapping", "ops", "parameters")} for row in needs_lowering[:12]
+                {**{key: row[key] for key in ("mapping", "ops", "parameters")},
+                 "form": region_form(row),
+                 **({"schedule": DIRECT_CONVOLUTION} if DIRECT_CONVOLUTION in row["parameters"] else {})}
+                for row in needs_lowering[:12]
             ]
             report["alternatives"] = [
                 {"id": row["id"], "sites": row["sites"], "unit": row["unit"],

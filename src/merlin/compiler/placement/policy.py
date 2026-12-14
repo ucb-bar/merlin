@@ -31,6 +31,8 @@ def choose(rows, baseline, policy):
     maximum = policy.get("max_products", float("inf"))
     by_id = {row["id"]: row for row in rows}
     selected = [by_id[key] for key in baseline]
+    site_order = dict.fromkeys(site for row in selected for site in row["sites"])
+    position = {site: index for index, site in enumerate(site_order)}
     proposals = []
     for row in rows:
         parameters = row["signature"].get("parameters", {})
@@ -41,9 +43,12 @@ def choose(rows, baseline, policy):
         if mode == "retain" and row["signature"].get("reused_weight_bytes", 0) < policy.get("min_reused_weight_bytes", 0):
             continue
         if mode == "direct_convolution" or minimum <= len(row["sites"]) <= maximum:
-            proposals.append((rank[mode], -len(row["sites"]), -len(row["ops"]), row["id"], row))
+            # Anchor equal-sized regions at their first program site. A hash
+            # tie-break can choose a middle window and strand both edge tiles.
+            first = min(position[site] for site in row["sites"])
+            proposals.append((rank[mode], -len(row["sites"]), -len(row["ops"]), first, row["id"], row))
     covered = set()
-    for _, _, _, _, row in sorted(proposals):
+    for _, _, _, _, _, row in sorted(proposals):
         sites = set(row["sites"])
         if not covered.isdisjoint(sites):
             continue

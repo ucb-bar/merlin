@@ -527,6 +527,11 @@ With ``host_compilation: merlin``, the final conversion supplies
 ``host_graph(source, device_llvm)``, a standard MLIR graph with typed calls to device symbols.
 The final LLVM IR defines the device routines called by the graph. An optional
 ``emit`` can supply the device object instead. The host owns the ``forward`` entry.
+For a direct convolution, scaled readout or retained operand, use ``finalize`` to
+populate ``record["dispatch_lowerings"]``. Map each specialized dispatch's zero-based
+index in the input function's dispatch sequence to its device symbol. Include
+ordinary and bound dispatches in the indexing. Use one ``func.call`` per specialized
+dispatch with its input and output buffers in interface order.
 Use ``--through tile`` to produce only the checked virtual tile stage.
 """
 

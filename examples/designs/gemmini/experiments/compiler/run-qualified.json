@@ -24,14 +24,16 @@
         "argv": [
           "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "int8-readout",
           "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_INT8_READOUT_TIMING_BASELINE",
-          "--require-reusable-plan", "--timeout", "600", "--verdict"
+          "--require-reusable-plan", "--require-dispatch", "scaled", "--min-case-speedup", "0.99",
+          "--timeout", "600", "--verdict"
         ]
       },
       "shared-projection-speed": {
         "argv": [
           "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "shared-projection",
           "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_SHARED_PROJECTION_TIMING_BASELINE",
-          "--require-reusable-plan", "--require-weight-reuse", "--timeout", "600", "--verdict"
+          "--require-reusable-plan", "--require-dispatch", "shared_scaled", "--min-case-speedup", "0.99",
+          "--require-weight-reuse", "--timeout", "600", "--verdict"
         ]
       },
       "public-phase-speed": {
@@ -56,6 +58,8 @@
           "--qualified-baseline-env",
           "MERLIN_CONVOLUTION_TIMING_BASELINE",
           "--require-reusable-plan",
+          "--require-dispatch", "direct_convolution",
+          "--min-case-speedup", "0.99",
           "--timeout",
           "900",
           "--verdict"

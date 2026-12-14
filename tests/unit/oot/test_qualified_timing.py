@@ -6,6 +6,18 @@ from merlin.common.digest import sha256_file
 from merlin.oot.grading import panel, phase, run
 
 
+def test_case_floor_refuses_regression_even_when_the_average_improves():
+    candidate = run.RunReport("spike-timing", 0)
+    baseline = run.RunReport("spike-timing", 0)
+    candidate.results = [run.Outcome("fast", "convolution", {}, True, cycles=10),
+                         run.Outcome("slow", "convolution", {}, True, cycles=110)]
+    baseline.results = [run.Outcome(name, "convolution", {}, True, cycles=100) for name in ("fast", "slow")]
+    result = run.verdict(candidate, baseline)
+    assert result["passed"] and result["metrics"]["speedup"] > 2
+    panel._case_floor(result, ["fast", "slow"], 0.99)
+    assert not result["passed"] and "slow" in result["checks"][-1]["detail"]
+
+
 def test_qualified_timing_checks_complete_roster_and_elf_identity(tmp_path):
     catalog = tmp_path / "panel.json"
     catalog.write_text(json.dumps({"families": {"convolution": ["window", "strided"]}}))

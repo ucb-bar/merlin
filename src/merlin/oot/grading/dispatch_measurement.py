@@ -133,9 +133,19 @@ def measure(request):
         if not result.passed or not result.cycles:
             raise ValueError(result.detail)
         requested_modes = {mode for row in request["regions"] for mode in row["region"].get("parameters", {})
-                           if mode in {"retain", "direct_convolution"}}
+                           if mode in {"retain", "direct_convolution", "scale"}}
         record = json.loads((dest / "trial/compile/compile.json").read_text())
-        if ((manifest.input != IFACE or request.get("tile_reuse") or requested_modes)
+        checked_path = dest / "trial/compile/dispatch-lowering.json"
+        checked_rows = json.loads(checked_path.read_text()) if checked_path.is_file() else []
+        checked_modes = set()
+        for row in checked_rows:
+            if row["schedule"]:
+                checked_modes.add(row["schedule"])
+            if row["retained"]:
+                checked_modes.add("retain")
+            if row["scaled"]:
+                checked_modes.add("scale")
+        if ((manifest.input != IFACE or request.get("tile_reuse") or not requested_modes <= checked_modes)
                 and record.get("dispatch_trial_sha256") != request["trial_sha256"]):
             raise ValueError("driver did not acknowledge the requested selection in compile.json")
         trace = {}

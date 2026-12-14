@@ -9,6 +9,7 @@ from merlin.compiler.pipeline import lower, write
 from merlin.compiler.placement import PlacementError
 from merlin.compiler.placement.bounds import bounded_plan
 from merlin.compiler.placement.experiment import DispatchRunner, compare_choices
+from merlin.compiler.placement.policy import choose
 from merlin.compiler.placement.selection import comparisons
 from merlin.contracts import load_design
 
@@ -16,6 +17,17 @@ ROOT = Path(__file__).resolve().parents[4]
 FIXTURE = ROOT / "tests/fixtures/frontend/int8"
 DESIGN = load_design(ROOT / "examples/designs/gemmini/spec")
 PLAN = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+
+
+def test_retain_policy_anchors_ties_in_program_order_to_pack_the_capacity_tail():
+    base = [{"id": str(i), "unit": "gemmini", "sites": [str(i)], "ops": [i], "signature": {}}
+            for i in range(6)]
+    groups = [
+        {"id": key, "unit": "gemmini", "sites": [str(i) for i in indices], "ops": list(indices),
+         "signature": {"parameters": {"retain": "rhs"}}}
+        for key, indices in (("a_middle", range(1, 5)), ("b_first", range(4)), ("c_tail", range(4, 6)))
+    ]
+    assert choose([*base, *groups], [r["id"] for r in base], {"prefer": ["retain"]}) == ["b_first", "c_tail"]
 
 
 def choices(names):

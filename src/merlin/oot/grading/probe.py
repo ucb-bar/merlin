@@ -65,7 +65,7 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import COMPILE_SCHEMA
 from merlin.oot.repository.driver import check_compile_record as _check_record
 from merlin.oot.repository.driver import run_command as _run
-from merlin.oot.repository.manifest import Manifest, load
+from merlin.oot.repository.manifest import IFACE, Manifest, load
 from merlin.runtime.artifact import ABIS
 
 if TYPE_CHECKING:
@@ -343,7 +343,9 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     env = {"MERLIN_OOT_DESIGN": str(design.resolve())} if design else None
     writable = (scratch,) if scratch is not None else ()
     error = _run(command, repo, values, timeout_s, _jail(deny, write=writable) if sandbox else None, env)
-    error = error or _check_record(plan, out, through=through)
+    error = error or _check_record(plan, out, through=through,
+                                   interface_text=source.read_text() if manifest.input == IFACE and not through else None,
+                                   timeout_s=timeout_s)
     if error:
         raise RuntimeError(error)
     return json.loads((out / "compile.json").read_text())

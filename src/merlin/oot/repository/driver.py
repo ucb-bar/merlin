@@ -134,7 +134,8 @@ def _kill_child(fd: int) -> None:
         signal.pidfd_send_signal(fd, signal.SIGKILL)
 
 
-def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False) -> str:
+def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False,
+                         interface_text: str | None = None, interface_dialects=(), timeout_s=120) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
     try:
         record = json.loads((out / "compile.json").read_text())
@@ -186,6 +187,26 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         path = (out / graph).resolve()
         if Path(graph).is_absolute() or not path.is_relative_to(out.resolve()) or not path.is_file():
             return "the host graph must be inside the compile directory"
+        if interface_text is not None:
+            from xdsl.utils.exceptions import ParseError
+
+            from merlin.common.digest import sha256_text
+            from merlin.infra.processes import ToolError, run
+            from merlin.infra.toolchains import ToolNotFound
+            from merlin.oot.repository.dispatch_checks import requirements, verify
+            from merlin.runtime.artifact import llvm_tool
+
+            receipt = out / "dispatch-lowering.json"
+            receipt.unlink(missing_ok=True)
+            try:
+                needed = requirements(interface_text, dialects=interface_dialects)
+                if needed:
+                    generic = run([llvm_tool("mlir-opt"), out / stages[-1]["ir"], "--mlir-print-op-generic"],
+                                  timeout=timeout_s).output
+                    evidence = verify(needed, path.read_text(), record, generic, device_sha256=sha256_text(final))
+                    receipt.write_text(json.dumps(evidence, indent=2) + "\n")
+            except (OSError, ValueError, ParseError, ToolError, ToolNotFound, subprocess.TimeoutExpired) as exc:
+                return f"dispatch lowering: {exc}"
     elif "host_graph" in record:
         return "declare host_compilation: merlin to return a host graph"
     return check_record(hooks, record, plan) or check_artifact(record, out)

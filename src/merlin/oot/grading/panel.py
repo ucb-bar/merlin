@@ -1,6 +1,7 @@
 """Execute a pinned panel from prepared IR and independent captured outputs."""
 
 import json
+import math
 import os
 from contextlib import nullcontext
 from dataclasses import replace
@@ -141,6 +142,34 @@ def _baseline_domain(reference):
     return unsupported, missing
 
 
+def _case_floor(verdict, names, floor):
+    scores = verdict["metrics"]["speedup_by_program"]
+    current = verdict["metrics"]["cycles_by_program"]
+    baseline = verdict["metrics"]["baseline_cycles_by_program"]
+    misses = [name for name in names if name not in scores or baseline[name] < floor * current[name]]
+    verdict["passed"] &= not misses
+    verdict["checks"].append({"name": "per-case-speedup", "passed": not misses,
+                              "detail": f"{len(names) - len(misses)}/{len(names)} cases at {floor:g}x or better"
+                                        + (f". Below floor or untimed: {', '.join(misses)}" if misses else "")})
+
+
+def _require_dispatch(outcome, compiled, requirement, *, expected_groups=1):
+    path = compiled / "dispatch-lowering.json"
+    rows = json.loads(path.read_text()) if path.is_file() else []
+    predicates = {
+        "direct_convolution": lambda row: row["schedule"] == "direct_convolution",
+        "scaled": lambda row: row["scaled"],
+        "shared_scaled": lambda row: row["scaled"] and row["retained"],
+    }
+    commands = outcome.profile.get("target_commands", {})
+    computed = any(count > 0 for name, count in commands.items() if name.startswith("compute"))
+    if sum(map(predicates[requirement], rows)) < expected_groups or not computed:
+        outcome.passed = False
+        outcome.detail = f"the panel requires {expected_groups} checked {requirement} lowerings and executed device commands"
+    else:
+        outcome.profile["dispatch_lowering"] = rows
+
+
 def load_cases(panel, kind, *, dense=None, names=None, family=None):
     """Yield the exact IR, fixtures and reference outputs for each selected case."""
     record = json.loads(panel.read_text())
@@ -236,7 +265,7 @@ def _execute_baseline(job, choice, tools, timeout_s, directory, identity, *, cac
 def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False, baseline=None, names=None,
           fidelity, timeout_s, jobs, design=None, reuse_baseline=False, paired=False, strict_timing=False, family=None,
           require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False,
-          baseline_receipt=None, qualify_baseline=False):
+          baseline_receipt=None, qualify_baseline=False, require_dispatch=None, min_case_speedup=None):
     """Compile all cases through the candidate's shared plan and native backend."""
     panel = panel.resolve(strict=True)
     out = out.resolve()
@@ -257,6 +286,17 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     performance = kind == "performance"
     qualified = baseline_receipt is not None or qualify_baseline
     family = "dense" if kind == "dense" and qualified else family
+    if min_case_speedup is not None and (
+        not math.isfinite(min_case_speedup) or min_case_speedup <= 0
+        or (baseline is None and baseline_receipt is None) or baseline_timing_domain
+    ):
+        raise ValueError("a per-case speedup floor requires a positive finite value and complete paired timing")
+    if require_dispatch and (fidelity != "cycle-approx" or chain.manifest.host_compilation != "merlin"):
+        raise ValueError("required dispatches need shared host compilation and cycle-approx command evidence")
+    minimum_groups = record.get("minimum_groups", {}) if performance else {}
+    if (not isinstance(minimum_groups, dict) or any(type(count) is not int or count < 1
+                                                   for count in minimum_groups.values())):
+        raise ValueError("minimum_groups must give a positive dispatch count for each named case")
     if qualify_baseline and (kind not in ("dense", "performance") or names or baseline is not None or baseline_receipt is not None):
         raise ValueError("baseline qualification measures one complete performance family")
     if performance and ((baseline is None and baseline_receipt is None and not qualify_baseline) or not family):
@@ -408,6 +448,9 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 placement = dest / "compile/input.placement.json"
                 if not placement.is_file() or not json.loads(placement.read_text())["dispatches"]:
                     result.passed, result.detail = False, "the panel requires a device dispatch"
+            if result.passed and require_dispatch and candidate == repo:
+                _require_dispatch(result, dest / "compile", require_dispatch,
+                                  expected_groups=minimum_groups.get(name, 1))
             if result.passed and require_weight_reuse:
                 from merlin.compiler.normalize import WeightLayout, bind_layouts
                 from merlin.oot.grading.dispatch_measurement import count_weight_commands, shared_weight_argument
@@ -475,6 +518,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             replay["measurement_sha256"] = session.fingerprint
             measurement.write(out / "paper-coverage.json", replay)
             verdict = run.verdict(candidate, reference, gate=True)
+            if min_case_speedup is not None:
+                _case_floor(verdict, [name for name, *_ in cases], min_case_speedup)
             verdict["metrics"]["paired_count"] = replay["paired"]
             verdict["metrics"][measurement.PENDING_METRIC] = any(
                 measurement.retryable(row) for report in (reference, candidate) for row in report.results
@@ -522,6 +567,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                                              "Weight loads held steady. No reuse speedup credited." if evidence else
                                              "Weight-load counts increased or command evidence is missing.")})
         verdict["passed"] = verdict["passed"] and evidence
+    if min_case_speedup is not None:
+        _case_floor(verdict, [name for name, *_ in cases], min_case_speedup)
     if strict_timing and not performance:
         timed = {row.program for row in candidate.results if row.passed and _positive_cycles(row)}
         if untimed := sorted({name for name, *_ in cases} - timed):
