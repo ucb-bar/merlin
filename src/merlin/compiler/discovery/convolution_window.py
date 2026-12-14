@@ -5,11 +5,11 @@ from math import prod
 
 from xdsl.dialects import tensor
 from xdsl.dialects.linalg.ops import GenericOp, TransposeOp
-from xdsl.ir.affine import AffineExpr, AffineMap
 from xdsl.ir import SSAValue
+from xdsl.ir.affine import AffineExpr, AffineMap
 
-from merlin.compiler.frontend import ir
 from merlin.compiler.discovery.padded_dot import has_raw_readout
+from merlin.compiler.frontend import ir
 from merlin.compiler.semantic.convolution import Window2D
 
 
@@ -85,23 +85,21 @@ def direct_regions(design, ops, regions):
     from merlin.contracts.numerics.readout import SCALED
 
     position = {op: i for i, op in enumerate(ops)}
+    storage = {}
     for region in regions:
-        if not has_raw_readout(design, region["mapping"]):
-            continue
-        mapping = design.software["mappings"][region["mapping"]]
-        dim = mapping["tile"][0]
-        if (mapping["tile"] != [dim] * 3 or mapping["transpose_weights"]
-                or design.memory(mapping["operand_storage"])["rows"] < 2 * dim
-                or design.memory(mapping["result_storage"])["rows"] < dim):
-            continue
         if len(region["ops"]) != 1 or region["parameters"]:
             continue
         root = ops[region["ops"][0]]
         if conv := match(*root.inputs, root.results[0]):
+            mapping = region["mapping"]
+            if mapping not in storage:
+                storage[mapping] = has_raw_readout(design, mapping) and design.tile_storage(mapping)["fits"]
+            if not storage[mapping]:
+                continue
             geometry = {**asdict(conv.window), "filters": conv.filters}
             parameters = {"direct_convolution": geometry}
             yield {**region, "parameters": parameters}
-            bindings = design.software["readout_bindings"][region["mapping"]]
+            bindings = design.software["readout_bindings"][mapping]
             preload = next((entry["bias_preload"] for entry in bindings.values() if "bias_preload" in entry), None)
             if preload is None or (fused := epilogue(conv, root.results[0])) is None:
                 continue

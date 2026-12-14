@@ -56,19 +56,7 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
         if name == PREFIX + "matmul":
             result = matmul(*args)
         elif name == PREFIX + "conv2d":
-            from merlin.compiler.interface.window import decode
-
-            convolution = decode(inner)
-            image, weights, *bias = args
-            if convolution.image_permutation is not None:
-                image = image.transpose(convolution.image_permutation)
-            if convolution.weight_permutation is not None:
-                weights = weights.transpose(convolution.weight_permutation)
-            result = _conv2d(image, weights, convolution.window, convolution.filters)
-            if bias:
-                result = _wrap_i32(result.astype(np.int64) + bias[0])
-            if convolution.transpose_output:
-                result = np.ascontiguousarray(result.T)
+            result = _conv2d(inner, *args)
         elif name == PREFIX + "commit":
             epilogue = [a.data for a in inner.attributes["epilogue"].data]
             scale = inner.attributes["scale"].value.data if "scale" in inner.attributes else None
@@ -81,13 +69,33 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
     raise ValueError("a dispatch body ends with merlin_iface.yield")
 
 
-def _conv2d(image, weights, window, filters):
-    batch, _, _, channels = window.input_shape
-    kh, kw = window.kernel
-    oh, ow = window.output_spatial
-    sh, sw = window.stride
-    dh, dw = window.dilation
-    top, left, bottom, right = window.padding
+def _conv2d(op, image, weights, bias=None):
+    """Evaluate the published convolution contract directly from arrays and attributes."""
+    attrs = op.attributes
+
+    def integers(name):
+        return tuple(attrs[name].get_values())
+
+    if "image_permutation" in attrs:
+        image = image.transpose(integers("image_permutation"))
+    if "weight_permutation" in attrs:
+        weights = weights.transpose(integers("weight_permutation"))
+    batch, height, width, channels = image.shape
+    kh, kw = integers("kernel")
+    sh, sw = integers("stride")
+    dh, dw = integers("dilation")
+    top, left, bottom, right = integers("padding")
+    if min(kh, kw, sh, sw, dh, dw) < 1 or min(top, left, bottom, right) < 0:
+        raise ValueError("invalid convolution geometry")
+    oh = (height + top + bottom - dh * (kh - 1) - 1) // sh + 1
+    ow = (width + left + right - dw * (kw - 1) - 1) // sw + 1
+    filters = weights.shape[-1]
+    if min(batch, channels, filters, oh, ow) < 1 or weights.shape[:-1] not in ((kh * kw * channels,), (kh, kw, channels)):
+        raise ValueError("convolution arrays do not match the declared window")
+    if image.dtype != np.int8 or weights.dtype != np.int8 or (
+        bias is not None and (bias.dtype != np.int32 or bias.shape != (filters,))
+    ):
+        raise ValueError("convolution expects signed byte operands and optional i32 bias per filter")
     padded = np.pad(image, ((0, 0), (top, bottom), (left, right), (0, 0))).astype(np.int64)
     weights = weights.reshape(kh, kw, channels, filters).astype(np.int64)
     total = np.zeros((batch, oh, ow, filters), dtype=np.int64)
@@ -95,7 +103,17 @@ def _conv2d(image, weights, window, filters):
         for x in range(kw):
             iy, ix = y * dh, x * dw
             total += padded[:, iy:iy + oh * sh:sh, ix:ix + ow * sw:sw, :] @ weights[y, x]
-    return _wrap_i32(total.reshape(-1, filters))
+    if bias is not None:
+        total += bias
+    result = _wrap_i32(total.reshape(-1, filters))
+    layout = attrs["output_layout"].data
+    if layout == "filters_positions":
+        result = np.ascontiguousarray(result.T)
+    elif layout != "positions_filters":
+        raise ValueError("unknown convolution result layout")
+    if result.shape != op.results[0].type.get_shape():
+        raise ValueError("convolution result does not match the declared shape")
+    return result
 
 
 __all__ = ["commit", "evaluate_dispatch", "matmul"]
