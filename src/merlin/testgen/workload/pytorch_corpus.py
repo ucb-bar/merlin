@@ -17,6 +17,7 @@ from merlin.common import cache
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.frontend import prepare
 from merlin.compiler.pipeline import lower, write
+from merlin.testgen.workload.aten_source import load_declaration, write_declaration
 from merlin.verification.numerical import FloatPolicy, verify_program
 
 
@@ -29,17 +30,7 @@ def _run_export(name, folder, export, tensors, expected):
     from m2m.api import convert
     from m2m.bundle import portable_tensor
 
-    with torch.no_grad():
-        result = export.module()(*tensors)
-    outputs = torch.utils._pytree.tree_leaves(result)
-    if len(outputs) != len(expected):
-        raise ValueError(f"{name}: PyTorch returned a different number of tensors")
-    for actual, wanted in zip(outputs, expected, strict=True):
-        # Compare the stored words for low-precision values, including the sign of zero.
-        if actual.dtype in (torch.float8_e4m3fn, torch.bfloat16):
-            word = torch.uint8 if actual.dtype == torch.float8_e4m3fn else torch.uint16
-            actual = actual.contiguous().view(word)
-        np.testing.assert_array_equal(actual.numpy(), wanted, strict=True)
+    outputs = _checked_outputs(export.module(), tensors, expected)
     converted = convert(export, tensors)
     converted.module.verify()
     if converted.opaque_calls:
@@ -48,6 +39,22 @@ def _run_export(name, folder, export, tensors, expected):
     if prior.is_file() and converted.mlir_text != prior.read_text():
         raise ValueError(f"{name}: model2MLIR replay differs from saved MLIR")
     return converted, [portable_tensor(output) for output in outputs]
+
+
+def _checked_outputs(module, arguments, expected, *, bit_exact=False):
+    import torch
+
+    with torch.no_grad():
+        outputs = torch.utils._pytree.tree_leaves(module(*arguments))
+    words = {torch.float8_e4m3fn: torch.uint8, torch.float8_e5m2: torch.uint8, torch.bfloat16: torch.uint16}
+    for actual, wanted in zip(outputs, expected, strict=True):
+        if actual.dtype in words:
+            actual = actual.contiguous().view(words[actual.dtype])
+        observed = actual.numpy()
+        np.testing.assert_array_equal(observed, wanted, strict=True)
+        if bit_exact and observed.tobytes() != wanted.tobytes():
+            raise ValueError("PyTorch declaration differs from the stored golden words")
+    return outputs
 
 
 def package_cases(design, destination, cases, *, elements=frozenset(),
@@ -97,6 +104,15 @@ def package_cases(design, destination, cases, *, elements=frozenset(),
         pytorch = program_dir / "program.pt2"
         cache.link(folder / "program.pt2", pytorch)
         entry["files"][pytorch.name] = {"sha256": sha256_file(pytorch), "bytes": pytorch.stat().st_size}
+        declaration = program_dir / "program.py"
+        if (source := folder / declaration.name).is_file():
+            cache.place(source, declaration)
+        else:
+            write_declaration(export, declaration, required=False)
+        if declaration.is_file():
+            arguments = tuple(arg.value for arg in converted.arguments)
+            _checked_outputs(load_declaration(declaration), arguments, expected, bit_exact=True)
+            entry["files"][declaration.name] = {"sha256": sha256_file(declaration), "bytes": declaration.stat().st_size}
         programs.append({
             "name": name, "dir": f"programs/{name}", **entry,
             "census": census(converted.module),

@@ -91,6 +91,9 @@ def _probe(op, shape, batched, folder):
 
     folder.mkdir(parents=True)
     torch.export.save(exported, folder / "program.pt2")
+    from merlin.testgen.workload.aten_source import write_declaration
+
+    write_declaration(exported, folder / "program.py")
     (folder / "program.mlir").write_text(compiled.mlir_text)
     return {"status": "checked", "ssa_operation": index, "aten_site": site["site"]}, (args, [expected])
 

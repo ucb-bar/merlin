@@ -1,4 +1,4 @@
-"""Discover ATen calls from the design with no public case roster or operator list."""
+"""Discover ATen calls without using the application's case roster."""
 
 import json
 from copy import deepcopy
@@ -25,6 +25,11 @@ def test_registry_search_and_design_obligations(tmp_path):
     assert mapping["obligations"] and all(
         o["status"] == "satisfied" for o in mapping["obligations"]
     )
+    tails = {o["geometry"]: report["cases"][o["case"]]["shape_mkn"]
+             for o in mapping["obligations"] if o["form"] == "raw"}
+    assert tails["m_tail"] == (17, 16, 16)
+    assert tails["k_tail"] == (16, 18, 16)
+    assert tails["n_tail"] == (16, 16, 19)
     assert set(mapping["unbound_readouts"]) == {"requant_half_up", "shift_rne"}
     (floor,) = [o for o in mapping["obligations"] if o["form"] == "floor"]
     case = report["cases"][floor["case"]]
@@ -38,6 +43,19 @@ def test_registry_search_and_design_obligations(tmp_path):
     )
     assert raw_case["source"] == "registry" and raw_case["mlir_exact"]
     assert (out / raw_case["directory"] / "program.pt2").is_file()
+    family_cases = {c["overload"]: c for c in report["cases"] if c.get("source") == "operator_family"}
+    for overload in ("aten.baddbmm.default", "aten.conv2d.default", "aten.conv2d.padding",
+                     "aten.convolution.default", "aten.linalg_multi_dot.default"):
+        row = family_cases[overload]
+        assert row["interface_exact"] and row["interface"]["dispatches"] == {design.name: 1}
+        assert (out / row["directory"] / "interface.mlir").is_file()
+        assert overload in report["matched_overloads"]
+    assert family_cases["aten.conv2d.default"]["interface"]["host_ops"] > 0
+    assert family_cases["aten.linalg_multi_dot.default"]["interface"]["host_ops"] == 0
+    assert family_cases["aten.dot.default"]["interface_exact"]
+    assert family_cases["aten.dot.default"]["interface"]["dispatches"] == {}
+    assert family_cases["aten.einsum.default"]["status"] == "frontend_refused"
+    assert "C09" in family_cases["aten.einsum.default"]["reason"]
     assert (
         json.loads((out / "support.json").read_text())["design_sha256"] == design.sha256
     )
@@ -48,3 +66,48 @@ def test_registry_search_and_design_obligations(tmp_path):
     without_readouts.software.pop("readout_bindings")
     (gap,) = generate_support(without_readouts, tmp_path / "gap")["mappings"]
     assert gap["status"] == "no_generator_for_mapping" and not gap["obligations"]
+
+
+def test_published_aten_source_and_cache_are_bound_to_the_same_export(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("m2m.api")
+    from merlin.common.digest import write_pretty_json
+    from merlin.oot.repository.aten_witnesses import publish_aten
+    from merlin.testgen.workload.aten_source import load_declaration, write_declaration
+    from merlin.testgen.workload.index import index_cases
+    from merlin.testgen.workload.pytorch_corpus import package_cases
+
+    class Matmul(torch.nn.Module):
+        def forward(self, lhs, rhs):
+            return torch.ops.aten._int_mm.default(lhs, rhs)
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    source = tmp_path / "source"
+    source.mkdir()
+    model = Matmul()
+    inputs = (torch.ones((2, 16), dtype=torch.int8), torch.ones((16, 8), dtype=torch.int8))
+    golden = model(*inputs)
+    export = torch.export.export(model, inputs)
+    torch.export.save(export, source / "program.pt2")
+    write_declaration(export, source / "program.py")
+
+    destination = tmp_path / "numerical/registry"
+    package_cases(design, destination, [("matmul", source, inputs, [golden.numpy()])])
+    pair = (destination / "bundle/bundle.json", destination / "lowered/lowering.json")
+    (row,) = index_cases(tmp_path, [pair])
+    repository = tmp_path / "oot/gemmini"
+    publish_aten(tmp_path, repository, design.name, [row])
+    directory = repository / "tests/aten"
+    (case,) = json.loads((directory / "index.json").read_text())["cases"]
+    declaration = (directory / case["pytorch_source"]).resolve()
+    interface = (directory / case["interface"]).resolve()
+    assert declaration.is_relative_to(directory)
+    assert interface == tmp_path / row["interface"]
+    assert torch.equal(load_declaration(declaration)(*inputs)[0], golden)
+
+    receipt = tmp_path / row["lowering"]
+    record = json.loads(receipt.read_text())
+    record["source"]["program.pt2"] = "0" * 64
+    write_pretty_json(receipt, record)
+    with pytest.raises(ValueError, match="was not verified against its captured PyTorch case"):
+        list(index_cases(tmp_path, [pair]))

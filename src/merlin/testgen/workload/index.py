@@ -45,6 +45,19 @@ def index_cases(out, packages):
             files = {"pytorch": directory / export, "golden": directory / golden, "interface": interface}
             digests = {label: program["files"][files[label].name]["sha256"]
                        for label in ("pytorch", "golden")}
+            source = "program.py"
+            if source in program["files"]:
+                # Pin the frontend input and export explicitly. A matching output on a
+                # sample cannot establish that an unrelated interface came from this case.
+                files.update(pytorch_source=directory / source, model=directory / "model.mlir",
+                             lowering=interface.with_name("lowering.json"))
+                receipt = json.loads(files["lowering"].read_text())
+                captured = {key: program["files"][key]["sha256"] for key in (source, export, "model.mlir")}
+                if (receipt.get("source") != captured or receipt["interface"]["sha256"] != lowered["interface"]["sha256"]
+                        or receipt["program"] != name or not receipt["check"]["final"]["ok"]):
+                    raise ValueError(f"{interface} was not verified against its captured PyTorch case")
+                digests.update(pytorch_source=captured[source], model=captured["model.mlir"],
+                               lowering=sha256_file(files["lowering"]))
             digests["interface"] = lowered["interface"]["sha256"]
             for label in digests:
                 verify_pin(files[label], digests[label])

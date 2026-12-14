@@ -1,0 +1,138 @@
+import pytest
+
+from merlin.testgen.workload.study_dataflow import attention_chains
+from merlin.testgen.workload.study_geometry import attention_candidates, landmarks, matmul_geometry, operand_obligation, shape_probes
+from merlin.testgen.workload.study_operators import attention_products, compact_geometry, convolution_options
+from merlin.testgen.workload.study_panel import _cover, _shapes
+from merlin.testgen.workload.study_precision import choose_schedules
+
+
+def test_boundary_candidates_use_padded_extents_and_buffer_occupancy():
+    shapes = {label: shape for shape, label in _shapes((16, 64, 32), (16, 16, 16), 8192, 1024)}
+    assert shapes["tile:k:above"] == (16, 17, 32)
+    assert shapes["operand:1:k:at"] == (16, 160, 32)
+    assert shapes["operand:1:k:above"] == (16, 161, 32)
+    assert shapes["operand:2:k:at"] == (16, 80, 32)
+    assert shapes["result:n:below"] == (16, 64, 63)
+    assert shapes["result:n:above"] == (16, 64, 65)
+    # A smaller memory changes the roster without a target-specific threshold.
+    smaller = {label: shape for shape, label in _shapes((16, 64, 32), (16, 16, 16), 4096, 1024)}
+    assert smaller["operand:1:k:at"] == shapes["operand:2:k:at"]
+
+
+def test_panel_reports_uncovered_obligations_and_removes_redundant_choices():
+    candidates = {
+        "cheap": {"covers": {"tail"}, "cost": 1},
+        "combined": {"covers": {"tail", "spill"}, "cost": 3},
+        "expensive": {"covers": {"spill"}, "cost": 8},
+    }
+    assert _cover(candidates, {"tail", "spill", "missing"}) == {
+        "selected": ["combined"], "uncovered": ["missing"],
+    }
+
+
+def test_captured_options_bind_schema_defaults_and_preserve_groups():
+    pytest.importorskip("torch")
+    signature = {"overload": "aten.conv2d.default",
+                 "args": [{"shape": ["3", "24", "32", "27"]}, {"shape": ["48", "8", "3", "2"]}, "None"],
+                 "kwargs": {"stride": ["2", "1"], "groups": "3", "dilation": ["2", "1"]}}
+    options = convolution_options(signature)
+    assert options["padding"] == [0, 0]
+    assert options["bias"] is None
+    assert compact_geometry(options, (16, 24, 15)) == [[2, 12, 7, 3], [15, 4, 3, 2]]
+
+
+def test_attention_products_keep_prefill_decode_and_gqa_dimensions_distinct():
+    signature = {"overload": "aten.scaled_dot_product_attention.default",
+                 "args": [{"shape": [1, 8, 1, 64]}, {"shape": [1, 2, 512, 64]}, {"shape": [1, 2, 512, 32]}]}
+    assert attention_products(signature) == {
+        "qk_mkn": [1, 64, 512], "pv_mkn": [1, 512, 32], "batch_q": [1, 8], "batch_k": [1, 2], "batch_v": [1, 2],
+    }
+
+
+def test_full_operand_inventory_tracks_broadcast_output_and_absent_rules():
+    def port(shape, stride):
+        return {"shape": shape, "stride": stride, "dtype": "torch.float32", "layout": "torch.strided"}
+
+    call = {"overload": "aten.add.Tensor", "args": [port([2, 1, 4], [4, 4, 1]), port([3, 4], [0, 1])],
+            "kwargs": {}, "result": port([2, 3, 4], [12, 4, 1])}
+    row = operand_obligation("site", call)
+    assert [p["port"] for p in row["ports"]] == ["args[0]", "args[1]", "result"]
+    assert row["ports"][1]["axes"][0]["broadcast_stride"]
+    assert row["shape_relation"]["input_axes"] == [[0, 1, 2], [1, 2]]
+    assert operand_obligation("site", {**call, "overload": "aten.index.Tensor"})["shape_inference_blocker"]
+    assert matmul_geometry([3], [2, 3, 7]) == {"mkn": [1, 3, 7], "batch": (2,), "result": (2, 7)}
+    assert matmul_geometry([0, 1, 3], [1, 3, 4])["result"] == (0, 1, 4)
+
+
+def test_aten_shape_audit_replays_wrapped_scalars_views_and_multiple_results():
+    pytest.importorskip("torch")
+    describe = pytest.importorskip("m2m.coverage").signature
+    from merlin.testgen.workload.shape_contracts import shape_contract
+
+    def call(op, *args):
+        return {"overload": str(op), "args": describe(args), "kwargs": {}, "result": describe(op(*args))}
+
+    import torch
+
+    source = torch.ones(5, 3).t()
+    for signature in (call(torch.ops.aten.split.Tensor, source, 2, -1),
+                      call(torch.ops.aten.mul.Tensor, source, 0.125)):
+        result = shape_contract(signature)
+        assert result["status"] == "matched" and result["stride_matches"]
+    assert shape_contract(call(torch.ops.aten.split.Tensor, source, 2, -1))["result_ports"][2]["shape"] == ["3", "1"]
+    signature = call(torch.ops.aten.index.Tensor, source, [source.bool()])
+    signature["result"]["shape"] = ["u7"]
+    result = shape_contract(signature)
+    assert result["status"] == "matched" and result["shape_depends_on_data"]
+    assert result["symbol_ranges"] == {"u0": ["0", "15"]}
+
+
+def test_mapping_geometry_drives_every_axis_and_joint_narrow_cases():
+    tile = (8, 32, 16)
+    probes = {tag: shape for shape, tag in shape_probes((128, 256, 512), tile)}
+    assert landmarks(8) == (1, 2, 4, 7, 8, 9, 15, 16, 17)
+    assert probes["axis:k:33"] == (128, 33, 512)
+    assert probes["joint:mn:last"] == (7, 256, 15)
+    assert probes["joint:mkn:first"] == (1, 1, 1)
+
+
+def test_schedule_rank_needs_exact_timing_on_the_same_engine():
+    def run(engine, cycles, passed=True):
+        return {"engine": engine, "timed_cycles": cycles, "passed": passed}
+
+    case = {"name": "example", "shape_mkn": [1, 64, 17], "arms": {
+        "stream": {"runs": [run("approx", 120), run("rtl", 80)]},
+        "retain": {"runs": [run("approx", 100), run("rtl", 90)]},
+        "unsafe": {"runs": [run("approx", 1, passed=False)]},
+    }}
+    approx, = choose_schedules([case], engine="approx", baseline="stream")
+    rtl, = choose_schedules([case], engine="rtl", baseline="stream")
+    assert approx["best_checked"] == ["retain"] and approx["baseline_regret"] == pytest.approx(0.2)
+    assert rtl["best_checked"] == ["stream"] and rtl["baseline_regret"] == 0
+    assert rtl["unchecked_arms"] == ["unsafe"]
+
+
+def test_attention_context_sweep_resizes_keys_values_and_mask_together():
+    product = {"mkn": [1, 64, 512], "value_width": 32, "batch_q": [1, 8], "batch_k": [1, 2], "batch_v": [1, 2],
+               "mask": [1, 1, 1, 512]}
+    case = next(row for row in attention_candidates(product, (16, 32, 16)) if row["axis"] == "context" and row["extent"] == 17)
+    assert (case["q"], case["k"], case["v"], case["mask"]) == ([1, 8, 1, 64], [1, 2, 17, 64], [1, 2, 17, 32], [1, 1, 1, 17])
+    assert case["qk_mkn"] == [1, 64, 17] and case["pv_mkn"] == [1, 17, 32]
+
+
+def test_decomposed_attention_requires_a_softmax_dependency():
+    def node(op, args, output):
+        def value(name):
+            return {"as_tensor": {"name": name}}
+
+        return {"target": f"torch.ops.aten.{op}", "inputs": [value(name) for name in args], "outputs": [value(output)]}
+
+    score = node("bmm.default", ["q", "key_t"], "score")
+    normalize = node("softmax.int", ["score"], "prob")
+    mix = node("bmm.default", ["prob", "value"], "mix")
+    sites = [{"site": "score", "args": [{"shape": [8, 2, 16]}, {"shape": [8, 16, 64]}]},
+             {"site": "mix", "args": [{"shape": [8, 2, 64]}, {"shape": [8, 64, 32]}]}]
+    chain, = attention_chains([score, normalize, mix], sites)
+    assert chain["mkn"] == [2, 16, 64] and chain["value_width"] == 32
+    assert not attention_chains([score, node("relu.default", ["score"], "prob"), mix], sites)

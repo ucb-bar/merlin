@@ -14,7 +14,7 @@ from pathlib import Path
 from merlin.api import load_bundle
 from merlin.common import cache
 from merlin.common.digest import sha256_file, write_pretty_json
-from merlin.common.paths import repo_root
+from merlin.common.paths import module_source_path, repo_root
 from merlin.contracts import load_design
 from merlin.oot.grading.sections import survey
 from merlin.testgen.support import generate_support
@@ -55,10 +55,7 @@ def _registry(design, destination):
         "obligations": dict(Counter(
             item["status"] for mapping in report["mappings"] for item in mapping["obligations"]
         )),
-        "matched_overloads": sorted({
-            row["overload"] for row in report["cases"]
-            if row.get("source") == "registry" and row.get("regions")
-        }),
+        "matched_overloads": report["matched_overloads"],
     })
     return report, results
 
@@ -109,7 +106,7 @@ def _selection(selection):
     development = config["development"]
     if development not in designs or any(key != design.name for key, design in designs.items()):
         raise ValueError("corpus design keys must match the selected specifications")
-    fixtures = (selection.parent / config["fixtures"]).resolve(strict=True)
+    fixtures = (selection.parent / config["fixtures"]).resolve(strict=True) if "fixtures" in config else None
     examples = {}
     for target, options in config.get("examples", {}).items():
         design = designs[target]
@@ -120,8 +117,15 @@ def _selection(selection):
                 raise ValueError(f"{target} selects unknown or duplicate {field}: {names}")
             return [declared[name] for name in names]
 
+        module, separator, function = options["build"].partition(":")
+        if separator:
+            if not function.isidentifier() or not all(part.isidentifier() for part in module.split(".")):
+                raise ValueError(f"{target} build must name a Python module and function (module:function)")
+        elif fixtures is None or not module.isidentifier():
+            raise ValueError(f"{target} build must use module:function or name a function in fixtures")
         examples[target] = {
-            "build": options["build"],
+            "build_module": module if separator else None,
+            "build_function": function if separator else module,
             "matrix": select("matmuls", "name", (options["matrix"],))[0] if "matrix" in options else None,
             "workloads": select("workloads", "id", options.get("workloads", ())),
             "requires_mxq": options.get("requires_mxq", False),
@@ -139,12 +143,18 @@ def _build(destination, designs, development, examples, fixtures, incoming, mxq,
     }
     evidence = {(development, declared_capture(designs[development], load_bundle(incoming))["id"]):
                 destination / "application"}
-    source = spec_from_file_location("_merlin_corpus_fixtures", fixtures)
-    module = module_from_spec(source)
-    source.loader.exec_module(module)
+    fixture_module = None
     for target, settings in examples.items():
         directory = destination / target
-        generate = getattr(module, settings["build"])
+        if name := settings["build_module"]:
+            module = import_module(name)
+        else:
+            if fixture_module is None:
+                source = spec_from_file_location("_merlin_corpus_fixtures", fixtures)
+                fixture_module = module_from_spec(source)
+                source.loader.exec_module(fixture_module)
+            module = fixture_module
+        generate = getattr(module, settings["build_function"])
         body[target] = generate(designs[target], directory, matrix=settings["matrix"],
                                 workloads=settings["workloads"], mxq=mxq)
         for name in body[target]["applications"]:
@@ -191,6 +201,9 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
     extra_captures = _resolve_captures(designs, captures)
     if any((development, workload["id"]) in row["targets"] for row in extra_captures.values()):
         raise ValueError("the development capture is already supplied as the parent bundle")
+    generator_paths = [Path(__file__), REPLAY_SOURCE]
+    if fixtures is not None:
+        generator_paths.append(fixtures)
     identity = {
         "selection": sha256_file(selection),
         "designs": {name: design.sha256 for name, design in designs.items()},
@@ -203,7 +216,7 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
         ],
         "packages": {name: version(name) for name in SOFTWARE},
         "cpu_capability": torch.backends.cpu.get_cpu_capability().lower(),
-        "generators": {path.name: sha256_file(path) for path in (Path(__file__), REPLAY_SOURCE, fixtures)},
+        "generators": {path.name: sha256_file(path) for path in generator_paths},
         "merlin": source_digest(ROOT / "src/merlin"),
         "model2mlir": source_digest(Path(m2m.__file__).resolve().parent),
     }
@@ -215,10 +228,9 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
         mxquant_source.MXQuantSource.read(mxq)
         identity["mxq_revision"] = mxquant_source.REVISION
         identity["mx_backend"] = source_digest(Path(merlin_operands.__file__).parent)
-    identity["example_sources"] = {
-        module: sha256_file(Path(import_module(module).__file__))
-        for settings in examples.values() for module in settings["source_modules"]
-    }
+    example_modules = {module for settings in examples.values() for module in settings["source_modules"]}
+    example_modules.update(settings["build_module"] for settings in examples.values() if settings["build_module"])
+    identity["example_sources"] = {module: sha256_file(module_source_path(module)) for module in sorted(example_modules)}
     entry = cache.memo("tests", "testgen-workload-corpus", identity, lambda folder: _build(
         folder, designs, development, examples, fixtures, incoming, mxq, source_exports, extra_captures))
     cache.materialize(entry, destination)

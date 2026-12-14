@@ -11,9 +11,31 @@ from .io import load_design
 
 
 def register(subparsers):
-    from merlin.testgen.workload import contraction_case, corpus
+    from merlin.testgen.workload import contraction_case, corpus, functional_gate, study_panel, study_quantization, study_readiness
 
     corpus.configure(subparsers.add_parser("corpus", help="prepare a declared PyTorch test corpus"))
+    panel = subparsers.add_parser("study-panel", help="derive application and hardware boundary test cases")
+    study_panel.configure(panel)
+    panel.set_defaults(func=_checked(study_panel.run))
+    readiness = subparsers.add_parser("study-readiness", help="audit generated dialect, application and test evidence")
+    study_readiness.configure(readiness)
+    readiness.set_defaults(func=_checked(study_readiness.run))
+    numerics = subparsers.add_parser("study-quantization", help="materialize a study panel's frontend numerical probes")
+    study_quantization.configure(numerics)
+    numerics.set_defaults(func=_checked(study_quantization.run))
+    gate = subparsers.add_parser("functional-gate", help="select and replay per-change functional witnesses")
+    functional_gate.configure(gate)
+    gate.set_defaults(func=_checked(functional_gate.run))
+    performance = subparsers.add_parser("performance-gate", help="select measured cases for a faster tuning gate")
+    performance.add_argument("--panel", required=True, type=Path)
+    performance.add_argument("--schedule-results", required=True, type=Path)
+    performance.add_argument("--engine", required=True)
+    performance.add_argument("--baseline", required=True)
+    performance.add_argument("--confirm-engine", action="append", default=[])
+    performance.add_argument("--holdout-panel", type=Path)
+    performance.add_argument("--holdout-results", type=Path)
+    performance.add_argument("--out", required=True, type=Path)
+    performance.set_defaults(func=_checked(_performance_gate))
     contraction_case.configure(subparsers.add_parser(
         "contraction-case", help="capture and verify shared-weight panels from an application"))
     dispatch = subparsers.add_parser("dispatch", help="enumerate dispatch partitions, boundaries and host operations")
@@ -110,6 +132,15 @@ def register(subparsers):
     candidates.add_argument("--lean-project", type=Path, help="kernel-check the emitted certificates")
     candidates.add_argument("--lake", default="lake")
     candidates.set_defaults(func=_checked(_candidates))
+    prefix = subparsers.add_parser("prove-prefix", help="check reuse of a signed dot proof for smaller K")
+    prefix.add_argument("spec", type=Path)
+    prefix.add_argument("--mapping", required=True)
+    prefix.add_argument("--smaller-k", required=True, type=int)
+    prefix.add_argument("--larger-k", required=True, type=int)
+    prefix.add_argument("--out", required=True, type=Path)
+    prefix.add_argument("--lean-project", required=True, type=Path)
+    prefix.add_argument("--lake", default="lake")
+    prefix.set_defaults(func=_checked(_prove_prefix))
     recipe = subparsers.add_parser("recipe", help="derive a quantizer from the selected arithmetic and readout")
     recipe.add_argument("spec", type=Path)
     recipe.add_argument("--mapping", required=True)
@@ -169,6 +200,42 @@ def _checked(callback):
             print(f"design: {error}", file=sys.stderr)
             return 2
     return call
+
+
+def _prove_prefix(args):
+    from merlin.compiler.discovery.dispatch_proof import prefix_certificate
+    from merlin.common.digest import write_pretty_json
+    from merlin.testgen.capsules.proofs import ProofStore
+
+    design = load_design(args.spec)
+    if args.mapping not in design.software["mappings"]:
+        raise ValueError(f"unknown mapping {args.mapping!r}")
+    proof = prefix_certificate(design, args.mapping, smaller_k=args.smaller_k, larger_k=args.larger_k)
+    args.out.mkdir(parents=True, exist_ok=False)
+    store = ProofStore(args.out, args.lean_project, args.lake)
+    digest = store.add(proof)
+    write_pretty_json(args.out / "prefix-proof.json", {
+        "schema": "merlin.signed_prefix_proof.v1", "design_sha256": design.sha256, "mapping": args.mapping,
+        "smaller_k": args.smaller_k, "larger_k": args.larger_k, "property": "signed_reduction_no_wrap",
+        "proof": store.records[digest],
+    })
+
+
+def _performance_gate(args):
+    from merlin.common.digest import write_pretty_json
+    from merlin.testgen.workload.study_performance import performance_gate
+
+    def read(path):
+        return json.loads(path.read_text())
+
+    holdout = None
+    if args.holdout_panel or args.holdout_results:
+        if not (args.holdout_panel and args.holdout_results):
+            raise ValueError("held-out evaluation needs both --holdout-panel and --holdout-results")
+        holdout = {"panel": read(args.holdout_panel), "receipt": read(args.holdout_results)}
+    gate = performance_gate(read(args.panel), read(args.schedule_results), engine=args.engine,
+                            baseline=args.baseline, confirmations=tuple(args.confirm_engine), holdout=holdout)
+    write_pretty_json(args.out, gate, mkdir=True)
 
 
 def _dispatch(args):

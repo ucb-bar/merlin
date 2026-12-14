@@ -9,7 +9,6 @@ from pathlib import Path
 
 import numpy as np
 
-from merlin.common.cache import tree_digest
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.interface.tiles import reference_recipe
 from merlin.contracts import load_design
@@ -63,7 +62,7 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     cpu_reference = {"kind": reference_kind, "unit": design.name, "output_shape": [m, n]}
     runtime = nullcontext()
     if mx:
-        from mx_gemmini_support.mxquant_source import MXQuantSource, REVISION
+        from mx_gemmini_support.mxquant_source import MXQuantSource, REVISION, package_digest
 
         if mxq is None:
             raise ValueError("MXFP8 requires a pinned MXQuant archive or checkout")
@@ -71,7 +70,7 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     with runtime as upstream:
         if mx:
             cpu_reference.update(lanes=signature.lane_precision,
-                                 upstream={"revision": REVISION, "mxq_tree_sha256": tree_digest(upstream)})
+                                 upstream={"revision": REVISION, "mxq_tree_sha256": package_digest(upstream)})
         recipe = reference_recipe(design, mapping)
         identity = register_tile(recipe, cpu_reference)
         folders = {tile.rows: floating / f"row-tile-{index}" for index, tile in enumerate(tiles)}

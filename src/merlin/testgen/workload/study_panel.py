@@ -1,0 +1,433 @@
+"""Plan a bounded study from declared mappings, RTL facts, and application captures."""
+
+import json
+from collections import Counter, defaultdict
+from math import prod
+from os.path import relpath
+from pathlib import Path
+
+from merlin.api import load_bundle
+from merlin.compiler.frontend import ir, prepare
+from merlin.compiler.frontend.sections import partition, unique
+from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
+from merlin.compiler.schedule.derive import from_design, load_facts
+from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.isa.policy import instruction_uses
+from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
+from merlin.oot.grading.qualify import sites
+from merlin.testgen.workload.applications import declared_capture
+from merlin.testgen.workload.study_geometry import AXES, operand_obligation, shape_probes
+from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
+from merlin.testgen.workload.study_report import fx_modules
+
+
+def _shapes(anchor, tile, scratchpad, accumulator):
+    """Cross the transitions in three explicit dense storage models."""
+    m, k, n = anchor
+    tm, tk, tn = tile
+
+    def pad(extent, step):
+        return ((extent + step - 1) // step) * step
+
+    pm, pk, pn = (pad(x, step) for x, step in zip(anchor, tile, strict=True))
+    # Full A and B residency, with one or two resident copies of each.
+    transitions = []
+    for buffers in (1, 2):
+        capacity = scratchpad // buffers
+        transitions.extend([
+            (f"operand:{buffers}:m", 0, (capacity - pk * pn) // pk),
+            (f"operand:{buffers}:k", 1, capacity // (pm + pn)),
+            (f"operand:{buffers}:n", 2, (capacity - pm * pk) // pk),
+        ])
+    # accumulator is expressed in logical i32 lanes.
+    transitions.extend([("result:m", 0, accumulator // pn), ("result:n", 2, accumulator // pm)])
+    transitions.extend((f"tile:{axis}", i, step) for i, (axis, step) in enumerate(zip(AXES, tile, strict=True)))
+
+    for label, index, extent in transitions:
+        step = tile[index]
+        boundary = extent // step * step
+        if boundary < step:
+            continue
+        for side, value in (("below", boundary - 1), ("at", boundary), ("above", boundary + 1)):
+            if value < 1:
+                continue
+            shape = list(anchor)
+            shape[index] = value
+            yield tuple(shape), f"{label}:{side}"
+
+
+def _storage(shape, tile):
+    m, k, n = (((x + step - 1) // step) * step for x, step in zip(shape, tile, strict=True))
+    return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": 4 * m * n}
+
+
+def _cover(candidates, obligations):
+    """Deterministic cost-weighted greedy cover with an auditable missing set."""
+    missing = set(obligations)
+    selected = []
+    while missing:
+        choices = [(key, missing.intersection(row["covers"])) for key, row in candidates.items()]
+        choices = [(key, covered) for key, covered in choices if covered]
+        if not choices:
+            break
+        key, covered = min(choices, key=lambda item: (
+            -len(item[1]) / candidates[item[0]]["cost"], -len(item[1]), item[0]
+        ))
+        selected.append(key)
+        missing.difference_update(covered)
+    counts = Counter(item for key in selected for item in candidates[key]["covers"])
+    for key in reversed(selected.copy()):
+        labels = candidates[key]["covers"]
+        if all(counts[item] > 1 for item in labels):
+            selected.remove(key)
+            counts.subtract(labels)
+    return {"selected": selected, "uncovered": sorted(missing)}
+
+
+def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=None, elements=frozenset()):
+    """Derive candidate coverage and shape probes before compiling or timing them."""
+    facts_path = Path(facts_path)
+    facts_path = facts_path / "facts.json" if facts_path.is_dir() else facts_path
+    facts = load_facts(facts_path)
+    configuration = json.loads(Path(rtl_config).read_text()) if rtl_config else {}
+    if facts.design != configuration.get("name", design.name) or facts.top != configuration.get("top", facts.top):
+        raise ValueError(f"RTL facts do not match the declared extraction identity for {design.name}")
+    if not commands and facts.design != design.name:
+        raise ValueError("an alternate RTL extraction name requires an ISA binding to the selected spec")
+    machine = from_design(design, facts, commands)
+    captures, anchor_counts = [], Counter()
+    anchor_sources = defaultdict(list)
+    root = Path.cwd() if root is None else Path(root).resolve()
+    supplied = set()
+    for path in bundles:
+        bundle = load_bundle(path)
+        phase_map = bundle.path.parent / "phase-outputs.json"
+        app = declared_capture(design, bundle, phase_outputs=json.loads(phase_map.read_text()) if phase_map.is_file() else None)
+        if app["id"] in supplied:
+            raise ValueError(f"provide one development capture for {app['id']}")
+        supplied.add(app["id"])
+        # Explicit extensions apply to authored captures. Standard model2MLIR
+        # captures still go through the original, restricted frontend contract.
+        authored = elements if bundle.format == "as_authored" else frozenset()
+        prepared = prepare(bundle, elements=authored)
+        partitions = [partition(ready) for ready in prepared]
+        groups = unique(section for part in partitions for section in part.sections)
+        phase_rows = []
+        for ready, part, phase in zip(prepared, partitions, app["phases"], strict=True):
+            weight = app.get("repeats", {}).get(phase, 1)
+            program = ready.program
+            contractions = sites(ready.module, program.name)
+            overloads = program.record.get("original_aten_sites", ())
+            signatures = {}
+            for call in overloads:
+                signature = {field: call.get(field) for field in ("overload", "args", "kwargs", "result")}
+                key = canonical_sha256(signature)
+                signatures.setdefault(key, {**signature, "sites": []})["sites"].append(call["site"])
+            for site in contractions:
+                if len(site.shape) == 3:
+                    anchor_counts[site.shape] += weight
+                    anchor_sources[site.shape].append({
+                        "application": app["id"], "program": program.name, "site": site.name,
+                    })
+            floating = []
+            for i, op in enumerate(ir.entry_function(ready.module).body.block.ops):
+                if ir.float_contraction(op):
+                    floating.append({"operation": i, "operand_types": [str(v.type) for v in op.inputs],
+                                     "result_types": [str(v.type) for v in op.results]})
+            phase_rows.append({
+                "program": program.name, "phase": phase, "invocations": weight,
+                "aten_overloads": dict(sorted(Counter(row["overload"] for row in overloads).items())),
+                "aten_signatures": signatures,
+                "operand_obligations": [row for key, sig in signatures.items() if (row := operand_obligation(key, sig))],
+                "contractions": [{"site": site.name, "shape": site.shape, "macs": site.macs} for site in contractions],
+                "float_contractions_requiring_precision_admission": floating,
+                "boundary_graph": part.boundary_graph(),
+                "deployed_fx_modules": fx_modules(program),
+            })
+        captures.append({"application": app["id"], "bundle": relpath(bundle.path, root),
+                         "bundle_sha256": sha256_file(bundle.path / "bundle.json"),
+                         "format": bundle.format, "quality": app.get("quality"), "phase_bindings": bundle.bindings,
+                         **({"phase_outputs": app["phase_outputs"], "phase_outputs_sha256": sha256_file(phase_map)}
+                            if "phase_outputs" in app else {}),
+                         "phases": phase_rows, "live_sections": [
+                             group.describe() for group in groups if group.sections[0].outputs
+                         ]})
+
+    functional = []
+    virtual = virtual_tile_signatures(design)
+    omitted_shapes = {}
+    candidates = {}
+    panels = {}
+    for name, mapping in design.software["mappings"].items():
+        reduction = design.numerics["reductions"][mapping["reduction"]]
+        formats = design.numerics["formats"]
+        row = {
+            "mapping": name, "reduction": mapping["reduction"], "arithmetic": reduction,
+            "readouts": design.software.get("readout_bindings", {}).get(name, {}),
+            "instructions": sorted(instruction_uses(design, name)),
+        }
+        outputs = design.numerics.get("readouts", {})
+        row["readout_semantics"] = {key: outputs[key] for key in row["readouts"]}
+        if mapping["operation"] == "matmul":
+            signature = virtual.get(name)
+            m, n, k = signature.mnk if signature is not None else mapping["tile"]
+            row["logical_tile_mkn"] = [m, k, n]
+            row["transposed_weights"] = mapping["transpose_weights"]
+        functional.append(row)
+        operand, result = (formats[reduction[role]] for role in ("operand", "accumulator"))
+        if (mapping["operation"] != "matmul" or operand["kind"] != "signed_integer"
+                or operand["bits"] != 8 or result["kind"] != "signed_integer" or result["bits"] != 32):
+            continue
+        scratch = machine.memory(mapping["operand_storage"])
+        acc = machine.memory(mapping["result_storage"])
+        if scratch.nbytes is None or acc.nbytes is None:
+            raise ValueError(f"{name}: storage capacities are required for boundary generation")
+        m, n, k = mapping["tile"]
+        tile = (m, k, n)
+        row["tile_mkn"] = tile
+        row["operand_storage_bytes"] = scratch.nbytes
+        row["accumulator_storage_bytes"] = acc.nbytes
+        for anchor, occurrences in sorted(anchor_counts.items()):
+            boundary_shapes = defaultdict(set)
+            boundaries = defaultdict(dict)
+            for shape, predicate in _shapes(anchor, tile, scratch.nbytes, acc.nbytes // 4):
+                boundary_shapes[shape].add(f"{name}:{predicate}")
+                transition, side = predicate.rsplit(":", 1)
+                boundaries[transition][side] = shape
+            anchor_id = f"{name}:{'x'.join(map(str, anchor))}"
+            boundary_shapes[anchor].add(f"{anchor_id}:application")
+            local_probes = {}
+            for shape, predicate in shape_probes(anchor, tile):
+                label = f"{name}:{predicate}:witness"
+                boundary_shapes[shape].add(label)
+                local_probes[predicate] = shape
+            for shape, covered in sorted(boundary_shapes.items()):
+                key = f"{name}:{'x'.join(map(str, shape))}"
+                if not bounded_signed_dot(design, name, shape[1]):
+                    omitted_shapes.setdefault(key, set()).update(covered)
+                    continue
+                case = candidates.setdefault(key, {"shape_mkn": shape, "mapping": name, "covers": set(),
+                                                   "anchors": set(), "cost": prod(shape),
+                                                   "padded_storage_bytes": _storage(shape, tile)})
+                case["covers"].update(covered)
+                case["anchors"].add(anchor)
+                if shape == anchor:
+                    case["application_occurrences"] = occurrences
+                    case["application_sites"] = anchor_sources[anchor]
+            if anchor_id in candidates:
+                panels[anchor_id] = {"cases": [anchor_id], "covers": {f"{anchor_id}:application"},
+                                    "cost": prod(anchor)}
+            for predicate, shape in local_probes.items():
+                key = f"{name}:{'x'.join(map(str, shape))}"
+                if key in candidates:
+                    panels[f"{anchor_id}:{predicate}"] = {"cases": [key], "covers": {f"{name}:{predicate}"},
+                                                         "cost": prod(shape)}
+            for transition, shapes in boundaries.items():
+                cases = [f"{name}:{'x'.join(map(str, x))}" for x in shapes.values()]
+                if set(shapes) == {"below", "at", "above"} and all(key in candidates for key in cases):
+                    panels[f"{anchor_id}:{transition}"] = {
+                        "cases": cases, "covers": {f"{name}:{transition}"}, "cost": sum(prod(x) for x in shapes.values()),
+                    }
+        if bounded_signed_dot(design, name, tile[1]):
+            key = f"{name}:{'x'.join(map(str, tile))}"
+            label = f"{name}:native_tile:aligned"
+            case = candidates.setdefault(key, {"shape_mkn": tile, "mapping": name, "covers": set(),
+                                               "anchors": set(), "cost": prod(tile),
+                                               "padded_storage_bytes": _storage(tile, tile)})
+            case["covers"].add(label)
+            panels[key + ":aligned"] = {"cases": [key], "covers": {f"{name}:native_tile"}, "cost": prod(tile)}
+
+    # The report is a design-capacity screen. Actual schedule legality and measured
+    # crossovers require candidate schedules and matching execution receipts.
+    labels = {item for row in candidates.values() for item in row["covers"]}
+    labels.update(item for items in omitted_shapes.values() for item in items)
+    obligations = {label.rsplit(":", 1)[0] if not label.endswith(":application") else label for label in labels}
+    cover = _cover(panels, obligations)
+    cover["selected_cases"] = sorted({case for key in cover["selected"] for case in panels[key]["cases"]})
+    precision = precision_matrix(design, captures, functional, virtual=virtual)
+    dense_mappings = {row["mapping"] for row in candidates.values()}
+    precision_shapes = defaultdict(set)
+    for row in precision:
+        precision_shapes[row["mapping"]].add(tuple(row["mkn"]))
+    return {
+        "schema": "merlin.study_panel.v1", "target": design.name, "design_sha256": design.sha256,
+        "facts_sha256": sha256_file(facts_path), "machine_sha256": machine.digest(),
+        "rtl_config_sha256": sha256_file(rtl_config) if rtl_config else None,
+        "machine": machine.to_dict(), "commands_sha256": sha256_file(commands) if commands else None,
+        "captures": captures,
+        "unprovided_applications": sorted(w["id"] for w in design.application["workloads"] if w["id"] not in supplied),
+        "functional_mapping_contracts": functional, "performance_cover": cover,
+        "unrealized_performance_mappings": {
+            row["mapping"]: {"application_shapes": len(precision_shapes[row["mapping"]]),
+                             "reason": "no executable dense schedule roster for this arithmetic"}
+            for row in functional if "logical_tile_mkn" in row and row["mapping"] not in dense_mappings
+        },
+        "application_precision_candidates": precision, "candidate_shape_split": shape_cohorts(captures),
+        "excluded_arithmetic_shapes": {key: sorted(items) for key, items in sorted(omitted_shapes.items())},
+        "performance_obligations": sorted(obligations),
+        "performance_panels": {key: {**row, "covers": sorted(row["covers"])} for key, row in sorted(panels.items())},
+        "performance_candidates": {key: {**row, "covers": sorted(row["covers"]), "anchors": sorted(row["anchors"])}
+                                   for key, row in sorted(candidates.items())},
+    }
+
+
+def configure(parser):
+    parser.add_argument("spec", type=Path)
+    parser.add_argument("--facts", type=Path, required=True)
+    parser.add_argument("--commands", type=Path)
+    parser.add_argument("--rtl-config", type=Path, help="CIRCT extraction config (defaults to circt.json beside the spec)")
+    parser.add_argument("--bundle", type=Path, action="append", required=True)
+    parser.add_argument("--element", action="append", default=[], help="additional admitted authored MLIR element type")
+    parser.add_argument("--out", type=Path, required=True, help="JSON output for the derived case roster")
+    parser.add_argument("--emit-kernels", type=Path, help="fresh output directory for runnable selected dense witnesses")
+    parser.add_argument("--emit-performance", type=Path, help="fresh output for INT8 readout, shared-weight and convolution timing")
+    parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
+    parser.add_argument("--emit-operators", type=Path, help="fresh output directory for captured operator option witnesses")
+    parser.add_argument("--emit-attention", type=Path, help="fresh output directory for coupled attention shape witnesses")
+    parser.add_argument("--emit-quantization", type=Path, help="fresh directory for checked numerical policy probes")
+    parser.add_argument("--mxq", type=Path, help="pinned MXQuant source for declared packed numerical mappings")
+    parser.add_argument("--calibration-count", type=int, default=4, help="samples per synthetic TorchAO probe")
+    parser.add_argument("--oot", type=Path, help="generated target compiler for dispatch catalog publication")
+    parser.add_argument("--emit-fusion", type=Path, help="fresh directory for dispatch replay and measurement receipts")
+    parser.add_argument("--replay-budget", type=int, default=0, help="candidate dispatch choices to CPU-replay per program")
+    parser.add_argument("--discovery-only", action="store_true", help="verify catalog interfaces without CPU replay")
+    parser.add_argument("--dispatch-limit", type=int, default=64, help="enumeration limit per dispatch component")
+    parser.add_argument("--timing-engine", help="declared RV64 engine for paired dispatch tuning")
+    parser.add_argument("--timing-runner", type=Path, help="target-provided dispatch measurement executable")
+    parser.add_argument("--timing-budget", type=int, default=0, help="paired timing trials per program")
+    parser.add_argument("--schedule-results", type=Path, help="checked schedule arms to summarize on the selected engine")
+    parser.add_argument("--baseline-schedule", help="compiler schedule against which to report regret")
+    parser.add_argument("--report-dir", type=Path, help="export tables of selected shapes, signatures, section edges and PyTorch schemas")
+    parser.add_argument("--aten-support", type=Path, help="join an existing operator witness report to the registry table")
+
+
+def emit_kernels(design, report, destination):
+    """Export the selected dense probes and cache their checked interfaces."""
+    import numpy as np
+    import torch
+
+    from merlin.testgen.support.registry import Witness
+    from merlin.testgen.workload.pytorch_corpus import package_cases
+
+    rows = report["performance_candidates"]
+    mappings = design.software["mappings"]
+    reductions = design.numerics["reductions"]
+    formats = design.numerics["formats"]
+    selected = report["performance_cover"]["selected_cases"]
+    if not selected:
+        raise ValueError("the selected applications expose no supported dense probes")
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    model = Witness(torch.ops.aten._int_mm.default, False, "raw", (None, None))
+    cases = []
+    for key in selected:
+        m, k, n = rows[key]["shape_mkn"]
+        mapping = rows[key]["mapping"]
+        name = f"perf_{mapping}_{m}x{k}x{n}"
+        folder = destination / "sources" / name
+        folder.mkdir(parents=True)
+        seed = int(canonical_sha256(key)[:16], 16)
+        rng = np.random.default_rng(seed)
+        operand = formats[reductions[mappings[mapping]["reduction"]]["operand"]]
+        low, high = signed_bounds(operand["bits"])
+        args = tuple(torch.from_numpy(rng.integers(low, high + 1, size=shape, dtype=np.int8))
+                     for shape in ((m, k), (k, n)))
+        with torch.no_grad():
+            golden = model(*args).numpy()
+        torch.export.save(torch.export.export(model, args), folder / "program.pt2")
+        cases.append((name, folder, args, [golden]))
+    receipt = package_cases(design, destination, cases)
+    receipt["probe_seed"] = "first 64 bits of the SHA-256 of the canonical case ID"
+    receipt["study_panel_sha256"] = canonical_sha256(report)
+    write_pretty_json(destination / "package.json", receipt)
+    return receipt
+
+
+def run(args):
+    from merlin.contracts import load_design
+
+    if args.emit_fusion and not args.oot:
+        raise ValueError("--emit-fusion requires --oot")
+    if args.discovery_only and (not args.emit_fusion or args.replay_budget or args.timing_budget):
+        raise ValueError("--discovery-only requires --emit-fusion without replay or timing")
+    if args.timing_budget < 0:
+        raise ValueError("timing budget must be nonnegative")
+    if args.timing_budget and not (args.emit_fusion and (args.timing_engine or args.timing_runner)):
+        raise ValueError("paired timing requires --emit-fusion and a timing engine or runner")
+    if args.schedule_results and not (args.timing_engine and args.baseline_schedule and args.report_dir):
+        raise ValueError("schedule results require --timing-engine, --baseline-schedule and --report-dir")
+    design = load_design(args.spec)
+    rtl = args.rtl_config or args.spec.parent / "circt.json"
+    report = plan(design, args.facts, args.bundle, commands=args.commands,
+                  rtl_config=rtl if args.rtl_config or rtl.is_file() else None, elements=frozenset(args.element))
+    write_pretty_json(args.out, report, mkdir=True)
+    print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
+    if args.emit_kernels or args.emit_dense_holdout or args.emit_performance:
+        import torch
+
+        torch.set_num_threads(1)
+    if args.emit_kernels:
+        receipt = emit_kernels(design, report, args.emit_kernels)
+        print(f"{len(receipt['programs'])} checked PyTorch dense probes in {args.emit_kernels}")
+    if args.emit_performance:
+        from merlin.testgen.workload.study_timing import emit_performance
+
+        timing = emit_performance(design, report, args.emit_performance)
+        print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {args.emit_performance}")
+    if args.emit_dense_holdout:
+        from merlin.testgen.workload.study_precision import dense_holdout
+
+        holdout = dense_holdout(design, report)
+        receipt = emit_kernels(design, holdout, args.emit_dense_holdout)
+        write_pretty_json(args.emit_dense_holdout / "panel.json", holdout)
+        print(f"{len(receipt['programs'])} checked PyTorch dense holdout probes in {args.emit_dense_holdout}")
+    if args.emit_operators:
+        from merlin.testgen.workload.study_operators import emit_operators
+
+        receipt = emit_operators(design, report, args.emit_operators)
+        print(f"{len(receipt['cases'])} operator option outcomes in {args.emit_operators}")
+    if args.emit_attention:
+        from merlin.testgen.workload.study_attention import emit_attention
+
+        attention = emit_attention(design, report, args.emit_attention)
+        print(f"{len(attention['cases'])} attention shape outcomes in {args.emit_attention}")
+    quantization_bundles = []
+    if args.emit_quantization:
+        from merlin.testgen.workload.study_quantization import emit_quantization
+
+        quantization = emit_quantization(design, report, args.emit_quantization, calibration_count=args.calibration_count,
+                                         repository=args.oot, mxq=args.mxq)
+        quantization_bundles = [args.emit_quantization / name / arm["bundle"]
+                                for name, row in quantization["mappings"].items() for arm in row.get("arms", ())
+                                if arm["status"] == "cpu_iface_checked"]
+        quantization_bundles.extend(args.emit_quantization / row["bundle"] for row in quantization["mappings"].values()
+                                    if "bundle" in row)
+        quantization_bundles.extend(args.emit_quantization / row["torchao"]["bundle"]
+                                    for row in quantization["mappings"].values() if "torchao" in row)
+    if args.emit_fusion:
+        from merlin.compiler.placement.experiment import DispatchRunner
+        from merlin.testgen.workload.study_fusion import emit_fusion
+
+        runner = None
+        if args.timing_budget:
+            runner = (DispatchRunner(args.timing_runner, budget=args.timing_budget) if args.timing_runner else
+                      DispatchRunner.rv64(repository=args.oot, engine=args.timing_engine, budget=args.timing_budget))
+        emit_fusion(design, report, args.oot, args.emit_fusion, bundles=quantization_bundles,
+                    elements=frozenset(args.element), limit=args.dispatch_limit, replay_budget=args.replay_budget,
+                    runner=runner, verify_cpu=not args.discovery_only)
+    if args.report_dir:
+        from merlin.testgen.workload.study_report import write_tables
+
+        support = json.loads(args.aten_support.read_text()) if args.aten_support else None
+        write_tables(report, args.report_dir, support=support)
+    if args.schedule_results:
+        from merlin.testgen.workload.study_precision import choose_schedules
+
+        receipts = json.loads(args.schedule_results.read_text())
+        if receipts.get("study_panel_sha256") != canonical_sha256(report):
+            raise ValueError("schedule results must identify this exact study panel")
+        measured = choose_schedules(receipts["results"], engine=args.timing_engine, baseline=args.baseline_schedule)
+        write_pretty_json(args.report_dir / "schedule-selection.json", {
+            "receipt_sha256": sha256_file(args.schedule_results), "baseline": args.baseline_schedule,
+            "engine": args.timing_engine, "cases": measured,
+        })

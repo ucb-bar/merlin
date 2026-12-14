@@ -15,11 +15,17 @@ from safetensors.torch import load_file
 
 
 def build(params, *, seed):
-    """Bind the immutable recorded input tensors to each unmodified PyTorch export."""
-    root = Path(__file__).resolve().parent
+    """Model2MLIR entry point for the complete saved workload."""
+    return load_programs(Path(__file__).resolve().parent)
+
+
+def load_programs(root, *, program=None):
+    """Bind the recorded tensors to the saved PyTorch exports selected for replay."""
     manifest = json.loads((root / "bundle.json").read_text())
     if any((row.get("quantization") or {}).get("int8_conversions") for row in manifest["programs"]):
         from torch.ao.quantization.fx import _decomposed  # noqa: F401 - registers serialized PT2E operators
+    if any(any(op.startswith("m2m_float.") for op in row.get("aten_ops", ())) for row in manifest["programs"]):
+        from m2m.ir import float_storage  # noqa: F401 - registers serialized floating code conversions
     if (reference := root / "pytorch-reference.json").is_file():
         recipe = json.loads((root / "recipe.json").read_text())
         model = json.loads(reference.read_text())
@@ -67,6 +73,8 @@ def build(params, *, seed):
         sys.modules[name].register_tile(recipe, model)
     programs = []
     for row in manifest["programs"]:
+        if program is not None and row["name"] != program:
+            continue
         directory = root / row["dir"]
         files = {}
         inputs = []

@@ -2,6 +2,8 @@
 
 Start with the same four design views used by the compiler. The numerical formats and reduction in `nums.py`, the iteration order, storage and readout bindings in `sw.py`, and the field layouts in `isa.py` determine the numerical and machine obligations. An application case in `app.py` supplies a shape and seed for a calibrated layer. The frontend discovers concrete PyTorch operators by screening the installed ATen registry and checking their exported computation. The design author supplies no list of operator names, fusions, or proof scripts.
 
+The binary matrix screen handles two-tensor calls. Additional contraction probes supply the arguments required by convolution, biased products, matrix-vector products and tensor-list APIs. Each checked probe records its operand shapes, CPU PyTorch golden, imported IR, and lowered interface. A matched region can cover part of an ATen call. The interface census shows remaining host operations, and physical execution requires its own receipt.
+
 ## Generate and replay
 
 Use the environment containing Merlin, model2MLIR, PyTorch, TorchAO and the floating reference dependency `ml_dtypes`. The design examples use the same commands. Set `SPEC` to the design directory ending in `spec`, `TARGET` to its declared name, and `OOT` to a new repository directory.
@@ -56,8 +58,38 @@ The generated machine tests select the encoder mode for the design. For Atlas, `
 
 The shared entry point is [core discovery](../src/merlin/compiler/discovery/__init__.py). The [capsule builder](../src/merlin/testgen/capsules/generate.py) consumes those records. Target-specific simulator adapters remain with their design examples.
 
+## Use proofs to reduce repeated arithmetic checks
+
+A reduction proof can cover several test shapes when they use the same mapping and operand range. For a signed Gemmini dot product, each product has magnitude at most $128^2$. A prefix of length $K$ has magnitude at most $K\,128^2$. If that bound fits the accumulator at $K=64$, the same theorem applies at $K=15$. The tool checks the partial-panel bound and the full reduction bound separately, using the widths and tile depth declared by the mapping.
+
+```sh
+merlin design prove-prefix examples/designs/gemmini/spec \
+  --mapping matmul --smaller-k 15 --larger-k 64 \
+  --out out/gemmini-study/prefix-proof --lean-project "$LEAN_MLIR" --lake "$LAKE"
+```
+
+Use `prefix-proof.json` to cite the property, mapping, design hash and kernel-checked definitions in a coverage crosswalk. Keep an executed witness at each distinct backend boundary. The proof for `K=15` covers integer overflow. A native tail test still checks padding, address generation and command execution. A residency proof similarly covers the preserved value under a no-write condition. An execution test checks the actual commands, fence, and every exposed result. Simulator measurements establish performance and schedule crossovers.
+
+## Verify a backend in stages
+
+An e-class describes equivalent computations over the same live inputs and outputs, subject to the rewrite guards. Use it to propose schedules, fusions and layouts for one program. Include observable state such as cache updates in each candidate's boundary. Attach a Lean theorem to each admitted rewrite, and check its assumptions against the types, values and effects of the actual program. Two test cases can share an obligation when their proof domains, boundary state and execution requirements agree.
+
+Use translation validation to extend this through the backend. Check that the transformed target IR preserves the source computation, that the scheduled buffers and instructions implement the target IR, and that the emitted image implements the scheduled instruction stream. The currently generated certificates check projected region equations and guarded composition. They assume the backend implements the declared instruction semantics. A complete compiler claim also needs proofs of the missing relations, a declared execution domain, and hardware evidence that connects the RTL and runtime to the model used by those proofs.
+
+### Gemmini raw tiles
+
+`merlin oot validate-translation` takes a placed interface, the corresponding `merlin oot compile` output, and the selected CIRCT facts and command bindings. It checks tile operand and result order, decodes the ISA fields, checks the LLVM command sequence, and traces the actual RV64 object's register operands. Lean checks the modeled scratchpad writes, preload and accumulation, output stores, fences, and exact signed arithmetic. The receipt pins the stages and the object tested. [Validation procedure](oot-repository-format.md)
+
+The current proof domain covers straight-line DIM16 raw signed products and adjacent shared-weight products. Its ABI assumes disjoint output buffers and stable input buffers. The command semantics and fence behavior are premises checked separately by simulator execution. Generated proofs for this path do not qualify convolution, tail schedules, scaled exits, or the mixed host/device model path.
+
 ## Using the evidence in a compiler experiment
 
 Open a program's `candidates.json` and `proof-index.json` together. A region records its source operation indices, mapping, exit and observed ATen sites. A partition lists the regions that execute on the device together. An empty partition leaves the program on the host. A conditional floating candidate lists the domain obligations that must hold before using the virtual tile. For a large program, check `complete_for_rules` and the enumeration limit before interpreting the candidate count.
 
 An agent uses this evidence when it implements a conversion in the OOT, chooses a placement or adds a pass. The OOT's `global-opt/` files record its recipe admission and pass choices. Merlin rechecks selected regions against the supplied program. The tests exercise the generated dialects, the source, the independent numerical reference and the available simulator results. Kernel-checked projected equations, an executed simulator case, and a compiled full application each answer a different question. The public experiment starters include working dialects and replayable evidence. Their three conversion hooks still require a backend implementation. See [OOT repository format](oot-repository-format.md) for the grading contract and [dispatch selection](dispatch-selection.md) for comparing legal placements.
+
+Use `merlin oot dispatch "$OOT" "$APP" --design "$SPEC" --publish "$BUNDLE" --discovery-only` to inspect full captures without interpreting them on CPU. `dataflow.json` exposes input values, every result's type, and the source uses, including multi-result operations. `discovery.json` records whether partition enumeration exhausted the current rules. A program can exhaust those rules with an empty device catalog.
+
+`merlin design study-quantization "$SPEC" --panel "$STUDY_PANEL" --out "$QUANTIZATION"` regenerates the numerical witnesses independently of application analysis. Pass `--oot` for Atlas's calibrated provider and `--mxq` for the pinned MX-Gemmini reference. The output includes the authored or rewritten PyTorch graph, independent goldens, the Model2MLIR bundle, and checked `merlin_iface`. [Numerical walkthrough](../examples/tutorials/01a-nums-to-torchao.ipynb)
+
+Run `merlin design study-readiness "$SPEC" --panel "$STUDY_PANEL" --oot "$OOT" --dialect "$GENERATED" --functional "$FUNCTIONAL" --out "$OUT"` to join the generated dialect checks, application catalogs and replayed tests using their design and capture digests. `GENERATED` contains the generated dialect and its native `verification.json`. Supply `--performance` when the measured performance gate exists. Missing evidence appears in `blockers` and the command exits with status 1.

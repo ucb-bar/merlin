@@ -134,16 +134,24 @@ def write_workload_inventory(destination, designs, evidence):
     write_pretty_json(destination / "application-aten.json", {"programs": catalogs})
 
 
-def declared_capture(design, bundle):
+def declared_capture(design, bundle, *, phase_outputs=None):
     """Resolve a model2MLIR capture against the design's declared application and phase order."""
-    match = [row for row in design.application["workloads"] if row.get("capture") == bundle.workload]
+    match = [row for row in design.application["workloads"]
+             if row.get("capture", row["id"]) == bundle.workload]
     if len(match) != 1:
         raise ValueError(f"{design.name} has no unique declaration for {bundle.workload}")
     workload, = match
     names = [workload.get("capture_phases", {}).get(phase, phase) for phase in workload["phases"]]
-    if names != [program.name for program in bundle.programs]:
-        raise ValueError(f"{design.name}.{workload['id']} expects captured phases {names}")
-    return workload
+    if names == [program.name for program in bundle.programs]:
+        return workload
+    if phase_outputs is not None and len(bundle.programs) == 1:
+        program, = bundle.programs
+        ports = [port for phase in phase_outputs for port in phase["results"]]
+        if ([row["phase"] for row in phase_outputs] == list(workload["phases"])
+                and all(row["program"] == program.name and row["results"] for row in phase_outputs)
+                and ports == list(range(len(program.results)))):
+            return workload | {"phases": [program.name], "phase_outputs": phase_outputs}
+    raise ValueError(f"{design.name}.{workload['id']} expects captured phases {names}")
 
 
 def main():

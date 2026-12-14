@@ -86,8 +86,6 @@ def _exact(actual, expected):
 
 def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index):
     import torch
-    from m2m.api import convert
-
     from merlin.testgen.support.registry import Witness
 
     row = {
@@ -105,17 +103,44 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     output_format = design.numerics["readouts"][exit_name]["output"]
     output_bits = design.numerics["formats"][output_format]["bits"]
     model = Witness(op, widened, form, signed_bounds(output_bits))
+    return capture_operator(root, design, row, model, args, arrays, index,
+                    expected=lambda: _expected(design, mapping, exit_name, form, arrays))
+
+
+def capture_operator(root, design, row, model, args, arrays, index, *, expected=None, float_policy=None):
+    import torch
+    from m2m.api import convert
+    from merlin.verification.numerical import compare
+
+    def agrees(actual, wanted):
+        if float_policy is None:
+            return _exact(actual, wanted)
+        return len(actual) == len(wanted) and all(compare(a, b, float_policy)["ok"]
+                                                  for a, b in zip(actual, wanted, strict=True))
+
+    mapping = row["mapping"]
     stage = "eager"
     try:
         with torch.no_grad():
             result = model(*args)
         outputs = result if isinstance(result, tuple) else (result,)
-        wanted = _expected(design, mapping, exit_name, form, arrays)
-        if not _exact([v.numpy() for v in outputs], wanted):
-            return dict(row, status="different_numerics")
-        row["eager_exact"] = True
+        eager = [v.detach().numpy() for v in outputs]
+        wanted = expected() if expected is not None else eager
+        if expected is not None:
+            if not agrees(eager, wanted):
+                return dict(row, status="different_numerics")
+            row["eager_exact"] = _exact(eager, wanted)
+        row["golden_source"] = "design_reference" if expected is not None else "pytorch_eager"
         stage = "export"
         exported = torch.export.export(model, args)
+        if expected is None:
+            with torch.no_grad():
+                replayed = exported.module()(*args)
+            replayed = replayed if isinstance(replayed, tuple) else (replayed,)
+            values = [v.detach().numpy() for v in replayed]
+            if not agrees(values, wanted):
+                return dict(row, status="export_numerical_mismatch")
+            row["export_exact"] = _exact(values, wanted)
         converted = convert(exported, args)
         converted.module.verify()
         row["sites"] = converted.original_aten_sites
@@ -123,12 +148,31 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
             return dict(row, status="opaque", opaque=converted.opaque_calls)
         stage = "mlir_execution"
         observed = reference.evaluate(converted.module, arrays)
-        if not _exact(observed, wanted):
+        if not agrees(observed, wanted):
             return dict(row, status="mlir_numerical_mismatch")
-        row["mlir_exact"] = True
+        row["mlir_exact"] = _exact(observed, wanted)
+        if float_policy is not None:
+            row["mlir_comparison"] = [compare(a, b, float_policy) for a, b in zip(observed, wanted, strict=True)]
         stage = "discovery"
         space = analyze_dispatch(design, converted.mlir_text, converted.original_aten_sites)
         report = space["candidates"]
+        interface = None
+        refusal = None
+        if row.get("source") == "operator_family":
+            from merlin.compiler.frontend import FrontendRefusal
+
+            stage = "interface"
+            try:
+                interface = _family_interface(root, design, converted, wanted, index)
+            except FrontendRefusal as error:
+                refusal = str(error)
+            if interface is not None:
+                actual = reference.evaluate(reference.parse(interface.text), arrays)
+                if not agrees(actual, wanted):
+                    return dict(row, status="interface_numerical_mismatch")
+                row["interface_exact"] = _exact(actual, wanted)
+                if float_policy is not None:
+                    row["interface_comparison"] = [compare(a, b, float_policy) for a, b in zip(actual, wanted, strict=True)]
     except (
         ValueError,
         RuntimeError,
@@ -142,9 +186,15 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     folder = root / "tests" / f"case-{index:03d}"
     folder.mkdir(parents=True)
     torch.export.save(exported, folder / "program.pt2")
+    from merlin.testgen.workload.aten_source import write_declaration
+
+    write_declaration(exported, folder / "program.py")
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
     _write(folder / "placement.json", space)
+    if interface is not None:
+        (folder / "interface.mlir").write_text(interface.text)
+        row["interface"] = interface.record["interface"]
     np.savez(
         folder / "tensors.npz",
         **{f"arg{i}": v for i, v in enumerate(arrays)},
@@ -168,7 +218,53 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
             if r["mapping"] == mapping
         ],
     )
+    if refusal is not None:
+        row.update(status="frontend_refused", reason=refusal)
     return row
+
+
+def _family_interface(root, design, converted, wanted, index):
+    from m2m.bundle import write_manifest, write_program
+    from m2m.inspect import census
+
+    from merlin.compiler.frontend.bundle import open_bundle
+    from merlin.compiler.pipeline import lower
+
+    # Use real bundle admission so a witness accepted here can join the OOT corpus.
+    with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
+        bundle = Path(scratch)
+        entry = write_program(bundle / "forward", mlir_text=converted.mlir_text,
+                              arguments=converted.arguments, outputs=wanted)
+        write_manifest(bundle, {
+            "format": "as_authored", "workload": {"name": f"aten_case_{index:03d}"},
+            "programs": [{"name": "forward", "dir": "forward", "census": census(converted.module), **entry}],
+        })
+        result, = lower(open_bundle(bundle), [design], check_level="none")
+    return result
+
+
+def _operator_families(root, design, mapping, exit_name, tile, inventory, rows):
+    """Probe functional contraction signatures outside the two-matrix screen."""
+    import torch
+
+    from merlin.testgen.support.registry import contraction_calls
+
+    rng = np.random.default_rng(42)
+    probes = {}
+    for op, (shapes, call) in contraction_calls(inventory, tile).items():
+        if op.startswith("aten.conv") and not bounded_signed_dot(design, mapping, int(np.prod(shapes[1][1:]))):
+            continue
+        arrays = tuple(rng.integers(-3, 4, size=shape, dtype=np.int8) for shape in shapes)
+        args = tuple(torch.from_numpy(a.copy()) for a in arrays)
+        row = {
+            "overload": op, "form": "raw", "mapping": mapping, "exit": exit_name,
+            "source": "operator_family", "widened": True,
+            "batched": op in {"aten.baddbmm.default", "aten.addbmm.default"},
+            "input_shapes": [list(a.shape) for a in arrays], "device_execution": "unverified",
+        }
+        probes[op] = len(rows)
+        rows.append(capture_operator(root, design, row, call, args, arrays, len(rows)))
+    return probes
 
 
 def _obligations(design, mapping, raw, bindings):
@@ -176,6 +272,9 @@ def _obligations(design, mapping, raw, bindings):
     obligations = [
         ("raw", raw, True, "tile"),
         ("raw", raw, True, "tail"),
+        ("raw", raw, True, "m_tail"),
+        ("raw", raw, True, "k_tail"),
+        ("raw", raw, True, "n_tail"),
         ("raw", raw, True, "batched_tail"),
         ("independent", raw, True, "tail"),
     ]
@@ -234,7 +333,7 @@ def _region_matches(row, form, exit_name):
     return False
 
 
-def _mapping(root, design, name, operators, rows):
+def _mapping(root, design, name, inventory, operators, rows):
     spec = design.software["mappings"][name]
     bindings = design.software.get("readout_bindings", {}).get(name, {})
     paths = design.numerics.get("readouts", {})
@@ -256,6 +355,8 @@ def _mapping(root, design, name, operators, rows):
     m, n, k = spec["tile"]
     tile = (m, k, n)
     tail = (m + 1, k + 2, n + 3)
+    geometries = {"tile": tile, "tail": tail, "batched_tail": tail,
+                  "m_tail": (m + 1, k, n), "k_tail": (m, k + 2, n), "n_tail": (m, k, n + 3)}
     if max(tail) > 128 or not bounded_signed_dot(design, name, tail[1]):
         return dict(result, status="outside_probe_bounds")
     winners = {}
@@ -301,7 +402,7 @@ def _mapping(root, design, name, operators, rows):
             item["status"] = "no_matched_source_witness"
             continue
         op, widened, index = winners[batch]
-        if form != "raw" or geometry == "tile":
+        if form != "raw" or geometry not in ("tail", "batched_tail"):
             index = len(rows)
             rows.append(
                 _probe(
@@ -310,7 +411,7 @@ def _mapping(root, design, name, operators, rows):
                     name,
                     op,
                     widened,
-                    tile if geometry == "tile" else tail,
+                    geometries[geometry],
                     batch,
                     form,
                     exit_name,
@@ -321,6 +422,7 @@ def _mapping(root, design, name, operators, rows):
         row = rows[index]
         ok = satisfies(row, item)
         item.update(case=index, status="satisfied" if ok else "unmet")
+    result["operator_family_cases"] = _operator_families(root, design, name, raw, tail, inventory, rows)
     return dict(result, status="probed")
 
 
@@ -374,8 +476,9 @@ def _index(report):
         ),
         "",
         (
-            "Each row below is one registry call on tail-shaped inputs. A matched region carries the call's "
-            "exported provenance. CPU output and interpreted MLIR must equal the independent design reference. "
+            "A matched region carries the call's exported provenance. For binary probes the CPU output "
+            "and interpreted MLIR must equal the independent design reference. "
+            "Family-specific calls use CPU PyTorch as the golden and also check the lowered interface. "
             "Device execution is unverified. Open a case’s `candidates.json` and inspect the region’s "
             "`derivation` for the scalar equations, reduction bounds, and any scaled readout identity."
         ),
@@ -384,7 +487,7 @@ def _index(report):
         "| --- | --- | --- | --- | --- |",
     ]
     for row in report["cases"]:
-        if row.get("source") != "registry":
+        if row.get("source") not in {"registry", "operator_family"}:
             continue
         evidence = row["status"]
         if evidence == "checked":
@@ -455,7 +558,7 @@ def generate_support(design, out, bundles=()):
         _write(root / "registry.json", inventory)
         rows = []
         mappings = [
-            _mapping(root, design, name, operators, rows)
+            _mapping(root, design, name, inventory, operators, rows)
             for name in design.software["mappings"]
         ]
         report = {
@@ -464,8 +567,13 @@ def generate_support(design, out, bundles=()):
             "torch": str(torch.__version__),
             "registry_overloads": len(inventory),
             "binary_functional_schemas": [str(op) for op in operators],
-            "domain": "CPU strided signed i8 inputs, direct or widened to i32, two tensor arguments, "
-            "default options, one i32 matrix or batched result, tile and one asymmetric tail",
+            "matched_overloads": sorted({row["overload"] for row in rows
+                                         if row.get("source") in {"registry", "operator_family"}
+                                         and row["status"] == "checked"
+                                         and _region_matches(row, "raw", row["exit"])}),
+            "domain": "CPU strided signed i8 inputs, direct or widened to i32. The binary screen "
+            "uses two tensors and default options, with an i32 matrix or batched result. Family "
+            "probes use the shapes and options required by each operator",
             "mappings": mappings,
             "cases": rows,
         }

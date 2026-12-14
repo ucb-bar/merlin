@@ -76,6 +76,47 @@ def matrix_schemas(operators, shape, batched, input_dtype, result_dtype):
     return matches, outcomes
 
 
+def contraction_calls(inventory, shape):
+    """Supply required parameters for functional contracts missed by binary call screening."""
+    aten = torch.ops.aten
+    m, k, n = shape
+    batch = 3
+    matrix = ((m, k), (k, n))
+    conv = ((1, 3, 9, 9), (4, 3, 3, 3))
+
+    def same_conv(x, weight):
+        return aten.conv2d.padding(x, weight, None, [1, 1], "same")
+
+    def strided_conv(x, weight):
+        return aten.convolution.default(x, weight, None, [2, 2], [1, 1], [1, 1], False, [0, 0], 1)
+
+    signatures = {
+        aten.addmm.default: (((m, n), *matrix), None),
+        aten.baddbmm.default: (((batch, m, n), (batch, m, k), (batch, k, n)), None),
+        aten.addbmm.default: (((m, n), (batch, m, k), (batch, k, n)), None),
+        aten.addmv.default: (((m,), (m, k), (k,)), None),
+        aten.mv.default: (((m, k), (k,)), None),
+        aten.dot.default: (((k,), (k,)), None),
+        aten.einsum.default: (matrix, lambda lhs, rhs: aten.einsum.default("mk,kn->mn", [lhs, rhs])),
+        aten.linalg_multi_dot.default: (matrix, lambda lhs, rhs: aten.linalg_multi_dot.default([lhs, rhs])),
+        aten.linear.default: (((m, k), (n, k), (n,)), None),
+        aten.conv2d.default: ((*conv, (4,)), None),
+        aten.conv2d.padding: (conv, same_conv),
+        aten.convolution.default: (conv, strided_conv),
+    }
+    return {str(op): (shapes, WidenedCall(call or op))
+            for op, (shapes, call) in signatures.items() if str(op) in inventory}
+
+
+class WidenedCall(torch.nn.Module):
+    def __init__(self, call):
+        super().__init__()
+        self.call = call
+
+    def forward(self, *args):
+        return self.call(*(arg.int() for arg in args))
+
+
 class Witness(torch.nn.Module):
     """Compose a registry overload with the input conversions and exit being tested."""
 
