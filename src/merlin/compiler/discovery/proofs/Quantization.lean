@@ -31,7 +31,7 @@ theorem grid (am wm bits k : Nat) (hk : k * (am * wm) ≤ 2^(bits-1)-1)
     (dot xs).natAbs ≤ 2^(bits-1)-1 :=
   Nat.le_trans (dot_bound am wm xs h) (Nat.le_trans (Nat.mul_le_mul_right _ hlen) hk)
 
-/-- Magnitude of framework E4M3 bytes in units of 2^-9 on exponents 0..14. -/
+/-- Magnitude of framework E4M3 bytes in units of 2^-9 excluding NaN codes. -/
 def frameworkMagnitude (b : Nat) : Nat :=
   let e := (b / 8) % 16
   if e == 0 then b % 8 else (8 + b % 8) * 2^(e-1)
@@ -44,9 +44,11 @@ def rawMagnitude (b : Nat) : Nat :=
 set_option maxRecDepth 8192 in
 /-- The capsule emits only signed zeros and normals in the declared exponent domain.
 Both readers then interpret every emitted bit pattern identically. -/
-theorem finiteE4m3 :
-    ∀ b : Fin 256, (b.val / 8) % 16 ≤ 14 →
+theorem finiteE4m3 (high limit : Nat)
+    (cap : (high = 14 ∧ limit = 240) ∨ (high = 15 ∧ limit = 448)) :
+    ∀ b : Fin 256, (b.val / 8) % 16 ≤ high → b.val % 128 < 127 →
       ((b.val / 8) % 16 = 0 → b.val % 8 = 0) →
-      frameworkMagnitude b.val = rawMagnitude b.val ∧ rawMagnitude b.val ≤ 240 * 512 := by decide
+      frameworkMagnitude b.val = rawMagnitude b.val ∧ rawMagnitude b.val ≤ limit * 512 := by
+  rcases cap with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> decide
 
 end Merlin.Quantization

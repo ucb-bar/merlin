@@ -28,6 +28,7 @@ SOFTWARE = {'schema': 'merlin.design.sw',
          'weight_slots': WEIGHT_SLOTS, 'result': RESULT,
          'stages': [
              {'role': 'load_weights', 'instruction': 'VMATPUSH_W_MXU0', 'controls': [WEIGHT]},
+             {'role': 'load_seed', 'instruction': 'VMATPUSH_ABF16_MXU0', 'controls': [ACC]},
              {'role': 'first_product', 'instruction': 'VMATMUL_MXU0', 'controls': [WEIGHT, ACC]},
              {'role': 'next_product', 'instruction': 'VMATMUL_ACC_MXU0', 'controls': [WEIGHT, ACC]},
              {'role': 'readout', 'instruction': 'VMATPOP_BF16_MXU0', 'controls': [ACC]},

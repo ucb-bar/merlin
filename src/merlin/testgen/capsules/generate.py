@@ -111,12 +111,12 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
         quant_proof = store.add(quantization_certificate(quant))
 
     step = None
-    if any(m["floating_recipe"] for m in quant["mappings"].values()):
-        from merlin.compiler.discovery.certificate import PROOFS
-        from merlin.compiler.discovery.finite_certificate import check_finite_step
+    profiles = [m["floating_recipe"] for m in quant["mappings"].values() if m["floating_recipe"]]
+    if profiles:
+        from merlin.compiler.discovery.finite_certificate import check_finite_step, finite_step_query
 
         path = root / "proofs" / "FiniteStep.smt2"
-        path.write_text((PROOFS / path.name).read_text())
+        path.write_text(finite_step_query(profiles))
         step = {"file": "proofs/FiniteStep.smt2", "sha256": sha256_file(path), "status": "emitted"}
         solver = z3 or shutil.which("z3")
         if solver:

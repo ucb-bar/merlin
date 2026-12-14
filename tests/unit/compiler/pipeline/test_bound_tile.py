@@ -33,6 +33,9 @@ def test_only_bound_source_tiles_can_dispatch():
 
 def test_seeding_requires_an_instruction_for_loading_the_partial():
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
+    assert tile_program(design, "mxu0_matmul", seeded=True)
+    stages = design.software["mappings"]["mxu0_matmul"]["stages"]
+    stages[:] = [stage for stage in stages if stage["role"] != "load_seed"]
     with pytest.raises(InterfaceError, match="instruction bindings"):
         tile_program(design, "mxu0_matmul", seeded=True)
 

@@ -22,26 +22,39 @@ def integer_tile_product(activation, weight, m, n, k, transposed):
     return bytes(out)
 
 
-def _fp8_units(bits):
+def _fp8_units(bits, high):
     """Decode E4M3 into integer multiples of 2^-9 on the finite-normal-or-zero domain."""
     exponent = (bits >> 3) & 15
-    if exponent == 15:
-        raise ValueError("FP8 exponent 15 is outside the selected operand domain")
+    if exponent > high:
+        raise ValueError(f"FP8 exponent {exponent} is outside the selected operand domain")
+    if exponent == 15 and bits & 7 == 7:
+        raise ValueError("FP8 NaN is outside the selected operand domain")
     if exponent == 0:
         return 0
     magnitude = (8 + (bits & 7)) << (exponent - 1)
     return -magnitude if bits & 128 else magnitude
 
 
+def _bf16_units(word):
+    """Decode a finite normal BF16 word or signed zero into integer multiples of 2^-133."""
+    exponent = (word >> 7) & 255
+    if word & 0x7fff == 0:
+        return 0
+    if not 1 <= exponent <= 254:
+        raise ValueError("a BF16 seed is finite normal or signed zero")
+    magnitude = (128 + (word & 127)) << (exponent - 1)
+    return -magnitude if word & 32768 else magnitude
+
+
 def _round_acc(value):
-    """Round an exact multiple of 2^-18 to eight significant bits, ties to even."""
+    """Round an exact multiple of 2^-133 to eight significant bits, ties to even."""
     magnitude = abs(value)
     shift = max(0, magnitude.bit_length() - 8)
     if shift:
         truncated, remainder = divmod(magnitude, 1 << shift)
         halfway = 1 << (shift - 1)
         magnitude = (truncated + (remainder > halfway or (remainder == halfway and truncated % 2))) << shift
-    magnitude = min(magnitude, 255 << 138)  # largest finite BF16, in units of 2^-18
+    magnitude = min(magnitude, 255 << 253)  # largest finite BF16, in units of 2^-133
     return -magnitude if value < 0 else magnitude
 
 
@@ -50,25 +63,34 @@ def _bf16_word(units):
         return 0
     magnitude = abs(units)
     top = magnitude.bit_length() - 1
-    return ((units < 0) << 15) | ((top - 18 + 127) << 7) | (((magnitude << 7) >> top) & 127)
+    return ((units < 0) << 15) | ((top - 6) << 7) | (((magnitude << 7) >> top) & 127)
 
 
-def tile_product(activation, weight, m, n, k, transposed):
-    """Raw FP8 input bytes to row-major little-endian BF16 output bytes."""
+def tile_product(activation, weight, m, n, k, transposed, high=14, *seeds):
+    """Raw FP8 input bytes, and an optional BF16 seed tile, to row-major little-endian BF16 output bytes."""
     if not isinstance(activation, bytes) or not isinstance(weight, bytes):
         raise ValueError("expected raw FP8 bytes for both operands")
     if len(activation) != m * k or len(weight) != k * n:
         raise ValueError("operand byte counts differ from the declared tiles")
-    lhs = [_fp8_units(x) for x in activation]
-    rhs = [_fp8_units(x) for x in weight]
+    if len(seeds) > 1 or seeds and (not isinstance(seeds[0], bytes) or len(seeds[0]) != 2 * m * n):
+        raise ValueError("expected an optional BF16 seed tile")
+    lhs = [_fp8_units(x, high) for x in activation]
+    rhs = [_fp8_units(x, high) for x in weight]
+    seed = seeds[0] if seeds else bytes(2 * m * n)
     result = bytearray()
     for row in range(m):
         for col in range(n):
-            acc = 0
+            offset = 2 * (row * n + col)
+            word = int.from_bytes(seed[offset:offset + 2], "little")
+            acc = _bf16_units(word)
+            negative_zero = word == 0x8000
             for i in range(k):
                 w = rhs[col * k + i if transposed else i * n + col]
-                acc = _round_acc(acc + lhs[row * k + i] * w)
-            result.extend(_bf16_word(acc).to_bytes(2, "little"))
+                product = lhs[row * k + i] * w
+                if product:
+                    acc = _round_acc(acc + (product << 115))
+                    negative_zero = False
+            result.extend((0x8000 if negative_zero else _bf16_word(acc)).to_bytes(2, "little"))
     return bytes(result)
 
 
@@ -83,6 +105,7 @@ class VirtualTileSignature:
     lane_precision: tuple[tuple[int, int], ...] = ()
     packed_format: str = ""
     seeded: bool = False
+    max_exponent: int = 0
 
     @property
     def shapes(self):
@@ -170,9 +193,13 @@ def with_tile_reduction(design, mappings, depth):
     return expanded, names
 
 
+def is_anchored(design, mapping):
+    return design.reduction_policy(mapping).get("model") == {"engine": "anchored_integer_dot", "version": 47}
+
+
 def _anchored_signature(design, name, mapping):
     policy = design.reduction_policy(name)
-    if policy.get("model") != {"engine": "anchored_integer_dot", "version": 47}:
+    if not is_anchored(design, name):
         return None
     reduction = design.numerics["reductions"][mapping["reduction"]]
     formats = [design.numerics["formats"][reduction[role]] for role in ("operand", "accumulator", "result")]
@@ -247,9 +274,18 @@ def _dense_tile_signature(design, name, mapping):
     """Admit signed integer and ordered finite FP8/BF16 tensor products."""
     policy = design.reduction_policy(name)
     integer = policy.get("model") == {"engine": "integer_reference"}
+    arithmetic = policy.get("internal_arithmetic")
+    high = 0
+    if not integer:
+        if not isinstance(arithmetic, dict):
+            return None
+        domain = arithmetic.get("operand_domain")
+        if not isinstance(domain, dict) or domain.get("exponent_range") not in ([1, 14], [1, 15]):
+            return None
+        high = domain["exponent_range"][1]
     if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
-            or policy.get("internal_arithmetic") != {
-                "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
+            or arithmetic != {
+                "operand_domain": {"exponent_range": [1, high], "signed_zero": True},
                 "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
             or policy.get("subnormal_operand_flush") is not True
             or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
@@ -258,6 +294,8 @@ def _dense_tile_signature(design, name, mapping):
             or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
         return None
     element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
+    roles = [] if integer else [s["role"] for s in mapping["stages"]]
+    seeded = not integer and roles == ["load_weights", "load_seed", "first_product", "next_product", "readout"]
     reduction = design.numerics["reductions"][mapping["reduction"]]
     formats = [design.numerics["formats"][reduction[r]] for r in ("operand", "partial_sum", "accumulator", "result")]
     if integer:
@@ -267,10 +305,10 @@ def _dense_tile_signature(design, name, mapping):
     elif ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
           [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
           or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-          or [s["role"] for s in mapping["stages"]] !=
-             ["load_weights", "first_product", "next_product", "readout"]):
+          or not seeded and roles != ["load_weights", "first_product", "next_product", "readout"]):
         return None
-    return VirtualTileSignature(tuple(mapping["tile"]), mapping["transpose_weights"], element, result)
+    return VirtualTileSignature(tuple(mapping["tile"]), mapping["transpose_weights"], element, result,
+                                seeded=seeded, max_exponent=high)
 
 
 def _implementation(signature):
@@ -279,8 +317,9 @@ def _implementation(signature):
         return mx_block.mx_packed_block_product, (m, n, signature.lane_precision, signature.packed_format, k)
     if signature.lane_precision:
         return mx_block.mx_fp8_block_product, (m, n, signature.lane_precision)
-    function = integer_tile_product if signature.element == "i8" else tile_product
-    return function, (m, n, k, signature.transposed)
+    if signature.element == "i8":
+        return integer_tile_product, (m, n, k, signature.transposed)
+    return tile_product, (m, n, k, signature.transposed, signature.max_exponent)
 
 
 def evaluate_virtual_tile(design, mapping, left: bytes, right: bytes, *seed: bytes) -> bytes:
@@ -288,13 +327,13 @@ def evaluate_virtual_tile(design, mapping, left: bytes, right: bytes, *seed: byt
     signature = virtual_tile_signatures(design).get(mapping)
     if signature is None:
         raise ValueError(f"no executable virtual tile for {design.name}/{mapping}")
-    if signature.seeded:
+    if is_anchored(design, mapping):
         m, n, k = signature.mnk
         return anchored.anchored_tile(left, right, *seed, m=m, n=n, k=k)
-    if seed:
+    if seed and not signature.seeded:
         raise ValueError(f"{design.name}/{mapping} has no seeded virtual tile")
     evaluate, configuration = _implementation(signature)
-    return evaluate(left, right, *configuration)
+    return evaluate(left, right, *configuration, *seed)
 
 
 def virtual_files(design):
@@ -302,12 +341,13 @@ def virtual_files(design):
     if not signatures:
         return {}
     dialect = design.name + "_tile"
-    implementations = {_implementation(signature)[0] for signature in signatures.values() if not signature.seeded}
+    anchored_names = {name for name in signatures if is_anchored(design, name)}
+    implementations = {_implementation(signature)[0] for name, signature in signatures.items() if name not in anchored_names}
     helpers = []
     if integer_tile_product in implementations:
         helpers.append(integer_tile_product)
     if tile_product in implementations:
-        helpers.extend((_fp8_units, _round_acc, _bf16_word, tile_product))
+        helpers.extend((_fp8_units, _bf16_units, _round_acc, _bf16_word, tile_product))
     elements = {dtype for signature in signatures.values() for dtype in (signature.element, signature.result)}
     module = [
         f'from xdsl.dialects.builtin import TensorType, {", ".join(sorted(elements))}',
@@ -319,7 +359,7 @@ def virtual_files(design):
     ]
     if {mx_block.mx_fp8_block_product, mx_block.mx_packed_block_product} & implementations:
         module.append(inspect.getsource(mx_block))
-    if any(signature.seeded for signature in signatures.values()):
+    if anchored_names:
         module.append(inspect.getsource(anchored))
     td = [
         'include "mlir/IR/OpBase.td"',
@@ -338,9 +378,12 @@ def virtual_files(design):
         if signature.seeded:
             module.append(f'    seed = opt_operand_def(TensorType({result}, {shapes[2]}))')
         module.extend([f'    value = result_def(TensorType({result}, {shapes[2]}))', '    traits = traits_def(Pure())'])
-        if signature.seeded:
+        if name in anchored_names:
             m, n, k = signature.mnk
             expression = f"anchored_tile(*args, m={m}, n={n}, k={k})"
+        elif signature.seeded:
+            evaluate, configuration = _implementation(signature)
+            expression = f"{evaluate.__name__}(*args[:2], *{configuration!r}, *args[2:])"
         else:
             evaluate, configuration = _implementation(signature)
             expression = f"{evaluate.__name__}(*args, *{configuration!r})"

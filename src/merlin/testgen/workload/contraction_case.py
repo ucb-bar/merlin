@@ -12,13 +12,13 @@ import numpy as np
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.interface.tiles import reference_recipe
 from merlin.contracts import load_design
-from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
 from merlin.testgen.quantization.floating import capture
 from merlin.testgen.workload.contraction_tiles import capture_contraction_case, captured_contraction
 from merlin.testgen.workload.tile_references import reference_module, reference_source, register_tile
 
 
-def _atlas_quantize(design, mapping, directory, left, right):
+def _ordered_fp8_quantize(design, mapping, directory, left, right):
     import torch
 
     capture(design, mapping, directory, logical_inputs=(left, right))
@@ -37,17 +37,17 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     if out.exists():
         raise FileExistsError(out)
     signature = virtual_tile_signatures(design).get(mapping)
-    if signature is None or signature.seeded or signature.packed_format:
-        raise ValueError(f"{design.name}.{mapping} does not expose an unseeded matrix tile")
+    if signature is None or is_anchored(design, mapping) or signature.packed_format:
+        raise ValueError(f"{design.name}.{mapping} does not expose an unanchored matrix tile")
     formats = signature.element, signature.result, signature.transposed
     integer = formats == ("i8", "i32", False) and not signature.lane_precision
-    atlas = formats == ("f8E4M3FN", "bf16", True) and not signature.lane_precision
+    ordered_fp8 = formats == ("f8E4M3FN", "bf16", True) and not signature.lane_precision
     mx = formats == ("i8", "bf16", False) and bool(signature.lane_precision)
-    if not (integer or atlas or mx):
+    if not (integer or ordered_fp8 or mx):
         raise ValueError(f"{design.name}.{mapping} has no CPU reference for application panels")
     if integer and batch_index is not None:
         raise ValueError("this batched witness requires an FP32 source")
-    reference_kind = "signed_i8_i32" if integer else "ordered_fp8_bf16" if atlas else "mxq_mxfp8"
+    reference_kind = "signed_i8_i32" if integer else "ordered_fp8_bf16" if ordered_fp8 else "mxq_mxfp8"
     m, n, k = signature.mnk
     contraction = captured_contraction(
         section_bundle, program, fqn=fqn, region=region, operation=operation, integer=integer, batch_index=batch_index
@@ -77,7 +77,7 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
         reference = reference_module(reference_kind)
         if integer:
             evaluate = reference.signed_i8_i32_tile
-        elif atlas:
+        elif ordered_fp8:
             evaluate = reference.ordered_fp8_tile
         else:
             from mx_gemmini_support.merlin_operands import encode_fp8
@@ -86,8 +86,8 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
             scale = design.numerics["policy"]["operand_scale"]
 
         def encode(tile):
-            if atlas:
-                return _atlas_quantize(design, mapping, folders[tile.rows], tile.lhs, tile.rhs)
+            if ordered_fp8:
+                return _ordered_fp8_quantize(design, mapping, folders[tile.rows], tile.lhs, tile.rhs)
             operands = torch.from_numpy(tile.lhs), torch.from_numpy(tile.rhs)
             return operands if integer else encode_fp8(signature, scale, *operands)
 
@@ -105,7 +105,7 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     for tile, (lhs, rhs), words in zip(tiles, encoded, expected, strict=True):
         folder = folders[tile.rows]
         tensors = folder / "tensors.npz"
-        if atlas:
+        if ordered_fp8:
             with np.load(tensors, allow_pickle=False) as arrays:
                 np.testing.assert_array_equal(arrays["result_bf16"], words, strict=True)
         else:
@@ -122,15 +122,15 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
             restored = torch.from_numpy(words).view(torch.bfloat16).float().numpy()
             precision = tile.compare_float(restored)
             panel["fp32_panel_comparison"] = {key: precision[key] for key in ("exact", "max_abs", "rel_l2", "cosine")}
-        if atlas:
+        if ordered_fp8:
             panel.update(pytorch_export_sha256=sha256_file(folder / "program.pt2"),
                          model2mlir_sha256=sha256_file(folder / "program.mlir"))
         panels.append(panel)
 
     labels = _panel_labels(len(tiles))
-    weight_source = np.ascontiguousarray(chosen_weight.T if atlas else chosen_weight)
+    weight_source = np.ascontiguousarray(chosen_weight.T if ordered_fp8 else chosen_weight)
     lhs_depth = "K+1" if mx else "K"
-    weight_order = "N,K" if atlas else f"{lhs_depth},N"
+    weight_order = "N,K" if ordered_fp8 else f"{lhs_depth},N"
     scope = (f"One exact K{k} contribution per output panel from the deployed i8 activation and weight."
              if integer else f"One explicitly quantized K{k} contribution per output panel. "
              "The FP32 source matmul, remaining K panels and whole-model quality require separate checks.")

@@ -26,13 +26,13 @@
       "path": "spec/public/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
       "source_sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
-      "sha256": "c13b4a658f7b38fcb70fafa7ef631f20530438d3de01c2d6f7480b103f22186b"
+      "sha256": "8c40295cb3b94461df3482f6b6d659c7b581e120cd7026ffbbc808455b4060e4"
     },
     {
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "sha256": "fec0ae1367aa42f503484231f0e17ab18ee42dc438f0fd1ea0699ec076ac3012"
+      "sha256": "a12289721c6f1447222b2570e9a1ba268977fdaf77967834b50ee85bd8763ad6"
     }
   ],
   "notices": [
@@ -76,7 +76,7 @@
       "block/sequencer.py": "0ea4f5beaa98d49958405ef50c798d1c0cb18e105aaae9fcea167a9a16a237f1",
       "block/systolic_array.py": "c9048684d3f8e95c996e3bb3bf7f87ba4bb83b7fcaa0532936f2947865b05132"
     },
-    "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
+    "scope": "Historical: checked design 9fdd1188 before the local additions recorded separately. Selected configuration facts and instruction records. Hardware and workload validation are separate.",
     "checked_views": [
       "matrix mappings",
       "MREG scheduling",
@@ -85,6 +85,14 @@
     ],
     "command": "python tests/integration/contracts/check_source.py examples/designs/atlas/spec --adapter examples/designs/atlas/provenance/specir.py",
     "authored_word_layouts": 99
+  },
+  "local_additions": {
+    "design_sha256": "85056702a753abab3b360570c88f0bd49f737d19e7a41292fee6ab3d0772199d",
+    "configuration_agreement": "not rerun",
+    "changes": [
+      "spec/public/nums.py: MXU0 operand exponent_range [1, 15], up from [1, 14], admits finite E4M3FN operands up to 448",
+      "spec/public/sw.py: MXU0 load_seed stage, VMATPUSH_ABF16_MXU0 on the accumulator"
+    ]
   },
   "source_dependencies": [
     {
@@ -153,7 +161,7 @@
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
-      "sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad"
+      "sha256": "e225e5e56225ef2a754497fed206987e0e13affb2fa75d9ad71a3fd3e70354e0"
     },
     {
       "path": "spec/sw.py",
