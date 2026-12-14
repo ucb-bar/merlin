@@ -8,6 +8,8 @@ from random import Random
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.target.systolic.panels.transfers import AffineMatrixSource, PackedPanelLayout, PanelTransferLimits, check_panel_transfers, execute_panel_transfers, plan_packed_panels, resolve_panel_transfer_limits
 from merlin.compiler.target.common.pipeline.storage_contracts import StorageWindow
 from hardware_fixture import synthetic
@@ -297,7 +299,7 @@ def test_missing_stride_capability_retains_single_row_transfers(missing):
 def test_unknown_zero_path_is_allowed_only_when_layout_needs_no_padding():
     source, _ = _source((8, 16), 1)
     plan_packed_panels(source, _layout(source, (4, 4), (2, 4), 1), _limits(zero_fill=False))
-    with pytest.raises(ValueError, match="zero-fill"):
+    with raises(ValueError, contains="zero-fill"):
         plan_packed_panels(source, _layout(source, (4, 4), (2, 5), 1), _limits(zero_fill=False))
 
 
@@ -344,7 +346,7 @@ def test_noncontiguous_affine_columns_cannot_be_claimed_as_a_wide_copy():
     plan = plan_packed_panels(source, layout, _limits())
     operation = next(operation for operation in plan.transfers if operation.source_byte is not None)
     assert operation.row_bytes == 2
-    with pytest.raises(ValueError, match="noncontiguous"):
+    with raises(ValueError, contains="noncontiguous"):
         check_panel_transfers(source, layout, plan.limits, (replace(operation, row_bytes=4),))
 
 
@@ -362,14 +364,14 @@ def test_storage_assignment_capacity_ownership_and_source_alias_are_explicit():
         with pytest.raises(ValueError):
             replace(layout, storage=window)
     alias = replace(layout, storage=replace(layout.storage, backing=source.backing))
-    with pytest.raises(ValueError, match="alias"):
+    with raises(ValueError, contains="alias"):
         plan_packed_panels(source, alias, _limits())
 
 
 def test_refuse_unaligned_tails_without_reading_neighbouring_source_bytes():
     source, _ = _source((4, 13), 1)
     layout = _layout(source, (4, 4), (1, 4), 4)
-    with pytest.raises(ValueError, match="alignment"):
+    with raises(ValueError, contains="alignment"):
         plan_packed_panels(source, layout, _limits(row_bytes_multiple=4))
 
 
@@ -377,12 +379,12 @@ def test_large_layout_refuses_before_enumeration_and_checker_has_its_own_budget(
     source = AffineMatrixSource("external", (10**9, 1), 1, 0, 1, 1, 0, 10**9)
     storage = StorageWindow("operand", "private", 0, 10**9, 1, 10**9, "invocation_private")
     layout = PackedPanelLayout(source.shape, 1, (1, 1), (1, 1), 1, storage)
-    with pytest.raises(ValueError, match="planning budget"):
+    with raises(ValueError, contains="planning budget"):
         plan_packed_panels(source, layout, _limits(), operation_budget=20)
     small_source, _ = _source((8, 16), 1)
     small_layout = _layout(small_source, (4, 4), (2, 4), 1)
     plan = plan_packed_panels(small_source, small_layout, _limits())
-    with pytest.raises(ValueError, match="checking budget"):
+    with raises(ValueError, contains="checking budget"):
         check_panel_transfers(small_source, small_layout, plan.limits, plan.transfers, checking_budget=7)
 
 

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.kernel_ir.checks import check_config
 from merlin.compiler.schedule.kernel_ir.ir import Kernel, TensorArg, call, loop
 from merlin.compiler.schedule.kernel_ir.ir import Var
@@ -204,7 +206,7 @@ def test_hoisting_does_not_change_what_the_loop_computes():
 )
 def test_hoist_config_refuses_what_it_cannot_justify(target, expect):
     k = Kernel("k", ARG, (loop("i", 4, target, call("other")),))
-    with pytest.raises(NotApplicable, match=expect):
+    with raises(NotApplicable, contains=expect):
         hoist_config(k, Cursor(loops=("i",), index=0))
 
 
@@ -224,19 +226,19 @@ def test_hoist_config_refuses_when_another_call_in_the_loop_sets_the_same_key():
             ),
         ),
     )
-    with pytest.raises(NotApplicable, match="also sets"):
+    with raises(NotApplicable, contains="also sets"):
         hoist_config(k, Cursor(loops=("i",), index=0))
 
 
 def test_hoist_config_refuses_to_empty_a_loop():
     k = Kernel("k", ARG, (loop("i", 4, call("config_ld", sets={"s": 64})),))
-    with pytest.raises(NotApplicable, match="only statement"):
+    with raises(NotApplicable, contains="only statement"):
         hoist_config(k, Cursor(loops=("i",), index=0))
 
 
 def test_hoist_config_refuses_a_cursor_that_is_not_in_a_loop():
     k = Kernel("k", ARG, (call("config_ld", sets={"s": 64}),))
-    with pytest.raises(NotApplicable, match="at the top level"):
+    with raises(NotApplicable, contains="at the top level"):
         hoist_config(k, Cursor(index=0))
 
 
@@ -340,7 +342,7 @@ def test_a_rewrite_that_would_move_a_call_past_its_configuration_is_refused(buil
     """
     from merlin.compiler.schedule.kernel_ir.primitives import fuse, reorder
 
-    with pytest.raises(NotApplicable, match=expect):
+    with raises(NotApplicable, contains=expect):
         {
             "fuse": lambda: fuse(build(), Cursor(loops=("i",))),
             "reorder": lambda: reorder(build(), Cursor(loops=("i",))),

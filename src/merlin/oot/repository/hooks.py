@@ -41,14 +41,15 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from string import ascii_letters, ascii_lowercase
 from typing import Any
 
 from merlin.common.digest import canonical_sha256
+from merlin.common.text import identifier
 from merlin.oot.repository.manifest import IFACE, Manifest
 
 PLAN = "global-opt/plan.json"
@@ -66,7 +67,10 @@ SCHEME_FIELDS = ("activation", "weight", "accumulator_dtype", "bias_domain", "fa
 SCHEME_REQUIRED = ("recipes", "activation", "weight", "accumulator_dtype")
 RECIPE_FEATURES = ("dynamic", "epilogue")
 KNOB_TYPES = {"int": int, "float": (int, float), "bool": bool, "str": str}
-_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def _name(value: str) -> bool:
+    return identifier(value, first=ascii_lowercase)
 
 
 class HookRefusal(ValueError):
@@ -181,10 +185,10 @@ def _pipeline(hooks: Hooks) -> None:
             source = directory / f"{module}.py"
             if not source.is_file():
                 source = directory / module / "__init__.py"
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", module) or not source.is_file():
+            if not identifier(module, first=ascii_letters + "_") or not source.is_file():
                 expected = directory.relative_to(hooks.root) / f"{module}.py"
                 hooks.problems.append(("pipeline", f"{where}: {expected} is missing"))
-            elif not re.search(r"^def run\(", source.read_text(), re.M):
+            elif not _defines_run(source):
                 hooks.problems.append(("pipeline", f"{where}: {source.relative_to(hooks.root)} defines no run(text)"))
     names = [p.name for p in passes]
     if len(set(names)) != len(names):
@@ -194,6 +198,14 @@ def _pipeline(hooks: Hooks) -> None:
         reused = sorted(conversions & set(names))
         hooks.problems.append(("pipeline", f"pipeline passes may not reuse conversion pass names: {reused}"))
     hooks.passes = tuple(passes)
+
+
+def _defines_run(source: Path) -> bool:
+    try:
+        module = ast.parse(source.read_text(), filename=str(source))
+    except (OSError, SyntaxError):
+        return False
+    return any(isinstance(node, ast.FunctionDef) and node.name == "run" for node in module.body)
 
 
 def staged_pass_names(hooks: Hooks, through: str | None = None) -> list[str]:
@@ -320,7 +332,7 @@ def _knobs(hooks: Hooks) -> None:
             hooks.problems.append(("knobs", f"{where}: a knob is "
                                             "{name, type, default, facts[, values, min, max, summary]}"))
             continue
-        if not _NAME.fullmatch(str(entry["name"])) or entry["type"] not in KNOB_TYPES:
+        if not _name(str(entry["name"])) or entry["type"] not in KNOB_TYPES:
             hooks.problems.append(("knobs", f"{where}: name is lower_snake_case and type one of {sorted(KNOB_TYPES)}"))
             continue
         facts = entry["facts"]
@@ -363,8 +375,9 @@ def family_requirements() -> dict[str, tuple[str, ...]]:
         if not (package / "__init__.py").is_file():
             continue
         doc = ast.get_docstring(ast.parse((package / "__init__.py").read_text())) or ""
-        match = re.search(r"^Requires: (.+)\.$", doc, re.M)
-        families[package.name] = tuple(match.group(1).split(", ")) if match else ()
+        requirements = next((line[10:-1] for line in doc.splitlines()
+                             if line.startswith("Requires: ") and line.endswith(".")), "")
+        families[package.name] = tuple(requirements.split(", ")) if requirements else ()
     return families
 
 

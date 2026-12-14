@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-import pytest
+from tests.assertions import raises
 
 from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
 from merlin.testgen.workload.functional_gate import plan
@@ -34,7 +34,7 @@ def test_gate_preserves_distinct_placement_and_retains_all_evidence(tmp_path):
     assert {row["placement"] for row in result["obligations"].values()} == {"host", "mixed"}
 
     write_pretty_json(panel_path, panel | {"facts_sha256": "different facts"})
-    with pytest.raises(ValueError, match="study panel .* was not supplied"):
+    with raises(ValueError, contains=('study panel', 'was not supplied')):
         plan(design, panels=[panel_path], operators=report)
 
 

@@ -8,6 +8,8 @@ import logging
 import time
 
 import pytest
+
+from tests.assertions import raises
 from test_agent_study import _study
 
 from merlin.agent import ConfigError
@@ -102,7 +104,7 @@ def test_parallel_is_read_and_checked_from_the_study_file(tmp_path):
     raw = json.loads((tmp_path / "study.json").read_text())
     for bad in (0, -2, True, "3"):
         (tmp_path / "study.json").write_text(json.dumps({**raw, "parallel": bad}))
-        with pytest.raises(ConfigError, match="parallel"):
+        with raises(ConfigError, contains="parallel"):
             load_study(tmp_path / "study.json")
 
 

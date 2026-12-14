@@ -3,8 +3,8 @@
 import json
 import logging
 import os
-import re
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -58,9 +58,13 @@ def test_run_dir_creates_a_unique_timestamped_run(root):
     second = paths.run_dir("gemmini", "compiler", "EL3 cca")
     assert first.is_dir() and second.is_dir() and first != second
     assert first.parent == root / "experiments/gemmini/compiler/runs"
-    assert re.fullmatch(r"\d{8}T\d{6}Z-EL3-cca", first.name) and second.name.startswith(first.name)
+    assert first.name.endswith("-EL3-cca") and second.name.startswith(first.name)
+    stamp = first.name.removesuffix("-EL3-cca")
+    assert datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").strftime("%Y%m%dT%H%M%SZ") == stamp
     proposed = paths.run_dir("gemmini", "compiler", create=False)
-    assert not proposed.exists() and re.fullmatch(r"\d{8}T\d{6}Z(-\d+)?", proposed.name)
+    stamp, dash, ordinal = proposed.name.partition("-")
+    assert not proposed.exists() and (not dash or ordinal.isdecimal())
+    assert datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").strftime("%Y%m%dT%H%M%SZ") == stamp
 
 
 # ---- experiment manifests ---------------------------------------------------------------------

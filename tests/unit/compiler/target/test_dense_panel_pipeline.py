@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN, DensePanelOverlapAdmission, build_dense_panel_pipeline
@@ -99,7 +101,7 @@ def test_typed_interleaving_changes_real_issue_order_preserves_exact_data_calls(
     result.materialize_scf().verify()
     pipeline = list(plan.body.block.first_op.body.block.ops)[2]
     pipeline.properties["issue_order"] = StringAttr("unknown_backend_answer")
-    with pytest.raises(ValueError, match="unsupported executable panel issue order"):
+    with raises(ValueError, contains="unsupported executable panel issue order"):
         schedule_dense_panel_pipeline(
             p,
             r,
@@ -216,7 +218,7 @@ def test_typed_decision_source_custody_and_pointer_operands_lower_through_scf(tm
     assert record(scf, bases) == concrete_stream(result.kernel, bases)
     assert result.realization["schedule_ir"]["source_identity"] == ir_digest(module)
     module.attributes["changed"] = StringAttr("different original source")
-    with pytest.raises(ValueError, match="source"):
+    with raises(ValueError, contains="source"):
         result.revalidate()
 
 
@@ -265,10 +267,10 @@ def test_pointer_operand_abi_and_refusals():
     assert '"pointers":{"dst":"b","src":"a"}' in call.attributes[SCHEMA].data
     # A pointer whose base is another tensor's argument is not the retained payload.
     call.operands[3] = entry.body.block.args[0]
-    with pytest.raises(ValueError, match="pointers differ"):
+    with raises(ValueError, contains="pointers differ"):
         verify_scf_commands(module)
     for value in (NULL, 1.5, Ptr("missing", Const(0))):
-        with pytest.raises(ValueError, match="never payload|no tensor argument|checked closed"):
+        with raises(ValueError, alternatives=('never payload', 'no tensor argument', 'checked closed')):
             materialize_scf_commands(Kernel("bad", tensors, (Call("copy", (("src", value),)),)))
 
 
@@ -285,15 +287,15 @@ def test_index_emitter_binds_pointers_with_the_same_contract():
     emit_index_program(kernel, ExecuteIndices(), lambda name, args: calls.append(args), tensors={"a": 100, "b": 200})
     assert calls == [{"src": 100 + i, "n": 1, "dst": 200 + 4 * i} for i in range(4)]
     for bound in (None, {"a": 100}, {"a": 100, "b": 200, "c": 300}):
-        with pytest.raises(ValueError, match="one actual base for every tensor"):
+        with raises(ValueError, contains="one actual base for every tensor"):
             emit_index_program(kernel, ExecuteIndices(), lambda *_: None, tensors=bound)
 
     class NoPointer(ExecuteIndices):
         pointer = None
 
-    with pytest.raises(ValueError, match="base-plus-byte-offset"):
+    with raises(ValueError, contains="base-plus-byte-offset"):
         emit_index_program(kernel, NoPointer(), lambda *_: None, tensors={"a": 100, "b": 200})
-    with pytest.raises(ValueError, match="explicit integer instruction operands"):
+    with raises(ValueError, contains="explicit integer instruction operands"):
         emit_index_program(Kernel("bad", tensors, (Call("copy", (("src", NULL),)),)), ExecuteIndices(),
                            lambda *_: None, tensors={"a": 100, "b": 200})
 
@@ -314,7 +316,7 @@ def test_old_synchronous_service_cannot_ignore_pipeline_decision():
         block_tiles=(b.m, b.k, b.n),
         pipeline_prefetch=True,
     )
-    with pytest.raises(ValueError, match="panel overlap requires"):
+    with raises(ValueError, contains="panel overlap requires"):
         schedule_compact_dense(
             p,
             r,
@@ -401,7 +403,7 @@ def test_original_typed_readout_preserves_scalar_and_all_external_observers(tmp_
         )
         result.materialize_scf().verify()
         object.__setattr__(result, "readout_qualification_identity", "changed")
-        with pytest.raises(ValueError, match="changed"):
+        with raises(ValueError, contains="changed"):
             result.revalidate()
 
 
@@ -448,7 +450,7 @@ def test_real_epoch_guard_rejects_single_window_alias_even_when_serial_source_pr
     # In nominal sequential issue order each compute reads before the next load;
     # source cover alone cannot prove safe simultaneous in-flight execution.
     verify_compact_dense(_serial_projection(aliased), p, r, s, ADAPTER, static_budget=128, timeout_ms=5000)
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         verify_dense_panel_pipeline(aliased, p, b, r, s, ADAPTER, a, static_budget=128, timeout_ms=5000)
 
 
@@ -465,15 +467,15 @@ def test_missing_completion_and_original_issue_capacity_refuse():
                 result.append(item)
         return tuple(result)
 
-    with pytest.raises(ValueError, match="drained panel epoch|completion epochs"):
+    with raises(ValueError, alternatives=('drained panel epoch', 'completion epochs')):
         verify_dense_panel_pipeline(
             replace(kernel, body=missing(kernel.body)), p, b, r, s, ADAPTER, a, static_budget=128, timeout_ms=5000
         )
-    with pytest.raises(ValueError, match="in-flight command bounds"):
+    with raises(ValueError, contains="in-flight command bounds"):
         verify_dense_panel_pipeline(
             kernel, p, b, r, s, ADAPTER, replace(a, max_issued_compute_pairs=3), static_budget=128, timeout_ms=5000
         )
-    with pytest.raises(ValueError, match="two complete panel windows"):
+    with raises(ValueError, contains="two complete panel windows"):
         build_dense_panel_pipeline(
             p, b, r, replace(s, lhs=replace(s.lhs, capacity=4)), ADAPTER, name="pipeline", dtypes=("i8", "i8", "i32")
         )

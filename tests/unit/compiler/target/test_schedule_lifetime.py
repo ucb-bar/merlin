@@ -7,6 +7,8 @@ from itertools import permutations
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.blocks import AXES, NEST, BlockScheduleError, Compute, Contraction, ConvContraction, Geometry, Knobs, Load, Preload, Store, check_residency, execute, schedule_contraction, schedule_convolution
 
 
@@ -39,14 +41,14 @@ def test_store_must_read_the_completed_accumulator_for_its_output(occurrence):
     stores = [op for op in schedule.ops if isinstance(op, Store)]
     wrong = stores[1 - occurrence].accumulator_row
     corrupted = _mutate(schedule, Store, lambda op: replace(op, accumulator_row=wrong), occurrence)
-    with pytest.raises(BlockScheduleError, match="accumulator"):
+    with raises(BlockScheduleError, contains="accumulator"):
         check_residency(corrupted)
 
 
 @pytest.mark.parametrize("occurrence,accumulate", [(0, True), (6, False)])
 def test_initialization_and_accumulation_boundaries_are_preserved(occurrence, accumulate):
     corrupted = _mutate(_schedule(), Preload, lambda op: replace(op, accumulate=accumulate), occurrence)
-    with pytest.raises(BlockScheduleError, match="accumulat"):
+    with raises(BlockScheduleError, contains="accumulat"):
         check_residency(corrupted)
 
 
@@ -55,7 +57,7 @@ def test_dropped_compute_cannot_be_hidden_by_valid_transfer_counts():
     ops = list(schedule.ops)
     index = next(i for i, op in enumerate(ops) if isinstance(op, Compute))
     del ops[index]
-    with pytest.raises(BlockScheduleError, match="preload|reduction"):
+    with raises(BlockScheduleError, alternatives=('preload', 'reduction')):
         check_residency(replace(schedule, ops=tuple(ops)))
 
 
@@ -64,25 +66,25 @@ def test_output_coverage_is_complete_and_unique(duplicate):
     schedule = _schedule()
     store = next(op for op in schedule.ops if isinstance(op, Store))
     ops = schedule.ops + (store,) if duplicate else tuple(op for op in schedule.ops if op is not store)
-    with pytest.raises(BlockScheduleError, match="output|store"):
+    with raises(BlockScheduleError, alternatives=('output', 'store')):
         check_residency(replace(schedule, ops=ops))
 
 
 def test_weight_residency_cannot_be_invented_by_dropping_the_first_preload():
     corrupted = _mutate(_schedule(), Preload, lambda op: replace(op, weight_row=None, weight_block=None))
-    with pytest.raises(BlockScheduleError, match="resident|weight"):
+    with raises(BlockScheduleError, alternatives=('resident', 'weight')):
         check_residency(corrupted)
 
 
 def test_fresh_weight_flag_must_agree_with_the_preload():
     corrupted = _mutate(_schedule(), Compute, lambda op: replace(op, fresh_weights=False))
-    with pytest.raises(BlockScheduleError, match="weight"):
+    with raises(BlockScheduleError, contains="weight"):
         check_residency(corrupted)
 
 
 def test_incomplete_output_cannot_be_overwritten_by_another_output():
     corrupted = _mutate(_schedule(), Preload, lambda op: replace(op, accumulator_row=0), occurrence=1)
-    with pytest.raises(BlockScheduleError, match="still live"):
+    with raises(BlockScheduleError, contains="still live"):
         check_residency(corrupted)
 
 
@@ -107,13 +109,13 @@ def test_reduction_order_is_checked_even_when_all_operands_are_loaded():
     first = next(i for i, op in enumerate(ops) if isinstance(op, Compute) and op.input_block == (0, 0))
     second = next(i for i, op in enumerate(ops) if isinstance(op, Compute) and op.input_block == (0, 1))
     ops[first - 1:first + 1], ops[second - 1:second + 1] = ops[second - 1:second + 1], ops[first - 1:first + 1]
-    with pytest.raises(BlockScheduleError, match="reduction"):
+    with raises(BlockScheduleError, contains="reduction"):
         check_residency(replace(schedule, ops=tuple(ops)))
 
 
 def test_compute_cannot_read_columns_the_load_did_not_initialize():
     corrupted = _mutate(_schedule(), Load, lambda op: replace(op, cols=op.cols - 1))
-    with pytest.raises(BlockScheduleError, match="width"):
+    with raises(BlockScheduleError, contains="width"):
         check_residency(corrupted)
 
 
@@ -127,14 +129,14 @@ def test_invalid_operation_extents_are_refused(kind, rows):
 
 def test_shared_backing_and_obvious_output_alias_need_an_explicit_model():
     schedule = _schedule()
-    with pytest.raises(BlockScheduleError, match="alias|backing"):
+    with raises(BlockScheduleError, alternatives=('alias', 'backing')):
         check_residency(replace(schedule, geometry=replace(schedule.geometry, separate_accumulator_space=False)))
-    with pytest.raises(BlockScheduleError, match="alias"):
+    with raises(BlockScheduleError, contains="alias"):
         check_residency(replace(schedule, contraction=replace(schedule.contraction, out=schedule.contraction.lhs)))
 
 
 def test_unknown_operations_have_no_implicit_effect_contract():
-    with pytest.raises(BlockScheduleError, match="unknown|unsupported"):
+    with raises(BlockScheduleError, alternatives=('unknown', 'unsupported')):
         check_residency(replace(_schedule(), ops=_schedule().ops + (object(),)))
 
 
@@ -145,5 +147,5 @@ def test_gather_cannot_write_more_rows_than_its_declared_footprint():
     ops = tuple(replace(op, gather=gather) if op is first else
                 replace(op, input_gather=gather) if isinstance(op, Compute) and op.input_block == first.block else op
                 for op in schedule.ops)
-    with pytest.raises(BlockScheduleError, match="gather"):
+    with raises(BlockScheduleError, contains="gather"):
         check_residency(replace(schedule, ops=ops))

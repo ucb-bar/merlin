@@ -3,6 +3,8 @@ import subprocess
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.runtime.abi import Param, signature
 from merlin.runtime.graph import link_regions
 from merlin.runtime.static import HOST_TEMPORARY_ALIGNMENT, static_driver
@@ -17,7 +19,7 @@ from merlin.runtime.static import HOST_TEMPORARY_ALIGNMENT, static_driver
 def test_static_driver_checks_native_signature(native):
     graph = link_regions([dict(target="host", inputs=["x"], outputs=["y"])], ["y"], lambda _: None, inputs=["x"])
     types = {"x": Param("x", "i32", (1,)), "y": Param("y", "i32", (1,))}
-    with pytest.raises(ValueError, match="phase.*signature"):
+    with raises(ValueError, contains=('phase', 'signature')):
         static_driver(graph, inputs=["x"], returns=["y"], types=types, entries=[("phase", native)])
 
 

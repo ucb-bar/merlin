@@ -5,6 +5,8 @@ from collections import Counter
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture, schedule
 from test_loop_schedule import SOURCE, trace
 from test_scf_commands import record
@@ -101,16 +103,16 @@ def test_dense_typed_decisions_and_unchanged_source_storage_checker_consume_tail
 def test_unsupported_shell_budget_event_escape_and_policy_refuse_without_mutating_source():
     original = pointwise(5, 7)
     before = original.digest()
-    with pytest.raises(ValueError, match="tail policy"):
+    with raises(ValueError, contains="tail policy"):
         tile_loop_nest_transforms(original, ("i",), factors=(2, 3), tail_policy="pad")
-    with pytest.raises(NotApplicable, match="budget"):
+    with raises(NotApplicable, contains="budget"):
         tile_loop_nest_transforms(original, ("i",), factors=(2, 3), tail_policy="cut", max_static_operations=8)
     imperfect = replace(original, body=(replace(original.body[0], body=(call("unknown"),*original.body[0].body)),))
-    with pytest.raises(NotApplicable, match="perfect"):
+    with raises(NotApplicable, contains="perfect"):
         tile_loop_nest_transforms(imperfect, ("i",), factors=(2, 3), tail_policy="cut")
     escaped = Kernel("bad", (), (call("launch", produces="outside"),
         Loop("i",5,(Loop("j",7,(call("consume",awaits="outside"),)),))))
     requests = tile_loop_nest_transforms(escaped, ("i",), factors=(2, 3), tail_policy="cut")
-    with pytest.raises(ValueError, match="event|scope|completion"):
+    with raises(ValueError, alternatives=('event', 'scope', 'completion')):
         materialize_scf_commands(propose_loop_transforms(escaped, requests))
     assert original.digest() == before

@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from xdsl.dialects.builtin import StringAttr
 
 from merlin.compiler.frontend import ir
@@ -20,20 +22,20 @@ def test_only_bound_source_tiles_can_dispatch():
     module = ir.parse(source)
     op = next(op for op in module.walk() if ir.op_name(op) == SOURCE)
     recipe = {key: op.attributes[key].data for key in ("mapping", "contract_sha256", "design_sha256")}
-    with pytest.raises(InterfaceError, match="bound numerical recipe"):
+    with raises(InterfaceError, contains="bound numerical recipe"):
         materialize_tiles(module, [design], {**recipe, "contract_sha256": "0" * 64})
     assert materialize_tiles(module, [design], recipe)[0]["mapping"] == mapping
     assert verify(module, [design]) == {"dispatches": {"atlas": 1}, "contractions": {"atlas": 1}, "host_ops": 0}
     assert forms_of(ir.print_generic(module))[0]["form"] == "dispatch_tile"
     tile = next(op for op in module.walk() if ir.op_name(op) == TILE)
     tile.attributes["mapping"] = StringAttr("mxu0_matmul")
-    with pytest.raises(InterfaceError, match="contract digest"):
+    with raises(InterfaceError, contains="contract digest"):
         verify(module, [design])
 
 
 def test_seeding_requires_an_instruction_for_loading_the_partial():
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    with pytest.raises(InterfaceError, match="instruction bindings"):
+    with raises(InterfaceError, contains="instruction bindings"):
         tile_program(design, "mxu0_matmul", seeded=True)
 
 
@@ -60,7 +62,7 @@ def test_bound_tile_is_a_placement_site_with_only_its_verified_route(target, map
     assert lower_prepared(prepared, [design], plan, tile_recipe=recipe).text == lowered.text
     assert search["trial_queue"] == []
     plan["placement"]["sites"] = {site["site"]: "host"}
-    with pytest.raises(PlacementError, match="only has its verified route"):
+    with raises(PlacementError, contains="only has its verified route"):
         lower_prepared(prepared, [design], plan, tile_recipe=recipe)
 
 
@@ -112,13 +114,13 @@ def test_selected_residency_is_verified_against_the_actual_ssa():
 
     option, = reuse_options(function, [design], "current")
     assert option["id"] != reuse_options(function, [design], "other")[0]["id"]
-    with pytest.raises(PlacementError, match="unknown"):
+    with raises(PlacementError, contains="unknown"):
         select_reuse(module, [option], ["0" * 64])
     select_reuse(module, [option], [option["id"]])
     assert verify(module, [design])["dispatches"] == {"atlas": 2}
 
     second.operands = (block.args[0], block.args[0])
-    with pytest.raises(InterfaceError, match="legal residency edge"):
+    with raises(InterfaceError, contains="legal residency edge"):
         verify(module, [design])
 
 
@@ -192,10 +194,10 @@ def test_tile_admission_is_limited_to_verified_values(tmp_path):
 
     program = make_program()
     assert prepare_program(program, "as_authored", verify_tiles=verify_tiles)
-    with pytest.raises(FrontendRefusal, match=r"C06 \(received\)"):
+    with raises(FrontendRefusal, contains="C06 (received)"):
         prepare_program(program, "as_authored")
-    with pytest.raises(InterfaceError, match="unavailable"):
+    with raises(InterfaceError, contains="unavailable"):
         prepare_program(program, "as_authored", verify_tiles=partial(verify_tiles, mappings=[]))
     op.parent_block().insert_op_before(EmptyOp([], op.results[0].type), op)
-    with pytest.raises(FrontendRefusal, match=r"C06 \(received\)"):
+    with raises(FrontendRefusal, contains="C06 (received)"):
         prepare_program(make_program(), "as_authored", verify_tiles=verify_tiles)

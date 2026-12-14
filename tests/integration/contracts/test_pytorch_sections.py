@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from xdsl.dialects.builtin import StringAttr
 
 from merlin.common.paths import repo_root
@@ -77,7 +79,7 @@ def test_checked_sections_and_missing_source_receipts(tmp_path):
     assert replay_interfaces(bundle, folder) == checked
     interface = folder / "lowered/section_000/interface.mlir"
     interface.write_text(interface.read_text() + "\n")
-    with pytest.raises(ValueError, match="differs from its checked lowering"):
+    with raises(ValueError, contains="differs from its checked lowering"):
         replay_interfaces(bundle, folder)
 
     cases = generate_pytorch_sections(bundle, found, {}, tmp_path / "missing")

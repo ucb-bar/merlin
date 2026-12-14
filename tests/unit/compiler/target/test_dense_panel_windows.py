@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_panel_pipeline import setup
 
@@ -77,7 +79,7 @@ def test_typed_windows_roundtrip_drive_actual_addresses_and_preserve_original_so
 @pytest.mark.parametrize("offsets", [((0, 0), (0, 6)), ((0, 0), (9, 6)), ((0, 0), (True, 6)), ((0, 0), (6,))])
 def test_invalid_aliasing_escaping_or_untyped_windows_refuse(offsets):
     p, r, storage, block, _ = setup()
-    with pytest.raises(ValueError, match="panel window"):
+    with raises(ValueError, contains="panel window"):
         build_dense_panel_pipeline(
             p, block, r, storage, ADAPTER, name="bad", dtypes=("i8", "i8", "i32"), window_offsets=offsets
         )
@@ -86,16 +88,16 @@ def test_invalid_aliasing_escaping_or_untyped_windows_refuse(offsets):
 def test_alignment_and_unknown_bank_geometry_cannot_widen_original_assignment():
     p, r, storage, block, _ = setup()
     storage = replace(storage, lhs=replace(storage.lhs, alignment=2))
-    with pytest.raises(ValueError, match="misalign"):
+    with raises(ValueError, contains="misalign"):
         build_dense_panel_pipeline(
             p, block, r, storage, ADAPTER, name="bad", dtypes=("i8", "i8", "i32"), window_offsets=((1, 0), (6, 6))
         )
     physical = banks(storage)
-    with pytest.raises(ValueError, match="overlapping canonical"):
+    with raises(ValueError, contains="overlapping canonical"):
         select_dense_panel_window_offsets(p, block, r, storage, banks=(*physical, replace(physical[0], name="alias")))
-    with pytest.raises(ValueError, match="search budget"):
+    with raises(ValueError, contains="search budget"):
         select_dense_panel_window_offsets(p, block, r, storage, banks=physical, max_candidates=1)
-    with pytest.raises(ValueError, match="no two disjoint"):
+    with raises(ValueError, contains="no two disjoint"):
         select_dense_panel_window_offsets(
             p,
             block,

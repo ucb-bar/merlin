@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import pytest
+from tests.assertions import raises
 
 from merlin.agent.codex import version
 from merlin.agent.codex.events import Usage, completed_items, count_tool_calls, from_exec_json
@@ -76,7 +76,7 @@ def test_helpers_and_cli_pin_are_read_validated_and_fingerprinted():
     # A continued thread is dropped when the helper setting changes.
     assert CodexSettings(helpers=1).fingerprint() != CodexSettings().fingerprint()
     for bad in (-1, True, "2"):
-        with pytest.raises(ConfigError, match="codex.helpers"):
+        with raises(ConfigError, contains="codex.helpers"):
             CodexSettings(helpers=bad).validate()
 
 
@@ -197,7 +197,7 @@ def test_cli_version_is_detected_and_a_pin_is_enforced(tmp_path):
     runner = create_runner(CodexSettings(command=command, cli_version="0.167.1"), tmp_path, "")
     assert runner.cli_version == "codex-cli 0.167.1"
     assert create_runner(CodexSettings(command=command), tmp_path, "").cli_version == "codex-cli 0.167.1"
-    with pytest.raises(ConfigError, match="0.170.0"):
+    with raises(ConfigError, contains="0.170.0"):
         create_runner(CodexSettings(command=command, cli_version="0.170.0"), tmp_path, "")
-    with pytest.raises(ConfigError, match="not runnable"):
+    with raises(ConfigError, contains="not runnable"):
         create_runner(CodexSettings(command=(str(tmp_path / "missing"),), cli_version="0.167.1"), tmp_path, "")

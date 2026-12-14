@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, encode, project
 
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
@@ -266,7 +268,7 @@ def test_original_inputs_and_code_stale_after_success_refuse():
     model = fixture()
     result = schedule(model)
     object.__setattr__(model[0][0], "n", 4)
-    with pytest.raises(ValueError, match="inputs"):
+    with raises(ValueError, contains="inputs"):
         result.revalidate()
 
 
@@ -348,7 +350,7 @@ def test_encoder_cannot_rebase_original_inputs(target):
             original.__code__ = replacement.__code__
             return model[6](call)
 
-        with pytest.raises(ValueError, match="implementation"):
+        with raises(ValueError, contains="implementation"):
             schedule((*model[:6], corrupt_project))
         return
 
@@ -361,7 +363,7 @@ def test_encoder_cannot_rebase_original_inputs(target):
             object.__setattr__(model[4], "suppressed_loads_no_faults", False)
         return encode(op)
 
-    with pytest.raises(ValueError, match="inputs|implementation"):
+    with raises(ValueError, alternatives=('inputs', 'implementation')):
         schedule((*model[:5], corrupt, model[6]))
 
 
@@ -373,11 +375,11 @@ def test_search_budget_and_mismatched_source_do_not_invoke_encoder():
         count.append(args)
         raise AssertionError("must refuse before encoding")
 
-    with pytest.raises(ValueError, match="budget"):
+    with raises(ValueError, contains="budget"):
         schedule((model[0], replace(model[1], candidate_budget=1), *model[2:5], unexpected, model[6]))
     assert count == []
     problems = (model[0][0], replace(model[0][1], k=4))
-    with pytest.raises(ValueError, match="common"):
+    with raises(ValueError, contains="common"):
         schedule((problems, *model[1:5], unexpected, model[6]))
     assert count == []
 
@@ -402,7 +404,7 @@ def test_direct_checker_rejects_projection_rebasing_original_adapter(field, valu
         object.__setattr__(a, field, value)
         return projector(call)
 
-    with pytest.raises(ValueError, match="adapter or projection changed"):
+    with raises(ValueError, contains="adapter or projection changed"):
         verify_compact_dense_group(
             result.kernel,
             p,
@@ -432,7 +434,7 @@ def test_checked_group_result_cannot_retarget_emission(field):
         result = replace(result, choice=replace(result.choice, static_commands=1))
     else:
         result = replace(result, _paths=())
-    with pytest.raises(ValueError, match="checked shared LHS"):
+    with raises(ValueError, contains="checked shared LHS"):
         result.revalidate()
 
 
@@ -450,7 +452,7 @@ def test_overlapping_member_windows_decline_before_encoding_but_actual_checker_r
 
     assert schedule((p, r, overlap, a, law, unexpected, projector)) is None
     assert count == []
-    with pytest.raises(ValueError, match="overlap"):
+    with raises(ValueError, contains="overlap"):
         verify_compact_dense_group(
             result.kernel,
             p,
@@ -497,7 +499,7 @@ def test_selected_owner_mutation_is_rejected_before_next_provider(tmp_path, monk
             delivered.append(call)
             return model[6](call)
 
-        with pytest.raises(ValueError, match="adapter or projection changed"):
+        with raises(ValueError, contains="adapter or projection changed"):
             resources = DenseResources(
                 model[2][0].lhs.capacity * model[2][0].lhs.unit_bytes
                 + sum(s.rhs.capacity * s.rhs.unit_bytes for s in model[2]),
@@ -529,7 +531,7 @@ def test_selected_owner_mutation_is_rejected_before_next_provider(tmp_path, monk
             delivered.append(op)
             return model[5](member, op)
 
-        with pytest.raises(ValueError, match="inputs or callback implementation changed"):
+        with raises(ValueError, contains="inputs or callback implementation changed"):
             schedule((*model[:5], observing, model[6]), selected_contracts=selected)
     assert len(delivered) == 1
 
@@ -569,7 +571,7 @@ def test_repeated_single_assignments_decline_without_selected_owner_callbacks(tm
     assert schedule((*model[:2], storages, *model[3:]), selected_contracts=selected) is None
     assert calls == []
     resources = DenseResources(10000, 10000, 3, 3, 2, partial_output_tiles=True, partial_output_blocks=True)
-    with pytest.raises(ValueError, match="unique assigned windows"):
+    with raises(ValueError, contains="unique assigned windows"):
         verify_compact_dense_group(
             result.kernel,
             model[0],
@@ -602,5 +604,5 @@ def test_explicit_shared_block_choice_preserves_all_original_products(width):
 
 @pytest.mark.parametrize("blocks", [((1, 2, 2),), ((1, 2, True), (1, 2, 2)), ((1, 0, 2), (1, 2, 2))])
 def test_shared_block_selection_requires_exact_original_member_roster(blocks):
-    with pytest.raises(ValueError, match="one positive"):
+    with raises(ValueError, contains="one positive"):
         schedule(fixture(), block_tiles=blocks)

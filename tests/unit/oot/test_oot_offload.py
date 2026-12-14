@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from merlin.agent.codex.settings import ConfigError
 from merlin.agent.config import load_config
 from merlin.oot import cli
@@ -89,7 +91,7 @@ def test_the_oot_input_is_a_config_choice(tmp_path):
     assert load_config(tmp_path / "run.json").oot.input == "merlin.prepared"
     raw["oot"]["input"] = "linalg"
     (tmp_path / "run.json").write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match="oot.input"):
+    with raises(ConfigError, contains="oot.input"):
         load_config(tmp_path / "run.json")
 
 

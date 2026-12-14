@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_selected_dense_contracts import inputs
 
 from merlin.compiler.schedule.blocks import Compute, Load, Store
@@ -61,7 +63,7 @@ def test_malformed_or_missing_pointer_declarations_refuse(tmp_path, mutation):
     [("layout", "unknown"), ("completion", "asynchronous"), ("bounds", "unchecked"), ("access", ["read_only"] * 3)],
 )
 def test_unknown_logical_transport_is_not_qualified(tmp_path, field, value):
-    with pytest.raises(DenseSchedulingUnavailable, match="logical pointer ABI"):
+    with raises(DenseSchedulingUnavailable, contains="logical pointer ABI"):
         inputs(tmp_path, mutate=lambda f, s, d: d["logical_pointer_abi"].update({field: value}))
 
 
@@ -71,12 +73,12 @@ def test_actual_wrong_hidden_or_duplicate_pointer_refuses(tmp_path):
     actual = adapter.encode(operation)
     for pointer in (Ptr("lhs", Const(15)), Ptr("rhs", Const(-1)), Ptr("rhs", Const(16))):
         bad = replace(actual, args=tuple((k, pointer if k == "buffer" else v) for k, v in actual.args))
-        with pytest.raises(ValueError, match="actual external pointer"):
+        with raises(ValueError, contains="actual external pointer"):
             adapter.project(bad)
     bad = replace(actual, args=tuple((k, Ptr("rhs", Const(0)) if k == "a" else v) for k, v in actual.args))
-    with pytest.raises(ValueError, match="undeclared external pointer"):
+    with raises(ValueError, contains="undeclared external pointer"):
         adapter.project(bad)
-    with pytest.raises(ValueError, match="operand"):
+    with raises(ValueError, contains="operand"):
         adapter.project(replace(actual, args=(*actual.args, ("buffer", dict(actual.args)["buffer"]))))
     original = adapter.encode
     poisoned = replace(
@@ -86,12 +88,12 @@ def test_actual_wrong_hidden_or_duplicate_pointer_refuses(tmp_path):
         ),
     )
     model = inputs(tmp_path)
-    with pytest.raises(ValueError, match="encoded external pointer"):
+    with raises(ValueError, contains="encoded external pointer"):
         bound((*model[:3], poisoned)).encode(operation)
 
 
 def test_readout_requires_complete_source_declaration(tmp_path):
-    with pytest.raises(ValueError, match="integer output readout"):
+    with raises(ValueError, contains="integer output readout"):
         inputs(tmp_path, mutate=lambda f, s, d: d.update(output_readout={}))
 
 

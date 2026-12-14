@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from xdsl.dialects.builtin import IntegerAttr, StringAttr, i32
 
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
@@ -226,12 +228,12 @@ def test_clobbered_full_input_stripe_and_cross_member_weights_are_rejected():
     compute = next(i for i, e in enumerate(effects) if type(e.operation) is Preload)
     first = next(e for e in effects if type(e.operation) is Load and e.member is None)
     effects.insert(compute, replace(first, operation=replace(first.operation, dram_row=2)))
-    with pytest.raises(ValueError, match="geometry"):
+    with raises(ValueError, contains="geometry"):
         verify(tuple(effects), f)
     weights = next(i for i, e in enumerate(result.operations) if type(e.operation) is Load and e.member is not None)
     effects = list(result.operations)
     effects[weights] = replace(effects[weights], member=1)
-    with pytest.raises(ValueError, match="identity|original tensor"):
+    with raises(ValueError, alternatives=('identity', 'original tensor')):
         verify(tuple(effects), f)
 
 
@@ -253,7 +255,7 @@ def test_modified_source_semantics_or_forged_source_binding_requires_replanning(
         next(op for op in module.walk() if op.name == "linalg.generic").attributes["unknown"] = StringAttr("write")
     else:
         f[1] = replace(group, widths=(1, 1))
-    with pytest.raises(ValueError, match="current typed source"):
+    with raises(ValueError, contains="current typed source"):
         schedule(f)
 
 
@@ -268,21 +270,21 @@ def test_missing_capacity_partial_support_and_actual_aliases_decline_or_refuse()
     good = schedule(f)
     f[3] = replace(f[3], rhs=replace(f[3].rhs, backing=f[3].lhs.backing))
     assert schedule(f) is None
-    with pytest.raises(ValueError, match="aliases"):
+    with raises(ValueError, contains="aliases"):
         verify(good.operations, f)
 
 
 def test_explicit_search_emission_and_checking_budgets_fail_closed():
     module, group, tile, storage, resources = f = fixture()
     arguments = dict(primitive_tile=tile, resources=resources, storage=storage)
-    with pytest.raises(ValueError, match="candidate budget"):
+    with raises(ValueError, contains="candidate budget"):
         schedule_shared_input(module, group, **{**arguments, "resources": replace(resources, candidate_budget=1)})
-    with pytest.raises(ValueError, match="command budget"):
+    with raises(ValueError, contains="command budget"):
         schedule_shared_input(module, group, **arguments, max_commands=1)
-    with pytest.raises(ValueError, match="row-checking budget"):
+    with raises(ValueError, contains="row-checking budget"):
         verify(schedule(f).operations, f, max_rows_visited=1)
     assert schedule_shared_input(module, group, **arguments, selected_block=(99, 1, 1)) is None
-    with pytest.raises(ValueError, match="unknown sibling"):
+    with raises(ValueError, contains="unknown sibling"):
         verify((*schedule(f).operations, SharedInputEffect(0, object())), f)
 
 

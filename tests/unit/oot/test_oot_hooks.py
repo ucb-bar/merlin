@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from oot_fixtures import fill
 
 from merlin.oot.grading import probe
@@ -18,14 +20,12 @@ FIXTURES = ROOT / "tests" / "fixtures" / "frontend"
 DESIGNS = ROOT / "examples" / "designs"
 
 # The fixture compiler's first conversion, reading shapes from a merlin_iface signature.
-IFACE_INPUT = """import re
-
-PASS = "convert-input-to-gemmini-tile"  # produces gemmini_tile
+IFACE_INPUT = """PASS = "convert-input-to-gemmini-tile"  # produces gemmini_tile
 
 
 def convert(text: str) -> str:
-    signature = re.search(r"function_type = \\((.*?)\\) -> (?:\\((.*?)\\)|tensor<[^>]*>)", text)
-    shape = ",".join(re.findall(r"tensor<([0-9x]+xi[0-9]+)>", signature.group(0)))
+    header = text.partition("function_type = ")[2].splitlines()[0]
+    shape = ",".join(part.partition(">")[0] for part in header.split("tensor<")[1:])
     return '"gemmini_tile.op"() {shape = "%s"} : () -> ()\\n' % shape
 """
 
@@ -116,7 +116,7 @@ GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=IFACE)
 def test_manifests_outside_the_hook_contract_are_refused(change, message):
     raw = copy.deepcopy(GOOD)
     change(raw)
-    with pytest.raises(ManifestError, match=message):
+    with raises(ManifestError, contains=message):
         parse(raw)
 
 
@@ -330,7 +330,7 @@ def test_capture_policy_changes_are_refused_before_oot_admission(tmp_path):
     _edit(recipe, lambda r: r.update(why="A formatting and documentation edit."))
     assert hooks.recipe_of(tmp_path)["recipe"]["why"] == "A formatting and documentation edit."
     _edit(recipe, lambda r: r["framework_capture_policy"].update(calibration_count=1))
-    with pytest.raises(hooks.HookRefusal, match="recorded hash"):
+    with raises(hooks.HookRefusal, contains="recorded hash"):
         hooks.recipe_of(tmp_path)
 
 
@@ -368,7 +368,7 @@ def test_lower_uses_the_repository_plan_and_admits_its_forms(tmp_path):
     assert host["ok"] and all(row["check"] and not row["forms"] for row in host["programs"].values())
     # A recipe outside the schemes is refused before anything is lowered.
     _edit(repo / hooks.SCHEMES, lambda s: s["weight"].update(granularity=["tensor"]))
-    with pytest.raises(hooks.HookRefusal, match="weight.granularity"):
+    with raises(hooks.HookRefusal, contains="weight.granularity"):
         hooks.lower(repo, FIXTURES / "int8", [gemmini], tmp_path / "out3")
 
 

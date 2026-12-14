@@ -26,20 +26,22 @@ a linked program.
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from subprocess import TimeoutExpired
 
+from xdsl.utils.exceptions import ParseError
+
+from merlin.compiler.frontend import ir
 from merlin.contracts.isa.policy import Rule, forbidden
+from merlin.infra.riscv_assembly import r_operands, statements
+from merlin.infra.toolchains import ToolNotFound
 
 CODE = "forbidden-instructions"
 CUSTOM_OPCODES = {0: 0x0B, 1: 0x2B, 2: 0x5B, 3: 0x7B}
-_INSN = re.compile(r"\.insn\s+r\s+([\w]+)\s*,\s*([\w]+)\s*,\s*([\w]+)")
-_WORD = re.compile(r"\.(?:word|4byte)\s+(0x[0-9a-fA-F]+|\d+)")
-_CUSTOM = re.compile(r"custom[_-]?([0-3])", re.I)
 
 
 @dataclass(frozen=True)
@@ -95,35 +97,56 @@ def load(target: str | None = None, design: Path | str | None = None) -> Policy 
 
 
 def _integer(token: str) -> int | None:
-    custom = _CUSTOM.fullmatch(token)
-    if custom:
-        return CUSTOM_OPCODES[int(custom.group(1))]
+    suffix = token.lower().removeprefix("custom")
+    if token.lower().startswith("custom") and suffix.removeprefix("_").removeprefix("-") in ("0", "1", "2", "3"):
+        return CUSTOM_OPCODES[int(suffix[-1])]
     try:
         return int(token, 0)
     except ValueError:
         return None
 
 
-def scan(text: str, policy: Policy, dialects: list[str]) -> list[tuple[str, str]]:
-    """``(what, instruction)`` for every forbidden instruction ``text`` holds: as an operation of one of
-    ``dialects``, an ``.insn r`` line or a ``.word`` constant."""
-    found = []
-    prefixes = "|".join(re.escape(d) for d in sorted(set(dialects), key=len, reverse=True))
-    if prefixes and policy.ops:
-        names = "|".join(re.escape(op) for op in sorted(policy.ops, key=len, reverse=True))
-        pattern = re.compile(rf'^\s*(?:%[^=\n]*=\s*)?"?((?:{prefixes})\.({names}))\b(?![.\w])', re.M)
-        found += [(m.group(1), policy.ops[m.group(2)]) for m in pattern.finditer(text)]
-    for m in _INSN.finditer(text):
-        opcode, funct3, funct7 = map(_integer, m.groups())
-        if None not in (opcode, funct3, funct7) and opcode < 128 and funct3 < 8 and funct7 < 128:
-            instruction = policy.instruction(opcode | funct3 << 12 | funct7 << 25)
-            if instruction:
-                found.append((m.group(0), instruction))
-    for m in _WORD.finditer(text):
-        word = int(m.group(1), 0)
-        if word & 0x7F in CUSTOM_OPCODES.values() and (instruction := policy.instruction(word)):
-            found.append((m.group(0), instruction))
-    return found
+def _assembly_instructions(text, policy):
+    for statement in statements(text):
+        if fields := r_operands(statement):
+            if len(fields) < 3:
+                continue
+            opcode, funct3, funct7 = map(_integer, fields[:3])
+            if None in (opcode, funct3, funct7) or not (0 <= opcode < 128 and 0 <= funct3 < 8 and 0 <= funct7 < 128):
+                continue
+            word = opcode | funct3 << 12 | funct7 << 25
+        else:
+            directive, *operands = statement.split(maxsplit=1)
+            if directive not in (".word", ".4byte") or not operands:
+                continue
+            for value in operands[0].split(","):
+                word = _integer(value.strip())
+                if word is not None and word & 0x7f in CUSTOM_OPCODES.values():
+                    if instruction := policy.instruction(word & 0xffffffff):
+                        yield statement, instruction
+            continue
+        if instruction := policy.instruction(word):
+            yield statement, instruction
+
+
+def scan(text: str, policy: Policy, dialects: list[str], *, assembly: bool = False) -> list[tuple[str, str]]:
+    """Decode forbidden operations and inline assembly from MLIR, or scan an assembler artifact."""
+    if assembly:
+        return list(_assembly_instructions(text, policy))
+    names = {f"{dialect}.{op}": instruction for dialect in dialects for op, instruction in policy.ops.items()}
+    hits = []
+    for op in ir.parse_stage(text).walk():
+        name = ir.op_name(op)
+        if name in names:
+            hits.append((name, names[name]))
+        if name == "llvm.inline_asm":
+            asm = op.get_attr_or_prop("asm_string")
+            if asm is not None:
+                hits.extend(_assembly_instructions(asm.data, policy))
+        if name == "builtin.module" and (asm := op.get_attr_or_prop("llvm.module_asm")):
+            for record in getattr(asm, "data", ()):
+                hits.extend(_assembly_instructions(record.data, policy))
+    return hits
 
 
 def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float = 60.0, budget_s: float = 90.0,
@@ -190,7 +213,11 @@ def _violations(name: str, stages: list[tuple[str, Path]], policy: Policy, diale
     """One message per forbidden instruction in the scanned stages (the first three per stage)."""
     messages = []
     for label, path in stages:
-        hits = scan(path.read_text(errors="replace"), policy, dialects)
+        try:
+            hits = scan(path.read_text(), policy, dialects, assembly=path.suffix.lower() == ".s")
+        except (OSError, ValueError, ParseError, ToolNotFound, TimeoutExpired) as exc:
+            messages.append(f"{name}: could not verify {label}: {exc}")
+            continue
         messages += [f"{name}: {label} holds {what} ({instruction}), forbidden by {policy.rules[instruction].why()}"
                      for what, instruction in hits[:3]]
         if len(hits) > 3:

@@ -1,7 +1,7 @@
 """Replay captured ATen signatures with PyTorch's metadata-only shape rules."""
 
 import ast
-import re
+from itertools import groupby
 
 from merlin.testgen.workload.study_geometry import tensor_signature
 
@@ -64,7 +64,14 @@ def _normalize_outputs(ports):
     symbols = {}
 
     def expr(value):
-        return re.sub(r"\bu\d+\b", lambda match: symbols.setdefault(match[0], f"u{len(symbols)}"), str(value))
+        text = str(value)
+        pieces = []
+        for ident, group in groupby(text, lambda ch: ch.isalnum() or ch == "_"):
+            token = "".join(group)
+            if ident and token.startswith("u") and token[1:].isdecimal():
+                token = symbols.setdefault(token, f"u{len(symbols)}")
+            pieces.append(token)
+        return "".join(pieces)
 
     return [port | {key: None if port[key] is None else [expr(dim) for dim in port[key]]
                     for key in ("shape", "stride")} for port in ports]

@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 import yaml
 from test_compact_dense_group import run, schedule, selected_fixture
 from test_dense_integer_readout import QUALIFICATION, SCALAR_IR
@@ -96,9 +98,9 @@ def test_mixed_exits_preserve_all_tail_values_and_one_lhs(tmp_path):
 
 def test_member_readout_cannot_borrow_other_original_declaration(tmp_path):
     contracts, model, readouts = mixed_fixture(tmp_path)
-    with pytest.raises(ValueError, match="original source declaration"):
+    with raises(ValueError, contains="original source declaration"):
         compile_mixed(tuple(reversed(contracts)), model, readouts)
-    with pytest.raises(ValueError, match="original source declaration"):
+    with raises(ValueError, contains="original source declaration"):
         compile_mixed(contracts, model, (replace(readouts[0], scalar_ir=SCALAR_IR.replace("127", "126")), None))
 
 
@@ -111,10 +113,10 @@ def test_wrong_actual_readout_and_member_source_mutation_refuse(tmp_path):
         member, operation = original(call)
         return member, replace(operation, readout=None) if type(operation) is Store else operation
 
-    with pytest.raises(ValueError, match="readout"):
+    with raises(ValueError, contains="readout"):
         compile_mixed(contracts, (*model[:-1], corrupt), readouts)
     contracts[1].software_path.write_bytes(contracts[1].software_bytes + b"\n")
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         result.revalidate()
 
 
@@ -132,7 +134,7 @@ def test_readout_pointer_must_have_its_original_full_output_binding(tmp_path, mu
             else:
                 pointer["type"] = dict(kind="integer", signed=True, bits={"fact": ["facts", "arg_bits"]})
 
-    with pytest.raises(ValueError, match="readout pointer|uncovered|cover"):
+    with raises(ValueError, alternatives=('readout pointer', 'uncovered', 'cover')):
         mixed_fixture(tmp_path, mutate=corrupt)
 
 
@@ -155,7 +157,7 @@ def test_low_level_typed_effect_proof_does_not_grant_source_selection(tmp_path):
     )
     model = (model[0], resources, *model[2:])
     raw = schedule(model)
-    with pytest.raises(ValueError, match="original selected semantics"):
+    with raises(ValueError, contains="original selected semantics"):
         schedule(model, output_readouts=readouts, readout_qualification_identities=(QUALIFICATION, None))
     typed = emit_compact_dense_group(
         model[0],

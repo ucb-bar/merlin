@@ -3,6 +3,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense_bias import ADAPTER
 from test_dense_retained_reduction import inputs
 
@@ -49,17 +51,17 @@ def test_checked_initializer_groups_retain_every_original_call_and_source_bounda
     assert result.bias_source == bias
     result.revalidate()
     result.materialize_scf().verify()
-    with pytest.raises(ValueError, match='initializer exceeds'):
+    with raises(ValueError, contains="initializer exceeds"):
         verify_dense_retained_reduction(result.kernel, p, b, r, s, ADAPTER, a,
                                        static_budget=128, bias_source=bias)
-    with pytest.raises(ValueError, match='premises'):
+    with raises(ValueError, contains="premises"):
         batch_dense_panel_initializers(original, p, b, r, s, ADAPTER,
                                        replace(selected(a), max_issued_loads=a.max_issued_loads+1))
 
 
 def test_initializer_effect_admission_and_actual_aliases_refuse():
     p, r, s, b, a, bias, original = checked()
-    with pytest.raises(ValueError, match='premises'):
+    with raises(ValueError, contains="premises"):
         replace(a, max_issued_initializations=4)
     result = batch_dense_panel_initializers(original, p, b, r, s, ADAPTER, selected(a))
 
@@ -69,8 +71,8 @@ def test_initializer_effect_admission_and_actual_aliases_refuse():
                                   for name, value in x.args)) if x.instr == 'bias_init' else x for x in body)
 
     broken = replace(result.kernel, body=alias(result.kernel.body))
-    with pytest.raises(ValueError, match='overlapping in-flight destinations'):
+    with raises(ValueError, contains="overlapping in-flight destinations"):
         verify_dense_retained_reduction(broken, p, b, r, s, ADAPTER, selected(a),
                                        static_budget=128, bias_source=bias)
-    with pytest.raises(ValueError, match='source|checked'):
+    with raises(ValueError, alternatives=('source', 'checked')):
         replace(result, admission=selected(a, 5)).revalidate()

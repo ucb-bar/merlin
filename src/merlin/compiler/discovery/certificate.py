@@ -2,7 +2,6 @@
 
 import hashlib
 import os
-import re
 import shutil
 import subprocess
 from importlib.resources import files
@@ -91,12 +90,20 @@ def check_certificate(path, project, lake):
                          cwd=project / "LeanMLIR", env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     allowed = {"propext", "Classical.choice", "Quot.sound"}
     printed = set()
-    for name, axioms in re.findall(r"'Merlin\.Replay\.(\w+)' depends on axioms: \[([^\]]*)\]", run.stdout):
-        if set(axioms.split(", ")) - allowed:
-            raise ValueError(f"unexpected Lean axioms for {name}: {axioms}")
-        printed.add(name)
-    printed.update(re.findall(r"'Merlin\.Replay\.(\w+)' does not depend on any axioms", run.stdout))
-    expected = set(re.findall(r"^#print axioms (\w+)$", path.read_text(), re.MULTILINE))
+    for line in run.stdout.splitlines():
+        _, marker, details = line.partition("'Merlin.Replay.")
+        name, quote, report = details.partition("' ")
+        if not marker or not quote or not name.isidentifier():
+            continue
+        if report == "does not depend on any axioms":
+            printed.add(name)
+        elif report.startswith("depends on axioms: [") and report.endswith("]"):
+            axioms = report.removeprefix("depends on axioms: [").removesuffix("]")
+            if set(axioms.split(", ")) - allowed:
+                raise ValueError(f"unexpected Lean axioms for {name}: {axioms}")
+            printed.add(name)
+    prefix = "#print axioms "
+    expected = {line.removeprefix(prefix) for line in path.read_text().splitlines() if line.startswith(prefix)}
     if run.returncode or not printed or printed != expected:
         raise ValueError("Lean certificate failed:\n" + run.stdout[-3500:])
     path.with_suffix(".log").write_text(run.stdout)

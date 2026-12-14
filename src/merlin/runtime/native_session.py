@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import re
 from math import prod
 from pathlib import Path
 
 import numpy as np
 
+from merlin.common.text import hexadecimal
 from merlin.oot.engines import MARKER
 from merlin.verification.numerical import read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
@@ -166,13 +166,17 @@ def read_outputs(log: Path, program):
         for line in stream:
             if not line.startswith("merlin-output "):
                 continue
-            match = re.fullmatch(r"merlin-output (\d+) (\d+) ([0-9a-f]{2,64})", line.strip())
-            if not match:
+            fields = line.split()
+            if len(fields) != 4:
                 raise ValueError("invalid session readback")
-            ordinal, offset = map(int, match.groups()[:2])
+            _, ordinal, offset, payload = fields
+            if (not ordinal.isdecimal() or not offset.isdecimal()
+                    or len(payload) not in range(2, 65, 2) or not hexadecimal(payload, lowercase=True)):
+                raise ValueError("invalid session readback")
+            ordinal, offset = int(ordinal), int(offset)
             if ordinal >= len(buffers) or len(buffers[ordinal]) != offset:
                 raise ValueError("invalid session readback ordinal or offset")
-            row = bytes.fromhex(match.group(3))
+            row = bytes.fromhex(payload)
             if offset + len(row) > _tensor_bytes(program.results[ordinal].tensor):
                 raise ValueError("oversized session readback")
             buffers[ordinal].extend(row)

@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import numpy as np
-import pytest
+from tests.assertions import raises
 
 from merlin.compiler.frontend import open_bundle, prepare
 from merlin.compiler.frontend.bundle import Argument, Bundle, Program, Result, TensorRef
@@ -29,11 +29,11 @@ def test_binding_ordinal_and_feedback(tmp_path):
 
 def test_only_external_inputs_can_be_overridden(tmp_path):
     bundle = open_bundle(FIXTURE)
-    with pytest.raises(ValueError, match="producer-bound"):
+    with raises(ValueError, contains="producer-bound"):
         write_harness(tmp_path, bundle, {}, {("step", 0): np.zeros((2, 8), np.float32)}, _phases(bundle))
-    with pytest.raises(ValueError, match="expected f32"):
+    with raises(ValueError, contains="expected f32"):
         write_harness(tmp_path, bundle, {}, {("step", 1): np.array([1.5])}, _phases(bundle))
-    with pytest.raises(ValueError, match="positive int32"):
+    with raises(ValueError, contains="positive int32"):
         write_harness(tmp_path, bundle, {"step": False}, {}, _phases(bundle))
 
 
@@ -49,7 +49,7 @@ def test_harness_uses_authored_storage_mapping(tmp_path):
       func.return %x : tensor<2xi8>
     }"""), {})]
     args = tmp_path, bundle, {}, {}, phases
-    with pytest.raises(ValueError, match="compiled signature differs from binding"):
+    with raises(ValueError, contains="compiled signature differs from binding"):
         write_harness(*args)
     harness, _ = write_harness(*args, storage_type=lambda binding: "i8")
     assert (tmp_path / "arguments.bin").read_bytes() == values.tobytes()
@@ -63,8 +63,8 @@ def test_readback_validates_complete_live_bytes(tmp_path):
     log.write_text(f"merlin-output 0 0 {value.tobytes().hex()}\n")
     np.testing.assert_array_equal(read_outputs(log, result)[0], value)
     log.write_text("merlin-output 0 0 1234\n")
-    with pytest.raises(ValueError, match="incomplete"):
+    with raises(ValueError, contains="incomplete"):
         read_outputs(log, result)
     log.write_text("merlin-output 0 3 1234\n")
-    with pytest.raises(ValueError, match="offset"):
+    with raises(ValueError, contains="offset"):
         read_outputs(log, result)

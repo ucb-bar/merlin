@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.agent.loops import LOOPS, Loop
 from merlin.agent.nodes.steps.brief import build, take_notice, unused_tools
 from merlin.agent.nodes.steps.decide import Decide
@@ -37,7 +39,7 @@ def test_every_defined_loop_is_valid():
     ],
 )
 def test_bad_loops_are_refused(steps, message):
-    with pytest.raises(ValueError, match=message):
+    with raises(ValueError, contains=message):
         Loop("bad", "test", steps).validate()
 
 

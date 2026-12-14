@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.discovery import discover
 from merlin.contracts import load_design
 from merlin.contracts.machine import generate_machine
@@ -40,7 +42,7 @@ def test_readouts(design):
     assert derived["epilogue"]["requant"]["rounding"] == "half_even"
     broken = deepcopy(design)
     broken.software["readout_bindings"]["matmul"]["scaled"]["scale"][3] = "not_a_scale"
-    with pytest.raises(ValueError, match="field"):
+    with raises(ValueError, contains="field"):
         broken.validate()
 
 
@@ -55,7 +57,7 @@ def test_legal_partitions(design):
     wrong = deepcopy(design)
     wrong.numerics["functions"]["readout"]["expression"] = ["const", 0]
     assert not discover(wrong, source)["regions"]
-    with pytest.raises(ValueError, match="W8A8"):
+    with raises(ValueError, contains="W8A8"):
         recipe(wrong, "matmul", calibration_count=8)
 
 
@@ -264,7 +266,7 @@ def test_pinned_quality_cohort(design, tmp_path):
     incomplete = tmp_path / "two-results.json"
     incomplete.write_text(json.dumps(extra))
     manifest.write_text(json.dumps(dict(selection, capture_manifest=pin(incomplete))))
-    with pytest.raises(ValueError, match="all deployed output arrays"):
+    with raises(ValueError, contains="all deployed output arrays"):
         score(app, "resnet50", manifest)
     changed = tmp_path / "changed.npz"
     np.savez(changed, out0=np.zeros((1, 8), np.float32) + 0.25)
@@ -273,7 +275,7 @@ def test_pinned_quality_cohort(design, tmp_path):
     assert not score(app, "resnet50", manifest)["ok"]
     selection["samples"].clear()
     manifest.write_text(json.dumps(selection))
-    with pytest.raises(ValueError, match="incomplete"):
+    with raises(ValueError, contains="incomplete"):
         score(app, "resnet50", manifest)
 
 
@@ -293,7 +295,7 @@ def test_continuation_comes_from_frozen_corpus(tmp_path):
     }
     np.testing.assert_array_equal(_continuation(tmp_path, row, 2), [4, 2])
     row["continuation"] = tokens("wrong.npz", [2, 8])
-    with pytest.raises(ValueError, match="continuation differs"):
+    with raises(ValueError, contains="continuation differs"):
         _continuation(tmp_path, row, 2)
 
 

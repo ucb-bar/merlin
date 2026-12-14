@@ -36,26 +36,30 @@ def test_a_compiler_emitting_loops_passes_under_mx_gemmini(tmp_path, monkeypatch
 def test_ops_insn_lines_and_words_of_forbidden_instructions_are_found():
     text = "\n".join([
         '"gemmini_isa.mvin"() : () -> ()',
-        "gemmini_isa.loop_ws() {rs1 = 0 : ui64} : () -> ()",
+        '"gemmini_isa.loop_ws"() {rs1 = 0 : ui64} : () -> ()',
         '%0 = "my_isa.loop_ws_config_bounds"() : () -> i64',
         "// gemmini_isa.loop_conv_ws in a comment is not an operation",
         '"gemmini_isa.loop_ws_extra"() : () -> ()',
-        'llvm.inline_asm ".insn r 0x7b, 3, 8, x0, $0, $1"',
-        'llvm.inline_asm ".insn r CUSTOM_3, 3, 15, x0, $0, $1"',
-        'llvm.inline_asm ".insn r 0x7b, 3, 2, x0, $0, $1"',
-        ".word 0x1200307b",
+        '"test.comment"() {note = "gemmini_isa.loop_ws"} : () -> ()',
+        'llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 8, x0, x0, x0", "~{memory}" : () -> ()',
+        'llvm.inline_asm has_side_effects ".insn r CUSTOM_3, 3, 15, x0, x0, x0", "~{memory}" : () -> ()',
+        'llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 2, x0, x0, x0", "~{memory}" : () -> ()',
     ])
     found = forbidden.scan(text, policy(), ["gemmini_tile", "gemmini_isa", "my_isa"])
     assert [instruction for _, instruction in found] == [
-        "LOOP_WS", "LOOP_WS_CONFIG_BOUNDS", "LOOP_WS", "LOOP_CONV_WS", "LOOP_WS_CONFIG_BOUNDS"]
-    assert forbidden.scan(text, policy(), ["gemmini_tile"])[0][1] == "LOOP_WS"  # .insn lines need no dialect
+        "LOOP_WS", "LOOP_WS_CONFIG_BOUNDS", "LOOP_WS", "LOOP_CONV_WS"]
+    assert forbidden.scan(text, policy(), ["gemmini_tile"])[0][1] == "LOOP_WS"
+    assert forbidden.scan("# .word 0\nlabel: .word 0x1200307b", policy(), [], assembly=True)[0][1] == (
+        "LOOP_WS_CONFIG_BOUNDS")
 
 
 def _emit_loops(repo: Path) -> None:
     conversion = repo / "conversion" / "tile_to_isa" / "__init__.py"
     text = conversion.read_text()
-    assert "'gemmini_isa.op()" in text
-    conversion.write_text(text.replace("'gemmini_isa.op()", "'gemmini_isa.loop_ws() : () -> ()\\ngemmini_isa.op()"))
+    operation = '"gemmini_isa.op"()'
+    assert operation in text
+    forbidden_op = '"gemmini_isa.loop_ws"() : () -> ()\\n'
+    conversion.write_text(text.replace(operation, forbidden_op + operation))
 
 
 def test_the_format_check_compiles_a_program_and_refuses_a_forbidden_op(tmp_path, monkeypatch):
@@ -92,7 +96,7 @@ def test_every_accepted_family_is_compiled_and_scanned(tmp_path, monkeypatch):
     (repo / "merlin-oot.json").write_text(json.dumps(raw))
     conversion = repo / "conversion" / "tile_to_isa" / "__init__.py"
     text = conversion.read_text()  # loops only for the connected products: five tensors in forward's signature
-    conversion.write_text(text.replace("return '", "return ('gemmini_isa.loop_ws() : () -> ()\\n' "
+    conversion.write_text(text.replace("return '", "return ('\"gemmini_isa.loop_ws\"() : () -> ()\\n' "
                                                    "if shape.count(',') >= 4 else '') + '", 1))
     findings = forbidden.check_repository(repo, GEMMINI)
     assert len(findings) == 1 and findings[0][:2] == ("error", forbidden.CODE)

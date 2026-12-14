@@ -33,16 +33,36 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import struct
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from string import ascii_letters
 
-from merlin.tools.cca.effects import EffectError, Expr, constants, footprints, local_addresses, write_note
+from merlin.common.text import identifier
+from merlin.tools.cca.effects import (
+    EffectError,
+    Expr,
+    constants,
+    footprints,
+    local_addresses,
+    write_note,
+)
 from merlin.tools.cca.loops import natural_loops
-from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Machine, State, Step, decode, execute,
-                                    expand_compressed, field_of, text, written_registers)
+from merlin.tools.cca.riscv import (
+    CALLER_SAVED,
+    FP_CALLER_SAVED,
+    REG_NAMES,
+    Machine,
+    State,
+    Step,
+    decode,
+    execute,
+    expand_compressed,
+    field_of,
+    text,
+    written_registers,
+)
 from merlin.tools.cca.roles import bind_roles
 from merlin.tools.circt.facts import FactSet
 
@@ -458,20 +478,16 @@ def load_elf(path: Path, place: dict[str, int] | None = None, *, object_base: in
     return Program(str(path), _sha256(data), "elf", segments, symbols, code=sorted(code))
 
 
-_LABEL = re.compile(r"^\s*[A-Za-z_.][\w.]*:\s*$")
-_ATLAS_LI = re.compile(r"li\s+x([0-9]+)(?:\s*,\s*|\s+)([^\s,]+)", re.IGNORECASE)
-
-
 def _atlas_li_words(source: str) -> tuple[int, ...] | None:
     """The Atlas assembler's one- or two-word expansion of a literal load."""
-    match = _ATLAS_LI.fullmatch(source)
-    if match is None:
+    fields = source.lower().replace(",", " ").split()
+    if len(fields) != 3 or fields[0] != "li" or not fields[1].startswith("x") or not fields[1][1:].isdecimal():
         return None
-    rd = int(match[1])
+    rd = int(fields[1][1:])
     if rd >= 32:
         return None
     try:
-        value = int(match[2], 0) & 0xffffffff
+        value = int(fields[2], 0) & 0xffffffff
     except ValueError:
         return None
     value -= (value >> 31) << 32
@@ -494,7 +510,7 @@ def load_words(path: Path, source: Path | None = None) -> Program:
             code = line.split("#")[0].split("//")[0].strip()
             if not code:
                 continue
-            if _LABEL.fullmatch(code):
+            if code.endswith(":") and identifier(code[:-1], first=ascii_letters + "_."):
                 symbols[code[:-1]] = len(rows)
                 continue
             expansion = _atlas_li_words(code)

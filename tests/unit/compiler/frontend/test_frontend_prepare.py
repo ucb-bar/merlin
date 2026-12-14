@@ -1,7 +1,9 @@
 """Preparing captured programs: rules, quant_ext lowering and refusals."""
 
 import pytest
-from conftest import FIXTURES
+
+from tests.assertions import raises
+from tests.unit.compiler.frontend.conftest import FIXTURES
 
 from merlin.compiler.frontend import FrontendRefusal, ir, open_bundle, prepare
 from merlin.compiler.frontend.quant import DEQUANTIZE_CHANNELS, QUANTIZE, is_lowered_quantize
@@ -87,7 +89,7 @@ def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(tmp_path):
     with pytest.raises(FrontendRefusal) as error:
         prepare(bundle)
     assert ("C06", "received") in _errors(error.value)
-    with pytest.raises(ValueError, match="require an as-authored program"):
+    with raises(ValueError, contains="require an as-authored program"):
         prepare_program(bundle.program("forward"), "fp32", elements=frozenset({"bf16"}))
     (program,) = prepare(bundle, elements=frozenset({"bf16"}))
     (actual,) = evaluate(program.module, load_arguments(program.program))
@@ -115,7 +117,7 @@ def test_int8_program_lowers_every_quantize_and_keeps_contractions():
 def test_unrecorded_edit_is_refused(bundle_copy):
     root, rewrite = bundle_copy("fp32")
     rewrite("model.mlir", lambda text: text + "\n", rehash=False)
-    with pytest.raises(Exception, match="model.mlir differs"):
+    with raises(Exception, contains="model.mlir differs"):
         prepare(open_bundle(root))
 
 

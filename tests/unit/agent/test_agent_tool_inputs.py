@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from scripted import EXAMPLE, RIGHT, ScriptedRunner, report
 
 from merlin.agent import Architect, ConfigError, Experiment, RunError, load_config
@@ -93,7 +95,7 @@ def test_tool_inputs_resolve_relative_to_the_config_or_from_the_environment(tmp_
 def test_a_tool_input_may_not_overlap_the_workspace(tmp_path):
     config = load_config(EXAMPLE, run_dir=tmp_path / "run")
     for path in (config.workspace / "facts", config.workspace.parent):
-        with pytest.raises(ConfigError, match="overlaps the workspace"):
+        with raises(ConfigError, contains="overlaps the workspace"):
             dataclasses.replace(config, tool_inputs=(BoundInput("cca", "facts", "x", path),)).validate()
 
 
@@ -251,15 +253,15 @@ def test_the_grant_and_the_experiment_record_carry_each_inputs_digest(tmp_path):
 def test_unresolved_or_missing_inputs_refuse_the_run(tmp_path):
     hidden, bound = _bound(tmp_path)
     unset = (*bound[:2], BoundInput("circt", "facts", "$NOPE", None))
-    with pytest.raises(RunError, match=r"\$NOPE is not set"):
+    with raises(RunError, contains="$NOPE is not set"):
         _architect(tmp_path, 1, unset)  # cannot be hidden, so no arm may start
     missing = (BoundInput("cca", "target", "x", tmp_path / "absent.json"),)
     _architect(tmp_path, 1, missing)  # not granted at EL1: hiding an absent path is harmless
-    with pytest.raises(RunError, match="absent.json does not exist"):
+    with raises(RunError, contains="absent.json does not exist"):
         _architect(tmp_path, 3, missing)
-    with pytest.raises(RunError, match="cca has no input 'elf2'"):
+    with raises(RunError, contains="cca has no input 'elf2'"):
         _architect(tmp_path, 3, (BoundInput("cca", "elf2", "x", hidden),))
-    with pytest.raises(RunError, match="not a Merlin broker tool"):
+    with raises(RunError, contains="not a Merlin broker tool"):
         _architect(tmp_path, 3, (BoundInput("web_search", "q", "x", hidden),))
 
 

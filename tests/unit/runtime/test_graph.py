@@ -1,5 +1,7 @@
 import pytest
 
+from tests.assertions import raises
+
 from merlin.runtime import assemble_regions, link_calls, link_regions
 
 
@@ -34,13 +36,13 @@ def test_assembly_live_values_and_effects():
 
 def test_bad_program_refused_before_invocation():
     calls = [("one", ["in"], ["a"], None), ("two", ["typo"], ["b"], None)]
-    with pytest.raises(ValueError, match="undefined"):
+    with raises(ValueError, contains="undefined"):
         link_calls(calls, inputs=["in"], returns=["b"])
-    with pytest.raises(ValueError, match="overwrites"):
+    with raises(ValueError, contains="overwrites"):
         link_calls([("one", ["in"], ["in"], None)], inputs=["in"], returns=["in"])
-    with pytest.raises(ValueError, match="multiple definitions"):
+    with raises(ValueError, contains="multiple definitions"):
         link_calls([("one", [], ["a", "a"], None)], inputs=[], returns=["a"])
-    with pytest.raises(ValueError, match="undefined graph returns"):
+    with raises(ValueError, contains="undefined graph returns"):
         link_calls([], inputs=["x"], returns=["missing"])
 
 
@@ -53,7 +55,7 @@ def test_live_state_is_passed_between_compiled_calls():
              ("second", ["s1", "d1"], ["s2", "d2"], phase)]
     program = link_calls(steps, inputs=["initial", "delta"], returns=["s1", "s2"])
     assert program.run({"initial": 10, "delta": 3}, None) == {"s1": 13, "s2": 16}
-    with pytest.raises(ValueError, match="missing graph inputs"):
+    with raises(ValueError, contains="missing graph inputs"):
         program.run({"initial": 10}, None)
 
 

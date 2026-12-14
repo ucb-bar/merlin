@@ -8,22 +8,20 @@ shape counts the distinct values of each index position.
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 
+from merlin.common.text import trailing_indices
 from merlin.tools.circt.facts import Fact
 from merlin.tools.circt.ir import Design, type_bits
-
-_SUFFIX = re.compile(r"((?:_\d+)*)$")
 
 
 def _split(path: str) -> tuple[str, list[list[int]]]:
     """``a/pe_3_7/mul`` -> (``a/pe/mul``, [[], [3, 7], []])."""
     stems, indices = [], []
     for part in path.split("/"):
-        m = _SUFFIX.search(part)
-        stems.append(part[: m.start()] or part)
-        indices.append([int(x) for x in m.group(1).split("_")[1:]] if m.start() else [])
+        base, suffix = trailing_indices(part)
+        stems.append(base or part)
+        indices.append(suffix if base else [])
     return "/".join(stems), indices
 
 

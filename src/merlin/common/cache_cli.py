@@ -5,20 +5,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 from pathlib import Path
 
-from merlin.common import cache, cpu_pool
+from merlin.common import cache, cpu_pool, disk
 from merlin.common.paths import env as config_env
-
-_UNITS = {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
 
 
 def _size(text: str) -> int:
-    found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", text.lower())
-    if not found:
-        raise argparse.ArgumentTypeError(f"{text!r} is not a size (e.g. 200G, 512M)")
-    return int(float(found.group(1)) * _UNITS[found.group(2)])
+    try:
+        return disk.size(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _human(n: float) -> str:

@@ -1,12 +1,13 @@
 """Project a matched signed-accumulator readout and its encoded scale into one equality."""
 
 import math
-import re
 import struct
 
-from xdsl.dialects import arith, builtin, equivalence, func, math as xmath
+from xdsl.dialects import arith, builtin, equivalence, func
+from xdsl.dialects import math as xmath
 from xdsl.ir import Block, Region
 
+from merlin.common.text import identifier
 from merlin.contracts.isa import decode, decode_payload, encode, encode_payload
 from merlin.contracts.numerics.readout import SCALED
 
@@ -103,7 +104,7 @@ def readout_witness(design, region):
 
 def readout_terms(witness, name):
     """Instantiate the universal equation; Lean recomputes decoded bits and source normalization."""
-    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", name):
+    if not identifier(name):
         raise ValueError("invalid certificate name")
     stages = []
     for stage in witness["source_stages"]:

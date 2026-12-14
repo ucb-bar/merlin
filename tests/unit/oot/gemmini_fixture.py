@@ -76,7 +76,7 @@ def emit(text, out):
     gcc = shutil.which("riscv64-unknown-elf-gcc")
     if gcc is None:
         return None
-    types = re.search(r'shape = "([^"]*)"', text).group(1)
+    types = read_attribute(text, "shape")
     dims = [[int(d) for d in t.split("x")[:-1]] for t in types.split(",")]
     (m, k), n, bias, chain = dims[0], dims[1][1], len(dims) == 4, len(dims) == 5
     fault = FAULT

@@ -4,12 +4,11 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
-import re
 import struct
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import numpy as np
 
@@ -18,6 +17,7 @@ from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode, decode_payload
+from merlin.infra.spike_log import commit, register_writes
 from merlin.verification.numerical import load_program
 
 # The historical full-program reader predates these newer frontend annotations.
@@ -92,27 +92,24 @@ def retired(trace, design):
     register = [None] * 32
     register[0] = 0
     result = []
-    pattern = re.compile(r"^core\s+0:\s+([0-3]) (0x[\da-f]+) \((0x[\da-f]+)\)(.*)$")
-    write = re.compile(r"\bx(\d+)\s+(0x[\da-f]+)")
     with trace.open() as stream:
         for line in stream:
-            record = pattern.match(line)
-            if not record:
+            record = commit(line)
+            if record is None:
                 continue
-            priv, pc, encoded, changes = record.groups()
-            word = int(encoded, 16)
-            if priv == "0" and word & 127 in opcodes:
+            priv, address, word, changes = record
+            if priv == 0 and word & 127 in opcodes:
                 instruction, fields = decode(modes, word)
                 mode = by_name[instruction]
-                item = {"pc": pc, "word": encoded, "instruction": instruction}
+                item = {"pc": f"0x{address:016x}", "word": f"0x{word:08x}", "instruction": instruction}
                 if mode.get("payloads"):
                     values = {role: register[fields[role]] for role in ("rs1", "rs2") if role in fields}
                     form, payload = decode_payload(mode, values)
                     item.update(form=form, payload=payload)
                 result.append(item)
-            for reg, value in write.findall(changes):
-                if int(reg):
-                    register[int(reg)] = int(value, 16)
+            for reg, value in register_writes(changes):
+                if reg:
+                    register[reg] = value
     if not result:
         raise ValueError("Spike trace contains no retired accelerator commands")
     return result
@@ -163,10 +160,11 @@ def check_calibrated_exit(capsule, trace, region, readout, symbols, args):
     ):
         raise ValueError("retired multiplier differs from the independently calibrated binary32")
     index = region["parameters"]["bias_argument"]
-    match = re.search(rf"^([0-9a-f]+) \w arg{index}$", symbols, re.MULTILINE)
-    if not match:
+    fields = (line.split() for line in symbols.splitlines())
+    address = next((row[0] for row in fields if len(row) == 3 and row[2] == f"arg{index}"), None)
+    if address is None:
         raise ValueError("ELF has no symbol for the captured bias")
-    base = int(match[1], 16)
+    base = int(address, 16)
     size = args[index].nbytes
     insn, form, register, field, expected = region["parameters"]["preload"]
     preloads = [item for item in trace if (item["instruction"], item.get("form")) == (insn, form)
@@ -252,10 +250,11 @@ def replay(capsule, directory, backend, llvm, chipyard, design):
     region, = matches
     checks = []
     for i, golden in enumerate(results):
-        match = re.search(rb"output" + str(i).encode() + rb"=([0-9a-f]+)$", output, re.MULTILINE)
-        if match is None:
+        prefix = f"output{i}=".encode()
+        value = next((line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)), None)
+        if value is None:
             raise ValueError("missing result tensor")
-        observed = bytes.fromhex(match[1].decode())
+        observed = bytes.fromhex(value.decode())
         if observed != golden.tobytes():
             raise ValueError(f"accelerator program disagrees with result {i}")
         (directory / f"output{i}.bin").write_bytes(observed)

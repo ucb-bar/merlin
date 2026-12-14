@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 from merlin.testgen.dispatch import report_bundles
 from merlin.testgen.quant_search import compare_profiles
@@ -72,7 +74,7 @@ def build(params, *, seed):
                 }
             )
         )
-        with pytest.raises(ValueError, match="prepared program or region"):
+        with raises(ValueError, contains="prepared program or region"):
             report_bundles(design, [out / variant["observer"] / "bundle"], [bad])
 
 

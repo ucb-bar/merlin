@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
+from tests.assertions import raises
 
 from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, Transport, toolset
 from merlin.agent.nodes.tools.base import Action, Param
@@ -42,11 +42,11 @@ def test_action_argv_maps_typed_arguments():
     argv = action.argv({"src": "a.elf", "out": "o", "set": ["x1=2", "x2=3"], "quiet": True})
     assert argv == ["lift", "a.elf", "--out", "o", "--set", "x1=2", "--set", "x2=3", "--quiet"]
     assert action.input_schema()["required"] == ["src", "out"]
-    with pytest.raises(ValueError, match="missing required"):
+    with raises(ValueError, contains="missing required"):
         action.argv({"src": "a"})
-    with pytest.raises(ValueError, match="unknown arguments"):
+    with raises(ValueError, contains="unknown arguments"):
         action.argv({"src": "a", "out": "o", "bogus": 1})
-    with pytest.raises(ValueError, match="kind"):
+    with raises(ValueError, contains="kind"):
         Param("p", "file", "bad kind")
 
 
@@ -58,7 +58,7 @@ def test_toolset_puts_broker_tools_behind_one_mcp_server(tmp_path):
     assert server.name == "merlin" and "cca_lift" in server.tools and "design_inspect" in server.tools
     assert "--deny" in server.command and str(tmp_path / "hidden") in server.command
     assert server.cwd == tmp_path / "ws"
-    with pytest.raises(ValueError, match="no broker launch"):
+    with raises(ValueError, contains="no broker launch"):
         toolset(tools, None)
 
 

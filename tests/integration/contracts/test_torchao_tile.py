@@ -2,6 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 
 
@@ -21,7 +23,7 @@ def test_atlas_torchao_rule_checks_hardware_domain():
 
     adapter = FloatingTileQuantization(load_design(ATLAS), "mxu0_matmul")
     narrow = torch.ones(32, 16), torch.ones(16, 32)
-    with pytest.raises(ValueError, match="expected logical CPU FP32 operand"):
+    with raises(ValueError, contains="expected logical CPU FP32 operand"):
         rewrite(torch.export.export(Product(), narrow), adapter.quantizer())
 
     lhs = torch.zeros(32, 32)
@@ -30,5 +32,5 @@ def test_atlas_torchao_rule_checks_hardware_domain():
     packed, _ = adapter.encode(lhs, lhs)
     assert packed[0, :4].view(torch.uint8).tolist() == [0, 128, 8, 119]
     lhs[0, 0] = float("inf")
-    with pytest.raises(RuntimeError, match="requires finite inputs"):
+    with raises(RuntimeError, contains="requires finite inputs"):
         adapter.encode(lhs, lhs)

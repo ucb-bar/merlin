@@ -1,6 +1,6 @@
 import json
 
-import pytest
+from tests.assertions import raises
 
 from merlin.compiler.semantic.target_binding import verify_native_publication
 from merlin.infra.artifacts import file_sha256
@@ -28,15 +28,15 @@ def test_native_publication_binds_source_and_compiled_bytes(tmp_path):
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     verify_native_publication(tmp_path, manifest, **identity)
 
-    with pytest.raises(ValueError, match="artifact identity differs"):
+    with raises(ValueError, contains="artifact identity differs"):
         verify_native_publication(
             tmp_path, manifest, **(identity | {"request_digest": "other"})
         )
     program.write_bytes(b"changed instructions")
-    with pytest.raises(ValueError, match="binary differs"):
+    with raises(ValueError, contains="binary differs"):
         verify_native_publication(tmp_path, manifest, **identity)
 
     source.rename(tmp_path / "original.mlir")
     source.symlink_to(tmp_path / "original.mlir")
-    with pytest.raises(ValueError, match="artifact changed"):
+    with raises(ValueError, contains="artifact changed"):
         verify_native_publication(tmp_path, manifest, **identity)

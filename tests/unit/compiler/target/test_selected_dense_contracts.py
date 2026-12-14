@@ -11,6 +11,8 @@ import time
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 import yaml
 from hardware_fixture import synthetic
 from test_compact_dense import ADAPTER, encode, fixture, native_dense_pair
@@ -162,7 +164,7 @@ def test_selected_facts_and_semantics_drive_native_paired_execution(
 ])
 def test_unsupported_semantics_have_precise_diagnostics(tmp_path, field, value):
     model = inputs(tmp_path, mutate=lambda f, s, d: d["semantics"].update({field: value}))
-    with pytest.raises(ValueError, match="requires " + field):
+    with raises(ValueError, contains="requires " + field):
         schedule(model)
 
 
@@ -172,9 +174,9 @@ def test_capacity_boundaries_reservations_and_aliases(tmp_path):
     # Assigned windows end exactly at each fact-bound capacity.
     assert schedule(model) is not None
     bad = replace(s, rhs=replace(s.rhs, capacity=s.rhs.capacity + 1))
-    with pytest.raises(ValueError, match="RTL window"):
+    with raises(ValueError, contains="RTL window"):
         schedule(model, storage=bad)
-    with pytest.raises(ValueError, match="reservations"):
+    with raises(ValueError, contains="reservations"):
         schedule(model, reservations=(AddressWindow(s.lhs.backing, s.lhs.base * s.lhs.unit_bytes, 1),))
     assert schedule(model, reservations=(AddressWindow("other", 0, 1),)) is not None
     # Software can expose several views of one physical SRAM; live overlap is
@@ -187,14 +189,14 @@ def test_capacity_boundaries_reservations_and_aliases(tmp_path):
 
 def test_unknown_capacity_and_qualification_are_not_invented(tmp_path):
     model = inputs(tmp_path)
-    with pytest.raises(ValueError, match="qualification"):
+    with raises(ValueError, contains="qualification"):
         schedule(model, adapter=replace(model[3], qualification_identity=None))
-    with pytest.raises(ValueError, match="matching selected"):
+    with raises(ValueError, contains="matching selected"):
         schedule(model, adapter=ADAPTER)
 
     def unknown(facts, software, dense):
         software["isa"]["resources"][0].pop("capacity")
-    with pytest.raises(ValueError, match="capacity is unknown"):
+    with raises(ValueError, contains="capacity is unknown"):
         schedule(inputs(tmp_path, mutate=unknown))
 
 
@@ -206,17 +208,17 @@ def test_unknown_capacity_and_qualification_are_not_invented(tmp_path):
     (lambda f, s, d: d["instructions"].update(compute="store"), "distinct"),
 ])
 def test_malformed_or_contradictory_selected_inputs_refuse(tmp_path, mutation, diagnostic):
-    with pytest.raises(ValueError, match=diagnostic):
+    with raises(ValueError, contains=diagnostic):
         inputs(tmp_path, mutate=mutation)
 
 
 def test_problem_freshness_ordering_and_actual_instruction_mutations(tmp_path):
     model = inputs(tmp_path)
-    with pytest.raises(ValueError, match="geometry"):
+    with raises(ValueError, contains="geometry"):
         schedule(model, problem=replace(model[1], tile_n=8))
-    with pytest.raises(ValueError, match="pass order"):
+    with raises(ValueError, contains="pass order"):
         schedule(model, pass_order=[])
-    with pytest.raises(ValueError, match="ordering|prerequisites"):
+    with raises(ValueError, alternatives=('ordering', 'prerequisites')):
         schedule(model, pass_order=("admission", "blocking", "realization", "emission"))
 
     def wrong_instruction(op):
@@ -226,7 +228,7 @@ def test_problem_freshness_ordering_and_actual_instruction_mutations(tmp_path):
     # cannot bypass the selected software instruction binding.
     def misleading(call):
         return ADAPTER.project(replace(call, instr="compute") if call.instr == "renamed_compute" else call)
-    with pytest.raises(ValueError, match="actual instruction"):
+    with raises(ValueError, contains="actual instruction"):
         schedule(model, adapter=replace(model[3], encode=wrong_instruction, project=misleading))
 
     def corrupt(op):
@@ -238,7 +240,7 @@ def test_problem_freshness_ordering_and_actual_instruction_mutations(tmp_path):
 
     selected = model[0]
     selected.software_path.write_bytes(selected.software_bytes + b"\n")
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         schedule(model)
 
 
@@ -248,19 +250,19 @@ def test_contract_changes_during_lowering_reject_and_result_cannot_emit_stale_in
     def mutate(op):
         selected.facts_path.write_bytes(selected.facts_bytes + b"\n")
         return encode(op)
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         schedule(model, adapter=replace(model[3], encode=mutate))
     model = inputs(tmp_path)
     result = schedule(model)
     model[0].software_path.write_bytes(model[0].software_bytes + b"\n")
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         result.emit_c(None, symbol="stale")
 
 
 def test_tail_capabilities_and_no_candidate_preserve_original_route(tmp_path):
     model = inputs(tmp_path, mutate=lambda f, s, d: d["support"].update(partial_output_tiles=False))
     assert schedule(model) is None
-    with pytest.raises(ValueError, match="partial reduction"):
+    with raises(ValueError, contains="partial reduction"):
         schedule(inputs(tmp_path, mutate=lambda f, s, d: d["support"].update(partial_reduction_tiles=False)))
 
 
@@ -268,24 +270,24 @@ def test_changed_numerical_identity_index_width_and_alignment_refuse(tmp_path):
     model = inputs(tmp_path)
     for adapter in (replace(model[3], numerical_policy_identity="another-policy"),
                     replace(model[3], configuration_identity="another-configuration")):
-        with pytest.raises(ValueError, match="matching selected"):
+        with raises(ValueError, contains="matching selected"):
             schedule(model, adapter=adapter)
     def coordinates32(facts, software, dense):
         facts.update(arg_bits=32, word_bits=296, offsets=[8 + 32 * i for i in range(9)],
                      padding_offsets=[8 + 32 * i for i in range(10)],
                      padding_widths=[32 * (9 - i) for i in range(10)])
     narrow_model = inputs(tmp_path, mutate=coordinates32)
-    with pytest.raises(ValueError, match="narrower than"):
+    with raises(ValueError, contains="narrower than"):
         schedule(narrow_model)
     assert schedule(narrow_model, adapter=replace(narrow_model[3], index_bits=32)) is not None
-    with pytest.raises(ValueError, match="alignment"):
+    with raises(ValueError, contains="alignment"):
         schedule(inputs(tmp_path, mutate=lambda f, s, d: f.update(alignment=2)))
 
     def narrow(facts, software, dense):
         for instruction in software["isa"]["instructions"]:
             for arg in instruction["operands"]:
                 arg["type"]["bits"] = 32
-    with pytest.raises(ValueError, match="full-width"):
+    with raises(ValueError, contains="full-width"):
         # Encoded fields must agree with typed argument widths, independent of
         # whichever index width the adapter subsequently requests.
         inputs(tmp_path, mutate=narrow)
@@ -296,10 +298,10 @@ def test_current_library_and_checked_kernel_are_required_for_emission(tmp_path, 
     model = inputs(tmp_path)
     result = schedule(model)
     changed = replace(result.kernel, name="changed_after_verification")
-    with pytest.raises(ValueError, match="kernel or shared library changed"):
+    with raises(ValueError, contains="kernel or shared library changed"):
         replace(result, kernel=changed).emit_c(None, symbol="stale")
     monkeypatch.setattr(compact_dense, "_dense_library_sources", lambda: {"modified": "0" * 64})
-    with pytest.raises(ValueError, match="kernel or shared library changed"):
+    with raises(ValueError, contains="kernel or shared library changed"):
         result.emit_c(None, symbol="stale")
 
 
@@ -318,7 +320,7 @@ def test_library_change_inside_instruction_encoding_rejects(tmp_path, monkeypatc
         return encode(op)
 
     monkeypatch.setattr(compact_dense, "_dense_library_sources", sources)
-    with pytest.raises(ValueError, match="library changed during"):
+    with raises(ValueError, contains="library changed during"):
         schedule(model, adapter=replace(model[3], encode=encode_and_change))
 
 
@@ -329,6 +331,6 @@ def test_false_continuation_qualification_fails_independent_native_reference(tmp
                              partial_output_tiles=True, partial_output_blocks=True)
     # A declaration and valid projected loop cannot qualify an opaque C
     # implementation that resets its accumulator at every reduction tile.
-    with pytest.raises(AssertionError, match="Arrays are not equal"):
+    with raises(AssertionError, contains="Arrays are not equal"):
         native_dense_pair(tmp_path, p, controls, s, result, adapter, dtypes=selected.dense.dtypes,
                           selected_contracts=selected, lose_continuation=True)

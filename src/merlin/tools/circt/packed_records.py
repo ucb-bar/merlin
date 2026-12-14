@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Sequence
 
 from xdsl.ir import Operation, OpResult, SSAValue
 
 from merlin.tools.circt.facts import Evidence, Fact
-from merlin.tools.circt.ir import Design, Module, bit_slice, op_name, width as value_width
+from merlin.tools.circt.ir import Design, Module, bit_slice, op_name
+from merlin.tools.circt.ir import width as value_width
 
-_INDEXED = re.compile(r"(.+)_([0-9]+)$")
+
+def _indexed(name: str) -> tuple[str, int] | None:
+    prefix, underscore, index = name.rpartition("_")
+    if underscore and prefix and index.isascii() and index.isdecimal():
+        return prefix, int(index)
+    return None
 
 
 def _roots(module: Module, base: SSAValue) -> tuple[str, ...]:
@@ -46,16 +51,16 @@ def extract(design: Design, specs: Sequence[str]) -> list[Fact]:
         prefixes = set()
         for port in module.inputs:
             matches = port.name.startswith(selector[:-1]) if selector.endswith("*") else port.name == selector
-            if matches and port.width and (parts := _INDEXED.fullmatch(port.name)):
-                prefix, index = parts.groups()
+            if matches and port.width and (parts := _indexed(port.name)):
+                prefix, _ = parts
                 prefixes.add(prefix)
         if not prefixes:
             raise ValueError(f"{spec}: no indexed integer input ports")
         selected.append((spec, instance, prefixes))
         for port in module.inputs:
-            if (parts := _INDEXED.fullmatch(port.name)) and parts[1] in prefixes:
-                prefix, index = parts.groups()
-                groups[instance, prefix][int(index)] = port
+            if (parts := _indexed(port.name)) and parts[0] in prefixes:
+                prefix, index = parts
+                groups[instance, prefix][index] = port
 
     partitions = {}
     for instance in {instance for instance, _ in groups}:

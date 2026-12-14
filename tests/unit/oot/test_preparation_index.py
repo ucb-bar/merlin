@@ -1,6 +1,6 @@
 import json
 
-import pytest
+from tests.assertions import raises
 
 from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
 from merlin.oot.repository.preparation import publish
@@ -85,5 +85,5 @@ def test_study_gate_indexes_source_and_requires_pinned_target(tmp_path):
     copied = index.parent / case["artifacts"]["declaration"]["path"]
     assert copied.is_relative_to(repository) and copied.read_bytes() == declaration.read_bytes()
     write_pretty_json(timing, measured | {"gate_sha256": "different"})
-    with pytest.raises(ValueError, match="performance gate digest"):
+    with raises(ValueError, contains="performance gate digest"):
         publish_study_tests(repository, functional=functional, performance=timing)

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from oot_fixtures import make_compiler
 
 from merlin.oot import cli
@@ -127,7 +129,7 @@ def test_families_choose_what_is_drawn(tmp_path, capsys):
                      "--verdict"]) == 0  # fmt: skip
     verdict = json.loads(capsys.readouterr().out)
     assert verdict["seed"] == 4 and [p["family"] for p in verdict["programs"]] == ["matmul", "matmul_bias"]
-    with pytest.raises(ValueError, match="unknown program classes"):
+    with raises(ValueError, contains="unknown program classes"):
         probe.probe(repo, count=1, seed=1, families=("attention",))
 
 

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-import pytest
+from tests.assertions import raises
 
 from merlin.compiler.schedule import (BlockScheduleError, DecodeDisagreement, from_design, geometry_from_machine,
                                       load_facts)
@@ -33,7 +33,7 @@ def test_design_without_an_accumulator_store_is_refused_by_the_block_schedule():
     m = machine("atlas")
     assert m.hazard_resolution == "explicit"
     assert [s.instr for s in m.syncs] == ["DELAY", "DMA_WAIT_ANY"]
-    with pytest.raises(BlockScheduleError, match="no addressable accumulator"):
+    with raises(BlockScheduleError, contains="no addressable accumulator"):
         geometry_from_machine(m)
 
 
@@ -54,7 +54,7 @@ def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
     m = from_design(load_design(spec), None)
     assert m.array_edge is None
     assert {(u.quantity, u.where) for u in m.unknowns} == {("memory.banks", "accumulator"), ("unit.kind", "compute")}
-    with pytest.raises(BlockScheduleError, match="no square array edge"):
+    with raises(BlockScheduleError, contains="no square array edge"):
         geometry_from_machine(m)
 
 
@@ -73,7 +73,7 @@ def test_rtl_facts_confirm_or_contradict_the_declared_geometry():
     assert agreeing.provenance["memory.scratchpad"] == "rtl:storage.sp (262144 bytes)"
     assert agreeing.provenance["memory.scratchpad.banks"].startswith("software.memories.scratchpad.banks = rtl:storage.sp")
     assert agreeing.provenance["array_edge.rtl"] == "compute.mesh"
-    with pytest.raises(GeometryDisagreement, match="8x8"):
+    with raises(GeometryDisagreement, contains="8x8"):
         machine("gemmini", facts(("compute.mesh", "compute", {"shape": [8, 8]})))
 
 
@@ -83,7 +83,7 @@ def test_rtl_storage_banks_agree_disagree_or_stay_unknown():
     assert agreeing.memory("accumulator").banks == 2
     assert agreeing.provenance["memory.accumulator.row_bits"].startswith(
         "512 = software.memories.accumulator.row_elements x numerics.formats.accumulator.bits")
-    with pytest.raises(GeometryDisagreement, match=r"declares 4 banks .* 8 arrays of 2048 rows"):
+    with raises(GeometryDisagreement, contains=('declares 4 banks', '8 arrays of 2048 rows')):
         machine("gemmini", facts(("storage.sp", "storage", storage(8, 1, 2048, 128))))
     # an undeclared partition is taken from the RTL when one RTL word is one row
     scales = ("storage.ScalingFactorMem.subs", "storage", storage(1, 8, 128, 128))
@@ -135,16 +135,16 @@ def test_decoded_instructions_agree_disagree_or_stay_unknown(tmp_path):
     assert (m.decodes("PRELOAD"), m.decodes("CLKGATE_EN")) == (True, False)
     assert m.provenance["instructions"].startswith("26/27 decoded by rtl:command.funct")
     assert "not decoded by the RTL: CLKGATE_EN" in m.text()
-    with pytest.raises(DecodeDisagreement, match="joins RTL commands with design"):
+    with raises(DecodeDisagreement, contains="joins RTL commands with design"):
         from_design(load_design(DESIGNS / "mx_gemmini" / "spec"), rtl, description)
     rtl, description = binding(tmp_path, "gemmini", ("PRELOAD",))
-    with pytest.raises(DecodeDisagreement, match=r"use \['PRELOAD'\]"):
+    with raises(DecodeDisagreement, contains="use ['PRELOAD']"):
         from_design(gemmini, rtl, description)
     unbound = machine("gemmini", rtl)
     assert unbound.decodes("PRELOAD") is None
     assert "instructions.decoded" in {u.quantity for u in unbound.unknowns}
     assert machine("gemmini").decodes("PRELOAD") is None and not machine("gemmini").unknowns
-    with pytest.raises(ValueError, match="pass facts"):
+    with raises(ValueError, contains="pass facts"):
         from_design(gemmini, None, description)
 
 

@@ -1,7 +1,6 @@
 """Translation validation for the straight-line Gemmini DIM16 raw tile compiler."""
 
 import json
-import re
 from collections import Counter
 from dataclasses import asdict
 from os.path import relpath
@@ -13,7 +12,10 @@ from typing import NamedTuple
 from xdsl.dialects import builtin, func, llvm
 
 from merlin.common.digest import sha256_file, write_pretty_json
-from merlin.compiler.discovery.certificate import check_certificate, projected_certificate
+from merlin.compiler.discovery.certificate import (
+    check_certificate,
+    projected_certificate,
+)
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import verify
 from merlin.compiler.interface.tiles import _types
@@ -21,6 +23,7 @@ from merlin.compiler.schedule.derive import from_design
 from merlin.contracts import load_design
 from merlin.contracts.dialects.machine import encode_operation, operations
 from merlin.contracts.numerics.arithmetic import signed_dot_derivation
+from merlin.infra.riscv_assembly import r_operands
 from merlin.oot.repository.tile_import import _raw_dispatch
 from merlin.runtime.artifact import link_input
 from merlin.runtime.rv64_trace import Command, Pointer, trace_object
@@ -181,10 +184,12 @@ def _llvm_commands(text, parameters):
             if asm == "fence" and constraints == "~{memory}" and not op.operands:
                 result.append(None)
                 continue
-            match = re.fullmatch(r"\.insn r (\d+), 3, (\d+), x0, \$0, \$1", asm)
-            if not match or constraints != "r,r,~{memory}" or len(op.operands) != 2:
+            fields = r_operands(asm)
+            if (len(fields) != 6 or fields[1] != "3" or fields[3:] != ["x0", "$0", "$1"]
+                    or not all(fields[i].isascii() and fields[i].isdecimal() for i in (0, 2))
+                    or constraints != "r,r,~{memory}" or len(op.operands) != 2):
                 raise ValueError("LLVM assembly differs from the declared command ABI")
-            opcode, function = map(int, match.groups())
+            opcode, function = int(fields[0]), int(fields[2])
             if opcode >= 128 or function >= 128:
                 raise ValueError("LLVM assembly command selector is out of range")
             first, second = (values[arg] for arg in op.operands)

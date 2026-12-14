@@ -8,6 +8,8 @@ import shutil
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design, write_design
 from merlin.contracts.model import Design, canonical
 
@@ -47,14 +49,14 @@ def test_configuration_edits_cannot_reuse_a_frozen_isa(field):
         design.configuration[field]["mesh_dim"] = 8
     else:
         design.configuration[field]["mesh_dim"]["values"] = [16]
-    with pytest.raises(ValueError, match="ISA snapshot"):
+    with raises(ValueError, contains="ISA snapshot"):
         design.validate()
 
 
 def test_out_of_domain_selection_is_rejected():
     design = load_design(DESIGNS / "gemmini/spec")
     design.configuration["parameters"]["mesh_dim"] = 32
-    with pytest.raises(ValueError, match="outside its declared domain"):
+    with raises(ValueError, contains="outside its declared domain"):
         design.validate()
 
 
@@ -63,7 +65,7 @@ def test_derived_configuration_assertions_run_in_the_reader(tmp_path):
     shutil.copytree(DESIGNS / "atlas/spec", path)
     config = path / "public/config.py"
     config.write_text(config.read_text().replace("VMEM_BANK_BYTES = 256 * 1024", "VMEM_BANK_BYTES = 262143"))
-    with pytest.raises(ValueError, match="configuration assertion failed"):
+    with raises(ValueError, contains="configuration assertion failed"):
         load_design(path)
 
 
@@ -71,7 +73,7 @@ def test_removed_configuration_cannot_leave_bound_views(tmp_path):
     design = load_design(DESIGNS / "gemmini/spec")
     path = write_design(design, tmp_path / "spec")
     (path / "config.py").unlink()
-    with pytest.raises(ValueError, match="requires config.py"):
+    with raises(ValueError, contains="requires config.py"):
         load_design(path)
 
 
@@ -105,5 +107,5 @@ def test_source_comparison_rejects_real_drift_without_needing_specir():
     loop = next(row for row in design.isa["instructions"] if row["id"] == "LOOP_WS")
     assert loop["compiler_use"]["policy"] == "forbidden"
     source["instructions"][0]["payloads"][0]["registers"][0]["fields"][0]["width"] += 1
-    with pytest.raises(ValueError, match="CONFIG differs"):
+    with raises(ValueError, contains="CONFIG differs"):
         checker.compare(design, source)

@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from xdsl.dialects import arith, builtin, func, scf
 
 from merlin.compiler.target.common.loops.scf_commands import SCHEMA, emit_scf_commands, materialize_scf_commands, scf_command_tensors, unroll_small_command_loops, verify_scf_commands
@@ -274,17 +276,17 @@ def test_event_ssa_and_private_lifetimes_survive_actual_unrolling_and_execution(
     "options,message", [({"hazard": True}, "private rows reused"), ({"wait": False}, "every launched event")]
 )
 def test_bad_async_lifetime_refuses_before_target_callbacks(options, message):
-    with pytest.raises(ValueError, match=message):
+    with raises(ValueError, contains=message):
         materialize_scf_commands(async_kernel(**options))
 
 
 def test_event_callbacks_cannot_be_omitted_or_return_no_handle():
     module = materialize_scf_commands(async_kernel())
     calls = []
-    with pytest.raises(ValueError, match="actual target completion"):
+    with raises(ValueError, contains="actual target completion"):
         emit_scf_commands(module, ExecuteIndices(), lambda *a: calls.append(a))
     assert not calls
-    with pytest.raises(ValueError, match="did not return"):
+    with raises(ValueError, contains="did not return"):
         emit_scf_commands(module, ExecuteIndices(), lambda *a: None, await_events=lambda h: None)
 
 
@@ -328,7 +330,7 @@ def test_huge_loop_stays_counted_and_budget_refusal_preserves_original():
     result = unroll_small_command_loops(module)
     assert sum(type(op) is func.CallOp for op in result.walk()) == 1
     assert sum(type(op) is scf.ForOp for op in result.walk()) == 1
-    with pytest.raises(ValueError, match="operation budget"):
+    with raises(ValueError, contains="operation budget"):
         unroll_small_command_loops(module, max_operations=1)
     assert verify_scf_commands(module) == original
 
@@ -412,7 +414,7 @@ def test_queue_completion_is_real_and_missing_hooks_never_erase_group_semantics(
         materialize_scf_commands(kernel), lambda op: True, max_issues=2, contract_sha256="a" * 64
     )
     calls = []
-    with pytest.raises(ValueError, match="actual target entry/completion"):
+    with raises(ValueError, contains="actual target entry/completion"):
         emit_scf_commands(grouped, ExecuteIndices(), lambda *a: calls.append(a))
     assert not calls
     state = {"active": False, "pending": [], "acc": 0, "drains": 0}
@@ -434,7 +436,7 @@ def test_queue_completion_is_real_and_missing_hooks_never_erase_group_semantics(
 
     emit_scf_commands(grouped, ExecuteIndices(), lower, enter_issue_group=enter, exit_issue_group=complete)
     assert state == {"active": False, "pending": [], "acc": 28, "drains": 4}
-    with pytest.raises(ValueError, match="do not erase target region"):
+    with raises(ValueError, contains="do not erase target region"):
         unroll_small_command_loops(grouped)
 
 
@@ -445,7 +447,7 @@ def test_issue_group_selection_and_contract_cannot_drift(control):
     kernel = Kernel("queued", (), (Loop("i", 3, (Call("compute", (("i", Var("i")),)),)),))
     module = materialize_scf_commands(kernel)
     if control == "missing_contract":
-        with pytest.raises(ValueError, match="selected contract"):
+        with raises(ValueError, contains="selected contract"):
             group_scf_command_loops(module, lambda op: True, max_issues=2, contract_sha256="unknown")
     elif control == "selector_mutation":
 
@@ -453,7 +455,7 @@ def test_issue_group_selection_and_contract_cannot_drift(control):
             module.attributes[SCHEMA] = builtin.StringAttr("changed")
             return True
 
-        with pytest.raises(ValueError, match="selection changed"):
+        with raises(ValueError, contains="selection changed"):
             group_scf_command_loops(module, bad_selector, max_issues=2, contract_sha256="a" * 64)
     else:
         grouped = group_scf_command_loops(module, lambda op: True, max_issues=2, contract_sha256="a" * 64)
@@ -461,7 +463,7 @@ def test_issue_group_selection_and_contract_cannot_drift(control):
         loop.attributes[ISSUE_GROUP] = builtin.DictionaryAttr(
             {"max_issues": builtin.IntegerAttr(2, builtin.i64), "contract_sha256": builtin.StringAttr("unknown")}
         )
-        with pytest.raises(ValueError, match="malformed"):
+        with raises(ValueError, contains="malformed"):
             verify_scf_commands(grouped)
 
 

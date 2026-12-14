@@ -8,8 +8,13 @@ import pytest
 
 from merlin.compiler.discovery import discover
 from merlin.compiler.discovery.certificate import PROOFS, check_certificate
-from merlin.compiler.discovery.readout_chain import readout_graph, readout_terms, readout_witness
+from merlin.compiler.discovery.readout_chain import (
+    readout_graph,
+    readout_terms,
+    readout_witness,
+)
 from merlin.contracts import load_design
+from tests.assertions import raises
 
 
 @pytest.fixture(scope="module")
@@ -49,13 +54,13 @@ def test_capture_compares_pre_relu_with_encoded_post_relu(capture):
     assert "arith.bitcast" in instructions and "equivalence.class" in instructions
     negative = copy.deepcopy(region)
     negative["parameters"]["scale"] *= -1
-    with pytest.raises(ValueError, match="nonnegative scale"):
+    with raises(ValueError, contains="nonnegative scale"):
         readout_witness(design, negative)
     replaced = copy.deepcopy(region)
     stages = replaced["derivation"]["readout"]["source_stages"]
     stages[:] = [("arith.maximumf", -128.0), ("round_even", None), ("arith.minimumf", 127.0),
                  ("arith.maximumf", -127.75)]
-    with pytest.raises(ValueError, match="signed-byte saturation"):
+    with raises(ValueError, contains="signed-byte saturation"):
         readout_witness(design, replaced)
 
 
@@ -89,5 +94,5 @@ def test_lean_matches_framework_bytes_and_rejects_changed_command(capture, tmp_p
     fld = changed["scale_field"]
     fld["registers"][fld["register"]] ^= 1 << fld["offset"]
     path.write_text(prefix + "\nnamespace Merlin.Replay\n" + readout_terms(changed, "mutated") + "\nend Merlin.Replay\n")
-    with pytest.raises(ValueError, match="unexpected Lean axioms|certificate failed"):
+    with raises(ValueError, alternatives=('unexpected Lean axioms', 'certificate failed')):
         check_certificate(path, Path(project), lake)

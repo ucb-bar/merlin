@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.kernel_ir.checks import check_sync
 from merlin.compiler.schedule.kernel_ir.ir import Kernel, TensorArg, call, loop
 from merlin.compiler.schedule.kernel_ir.ir import check_structure
@@ -147,7 +149,7 @@ def test_place_binds_a_call_to_a_unit_and_refuses_one_the_machine_lacks():
     machine = _machine("explicit")
     k = place(Kernel("k", ARG, (call("ld"),)), Cursor(index=0), unit="dma", machine=machine)
     assert "on dma" in k.text()
-    with pytest.raises(PrimitiveError, match="no unit named"):
+    with raises(PrimitiveError, contains="no unit named"):
         place(k, Cursor(index=0), unit="nope", machine=machine)
 
 
@@ -176,14 +178,14 @@ def test_pipeline_refuses_an_instruction_with_nothing_to_wait_for():
     k = _placed()
     # mm completes immediately; put it first so the ordering check is not what refuses.
     swapped = Kernel("k", ARG, (k.body[1], k.body[0]))
-    with pytest.raises(NotApplicable, match="completes immediately"):
+    with raises(NotApplicable, contains="completes immediately"):
         pipeline(swapped, Cursor(index=0), Cursor(index=1), token="t0", machine=machine)
 
 
 def test_pipeline_refuses_when_the_machine_declares_no_cost():
     """A token invented here would ASSERT the producer is asynchronous, which nothing derived."""
     machine = Machine(target="t", hazard_resolution="explicit", units=UNITS)
-    with pytest.raises(NotApplicable, match="declares no cost"):
+    with raises(NotApplicable, contains="declares no cost"):
         pipeline(_placed(), Cursor(index=0), Cursor(index=1), token="t0", machine=machine)
 
 
@@ -195,20 +197,20 @@ def test_pipeline_refuses_when_the_machine_declares_no_cost():
     ],
 )
 def test_pipeline_refuses_a_consumer_that_does_not_follow_its_producer(producer, consumer, expect):
-    with pytest.raises(NotApplicable, match=expect):
+    with raises(NotApplicable, contains=expect):
         pipeline(_placed(), Cursor(index=producer), Cursor(index=consumer), token="t", machine=_machine("explicit"))
 
 
 def test_pipeline_refuses_to_reuse_a_live_token():
     machine = _machine("explicit")
     once = pipeline(_placed(), Cursor(index=0), Cursor(index=1), token="t0", machine=machine)
-    with pytest.raises(PrimitiveError, match="already produced"):
+    with raises(PrimitiveError, contains="already produced"):
         pipeline(once, Cursor(index=0), Cursor(index=1), token="t0", machine=machine)
 
 
 def test_an_unplaced_producer_has_nothing_to_overlap_with():
     k = Kernel("k", ARG, (call("ld"), call("mm")))
-    with pytest.raises(NotApplicable, match="not placed on a unit"):
+    with raises(NotApplicable, contains="not placed on a unit"):
         pipeline(k, Cursor(index=0), Cursor(index=1), token="t0", machine=_machine("explicit"))
 
 

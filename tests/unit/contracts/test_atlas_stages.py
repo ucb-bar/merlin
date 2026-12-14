@@ -5,6 +5,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from xdsl.context import Context
 from xdsl.dialects.builtin import Builtin
 from xdsl.parser import Parser
@@ -65,7 +67,7 @@ def test_numeric_witnesses_and_typed_ssa(generated):
     expected[68:70] = (0xc000).to_bytes(2, "little")
     assert actual == expected
     a[15] = 0x78
-    with pytest.raises(ValueError, match="exponent 15"):
+    with raises(ValueError, contains="exponent 15"):
         run(generated, path, "mxu0_matmul", bytes(a), bytes(w))
     source = path.read_text()
     for old, new in [("x32xf8", "x31xf8"), ("f8E4M3FN", "bf16"), ("32xbf16", "32xf32")]:

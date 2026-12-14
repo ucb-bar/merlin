@@ -1,4 +1,4 @@
-import pytest
+from tests.assertions import raises
 
 from merlin.tools.cca.effects import EffectError, Expr, Footprint, LocalAddresses, LocalMemory, Region
 
@@ -13,9 +13,9 @@ def test_expressions_compute_exactly_and_unknown_inputs_make_them_unknown():
     assert Expr("a and b", NAMES)({"a": 1, "b": None}) is None
     assert Expr("a == 0 or b", NAMES)({"a": 0}) == 1
     assert Expr("a + b", NAMES)({"a": 1}) is None
-    with pytest.raises(EffectError, match="c is not a field"):
+    with raises(EffectError, contains="c is not a field"):
         Expr("a + c", NAMES)
-    with pytest.raises(EffectError, match="unsupported"):
+    with raises(EffectError, contains="unsupported"):
         Expr("a ** 2", NAMES)
 
 
@@ -25,7 +25,7 @@ def test_latest_falls_back_only_when_the_command_has_not_executed():
     assert expr({"a": 1, "CFG.store.stride": 1}) == 1
     assert expr({"a": 1, "CFG.store.stride": 0}) == 0
     assert expr({"a": 1, "CFG.store.stride": None}) is None  # executed with an unknown value
-    with pytest.raises(EffectError, match="unsupported"):
+    with raises(EffectError, contains="unsupported"):
         Expr("latest(a + b, 0)", NAMES)
 
 
@@ -101,7 +101,7 @@ def test_named_values_and_unbounded_regions_of_a_footprint():
         [0x100, 0x102], [0x106, 0x108], [0x10C, 0x10E]]  # 3 rows, 6 bytes apart
     assert fp.evaluate({"addr": 0x100, "rows": 3, "acc": 1}, 0xFFFF) == {"unbounded": "scales: walk state no command shows"}
     assert "unbounded" in fp.evaluate({"addr": 0x100, "rows": 3, "acc": None}, 0xFFFF)
-    with pytest.raises(EffectError, match="is already a field"):
+    with raises(EffectError, contains="is already a field"):
         footprints({"ST": {"values": {"rows": "1"}, "regions": regions}}, layouts, {"ST"}, design)
-    with pytest.raises(EffectError, match="unbounded region has its reason"):
+    with raises(EffectError, contains="unbounded region has its reason"):
         footprints({"ST": {"regions": [{"unbounded": "x", "address": "addr"}]}}, layouts, {"ST"}, design)

@@ -42,7 +42,6 @@ baseline.
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -54,6 +53,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from merlin.common import cpu_pool
+from merlin.common.text import portable_name
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import _jail, _run, draw, eval_seed
 from merlin.oot.grading.run import Outcome, RunReport, Tools
@@ -64,7 +64,6 @@ from merlin.verification import reference
 
 #: Where revisions are written, under the run directory; deleted when grading ends.
 SCRATCH = "revisions"
-_LABEL = re.compile(r"^([A-Za-z0-9._-]+)=(.+)$")
 
 
 class VersionError(ValueError):
@@ -94,9 +93,9 @@ class Version:
 def split(spec: str) -> tuple[str | None, str, str | None]:
     """``[LABEL=]PATH[@REV]`` as (label, path, revision); an existing path is a directory, whatever it contains."""
     label, rest = None, str(spec)
-    named = _LABEL.match(rest)
-    if named and not Path(rest).exists():
-        label, rest = named.group(1), named.group(2)
+    name, equal, specifier = rest.partition("=")
+    if equal and name and specifier and portable_name(name, replacement="") == name and not Path(rest).exists():
+        label, rest = name, specifier
     if Path(rest).exists() or "@" not in rest:
         return label, rest, None
     path, revision = rest.rsplit("@", 1)
@@ -151,7 +150,7 @@ def materialize(specs: list[str], scratch: Path) -> list[Version]:
         for spec in specs:
             label, path, revision = split(spec)
             label = label or (f"{Path(path).resolve().name}@{revision}" if revision else Path(path).resolve().name)
-            label = re.sub(r"[^A-Za-z0-9@._~^+-]+", "-", label).strip("-.") or "version"
+            label = portable_name(label, extra="@._~^+-").strip("-.") or "version"
             base, n = label, 2
             while label in labels:
                 label, n = f"{base}-{n}", n + 1
@@ -655,9 +654,21 @@ class Selection:
         return {"winner": self.winner, "metric": self.metric, "fallback": self.fallback, "ranking": self.ranking}
 
 
-_GATE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(>=|<=|==|!=|>|<)\s*(-?[0-9][0-9.eE+-]*)\s*$")
 _COMPARE = {">=": float.__ge__, "<=": float.__le__, "==": float.__eq__, "!=": float.__ne__, ">": float.__gt__,
             "<": float.__lt__}  # fmt: skip
+
+
+def _numeric_gate(text):
+    for op in _COMPARE:
+        name, present, bound = map(str.strip, text.partition(op))
+        if present and name and portable_name(name, replacement="") == name:
+            digits = bound.removeprefix("-")
+            if digits and digits[0] in "0123456789" and all(ch in "0123456789.eE+-" for ch in digits):
+                try:
+                    return name, op, bound, float(bound)
+                except ValueError:
+                    break
+    return None
 
 
 def value(grading: Grading, label: str, metric: str, *, verdicts: dict | None = None,
@@ -689,10 +700,10 @@ def select(grading: Grading, gates=("passed",), metric: str = "speedup") -> Sele
                 reason = gate(label, one)
             elif gate == "passed":
                 reason = None if one.get("passed") else f"failed: {one.get('summary', '')}"
-            elif match := _GATE.match(gate):
-                name, op, bound = match.groups()
+            elif parsed := _numeric_gate(gate):
+                name, op, bound, limit = parsed
                 got = value(grading, label, name, verdicts=verdicts, comparison=comparison)
-                passes = isinstance(got, (int, float)) and _COMPARE[op](float(got), float(bound))
+                passes = isinstance(got, (int, float)) and _COMPARE[op](float(got), limit)
                 reason = None if passes else f"{name} {got} is not {op} {bound}"
             else:
                 check = next((c for c in one.get("checks", ()) if c.get("name") == gate), None)

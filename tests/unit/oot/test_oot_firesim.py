@@ -1,11 +1,12 @@
 """The FireSim engine with a fake ``fpga-run-elf`` and a fake results bucket: no AWS, no FPGA."""
 
-import re
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 
 from merlin.oot import engines
 from merlin.oot.engines import declarations
@@ -117,7 +118,7 @@ def test_it_refuses_outside_final_tiers(monkeypatch):
     monkeypatch.delenv("MERLIN_FINAL", raising=False)
     monkeypatch.delenv("MERLIN_ALLOW_FPGA", raising=False)
     engine = firesim.FireSim(OPTION, which=lambda name: f"/bin/{name}", aws_check=lambda: None, s3=object())
-    with pytest.raises(firesim.EngineUnavailable, match="only in final grader tiers"):
+    with raises(firesim.EngineUnavailable, contains="only in final grader tiers"):
         engine.command(None, Path("a.elf"))
     monkeypatch.setenv("MERLIN_ALLOW_FPGA", "1")
     argv = engine.command(None, Path("x/matmul_0.elf"))
@@ -126,12 +127,12 @@ def test_it_refuses_outside_final_tiers(monkeypatch):
 
 def test_a_host_without_the_wrapper_or_aws_lacks_the_engine(monkeypatch):
     monkeypatch.setenv("MERLIN_FINAL", "1")
-    with pytest.raises(engines.ToolsMissing, match="no fpga-run-elf"):
+    with raises(engines.ToolsMissing, contains="no fpga-run-elf"):
         firesim.FireSim(OPTION, which=lambda name: None, aws_check=lambda: None, s3=object()).command(None, Path("a"))
     no_aws = firesim.FireSim(OPTION, which=lambda name: name, aws_check=lambda: "no aws CLI on PATH", s3=object())
-    with pytest.raises(engines.ToolsMissing, match="no aws CLI"):
+    with raises(engines.ToolsMissing, contains="no aws CLI"):
         no_aws.command(None, Path("a"))
-    with pytest.raises(engines.ToolsMissing, match="declares simulators for gemmini, not rvv"):
+    with raises(engines.ToolsMissing, contains="declares simulators for gemmini, not rvv"):
         declarations.choose("rvv", engine="firesim", sims=SIMS)
 
 
@@ -192,18 +193,18 @@ def test_the_results_prefix_is_found_when_the_wrapper_output_lost_it(tmp_path, m
 @pytest.mark.parametrize("code", [3, 4, 75])
 def test_a_busy_f2_is_a_grader_error(tmp_path, monkeypatch, code):
     engine, _ = engine_with(passing, monkeypatch, returncode=code)
-    with pytest.raises(firesim.FpgaBusy, match=f"exit {code}") as raised:
+    with raises(firesim.FpgaBusy, contains=f"exit {code}") as raised:
         engine.execute(None, jobs(tmp_path, 1), 300)
     assert isinstance(raised.value, engines.ToolsMissing)  # so `merlin oot run --verdict` exits 2
 
 
 def test_a_failing_wrapper_or_missing_results_is_a_grader_error(tmp_path, monkeypatch):
     engine, _ = engine_with(passing, monkeypatch, returncode=1)
-    with pytest.raises(firesim.EngineUnavailable, match="exit 1"):
+    with raises(firesim.EngineUnavailable, contains="exit 1"):
         engine.execute(None, jobs(tmp_path / "a", 1), 300)
     engine, wrapper = engine_with(passing, monkeypatch)
     wrapper.logs_for = lambda files: None  # the run left nothing in the bucket
-    with pytest.raises(firesim.EngineUnavailable, match="results for 0/1"):
+    with raises(firesim.EngineUnavailable, contains="results for 0/1"):
         engine.execute(None, jobs(tmp_path / "b", 1), 300)
 
 
@@ -259,7 +260,7 @@ def test_a_platform_other_than_the_pinned_one_is_a_grader_error(tmp_path, monkey
     other = HW.replace("agfi-09268e63eac5f1c08", "agfi-0ffffffffffffffff")
     engine, _ = engine_with(passing, monkeypatch, hw=other)
     batch = jobs(tmp_path / "a", 1)
-    with pytest.raises(firesim.PinMismatch, match="agfi: pinned 'agfi-09268e63eac5f1c08'"):
+    with raises(firesim.PinMismatch, contains="agfi: pinned 'agfi-09268e63eac5f1c08'"):
         engine.execute(None, batch, 300)
     assert batch[0].outcome.profile["pinned"] is False and engine.engine_build()["pinned"] is False
     engine, _ = engine_with(passing, monkeypatch, hw=other)
@@ -278,7 +279,7 @@ def test_the_cli_reports_a_refused_fpga_run_as_a_grader_error(tmp_path, monkeypa
     monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "gemmini"})())
     monkeypatch.setattr(execution, "resolve", lambda repo: None)
     assert cli.main(["run", str(tmp_path), "--engine", "firesim", "--out", str(tmp_path / "o"), "--verdict"]) == 2
-    assert re.search(r"final grader tiers", capsys.readouterr().err)
+    assert "final grader tiers" in capsys.readouterr().err
 
 
 def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_config(tmp_path):
@@ -306,5 +307,5 @@ def test_a_pinned_platform_can_require_reported_identity(tmp_path, monkeypatch):
     )
     engine.option = replace(engine.option, run={**engine.option.run, "require_reported_identity": True})
     assert engine.engine_build()["pinned"] is False
-    with pytest.raises(firesim.PinMismatch, match="agfi"):
+    with raises(firesim.PinMismatch, contains="agfi"):
         engine.execute(None, jobs(tmp_path, 1), 300)

@@ -32,10 +32,11 @@ with ``forbid``, which are errors. The decisive test is behavioral:
 
 from __future__ import annotations
 
+import ast
 import os
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 
 from merlin.oot.repository.manifest import MANIFEST, Manifest, ManifestError, load
@@ -43,11 +44,74 @@ from merlin.oot.repository.manifest import MANIFEST, Manifest, ManifestError, lo
 REQUIRED = ("README.md", "dialect", "conversion", "global-opt", "tools", "tests")
 GLOBAL_OPT = ("fusion", "heuristics", "quantization")
 SOURCES = {"cpp": (".cpp", ".h", ".td"), "xdsl": (".py",)}
-_CPP_OP = re.compile(r"^\s*def\s+\w+\s*:\s*\w*Op\b", re.M)
-_XDSL_OP = re.compile(r"^\s*@irdl_op_definition\s*\n\s*class\s+\w+", re.M)
-_SHAPE_DISPATCH = re.compile(r"\b(?:[mnkMNK]|shape\[\d\]|dim\w*)\b\s*(?:==\s*|\s+in\s*[\(\[{]\s*)\d{2,}")
-_KERNEL_NAMES = re.compile(r"golden|precompiled|kernel_?lib|hand_?tuned", re.I)
-_KERNEL_SYMBOLS = re.compile(r"\b(?:class|def|struct)\s+(?:Golden|golden_|HandTuned|hand_tuned_)\w*")
+
+
+def _python(text):
+    try:
+        return ast.parse(text)
+    except SyntaxError:
+        return None
+
+
+def _decorated_op(tree):
+    return any(isinstance(node, ast.ClassDef) and any(
+        isinstance(decorator, ast.Name) and decorator.id == "irdl_op_definition"
+        or isinstance(decorator, ast.Attribute) and decorator.attr == "irdl_op_definition"
+        for decorator in node.decorator_list
+    ) for node in ast.walk(tree)) if tree else False
+
+
+def _words(text):
+    """Tokens needed for TableGen declarations and source diagnostics."""
+    for line in text.splitlines():
+        for word, group in groupby(line.partition("//")[0], lambda ch: ch.isalnum() or ch == "_"):
+            token = "".join(group)
+            if word:
+                yield token
+            else:
+                yield from (char for char in token if not char.isspace())
+
+
+def _tablegen_op(text):
+    words = list(_words(text))
+    return any(words[i + 2] == ":" and words[i + 3].endswith("Op")
+               for i, word in enumerate(words[:-3]) if word == "def")
+
+
+def _dimension(value):
+    return isinstance(value, ast.Name) and (value.id.lower() in {"m", "n", "k"} or value.id.startswith("dim")) or (
+        isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name) and value.value.id == "shape"
+    )
+
+
+def _large_literal(value):
+    return isinstance(value, ast.Constant) and type(value.value) is int and value.value >= 10
+
+
+def _fixed_shapes(tree):
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare) or not _dimension(node.left):
+            continue
+        for comparison, value in zip(node.ops, node.comparators, strict=True):
+            if (isinstance(comparison, ast.Eq) and _large_literal(value)
+                    or isinstance(comparison, ast.In) and isinstance(value, (ast.Tuple, ast.Set, ast.List))
+                    and any(_large_literal(item) for item in value.elts)):
+                yield ast.unparse(node)
+                break
+
+
+def _fixed_cpp_shapes(words):
+    """Flag direct comparisons of named dimensions to integer constants."""
+    for i, word in enumerate(words):
+        if word.casefold() in {"m", "n", "k"} or word.startswith("dim"):
+            end = i + 1
+        elif word == "shape" and words[i + 1:i + 2] == ["["] and words[i + 3:i + 4] == ["]"]:
+            end = i + 4
+        else:
+            continue
+        if (words[end:end + 2] == ["=", "="] and end + 2 < len(words)
+                and (value := words[end + 2]).isdecimal() and len(value.lstrip("0")) >= 2):
+            yield " ".join(words[i:end]) + f" == {value}"
 
 
 @dataclass(frozen=True)
@@ -186,14 +250,16 @@ def _sources(path: Path, flavor: str) -> list[Path]:
 
 
 def _dialects(repo: Path, m: Manifest, report: Report) -> None:
-    pattern = _CPP_OP if m.flavor == "cpp" else _XDSL_OP
+    def declares_op(path):
+        text = path.read_text(errors="replace")
+        return _tablegen_op(text) if path.suffix == ".td" else _decorated_op(_python(text))
     for d in m.dialects:
         path = repo / d.path
         if not path.is_relative_to(repo / "dialect") or not path.is_dir():
             report.error("dialect", f"dialect level {d.level}: {d.path} must be a directory under dialect/")
             continue
-        texts = [p.read_text(errors="replace") for p in _sources(path, m.flavor)]
-        if not any(pattern.search(t) for t in texts):
+        if not any(declares_op(source) for source in _sources(path, m.flavor)
+                   if source.suffix in {".td", ".py"}):
             kind = "a TableGen op definition (def X : ...Op<...>)" if m.flavor == "cpp" else "an @irdl_op_definition op"
             report.error("dialect", f"dialect level {d.level} ({d.path}) declares no ops: add {kind}")
 
@@ -223,12 +289,20 @@ def _library_smells(repo: Path, m: Manifest | None, report: Report, forbid: list
     for path in code:
         rel = path.relative_to(repo)
         text = path.read_text(errors="replace")
-        if _KERNEL_NAMES.search(path.name):
+        label = path.name.lower().replace("_", "")
+        if any(word in label for word in ("golden", "precompiled", "kernellib", "handtuned")):
             report.warn("library", f"{rel}: the file name suggests a fixed kernel, not a lowering")
-        kernels = _KERNEL_SYMBOLS.findall(text)
+        tree = _python(text) if path.suffix == ".py" else None
+        if tree:
+            names = (node.name for node in ast.walk(tree)
+                     if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)))
+        else:
+            words = list(_words(text))
+            names = (second for first, second in zip(words, words[1:]) if first in {"class", "def", "struct"})
+        kernels = [name for name in names if name.startswith(("Golden", "golden_", "HandTuned", "hand_tuned_"))]
         if kernels:
             report.warn("library", f"{rel}: defines fixed kernels ({', '.join(sorted(set(kernels))[:3])})")
-        hits = _SHAPE_DISPATCH.findall(text)
+        hits = list(_fixed_shapes(tree)) if tree else list(_fixed_cpp_shapes(words))
         if hits:
             report.warn("library", f"{rel}: {len(hits)} comparison(s) of a dimension with a constant, e.g. {hits[0]!r}")
         for token in forbid:

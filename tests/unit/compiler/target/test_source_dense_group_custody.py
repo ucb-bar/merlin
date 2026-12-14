@@ -8,6 +8,8 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense_group import fixture, selected_fixture
 from test_shared_lhs_source import CASES, source
 
@@ -81,7 +83,7 @@ def test_issued_source_group_rejects_genuinely_checked_foreign_compilation(check
         # The original source result must still retain its own exact program.
         object.__setattr__(original, "compiled", other.compiled)
         object.__setattr__(original, "lowered_stamp", other.lowered_stamp)
-        with pytest.raises(ValueError, match="source-to-program binding changed"):
+        with raises(ValueError, contains="source-to-program binding changed"):
             original.revalidate()
     finally:
         for name, value in fields.items():
@@ -102,7 +104,7 @@ def test_issued_group_retains_original_provenance(checked_groups, field):
     assert changed != before
     try:
         object.__setattr__(original, field, changed)
-        with pytest.raises(ValueError, match="source-to-program binding changed"):
+        with raises(ValueError, contains="source-to-program binding changed"):
             original.revalidate()
     finally:
         object.__setattr__(original, field, before)
@@ -115,7 +117,7 @@ def test_replacement_guard_cannot_acquire_issued_identity(checked_groups):
     calls = []
     try:
         object.__setattr__(original, "_guard", lambda candidate: calls.append(candidate))
-        with pytest.raises(ValueError, match="issuance or guard changed"):
+        with raises(ValueError, contains="issuance or guard changed"):
             original.revalidate()
         assert calls == []
     finally:
@@ -124,7 +126,7 @@ def test_replacement_guard_cannot_acquire_issued_identity(checked_groups):
 
 
 def test_dataclass_clone_does_not_inherit_issuance(checked_groups):
-    with pytest.raises(ValueError, match="issuance or guard changed"):
+    with raises(ValueError, contains="issuance or guard changed"):
         replace(checked_groups[0]).revalidate()
 
 
@@ -135,7 +137,7 @@ def test_retained_validation_rejects_replaced_result_method_before_dispatch(chec
     calls = []
     try:
         monkeypatch.setattr(SourceDenseGroupResult, "emit_c", lambda *args, **kwargs: calls.append(args))
-        with pytest.raises(ValueError, match="implementation function or code changed"):
+        with raises(ValueError, contains="implementation function or code changed"):
             retained()
         assert calls == []
     finally:

@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture, schedule
 
 from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
@@ -172,9 +174,9 @@ def test_hoist_moves_actual_invariant_statement_and_folds_singleton_index():
     assert [c.instr for c in trace(actual)] == ["load", *["consume"] * 4]
     assert dict(trace(actual)[0].args)["value"] == 7
     assert [dict(c.args)["index"] for c in trace(actual)[1:]] == list(range(4))
-    with pytest.raises(NotApplicable, match="crossed loop index"):
+    with raises(NotApplicable, contains="crossed loop index"):
         propose_loop_transforms(original, (LoopTransform("hoist", ("i",), index=1),))
-    with pytest.raises(NotApplicable, match="completion|staging|configuration"):
+    with raises(NotApplicable, alternatives=('completion', 'staging', 'configuration')):
         propose_loop_transforms(base(), (LoopTransform("hoist", ("i",), index=0),))
 
 
@@ -228,19 +230,19 @@ def test_typed_hoist_reuses_invariant_full_k_operand_and_final_source_checks_it(
     # not grant dependence or product-cover legality.
     bad = propose_loop_transforms(raw, (LoopTransform("hoist", ("outer_m", "outer_n", "panel1"), index=2),))
     # Folding the singleton alone is legal; removing reduction iterations is not.
-    with pytest.raises(NotApplicable, match="crossed loop index"):
+    with raises(NotApplicable, contains="crossed loop index"):
         propose_loop_transforms(bad, (LoopTransform("hoist", ("outer_m", "outer_n", "tile6"), index=0),))
 
 
 def test_requested_unsupported_combination_never_substitutes_another_transform():
-    with pytest.raises(ValueError, match="ignored"):
+    with raises(ValueError, contains="ignored"):
         LoopTransform("reorder", ("i",), factor=2)
-    with pytest.raises(NotApplicable, match="budget"):
+    with raises(NotApplicable, contains="budget"):
         propose_loop_transforms(base(), (LoopTransform("unroll", ("i",), factor=4),), max_static_operations=4)
-    with pytest.raises(NotApplicable, match="perfect"):
+    with raises(NotApplicable, contains="perfect"):
         propose_loop_transforms(base(), (LoopTransform("reorder", ("i",)),))
     token = Kernel("async", (), (loop("i", 8, call("launch", produces="done"), call("wait", awaits="done")),))
-    with pytest.raises(NotApplicable, match="completion|ill-formed"):
+    with raises(NotApplicable, alternatives=('completion', 'ill-formed')):
         propose_loop_transforms(token, (LoopTransform("unroll", ("i",), factor=2),))
 
 
@@ -303,7 +305,7 @@ def test_explicit_names_roundtrip_and_collisions_never_silently_rename():
     result = schedule(p, r, s, schedule_plan=proposal(p, r, s, transforms), source_identity=SOURCE)
     assert "reduction_stripe" in result.kernel.text()
     assert 'names = ["reduction_stripe", "within_stripe"]' in result.realization["schedule_ir"]["text"]
-    with pytest.raises(ValueError, match="result names"):
+    with raises(ValueError, contains="result names"):
         LoopTransform("split", ("i",), factor=4, names=("same", "same"))
-    with pytest.raises(Exception, match="already a loop variable|collides"):
+    with raises(Exception, alternatives=('already a loop variable', 'collides')):
         propose_loop_transforms(base(), (LoopTransform("split", ("i",), factor=4, names=("i", "inner")),))

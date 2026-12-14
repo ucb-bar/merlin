@@ -51,10 +51,12 @@ Merlin writes for every compile: :mod:`merlin.oot.repository.hooks`).
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from string import Formatter, ascii_lowercase
 from typing import Any
+
+from merlin.common.text import identifier
 
 SCHEMA = "merlin.oot"
 MANIFEST = "merlin-oot.json"
@@ -71,7 +73,10 @@ PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
 KINDS = ("compiler", "kernels")
 ACTIONS = ("add", "replace", "alternative", "disable")
-_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def _name(value: str) -> bool:
+    return identifier(value, first=ascii_lowercase)
 
 
 class ManifestError(ValueError):
@@ -197,7 +202,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
     if not dialects:
         raise ManifestError("declare at least one dialect level")
     for d in dialects:
-        if not _NAME.fullmatch(d.level) or not _NAME.fullmatch(d.name):
+        if not _name(d.level) or not _name(d.name):
             raise ManifestError(f"dialect {d.name!r} / level {d.level!r}: use lower_snake_case")
         if d.level in (INPUT, OUTPUT):
             raise ManifestError(f"level name {d.level!r} is reserved")
@@ -216,7 +221,13 @@ def parse(raw: dict[str, Any]) -> Manifest:
     compile_argv = tuple(str(a) for a in need(compiler, "compile", "compiler"))
     if "{input}" not in compile_argv or "{out}" not in compile_argv:
         raise ManifestError("compiler.compile must contain the placeholders {input} and {out}")
-    used = {name for arg in compile_argv for name in re.findall(r"\{(\w*)\}", arg)}
+    try:
+        fields = [field for arg in compile_argv for field in Formatter().parse(arg) if field[1] is not None]
+    except ValueError as exc:
+        raise ManifestError(f"invalid compiler.compile placeholder: {exc}") from exc
+    if any(spec or conversion for _, _, spec, conversion in fields):
+        raise ManifestError("compiler.compile placeholders must use {name} without formatting")
+    used = {name for _, name, _, _ in fields}
     if used - PLACEHOLDERS:
         raise ManifestError(f"compiler.compile uses unknown placeholders {sorted(used - PLACEHOLDERS)}; "
                             f"known: {sorted(PLACEHOLDERS)}")
@@ -231,7 +242,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         pipeline = str(global_opt["pipeline"])
     tile_mappings = raw.get("tile_mappings", [])
     if (not isinstance(tile_mappings, list)
-            or any(not isinstance(m, str) or not _NAME.fullmatch(m) for m in tile_mappings)
+            or any(not isinstance(m, str) or not _name(m) for m in tile_mappings)
             or len(set(tile_mappings)) != len(tile_mappings)):
         raise ManifestError("tile_mappings must contain distinct mapping names")
     schedules = raw.get("dispatch_schedules", [])
@@ -291,7 +302,7 @@ def _accepts(items, source: str) -> tuple[str, ...]:
 
 
 def _families(items) -> tuple[str, ...]:
-    if not isinstance(items, list | tuple) or not all(isinstance(f, str) and _NAME.fullmatch(f) for f in items):
+    if not isinstance(items, list | tuple) or not all(isinstance(f, str) and _name(f) for f in items):
         raise ManifestError("families is a list of library family names")
     return tuple(items)
 

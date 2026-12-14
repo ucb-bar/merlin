@@ -9,6 +9,8 @@ import json
 import pickle
 
 import pytest
+
+from tests.assertions import raises
 from scripted import EXAMPLE, RIGHT, TRUNCATES, WRONG, ScriptedRunner, measure_tier, report, scored
 
 from merlin.agent import Architect, ConfigError, Objective, RunError, StopReason, load_config
@@ -290,10 +292,10 @@ def test_the_objective_is_read_from_the_config(tmp_path):
     ],
 )
 def test_config_errors(tmp_path, changes, message):
-    with pytest.raises(ConfigError, match=message):
+    with raises(ConfigError, contains=message):
         load_config(_write(tmp_path, **changes), run_dir=tmp_path / "run")
 
 
 def test_a_stage_needs_a_compiler_run(tmp_path):
-    with pytest.raises(RunError, match="only a compiler run keeps"):
+    with raises(RunError, contains="only a compiler run keeps"):
         make(tmp_path, [], stage="performance")

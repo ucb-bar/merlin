@@ -1,7 +1,6 @@
 """Grade prepared captures against their explicitly selected timed RV64 profiles."""
 
 import json
-import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -11,8 +10,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.interface import verify
 from merlin.contracts import load_design
 from merlin.oot.engines import select
-from merlin.oot.grading import image_panel
-from merlin.oot.grading import forbidden, run
+from merlin.oot.grading import forbidden, image_panel, run
 from merlin.oot.grading.image_panel import RV64_PANEL, load_panel, write_panel
 from merlin.oot.grading.probe import Program
 from merlin.oot.repository.composition import resolve
@@ -129,5 +127,9 @@ def _paired_speedup(baseline, verdict):
 
 def _executed_device(profile):
     # libgemmini emits the exact count before its loop and fence counters.
-    match = re.search(r"\]: (\d+) commands,", profile.get("report", ""))
-    return bool(match and int(match.group(1)) > 0)
+    for line in profile.get("report", "").splitlines():
+        _, separator, report = line.partition("]: ")
+        count, unit, _ = report.partition(" commands,")
+        if separator and unit and count.isdecimal():
+            return int(count) > 0
+    return False

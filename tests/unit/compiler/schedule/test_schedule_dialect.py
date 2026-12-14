@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.dialects import xdsl_context as _common
 from merlin.compiler.dialects import contract as c
 from merlin.compiler.dialects import schedule as s
@@ -39,7 +41,7 @@ def test_select_interface_rejects_unknown_interface():
     from xdsl.utils.exceptions import VerifyException
 
     op = s.SelectInterfaceOp(operands=[_value()], properties={"interface": StringAttr("warp_drive")})
-    with pytest.raises(VerifyException, match="not a known interface"):
+    with raises(VerifyException, contains="not a known interface"):
         op.verify()
 
 
@@ -53,7 +55,7 @@ def test_vector_strategy_rejects_non_tail_policy():
             "tail": s.VectorStrategyAttr(s.VectorStrategy.FIXED_WIDTH),
         },
     )
-    with pytest.raises(VerifyException, match="tail must be a tail policy"):
+    with raises(VerifyException, contains="tail must be a tail policy"):
         op.verify()
 
 
@@ -63,7 +65,7 @@ def test_group_dispatch_rejects_empty():
     op = s.GroupDispatchOp(
         operands=[[]], properties={"granularity": s.DispatchGranularityAttr(s.DispatchGranularity.OP)}
     )
-    with pytest.raises(VerifyException, match="at least one item"):
+    with raises(VerifyException, contains="at least one item"):
         op.verify()
 
 
@@ -82,7 +84,7 @@ def test_pipeline_verifies_the_selected_issue_order(kind, prefetch, order, error
         properties["kind"] = StringAttr(kind)
     proposal = s.PanelPipelineOp(operands=[bind.handle], properties=properties)
     if error:
-        with pytest.raises(VerifyException, match=error):
+        with raises(VerifyException, contains=error):
             proposal.verify()
     else:
         proposal.verify()
@@ -97,7 +99,7 @@ def test_partition_rejects_noninteger_dense_cuts():
         "action": StringAttr("partition"), "path": ArrayAttr([StringAttr("k")]),
         "cuts": DenseArrayBase.from_list(f32, [2.0]),
     })
-    with pytest.raises(VerifyException, match="interior cuts must be i64"):
+    with raises(VerifyException, contains="interior cuts must be i64"):
         proposal.verify()
 
 

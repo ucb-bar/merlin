@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import evaluate_scalar, load_design, scalar, write_design
 from merlin.contracts.isa import decode, decode_payload, encode, encode_payload
 from merlin.testgen import generate_matmul
@@ -51,7 +53,7 @@ def test_geometry_reaches_the_storage_check():
     changed = deepcopy(design)
     changed.software["memories"]["scratchpad"]["bytes"] = 256
     assert not changed.tile_storage("matmul")["fits"]
-    with pytest.raises(ValueError, match="capacity"):
+    with raises(ValueError, contains="capacity"):
         generate_matmul(changed, "three_panels")
 
 
@@ -73,7 +75,7 @@ def test_numerical_wrap_is_not_mathematical_unbounded_addition():
     assert evaluate_scalar(functions["mac"], 127, 127, (1 << 19) - 1) == -(1 << 19) + 16128
     assert evaluate_scalar(functions["add"], (1 << 31) - 1, 1) == -(1 << 31)
     assert evaluate_scalar(functions["add"], -(1 << 31), -1) == (1 << 31) - 1
-    with pytest.raises(ValueError, match="fit"):
+    with raises(ValueError, contains="fit"):
         evaluate_scalar(functions["mac"], 128, 0, 0)
 
 
@@ -82,22 +84,22 @@ def test_generator_refuses_changed_arithmetic_instead_of_emitting_wrong_goldens(
     design.numerics["functions"]["mac"] = scalar(
         "mac", [("lhs", 8, True), ("rhs", 8, True), ("partial", 20, True)], [20, True],
         "partial + lhs * rhs + 1")
-    with pytest.raises(ValueError, match="mathematical"):
+    with raises(ValueError, contains="mathematical"):
         generate_matmul(design, "three_panels")
 
 
 def test_atlas_numerics_and_large_or_overflowing_tests_refuse_explicitly():
-    with pytest.raises(NotImplementedError, match="FP8/BF16"):
+    with raises(NotImplementedError, contains="FP8/BF16"):
         generate_matmul(load_design(DESIGNS / "atlas" / "spec"), "declared_workload")
     design = load_design(DESIGNS / "gemmini" / "spec")
-    with pytest.raises(ValueError, match="budget"):
+    with raises(ValueError, contains="budget"):
         generate_matmul(design, "three_panels", max_elements=10)
     design.application["matmuls"][0]["input_bound"] = 128
-    with pytest.raises(ValueError, match="operand"):
+    with raises(ValueError, contains="operand"):
         generate_matmul(design, "three_panels")
     design.application["matmuls"][0]["input_bound"] = 127
     design.application["matmuls"][0]["k"] = 200_000
-    with pytest.raises(ValueError, match="partial sum"):
+    with raises(ValueError, contains="partial sum"):
         generate_matmul(design, "three_panels")
 
 
@@ -111,7 +113,7 @@ def test_transferred_16_by_64_geometry_round_trip():
     assert values["rs2"] == 12288 | (64 << 32) | (16 << 48)
     assert decode_payload(mode, values)[1] == operands
     operands["rs2"]["destination_rows"] = 32
-    with pytest.raises(ValueError, match="bounds"):
+    with raises(ValueError, contains="bounds"):
         encode_payload(mode, "move_in", operands)
 
 
@@ -145,11 +147,11 @@ def test_source_is_parsed_without_running_python(source, tmp_path):
 def test_conflicting_views_and_equation_types_are_rejected(tmp_path):
     design = load_design(DESIGNS / "gemmini" / "spec")
     design.isa["target"] = "other"
-    with pytest.raises(ValueError, match="different targets"):
+    with raises(ValueError, contains="different targets"):
         design.validate()
     design.isa["target"] = "gemmini"
     design.numerics["functions"]["mac"]["result"] = [32, True]
-    with pytest.raises(ValueError, match="types"):
+    with raises(ValueError, contains="types"):
         design.validate()
 
 
@@ -214,7 +216,7 @@ def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
     assert projections["fp6"]["elements_per_byte"] == 2 and projections["fp6"]["codebook_bytes"] == 12
     assert projections["fp4"]["elements_per_byte"] == 2 and projections["fp8"]["elements_per_byte"] == 1
     assert len(policy["lane_precision_by_mesh"]["16"]) == 16
-    with pytest.raises(NotImplementedError, match="MX block-scaled"):
+    with raises(NotImplementedError, contains="MX block-scaled"):
         generate_matmul(design, "query_projection")
 
 

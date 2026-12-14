@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.common.digest import canonical_sha256
 from merlin.contracts import load_design
 from merlin.contracts.readout import recipe
@@ -99,7 +101,7 @@ def build(params, *, seed):
         "counts_and_shapes_agree"
     ]
     capture["recipe_sha256"] = "0" * 64
-    with pytest.raises(ValueError, match="identities"):
+    with raises(ValueError, contains="identities"):
         compare_realization(result, reference, capture)
     reference["integer_mean"]["max_macs"] = 1
     assert not compare_reference(result, reference)["all_checked_fields_agree"]

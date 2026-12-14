@@ -4,7 +4,7 @@
 from collections import Counter
 from dataclasses import replace
 
-import pytest
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_segmented_pipeline import chosen, inputs
 
@@ -63,7 +63,7 @@ def test_segmented_stripe_decisions_change_actual_commands_preserving_epochs_and
 def test_optin_short_tail_keeps_original_mixed_epoch_while_complete_stripes_transform():
     p, r, s, b, admission = inputs((3, 14, 17), 2)
     original = chosen(p, r, s, b, admission, issue_order="prefetch_rhs_between_columns")
-    with pytest.raises(NotApplicable, match="complete factor"):
+    with raises(NotApplicable, contains="complete factor"):
         dense_panel_rhs_stripes(original.kernel, ADAPTER, factor=2)
     requests = dense_panel_rhs_stripes(original.kernel, ADAPTER, factor=2, retain_short_tails=True)
     assert requests
@@ -104,7 +104,7 @@ def test_segmented_typed_fission_cannot_separate_preload_from_compute():
     assert paths
     # This is structurally expressible in the dialect, but violates the actual
     # target descriptor pairing. The original verifier must still reject it.
-    with pytest.raises(ValueError, match="pair|PRELOAD|preload|descriptor"):
+    with raises(ValueError, alternatives=('pair', 'PRELOAD', 'preload', 'descriptor')):
         consume(p, r, s, b, admission, (LoopTransform("fission", paths[0], cut=1),))
 
 
@@ -182,7 +182,7 @@ def test_segmented_wide_loads_keep_combined_law_and_check_every_actual_band():
     proposal, changes = propose_tile_load_coalescing(striped.kernel, project=project, encode=encode, max_tiles=2)
     assert changes["changes"]
     # Existing one-K-panel admission must not silently acquire a combined law.
-    with pytest.raises(ValueError, match="original checked panel"):
+    with raises(ValueError, contains="original checked panel"):
         admit_panel_tile_loads(striped, proposal, p, b, r, s, ADAPTER, project=project, encode_band=band)
     actual = admit_segmented_tile_loads(striped, proposal, p, b, r, s, ADAPTER,
                                       project=project, encode_band=band)
@@ -198,6 +198,6 @@ def test_segmented_wide_loads_keep_combined_law_and_check_every_actual_band():
         mapping = project(call)
         return None if mapping is None else replace(mapping, source_byte=mapping.source_byte + 1)
 
-    with pytest.raises(ValueError, match="actual wide mapping differs"):
+    with raises(ValueError, contains="actual wide mapping differs"):
         admit_segmented_tile_loads(striped, proposal, p, b, r, s, ADAPTER,
                                   project=corrupt_mapping, encode_band=band)

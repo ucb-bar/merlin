@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -77,9 +76,13 @@ _QUOTA_CODES = {
     "organizationSpendLimitExceeded",
 }
 _RATE_CODES = {"rateLimitExceeded", "serverOverloaded"}
-_QUOTA_TEXT = re.compile(r"usage limit|quota|spend limit|too many tokens per day|insufficient_quota", re.I)
-_RATE_TEXT = re.compile(r"rate.?limit|\b429\b|too many requests|overloaded", re.I)
-_CONTEXT_TEXT = re.compile(r"context window|context_length_exceeded|contextWindowExceeded", re.I)
+_QUOTA_TEXT = ("usage limit", "quota", "spend limit", "too many tokens per day")
+_RATE_TEXT = ("rate limit", "ratelimit", "rate_limit", "rate-limit", "too many requests", "overloaded")
+_CONTEXT_TEXT = ("context window", "context_length_exceeded", "contextwindowexceeded")
+
+
+def _status_429(text: str) -> bool:
+    return any(token.strip("()[]{}:,.") == "429" for token in text.split())
 
 
 def classify(
@@ -96,13 +99,13 @@ def classify(
     work done, and a rate-limit error only means "retry" if no work happened.
     """
     did_work = any(i.kind in WORK_KINDS for i in completed_items(events))
-    text = error or ""
-    context = error_code == "contextWindowExceeded" or bool(_CONTEXT_TEXT.search(text))
+    text = (error or "").casefold()
+    context = error_code == "contextWindowExceeded" or any(phrase in text for phrase in _CONTEXT_TEXT)
     if timed_out:
         return TurnStatus.TIMED_OUT, context
-    if error_code in _QUOTA_CODES or (error_code is None and _QUOTA_TEXT.search(text)):
+    if error_code in _QUOTA_CODES or (error_code is None and any(phrase in text for phrase in _QUOTA_TEXT)):
         return TurnStatus.QUOTA_EXHAUSTED, context
-    if not did_work and (error_code in _RATE_CODES or (error_code is None and _RATE_TEXT.search(text))):
+    if not did_work and (error_code in _RATE_CODES or (error_code is None and (_status_429(text) or any(phrase in text for phrase in _RATE_TEXT)))):
         return TurnStatus.RATE_LIMITED, context
     if completed:
         return TurnStatus.COMPLETED, context

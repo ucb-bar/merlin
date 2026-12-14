@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER as FRESH_ADAPTER
 from test_compact_dense import encode as fresh_encode
 from test_compact_dense import project as fresh_project
@@ -144,25 +146,25 @@ def test_finite_block_scheduler_is_an_independent_resident_weight_oracle():
 
 def test_law_adapter_stream_and_unknown_effect_mutations_refuse():
     _, _, _, _, _, original = setup()
-    with pytest.raises(ValueError, match="separate typed"):
+    with raises(ValueError, contains="separate typed"):
         propose_dense_array_retention(original.kernel, ADAPTER, None)
-    with pytest.raises(ValueError, match="original selected"):
+    with raises(ValueError, contains="original selected"):
         propose_dense_array_retention(original.kernel, ADAPTER, replace(LAW, hardware_identity="other"))
     with pytest.raises((ValueError, TypeError)):
         propose_dense_array_retention(original.kernel, FRESH_ADAPTER, LAW)
     p, r, s, b, a = inputs()
     wrong_order = chosen(p, r, s, b, a, compute_order=("m", "k", "n"))
-    with pytest.raises(ValueError, match="K,N,M"):
+    with raises(ValueError, contains="K,N,M"):
         propose_dense_array_retention(wrong_order.kernel, ADAPTER, LAW)
     proposal = propose_dense_array_retention(original.kernel, ADAPTER, LAW)
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         replace(proposal, kernel=replace(proposal.kernel, name="mutated")).revalidate(ADAPTER, LAW)
 
     def add_effect(body):
         return tuple(replace(statement, body=add_effect(statement.body)) if type(statement) is Loop else
                      replace(statement, unit="unknown") if statement.instr == "compute" else statement
                      for statement in body)
-    with pytest.raises(ValueError, match="additional call"):
+    with raises(ValueError, contains="additional call"):
         propose_dense_array_retention(replace(original.kernel, body=add_effect(original.kernel.body)), ADAPTER, LAW)
 
 
@@ -171,10 +173,10 @@ def test_actual_operand_tampering_and_rhs_alias_still_fail_full_proof():
     proposal = propose_dense_array_retention(original.kernel, ADAPTER, LAW)
     # A forged projection/kernel join fails independently of its supplied hash.
     forged = replace(proposal, kernel=replace(proposal.kernel, attrs=(("forged", "yes"),)))
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         verify_dense_array_retention(forged, p, b, r, s, ADAPTER, a, static_budget=256)
     aliased = replace(s, rhs=replace(s.rhs, backing=s.lhs.backing, base=s.lhs.base))
-    with pytest.raises(ValueError, match="alias|overlapping|capacity"):
+    with raises(ValueError, alternatives=('alias', 'overlapping', 'capacity')):
         verify_dense_array_retention(proposal, p, b, r, aliased, ADAPTER, a, static_budget=256)
 
 
@@ -197,10 +199,10 @@ def test_conservative_projection_still_proves_actual_load_addresses_and_budget()
                      replace(c, args=tuple((key, value + 10000 if key == "dst" else value)
                                            for key, value in c.args)) if c.instr == "weight_load" else c for c in body)
     proposal = propose_dense_array_retention(replace(original.kernel, body=corrupt(original.kernel.body)), ADAPTER, LAW)
-    with pytest.raises(ValueError, match="storage bounds"):
+    with raises(ValueError, contains="storage bounds"):
         verify_dense_array_retention(proposal, p, b, r, s, ADAPTER, a, static_budget=256)
     proposal = propose_dense_array_retention(original.kernel, ADAPTER, LAW)
-    with pytest.raises(ValueError, match="static command budget"):
+    with raises(ValueError, contains="static command budget"):
         verify_dense_array_retention(proposal, p, b, r, s, ADAPTER, a, static_budget=1)
 
 
@@ -267,10 +269,10 @@ def test_m_varying_weight_address_and_ignored_scalar_operands_cannot_be_erased()
             else:
                 result.append(statement)
         return tuple(result)
-    with pytest.raises(ValueError, match="invariant across M"):
+    with raises(ValueError, contains="invariant across M"):
         bad = replace(original.kernel, body=corrupt(original.kernel.body, "vary"))
         propose_dense_array_retention(bad, ADAPTER, LAW)
-    with pytest.raises(ValueError, match="round trips"):
+    with raises(ValueError, contains="round trips"):
         bad = replace(original.kernel, body=corrupt(original.kernel.body, "extra"))
         propose_dense_array_retention(bad, ADAPTER, LAW)
 
@@ -346,7 +348,7 @@ def test_wide_array_checks_every_second_band_pitch_metadata_and_missing_mapping(
     for decode, encode_band, message in ((mapping, bad_band, "changes the final wide command mapping"),
                                          (bad_pitch, band, "source layout"),
                                          (lambda call: None, band, "every actual panel load")):
-        with pytest.raises(ValueError, match=message):
+        with raises(ValueError, contains=message):
             verify_dense_array_tile_loads(proposal, p, b, r, s, ADAPTER, a,
                                           project=decode, encode_band=encode_band, static_budget=256)
 
@@ -356,6 +358,6 @@ def test_wide_array_checks_every_second_band_pitch_metadata_and_missing_mapping(
 
     changed = propose_dense_array_retention(replace(proposal.checking_kernel, body=effects(
         proposal.checking_kernel.body)), ADAPTER, LAW)
-    with pytest.raises(ValueError, match="plain exact"):
+    with raises(ValueError, contains="plain exact"):
         verify_dense_array_tile_loads(changed, p, b, r, s, ADAPTER, a,
                                       project=mapping, encode_band=band, static_budget=256)

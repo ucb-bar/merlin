@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.cli import main
 from merlin.tools.cca import api
 from merlin.tools.cca.lifting import LiftError, load_target
@@ -128,7 +130,7 @@ def test_platform_object_base_must_be_a_byte_address_in_the_machine(setup, bad_a
     doc = json.loads(target.read_text())
     doc["machine"]["object_base"] = bad_address
     target.write_text(json.dumps(doc))
-    with pytest.raises(LiftError, match=r"machine\.object_base must be an unsigned 32-bit byte address"):
+    with raises(LiftError, contains="machine.object_base must be an unsigned 32-bit byte address"):
         load_target(target, facts)
 
 
@@ -211,12 +213,12 @@ def test_roles_must_name_decoded_commands(setup):
     doc = json.loads(target.read_text())
     doc["roles"]["compute"] = ["NOT_DECODED"]
     target.write_text(json.dumps(doc))
-    with pytest.raises(ValueError, match="does not decode"):
+    with raises(ValueError, contains="does not decode"):
         load_target(target, facts)
     doc["roles"] = {}
     doc["formats"][0]["names"] = ["MISSING"]
     target.write_text(json.dumps(doc))
-    with pytest.raises(LiftError, match="does not decode"):
+    with raises(LiftError, contains="does not decode"):
         load_target(target, facts)
 
 
@@ -292,7 +294,7 @@ def test_a_design_description_gives_opcode_registers_payload_forms_and_responses
     assert "x9" not in lifted["status"]["registers"]
     doc["formats"] = TARGET["formats"]
     target.write_text(json.dumps(doc))
-    with pytest.raises(LiftError, match="come from it"):
+    with raises(LiftError, contains="come from it"):
         load_target(target, facts)
 
 
@@ -471,10 +473,10 @@ def test_memory_writes_must_name_spec_fields_and_decoded_commands(setup):
     _, facts, _, target = setup
     store = MVOUT_WRITES["STORE_CMD"]
     _spec_target(target, {"STORE_CMD": {**store, "regions": [{**store["regions"][0], "address": "host_adress"}]}})
-    with pytest.raises(LiftError, match="host_adress is not a field"):
+    with raises(LiftError, contains="host_adress is not a field"):
         load_target(target, facts)
     _spec_target(target, {"NOT_DECODED": {"unbounded": "-"}})
-    with pytest.raises(LiftError, match="does not decode"):
+    with raises(LiftError, contains="does not decode"):
         load_target(target, facts)
 
 
@@ -487,7 +489,7 @@ def test_local_memories_must_agree_with_the_rtl_storage(setup):
     doc["local_addresses"] = {"row": "_row", "select": "_is_accumulator", "memories": [["scratchpad", storage]]}
     target.write_text(json.dumps(doc))
     # the fixture has 2 banks of 1024 64-bit rows; the Gemmini spec's scratchpad has 4 banks of 4096 128-bit rows
-    with pytest.raises(LiftError, match=r"banks 4 \(spec\) vs 2 \(RTL\); rows per bank 4096 \(spec\) vs 1024"):
+    with raises(LiftError, contains="banks 4 (spec) vs 2 (RTL); rows per bank 4096 (spec) vs 1024"):
         load_target(target, facts)
 
 
@@ -562,7 +564,7 @@ def test_values_a_retiring_loop_clears_return_to_their_reset_value_in_its_slot(s
     assert (third["shape"], third["addresses"], third["missing"]) == ({"n": 3, "issued": 0}, {"at": 0}, ["LOAD_CMD"])
     doc["hardware_loops"]["STORE_CMD"]["resets"] = {"LOAD_CMD.rowz": 0}
     target.write_text(json.dumps(doc))
-    with pytest.raises(LiftError, match="resets 'LOAD_CMD.rowz' is not an integer value of a configuring command"):
+    with raises(LiftError, contains="resets 'LOAD_CMD.rowz' is not an integer value of a configuring command"):
         load_target(target, facts)
 
 

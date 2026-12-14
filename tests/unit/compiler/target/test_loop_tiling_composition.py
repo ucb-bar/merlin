@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture, schedule
 from test_loop_schedule import SOURCE, trace
 from test_scf_commands import record
@@ -94,19 +96,19 @@ def test_composition_is_compact_for_huge_rectangles_and_names_do_not_capture_sco
 
 @pytest.mark.parametrize("extents", [(7, 12), (6, 13), (0, 12), (1, 12)])
 def test_tails_and_empty_or_too_small_extents_refuse_without_moving_or_dropping_work(extents):
-    with pytest.raises((NotApplicable, ValueError), match="divisible|checked|tail"):
+    with raises((NotApplicable, ValueError), alternatives=('divisible', 'checked', 'tail')):
         tile_loop_nest_transforms(pointwise(extents), ("i",), factors=(2, 3))
 
 
 def test_nonperfect_bounds_invalid_permutations_static_budget_refuse_and_closed_events_survive():
     original = pointwise()
     imperfect = replace(original, body=(replace(original.body[0], body=(call("setup"), *original.body[0].body)),))
-    with pytest.raises(NotApplicable, match="perfect"):
+    with raises(NotApplicable, contains="perfect"):
         tile_loop_nest_transforms(imperfect, ("i",), factors=(2, 3))
     for order in ((0, 0), (True, 0), (0,), [0, 1]):
-        with pytest.raises(ValueError, match="permutations"):
+        with raises(ValueError, contains="permutations"):
             tile_loop_nest_transforms(original, ("i",), factors=(2, 3), outer_order=order)
-    with pytest.raises(NotApplicable, match="budget"):
+    with raises(NotApplicable, contains="budget"):
         tile_loop_nest_transforms(original, ("i",), factors=(2, 3), max_static_operations=4)
     asynchronous = Kernel("async", (), (loop("i", 4, loop("j", 6,
         call("launch", produces="done"), call("wait", awaits="done"))),))

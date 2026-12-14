@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from oot_fixtures import make_base, make_extension
 
 from merlin.oot.grading import probe
@@ -122,5 +124,5 @@ def test_a_kernels_repository_is_declared_not_probed(tmp_path):
                      "path": "kernels/gemm.c"}]}))  # fmt: skip
     report = layout.check(repo)
     assert report.ok and report.manifest.kind == "kernels"
-    with pytest.raises(RuntimeError, match="only compiler repositories are probed"):
+    with raises(RuntimeError, contains="only compiler repositories are probed"):
         probe.probe(repo, count=1, seed=1)

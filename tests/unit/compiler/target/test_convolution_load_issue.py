@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_counted_convolution import Integers
 
 from merlin.compiler.target.systolic.convolution.tile_transfers import ConvolutionLoadIssueLaw, emit_convolution_tile
@@ -127,7 +129,7 @@ def test_issued_effects_match_original_windows_at_each_real_completion(biased):
 def test_missing_completion_law_refuses_before_issuing(field):
     plan = CountedConvolutionPlan(Window2D((1, 2, 2, 1), (1, 1)), 1, 2, 2, 1, 1, 8, 4, 0, 4, 0)
     seen = []
-    with pytest.raises(ValueError, match="complete source dependencies"):
+    with raises(ValueError, contains="complete source dependencies"):
         emit_convolution_load_issue_tile(
             plan,
             Integers(),
@@ -141,7 +143,7 @@ def test_missing_completion_law_refuses_before_issuing(field):
             law=replace(law(), **{field: False}),
         )
     assert seen == []
-    with pytest.raises(ValueError, match="logical epoch budget"):
+    with raises(ValueError, contains="logical epoch budget"):
         emit_convolution_load_issue_tile(
             plan,
             Integers(),

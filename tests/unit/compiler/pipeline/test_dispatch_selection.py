@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.pipeline import lower, write
 from merlin.compiler.placement import PlacementError
 from merlin.compiler.placement.bounds import bounded_plan
@@ -147,10 +149,10 @@ print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256=r["t
     (stored,) = lower(FIXTURE, [DESIGN], tmp_path / "compact/selected-plan.json")
     assert stored.text == result.text
     requested["missing_site"] = "missing_option"
-    with pytest.raises(PlacementError, match="unknown dispatch cover"):
+    with raises(PlacementError, contains="unknown dispatch cover"):
         lower(FIXTURE, [DESIGN], compact)
     replay["placement"]["automatic"]["selections"] = {"stale": study["selected"]}
-    with pytest.raises(PlacementError, match="matching pinned program"):
+    with raises(PlacementError, contains="matching pinned program"):
         lower(FIXTURE, [DESIGN], replay)
     replay["placement"]["automatic"]["unmatched"] = "default"
     (fallback,) = lower(FIXTURE, [DESIGN], replay)
@@ -319,5 +321,5 @@ print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256="0"*
                       exact=True, context_sha256="a"*64, cycles=42)))
 """)
     runner.chmod(0o755)
-    with pytest.raises(ValueError, match="mismatched or invalid"):
+    with raises(ValueError, contains="mismatched or invalid"):
         lower(FIXTURE, [DESIGN], PLAN, dispatch_runner=DispatchRunner(runner, budget=1, repeats=1))

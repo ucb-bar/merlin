@@ -2,7 +2,7 @@
 
 import json
 
-from conftest import FIXTURES
+from tests.unit.compiler.frontend.conftest import FIXTURES
 
 from merlin.cli import main
 from merlin.compiler.frontend.inspect import inspect_bundle

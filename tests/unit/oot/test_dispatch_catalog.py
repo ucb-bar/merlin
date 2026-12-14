@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-import pytest
+from tests.assertions import raises
 
 from merlin.common.digest import sha256_file
 from merlin.oot.cli import main
@@ -49,7 +49,7 @@ def test_discovery_catalog_preserves_typed_edges_and_cannot_admit_study(tmp_path
         for result in operation["results"]:
             assert result["value"] not in values and result["type"]
             values.add(result["value"])
-    with pytest.raises(ValueError, match="CPU-checked baseline"):
+    with raises(ValueError, contains="CPU-checked baseline"):
         _panel_digest("MERLIN_DEVELOPMENT_DISPATCH_CATALOG", directory / "catalog.json", record["bundle_sha256"])
 
 
@@ -209,7 +209,7 @@ def test_replay_composes_disjoint_covers(tmp_path):
     receipt = replay(repo, "compose", design, "forward", [second, first], accepted)
     assert receipt["check"]["ok"] and len(receipt["choices"]) == 2
     out = tmp_path / "refused"
-    with pytest.raises(ValueError, match="distinct choice IDs"):
+    with raises(ValueError, contains="distinct choice IDs"):
         replay(repo, "compose", design, "forward", [first, first], out)
     assert not out.exists()
     assert sha256_file(catalog / "forward/interface.mlir") == record["programs"]["forward"]["sha256"]["interface"]

@@ -7,6 +7,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.blocks import SpatialMaxReadout
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 from merlin.compiler.target.systolic.spatial.readouts import RollingPackedSpatialPlan, emit_rolling_spatial_producer, propose_rolling_spatial_choices
@@ -176,7 +178,7 @@ def test_ring_input_and_q1_keep_original_quantization_and_all_output_writes(
     assert row_stages == stripes * 2 * (height + 2)
     assert receipt["private_workspace_bytes"] == packed.workspace.size
     assert receipt["full_intermediate_image_bytes"] == 0
-    with pytest.raises(ValueError, match="capacity"):
+    with raises(ValueError, contains="capacity"):
         RollingPackedSpatialPlan(replace(packed, workspace=replace(packed.workspace, size=plan.required_bytes - 1)))
 
 
@@ -213,7 +215,7 @@ def test_capacity_choices_shrink_stripe_and_costs_match_actual_counted_consumer_
         primitive=selected.primitive_mac_extent,
         staged=selected.staged_input_bytes,
     )
-    with pytest.raises(ValueError, match="no complete"):
+    with raises(ValueError, contains="no complete"):
         propose_rolling_spatial_choices(
             source, AddressWindow("too_small", 0, 16), panel_rows_limit=16, output_columns_limit=3, alignment=8
         )

@@ -4,6 +4,8 @@
 from collections import Counter
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_panel_pipeline import setup
 
@@ -76,7 +78,7 @@ def test_stripes_refuse_serial_completion_boundaries_and_unsupported_factor():
         kernel = build_dense_panel_pipeline(
             p, block, r, s, ADAPTER, name="pipeline", dtypes=("i8", "i8", "i32"), prefetch=prefetch, issue_order=order
         )
-        with pytest.raises(ValueError, match="mixed current-compute"):
+        with raises(ValueError, contains="mixed current-compute"):
             dense_panel_rhs_stripes(kernel, ADAPTER, factor=2)
 
 

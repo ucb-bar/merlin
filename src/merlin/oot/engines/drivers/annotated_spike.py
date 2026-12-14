@@ -32,12 +32,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from merlin.common import cpu_pool
+from merlin.infra.disassembly import assembly, function_header, instruction_line
 from merlin.oot.engines.base import Engine, Job, ToolsMissing, register
 
 SCOPE, EVIDENCE, REPORT = "spike-timing-scope.json", "spike-timing-scope-evidence.json", "spike-timing.json"
@@ -52,13 +52,6 @@ class ScopeError(ValueError):
 
 
 # ---- the timed window -------------------------------------------------------------------------
-
-_FUNCTION = re.compile(r"^[0-9a-f]+ <(?P<name>[^>]+)>:\s*$")
-# "    800027e0:\tc0002473          \trdcycle\ts0" (the raw encoding is optional).
-_INSN = re.compile(
-    r"^\s*(?P<pc>[0-9a-f]+):\s+(?:[0-9a-f]{4}(?:[0-9a-f]{4}| [0-9a-f]{4})?\s+)?(?P<op>\S+)\s*(?P<args>.*)$"
-)
-
 
 COUNTERS = ("cycle", "mcycle")
 
@@ -79,13 +72,13 @@ def counter_window(disassembly: str, *, function: str = "main", callee: str = "f
     body: list[tuple[int, str, str, str]] = []
     inside = False
     for line in disassembly.splitlines():
-        header = _FUNCTION.match(line)
-        if header:
-            inside = header["name"] == function
+        if (header := function_header(line)) is not None:
+            inside = header == function
             continue
-        found = _INSN.match(line) if inside else None
-        if found:
-            body.append((int(found["pc"], 16), found["op"], found["args"].strip(), line.strip()))
+        if inside and (found := instruction_line(line)) is not None:
+            pc, raw = found
+            op, args = assembly(raw)
+            body.append((pc, op, args, line.strip()))
     if not body:
         raise ScopeError(f"no function <{function}> in the disassembly")
     calls = [i for i, (_, op, args, _) in enumerate(body) if op in ("jal", "jalr", "call", "tail")

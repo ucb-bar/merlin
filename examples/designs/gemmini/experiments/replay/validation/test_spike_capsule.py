@@ -2,9 +2,10 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from spike_capsule import check_readout
 
 from merlin.contracts import load_design
-from spike_capsule import check_readout
+from tests.assertions import raises
 
 
 def test_retired_scaled_exit_requires_the_observed_activation_scale_and_control():
@@ -31,7 +32,6 @@ def test_calibrated_readout_binds_frozen_bias_address_and_binary32(tmp_path):
     import json
 
     import numpy as np
-
     from spike_capsule import check_calibrated_exit, digest
 
     params = {"bias_argument": 2, "preload": ["MVIN", "move_in", "rs2", "destination_is_accumulator", 1]}
@@ -47,7 +47,7 @@ def test_calibrated_readout_binds_frozen_bias_address_and_binary32(tmp_path):
     region = {"parameters": params}
     readout = {"scale_bits": 0x3b03665e}
     assert check_calibrated_exit(tmp_path, trace, region, readout, "00000100 d arg2", args)["bias_preloads"] == 1
-    with pytest.raises(ValueError, match="bias"):
+    with raises(ValueError, contains="bias"):
         check_calibrated_exit(tmp_path, trace, region, readout, "00000200 d arg2", args)
-    with pytest.raises(ValueError, match="binary32"):
+    with raises(ValueError, contains="binary32"):
         check_calibrated_exit(tmp_path, trace, region, {"scale_bits": 0}, "00000100 d arg2", args)

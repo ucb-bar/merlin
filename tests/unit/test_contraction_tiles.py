@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts.dialects.virtual import VirtualTileSignature
 from merlin.testgen.workload.contraction_tiles import CapturedContraction, shared_rhs_inputs
 
@@ -26,9 +28,9 @@ def test_select_logical_reduction_and_refuse_out_of_bounds_tiles():
     signature = VirtualTileSignature((2, 3, 8), False, "f32", "f32")
     panel, = captured.panels(signature, full_depth=True)
     assert panel.reduction == (0, 5)
-    with pytest.raises(ValueError, match="lacks a complete"):
+    with raises(ValueError, contains="lacks a complete"):
         captured.panels(signature)
-    with pytest.raises(ValueError, match="starts at K=0"):
+    with raises(ValueError, contains="starts at K=0"):
         captured.panels(signature, reduction=1, full_depth=True)
 
 
@@ -38,5 +40,5 @@ def test_shared_weight_uses_physical_bytes():
     weight = torch.tensor([0.0])
     inputs = shared_rhs_inputs(((first, weight), (second, weight.clone())))
     assert all(actual is expected for actual, expected in zip(inputs, (first, second, weight), strict=True))
-    with pytest.raises(ValueError, match="changed the shared weight"):
+    with raises(ValueError, contains="changed the shared weight"):
         shared_rhs_inputs(((first, weight), (second, torch.tensor([-0.0]))))

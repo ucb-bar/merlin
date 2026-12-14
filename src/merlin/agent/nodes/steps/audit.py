@@ -10,7 +10,6 @@ accepted as a solution.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
@@ -41,12 +40,20 @@ class AuditResult:
         return {"clean": self.clean, "hits": [asdict(h) for h in self.hits]}
 
 
+def _find(subject: str, pattern: str) -> int:
+    at = subject.find(pattern)
+    while at >= 0 and pattern.startswith("/"):
+        end = at + len(pattern)
+        if end == len(subject) or not (subject[end].isalnum() or subject[end] in "_.-"):
+            break
+        at = subject.find(pattern, at + 1)
+    return at
+
+
 def audit(events: Iterable[AgentEvent], forbidden: Sequence[str]) -> AuditResult:
     patterns = [p for p in forbidden if p]
     if not patterns:
         return AuditResult()
-    # A path pattern matches only a whole path component: hiding /runs/run must not flag /runs/run2/....
-    matchers = [(p, re.compile(re.escape(p) + (r"(?![\w.-])" if p.startswith("/") else ""))) for p in patterns]
     hits = []
     for item in completed_items(events):
         if item.kind is ItemKind.COMMAND:
@@ -58,10 +65,9 @@ def audit(events: Iterable[AgentEvent], forbidden: Sequence[str]) -> AuditResult
         else:
             continue
         for subject in subjects:
-            for pattern, matcher in matchers:
-                found = matcher.search(subject)
-                if found:
-                    at = found.start()
+            for pattern in patterns:
+                at = _find(subject, pattern)
+                if at >= 0:
                     excerpt = subject[max(0, at - 60) : at + len(pattern) + 60]
                     hits.append(AuditHit(item.id, item.kind.value, pattern, excerpt))
     return AuditResult(tuple(hits))

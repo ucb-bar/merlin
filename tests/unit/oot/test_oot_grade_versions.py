@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.common import cpu_pool
 from merlin.oot import cli, engines
 from merlin.oot.engines import base
@@ -56,7 +58,7 @@ def test_revisions_are_archived_into_scratch_trees_and_deleted(tmp_path):
     assert found[2].repo == plain.resolve() and not found[2].scratch
     versions.cleanup(found)
     assert not (tmp_path / "out" / "revisions").exists() and plain.is_dir()
-    with pytest.raises(versions.VersionError, match="no revision"):
+    with raises(versions.VersionError, contains="no revision"):
         versions.materialize([f"{whole}@nope"], tmp_path / "x")
 
 

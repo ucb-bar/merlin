@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools import TOOLS
 from merlin.agent.nodes.tools.broker import Broker
@@ -73,7 +75,7 @@ def test_jobs_queue_in_order_run_on_a_snapshot_and_return_results(tmp_path):
             assert seen["priority"] == "CHECK" and seen["scratch"] == str(job.dir)
             assert not (job.dir / "repo").exists()  # the snapshot goes when the job finishes
         assert all(s["collected"] for s in jobs.status()["jobs"])
-        with pytest.raises(KeyError, match="no job 'oot-9'"):
+        with raises(KeyError, contains="no job 'oot-9'"):
             jobs.status("oot-9")
     finally:
         jobs.close()
@@ -94,7 +96,7 @@ def test_a_failing_job_is_an_error_result_and_close_kills_running_jobs(tmp_path)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     assert not (tmp_path / "scratch").exists()
-    with pytest.raises(RuntimeError, match="session is ending"):
+    with raises(RuntimeError, contains="session is ending"):
         jobs.submit("oot", ws, lambda snap: [str(snap), "-"])
 
 
@@ -261,7 +263,7 @@ def test_the_broker_launch_carries_the_job_limit_and_the_agents_class(tmp_path):
     assert "oot_status" in server.tools and "oot_result" in server.tools
     assert CodexSettings().jobs == 2 and CodexSettings.from_dict({"jobs": 5}, {}, Path).jobs == 5
     for bad in (0, True, "2"):
-        with pytest.raises(ConfigError, match="codex.jobs"):
+        with raises(ConfigError, contains="codex.jobs"):
             CodexSettings(jobs=bad).validate()
 
 

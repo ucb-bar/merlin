@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
+from merlin.infra.disassembly import instruction_line
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound, resolve
 from merlin.tools.cca import comparison, report
 from merlin.tools.cca.applicability import applicability
-from merlin.tools.cca.lifting import lift as lift_program
 from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
+from merlin.tools.cca.lifting import lift as lift_program
 
-_OBJDUMP_LINE = re.compile(r"^\s*([0-9a-f]+):\s+(\S.*)$")
 _NORMAL_HALTS = {"ecall", "ebreak", "ran past the last instruction"}
 
 
@@ -26,9 +25,9 @@ def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
     out = run([tool.path, "-d", "--no-show-raw-insn", "-M", "no-aliases", elf], check=False).output
     rows = {}
     for line in out.splitlines():
-        m = _OBJDUMP_LINE.match(line)
-        if m:
-            rows[int(m.group(1), 16)] = " ".join(m.group(2).split())
+        if (row := instruction_line(line)) is not None:
+            pc, instruction = row
+            rows[pc] = " ".join(instruction.split())
     return rows, f"{tool.path} ({tool.version().split(';')[1].strip() if ';' in tool.version() else tool.version()})"
 
 
@@ -187,8 +186,8 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
     stopped, or a branch went the other way) is reported with ``executed`` 0. ``elf`` may be a
     relocatable object, lifted from ``entry`` with its sections placed as in :func:`lift`.
     """
-    from merlin.contracts.isa.policy import forbidden
     from merlin.contracts.io import load_design
+    from merlin.contracts.isa.policy import forbidden
 
     tgt = load_target(Path(target), Path(facts))
     program, objdump, _ = _program(elf, words, source, place, tgt.object_base)

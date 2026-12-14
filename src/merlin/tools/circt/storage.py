@@ -14,19 +14,27 @@ may enable the slices separately (a half-word read) and still address them toget
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 
+from merlin.common.text import trailing_indices
 from merlin.tools.circt.facts import Fact
 from merlin.tools.circt.ir import Design, int_attr, op_name, source_refs, text_attr
 from merlin.tools.circt.sources import Sources
 
-_SHAPE = re.compile(r"!seq\.firmem<(\d+) x (\d+)(?:, mask (\d+))?>")
 _PORTS = {"seq.firmem.read_port": "read", "seq.firmem.write_port": "write", "seq.firmem.read_write_port": "read_write"}
 
 
 def stem(name: str) -> str:
-    return re.sub(r"(_\d+)+$", "", name)
+    return trailing_indices(name)[0]
+
+
+def _shape(type_):
+    text = str(type_)
+    if not text.startswith("!seq.firmem<") or not text.endswith(">"):
+        raise ValueError(f"expected a seq.firmem type, got {text}")
+    dimensions, mask_tag, mask = text[len("!seq.firmem<"):-1].partition(", mask ")
+    depth, width = dimensions.split(" x ", 1)
+    return int(depth), int(width), int(mask) if mask_tag else None
 
 
 def _addressing(ports) -> tuple | None:
@@ -65,8 +73,8 @@ def extract(design: Design, sources: Sources) -> list[Fact]:
         ports = defaultdict(list)
         for op in module.ops():
             if op_name(op) == "seq.firmem":
-                depth, width, mask = _SHAPE.match(str(op.results[0].type)).groups()
-                groups[(stem(text_attr(op, "name") or "mem"), int(depth), int(width), int(mask) if mask else None)].append(op)
+                depth, width, mask = _shape(op.results[0].type)
+                groups[(stem(text_attr(op, "name") or "mem"), depth, width, mask)].append(op)
             elif op_name(op) in _PORTS:
                 ports[op.operands[0].op].append(op)
         for (name, depth, width, mask), mems in groups.items():

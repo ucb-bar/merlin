@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 from merlin.testgen.support import generate_support, satisfies
 
@@ -109,5 +111,5 @@ def test_published_aten_source_and_cache_are_bound_to_the_same_export(tmp_path):
     record = json.loads(receipt.read_text())
     record["source"]["program.pt2"] = "0" * 64
     write_pretty_json(receipt, record)
-    with pytest.raises(ValueError, match="was not verified against its captured PyTorch case"):
+    with raises(ValueError, contains="was not verified against its captured PyTorch case"):
         list(index_cases(tmp_path, [pair]))

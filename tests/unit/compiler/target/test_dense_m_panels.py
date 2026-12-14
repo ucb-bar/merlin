@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_array_retention import execute
 
@@ -111,7 +113,7 @@ def test_tail_panels_keep_complete_outputs_and_expose_their_extra_rhs_reload():
 
 def test_failed_concrete_target_verification_never_falls_back_silently():
     p, r, s, law = fixture()
-    with pytest.raises(ValueError, match="original|selected|configuration|identity|adapter"):
+    with raises(ValueError, alternatives=('original', 'selected', 'configuration', 'identity', 'adapter')):
         construct(p, r, s, replace(law, hardware_identity="another-original-configuration"))
 
 

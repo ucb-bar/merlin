@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gemmini_fixture import make_gemmini_compiler  # noqa: E402
 
@@ -73,7 +75,7 @@ def test_the_circt_facts_give_the_bounds(tmp_path, facts):
     assert set(facts.functs) == {*range(26), 126}
     for other in ({}, {**CIRCT, "schema": "merlin.circt_facts.v1"}, {"schema_version": "2.0", "facts": {}}):
         (tmp_path / "bad.json").write_text(json.dumps(other))
-        with pytest.raises(R.FactsMissing, match="is not merlin.circt_facts"):
+        with raises(R.FactsMissing, contains="is not merlin.circt_facts"):
             R.load_facts(tmp_path / "bad.json", GEMMINI)
 
 
@@ -311,10 +313,10 @@ def test_missing_facts_are_a_grader_error(tmp_path, capsys):
 def test_facts_are_the_extract_directory(tmp_path):
     (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
     assert R.facts_path(tmp_path) == tmp_path / "facts.json"
-    with pytest.raises(R.FactsMissing, match="not a merlin circt extract output directory"):
+    with raises(R.FactsMissing, contains="not a merlin circt extract output directory"):
         R.facts_path(tmp_path / "facts.json")
     (tmp_path / "empty").mkdir()
-    with pytest.raises(R.FactsMissing, match="no facts.json"):
+    with raises(R.FactsMissing, contains="no facts.json"):
         R.facts_path(tmp_path / "empty")
 
 

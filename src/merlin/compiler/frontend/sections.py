@@ -77,7 +77,6 @@ import bisect
 import hashlib
 import itertools
 import math
-import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -95,6 +94,7 @@ from xdsl.dialects.builtin import (
 from xdsl.ir import Block, Operation, Region
 from xdsl.ir.affine import AffineDimExpr
 
+from merlin.common.text import portable_name
 from merlin.compiler.frontend import ir
 
 GRANULARITIES = ("auto", "block", "op", "cut")
@@ -154,7 +154,7 @@ class Group:
     def name(self) -> str:
         """A program-and-directory-safe name: the first occurrence's, made unique by the caller."""
         first = self.sections[0]
-        return re.sub(r"[^A-Za-z0-9_.+-]", "_", f"{first.program}.{first.name}")
+        return portable_name(f"{first.program}.{first.name}", extra="_.+-", replacement="_", collapse=False)
 
     def describe(self) -> dict[str, Any]:
         first = self.sections[0]

@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
@@ -72,13 +74,13 @@ def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path
 
     source = tmp_path / "input.mlir"
     source.write_text(tile_program(design, manifest.tile_mappings[0]))
-    with pytest.raises(RuntimeError, match="not implemented yet"):
+    with raises(RuntimeError, contains="not implemented yet"):
         compile(repo, source, tmp_path / "empty")
 
     monkeypatch.setenv("MERLIN_AGENT_AUTHORS_LOWERING", "1")
     (repo / "compiler-provider.json").write_text("{}")
     assert any(f.code == "compiler-provider" for f in check(repo, design=spec).errors)
-    with pytest.raises(RuntimeError, match="target lowering in its own repository"):
+    with raises(RuntimeError, contains="target lowering in its own repository"):
         compile(repo, source, tmp_path / "external")
 
 
@@ -143,10 +145,10 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
     ]
 
     source.write_text(selected.replace(contract_digest(design, mapping), "0" * 64))
-    with pytest.raises(RuntimeError, match="differs from the generated design"):
+    with raises(RuntimeError, contains="differs from the generated design"):
         compile(repo, source, tmp_path / "stale-contract", through="tile")
     source.write_text(selected.replace("producer = 0 : i64", "producer = 1 : i64"))
-    with pytest.raises(RuntimeError, match="supported residency edge"):
+    with raises(RuntimeError, contains="supported residency edge"):
         compile(repo, source, tmp_path / "invalid-residency", through="tile")
 
 
@@ -200,7 +202,7 @@ def test_generated_import_accepts_raw_aligned_dispatch_and_refuses_epilogue(tmp_
     receipt = compile(repo, raw, tmp_path / "raw", through="tile")
     text = (tmp_path / "raw" / receipt["stages"][0]["ir"]).read_text()
     assert '"gemmini_tile.matmul"' in text
-    with pytest.raises(RuntimeError, match="raw product"):
+    with raises(RuntimeError, contains="raw product"):
         compile(repo, write_dispatch("dispatch_scale", m), tmp_path / "scaled", through="tile")
     with pytest.raises(RuntimeError):
         compile(repo, write_dispatch("dispatch", 1), tmp_path / "tail", through="tile")

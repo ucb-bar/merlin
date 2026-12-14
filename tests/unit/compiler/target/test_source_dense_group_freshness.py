@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_selected_dense_contracts import inputs
 from test_dense_source import contraction
 
@@ -122,7 +124,7 @@ def test_first_original_validation_cannot_rebind_source_or_callbacks(tmp_path, e
         raise AssertionError("replacement callback must never execute")
 
     try:
-        with pytest.raises(ValueError, match="changed|replan"):
+        with raises(ValueError, alternatives=('changed', 'replan')):
             if entry == "schedule":
                 schedule_source_dense_group(module, operations, config, validate)
             else:

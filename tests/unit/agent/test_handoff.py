@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.agent.handoff import write_handoff
 from merlin.common.digest import sha256_file
 
@@ -46,7 +48,7 @@ def test_preparation_requires_declared_evidence_and_lists_absent_optional_files(
             "evidence": {},
         },
     })
-    with pytest.raises(FileNotFoundError, match="required artifact rtl/facts.json"):
+    with raises(FileNotFoundError, contains="required artifact rtl/facts.json"):
         prepare_handoff(tmp_path, config)
 
     write("rtl/facts.json", {})
@@ -105,7 +107,7 @@ def test_preflight_requires_passing_same_capture_and_same_cohort(tmp_path):
     assert source == "selected_recipe_second_seed"
 
     saved(interface, report | {"sha256": hashes | {"cohort": "different samples"}})
-    with pytest.raises(ValueError, match="holdout receipts"):
+    with raises(ValueError, contains="holdout receipts"):
         select_study_inputs(facts, development=base, selected=selected)
 
 
@@ -117,5 +119,5 @@ def test_cpu_reference_quality_applies_absolute_thresholds():
     assert score_reference_metrics(rules, values) == [
         {"metric": "cosine", "aggregate": "mean", "min": 0.99, "value": 0.95, "pass": False}
     ]
-    with pytest.raises(ValueError, match="absolute"):
+    with raises(ValueError, contains="absolute"):
         score_reference_metrics({"admission": [{"metric": "cosine", "max_regression": 0.01}]}, values)

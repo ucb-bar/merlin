@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from oot_fixtures import make_compiler
 from test_oot_qualify import BUNDLE
 
@@ -37,14 +39,14 @@ def test_paired_resume_preserves_only_completed_side_and_refuses_changed_inputs(
         session.finish("baseline", 0, "forward", baseline)
         session.update("candidate", 0, "forward", "simulating")
         assert any("simulating" in line for line in measurement.describe(paired))
-        with pytest.raises(ValueError, match="already active"), measurement.claim(paired):
+        with raises(ValueError, contains="already active"), measurement.claim(paired):
             pass
     with measurement.claim(paired):
         session = measurement.open_measurement(paired, identity)
         assert session.completed("baseline", 0, "forward").cycles == 12
         assert session.completed("candidate", 0, "forward") is None
         assert session.completed("baseline", 0, "other") is None
-        with pytest.raises(ValueError, match="inputs changed"):
+        with raises(ValueError, contains="inputs changed"):
             measurement.open_measurement(paired, identity | {"bundle": "changed"})
         candidate = base.Outcome("forward", "phase", {}, True, cycles=12, sha256="different",
                                  profile={"report": str(timing)})

@@ -5,6 +5,8 @@ Only test callers select this original implementation. Its explicit synchronous
 no-retention premises are not facts about a physical accelerator.
 """
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
 from merlin.compiler.schedule.kernel_ir.ir import Ptr, instances
 from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
@@ -315,8 +317,6 @@ def check_actual_trace(records, problems, storages):
 def test_runtime_trace_keeps_physical_provenance_across_members():
     from dataclasses import replace
 
-    import pytest
-
     from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, DenseMemoryView
     from merlin.compiler.target.systolic.planning import DenseProblem
 
@@ -348,11 +348,11 @@ def test_runtime_trace_keeps_physical_provenance_across_members():
     assert effects["primitive_output_payload_bytes"] == 32
     assert all(row[-1] == 1 for row in effects["lhs_coordinate_read_counts"])
     alias = (storage[0], replace(storage[1], rhs=replace(storage[1].rhs, backing="left")))
-    with pytest.raises(AssertionError, match="LHS overwritten"):
+    with raises(AssertionError, contains="LHS overwritten"):
         check_actual_trace(records, (problem, problem), alias)
     wrong = [row[:] for row in records]
     wrong[5][-1] = 1
-    with pytest.raises(AssertionError, match="external byte pointer"):
+    with raises(AssertionError, contains="external byte pointer"):
         check_actual_trace(wrong, (problem, problem), storage)
 
 

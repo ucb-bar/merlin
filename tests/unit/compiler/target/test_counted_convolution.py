@@ -4,6 +4,8 @@ from dataclasses import replace
 import operator
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from merlin.compiler.target.systolic.convolution.windows import Window2D, CountedConvolutionPlan
 from merlin.compiler.target.systolic.convolution.tile_transfers import emit_counted_convolution
 
@@ -81,10 +83,10 @@ def test_bad_lifetimes_and_geometry_refuse(change):
 
 def test_completion_and_mutation_refuse():
     p=CountedConvolutionPlan(Window2D((1,2,2,1),(1,1)),1,2,2,1,1,8,4,0,4,0)
-    with pytest.raises(ValueError,match="synchronous"):
+    with raises(ValueError, contains="synchronous"):
         emit_counted_convolution(p,Integers(),lambda *_:None,synchronous_completion=False)
     def mutate(*_):object.__setattr__(p,"output_channels",2)
-    with pytest.raises(ValueError,match="changed"):
+    with raises(ValueError, contains="changed"):
         emit_counted_convolution(p,Integers(),mutate,synchronous_completion=True)
 
 

@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.target.systolic.dense.contracts import DenseLogicalPointerABI
 from merlin.compiler.lower.host.borrowed_buffer_calls import BorrowedBufferEffects
 from merlin.compiler.target.common.device.device_shim import LogicalBuffer
@@ -227,7 +229,7 @@ def test_explicit_budget_and_unknown_or_changed_capabilities_refuse():
     ):
         with pytest.raises(ValueError):
             replace(cap, declaration=changed)
-    with pytest.raises(ValueError, match="scratch budget"):
+    with raises(ValueError, contains="scratch budget"):
         emit_borrowed_dense_translation_unit(
             replace(cap, max_stack_bytes=1), buffers(2), symbol="bridge", kernel="k", observer_symbol="observe"
         )
@@ -249,11 +251,11 @@ def test_complete_fallback_array_storage_respects_exact_budget(width, budget):
     emit_borrowed_dense_translation_unit(
         replace(cap, max_stack_bytes=budget), views, symbol="bridge", kernel="kernel", observer_symbol="observe"
     )
-    with pytest.raises(ValueError, match="scratch budget"):
+    with raises(ValueError, contains="scratch budget"):
         emit_borrowed_dense_translation_unit(
             replace(cap, max_stack_bytes=budget - 1), views, symbol="bridge", kernel="kernel", observer_symbol="observe"
         )
-    with pytest.raises(ValueError, match="complete contraction"):
+    with raises(ValueError, contains="complete contraction"):
         scratch_bytes((views[0], replace(views[1], shape=(6, 5)), views[2]), cap)
 
 

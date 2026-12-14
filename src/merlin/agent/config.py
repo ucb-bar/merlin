@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from string import Template
@@ -305,7 +304,7 @@ class RunConfig:
             raise ConfigError(f"grader tiers {mixed} are measure and also final or advisory; a tier is one of them")
         for tier in self.tiers:
             if tier.gate_group is not None and (
-                tier.final or tier.measure or tier.advisory or not _STAGE.fullmatch(tier.gate_group)
+                tier.final or tier.measure or tier.advisory or not _stage_name(tier.gate_group)
             ):
                 raise ConfigError(f"grader tier {tier.name!r}: gate_group requires a named correctness group")
         groups = [t.gate_group for t in self.tiers if not (t.final or t.measure or t.advisory)]
@@ -313,7 +312,7 @@ class RunConfig:
             first, count = groups.index(group), groups.count(group)
             if groups[first:first + count] != [group] * count:
                 raise ConfigError(f"grader correctness group {group!r} must be consecutive")
-        unnamed = [t.name for t in self.tiers if t.exclusive is not None and not _STAGE.fullmatch(t.exclusive)]
+        unnamed = [t.name for t in self.tiers if t.exclusive is not None and not _stage_name(t.exclusive)]
         if unnamed:
             raise ConfigError(f"grader tiers {unnamed}: exclusive must name a resource (letters, digits, '.', '_', '-')")
         if all(t.final or t.advisory or t.measure for t in self.tiers):
@@ -404,14 +403,17 @@ class RunConfig:
                 raise ConfigError("budget.restore_after needs an objective: only then is there a best round to restore")
             if restore_after < 1:
                 raise ConfigError("budget.restore_after must be at least 1")
-        if self.stage is not None and (not _STAGE.fullmatch(self.stage) or self.stage.startswith("version-")):
+        if self.stage is not None and (not _stage_name(self.stage) or self.stage.startswith("version-")):
             raise ConfigError(
                 f"stage {self.stage!r} must be a plain tag name (letters, digits, '.', '_', '-') not starting "
                 "with version-"
             )
 
 
-_STAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+def _stage_name(value: str) -> bool:
+    return value.isascii() and bool(value) and value[0].isalnum() and all(
+        ch.isalnum() or ch in "_.-" for ch in value
+    )
 
 
 def _objective(data: dict | None) -> Objective | None:

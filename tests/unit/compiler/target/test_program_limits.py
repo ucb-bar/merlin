@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow, BranchRule, Continuation, DecodedInstruction, EncodedAccess, EncodedBranch, ProgramDecoder, ProgramLimits, finalize_program
 
 
@@ -117,7 +119,7 @@ def test_instruction_budget_and_byte_budget_are_separate_final_limits():
     )
     assert result.report["segment_bytes"] == [3, 3, 3]
     assert result.report["instruction_count"] == 9
-    with pytest.raises(ValueError, match="no qualified continuation"):
+    with raises(ValueError, contains="no qualified continuation"):
         finalize_program(image, replace(LIMITS, max_instructions=8), DECODER)
     exact = finalize_program(image, replace(LIMITS, max_bytes=9, max_instructions=9), DECODER)
     assert exact.segments == (image,)
@@ -154,7 +156,7 @@ def test_branch_relative_origin_and_internal_edges_survive_relocation():
     assert [len(segment) for segment in result.segments] == [8, 8, 8]
     assert execute(result.segments) == execute((image,))
     assert execute(result.segments)[0][0] == 3
-    with pytest.raises(ValueError, match="no completion-safe"):
+    with raises(ValueError, contains="no completion-safe"):
         finalize_program(
             image,
             replace(LIMITS, max_bytes=4),
@@ -167,7 +169,7 @@ def test_branch_relative_origin_and_internal_edges_survive_relocation():
 def test_live_volatile_values_and_published_outputs_prevent_unsafe_cuts():
     image = bytes([0x20, 0, 7, 0x11, 0, 1, 0x21, 0, 1])
     assert execute((image,))[0][:2] == bytes([1, 7])
-    with pytest.raises(ValueError, match="no completion-safe"):
+    with raises(ValueError, contains="no completion-safe"):
         finalize_program(
             image,
             replace(LIMITS, max_bytes=6),
@@ -178,7 +180,7 @@ def test_live_volatile_values_and_published_outputs_prevent_unsafe_cuts():
     # A value observable only by the caller must be retained too, even without
     # a later instruction reading it. Only the final cut need not preserve it.
     image = bytes([0x20, 0, 7] + [1] * 7)
-    with pytest.raises(ValueError, match="no completion-safe"):
+    with raises(ValueError, contains="no completion-safe"):
         finalize_program(
             image,
             replace(LIMITS, max_bytes=5),
@@ -197,7 +199,7 @@ def test_actual_completion_is_required_before_each_segment_boundary():
     assert execute(result.segments) == execute((image,))
     assert execute(result.segments)[0][0] == 3
     for maximum, program in ((4, image), (5, image[:-1])):
-        with pytest.raises(ValueError, match="completion"):
+        with raises(ValueError, contains="completion"):
             finalize_program(
                 program,
                 replace(LIMITS, max_bytes=maximum),
@@ -209,11 +211,11 @@ def test_actual_completion_is_required_before_each_segment_boundary():
 
 def test_missing_contracts_and_changed_segment_effects_cannot_be_promoted():
     image = bytes([1] * 9)
-    with pytest.raises(ValueError, match="published output"):
+    with raises(ValueError, contains="published output"):
         finalize_program(image, replace(LIMITS, max_bytes=4), DECODER, continuation=CONTINUATION)
     for field, value in (("completion", "unknown"), ("relocatable", False)):
         decoder = replace(DECODER, decode=lambda data: tuple(replace(op, **{field: value}) for op in decode(data)))
-        with pytest.raises(ValueError, match="unknown completion or position-dependent"):
+        with raises(ValueError, contains="unknown completion or position-dependent"):
             finalize_program(image, replace(LIMITS, max_bytes=4), decoder, continuation=CONTINUATION, outputs=())
 
     def changed(data):
@@ -222,11 +224,11 @@ def test_missing_contracts_and_changed_segment_effects_cannot_be_promoted():
             actual = (replace(actual[0], accesses=(EncodedAccess("data", 0, 1, True),)), *actual[1:])
         return actual
 
-    with pytest.raises(ValueError, match="instruction effects differ"):
+    with raises(ValueError, contains="instruction effects differ"):
         finalize_program(
             image, replace(LIMITS, max_bytes=4), replace(DECODER, decode=changed), continuation=CONTINUATION, outputs=()
         )
-    with pytest.raises(ValueError, match="launch budget"):
+    with raises(ValueError, contains="launch budget"):
         finalize_program(
             image, replace(LIMITS, max_bytes=2), DECODER, continuation=replace(CONTINUATION, max_segments=4), outputs=()
         )
@@ -248,7 +250,7 @@ def test_distinct_fixed_word_instruction_model_and_alignment():
     assert result.report["segment_bytes"] == [12, 12]
     assert result.report["instruction_count"] == 6
     assert result.report["instruction_budget"] == "unknown"
-    with pytest.raises(ValueError, match="instruction structure"):
+    with raises(ValueError, contains="instruction structure"):
         finalize_program(bytes([1, 1, 1, 1]), limits, DECODER)
 
 
@@ -266,7 +268,7 @@ def test_closed_forward_and_backward_edges_keep_instruction_boundaries_together(
     )
     assert result.segments == (region,) * 64
     assert execute(result.segments) == execute((image,))
-    with pytest.raises(ValueError, match="no completion-safe"):
+    with raises(ValueError, contains="no completion-safe"):
         finalize_program(image, replace(LIMITS, max_bytes=4), DECODER, continuation=CONTINUATION, outputs=())
 
 
@@ -282,12 +284,12 @@ def test_explicit_unconditional_branch_can_skip_an_unreachable_async_launch():
     assert execute(result.segments) == execute((image,))
     assert execute(result.segments)[0] == bytes(16)
     # Without the explicit unconditional fact, both paths remain possible.
-    with pytest.raises(ValueError, match="control-flow path ending"):
+    with raises(ValueError, contains="control-flow path ending"):
         finalize_program(image, replace(LIMITS, max_bytes=5), DECODER,
                          continuation=CONTINUATION, outputs=())
 
 
 @pytest.mark.parametrize("field,value", [("branches", (object(),)), ("windows", (object(),)), ("branches", [])])
 def test_untyped_hardware_facts_have_a_precise_diagnostic(field, value):
-    with pytest.raises(ValueError, match="explicit immutable declarations"):
+    with raises(ValueError, contains="explicit immutable declarations"):
         replace(LIMITS, **{field: value})

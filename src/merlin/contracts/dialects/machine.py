@@ -11,14 +11,16 @@ xDSL docstring say it must not be emitted.
 import hashlib
 import inspect
 import json
-import re
 from pathlib import Path
 
-from ..isa import encoding as isa, stream
-from . import virtual
-from ..isa.policy import KEY
+from merlin.common.text import identifier
+
+from ..isa import encoding as isa
+from ..isa import stream
 from ..isa.encoding import encode, encode_payload
+from ..isa.policy import KEY
 from ..model import canonical
+from . import virtual
 
 
 def isa_digest(design) -> str:
@@ -32,7 +34,7 @@ def isa_digest(design) -> str:
 
 
 def _ident(name):
-    if not re.fullmatch("[A-Za-z][A-Za-z0-9_]*", name):
+    if not identifier(name):
         raise ValueError(f"invalid machine identifier {name!r}")
     return name
 

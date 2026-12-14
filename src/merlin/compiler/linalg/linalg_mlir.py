@@ -91,7 +91,13 @@ def layout_bufferization_dialect():
     """Return upstream bufferization with one layout-capable checked operation."""
     from xdsl.dialects import bufferization, builtin
     from xdsl.ir import Dialect
-    from xdsl.irdl import IRDLOperation, irdl_op_definition, operand_def, opt_prop_def, result_def
+    from xdsl.irdl import (
+        IRDLOperation,
+        irdl_op_definition,
+        operand_def,
+        opt_prop_def,
+        result_def,
+    )
     from xdsl.utils.exceptions import VerifyException
 
     @irdl_op_definition
@@ -215,30 +221,10 @@ def parse_mlir_file(path: str | Path, ctx=None, *, source_text: str | None = Non
     text = Path(path).read_text(encoding="utf-8") if source_text is None else source_text
     try:
         return parse_mlir_text(text, ctx=ctx)
-    except ParseError as first:
-        # Imported here, not at module scope: `generic_form` reaches back into this module, and the
-        # re-print runs in the m2m venv, which a caller that never hits this path need not have.
-        from tempfile import TemporaryDirectory
+    except ParseError:
+        from merlin.compiler.frontend.ir import generic_form
 
-        from merlin.compiler.lower.model.generic_form import GenericFormError, to_generic_form
-
-        try:
-            # Preserve both the immutable caller snapshot and task-local scratch.
-            with TemporaryDirectory(prefix="merlin-mlir-parse-") as work:
-                selected = Path(path)
-                if source_text is not None:
-                    selected = Path(work) / "source.mlir"
-                    selected.write_text(text, encoding="utf-8")
-                    selected.chmod(0o400)
-                generic = to_generic_form(selected, work=work)
-                generic_text = generic.read_text(encoding="utf-8")
-        except GenericFormError as exc:
-            raise GenericFormError(
-                f"{path} is printed in MLIR custom form that xDSL cannot read "
-                f"({str(first).splitlines()[0] if str(first) else first}) and it could not be "
-                f"re-printed in generic form: {exc}"
-            ) from first
-        return parse_mlir_text(generic_text, ctx=ctx)
+        return parse_mlir_text(generic_form(text), ctx=ctx)
 
 
 def load_manifest(path: str | Path) -> dict[int, dict[str, Any]]:

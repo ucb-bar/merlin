@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.cli import main
 from merlin.infra.toolchains import ToolNotFound, resolve
 from merlin.tools.cca import api
@@ -164,18 +166,18 @@ def test_calls_the_object_does_not_define_are_summarised_or_stop_the_lift(toolch
         ("LOAD_CMD", 0x30, 0x1111_1111_1111_1111)
     lifted = lift(program, target, entry="forward", registers={"a1": 5}, buffers=scratch)
     assert lifted["status"]["reason"] == f"called notify, which {obj} does not define and the lift does not summarise"
-    with pytest.raises(LiftError, match="no main; pass the entry symbol"):
+    with raises(LiftError, contains="no main; pass the entry symbol"):
         lift(program, target)
 
 
 def test_relocations_that_need_a_linker_built_table_are_refused(toolchain, tmp_path):
     gcc, _ = toolchain
     obj = _compile(gcc, tmp_path, GOT, "-fPIC")
-    with pytest.raises(LiftError, match=r"R_RISCV_GOT_HI20 at \.text\.forward\+0x0: needs a global offset table"):
+    with raises(LiftError, contains="R_RISCV_GOT_HI20 at .text.forward+0x0: needs a global offset table"):
         load_elf(obj)
-    with pytest.raises(LiftError, match="no allocated section named .nothing"):
+    with raises(LiftError, contains="no allocated section named .nothing"):
         load_elf(_compile(gcc, tmp_path, KERNEL), {".nothing": 0})
-    with pytest.raises(LiftError, match="out of reach of lui"):  # medlow code above 2 GiB
+    with raises(LiftError, contains="out of reach of lui"):  # medlow code above 2 GiB
         load_elf(_compile(gcc, tmp_path, KERNEL, "-mcmodel=medlow"), object_base=0x8000_0000)
 
 

@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from scripted import EXAMPLE, RIGHT, WRONG, ScriptedRunner, measure_tier, report, scored
 
 from merlin.agent import Architect, ConfigError, load_config, stages
@@ -256,12 +258,12 @@ def test_stages_json_records_every_step(tmp_path):
     ("stage_list", "message"),
     [
         ([{**FUNCTIONAL, "tiers": ["public", "strict"]}, PERFORMANCE | {"tiers": ["public", "perf"]}],
-         "stage 'performance' drops gating tiers \\['strict'\\] of the earlier stage 'functional'"),
+         "stage 'performance' drops gating tiers ['strict'] of the earlier stage 'functional'"),
         ([FUNCTIONAL, FULL_MODEL | {"tiers": ["public", "whole", "fpga"]}], "exclusive tiers"),
         ([FUNCTIONAL | {"arms": 2, "focus": ["one"]}], "focus must be a list of 2 lines"),
         ([FUNCTIONAL | {"integration": True}], "it needs arms > 1"),
         ([FUNCTIONAL | {"tier": ["public"]}], "unknown fields tier"),
-        ([FUNCTIONAL | {"tiers": ["public", "nope"]}], "\\['nope'\\] name no grader tier"),
+        ([FUNCTIONAL | {"tiers": ["public", "nope"]}], "['nope'] name no grader tier"),
         ([FUNCTIONAL, FUNCTIONAL], "named twice"),
         ([FUNCTIONAL | {"name": "version-2"}], "plain tag name"),
         ([FUNCTIONAL | {"objective": {"tier": "public"}}], "stage 'functional': objective.tier 'public' must be a measure"),
@@ -273,12 +275,12 @@ def test_stages_json_records_every_step(tmp_path):
     ],
 )
 def test_config_errors(tmp_path, stage_list, message):
-    with pytest.raises(ConfigError, match=message):
+    with raises(ConfigError, contains=message):
         plan(tmp_path, stage_list)
 
 
 def test_a_top_level_objective_is_refused_with_stages(tmp_path):
-    with pytest.raises(ConfigError, match="sets objective per stage"):
+    with raises(ConfigError, contains="sets objective per stage"):
         plan(tmp_path, [FUNCTIONAL], objective=PERF)
 
 
@@ -546,7 +548,7 @@ def test_resume_rejects_a_changed_stage_config(tmp_path):
     raw["stages"][1]["goal"] = "changed after the first stage"
     source.write_text(json.dumps(raw))
     updated = stages.load(source, load_config(source, run_dir=p.run_dir))
-    with pytest.raises(RunError, match="configuration changed"):
+    with raises(RunError, contains="configuration changed"):
         driver(updated).run(resume=True)
 
 
@@ -565,7 +567,7 @@ def test_an_interrupted_stage_resumes_its_unfinished_arm_only(tmp_path):
     assert rec["status"] == "interrupted" and [s["status"] for s in rec["stages"]] == ["done", "interrupted"]
     arms = rec["stages"][1]["generations"][0]["arms"]
     assert [a["status"] for a in arms] == ["done", "interrupted"] and arms[1]["stop_reason"] == "agent_did_not_run"
-    with pytest.raises(stages.RunError, match="already holds a staged run"):
+    with raises(stages.RunError, contains="already holds a staged run"):
         driver(p).run()
     script(tmp_path, {"performance/gen-0/arm-1": [scored(1.4)]})
     before = len(calls(tmp_path))
@@ -605,14 +607,14 @@ def test_performance_assignments_are_saved_before_launch_and_survive_resume(tmp_
 def test_one_stage_at_a_time(tmp_path):
     p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
     script(tmp_path, {"functional/gen-0/arm-0": [RIGHT], "performance/gen-0/arm-0": [scored(1.2), None]})
-    with pytest.raises(stages.RunError, match="starts from stage 'functional'"):
+    with raises(stages.RunError, contains="starts from stage 'functional'"):
         driver(p).run(only="performance")
     assert driver(p).run(only="functional") == "done"
     assert [s["status"] for s in record(p)["stages"]] == ["done", "pending"]
     assert driver(p).run(only="performance") == "done"
     assert [s["status"] for s in record(p)["stages"]] == ["done", "done"]
     assert driver(p).run(only="functional") == "done"  # finished: nothing runs again
-    with pytest.raises(stages.RunError, match="no stage 'nope'"):
+    with raises(stages.RunError, contains="no stage 'nope'"):
         driver(p).run(only="nope")
 
 

@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.oot import designs, engines
 from merlin.oot.engines import Job, ToolsMissing, declarations
 from merlin.oot.engines.drivers import annotated_spike as spike_timing
@@ -80,7 +82,7 @@ def test_the_window_also_takes_rdcycle_reads():
     ],
 )
 def test_no_single_timed_window_is_refused(text, message):
-    with pytest.raises(ScopeError, match=message):
+    with raises(ScopeError, contains=message):
         counter_window(text)
 
 
@@ -134,7 +136,7 @@ def test_an_incomplete_report_has_no_estimate_and_says_why():
     assert profile["unresolved"] == reasons
     # A complete-looking number in an incomplete report is not an estimate.
     assert summarize(report(timing_complete=False))["estimated_cycles"] is None
-    with pytest.raises(ValueError, match="annotated_spike_report"):
+    with raises(ValueError, contains="annotated_spike_report"):
         summarize({"schema": "something.else"})
 
 
@@ -225,5 +227,5 @@ def test_an_elf_without_a_timed_window_runs_functionally(fake, tmp_path):
 
 def test_no_build_is_tools_missing(monkeypatch):
     monkeypatch.setattr(designs, "env", lambda name, design: None)
-    with pytest.raises(ToolsMissing, match="MERLIN_EXT_SPIKE_TIMING"):
+    with raises(ToolsMissing, contains="MERLIN_EXT_SPIKE_TIMING"):
         _engine().command(None, Path("forward.elf"))

@@ -25,20 +25,22 @@ class {cls}(IRDLOperation):
     name = "{name}.op"
 """
 
-CONVERSION = """import re
+READ_ATTRIBUTE = '''
+def read_attribute(text, name):
+    _, marker, tail = text.partition(name + ' = "')
+    return tail.partition('"')[0] if marker else None
+'''
 
-PASS = "{pass_name}"  # produces {produces}
+CONVERSION = """PASS = "{pass_name}"  # produces {produces}
 
 
 def convert(text: str) -> str:
-    carried = re.search(r'shape = "([^"]*)"', text)
-    if carried:
-        shape = carried.group(1)
-    else:  # Merlin's input: the tensor types of forward's signature, results last
-        line = re.search(r"func\\.func @forward\\(.*", text)
-        shape = ",".join(re.findall(r"tensor<([0-9x]+xi[0-9]+)>", line.group(0) if line else ""))
+    shape = read_attribute(text, "shape")
+    if shape is None:
+        header = next((line for line in text.splitlines() if "func.func @forward(" in line), "")
+        shape = ",".join(part.partition(">")[0] for part in header.split("tensor<")[1:])
     return {body}
-"""
+""" + READ_ATTRIBUTE
 
 # The fixture's code generation: C for the program the carried signature describes, under merlin.c.
 EMIT = """
@@ -65,7 +67,7 @@ def emit(text, out):
     gcc = shutil.which("riscv64-unknown-elf-gcc")
     if gcc is None:
         return None
-    types = re.search(r'shape = "([^"]*)"', text).group(1)
+    types = read_attribute(text, "shape")
     types = "8x8xi8,8x8xi8,8x8xi32" if types == "fixed" else types
     dims = [[int(d) for d in t.split("x")[:-1]] for t in types.split(",")]
     (m, k), n, bias = dims[0], dims[1][1], len(dims) == 4
@@ -81,11 +83,11 @@ PRODUCTS = {
 }
 
 BODIES = {
-    "normal": "'{op}() {{shape = \"%s\"}} : () -> ()\\n' % shape",
-    "skip": '\'"builtin.unrealized"() {{shape = "%s"}} : () -> ()\\n\' % shape',
+    "normal": "'\"{op}\"() {{shape = \"%s\"}} : () -> ()\\n' % shape",
+    "skip": '\'"fixture.skipped"() {{shape = "%s"}} : () -> ()\\n\' % shape',
     "comment": '\'// {op}\\n"builtin.unrealized"() {{shape = "%s"}} : () -> ()\\n\' % shape',
-    "fixed": "'{op}() {{shape = \"fixed\"}} : () -> ()\\n'",
-    "unlowered": "'linalg.generic\\n{op}() {{shape = \"%s\"}} : () -> ()\\n' % shape",
+    "fixed": "'\"{op}\"() {{shape = \"fixed\"}} : () -> ()\\n'",
+    "unlowered": "'\"linalg.fixture\"() : () -> ()\\n\"{op}\"() {{shape = \"%s\"}} : () -> ()\\n' % shape",
 }
 PASSES = {
     "input_to_tile": ("convert-input-to-gemmini-tile", "tile", "gemmini_tile.op"),
@@ -127,7 +129,7 @@ EXT_FINISH = """PASS = "{pass_name}"  # lowers saturn_gemmini_matrix ops to llvm
 
 
 def convert(text: str) -> str:
-    return text + '"llvm.inline_asm"() : () -> ()\\n'
+    return text + '"llvm.fixture"() : () -> ()\\n'
 """
 
 

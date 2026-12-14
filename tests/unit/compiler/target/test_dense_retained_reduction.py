@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture, mutate
 
 from merlin.compiler.target.systolic.dense.compact import emit_compact_dense
@@ -164,11 +166,11 @@ def test_two_window_grant_cannot_authorize_ordered_accumulator_commits():
         2,
         2,
     )
-    with pytest.raises(ValueError, match="ordered-commit"):
+    with raises(ValueError, contains="ordered-commit"):
         verify_dense_retained_reduction(result.kernel, p, b, r, s, ADAPTER, old, static_budget=128)
-    with pytest.raises(ValueError, match="full K"):
+    with raises(ValueError, contains="full K"):
         complete_dense_retained_reduction(result.kernel, p, replace(b, k=1), r, s, ADAPTER)
-    with pytest.raises(ValueError, match="prefetch"):
+    with raises(ValueError, contains="prefetch"):
         make_dense_schedule_plan(
             p,
             r,
@@ -205,7 +207,7 @@ def test_overlapping_stage_writes_refuse_even_when_serial_source_is_valid():
 
     bad = replace(good.kernel, body=duplicate(good.kernel.body))
     verify_compact_dense(_serial_projection(bad), p, r, s, ADAPTER, static_budget=128)
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         verify_dense_retained_reduction(bad, p, b, r, s, ADAPTER, a, static_budget=128)
 
 
@@ -319,13 +321,13 @@ def test_retained_readout_batches_keep_exact_calls_and_original_compute_law():
     assert result.realization["readout_batching"]["removed_dynamic_drains"] > 0
     assert result.realization["schedule_ir"] == original.realization["schedule_ir"]
     assert max(e["readout_commands"] for e in result.realization["epochs"]) == b.m * b.n
-    with pytest.raises(ValueError, match="store completion budget"):
+    with raises(ValueError, contains="store completion budget"):
         verify_dense_retained_reduction(result.kernel, p, b, r, s, ADAPTER, a, static_budget=128)
-    with pytest.raises(ValueError, match="execution premises"):
+    with raises(ValueError, contains="execution premises"):
         batch_dense_panel_readouts(
             original, p, b, r, s, ADAPTER, replace(selected, max_issued_loads=a.max_issued_loads + 1)
         )
-    with pytest.raises(ValueError, match="premises"):
+    with raises(ValueError, contains="premises"):
         replace(a, max_issued_readouts=4)
 
 
@@ -389,7 +391,7 @@ def test_shape_and_original_separate_capacity_select_both_residency_families(sha
     # An unrelated original capacity cannot be silently lent to the other role.
     tight = replace(storage, lhs=replace(storage.lhs, capacity=1))
     assert dense_retained_choices(p, resources, tight) == ()
-    with pytest.raises(ValueError, match="distinct explicit"):
+    with raises(ValueError, contains="distinct explicit"):
         dense_retained_choices(p, resources, storage, roles=("lhs", "lhs"))
 
 
@@ -437,10 +439,10 @@ def test_compute_interchange_uses_projected_axes_and_refuses_unknown_order():
 
     p, _r, s, b, _a = inputs()
     raw = emit_compact_dense(p, b, s, ADAPTER, name="axes", dtypes=("i8", "i8", "i32"))
-    with pytest.raises(ValueError, match="permutation"):
+    with raises(ValueError, contains="permutation"):
         dense_retained_compute_order(raw, ADAPTER, order=("m", "m", "k"))
     bad = mutate(raw, "compute", "k", 0)
-    with pytest.raises(ValueError, match="source coordinates"):
+    with raises(ValueError, contains="source coordinates"):
         dense_retained_compute_order(bad, ADAPTER, order=("m", "n", "k"))
 
 
@@ -469,9 +471,9 @@ def test_semantic_compute_unroll_refuses_unknown_axes_excess_extent_and_static_g
 
     p, _r, s, b, _a = inputs()
     raw = emit_compact_dense(p, b, s, ADAPTER, name="unroll", dtypes=("i8", "i8", "i32"))
-    with pytest.raises(ValueError, match="source axis"):
+    with raises(ValueError, contains="source axis"):
         dense_retained_compute_unroll(raw, ADAPTER, axis="unknown", factor=2)
-    with pytest.raises(ValueError, match="extent"):
+    with raises(ValueError, contains="extent"):
         dense_retained_compute_unroll(raw, ADAPTER, axis="k", factor=64)
-    with pytest.raises(NotApplicable, match="static operation budget"):
+    with raises(NotApplicable, contains="static operation budget"):
         dense_retained_compute_unroll(raw, ADAPTER, axis="k", factor=2, max_static_operations=1)

@@ -4,6 +4,8 @@ import subprocess
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.infra.toolchains import ToolNotFound
 from merlin.oot.engines.base import ToolsMissing
 from merlin.runtime.artifact import llvm_tool, link_input
@@ -57,14 +59,14 @@ def test_rv64_final_mlir_executes(tmp_path):
 def test_entry_and_abi_checks(tmp_path):
     tools_present()
     out, record = returned_stage(tmp_path)
-    with pytest.raises(ValueError, match="3 ordinary pointer parameters"):
+    with raises(ValueError, contains="3 ordinary pointer parameters"):
         link_input(out, record, parameter_count=3)
     record["abi"] = "opaque"
-    with pytest.raises(ValueError, match="merlin.c"):
+    with raises(ValueError, contains="merlin.c"):
         link_input(out, record, parameter_count=2)
     record["abi"] = "merlin.c"
     (out / "final.mlir").write_text(MODULE.replace("@forward", "@different"))
-    with pytest.raises(ValueError, match="void forward"):
+    with raises(ValueError, contains="void forward"):
         link_input(out, record, parameter_count=2)
 
 
@@ -72,7 +74,7 @@ def test_stage_cannot_escape_output(tmp_path):
     out, record = returned_stage(tmp_path)
     (tmp_path / "outside.mlir").write_text(MODULE)
     record["stages"][-1]["ir"] = "../outside.mlir"
-    with pytest.raises(ValueError, match="outside"):
+    with raises(ValueError, contains="outside"):
         link_input(out, record, parameter_count=2)
 
 

@@ -1,7 +1,6 @@
 """Recover the bounded E4M3FN conversion from its typed pointwise source operations."""
 
 import math
-import re
 import struct
 
 from xdsl.dialects import tensor
@@ -9,6 +8,8 @@ from xdsl.dialects.builtin import FloatAttr, NoneAttr, TensorType, f32
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import BlockArgument
 from xdsl.ir.affine import AffineMap
+
+from merlin.common.text import identifier
 
 from .readout_chain import _units
 
@@ -136,7 +137,7 @@ def finite_operand_witness(value, recipe, positions):
 
 
 def finite_operand_terms(witness, name):
-    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", name):
+    if not identifier(name):
         raise ValueError("invalid theorem name")
     bound, threshold, outer = [int(witness[k]) for k in ("max_units", "flush_below_units", "outer_clamp_units")]
     return (f"def {name} := Merlin.FiniteOperand.admissible {bound} {threshold} {outer} "

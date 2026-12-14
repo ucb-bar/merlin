@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import DenseLoopAdapter, DenseLoopStorage, DenseMemoryView, emit_compact_dense, schedule_compact_dense
 from merlin.compiler.target.systolic.dense.verification import verify_compact_dense
@@ -70,7 +72,7 @@ def test_reference_counted_encoding_preserves_dense_operands():
         encoded = encode_dense_call(command)
         concrete = replace(encoded, args=tuple((name, evaluate(value, {})) for name, value in encoded.args))
         assert decode_dense_call(concrete) == command
-    with pytest.raises(ValueError, match="unsupported contiguous block"):
+    with raises(ValueError, contains="unsupported contiguous block"):
         encode_dense_call(replace(commands[-1], readout="scaled"))
 
 
@@ -246,7 +248,7 @@ def test_unavailable_and_unsupported_capabilities():
     p, r, s = fixture()
     assert schedule(p, replace(r, operand_bytes=1), s) is None
     assert schedule(p, r, replace(s, lhs=replace(s.lhs, capacity=1))) is None
-    with pytest.raises(ValueError, match="aliased external"):
+    with raises(ValueError, contains="aliased external"):
         schedule_compact_dense(
             p,
             r,
@@ -262,11 +264,11 @@ def test_unavailable_and_unsupported_capabilities():
         replace(ADAPTER, synchronous_completion=False),
         replace(ADAPTER, exact_accumulator_continuation=False),
     ):
-        with pytest.raises(ValueError, match="completion"):
+        with raises(ValueError, contains="completion"):
             emit_compact_dense(p, block, s, adapter, name="dense", dtypes=("i8", "i8", "i32"))
-    with pytest.raises(ValueError, match="zero seed"):
+    with raises(ValueError, contains="zero seed"):
         emit_compact_dense(replace(p, bias=True), block, s, ADAPTER, name="dense", dtypes=("i8", "i8", "i32"))
-    with pytest.raises(ValueError, match="addressable accumulator"):
+    with raises(ValueError, contains="addressable accumulator"):
         emit_compact_dense(p, block, replace(s, accumulator=None), ADAPTER, name="dense", dtypes=("i8", "i8", "i32"))
 
 
@@ -274,7 +276,7 @@ def test_physical_aliases_and_completion_tokens_are_not_erased():
     p, r, s = fixture()
     good = schedule(p, r, s).kernel
     aliased = replace(s, rhs=replace(s.rhs, backing=s.lhs.backing))
-    with pytest.raises(ValueError, match="alias"):
+    with raises(ValueError, contains="alias"):
         verify_compact_dense(good, p, r, aliased, ADAPTER, static_budget=80, timeout_ms=20_000)
 
     def async_project(call):
@@ -295,7 +297,7 @@ def test_physical_aliases_and_completion_tokens_are_not_erased():
             )
         return tuple(out)
 
-    with pytest.raises(ValueError, match="completion tokens"):
+    with raises(ValueError, contains="completion tokens"):
         verify_compact_dense(
             replace(good, body=annotate(good.body)), p, r, s, replace(ADAPTER, project=async_project), static_budget=80
         )
@@ -309,7 +311,7 @@ def test_projection_cannot_promote_a_dynamic_flag_to_a_boolean_capability():
         op = project(call)
         return replace(op, fresh_weights=as_expr(1)) if isinstance(op, Compute) else op
 
-    with pytest.raises(ValueError, match="adjacent preload"):
+    with raises(ValueError, contains="adjacent preload"):
         verify_compact_dense(good, p, r, s, replace(ADAPTER, project=bad_project), static_budget=80)
 
 
@@ -324,12 +326,12 @@ def test_current_resource_budgets_and_alignment(padded):
         replace(exact, operand_bytes=exact.operand_bytes - 1),
         replace(exact, accumulator_bytes=exact.accumulator_bytes - 1),
     ):
-        with pytest.raises(ValueError, match="resource budget"):
+        with raises(ValueError, contains="resource budget"):
             verify_compact_dense(result.kernel, p, too_small, s, ADAPTER, static_budget=80, timeout_ms=20_000)
     p, r, s = fixture(tile=(3, 3, 4))
     result = schedule(p, r, s)
     bad_alignment = replace(s, lhs=replace(s.lhs, alignment=2))
-    with pytest.raises(ValueError, match="storage bounds"):
+    with raises(ValueError, contains="storage bounds"):
         verify_compact_dense(result.kernel, p, r, bad_alignment, ADAPTER, static_budget=80, timeout_ms=20_000)
 
 
@@ -367,7 +369,7 @@ def test_bounded_repair_rechecks_actual_fallback_and_never_hides_a_bug(monkeypat
     monkeypatch.setattr(checker, "verify_compact_dense", check)
     p, r, s = fixture()
     if failure == "invariant":
-        with pytest.raises(ValueError, match="invariant"):
+        with raises(ValueError, contains="invariant"):
             schedule(p, r, s)
         assert len(checked) == 1
     else:

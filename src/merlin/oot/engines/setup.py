@@ -24,12 +24,12 @@ with no ``env`` are recorded identities only and are not bound.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from merlin.common import cache
 from merlin.oot import designs
@@ -66,12 +66,17 @@ def normalize(url: str) -> str:
     """One spelling for a repository URL: ``host/owner/name`` (ssh, https and ``.git`` alike) or a local path."""
     url = url.strip().rstrip("/")
     url = url[:-4] if url.endswith(".git") else url
-    scp = re.fullmatch(r"(?:[\w.-]+@)?([\w.-]+):(?!//)(.+)", url)
-    if scp and not re.match(r"^[A-Za-z]:[\\/]", url):  # git@host:owner/name, not a Windows drive
-        return f"{scp.group(1).lower()}/{scp.group(2)}"
-    remote = re.fullmatch(r"(?:ssh|https?|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+)", url)
-    if remote:
-        return f"{remote.group(1).lower()}/{remote.group(2)}"
+    if "://" in url:
+        remote = urlsplit(url)
+        if remote.scheme in {"ssh", "http", "https", "git"} and remote.hostname and len(remote.path) > 1:
+            return f"{remote.hostname}/{remote.path.lstrip('/')}"
+    else:
+        host, colon, name = url.partition(":")
+        user, at, server = host.rpartition("@")
+        windows = len(host) == 1 and host.isascii() and host.isalpha() and name.startswith(("/", "\\"))
+        if (colon and name and not windows and server and (not at or user)
+                and all(ch.isalnum() or ch in "_.-" for ch in user + server)):
+            return f"{server.lower()}/{name}"
     path = url[len("file://"):] if url.startswith("file://") else url
     return str(Path(path).expanduser().resolve())
 

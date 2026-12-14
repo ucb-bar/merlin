@@ -2,6 +2,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from xdsl.dialects import func
 from xdsl.rewriter import Rewriter
 
@@ -77,7 +79,7 @@ def test_shared_products_and_partitions_have_source_bound_witnesses():
     assert before == ir.print_generic(module)
     forged = deepcopy(report)
     forged["partitions"].append([0, 0])
-    with pytest.raises(ValueError, match="overlapping"):
+    with raises(ValueError, contains="overlapping"):
         dispatch_evidence(design, module, forged)
 
 
@@ -109,7 +111,7 @@ def test_prefix_certificate_preserves_panel_and_accumulator_domains():
     assert "exactPrefix 16 128 20" in proof
     assert "theorem wholeReduction : ExactPrefix 15 128 32" in proof
     assert "theorem partialReduction : ExactPrefix 15 128 20" in proof
-    with pytest.raises(ValueError, match="positive reduction lengths"):
+    with raises(ValueError, contains="positive reduction lengths"):
         prefix_certificate(design, "matmul", smaller_k=64, larger_k=15)
-    with pytest.raises(ValueError, match="no bounded signed dot derivation"):
+    with raises(ValueError, contains="no bounded signed dot derivation"):
         prefix_certificate(design, "matmul", smaller_k=15, larger_k=131072)

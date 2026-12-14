@@ -1,8 +1,8 @@
 """Resolve a checked OOT compile result for the bare-pointer C ABI."""
 
-import re
 import tempfile
 from pathlib import Path
+from string import ascii_letters, digits
 
 from merlin.common.paths import env
 from merlin.infra.processes import ToolError, run
@@ -37,26 +37,74 @@ def llvm_tool(name: str) -> Path:
     return resolve(name, configured).path
 
 
+_POINTER_FLAGS = {
+    "nocapture", "noalias", "nonnull", "noundef", "readonly", "readnone", "writeonly", "captures(none)",
+}
+_C_LINKAGE = {"dso_local", "hidden", "protected", "ccc", "external"}
+
+
+def _fields(text):
+    """Split a canonical LLVM parameter list while preserving quoted SSA names."""
+    arguments, start, quoted = [], 0, False
+    for index, char in enumerate(text):
+        if char == '"':
+            quoted = not quoted
+        elif char == "," and not quoted:
+            arguments.append(text[start:index].strip())
+            start = index + 1
+    if text.strip():
+        arguments.append(text[start:].strip())
+    return arguments
+
+
+def _ordinary_pointer(argument: str) -> bool:
+    words = argument.split(maxsplit=1)
+    if len(words) != 2 or words[0] != "ptr":
+        return False
+    attrs, percent, name = words[1].partition("%")
+    if not percent or not name or not (name.startswith('"') and name.endswith('"')
+                                      or all(ch in ascii_letters + digits + "-$._" for ch in name)):
+        return False
+    flags = iter(attrs.split())
+    for flag in flags:
+        if flag in _POINTER_FLAGS:
+            continue
+        if flag == "align" and next(flags, "").isdecimal():
+            continue
+        base, paren, value = flag.partition("(")
+        if (paren and base in {"dereferenceable", "dereferenceable_or_null"}
+                and value.endswith(")") and value[:-1].isdecimal()):
+            continue
+        return False
+    return True
+
+
 def _check_signature(llvm_ir: str, count: int | None, *, entry: str = "forward") -> None:
     """Read canonical mlir-translate output. The bare-pointer C ABI admits no hidden arguments."""
-    # Function names, argument types and attributes come from the verified LLVM module printer.
-    # Require the ordinary C argument convention. Attributes like byval, inalloca or a
-    # nonzero address space alter the ABI, even though the underlying LLVM type is a pointer.
+    from merlin.compiler.ir.mlir_query import _closing
+
+    symbol = f" @{entry}("
+    for line in llvm_ir.splitlines():
+        if not line.startswith("define "):
+            continue
+        header, found, rest = line.partition(symbol)
+        if not found:
+            continue
+        attributes = header.removeprefix("define ").split()
+        if count is None:
+            if {"internal", "private"}.isdisjoint(attributes):
+                return
+            break
+        if not attributes or attributes[-1] != "void" or set(attributes[:-1]) - _C_LINKAGE:
+            break
+        end = _closing("(" + rest, 0, "(", ")")
+        if end > 0 and line.endswith(" {"):
+            arguments = _fields(rest[:end - 2])
+            if len(arguments) == count and all(_ordinary_pointer(arg) for arg in arguments):
+                return
+        break
     if count is None:
-        definition = re.search(rf'^define ([^\n]+) @{re.escape(entry)}\(', llvm_ir, re.MULTILINE)
-        if definition and {"internal", "private"}.isdisjoint(definition[1].split()):
-            return
         raise ValueError(f"host program requires an external definition of {entry}")
-    signature = re.search(
-        rf'^define (?:(?:dso_local|hidden|protected|ccc|external) )*void @{re.escape(entry)}\(([^\n]*?)\)'
-        r'(?: [^\n]*)? \{$', llvm_ir, re.MULTILINE)
-    if signature:
-        arguments = signature.group(1).split(",") if signature.group(1) else []
-        pointer = (r'ptr(?: (?:nocapture|noalias|nonnull|noundef|readonly|readnone|writeonly|'
-                   r'align \d+|dereferenceable(?:_or_null)?\(\d+\)|captures\(none\)))*'
-                   r' %(?:[-a-zA-Z$._0-9]+|"[^"]+")')
-        if len(arguments) == count and all(re.fullmatch(pointer, arg.strip()) for arg in arguments):
-            return
     raise ValueError(f"merlin.c requires an external C void {entry} with {count} ordinary pointer parameters")
 
 
@@ -99,7 +147,9 @@ def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | Non
             text = ir.read_text()
             if entry is not None:
                 _check_signature(text, parameter_count, entry=entry)
-            triple = re.search(r'^target triple = "([^"]+)"$', text, re.MULTILINE)
+            prefix = 'target triple = "'
+            triple = next((line[len(prefix):-1] for line in text.splitlines()
+                           if line.startswith(prefix) and line.endswith('"')), None)
             if target_triple is None:
                 target_triple = "riscv64-unknown-elf"
                 compatible_triples = ("riscv64", "riscv64-unknown-unknown", "riscv64-unknown-none-elf")
@@ -107,8 +157,8 @@ def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | Non
                 target_description = "the RV64 bare-metal linker"
             else:
                 target_description = str((target_triple, *compatible_triples))
-            if triple and triple[1] not in (target_triple, *compatible_triples):
-                raise ValueError(f"target triple {triple[1]} is incompatible with {target_description}")
+            if triple and triple not in (target_triple, *compatible_triples):
+                raise ValueError(f"target triple {triple} is incompatible with {target_description}")
             run([llvm_tool("llc"), "-O2", f"-mtriple={target_triple}", *object_flags,
                  "-filetype=obj", ir, "-o", obj], timeout=timeout)
         except (ToolNotFound, ToolError) as error:

@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from merlin.verification import reference
 
 
@@ -35,5 +37,5 @@ def test_round_to_float_before_subtracting_zero_point():
 
 @pytest.mark.parametrize("kwargs", [{"element": "f32"}, {"scale_type": "2xf32"}, {"result_type": "f16"}])
 def test_unsupported_signatures_refused(kwargs):
-    with pytest.raises(reference.ReferenceError, match="unsupported per-tensor dequantize signature"):
+    with raises(reference.ReferenceError, contains="unsupported per-tensor dequantize signature"):
         reference.evaluate(program(**kwargs), [np.zeros((2, 2), np.int8), np.ones((), np.float32), np.zeros((), np.int64)])

@@ -6,7 +6,7 @@ import operator
 from dataclasses import asdict, replace
 
 import numpy as np
-import pytest
+from tests.assertions import raises
 from xdsl.dialects import llvm
 from xdsl.dialects.builtin import ModuleOp, StringAttr, UnregisteredOp
 
@@ -163,11 +163,11 @@ def test_actual_packed_driver_emits_compact_llvm_loops_and_explicit_callback_ord
 
 def test_packed_plan_refuses_missing_observers_workspace_and_original_q1_boundary():
     selected = plan()
-    with pytest.raises(ValueError, match="workspace capacity"):
+    with raises(ValueError, contains="workspace capacity"):
         replace(selected, workspace=replace(selected.workspace, size=343))
-    with pytest.raises(ValueError, match="external observers"):
+    with raises(ValueError, contains="external observers"):
         replace(selected.source, external_observers=("original_intermediate_output",))
-    with pytest.raises(ValueError, match="staged"):
+    with raises(ValueError, contains="staged"):
         q = RoundedReadout((0.75,))
         replace(
             selected,
@@ -188,13 +188,13 @@ def test_prospective_plan_decoder_requires_explicit_owner_kind_and_exact_frozen_
     assert (
         read_spatial_plan_record(old, kind="staged_gather", expected_identity=packed.source.identity) == packed.source
     )
-    with pytest.raises(ValueError, match="fields"):
+    with raises(ValueError, contains="fields"):
         read_spatial_plan_record(record, kind="staged_gather", expected_identity=packed.identity)
-    with pytest.raises(ValueError, match="identity"):
+    with raises(ValueError, contains="identity"):
         read_spatial_plan_record(record, kind="staged_packed", expected_identity=packed.source.identity)
     record["source"]["readouts"][0]["producer"]["scales"] = [0.125]
-    with pytest.raises(ValueError, match="identity"):
+    with raises(ValueError, contains="identity"):
         read_spatial_plan_record(record, kind="staged_packed", expected_identity=packed.identity)
     record["unreviewed_effect"] = "noescape"
-    with pytest.raises(ValueError, match="fields"):
+    with raises(ValueError, contains="fields"):
         read_spatial_plan_record(record, kind="staged_packed", expected_identity=packed.identity)

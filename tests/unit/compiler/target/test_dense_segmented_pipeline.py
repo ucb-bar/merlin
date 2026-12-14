@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN, DensePanelOverlapAdmission, _serial_projection
@@ -98,10 +100,10 @@ def test_full_k_rhs_lookahead_rejects_missing_frontiers_and_current_slot_overwri
     from merlin.compiler.target.systolic.panels.load_coalescing import _linear
 
     p, r, s, b, admission = lookahead_inputs((5, 14, 29))
-    with pytest.raises(ValueError, match="prefetched epoch"):
+    with raises(ValueError, contains="prefetched epoch"):
         chosen(p, r, s, b, admission, prefetch=False, issue_order=OUTPUT_GROUP_PREFETCH)
     shorter = next(x for x in dense_blocks(p, replace(r, max_k_blocks=1)) if (x.m, x.n) == (2, 2))
-    with pytest.raises(ValueError, match="full K"):
+    with raises(ValueError, contains="full K"):
         chosen(p, r, s, shorter, admission, issue_order=OUTPUT_GROUP_PREFETCH)
     result = chosen(p, r, s, b, admission, issue_order=OUTPUT_GROUP_PREFETCH)
     second_slot = s.rhs.base + b.k * b.n * p.tile_k
@@ -120,7 +122,7 @@ def test_full_k_rhs_lookahead_rejects_missing_frontiers_and_current_slot_overwri
             rewritten.append(statement)
         return tuple(rewritten)
 
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         verify_dense_segmented_pipeline(replace(result.kernel, body=overwrite(result.kernel.body)),
             p, b, r, s, ADAPTER, admission, static_budget=128)
 
@@ -175,14 +177,14 @@ def test_unproved_combination_alias_and_same_window_prefetch_refuse():
     p, r, s, b, a = inputs()
     kernel = build_dense_segmented_pipeline(p, b, r, s, ADAPTER, name="negative", dtypes=("i8", "i8", "i32"))
     for law in (a.overlap, a.reduction):
-        with pytest.raises(ValueError, match="combined execution admission"):
+        with raises(ValueError, contains="combined execution admission"):
             verify_dense_segmented_pipeline(kernel, p, b, r, s, ADAPTER, law, static_budget=128)
-    with pytest.raises(ValueError, match="one primitive K"):
+    with raises(ValueError, contains="one primitive K"):
         verify_dense_panel_pipeline(kernel, p, b, r, s, ADAPTER, a.overlap, static_budget=128)
     shared = replace(s, rhs=replace(s.rhs, backing=s.lhs.backing, base=s.lhs.base))
-    with pytest.raises(ValueError, match="resource|alias"):
+    with raises(ValueError, alternatives=('resource', 'alias')):
         build_dense_segmented_pipeline(p, b, r, shared, ADAPTER, name="alias", dtypes=("i8", "i8", "i32"))
-    with pytest.raises(ValueError, match="alias"):
+    with raises(ValueError, contains="alias"):
         build_dense_segmented_pipeline(p, b, r, s, ADAPTER, name="same_slots", dtypes=("i8", "i8", "i32"),
                                        window_offsets=((0, 0), (0, 0)))
     serial = 0
@@ -202,7 +204,7 @@ def test_unproved_combination_alias_and_same_window_prefetch_refuse():
                 result.append(stmt)
         return tuple(result)
     invalid = replace(kernel, body=walk(kernel.body))
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         verify_dense_segmented_pipeline(invalid, p, b, r, s, ADAPTER, a, static_budget=128)
 
 
@@ -214,7 +216,7 @@ def test_live_capacity_is_full_lhs_plus_two_rhs_segments_not_two_full_operands()
     kernel = build_dense_segmented_pipeline(p, b, r, s, ADAPTER, name="bounded", dtypes=("i8", "i8", "i32"))
     assert p.tiles[1] * b.n * p.tile_k > s.rhs.capacity
     short = replace(s, lhs=replace(s.lhs, capacity=b.m * p.tiles[1] * p.tile_m - 1))
-    with pytest.raises(ValueError, match="escapes"):
+    with raises(ValueError, contains="escapes"):
         build_dense_segmented_pipeline(p, b, r, short, ADAPTER, name="small", dtypes=("i8", "i8", "i32"))
     assert sum(1 for _ in instances(kernel)) > 0
 
@@ -241,7 +243,7 @@ def test_existing_pure_store_grouping_composes_without_changing_mixed_epochs_or_
     final_mixed = [e for e in actual.realization["epochs"] if e["compute_pairs"] or e["future_or_initial_loads"]]
     assert source_mixed == final_mixed
     wrong = replace(selected, overlap=replace(selected.overlap, max_issued_loads=999))
-    with pytest.raises(ValueError, match="operand or reduction capability"):
+    with raises(ValueError, contains="operand or reduction capability"):
         batch_dense_segmented_readouts(source, p, b, r, s, ADAPTER, wrong)
 
 
@@ -254,7 +256,7 @@ def test_combined_law_enforces_the_smaller_component_readout_budget():
     unequal = replace(a, overlap=replace(a.overlap, max_issued_readouts=4, readout_configuration=policy),
                       reduction=replace(a.reduction, max_issued_readouts=1, readout_configuration=policy))
     proposed, _ = _propose(source.kernel, ADAPTER, 4)
-    with pytest.raises(ValueError, match="readout exceeds"):
+    with raises(ValueError, contains="readout exceeds"):
         verify_dense_segmented_pipeline(proposed, p, b, r, s, ADAPTER, unequal, static_budget=128)
 
 
@@ -348,11 +350,11 @@ def test_frontier_issue_refuses_missing_epoch_and_bad_next_segment_and_keeps_act
     from merlin.compiler.target.systolic.panels.segmented_pipeline import interleave_dense_segmented_frontier
 
     p, r, s, b, a = inputs()
-    with pytest.raises(ValueError, match="explicit prefetched epoch"):
+    with raises(ValueError, contains="explicit prefetched epoch"):
         chosen(p, r, s, b, a, prefetch=False, issue_order="prefetch_rhs_between_columns")
     control = build_dense_segmented_pipeline(p, b, r, s, ADAPTER, name="serial", dtypes=("i8", "i8", "i32"),
                                               prefetch=False)
-    with pytest.raises(ValueError, match="at least one actual mixed"):
+    with raises(ValueError, contains="at least one actual mixed"):
         interleave_dense_segmented_frontier(control, ADAPTER)
     source = build_dense_segmented_pipeline(p, b, r, s, ADAPTER, name="wrong", dtypes=("i8", "i8", "i32"))
 
@@ -372,12 +374,12 @@ def test_frontier_issue_refuses_missing_epoch_and_bad_next_segment_and_keeps_act
         return tuple(output)
     count = 0
     wrong = replace(source, body=rewrite(source.body, "a"))
-    with pytest.raises(ValueError, match="exact following K segment"):
+    with raises(ValueError, contains="exact following K segment"):
         interleave_dense_segmented_frontier(wrong, ADAPTER)
     count = 0
     alias = replace(source, body=rewrite(source.body, "dst"))
     proposed, _ = interleave_dense_segmented_frontier(alias, ADAPTER)
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         verify_dense_segmented_pipeline(proposed, p, b, r, s, ADAPTER, a, static_budget=128)
 
 
@@ -420,5 +422,5 @@ def test_phase_fission_never_bypasses_actual_hazards_or_source_dependencies(monk
         raise AssertionError("unsafe epoch reached source phase fission")
 
     monkeypatch.setattr(epochs, "_fission_noninterfering_epoch_loads", forbidden)
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         verify_dense_segmented_pipeline(alias, p, b, r, s, ADAPTER, a, static_budget=128)

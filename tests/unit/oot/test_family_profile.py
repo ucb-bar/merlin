@@ -7,6 +7,8 @@ import random
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.common.digest import canonical_sha256, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design, write_design
@@ -42,9 +44,9 @@ def test_selected_phases_and_execution_counts_change_observations(tmp_path):
     assert all(not rows for rows in head["patterns"].values())
     head_phase, = head["captures"][0]["phases"]
     assert head_phase["status"] == "no_supported_geometry" and head_phase["unmatched_source_overloads"]
-    with pytest.raises(ValueError, match="requires captured program"):
+    with raises(ValueError, contains="requires captured program"):
         workload_profile(app(["missing"]), [FIXTURES / "session-int8"])
-    with pytest.raises(ValueError, match="bound to"):
+    with raises(ValueError, contains="bound to"):
         workload_profile(app(["initial"]), [FIXTURES / "int8"])
 
 
@@ -66,7 +68,7 @@ def test_agent_probe_and_manifest_use_the_same_profile(tmp_path, monkeypatch):
     changed = json.loads(path.read_text())
     changed["patterns"]["fc"][0]["count"] += 1
     write_pretty_json(path, changed)
-    with pytest.raises(ValueError, match="phase observations"):
+    with raises(ValueError, contains="phase observations"):
         draw(2, 3, kinds=("fc",), unit=design.name)
 
 

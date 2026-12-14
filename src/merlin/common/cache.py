@@ -41,7 +41,6 @@ import hashlib
 import itertools
 import json
 import os
-import re
 import shutil
 import stat
 import time
@@ -52,6 +51,7 @@ from typing import Any
 
 from merlin.common.paths import env as config_env
 from merlin.common.paths import out_dir
+from merlin.common.text import portable_name
 
 ROOT_ENV = "MERLIN_CACHE"
 SHA256_ENV = "MERLIN_SHA256_CACHE"
@@ -140,7 +140,7 @@ def _walk_rows(directory: Path, ignore: Callable | None, rows: list) -> None:
 def key(label: str, inputs: Any) -> str:
     """``<label>-<20 hex>``: the entry name for what ``inputs`` (any JSON value) produce."""
     text = json.dumps(inputs, sort_keys=True, separators=(",", ":"), default=str)
-    clean = re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip("-") or "entry"
+    clean = portable_name(label).strip("-") or "entry"
     return f"{clean}-{hashlib.sha256(text.encode()).hexdigest()[:20]}"
 
 

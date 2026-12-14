@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_panel_pipeline import setup
 
@@ -40,12 +42,12 @@ def test_checked_batch_preserves_actual_data_stream_and_requires_store_admission
     assert max(e["readout_commands"] for e in result.realization["epochs"]) == 4
     assert result.realization["source"]["output_tiles"] == p.tiles[0] * p.tiles[2]
     result.materialize_scf().verify()
-    with pytest.raises(ValueError, match="readout exceeds"):
+    with raises(ValueError, contains="readout exceeds"):
         verify_dense_panel_pipeline(result.kernel, p, b, r, s, ADAPTER, a, static_budget=128)
-    with pytest.raises(ValueError, match="premises"):
+    with raises(ValueError, contains="premises"):
         batch_dense_panel_readouts(original, p, b, r, s, ADAPTER,
                                    replace(a2, max_issued_loads=a2.max_issued_loads + 1))
-    with pytest.raises(ValueError, match="premises"):
+    with raises(ValueError, contains="premises"):
         replace(a, max_issued_readouts=4)
 
 
@@ -100,7 +102,7 @@ def test_uniform_original_tiled_coefficients_batch_without_changing_source_calls
     selected = replace(a, max_issued_readouts=b.m*b.n, pending_readouts=1,
                        readout_configuration='ordered_snapshot_before_store_issue')
     if not uniform:
-        with pytest.raises(ValueError, match='independent snapshot mapping'):
+        with raises(ValueError, contains="independent snapshot mapping"):
             batch_dense_panel_readouts(original, p, b, r, s, adapter, selected)
         return
     result = batch_dense_panel_readouts(original, p, b, r, s, adapter, selected)

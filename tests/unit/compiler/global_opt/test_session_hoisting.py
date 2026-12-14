@@ -1,7 +1,7 @@
 from dataclasses import replace
 from operator import add, mul
 
-import pytest
+from tests.assertions import raises
 
 from merlin.compiler.global_opt.session_hoisting import split_session
 from merlin.compiler.semantic.model import KernelRequest, SemanticNode, TensorType
@@ -48,7 +48,7 @@ def test_hoisted_edges_execute_once_and_preserve_the_three_step_session():
     assert plan.invariant_inputs == ("cache", "weight")
     assert plan.step.node("prepare").type == source.node("prepare").type
     assert plan.step.node("prepare").effect == "input"
-    with pytest.raises(ValueError, match="differs from the original"):
+    with raises(ValueError, contains="differs from the original"):
         replace(plan, frontier=tuple(reversed(plan.frontier))).verify(source)
 
     evaluations = []
@@ -84,12 +84,12 @@ def test_hoisted_edges_execute_once_and_preserve_the_three_step_session():
 def test_hoisting_respects_variant_inputs_and_storage_preservation():
     source = _request()
     assert split_session(source, ("cache",)) is None
-    with pytest.raises(ValueError, match="declared runtime inputs"):
+    with raises(ValueError, contains="declared runtime inputs"):
         split_session(source, ("prepare",))
     cache = replace(source.node("cache"), attrs=(("input_retention", "reusable"),))
     reusable = replace(
         source,
         nodes=tuple(cache if node.id == cache.id else node for node in source.nodes),
     )
-    with pytest.raises(ValueError, match="preserve their storage"):
+    with raises(ValueError, contains="preserve their storage"):
         split_session(reusable, ("cache", "weight"))

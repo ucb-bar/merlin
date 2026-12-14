@@ -2,6 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.discovery.finite_dot import finite_dot_candidates, finite_dot_graph
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
@@ -32,5 +34,5 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
         parsed = ir.parse(changed)
         parsed.verify()
         assert not finite_dot_candidates(design, parsed)
-        with pytest.raises(ValueError, match="does not match"):
+        with raises(ValueError, contains="does not match"):
             finite_dot_graph(design, parsed, candidate)

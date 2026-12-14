@@ -2,10 +2,12 @@
 
 import ast
 import json
-import re
 from pathlib import Path
 import subprocess
 import sys
+from itertools import groupby
+
+from merlin.common.digest import is_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
 LIB = ROOT / "lib"
@@ -24,8 +26,25 @@ WORKLOADS = ("resnet", "llama", "smolvla", "bert", "mobilenet", "vit")
 #: Products and vendor interfaces the hardware-class prompts must describe generically.
 PRODUCTS = ("nvdla", "tpu", "cuda", "rocm", "hip", "opencl", "amx", "sme", "radiance", "saturn", "muon")
 #: Hardware quantities that must come from a design or RTL facts, never a literal.
-ASSUMED = re.compile(r"^\s*(DIM|MESH\w*|\w*SCRATCHPAD\w*|\w*SPAD\w*|\w*ACC(?:UMULATOR)?_ROWS|VLEN|LMUL|WARP\w*)\s*=\s*\d+",
-                     re.I | re.M)
+def _hardware_quantity(name):
+    name = name.upper()
+    return (name in {"DIM", "VLEN", "LMUL"} or name.startswith(("MESH", "WARP"))
+            or "SCRATCHPAD" in name or "SPAD" in name or name.endswith(("ACC_ROWS", "ACCUMULATOR_ROWS")))
+
+
+def _named_words(text, names):
+    for word, group in groupby(text.casefold(), lambda ch: ch.isalnum() or ch == "_"):
+        token = "".join(group)
+        if word and token in names:
+            yield token
+    # A hyphenated design name is a sequence of adjacent word tokens.
+    for name in names:
+        if "-" in name and name in text.casefold():
+            fragments = text.casefold().split(name)
+            if any((not left or not (left[-1].isalnum() or left[-1] == "_"))
+                   and (not right or not (right[0].isalnum() or right[0] == "_"))
+                   for left, right in zip(fragments, fragments[1:])):
+                yield name
 
 
 def python_files(*roots):
@@ -35,7 +54,7 @@ def python_files(*roots):
 def forbidden_names():
     designs = [p.name for p in (ROOT / "examples" / "designs").iterdir() if (p / "spec").is_dir()]
     names = {n for d in designs for n in (d, *d.split("_"))} | set(WORKLOADS)
-    return re.compile(r"\b(" + "|".join(sorted(names, key=len, reverse=True)) + r")\b", re.I)
+    return {name.casefold() for name in names}
 
 
 def imported_modules(path):
@@ -122,15 +141,21 @@ def test_library_roster_is_closed_under_load_time_imports():
 
 
 def test_library_and_core_name_no_design_or_workload():
-    pattern = forbidden_names()
-    found = [(p.relative_to(ROOT).as_posix(), m.group(0)) for p in python_files(LIB, *CORE[:-1])
-             for m in pattern.finditer(p.read_text())]
+    names = forbidden_names()
+    found = [(p.relative_to(ROOT).as_posix(), word) for p in python_files(LIB, *CORE[:-1])
+             for word in _named_words(p.read_text(), names)]
     assert not found, f"design or workload names in target-agnostic code: {found[:20]}"
 
 
 def test_library_assumes_no_hardware_constant():
-    found = [(p.relative_to(ROOT).as_posix(), m.group(0).strip()) for p in python_files(LIB, *CORE[:-1])
-             for m in ASSUMED.finditer(p.read_text())]
+    found = []
+    for path in python_files(LIB, *CORE[:-1]):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Constant)
+                    and type(node.value.value) is int):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                found.extend((path.relative_to(ROOT).as_posix(), target.id) for target in targets
+                             if isinstance(target, ast.Name) and _hardware_quantity(target.id))
     assert not found, f"hardware quantities assigned as literals: {found}"
 
 
@@ -141,26 +166,27 @@ def test_migrated_files_record_their_donor():
         assert path.is_file(), record["path"]
         header = f"# Migrated from {record['donor']}: {record['donor_path']}"
         assert path.read_text().splitlines()[0] == header, record["path"]
-        assert re.fullmatch("[0-9a-f]{64}", record["donor_sha256"])
+        assert is_sha256(record["donor_sha256"])
     for record in doc["tests"]:
         assert (ROOT / record["path"]).read_text().startswith(f"# Migrated from {record['donor']}: "), record["path"]
 
 
 def test_prompts_name_no_design_workload_or_product():
-    pattern = forbidden_names()
-    products = re.compile(r"\b(" + "|".join(PRODUCTS) + r")\b", re.I)
-    found = [(p.relative_to(ROOT).as_posix(), m.group(0)) for p in sorted((LIB / "prompts").rglob("*.md"))
-             for regex in (pattern, products) for m in regex.finditer(p.read_text())]
+    names = forbidden_names() | set(PRODUCTS)
+    found = [(p.relative_to(ROOT).as_posix(), word) for p in sorted((LIB / "prompts").rglob("*.md"))
+             for word in _named_words(p.read_text(), names)]
     assert not found, f"named designs, workloads or products in prompts: {found[:20]}"
 
 
 def test_each_architecture_class_states_the_traits_it_requires():
     from merlin.contracts.traits import TRAITS
+    from merlin.oot.repository.hooks import family_requirements
+
+    declared = family_requirements()
 
     for package in sorted(p for p in (LIB / "transformations" / "target").iterdir() if (p / "__init__.py").is_file()):
         if package.name == "common":
             continue
-        doc = ast.get_docstring(ast.parse((package / "__init__.py").read_text())) or ""
-        match = re.search(r"^Requires: (.+)\.$", doc, re.M)
-        assert match, f"{package.name} does not state the traits it requires"
-        assert set(match.group(1).split(", ")) <= TRAITS, match.group(1)
+        requirements = declared.get(package.name)
+        assert requirements, f"{package.name} does not state the traits it requires"
+        assert set(requirements) <= TRAITS, requirements

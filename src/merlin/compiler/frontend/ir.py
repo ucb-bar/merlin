@@ -36,6 +36,36 @@ def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
     return Parser(context(dialects=dialects), text).parse_module()
 
 
+def generic_form(text: str, *, timeout: float = 120) -> str:
+    """Ask native MLIR to read custom syntax and print the generic operation form."""
+    from subprocess import run
+
+    from merlin.runtime.artifact import llvm_tool
+
+    result = run([llvm_tool("mlir-opt"), "--allow-unregistered-dialect", "--mlir-print-op-generic"],
+                 input=text, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError(f"mlir-opt could not read the IR: {result.stderr.strip()[-1500:]}")
+    return result.stdout
+
+
+def parse_stage(text: str, *, timeout: float = 120) -> ModuleOp:
+    """Read an OOT stage, including LLVM, without importing candidate Python code."""
+    from xdsl.dialects.llvm import LLVM
+    from xdsl.utils.exceptions import ParseError
+
+    from merlin.compiler.ir.xdsl_io import IR_LOCK, DenseFloatParser
+
+    def read(source):
+        with IR_LOCK:
+            return DenseFloatParser(context(dialects=(LLVM,)), source).parse_module()
+
+    try:
+        return read(text)
+    except ParseError:
+        return read(generic_form(text, timeout=timeout))
+
+
 def print_generic(module: ModuleOp) -> str:
     stream = io.StringIO()
     Printer(stream=stream, print_generic_format=True).print_op(module)

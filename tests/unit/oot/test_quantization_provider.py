@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.oot.repository.hooks import admit_recipe
 from merlin.oot.repository.quantization import QuantizationProvider, schemes_for
 from merlin.oot.repository.scaffold import create
@@ -35,10 +37,10 @@ def provider(tmp_path):
 
 def test_oot_controls_encoding_and_only_matching_section_is_published(provider, tmp_path):
     dest = tmp_path / "section"
-    with pytest.raises(ValueError, match="used a different"):
+    with raises(ValueError, contains="used a different"):
         provider.capture("product", "different", None, dest)
     assert not dest.exists()
-    with pytest.raises(ValueError, match="implement capture_full_reduction"):
+    with raises(ValueError, contains="implement capture_full_reduction"):
         provider.capture("product", "local", None, dest, full_reduction=True)
     provider.capture("product", "local", None, dest)
     assert json.loads((dest / "recipe.json").read_text()) == provider.recipe("product")
@@ -47,13 +49,13 @@ def test_oot_controls_encoding_and_only_matching_section_is_published(provider, 
 
 
 def test_oot_admission_checks_the_design_mapping_and_digest(provider):
-    with pytest.raises(ValueError, match="unknown design mapping"):
+    with raises(ValueError, contains="unknown design mapping"):
         provider.recipe("another")
     provider.schemes["contracts"].clear()
-    with pytest.raises(ValueError, match="numerical contract"):
+    with raises(ValueError, contains="numerical contract"):
         provider.recipe("product")
     provider.design.sha256 = "2" * 64
-    with pytest.raises(ValueError, match="different design"):
+    with raises(ValueError, contains="different design"):
         QuantizationProvider(provider.root, provider.design)
 
 
@@ -75,7 +77,7 @@ def test_multi_design_schemes_admit_only_the_recipes_pinned_to_each_revision(pro
     assert admit_recipe(schemes, second) == []
     assert admit_recipe(schemes, {**second, "design_sha256": []})
     provider.design.sha256 = "3" * 64
-    with pytest.raises(ValueError, match="different design"):
+    with raises(ValueError, contains="different design"):
         schemes_for(provider.root, provider.design)
     assert validate({"schema": MULTI_DESIGN, "designs": {}})
     assert validate({"schema": MULTI_DESIGN, "designs": {"short": {first_key: "invalid pin"}}})

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.common import cache
 from merlin.contracts.io import load_design
 from merlin.testgen.study import capture_workload
@@ -57,7 +59,7 @@ def test_capture_validates_before_publishing_and_on_reuse(tmp_path, producer):
     design = load_design(ROOT / "examples/designs/gemmini/spec")
     source = producer.read_text()
     producer.write_text(source.replace('json.loads(selected)["recipe_sha256"]', '"wrong"'))
-    with pytest.raises(ValueError, match="digest"):
+    with raises(ValueError, contains="digest"):
         capture_workload(design, "resnet50", "matmul", producer, [], tmp_path / "bad")
     assert not (tmp_path / "bad").exists()
     assert not [entry for entry in cache.entries() if entry.area == "bundles"]
@@ -69,6 +71,6 @@ def test_capture_validates_before_publishing_and_on_reuse(tmp_path, producer):
     payload = result / "bundle/recipe.json"
     payload.chmod(payload.stat().st_mode | stat.S_IWUSR)
     payload.write_text("{}")
-    with pytest.raises(ValueError, match="selected recipe"):
+    with raises(ValueError, contains="selected recipe"):
         capture_workload(design, "resnet50", "matmul", producer, [], tmp_path / "stale", quant_format="W4A4")
     assert not (tmp_path / "stale").exists()

@@ -9,7 +9,6 @@ to a target (which binaries, plusargs, memory map, bitstream) comes from the dec
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -192,14 +191,25 @@ def run_limits(run: dict[str, Any], where: str = "run") -> tuple[int | None, int
 
 def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool, int | None, str]:
     """(passed, cycles, detail) from the harness's output and the engine's exit status."""
-    found = re.search(rf"{MARKER} cycles=(\d+) mismatches=(\d+)", log)
-    if found is None:
+    result = None
+    first = None
+    for line in log.splitlines():
+        _, marker, record = line.partition(f"{MARKER} ")
+        if not marker:
+            continue
+        if first is None and record.startswith("first mismatch: "):
+            first = record.removeprefix("first mismatch: ").strip()
+        elif result is None and record.startswith("cycles="):
+            cycles, separator, mismatches = record.removeprefix("cycles=").partition(" mismatches=")
+            words = mismatches.split(maxsplit=1)
+            if separator and cycles.isdecimal() and words and words[0].isdecimal():
+                result = int(cycles), int(words[0])
+    if result is None:
         tail = " | ".join(line.strip() for line in log.strip().splitlines()[-3:])
         return False, None, f"{engine} exit {returncode} with no result (a trap, hang or crash): {tail}"
-    cycles, bad = int(found.group(1)), int(found.group(2))
+    cycles, bad = result
     if bad:
-        first = re.search(rf"{MARKER} first mismatch: (.*)", log)
-        return False, cycles, f"{bad} output elements wrong; first: {first.group(1).strip() if first else '?'}"
+        return False, cycles, f"{bad} output elements wrong; first: {first or '?'}"
     if returncode != 0:
         return False, cycles, f"{engine} exit {returncode} after a correct result"
     return True, cycles, f"{cycles} cycles"

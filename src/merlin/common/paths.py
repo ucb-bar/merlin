@@ -296,11 +296,12 @@ def experiment_dir(design: str, name: str) -> Path:
 
 def run_id(label: str | None = None, *, now: float | None = None) -> str:
     """A run id: the UTC time (``20261130T142233Z``) plus ``-<label>``, sanitized; ids sort by start time."""
-    import re
     import time
 
+    from merlin.common.text import portable_name
+
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(label or "")).strip("-.")[:48]
+    slug = portable_name(str(label or "")).strip("-.")[:48]
     return f"{stamp}-{slug}" if slug else stamp
 
 

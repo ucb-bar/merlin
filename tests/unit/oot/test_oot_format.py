@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from oot_fixtures import make_compiler
 
 from merlin.contracts import load_design
@@ -49,7 +51,7 @@ def test_the_scaffold_manifest_is_valid_and_chains_every_level():
 def test_bad_manifests_are_refused(change, message):
     raw = copy.deepcopy(GOOD)
     change(raw)
-    with pytest.raises(ManifestError, match=message):
+    with raises(ManifestError, contains=message):
         parse(raw)
 
 
@@ -89,7 +91,7 @@ def test_automatic_levels_follow_the_selected_design(tmp_path, target, mapping):
 
 def test_automatic_levels_require_a_design(tmp_path):
     repo = tmp_path / "missing"
-    with pytest.raises(ValueError, match="automatic dialect levels require a design"):
+    with raises(ValueError, contains="automatic dialect levels require a design"):
         scaffold.create(repo, target="gemmini", flavor="xdsl", levels=None)
     assert not repo.exists()
 
@@ -178,5 +180,5 @@ def test_compile_runs_the_driver_and_checks_its_record(tmp_path):
     assert [s["level"] for s in record["stages"]] == ["tile", "isa", "llvm"]
     assert "5x40xi8" in (tmp_path / "out" / record["stages"][0]["ir"]).read_text()
     broken = make_compiler(tmp_path / "b", cheat="skip")
-    with pytest.raises(RuntimeError, match="gemmini_isa"):
+    with raises(RuntimeError, contains="gemmini_isa"):
         probe.compile(broken, source, tmp_path / "out2")

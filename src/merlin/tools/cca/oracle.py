@@ -26,11 +26,11 @@ goes elsewhere than the execution's, and the comparison then covers the full com
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from merlin.infra.spike_log import commit, register_writes
 from merlin.tools.cca import api
 from merlin.tools.cca.lifting import ExecutedPath, _entry_pc, load_elf, load_target
 from merlin.tools.cca.lifting import lift as lift_program
@@ -39,8 +39,6 @@ SCHEMA = "merlin.cca_oracle"
 ENGINES = ("spike", "verilator")
 ROCC_OPCODES = frozenset({0x0B, 0x2B, 0x5B, 0x7B})  # custom-0 to custom-3
 ENTRY_STATE = {"sp": 2, "gp": 3, "tp": 4}  # registers CCA takes from the execution at the entry
-_VERILATOR_LINE = re.compile(r"C(\d+):\s+\d+ \[(\d)\] pc=\[([0-9a-f]+)\] W\[r\s*(\d+)=([0-9a-f]+)\]\[(\d)\] "
-                             r"R\[r\s*(\d+)=([0-9a-f]+)\] R\[r\s*(\d+)=([0-9a-f]+)\] inst=\[([0-9a-f]+)\]")
 _EXPLICIT_STOPS = ("branch on an unknown value", "indirect jump through unknown", "step budget", "called ")
 _ENDS = ("returned from the entry", "the program called ")  # stops at the end of the program
 
@@ -86,36 +84,47 @@ class Trace:
 
 def _spike(lines: Iterable[str], hart: int):
     """``(pc, word, reads, writes)`` per committed instruction; Spike prints writes only."""
-    core = f"{hart}:"
     for line in lines:
-        # The simulator or program may print a fragment before the commit logger
-        # writes its record, especially when stdout and stderr share a stream.
-        start = line.find("core ")
-        if start < 0:
-            continue
-        parts = line[start:].split()
-        if len(parts) < 5 or parts[1] != core or not parts[2].isdigit():  # not a commit line (``-l`` prints both)
-            continue
-        writes, i = [], 5
-        while i + 1 < len(parts):
-            t = parts[i]
-            if t[0] == "x" and t[1:].isdigit():
-                writes.append((int(t[1:]), int(parts[i + 1], 16)))
-                i += 2
-            else:
-                i += 1
-        yield int(parts[3], 16), int(parts[4][1:-1], 16), (), writes
+        if record := commit(line, hart):
+            yield record.pc, record.word, (), list(register_writes(record.effects))
 
 
 def _verilator(lines: Iterable[str], hart: int):
     """``(pc, word, reads, writes)`` per committed instruction; a load's write is unknown at its commit."""
     for line in lines:
-        m = _VERILATOR_LINE.match(line)
-        if not m or int(m[1]) != hart or m[2] != "1":  # [0]: the instruction trapped
+        core, colon, record = line.partition(":")
+        if not colon or core != f"C{hart}":
             continue
-        rd = int(m[4])
-        reads = [(int(m[7]), int(m[8], 16)), (int(m[9]), int(m[10], 16))]  # an unread register prints as r0=0
-        yield int(m[3], 16), int(m[11], 16), reads, [(rd, int(m[5], 16) if m[6] == "1" else None)]
+        fields = record.split(maxsplit=2)
+        if len(fields) != 3:
+            continue
+        cycle, valid, record = fields
+        if not cycle.isdecimal() or valid != "[1]":
+            continue
+        fields = []
+        for marker in ("pc=[", "W[r", "[", "R[r", "R[r", "inst=["):
+            record = record.lstrip()
+            if not record.startswith(marker):
+                break
+            field, end, record = record[len(marker):].partition("]")
+            if not end:
+                break
+            fields.append(field.strip())
+        if len(fields) != 6:
+            continue
+        pc, destination, written, left, right, word = fields
+        try:
+            rd, value = _register_value(destination)
+            reads = [_register_value(left), _register_value(right)]
+            instruction = int(pc, 16), int(word, 16), reads, [(rd, value if written == "1" else None)]
+        except ValueError:
+            continue
+        yield instruction
+
+
+def _register_value(field: str) -> tuple[int, int]:
+    register, value = field.split("=", 1)
+    return int(register), int(value, 16)
 
 
 def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None = None, hart: int = 0,

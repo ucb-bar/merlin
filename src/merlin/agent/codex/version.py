@@ -7,7 +7,6 @@ returned by :func:`detect` is what provenance records as the CLI version.
 
 from __future__ import annotations
 
-import re
 import subprocess
 
 from merlin.agent.codex.settings import CodexSettings, ConfigError
@@ -38,8 +37,12 @@ def detect(command: tuple[str, ...] = ("codex",)) -> str | None:
 
 def number(text: str | None) -> str | None:
     """The version number in ``codex-cli 0.167.1`` or ``0.167.1``."""
-    match = re.search(r"\d+\.\d+\.\d+\S*", text or "")
-    return match.group(0) if match else None
+    for token in (text or "").split():
+        parts = token.removeprefix("v").split(".", 2)
+        if (len(parts) == 3 and parts[0].isdecimal() and parts[1].isdecimal()
+                and parts[2] and parts[2][0].isdecimal()):
+            return token.removeprefix("v")
+    return None
 
 
 def check(settings: CodexSettings) -> str | None:

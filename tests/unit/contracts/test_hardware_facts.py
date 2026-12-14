@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.hardware.isa.spec import IsaSpecError, resolve_fact_integer
 from merlin.contracts import hardware_facts, load_design
 from merlin.contracts.hardware_facts import FactDisagreement, Source
@@ -108,12 +110,12 @@ def test_described_instruction_rtl_never_decodes_is_absent_not_refused():
     facts = hardware_facts.derive(_design(), _factset(_command([v for v in range(128) if v != 2])))
     assert "MVIN" not in facts.facts["instructions"] and "MVIN2" in facts.facts["instructions"]
     assert set(facts.not_decoded) == {"MVIN"} and "never accepts" in facts.not_decoded["MVIN"]
-    with pytest.raises(IsaSpecError, match="unresolved fact path"):
+    with raises(IsaSpecError, contains="unresolved fact path"):
         _value(facts, "instructions", "MVIN", "width")
     assert hardware_facts.check(json.loads(facts.bytes)) == facts.document
     stale = json.loads(facts.bytes)
     stale["sources"]["not_decoded"]["MVIN2"] = "listed but present"
-    with pytest.raises(ValueError, match="not_decoded"):
+    with raises(ValueError, contains="not_decoded"):
         hardware_facts.check(stale)
 
 
@@ -128,7 +130,7 @@ def test_undeclared_banks_join_the_only_store_of_the_declared_bytes():
     facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), accumulator(1, 2, 1024)))
     assert facts.source(("facts", "memories", "accumulator", "row_bytes")).fact == "storage.Acc.banks"
     assert _value(facts, "memories", "accumulator", "element_bits") == 16
-    with pytest.raises(FactDisagreement, match="memories/accumulator/row_bytes: the design states 128"):
+    with raises(FactDisagreement, contains="memories/accumulator/row_bytes: the design states 128"):
         hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), accumulator(2, 1, 512)))
 
 
@@ -160,7 +162,7 @@ def test_storage_resources_use_the_named_identity_even_with_equal_capacity():
     (_scales(depth=64), "bytes"),
 ])
 def test_storage_resources_reject_wrong_or_missing_selected_rtl(fact, diagnostic):
-    with pytest.raises(FactDisagreement, match=diagnostic):
+    with raises(FactDisagreement, contains=diagnostic):
         hardware_facts.derive(_design("mx_gemmini"), _factset(fact))
 
 
@@ -168,11 +170,11 @@ def test_a_quantity_neither_source_establishes_is_absent_and_refused():
     facts = hardware_facts.derive(_design())
     # A dense store's origin is a software allocation choice, not a hardware number.
     for path in (("origin",), ("memories", "scratchpad", "origin_bytes"), ("memories", "nothing", "bytes")):
-        with pytest.raises(IsaSpecError, match="unresolved fact path"):
+        with raises(IsaSpecError, contains="unresolved fact path"):
             _value(facts, *path)
     # A word-addressed store does not fix a row alignment.
     atlas = hardware_facts.derive(_design("atlas"))
-    with pytest.raises(IsaSpecError, match="unresolved fact path"):
+    with raises(IsaSpecError, contains="unresolved fact path"):
         _value(atlas, "memories", "vmem", "alignment_rows")
     assert _value(atlas, "memories", "vmem", "row_bytes") == 32
 
@@ -180,7 +182,7 @@ def test_a_quantity_neither_source_establishes_is_absent_and_refused():
 def test_documents_without_complete_sources_are_refused():
     document = hardware_facts.derive(_design()).document
     unsourced = {**document, "facts": {**document["facts"], "extra": 1}}
-    with pytest.raises(ValueError, match="without a source"):
+    with raises(ValueError, contains="without a source"):
         hardware_facts.check(unsourced)
     for bad in (None, {"facts": document["facts"]}, {**document, "schema": "merlin.introspection"},
                 {**document, "facts": {**document["facts"], "unknown": "UNKNOWN"}}):
@@ -253,7 +255,7 @@ def test_block_scaled_design_lists_the_funct_its_rtl_never_decodes():
     facts = hardware_facts.load(DESIGNS / "mx_gemmini" / "spec", Path(CIRCT) / "gemmini-mx")
     assert list(facts.not_decoded) == ["MX_READ_SMEM"] and " 28 " in facts.not_decoded["MX_READ_SMEM"]
     assert "MX_READ_SMEM" not in facts.facts["instructions"]
-    with pytest.raises(IsaSpecError, match="unresolved fact path"):
+    with raises(IsaSpecError, contains="unresolved fact path"):
         _value(facts, "instructions", "MX_READ_SMEM", "fixed", 1, "value")
     assert facts.source(("facts", "instructions", "MX_LOAD_LUT", "fixed", 1, "value")).fact
     assert "marks it disabled" in facts.not_decoded["MX_READ_SMEM"]

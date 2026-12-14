@@ -46,13 +46,14 @@ import fcntl
 import itertools
 import json
 import os
-import re
 import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+
+from merlin.common.text import portable_name
 
 AGENT, GRADE, PREPARE, CHECK = 0, 1, 2, 3
 NAMES = {"agent": AGENT, "grade": GRADE, "prepare": PREPARE, "check": CHECK}
@@ -301,7 +302,7 @@ def slot(cpus: int = 1, *, priority: int | None = None, label: str = "",
 def limit(name: str, concurrency: int, *, priority: int | None = None, label: str = "",
           timeout: float | None = None) -> Iterator[None]:  # fmt: skip
     """At most ``concurrency`` blocks named ``name`` at once host-wide (take it before a CPU :func:`slot`)."""
-    clean = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "limit"
+    clean = portable_name(name).strip("-") or "limit"
     gate = _gate("limits", clean, size=max(1, int(concurrency)))
     if gate is None:
         yield

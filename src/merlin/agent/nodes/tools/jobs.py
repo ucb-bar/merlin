@@ -32,7 +32,6 @@ import contextlib
 import itertools
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -65,8 +64,8 @@ def sweep(where: Path | None = None) -> list[Path]:
     """Remove the scratch directories whose owning process no longer exists, after killing what they recorded."""
     removed = []
     for path in Path(where or tempfile.gettempdir()).glob(f"{_PREFIX}*-*"):
-        found = re.match(rf"{_PREFIX}(\d+)-", path.name)
-        if not found or not path.is_dir() or _alive(int(found.group(1))):
+        owner, dash, _ = path.name.removeprefix(_PREFIX).partition("-")
+        if not dash or not owner.isdecimal() or not path.is_dir() or _alive(int(owner)):
             continue
         kill_groups(path)
         shutil.rmtree(path, ignore_errors=True)

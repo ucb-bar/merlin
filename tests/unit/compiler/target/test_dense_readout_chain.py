@@ -8,6 +8,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_dense_integer_readout import QUALIFICATION, readout_inputs
 from test_dense_source import compile_source, contraction
 from test_dense_source_catalog import implementation
@@ -153,7 +155,7 @@ def test_checked_chain_custody_cannot_be_changed_after_scheduling(tmp_path, muta
         result = replace(result, readout_operation_ordinals=(0, 1, 2))
     else:
         result = replace(result, readout_operations=(), readout_operation_ordinals=())
-    with pytest.raises(ValueError, match="replan"):
+    with raises(ValueError, contains="replan"):
         result.revalidate()
 
 
@@ -177,7 +179,7 @@ def test_compiled_program_from_another_shape_cannot_replace_source_binding(tmp_p
     mb, ob, cb = source((7, 9, 16), second[0].dense.dtypes)
     ra = compile_source(first, ma, oa, output_operations=ca, readout_qualification_identity=QUALIFICATION)
     rb = compile_source(second, mb, ob, output_operations=cb, readout_qualification_identity=QUALIFICATION)
-    with pytest.raises(ValueError, match="source geometry|selection"):
+    with raises(ValueError, alternatives=('source geometry', 'selection')):
         replace(ra, compiled=rb.compiled, lowered_stamp=rb.lowered_stamp).revalidate()
 
 
@@ -199,5 +201,5 @@ def test_same_shape_different_source_cannot_rebind_an_original_readout_chain(tmp
         model, module, dense, output_operations=stages, readout_qualification_identity=QUALIFICATION
     )
     ordinal = next(i for i, op in enumerate(module.walk()) if op is other)
-    with pytest.raises(ValueError, match="consumer|source|replan"):
+    with raises(ValueError, alternatives=('consumer', 'source', 'replan')):
         replace(result, operation=other, operation_ordinal=ordinal).revalidate()

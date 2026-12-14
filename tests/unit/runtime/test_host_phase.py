@@ -4,6 +4,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from xdsl.dialects.builtin import TensorType, i32
 from xdsl.dialects.tensor import InsertSliceOp
 from xdsl.ir import Block
@@ -290,7 +292,7 @@ def test_llvm_object_uses_provider_triple_aliases_and_flags(tmp_path, monkeypatc
     (compiled / "final.mlir").touch()
     record = {"abi": "merlin.c", "stages": [{"level": "llvm", "ir": "final.mlir"}]}
     options = {"parameter_count": 1, "target_triple": "fixture-target", "object_flags": ("-relocation-model=pic",)}
-    with pytest.raises(ValueError, match="incompatible"):
+    with raises(ValueError, contains="incompatible"):
         artifact.link_input(compiled, record, **options)
     link_input = artifact.link_input(compiled, record, compatible_triples=(triple,), **options)
     assert link_input.read_bytes() == b"object"

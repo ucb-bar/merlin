@@ -23,7 +23,6 @@ from __future__ import annotations
 import gzip
 import logging
 import os
-import re
 import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -54,10 +53,15 @@ class DiskFull(RuntimeError):
 
 def size(text: str) -> int:
     """Bytes in ``200G``, ``512M``, ``1.5T`` or a plain number."""
-    found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", str(text).lower())
-    if not found:
+    value = str(text).strip().lower()
+    number = value.rstrip("kmgtib").rstrip()
+    unit = value[len(number):].strip()
+    scale = unit.removesuffix("b").removesuffix("i")
+    whole, dot, fraction = number.partition(".")
+    if scale not in _UNITS or not whole.isdecimal() or (dot and not fraction.isdecimal()):
         raise ValueError(f"{text!r} is not a size (e.g. 200G, 512M)")
-    return int(float(found.group(1)) * _UNITS[found.group(2)])
+    denominator = 10 ** len(fraction)
+    return int(whole + fraction) * _UNITS[scale] // denominator
 
 
 def human(n: float) -> str:

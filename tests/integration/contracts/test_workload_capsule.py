@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 from merlin.testgen.workload_capsule import workload_sections
 
@@ -14,7 +16,7 @@ def test_select_only_declared_workload_and_replay_parent_output(tmp_path):
     pytest.importorskip("torch")
     design = load_design(ROOT / "examples/designs/gemmini/spec")
     bundle = ROOT / "tests/fixtures/frontend/attention-int8"
-    with pytest.raises(ValueError, match="bound to"):
+    with raises(ValueError, contains="bound to"):
         workload_sections(design, bundle, {}, tmp_path / "unbound")
     design.application["workloads"] = [{"id": "fixture", "capture": "merlin_attention_fixture", "phases": ["inference"],
                                          "capture_phases": {"inference": "forward"}}]

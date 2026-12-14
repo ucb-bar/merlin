@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import native_dense_pair
 from test_selected_dense_contracts import inputs
 from xdsl.dialects import arith
@@ -144,7 +146,7 @@ def test_source_mutations_cannot_be_admitted_from_shape_alone(tmp_path, mutation
     else:
         fill = next(o for o in module.walk() if o.name == "linalg.fill")
         fill.regions[0].block.last_op.operands = (fill.regions[0].block.args[1],)
-    with pytest.raises(DenseSourceUnavailable, match="body|zero|unknown|unsupported|fresh tensor"):
+    with raises(DenseSourceUnavailable, alternatives=('body', 'zero', 'unknown', 'unsupported', 'fresh tensor')):
         compile_source(model, module, op)
 
 
@@ -164,19 +166,19 @@ def test_source_and_realized_kernel_custody_stays_current_through_emission(tmp_p
         path.write_bytes(path.read_bytes() + b"\n")
     else:
         object.__setattr__(result.compiled, "kernel", Kernel("changed", (), ()))
-    with pytest.raises(ValueError, match="changed|replan"):
+    with raises(ValueError, alternatives=('changed', 'replan')):
         result.emit_c(None, symbol="refused_before_emitter")
 
 
 def test_explicit_source_order_ownership_budget_and_unsupported_capability(tmp_path):
     model = inputs(tmp_path)
     module, op = source((5, 14, 13), model[0].dense.dtypes)
-    with pytest.raises(ValueError, match="ordering|prerequisites"):
+    with raises(ValueError, alternatives=('ordering', 'prerequisites')):
         compile_source(model, module, op, pass_order=("dense-lowering", "source-admission"))
-    with pytest.raises(DenseSourceUnavailable, match="element budget"):
+    with raises(DenseSourceUnavailable, contains="element budget"):
         compile_source(model, module, op, max_source_elements=10)
     selected, _, storage, adapter = model
-    with pytest.raises(ValueError, match="possibly aliased"):
+    with raises(ValueError, contains="possibly aliased"):
         schedule_source_dense(
             module,
             op,
@@ -187,7 +189,7 @@ def test_explicit_source_order_ownership_budget_and_unsupported_capability(tmp_p
             static_budget=80,
             external_buffers_disjoint=False,
         )
-    with pytest.raises(ValueError, match="qualification"):
+    with raises(ValueError, contains="qualification"):
         schedule_source_dense(
             module,
             op,
@@ -250,7 +252,7 @@ def test_another_valid_operation_or_lowering_cannot_replace_the_original_binding
         "operation" if mutation == "operation" else "compiled",
         second if mutation == "operation" else second_result.compiled,
     )
-    with pytest.raises(ValueError, match="changed; replan"):
+    with raises(ValueError, contains="changed; replan"):
         first_result.revalidate()
 
 

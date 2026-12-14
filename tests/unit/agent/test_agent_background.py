@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 from scripted import EXAMPLE, KERNEL, RIGHT, TRUNCATES, WRONG, ScriptedRunner, measure_tier, report, review, scored
 
 from merlin.agent import Architect, ConfigError, GradeSchedule, Objective, StopReason, load_config
@@ -463,11 +465,11 @@ def test_the_schedule_is_configured_under_grader(tmp_path):
     assert load_config(copy).grading == GradeSchedule(True, 3, 2)
     raw["grader"]["snapshot"] = False
     copy.write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match="needs grader.snapshot"):
+    with raises(ConfigError, contains="needs grader.snapshot"):
         load_config(copy)
     raw["grader"].update(snapshot=True, lanes=0)
     copy.write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match="at least 1"):
+    with raises(ConfigError, contains="at least 1"):
         load_config(copy)
 
 

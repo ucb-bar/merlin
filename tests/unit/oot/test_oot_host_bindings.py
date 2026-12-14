@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.oot import cli, designs
 from merlin.oot.engines import declarations, setup
 
@@ -124,7 +126,7 @@ def test_setup_clones_into_a_directory_but_never_a_readonly_one(checkout_root, t
         {"name": "thing", "repo": str(upstream), "commit": commit, "env": "MERLIN_EXT_THING"}]}])
     shared = tmp_path / "shared"
     (checkout_root / ".env").write_text(f"{setup.READONLY_ENV}={shared}\n")
-    with pytest.raises(ValueError, match="refusing to clone"):
+    with raises(ValueError, contains="refusing to clone"):
         setup.apply(setup.plan(design), clone_into=shared / "x")
     changes = setup.apply(setup.plan(design), clone_into=tmp_path / "clones")
     cloned = tmp_path / "clones" / f"thing-{commit[:8]}"

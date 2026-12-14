@@ -3,6 +3,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, mutate
 from test_dense_retained_reduction import chosen, inputs
 
@@ -46,21 +48,21 @@ def test_real_counted_phase_partition_preserves_every_original_operand_and_produ
 def test_phase_revalidation_refuses_changed_source_and_changed_partition(program):
     phases, record = partition_dense_phases(program, **options())
     changed = mutate(program, "compute", "k", 0)
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         verify_dense_phase_partition(changed, phases, record, **options())
     altered = dict(phases)
     altered["load"] = replace(phases["load"], body=())
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         verify_dense_phase_partition(program, altered, record, **options())
 
 
 def test_phase_partition_refuses_unclassified_effect_event_and_proof_overflow(program):
-    with pytest.raises(ValueError, match="classification"):
+    with raises(ValueError, contains="classification"):
         partition_dense_phases(program, **dict(options(), classify=lambda _: None))
     event = replace(program, body=(*program.body, Call(DRAIN, (), produces="observed")))
-    with pytest.raises(ValueError, match="payload|event"):
+    with raises(ValueError, alternatives=('payload', 'event')):
         partition_dense_phases(event, **options())
-    with pytest.raises(ValueError, match="budget"):
+    with raises(ValueError, contains="budget"):
         partition_dense_phases(program, **dict(options(), max_static_nodes=1))
 
 
@@ -83,8 +85,8 @@ def test_batch_private_suballocations_preserve_selected_units_and_actual_parent_
 
 def test_batch_storage_refuses_capacity_and_byte_alias_even_with_different_row_widths():
     original = storage()
-    with pytest.raises(ValueError, match="exceed"):
+    with raises(ValueError, contains="exceed"):
         partition_batched_dense_storage(original, groups=3, row_counts=(24, 16, 16))
     overlapping = replace(original, rhs=replace(original.rhs, base=31))
-    with pytest.raises(ValueError, match="overlap"):
+    with raises(ValueError, contains="overlap"):
         partition_batched_dense_storage(overlapping, groups=2, row_counts=(24, 16, 16))

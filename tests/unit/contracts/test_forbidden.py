@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 from merlin.contracts.forbidden import ForbiddenInstruction, forbidden, instruction_uses, refuse, violations
 from merlin.contracts.machine import isa_digest, machine_files, operations
@@ -76,8 +78,7 @@ def test_uses_say_where_each_instruction_is_named():
 
 def test_refusal_names_the_instruction_where_it_is_used_and_its_compiler_use():
     policy = forbidden(design())
-    with pytest.raises(ForbiddenInstruction, match=r"LOOP_WS at here is forbidden by "
-                                                   r"isa.LOOP_WS.compiler_use: LOOP_WS and"):
+    with raises(ForbiddenInstruction, contains="LOOP_WS at here is forbidden by isa.LOOP_WS.compiler_use: LOOP_WS and"):
         refuse(policy, {"LOOP_WS": ["here"], "MVIN": ["there"]}, "a test")
     assert violations(policy, ["MVIN", "PRELOAD"]) == []
     refuse(policy, ["MVIN"], "a test")
@@ -92,7 +93,7 @@ def test_refusal_names_the_instruction_where_it_is_used_and_its_compiler_use():
     ({"policy": "forbidden", "reason": " "}, "states its reason"),
 ])
 def test_an_invalid_compiler_use_is_refused_when_the_design_is_read(use, message):
-    with pytest.raises(ValueError, match=rf"isa.LOOP_WS.compiler_use: .*{message}"):
+    with raises(ValueError, contains=('isa.LOOP_WS.compiler_use: ', '' + str(message))):
         with_use(design(), "LOOP_WS", use)
 
 

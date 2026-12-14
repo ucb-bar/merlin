@@ -25,6 +25,7 @@ merlin = "src/merlin"
 "merlin._optimization_prompts" = "lib/prompts"
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]

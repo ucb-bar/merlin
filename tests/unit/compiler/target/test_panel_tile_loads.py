@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture
 
 from merlin.compiler.target.systolic.panels.construction import DensePanelOverlapAdmission
@@ -184,7 +186,7 @@ def test_counted_projection_preserves_unknown_metadata_and_effect_boundaries(met
         return replace(result, sets=(("state", Const(1)),)) if metadata == "effect" else result
 
     if metadata == "effect":
-        with pytest.raises(ValueError, match="checking band"):
+        with raises(ValueError, contains="checking band"):
             expand_panel_tile_loads(original, project=project, encode_band=band)
     else:
         actual, report = expand_panel_tile_loads(original, project=project, encode_band=band)
@@ -197,7 +199,7 @@ def test_counted_projection_preserves_unknown_metadata_and_effect_boundaries(met
 
 def test_address_only_mapping_cannot_enter_original_synchronous_optimizer():
     _, _, _, _, original, _, project, encode, _ = setup()
-    with pytest.raises(ValueError, match="distinct selected completion"):
+    with raises(ValueError, contains="distinct selected completion"):
         coalesce_tile_load_loops(original.kernel, project=project, encode=encode, max_tiles=4)
 
 
@@ -228,7 +230,7 @@ def test_second_band_overlap_is_detected_even_when_first_band_is_safe():
     # Use ordinary dense operand projection for this checking-only spelling.
     adapter = replace(ADAPTER, project=lambda c: ADAPTER.project(
         replace(c, instr=c.instr.removesuffix("_band"))))
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         admit_panel_tile_loads(original, proposal, p, b, r, s, adapter,
                               project=physical_project, encode_band=physical_band)
 
@@ -240,9 +242,9 @@ def test_wrong_actual_source_pitch_and_wrong_band_encoder_refuse():
         mapping = project(call)
         return None if mapping is None else replace(mapping, law=replace(mapping.law, source_pitch_bytes=99))
 
-    with pytest.raises(ValueError, match="source layout"):
+    with raises(ValueError, contains="source layout"):
         admit_panel_tile_loads(original, proposal, p, b, r, s, ADAPTER, project=wrong_pitch, encode_band=band)
-    with pytest.raises(ValueError, match="checking band"):
+    with raises(ValueError, contains="checking band"):
         expand_panel_tile_loads(proposal, project=project, encode_band=lambda c, m: c)
 
 
@@ -272,7 +274,7 @@ def test_explicit_affine_external_view_preserves_original_bands_and_live_address
                                          else v + columns // mapping.law.tile_columns if k == "b" else v)
                                         for k, v in call.args))
 
-    with pytest.raises(ValueError, match="source layout"):
+    with raises(ValueError, contains="source layout"):
         admit_panel_tile_loads(original, proposal, p, b, r, s, ADAPTER,
                               project=physical_project, encode_band=physical_band)
     result = admit_panel_tile_loads(original, proposal, p, b, r, s, ADAPTER,
@@ -285,7 +287,7 @@ def test_explicit_affine_external_view_preserves_original_bands_and_live_address
     declaration.clear()
     result.revalidate()
     actual_pitch[0] = 22
-    with pytest.raises(ValueError, match="source layout"):
+    with raises(ValueError, contains="source layout"):
         result.revalidate()
 
 
@@ -298,7 +300,7 @@ def test_changed_affine_binding_cannot_hide_different_source_effects(mutation):
     changed = {"shape": replace(source, shape=(p.k + 1, p.n)),
                "columns": replace(source, column_stride_bytes=2),
                "offset": replace(source, first_byte=1)}[mutation]
-    with pytest.raises(ValueError, match="external view|actual wide mapping"):
+    with raises(ValueError, alternatives=('external view', 'actual wide mapping')):
         admit_panel_tile_loads(original, proposal, p, b, r, s, ADAPTER,
                               project=project, encode_band=band, external_sources={"weight": changed})
 
@@ -307,14 +309,14 @@ def test_actual_wide_payload_or_completion_change_cannot_use_retained_proof():
     p, r, s, b, original, proposal, project, _, band = setup()
     result = admit_panel_tile_loads(original, proposal, p, b, r, s, ADAPTER, project=project, encode_band=band)
     changed = replace(result, kernel=replace(result.kernel, name="different actual commands"))
-    with pytest.raises(ValueError, match="changed after"):
+    with raises(ValueError, contains="changed after"):
         changed.revalidate()
 
     def strip(body):
         return tuple(replace(x, body=strip(x.body)) if isinstance(x, Loop) else x
                      for x in body if isinstance(x, Loop) or x.instr != "merlin_dense_panel_drain")
 
-    with pytest.raises(ValueError, match="drained panel epoch|no explicit completion"):
+    with raises(ValueError, alternatives=('drained panel epoch', 'no explicit completion')):
         admit_panel_tile_loads(original, replace(proposal, body=strip(proposal.body)), p, b, r, s, ADAPTER,
                               project=project, encode_band=band)
 
@@ -334,7 +336,7 @@ def test_decoder_cannot_hide_a_final_wide_load_from_band_checks():
         mapping = project(call)
         return None if mapping is not None and mapping.columns == Const(4) else mapping
 
-    with pytest.raises(ValueError, match="every actual panel load"):
+    with raises(ValueError, contains="every actual panel load"):
         admit_panel_tile_loads(original, proposal, p, b, r, s, ADAPTER, project=omit_wide, encode_band=band)
 
 
@@ -347,7 +349,7 @@ def test_projection_budget_bounds_all_generated_bands_before_expanding():
             return None
         return replace(mapping, columns=Const(1 << 40), law=replace(mapping.law, max_columns=1 << 40))
 
-    with pytest.raises(ValueError, match="static bound"):
+    with raises(ValueError, contains="static bound"):
         expand_panel_tile_loads(proposal, project=huge, encode_band=band, max_static_nodes=128)
 
 
@@ -374,7 +376,7 @@ def test_readout_batching_composes_with_final_wide_loads_in_either_order():
     assert source_facts(first_wide) == source_facts(first_batch)
     first_wide.materialize_scf().verify()
     first_wide.revalidate()
-    with pytest.raises(ValueError, match="premises"):
+    with raises(ValueError, contains="premises"):
         batch_dense_panel_readouts(wide, p, b, r, s, ADAPTER,
                                   replace(admission, max_issued_loads=admission.max_issued_loads + 1))
 
@@ -456,7 +458,7 @@ def test_wide_readout_batching_retains_numerical_boundaries_and_rechecks_actual_
     admission = replace(original.admission, max_issued_readouts=4, pending_readouts=1,
                         readout_configuration="ordered_snapshot_before_store_issue")
     if kind == "tiled":
-        with pytest.raises(ValueError, match="per-tile"):
+        with raises(ValueError, contains="per-tile"):
             batch_dense_panel_readouts(wide, p, b, r, s, adapter, admission)
         return
     result = batch_dense_panel_readouts(wide, p, b, r, s, adapter, admission)
@@ -466,7 +468,7 @@ def test_wide_readout_batching_retains_numerical_boundaries_and_rechecks_actual_
     assert result.realization["source"]["bias_initializations"] == 4
     assert result.realization["source"]["requested_store_bytes"] == p.m * p.n * (4 if kind == "raw" else 1)
     result.revalidate()
-    with pytest.raises(ValueError, match="changed after"):
+    with raises(ValueError, contains="changed after"):
         replace(result, kernel=replace(result.kernel, name="mutated physical commands")).revalidate()
 
 
@@ -495,5 +497,5 @@ def test_original_readout_qualification_and_bias_remain_live_after_widening():
     p, r, s, b, original, proposal, adapter, project, band = typed_setup("tiled")
     result = admit_panel_tile_loads(original, proposal, p, b, r, s, adapter, project=project, encode_band=band)
     for changed in (replace(original, bias_source=None), replace(original, readout_qualification_identity="changed")):
-        with pytest.raises(ValueError, match="changed"):
+        with raises(ValueError, contains="changed"):
             replace(result, original=changed).revalidate()

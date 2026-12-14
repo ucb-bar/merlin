@@ -28,7 +28,7 @@ compare with cycle-accurate ones.
 from __future__ import annotations
 
 import os
-import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from merlin.common.text import portable_name
 from merlin.oot.engines.base import Engine, Job, ToolsMissing, read_result, register
 
 WRAPPER = "fpga-run-elf"  # the default; a declaration may name another
@@ -84,8 +85,8 @@ def submit(argv: list[str], timeout_s: float, log: Path) -> Submission:
         try:
             returncode = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            command = re.search(r"SSM cmd: (\S+)", log.read_text())
-            attach = f"; re-attach: {Path(argv[0]).name} --resume-command {command.group(1)}" if command else ""
+            command = _word(log.read_text(), "SSM cmd:")
+            attach = f"; re-attach: {Path(argv[0]).name} --resume-command {command}" if command else ""
             raise EngineUnavailable(
                 f"{Path(argv[0]).name} still running after {timeout_s:.0f}s; left running so it tears the F2 down "
                 "itself "
@@ -136,7 +137,7 @@ def _aws_ready() -> str | None:
 
 def label(jobs: list[Job]) -> str:
     """The ``-n`` name for a submission: the run directory's name, as the wrapper's key pattern allows."""
-    clean = re.sub(r"[^A-Za-z0-9._-]", "", f"merlin-{jobs[0].dest.parent.name or jobs[0].elf.stem}")
+    clean = portable_name(f"merlin-{jobs[0].dest.parent.name or jobs[0].elf.stem}", replacement="")
     return clean[:48]
 
 
@@ -160,15 +161,43 @@ def _limit_args(limit: int | None) -> list[str]:
 # ---- reading what a run reports ---------------------------------------------------------------
 
 
+def _values(text: str, marker: str):
+    for line in text.splitlines():
+        _, found, value = line.partition(marker)
+        if found and value.strip():
+            yield value.strip()
+
+
+def _word(text: str, marker: str) -> str | None:
+    value = next(_values(text, marker), None)
+    return value.split(maxsplit=1)[0] if value else None
+
+
+def _number(text: str, marker: str, unit: str) -> float | None:
+    for tail in _values(text, marker):
+        value, separator, _ = tail.partition(unit)
+        value = value.strip()
+        if separator and value.replace(".", "", 1).isdecimal():
+            return float(value)
+    return None
+
+
 def reported(uartlog: str, hw_summary: str) -> dict[str, Any]:
     """The platform identifiers a run reports: hardware config, AGFI and host clock."""
     found: dict[str, Any] = {}
-    if m := re.search(r"RuntimeHWConfig:\s*(\S+)", hw_summary):
-        found["hw_config"] = m.group(1)
-    if m := re.search(r"AGFI:\s*(agfi-\w+)", hw_summary) or re.search(r"AFI ID for Slot\s+\d+:\s*(agfi-\w+)", uartlog):
-        found["agfi"] = m.group(1)
-    if m := re.search(r"Host Frequency:\s*([\d.]+)\s*MHz", uartlog):
-        found["host_mhz"] = float(m.group(1))
+    if config := _word(hw_summary, "RuntimeHWConfig:"):
+        found["hw_config"] = config
+    agfi = _word(hw_summary, "AGFI:")
+    if not agfi:
+        for line in _values(uartlog, "AFI ID for Slot"):
+            slot, colon, value = line.partition(":")
+            if colon and slot.strip().isdecimal() and value.strip():
+                agfi = value.split()[0]
+                break
+    if agfi and agfi.startswith("agfi-"):
+        found["agfi"] = agfi
+    if (clock := _number(uartlog, "Host Frequency:", "MHz")) is not None:
+        found["host_mhz"] = clock
     return found
 
 
@@ -182,22 +211,29 @@ def same(reported_value: Any, pinned: Any) -> bool:
 def measurements(uartlog: str) -> dict[str, Any]:
     """FireSim's own figures for the whole run (boot included): target cycles, wall time, effective clock."""
     found: dict[str, Any] = {}
-    if m := re.search(r"\*\*\* (?:PASSED|FAILED) \*\*\*.*?after (\d+) cycles", uartlog):
-        found["target_cycles"] = int(m.group(1))
-    if m := re.search(r"Wallclock Time Elapsed:\s*([\d.]+)\s*s", uartlog):
-        found["fpga_wall_s"] = float(m.group(1))
-    if m := re.search(r"Effective Target Frequency:\s*([\d.]+)\s*MHz", uartlog):
-        found["effective_mhz"] = float(m.group(1))
+    for line in uartlog.splitlines():
+        if "*** PASSED ***" in line or "*** FAILED ***" in line:
+            _, marker, tail = line.partition("after ")
+            count, unit, _ = tail.partition(" cycles")
+            if marker and unit and count.isdecimal():
+                found["target_cycles"] = int(count)
+                break
+    if (wall := _number(uartlog, "Wallclock Time Elapsed:", "s")) is not None:
+        found["fpga_wall_s"] = wall
+    if (clock := _number(uartlog, "Effective Target Frequency:", "MHz")) is not None:
+        found["effective_mhz"] = clock
     return found
 
 
 def interpret(uartlog: str, *, watchdog: bool, limit: int | None) -> tuple[bool, int | None, str]:
     """(passed, cycles, detail) for one ELF's uartlog."""
-    if m := re.search(r"\*\*\* FAILED \*\*\* \(code = (\d+)\)", uartlog):
-        code = int(m.group(1))
-    elif re.search(r"\*\*\* PASSED \*\*\*", uartlog):
-        code = 0
-    elif re.search(r"\*\*\* FAILED \*\*\* simulation timed out", uartlog):
+    failures = (tail.partition(")")[0] for tail in _values(uartlog, "*** FAILED *** (code = "))
+    code = next((int(value) for value in failures if value.isdecimal()), None)
+    if code is not None:
+        return read_result(uartlog, code, "firesim")
+    if "*** PASSED ***" in uartlog:
+        return read_result(uartlog, 0, "firesim")
+    if "*** FAILED *** simulation timed out" in uartlog:
         passed, cycles, detail = read_result(uartlog, 1, "firesim")
         reached = f"reached --max-cycles {limit}" if limit else "timed out"
         return False, cycles, f"firesim: {reached} before the program exited; {detail}"
@@ -207,7 +243,6 @@ def interpret(uartlog: str, *, watchdog: bool, limit: int | None) -> tuple[bool,
         if killed and not passed:
             return False, cycles, f"firesim: {STALL_WATCHDOG}, e.g. an accelerator DMA wait that never completes)"
         return False, cycles, detail
-    return read_result(uartlog, code, "firesim")
 
 
 @dataclass
@@ -218,9 +253,15 @@ class Slot:
     program: str
 
 
+def _slot_script(key: str) -> bool:
+    parts = key.rsplit("/", 2)
+    return (len(parts) == 3 and parts[2] == "sim-run.sh" and parts[1].startswith("elf-run")
+            and parts[1].removeprefix("elf-run").isdecimal())
+
+
 def locate(s3, prefix: str, files: list[str], keys: list[str]) -> dict[str, Slot]:
     """Each uploaded file's result directory among ``keys`` (the objects under ``prefix``), newest run first."""
-    scripts = sorted((k for k in keys if re.search(r"/elf-run\d+/sim-run\.sh$", k)), reverse=True)
+    scripts = sorted((key for key in keys if _slot_script(key)), reverse=True)
     found: dict[str, Slot] = {}
     runs_seen: list[str] = []
     for script in scripts:
@@ -229,9 +270,15 @@ def locate(s3, prefix: str, files: list[str], keys: list[str]) -> dict[str, Slot
             if len(runs_seen) == 3 or len(found) == len(files):
                 break
             runs_seen.append(run_dir)
-        m = re.search(r"\+prog0=elf-run\d+-(\S+\.elf)(?![\w.-])", s3.read(script))
-        if m and m.group(1) in files and m.group(1) not in found:
-            found[m.group(1)] = Slot(script.rsplit("/", 1)[0] + "/", m.group(1))
+        try:
+            arguments = shlex.split(s3.read(script), comments=True)
+        except ValueError:
+            continue
+        for arg in arguments:
+            if arg.startswith("+prog0=elf-run"):
+                slot, dash, file = arg.removeprefix("+prog0=elf-run").partition("-")
+                if dash and slot.isdecimal() and file in files and file not in found:
+                    found[file] = Slot(script.rsplit("/", 1)[0] + "/", file)
     return found
 
 
@@ -240,9 +287,14 @@ def watchdog_fired(s3, prefix: str, keys: list[str], since: datetime) -> bool:
     url = prefix + "WATCHDOG.txt"
     if url not in keys:
         return False
-    m = re.search(r"@\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", s3.read(url))
-    when = m and datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    return bool(when) and when >= since
+    for stamp in _values(s3.read(url), "@"):
+        try:
+            when = datetime.strptime(stamp[:20], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if when >= since:
+            return True
+    return False
 
 
 # ---- the engine -------------------------------------------------------------------------------
@@ -289,7 +341,7 @@ class FireSim(Engine):
 
     def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
         wrapper = self.check()
-        name = re.sub(r"[^A-Za-z0-9._-]", "", elf.stem)[:48] or "merlin"
+        name = portable_name(elf.stem, replacement="")[:48] or "merlin"
         return [wrapper, "-n", name, *_limit_args(self.limit()), str(elf)]
 
     def execute(self, tools, jobs: list[Job], timeout_s: float) -> None:
@@ -308,12 +360,17 @@ class FireSim(Engine):
             raise FpgaBusy(f"the F2 is busy ({self.wrapper} exit {run.returncode}): {tail}; check with fpga-status")
         if run.returncode != 0:
             raise EngineUnavailable(f"{self.wrapper} exit {run.returncode}: {tail}")
-        uploads = dict(re.findall(r">> upload (.+?) -> s3://\S+?/firesim-elfs/(\S+)", run.stdout))
+        uploads = {}
+        for row in _values(run.stdout, ">> upload "):
+            local, arrow, remote = row.partition(" -> ")
+            root, bucket, file = remote.partition("/firesim-elfs/")
+            if arrow and bucket and root.startswith("s3://") and file:
+                uploads[local] = file.split()[0]
         files = {id(j): uploads.get(str(j.elf.resolve())) for j in jobs}
         if not all(files.values()):
             raise EngineUnavailable(f"{self.wrapper} printed no upload for some ELFs: {tail}")
-        command = m.group(1) if (m := re.search(r"SSM cmd: (\S+)", run.stdout)) else None
-        status = m.group(1) if (m := re.search(r">> run: (\w+)", run.stdout)) else None
+        command = _word(run.stdout, "SSM cmd:")
+        status = _word(run.stdout, ">> run:")
         prefix, keys, slots = self._results(run, list(files.values()))
         if not prefix or len(slots) < len(jobs):
             raise EngineUnavailable(
@@ -352,7 +409,12 @@ class FireSim(Engine):
 
     def _results(self, run: Submission, files: list[str]) -> tuple[str | None, list[str], dict[str, Slot]]:
         """The run's results prefix (as printed, else the first one created since submission), its objects, slots."""
-        candidates = re.findall(r"results -> (s3://\S+?/firesim-runs/[^/\s]+/)", run.stdout)[-1:]
+        candidates = []
+        for row in _values(run.stdout, "results -> "):
+            root, marker, suffix = row.split()[0].partition("/firesim-runs/")
+            run_id, slash, _ = suffix.partition("/")
+            if marker and slash and root.startswith("s3://") and run_id:
+                candidates = [f"{root}{marker}{run_id}/"]
         if not candidates:
             root = self.option.run.get("results", "")
             stamp = run.started.strftime("%Y%m%dT%H%M%SZ")

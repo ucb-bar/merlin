@@ -1,7 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
 
-import pytest
+from tests.assertions import raises
 
 from merlin.contracts import load_design, scalar, signed
 from merlin.contracts.quant_formats import mapping_formats, quant_formats
@@ -26,13 +26,13 @@ def test_logical_grids_and_adapter_are_derived_independently():
     assert changed["integer_grids"] == result["integer_grids"]
     assert changed["static_int8_adapter"]["limitation"]
     for bad in ("W9A8", "W1A8"):
-        with pytest.raises(ValueError, match="outside the inferred"):
+        with raises(ValueError, contains="outside the inferred"):
             recipe(design, "matmul", quant_format=bad, calibration_count=8)
 
 
 def test_grid_selection_checks_accumulator_exit_and_workload_policy():
     design = load_design(DESIGNS / "gemmini/spec")
-    with pytest.raises(ValueError, match="static-head"):
+    with raises(ValueError, contains="static-head"):
         recipe(design, "matmul", workload="tiny_llama", quant_format="W4A4")
     assert recipe(design, "matmul", workload="tiny_llama", quant_format="W4A8")[
         "dynamic"
@@ -41,7 +41,7 @@ def test_grid_selection_checks_accumulator_exit_and_workload_policy():
     formats = mapping_formats(design, "matmul")
     assert len(formats["integer_grids"]) == 49
     assert len(formats["static_int8_adapter"]["formats"]) == 7
-    with pytest.raises(ValueError, match="accumulator exit"):
+    with raises(ValueError, contains="accumulator exit"):
         recipe(design, "matmul", calibration_count=1, quant_format="W4A4")
 
 

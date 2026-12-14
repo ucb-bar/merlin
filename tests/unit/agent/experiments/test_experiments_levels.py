@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.agent.experiments import LEVELS, level_tools, resolve
 from merlin.agent.nodes.tools import TOOLS, Transport, skill_tool
 
@@ -51,12 +53,12 @@ def test_a_feedback_treatment_is_part_of_the_grant_id_but_grants_no_tool():
     ],
 )
 def test_contradictions_are_errors(kwargs, message):
-    with pytest.raises(ValueError, match=message):
+    with raises(ValueError, contains=message):
         resolve(3, **kwargs)
 
 
 def test_unknown_level_is_an_error():
-    with pytest.raises(ValueError, match="unknown level 9"):
+    with raises(ValueError, contains="unknown level 9"):
         resolve(9)
 
 
@@ -69,5 +71,5 @@ def test_task_skills_are_granted_at_every_level_and_can_be_dropped(tmp_path):
 
 
 def test_a_task_skill_may_not_shadow_a_merlin_tool(tmp_path):
-    with pytest.raises(ValueError, match="same name"):
+    with raises(ValueError, contains="same name"):
         resolve(1, extra=[_skill(tmp_path, "cca")])

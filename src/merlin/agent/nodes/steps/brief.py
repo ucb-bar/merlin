@@ -51,7 +51,6 @@ Two additions do not come from the rounds:
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -279,7 +278,7 @@ def unused_tools(state: RunState, tools: Mapping[str, tuple[str, ...]]) -> str |
         return None
     calls = state.rounds[-1].tool_calls
     # A call may be counted under the tool, its action, or a qualified name such as merlin.cca_lift.
-    called = set(calls) | {re.split(r"\.|__", name)[-1] for name in calls}
+    called = set(calls) | {name.replace("__", ".").rsplit(".", 1)[-1] for name in calls}
     unused = [name for name, actions in tools.items() if name not in called and not called & set(actions)]
     if not unused:
         return None

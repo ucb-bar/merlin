@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.frontend import ir
 from merlin.testgen.workload import panel as panels
 
@@ -40,7 +42,7 @@ def test_bounds_and_transpose(tmp_path, monkeypatch, weight_on_left):
     assert source["model2mlir_parent_check"]["checked_output_elements"] == 6
     np.testing.assert_array_equal((full_a @ full_w)[:2, :3], ((a @ b).T if weight_on_left else a @ b)[:2, :3])
     record.arguments[0].kind = record.arguments[1].kind = "input"
-    with pytest.raises(ValueError, match="stored weight"):
+    with raises(ValueError, contains="stored weight"):
         panels.panel_from_program(bundle, program, (2, 3, 2))
 
 

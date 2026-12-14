@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.kernel_ir.ir import Kernel, Ptr, Stage, TensorArg, call, loop
 from merlin.compiler.schedule.kernel_ir.ir import Var, add, as_expr, mul, select
 from merlin.compiler.schedule.kernel_ir.ir import check_structure
@@ -76,7 +78,7 @@ def test_a_primitive_declaring_no_obligation_is_refused():
     def undeclared(kernel):  # pragma: no cover - never called
         return kernel
 
-    with pytest.raises(PrimitiveError, match="declares no proof obligation"):
+    with raises(PrimitiveError, contains="declares no proof obligation"):
         proof_of(undeclared)
 
 
@@ -97,12 +99,12 @@ def test_divide_loop_preserves_every_instance_and_moves_the_digest():
 )
 def test_divide_loop_refuses_a_factor_that_would_need_a_tail(factor, expect):
     """A tail invented here would change what the kernel computes, and would do it silently."""
-    with pytest.raises(NotApplicable, match=expect):
+    with raises(NotApplicable, contains=expect):
         divide_loop(_kernel(), Cursor(loops=("i",)), factor)
 
 
 def test_divide_loop_refuses_to_shadow_an_existing_variable():
-    with pytest.raises(PrimitiveError, match="already a loop variable"):
+    with raises(PrimitiveError, contains="already a loop variable"):
         divide_loop(_kernel(), Cursor(loops=("i",)), 4, names=("j", "ii"))
 
 
@@ -119,7 +121,7 @@ def test_unroll_preserves_every_instance():
 
 def test_unroll_refuses_an_extent_that_is_a_tiling_decision():
     big = Kernel("k", (TensorArg("a", (8,), "i8", "read"),), (loop("i", 99999, call("op", n=as_expr(1))),))
-    with pytest.raises(NotApplicable, match="tiling decision"):
+    with raises(NotApplicable, contains="tiling decision"):
         unroll(big, Cursor(loops=("i",)))
 
 
@@ -141,7 +143,7 @@ def test_reorder_refuses_an_imperfect_nest():
         (TensorArg("a", (64,), "i8", "read"),),
         (loop("i", 8, loop("j", 4, call("op", n=as_expr(1))), call("other", n=as_expr(1))),),
     )
-    with pytest.raises(NotApplicable, match="not perfect"):
+    with raises(NotApplicable, contains="not perfect"):
         reorder(imperfect, Cursor(loops=("i",)))
 
 
@@ -156,7 +158,7 @@ def test_the_instance_check_can_actually_fail():
 
     before = _kernel()
     dropped = Kernel(before.name, before.args, (loop("i", 4, loop("j", 4, call("op", n=as_expr(1)))),))
-    with pytest.raises(PrimitiveError, match="changed which instances run"):
+    with raises(PrimitiveError, contains="changed which instances run"):
         _require_same_instances(before, dropped, what="a rewrite that dropped half the work")
 
 
@@ -183,7 +185,7 @@ def test_fuse_refuses_differing_extents():
         (TensorArg("a", (64,), "i8", "read"),),
         (loop("i", 4, call("op", n=as_expr(1))), loop("j", 8, call("op2", n=as_expr(1)))),
     )
-    with pytest.raises(NotApplicable, match="extents differ"):
+    with raises(NotApplicable, contains="extents differ"):
         fuse(before, Cursor(index=0))
 
 
@@ -199,7 +201,7 @@ def test_a_cursor_naming_a_position_that_does_not_exist_is_not_applicable():
 def test_a_cursor_asserting_the_wrong_instruction_is_a_definite_failure():
     """Not a miss: the caller reasoned about a different statement, so continuing the search with the
     next move would carry that mistaken reasoning forward."""
-    with pytest.raises(PrimitiveError, match="reasoned about a different statement"):
+    with raises(PrimitiveError, contains="reasoned about a different statement"):
         fuse(_kernel(), Cursor(index=0, instr="not_the_instruction_here"))
 
 
@@ -273,13 +275,13 @@ def test_a_select_the_remaining_loop_can_still_reach_is_kept():
 
 def test_peel_refuses_a_loop_with_nothing_left_behind():
     k = Kernel("k", ARG, (loop("i", 1, call("ws")),))
-    with pytest.raises(NotApplicable, match="nothing behind"):
+    with raises(NotApplicable, contains="nothing behind"):
         peel(k, Cursor(loops=("i",)))
 
 
 def test_peel_refuses_a_direction_it_does_not_have():
     k = Kernel("k", ARG, (loop("i", 4, call("ws")),))
-    with pytest.raises(PrimitiveError, match="'front' or 'back'"):
+    with raises(PrimitiveError, contains="'front' or 'back'"):
         peel(k, Cursor(loops=("i",)), at="middle")
 
 
@@ -333,7 +335,7 @@ def test_duplicating_a_body_that_produces_a_token_is_refused(prim):
     passed straight through."""
     k = Kernel("k", ARG, (loop("i", 3, call("mm", x=Var("i"), produces="t0")),))
     cursor = Cursor(loops=("i",))
-    with pytest.raises(NotApplicable, match="already a live token"):
+    with raises(NotApplicable, contains="already a live token"):
         {"unroll": lambda: unroll(k, cursor), "peel": lambda: peel(k, cursor)}[prim]()
 
 
@@ -349,7 +351,7 @@ def test_two_sibling_loops_of_the_same_name_make_a_cursor_ambiguous(prim):
         (loop("i", 4, call("mm", x=Var("i"), acc=0)), loop("i", 4, call("mm", x=Var("i"), acc=1))),
     )
     assert check_structure(k) == [], "the premise: two sibling loops of one name are well formed"
-    with pytest.raises(PrimitiveError, match="sibling loops at this level are named"):
+    with raises(PrimitiveError, contains="sibling loops at this level are named"):
         if prim == "specialize":
             specialize(k, Cursor(loops=("i",), index=0, instr="mm"), acc=99)
         else:
@@ -412,7 +414,7 @@ def test_replace_refuses_a_nest_that_is_not_the_declared_one(actual, why):
     the WRONG nest is a compiler bug at this level, it is the likelier of the two, and it is silent --
     the kernel stays well-formed and the digest simply becomes that of a different schedule.
     """
-    with pytest.raises(NotApplicable, match=why):
+    with raises(NotApplicable, contains=why):
         replace(_host(actual), Cursor(index=1), expansion=_nest(), call=MACRO)
 
 
@@ -426,13 +428,13 @@ def test_replace_refuses_a_renaming_that_is_not_a_bijection():
 
 def test_replace_refuses_an_empty_expansion():
     """An expansion of nothing matches anywhere, which would make the check vacuous rather than lenient."""
-    with pytest.raises(PrimitiveError, match="empty one matches anything"):
+    with raises(PrimitiveError, contains="empty one matches anything"):
         replace(_host(_nest()), Cursor(index=1), expansion=(), call=MACRO)
 
 
 def test_replace_refuses_when_the_expansion_runs_off_the_end():
     kernel = Kernel(name="m", args=ARG, body=(_nest(),))
-    with pytest.raises(NotApplicable, match="remain at this position"):
+    with raises(NotApplicable, contains="remain at this position"):
         replace(kernel, Cursor(index=0), expansion=(_nest(), call("fence")), call=MACRO)
 
 
@@ -484,7 +486,7 @@ def test_a_single_buffer_still_prints_as_it_always_did():
 def test_multi_buffer_refuses_copies_that_do_not_fit():
     """THE FALSIFIER. Enlarging a reservation is exactly the operation that runs off the end of a
     store, and the failure is silent -- the schedule stays well-formed and the device overwrites."""
-    with pytest.raises(NotApplicable, match="rows of spad, which has 64"):
+    with raises(NotApplicable, contains="rows of spad, which has 64"):
         multi_buffer(_staged(Stage("spad", 0, 8)), Cursor(index=0), memory="spad", depth=9, machine=_Machine())
 
 
@@ -493,7 +495,7 @@ def test_multi_buffer_refuses_copies_that_land_on_a_neighbour():
     overlap arithmetic this reads as two disjoint eight-row buffers, which is how a result gets written
     over an operand still being read."""
     kernel = _staged(Stage("spad", 0, 8), Stage("spad", 8, 8, writes=True))
-    with pytest.raises(NotApplicable, match="over a staging this call already holds"):
+    with raises(NotApplicable, contains="over a staging this call already holds"):
         multi_buffer(kernel, Cursor(index=0), memory="spad", row=0, depth=2)
 
 
@@ -506,7 +508,7 @@ def test_multi_buffer_refuses_copies_that_land_on_a_neighbour():
     ids=["depth of one", "no staging there"],
 )
 def test_multi_buffer_refuses_a_request_it_cannot_honour(kwargs, exc, why):
-    with pytest.raises(exc, match=why):
+    with raises(exc, contains=why):
         multi_buffer(_staged(Stage("spad", 0, 8)), Cursor(index=0), **kwargs)
 
 
@@ -514,7 +516,7 @@ def test_multi_buffer_refuses_an_ambiguous_staging():
     """Two stagings in one memory on one call is the COMMON case -- both operands of a matmul live in
     the scratchpad -- so this refuses the guess and not the situation: name the row and it proceeds."""
     kernel = _staged(Stage("spad", 0, 4), Stage("spad", 32, 4))
-    with pytest.raises(PrimitiveError, match=r"at rows \[0, 32\]. Pass row="):
+    with raises(PrimitiveError, contains="at rows [0, 32]. Pass row="):
         multi_buffer(kernel, Cursor(index=0), memory="spad", depth=2)
     # ...and naming the row resolves it, which is the common case: both operands of a matmul live in
     # one scratchpad, so refusing outright would make the primitive unusable on the shape it is for.

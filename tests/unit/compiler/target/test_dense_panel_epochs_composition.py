@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture
 from test_dense_panel_epochs import law, ordered_execution
 
@@ -141,12 +143,12 @@ def test_wrapper_binding_and_context_mutations_refuse():
     values = retained(two_window=True)
     p, r, s, b, a, original, source = values
     before = (original.kernel.digest(), _digest(original.realization))
-    with pytest.raises(ValueError, match="explicit supported checked source"):
+    with raises(ValueError, contains="explicit supported checked source"):
         schedule_dense_panel_epochs(original, p, b, r, s, ADAPTER, a, law())
     changed = retained((48,64,80), two_window=True)[-1]
-    with pytest.raises(ValueError, match="differs"):
+    with raises(ValueError, contains="differs"):
         schedule_dense_panel_epochs(original, p, b, r, s, ADAPTER, a, law(), checked_source=changed)
-    with pytest.raises(ValueError, match="admission"):
+    with raises(ValueError, contains="admission"):
         schedule_dense_panel_epochs(original, p, b, r, s, ADAPTER,
             replace(a, max_issued_loads=a.max_issued_loads+1), law(), checked_source=source)
     overlap = replace(s, rhs=replace(s.rhs, base=s.lhs.base))
@@ -159,7 +161,7 @@ def test_wrapper_binding_and_context_mutations_refuse():
         replace(result, _context=(source,p,b,r,overlap,ADAPTER,a)).revalidate()
     with pytest.raises(ValueError):
         replace(result, kernel=original.kernel).revalidate()
-    with pytest.raises(ValueError, match="source/context owner changed"):
+    with raises(ValueError, contains="source/context owner changed"):
         replace(result, _source_result=replace(source,source_identity="e"*64)).revalidate()
     assert before == (original.kernel.digest(), _digest(original.realization))
 
@@ -168,7 +170,7 @@ def test_combined_admission_uses_both_limits_and_missing_final_completion_refuse
     values = retained(segment=2)
     p,r,s,b,a,original,source = values
     changed = replace(a, reduction=replace(a.reduction, max_issued_loads=a.reduction.max_issued_loads+1))
-    with pytest.raises(ValueError, match="admission"):
+    with raises(ValueError, contains="admission"):
         schedule_dense_panel_epochs(original,p,b,r,s,ADAPTER,changed,law())
     def drop(body):
         last=body[-1]
@@ -189,7 +191,7 @@ def test_explicit_cross_output_block_stream_is_rejected_without_mutating_source(
     for m in (0, b.m):
         calls.extend((ADAPTER.encode(Preload(0,(0,0),0,0,16,16,16)),
                       ADAPTER.encode(Compute(0,(m,0),16,16,True))))
-    with pytest.raises(ValueError, match="cross an original output-block"):
+    with raises(ValueError, contains="cross an original output-block"):
         _prove_output_block(dict(elements=tuple(calls),ancestry=()), ADAPTER, b, time.monotonic()+5)
     assert before == (original.kernel.digest(), _digest(original.realization))
 

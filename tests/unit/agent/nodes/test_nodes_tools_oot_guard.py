@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-import pytest
+from tests.assertions import raises
 
 from merlin.agent.config import ConfigError, load_config
 from merlin.agent.nodes.tools import oot
@@ -32,7 +32,7 @@ def test_eval_seeds_stay_below_the_agent_seed_space(tmp_path):
     import dataclasses
     src = Path(__file__).resolve().parents[3] / "fixtures/agent/requantize/run.json"
     config = load_config(src, run_dir=tmp_path / "run")
-    with pytest.raises(ConfigError, match="eval.seed"):
+    with raises(ConfigError, contains="eval.seed"):
         dataclasses.replace(config, eval_seed=2**30).validate()
 
 

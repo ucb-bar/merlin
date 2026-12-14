@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture, schedule
 from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, StringAttr, i64
 
@@ -62,7 +64,7 @@ def test_text_roundtrip_and_edited_knobs_drive_actual_checked_emission():
     # The result owns checked emitted IR; later proposal edits are not consumed.
     op.attributes["row_bases"] = DenseArrayBase.from_list(i64, [500, 500, 500])
     edited.revalidate()
-    with pytest.raises(ValueError, match="escapes"):
+    with raises(ValueError, contains="escapes"):
         schedule(p, r, s, schedule_plan=plan, source_identity=SOURCE)
 
 
@@ -98,7 +100,7 @@ def test_original_binding_cannot_be_overridden(change):
         p = replace(p, bias=True)
     from merlin.compiler.target.systolic.dense.compact import schedule_compact_dense
 
-    with pytest.raises(ValueError, match="binding"):
+    with raises(ValueError, contains="binding"):
         schedule_compact_dense(
             p,
             r,
@@ -117,13 +119,13 @@ def test_forged_counts_and_unsupported_decisions_are_refused():
     p, r, s = fixture()
     plan = proposal(p, r, s)
     decision(plan).attributes["static_commands"] = IntegerAttr(0, i64)
-    with pytest.raises(ValueError, match="command count"):
+    with raises(ValueError, contains="command count"):
         schedule(p, r, s, schedule_plan=plan, source_identity=SOURCE)
     plan = proposal(p, r, s)
     plan.body.block.first_op.body.block.add_op(
         BindOp.create(properties={"target": StringAttr("unsupported-extra-decision")}, result_types=[HandleType()])
     )
-    with pytest.raises(ValueError, match="bind then"):
+    with raises(ValueError, contains="bind then"):
         schedule(p, r, s, schedule_plan=plan, source_identity=SOURCE)
 
 
@@ -158,9 +160,9 @@ def test_source_entry_supplies_original_identity_and_preserves_source_custody(tm
     assert result.compiled.realization["schedule_ir"]["source_identity"] == ir_digest(module)
     result.revalidate()
     module.attributes["changed"] = StringAttr("different-original-source")
-    with pytest.raises(ValueError, match="source"):
+    with raises(ValueError, contains="source"):
         result.revalidate()
-    with pytest.raises(ValueError, match="binding"):
+    with raises(ValueError, contains="binding"):
         compile_source(model, module, op, schedule_plan=plan)
 
 

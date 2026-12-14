@@ -4,6 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_convolution_load_issue import law as load_law
 from test_counted_convolution import Integers
 
@@ -129,14 +131,14 @@ def test_composed_epoch_counts_all_first_bias_loads_and_retains_sync_guard():
     p = CountedConvolutionPlan(Window2D((1, 2, 4, 3), (1, 1)), 9, 4, 4, 4, 3, 32, 12, 0, 8, 0, True)
     tiles = tuple(ConvolutionOutputTile(n, min(4, 9-n), i*4) for i, n in enumerate(range(0, 9, 4)))
     seen = []
-    with pytest.raises(ValueError, match='logical epoch budget'):
+    with raises(ValueError, contains="logical epoch budget"):
         emit_convolution_load_issue_column_block(p, Integers(), lambda *a: seen.append(a), lambda *a: None,
             output_row=0, rows=4, output_tiles=tiles, law=law(), issue_law=replace(load_law(), load_issue_budget=7))
-    with pytest.raises(ValueError, match='complete source dependencies'):
+    with raises(ValueError, contains="complete source dependencies"):
         emit_convolution_load_issue_column_block(p, Integers(), lambda *a: seen.append(a), lambda *a: None,
             output_row=0, rows=4, output_tiles=tiles, law=law(),
             issue_law=replace(load_law(), complete_device_drain=False))
-    with pytest.raises(ValueError, match='synchronous realization'):
+    with raises(ValueError, contains="synchronous realization"):
         emit_convolution_column_block(p, Integers(), lambda *a: seen.append(a), output_row=0, rows=4,
             output_tiles=tiles, law=law(), synchronous_completion=False)
     assert seen == []

@@ -4,7 +4,7 @@ import copy
 import hashlib
 import json
 
-import pytest
+from tests.assertions import raises
 import yaml
 
 from merlin.compiler.target.systolic.dense.contracts import DENSE_FIELDS, DENSE_POINTER_FIELDS, dense_contract_draft
@@ -49,7 +49,7 @@ def test_completed_draft_uses_same_resolver_without_creating_review_marker(tmp_p
     assert result["dense"]["resolved"] and not result["dense"]["family_semantic_mismatches"]
     path = tmp_path / "authored-draft.yaml"
     path.write_bytes(payload)
-    with pytest.raises(ValueError, match="reviewed"):
+    with raises(ValueError, contains="reviewed"):
         read_scheduling_contracts(selected.facts_path, path, target="neutral")
     # Explicit author assertion only; this marker is not a signed review or native grade.
     draft["status"] = "reviewed"
@@ -89,7 +89,7 @@ def test_changed_facts_pin_is_not_repaired_and_different_isa_is_not_overwritten(
     changed = selected.facts_bytes + b'\n'
     result = inspect_scheduling_draft(changed, encoded(document), target="neutral", require_dense=True)
     assert result["status"] == "incomplete" and "pin" in result["isa"]["reason"]
-    with pytest.raises(ValueError, match="replace"):
+    with raises(ValueError, contains="replace"):
         scheduling_spec_draft(document, target="neutral", isa={"different": True})
     assert result["facts_sha256"] == hashlib.sha256(changed).hexdigest()
 

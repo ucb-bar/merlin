@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_segmented_pipeline import chosen, inputs
 
@@ -103,7 +105,7 @@ def test_old_law_same_window_alias_and_unqualified_effects_refuse():
     actual, _ = propose_dense_readout_overlap(
         original.kernel, ADAPTER, s, group_path=("outer_m", "outer_n"), accumulator_rows=b.m * b.n * p.tile_m
     )
-    with pytest.raises(ValueError, match="separate completion epoch"):
+    with raises(ValueError, contains="separate completion epoch"):
         _verify_dense_epochs(
             actual,
             p,
@@ -130,7 +132,7 @@ def test_old_law_same_window_alias_and_unqualified_effects_refuse():
                 out.append(call)
         return tuple(out)
 
-    with pytest.raises(ValueError, match="overlapping in-flight"):
+    with raises(ValueError, contains="overlapping in-flight"):
         _verify_dense_epochs(
             replace(actual, body=corrupt(actual.body)),
             p,
@@ -153,7 +155,7 @@ def test_old_law_same_window_alias_and_unqualified_effects_refuse():
             op = replace(op, accumulator_row=op.accumulator_row + (-rows))
         return ADAPTER.encode(op)
 
-    with pytest.raises(ValueError, match="roundtrip"):
+    with raises(ValueError, contains="roundtrip"):
         propose_dense_readout_overlap(
             original.kernel,
             replace(ADAPTER, encode=encode),
@@ -161,7 +163,7 @@ def test_old_law_same_window_alias_and_unqualified_effects_refuse():
             group_path=("outer_m", "outer_n"),
             accumulator_rows=rows,
         )
-    with pytest.raises(ValueError, match="two aligned"):
+    with raises(ValueError, contains="two aligned"):
         propose_dense_readout_overlap(
             original.kernel,
             ADAPTER,
@@ -169,7 +171,7 @@ def test_old_law_same_window_alias_and_unqualified_effects_refuse():
             group_path=("outer_m", "outer_n"),
             accumulator_rows=rows,
         )
-    with pytest.raises(ValueError, match="separate snapshot"):
+    with raises(ValueError, contains="separate snapshot"):
         schedule_dense_readout_overlap(
             original, p, b, r, s, ADAPTER, replace(capability, pending_readouts=3), group_path=("outer_m", "outer_n")
         )
@@ -217,7 +219,7 @@ def test_exact_checking_projection_rejects_changed_data_windows_and_unknown_expr
             for s in body
         )
 
-    with pytest.raises(ValueError, match="all actual commands"):
+    with raises(ValueError, contains="all actual commands"):
         projection.checking_kernel(replace(actual, body=corrupt(actual.body)), ADAPTER, storage)
 
     def bad_window(body):
@@ -232,12 +234,12 @@ def test_exact_checking_projection_rejects_changed_data_windows_and_unknown_expr
 
     escaped = replace(original.kernel, body=bad_window(original.kernel.body))
     escaped_actual, _ = propose_dense_readout_overlap(escaped, ADAPTER, storage, group_path=path, accumulator_rows=rows)
-    with pytest.raises(ValueError, match="escapes one injectively"):
+    with raises(ValueError, contains="escapes one injectively"):
         DenseReadoutCheckingProjection(escaped, path, rows).checking_kernel(escaped_actual, ADAPTER, storage)
-    with pytest.raises(ValueError, match="unknown original ACC"):
+    with raises(ValueError, contains="unknown original ACC"):
         _affine_window_bounds(object(), {})
     # An arbitrary callable cannot furnish a replacement source kernel.
-    with pytest.raises(ValueError, match="exact typed transformation"):
+    with raises(ValueError, contains="exact typed transformation"):
         _verify_dense_epochs(
             actual,
             p,
@@ -321,7 +323,7 @@ def test_wide_readout_owner_checks_every_actual_band_and_preserves_full_boundary
     assert result.realization["original_boundary"]["output_readout_identity"] is None
     result.materialize_scf().verify()
     result.revalidate()
-    with pytest.raises(ValueError, match="original checked panel"):
+    with raises(ValueError, contains="original checked panel"):
         admit_panel_tile_loads(paired, proposal, p, b, r, s, ADAPTER, project=project, encode_band=band)
 
     def wrong_pitch(call):
@@ -332,7 +334,7 @@ def test_wide_readout_owner_checks_every_actual_band_and_preserves_full_boundary
             else replace(mapping, law=replace(mapping.law, source_pitch_bytes=mapping.law.source_pitch_bytes + 1))
         )
 
-    with pytest.raises(ValueError, match="source layout"):
+    with raises(ValueError, contains="source layout"):
         admit_readout_overlap_tile_loads(paired, proposal, p, b, r, s, ADAPTER, project=wrong_pitch, encode_band=band)
 
     def wrong_band(call, mapping):

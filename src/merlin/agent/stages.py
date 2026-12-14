@@ -73,9 +73,8 @@ from merlin.agent import prompts
 from merlin.agent.architect import Architect, RunError, hidden_paths, resolve_grant
 from merlin.agent.codex.transcript import clip, write_json
 from merlin.agent.config import (
-    BoundInput,
-    _STAGE,
     FEEDBACK_LEVELS,
+    BoundInput,
     Budget,
     ConfigError,
     GradeTier,
@@ -83,6 +82,7 @@ from merlin.agent.config import (
     RunConfig,
     Seed,
     _objective,
+    _stage_name,
     read_settings,
     settings_digest,
 )
@@ -192,7 +192,7 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
     unknown = set(data) - set(FIELDS)
     if unknown:
         raise ConfigError(f"{where}: unknown fields {', '.join(sorted(unknown))}; known: {', '.join(FIELDS)}")
-    if not _STAGE.fullmatch(name) or name.startswith("version-"):
+    if not _stage_name(name) or name.startswith("version-"):
         raise ConfigError(f"{where}: name must be a plain tag name (letters, digits, '.', '_', '-') not starting "
                           "with version-")  # fmt: skip
     tiers = _names(data.get("tiers"), f"{where}: tiers")

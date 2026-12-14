@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-import pytest
+from tests.assertions import raises
 
 from merlin.common.digest import canonical_sha256
 from merlin.testgen.workload.study_performance import performance_gate
@@ -72,7 +72,7 @@ def test_holdout_cannot_enter_development_selection():
     assert gate["holdout"]["timings"]["rtl"]["hidden"]["best_checked"] == ["retain"]
     overlap = deepcopy(holdout_panel)
     overlap["performance_candidates"]["hidden"]["shape_mkn"] = [4, 4, 4]
-    with pytest.raises(ValueError, match="overlaps"):
+    with raises(ValueError, contains="overlaps"):
         performance_gate(panel, receipt, engine="approx", baseline="stream",
                          holdout={"panel": overlap, "receipt": archived})
 
@@ -81,13 +81,13 @@ def test_schedule_receipt_requires_exact_panel_and_unique_timing():
     panel = _panel({"at": [4, 4, 4]})
     row = _case("at", [4, 4, 4], 50, 48)
     receipt = _receipt(panel, row)
-    with pytest.raises(ValueError, match="exact study panel"):
+    with raises(ValueError, contains="exact study panel"):
         performance_gate({**panel, "facts_sha256": "changed"}, receipt, engine="approx", baseline="stream")
     row["arms"]["stream"]["runs"].append({"engine": "approx", "passed": True, "timed_cycles": 40})
-    with pytest.raises(ValueError, match="duplicate"):
+    with raises(ValueError, contains="duplicate"):
         performance_gate(panel, receipt, engine="approx", baseline="stream")
     row["arms"]["stream"]["runs"].pop()
     row["arms"]["stream"]["runs"][0]["engine_build"] = {"sha256": {"simulator": "old"}}
     row["arms"]["retain"]["runs"][0]["engine_build"] = {"sha256": {"simulator": "new"}}
-    with pytest.raises(ValueError, match="mix builds"):
+    with raises(ValueError, contains="mix builds"):
         performance_gate(panel, receipt, engine="approx", baseline="stream")

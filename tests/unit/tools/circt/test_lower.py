@@ -1,4 +1,4 @@
-import pytest
+from tests.assertions import raises
 
 from merlin.tools.circt.lower import ClosureError, closure
 
@@ -27,7 +27,7 @@ def test_closure_keeps_only_instantiated_modules():
 
 
 def test_closure_refuses_unknown_top_and_undefined_instances():
-    with pytest.raises(ClosureError, match="top module"):
+    with raises(ClosureError, contains="top module"):
         closure(TEXT, "Absent")
-    with pytest.raises(ClosureError, match="Missing"):
+    with raises(ClosureError, contains="Missing"):
         closure(TEXT, "Other")

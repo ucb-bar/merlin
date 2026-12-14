@@ -1,13 +1,14 @@
 """Import a bound, straight-line Merlin interface function into the generated tile dialect."""
 
 from io import StringIO
-import re
 
 from xdsl.context import Context
 from xdsl.dialects import builtin, func
 from xdsl.parser import Parser
 from xdsl.printer import Printer
 from xdsl.rewriter import Rewriter
+
+from merlin.common.digest import is_sha256
 
 TILE = "merlin_iface.tile"
 DISPATCH = "merlin_iface.dispatch"
@@ -61,7 +62,7 @@ def _check_residency(module, operations, mappings, target, resident_weights, see
         key = row["id"].data
         producer, consumer = (row[field].value.data for field in ("producer", "consumer"))
         mapping = row["mapping"].data
-        if (not re.fullmatch(r"[0-9a-f]{64}", key) or key in seen or row["unit"].data != target
+        if (not is_sha256(key) or key in seen or row["unit"].data != target
                 or not 0 <= producer < consumer < len(operations)
                 or mappings[producer] != mapping or mappings[consumer] != mapping):
             raise ValueError("tile reuse does not identify a supported residency edge")

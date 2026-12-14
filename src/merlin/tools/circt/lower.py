@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,9 +20,6 @@ from merlin.infra.toolchains import resolve
 
 FIRTOOL_ARGS = ("--ir-hw", "--mlir-print-debuginfo", "--disable-annotation-unknown")
 GENERIC_ARGS = ("--mlir-print-op-generic", "--mlir-print-debuginfo", "--mlir-print-local-scope")
-
-_SYM_NAME = re.compile(r'\bsym_name = "((?:[^"\\]|\\.)*)"')
-_MODULE_REF = re.compile(r'\bmoduleName = @(?:"((?:[^"\\]|\\.)*)"|([\w$.\-]+))')
 
 
 class ClosureError(ValueError):
@@ -92,15 +88,39 @@ def _top_level_ops(text: str) -> list[list[str]]:
     return ops
 
 
+def _attribute_values(line, name, kind):
+    """Read the named attribute's token, ignoring strings and comments."""
+    from xdsl.utils.lexer import Input, Span
+    from xdsl.utils.mlir_lexer import MLIRLexer, MLIRTokenKind, StringLiteral
+
+    if name not in line:
+        return
+    lexer = MLIRLexer(Input(line, "<CIRCT HW>"))
+    token = lexer.lex()
+    while token.kind != MLIRTokenKind.EOF:
+        if token.kind == MLIRTokenKind.BARE_IDENT and token.text == name:
+            token = lexer.lex()
+            if token.kind == MLIRTokenKind.EQUAL:
+                token = lexer.lex()
+                if token.kind == kind:
+                    span = token.span
+                    if kind == MLIRTokenKind.AT_IDENT:
+                        span = Span(span.start + 1, span.end, span.input)
+                    yield StringLiteral.from_span(span).string_contents if span.text.startswith('"') else span.text
+        token = lexer.lex()
+
+
 def closure(text: str, top: str) -> tuple[str, list[str]]:
     """Return the generic text holding ``top`` and every module it transitively instantiates."""
+    from xdsl.utils.mlir_lexer import MLIRTokenKind
+
     defined: dict[str, list[str]] = {}
     for op in _top_level_ops(text):
         if op[0].startswith(('  "hw.module"', '  "hw.module.extern"')):
-            name = _SYM_NAME.search(op[-1])
+            name = next(_attribute_values(op[-1], "sym_name", MLIRTokenKind.STRING_LIT), None)
             if name is None:
                 raise ClosureError(f"module without a readable sym_name: {op[0][:80]}")
-            defined[name.group(1)] = op
+            defined[name] = op
     if top not in defined:
         raise ClosureError(f"top module {top!r} is not among {len(defined)} defined modules")
     order, seen, stack = [], set(), [top]
@@ -112,7 +132,9 @@ def closure(text: str, top: str) -> tuple[str, list[str]]:
             raise ClosureError(f"module {name!r} is instantiated but not defined")
         seen.add(name)
         order.append(name)
-        refs = {q or b for line in defined[name] for q, b in _MODULE_REF.findall(line)}
+        instances = (line for line in defined[name] if line.lstrip().startswith('"hw.instance"')
+                     or ' = "hw.instance"' in line)
+        refs = {ref for line in instances for ref in _attribute_values(line, "moduleName", MLIRTokenKind.AT_IDENT)}
         stack.extend(sorted(refs - seen, reverse=True))
     kept = [line for name in defined if name in seen for line in defined[name]]
     return '"builtin.module"() ({\n' + "\n".join(kept) + "\n}) : () -> ()\n", order

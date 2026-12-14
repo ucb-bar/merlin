@@ -5,7 +5,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from conftest import FIXTURES
+
+from tests.assertions import raises
+from tests.unit.compiler.frontend.conftest import FIXTURES
 from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, StringAttr
 from xdsl.dialects.func import FuncOp, ReturnOp
 from xdsl.ir import Block, Region
@@ -38,7 +40,7 @@ def test_fixture_bundles_are_admitted_with_bound_arguments(fmt):
 def test_changed_file_is_refused(bundle_copy):
     root, _ = bundle_copy("fp32")
     np.savez(root / "programs" / "forward" / "outputs.npz", out0=np.zeros((1, 2), np.float32))
-    with pytest.raises(BundleError, match="outputs.npz differs from its recorded sha256"):
+    with raises(BundleError, contains="outputs.npz differs from its recorded sha256"):
         open_bundle(root)
 
 
@@ -47,7 +49,7 @@ def test_declared_argument_must_match_stored_tensor(bundle_copy):
     manifest = json.loads((root / "bundle.json").read_text())
     manifest["programs"][0]["arguments"][0]["shape"] = [9]
     (root / "bundle.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="argument 0"):
+    with raises(BundleError, contains="argument 0"):
         open_bundle(root)
 
 
@@ -109,7 +111,7 @@ def test_malformed_program_fields_are_refused_on_one_line(annotated_bundle, edit
     root, _, manifest = annotated_bundle
     edit(manifest["programs"][0])
     (root / "bundle.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match=reason) as refusal:
+    with raises(BundleError, contains=reason) as refusal:
         open_bundle(root)
     assert len(str(refusal.value).splitlines()) == 1
 
@@ -121,14 +123,14 @@ def test_swapped_lifted_arguments_are_refused(annotated_bundle, strip_names):
     (program,) = bundle.programs
     left, right, *_ = (a for a in program.arguments if a.kind == "buffer")
     assert (left.tensor.dtype, left.tensor.shape) == (right.tensor.dtype, right.tensor.shape)
-    reason = f"argument {left.index} .* identity differs from the function signature"
+    reason = (f"argument {left.index} ", " identity differs from the function signature")
 
     order = list(range(len(program.arguments)))
     order[left.index], order[right.index] = right.index, left.index
     if not strip_names:
         prepare(bundle)
         arguments = tuple(replace(program.arguments[j], index=i) for i, j in enumerate(order))
-        with pytest.raises(FrontendRefusal, match=reason):
+        with raises(FrontendRefusal, contains=reason):
             prepare(replace(bundle, programs=(replace(program, arguments=arguments),)))
 
     rows = manifest["programs"][0]["arguments"]
@@ -137,8 +139,8 @@ def test_swapped_lifted_arguments_are_refused(annotated_bundle, strip_names):
     if strip_names:
         rewrite("model.mlir", lambda text: ir.print_generic(
             _annotate(ir.parse(text), rows, ("kind", "target"))))
-        reason = "argument .* identity differs from the function signature"
-    with pytest.raises(BundleError, match=reason):
+        reason = ("argument ", " identity differs from the function signature")
+    with raises(BundleError, contains=reason):
         open_bundle(root)
 
 
@@ -150,7 +152,7 @@ def test_redirected_annotated_argument_source_is_refused(annotated_bundle):
     row["source"] = f"../{source}"
     record["files"][row["source"]] = record["files"][source]
     (root / "bundle.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="argument .* source .* is not a program-local"):
+    with raises(BundleError, contains=('argument', 'source', 'is not a program-local')):
         open_bundle(root)
 
 
@@ -158,13 +160,13 @@ def test_invalid_manifest_fields_are_refused(bundle_copy):
     root, _ = bundle_copy("fp32")
     manifest = json.loads((root / "bundle.json").read_text())
     (root / "bundle.json").write_text(json.dumps({**manifest, "schema": "m2m.unknown"}))
-    with pytest.raises(BundleError, match="schema"):
+    with raises(BundleError, contains="schema"):
         open_bundle(root)
     manifest["programs"][0]["entry"] = "missing"
     (root / "bundle.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="expected one definition of @missing"):
+    with raises(BundleError, contains="expected one definition of @missing"):
         open_bundle(root)
     manifest["programs"][0]["dir"] = "../elsewhere"
     (root / "bundle.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="leaves the bundle"):
+    with raises(BundleError, contains="leaves the bundle"):
         open_bundle(root)

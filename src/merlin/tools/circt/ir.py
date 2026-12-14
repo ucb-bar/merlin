@@ -6,13 +6,21 @@ Generic parsing with xDSL follows merlin@2451b813:src/merlin/target/rtl/hw/graph
 from __future__ import annotations
 
 import io
-import re
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
 from xdsl.context import Context
-from xdsl.dialects.builtin import CallSiteLoc, FileLineColLoc, FusedLoc, IntegerAttr, IntegerType, NameLoc
+from xdsl.dialects.builtin import (
+    CallSiteLoc,
+    FileLineColLoc,
+    FusedLoc,
+    IntegerAttr,
+    IntegerType,
+    NameLoc,
+    Signedness,
+)
+from xdsl.dialects.hw import ArrayType, Direction, ModuleType
 from xdsl.ir import Attribute, BlockArgument, Operation, OpResult, SSAValue
 from xdsl.parser import Parser
 from xdsl.printer import Printer
@@ -40,20 +48,16 @@ def int_attr(op: Operation, key: str) -> int | None:
     return value.value.data if isinstance(value, IntegerAttr) else None
 
 
-_ARRAY = re.compile(r"^!hw\.array<(\d+)x(.+)>$")
-
-
-def type_bits(type_: Attribute) -> int | None:
+def type_bits(type_: Attribute | str) -> int | None:
     """Bit width of an integer or (nested) hw.array type."""
+    if isinstance(type_, str):
+        context = Context(allow_unregistered=True)
+        context.load_attr_or_type(ArrayType)
+        type_ = Parser(context, type_).parse_type()
     if isinstance(type_, IntegerType):
         return type_.width.data
-    text = str(type_)
-    if text.startswith("i") and text[1:].isdigit():
-        return int(text[1:])
-    match = _ARRAY.match(text)
-    if match:
-        inner = type_bits(match.group(2))
-        return None if inner is None else int(match.group(1)) * inner
+    if isinstance(type_, ArrayType) and (width := type_bits(type_.element_type)) is not None:
+        return len(type_) * width
     return None
 
 
@@ -74,35 +78,13 @@ def source_refs(loc: Attribute | None) -> tuple[SourceRef, ...]:
     return ()
 
 
-def _split_top(text: str) -> list[str]:
-    """Split on commas that are not nested in <>, (), [] or {}."""
-    parts, depth, start = [], 0, 0
-    for i, c in enumerate(text):
-        if c in "<([{":
-            depth += 1
-        elif c in ">)]}":
-            depth -= 1
-        elif c == "," and depth == 0:
-            parts.append(text[start:i])
-            start = i + 1
-    if text[start:].strip():
-        parts.append(text[start:])
-    return [p.strip() for p in parts]
-
-
-_PORT = re.compile(r"^(input|output|inout) (\S+) : (.+)$")
-
-
 @dataclass(frozen=True)
 class Port:
     name: str
     direction: str
     type: str
     rtl: tuple[SourceRef, ...]
-
-    @property
-    def width(self) -> int | None:
-        return int(self.type[1:]) if re.fullmatch(r"i\d+", self.type) else None
+    width: int | None = None
 
 
 @dataclass(frozen=True)
@@ -122,20 +104,22 @@ class Module:
 
     @cached_property
     def ports(self) -> tuple[Port, ...]:
-        signature = str(attr(self.op, "module_type"))
-        inner = signature[signature.index("<") + 1 : signature.rindex(">")]
+        signature = attr(self.op, "module_type")
         args = list(self.op.regions[0].block.args) if self.op.regions and self.op.regions[0].blocks else []
         out_locs = list(attr(self.op, "result_locs").data) if attr(self.op, "result_locs") else []
         ports, n_in, n_out = [], 0, 0
-        for entry in _split_top(inner):
-            direction, name, type_ = _PORT.match(entry).groups()
-            if direction == "output":
+        for port in signature.ports:
+            direction = port.dir.data
+            if direction == Direction.OUTPUT:
                 rtl = source_refs(out_locs[n_out]) if n_out < len(out_locs) else ()
                 n_out += 1
             else:
                 rtl = source_refs(args[n_in].location) if n_in < len(args) else ()
                 n_in += 1
-            ports.append(Port(name.strip('"'), direction, type_, rtl))
+            type_ = port.type
+            width = (type_.width.data if isinstance(type_, IntegerType)
+                     and type_.signedness.data == Signedness.SIGNLESS else None)
+            ports.append(Port(port.port_name.data, direction.name.lower(), str(port.type), rtl, width))
         return tuple(ports)
 
     @cached_property
@@ -196,7 +180,10 @@ class Design:
     @classmethod
     def load(cls, path: Path, top: str) -> Design:
         text = _drop_hw_parameters(Path(path).read_text())
-        root = Parser(Context(allow_unregistered=True), text, str(path)).parse_module()
+        context = Context(allow_unregistered=True)
+        context.load_attr_or_type(ModuleType)
+        context.load_attr_or_type(ArrayType)
+        root = Parser(context, text, str(path)).parse_module()
         modules = {}
         for op in root.walk():
             if op_name(op) in ("hw.module", "hw.module.extern"):

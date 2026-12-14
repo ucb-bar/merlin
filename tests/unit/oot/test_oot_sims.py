@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.common import cache
 from merlin.oot import cli, engines
 from merlin.oot.engines import base, declarations
@@ -103,7 +105,7 @@ def test_a_matching_build_is_pinned(tmp_path, monkeypatch):
 def test_a_different_binary_is_a_grader_error_unless_unpinned(tmp_path, monkeypatch):
     sims, binary, _, _ = _setup(tmp_path, monkeypatch)
     binary.write_bytes(b"simulator v2, rebuilt with other settings")
-    with pytest.raises(declarations.PinMismatch, match="binary sim: .* has sha256"):
+    with raises(declarations.PinMismatch, contains=('binary sim:', 'has sha256')):
         declarations.check(_engine(sims), None)
     assert issubclass(declarations.PinMismatch, engines.ToolsMissing)  # so --verdict exits 2
     record = declarations.check(_engine(sims), None, unpinned=True)
@@ -205,12 +207,12 @@ def test_a_level_falls_back_in_order_and_never_across_levels(tmp_path, monkeypat
     unpinned = declarations.choose("t", fidelity="cycle-accurate", sims=sims, unpinned=True)
     assert unpinned.engine.name == "fake-stale" and unpinned.engine_build["unpinned"]  # available is enough
     binary.unlink()
-    with pytest.raises(engines.ToolsMissing, match="no usable cycle-accurate simulator for t") as caught:
+    with raises(engines.ToolsMissing, contains="no usable cycle-accurate simulator for t") as caught:
         declarations.choose("t", fidelity="cycle-accurate", sims=sims)
     assert all(name in str(caught.value) for name in ("fake-absent", "fake-null", "fake-stale", "fake-a"))
-    with pytest.raises(engines.ToolsMissing, match="no cycle-approx simulator declared"):
+    with raises(engines.ToolsMissing, contains="no cycle-approx simulator declared"):
         declarations.choose("t", fidelity="cycle-approx", sims=sims)  # never another level
-    with pytest.raises(engines.ToolsMissing, match="declares simulators for t, not u"):
+    with raises(engines.ToolsMissing, contains="declares simulators for t, not u"):
         declarations.choose("u", fidelity="cycle-accurate", sims=sims)
 
 
@@ -220,13 +222,13 @@ def test_a_named_engine_has_no_fallback(tmp_path, monkeypatch):
            _option("fake-a"))  # fmt: skip
     choice = declarations.choose("t", engine="fake-a", sims=sims)
     assert choice.choice == {"by": "engine", "preferred": "fake-a", "rank": 2, "skipped": []}
-    with pytest.raises(engines.ToolsMissing, match="no fake-absent"):
+    with raises(engines.ToolsMissing, contains="no fake-absent"):
         declarations.choose("t", engine="fake-absent", sims=sims)
     with pytest.raises(declarations.PinMismatch):
         declarations.choose("t", engine="fake-stale", sims=sims)
-    with pytest.raises(engines.ToolsMissing, match="no simulator 'nope' declared"):
+    with raises(engines.ToolsMissing, contains="no simulator 'nope' declared"):
         declarations.choose("t", engine="nope", sims=sims)
-    with pytest.raises(ValueError, match="not both or neither"):
+    with raises(ValueError, contains="not both or neither"):
         declarations.choose("t", engine="fake-a", fidelity="cycle-accurate", sims=sims)
 
 
@@ -234,12 +236,12 @@ def test_a_level_file_is_checked(tmp_path):
     sims = tmp_path / "sims"
     _level(sims, "functional", _option("same"))
     _level(sims, "cycle-approx", _option("same"))
-    with pytest.raises(ValueError, match="appears twice"):
+    with raises(ValueError, contains="appears twice"):
         declarations.levels(sims)
     (sims / "cycle-approx.json").rename(sims / "fast.json")
     assert [lv.fidelity for lv in declarations.levels(sims)] == ["functional"]  # only the four level names count
     (sims / "functional.json").write_text(json.dumps({"schema": declarations.SCHEMA, "fidelity": "rtl"}))
-    with pytest.raises(ValueError, match="must be one of"):
+    with raises(ValueError, contains="must be one of"):
         declarations.levels(sims)
 
 
@@ -338,14 +340,14 @@ def test_gsim_finds_its_emulator_and_honours_its_receipt(tmp_path, monkeypatch):
     monkeypatch.delenv("MERLIN_TESTCHIP_GSIM", raising=False)
     monkeypatch.delenv("MERLIN_GSIM_EMU_TESTCHIP", raising=False)
     monkeypatch.setenv(gsim.REQUIRE_RECEIPT, "0")
-    with pytest.raises(engines.ToolsMissing, match=r"\$MERLIN_TESTCHIP_GSIM is not set"):
+    with raises(engines.ToolsMissing, contains="$MERLIN_TESTCHIP_GSIM is not set"):
         engine.command(None, Path("a.elf"))
     emulator = tmp_path / "emulator"
     emulator.write_bytes(b"model")
     monkeypatch.setenv("MERLIN_GSIM_EMU_TESTCHIP", str(emulator))  # the second place
     assert engine.command(None, Path("a.elf")) == [str(emulator), "a.elf", "+loadmem=a.elf", "+max-cycles=200000000"]
     monkeypatch.setenv(gsim.REQUIRE_RECEIPT, "1")
-    with pytest.raises(engines.ToolsMissing, match="no build_receipt.json"):
+    with raises(engines.ToolsMissing, contains="no build_receipt.json"):
         engine.binaries(None)
     receipt = {"artifacts": {"binary": {"sha256": hashlib.sha256(b"model").hexdigest()},
                              "firrtl": {"sha256": "f" * 64}}, "schema_version": "merlin.gsim-model-build.v3",
@@ -355,7 +357,7 @@ def test_gsim_finds_its_emulator_and_honours_its_receipt(tmp_path, monkeypatch):
     observed = engine.observed_build(None)
     assert observed["firrtl_sha256"] == "f" * 64 and observed["emitter_flags"] == ["--dynamic-clocks"]
     emulator.write_bytes(b"another model")
-    with pytest.raises(engines.ToolsMissing, match="describes another binary"):
+    with raises(engines.ToolsMissing, contains="describes another binary"):
         engine.binaries(None)
 
 
@@ -439,7 +441,7 @@ def test_run_limits_are_declared_per_option_checked_and_held_host_wide(tmp_path,
     assert "runs: at most 2 at once on this host, 3 CPU slot(s) each" in capsys.readouterr().out
     for bad in ({"concurrency": 0}, {"cpus": "2"}, {"concurrency": 1.5}, {"cpus": True}):
         _level(sims, "cycle-accurate", _option("fake-a", run=bad))
-        with pytest.raises(ValueError, match="must be a positive integer"):
+        with raises(ValueError, contains="must be a positive integer"):
             declarations.levels(sims)
         assert cli.main(["sims", "--sims", str(sims), "--check"]) == 1
     assert "run.cpus must be a positive integer" in capsys.readouterr().err

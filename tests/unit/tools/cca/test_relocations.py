@@ -7,6 +7,8 @@ of each format. Linking real objects is checked in tests/integration/tools/cca/t
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.tools.cca import objects
 from merlin.tools.cca.lifting import LiftError, load_elf
 from merlin.tools.cca.riscv import Machine, decode, expand_compressed, sext
@@ -40,5 +42,5 @@ def test_a_file_that_is_neither_an_executable_nor_a_risc_v_object_is_refused(tmp
     elf[:6] = b"\x7fELF\x02\x01"
     elf[16:20] = (1).to_bytes(2, "little") + (62).to_bytes(2, "little")  # ET_REL, x86-64
     (tmp_path / "x86.o").write_bytes(bytes(elf))
-    with pytest.raises(LiftError, match="machine 62 is not RISC-V"):
+    with raises(LiftError, contains="machine 62 is not RISC-V"):
         load_elf(tmp_path / "x86.o")

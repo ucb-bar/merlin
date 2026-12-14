@@ -3,8 +3,8 @@
 import json
 
 import numpy as np
-import pytest
-from conftest import FIXTURES
+from tests.assertions import raises
+from tests.unit.compiler.frontend.conftest import FIXTURES
 
 from merlin.compiler.frontend import BundleError, open_bundle, prepare
 from merlin.compiler.frontend.inspect import inspect_bundle
@@ -32,11 +32,11 @@ def test_mistyped_binding_is_refused(tmp_path):
     manifest = json.loads((tmp_path / "s" / "bundle.json").read_text())
     manifest["bindings"].append({"from": {"program": "step", "result": 0}, "to": {"program": "encode", "input": 0}})
     (tmp_path / "s" / "bundle.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="reads a later program"):
+    with raises(BundleError, contains="reads a later program"):
         open_bundle(tmp_path / "s")
     manifest["bindings"][-1] = {"from": {"program": "encode", "result": 3}, "to": {"program": "head", "input": 0}}
     (tmp_path / "s" / "bundle.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="missing result or input"):
+    with raises(BundleError, contains="missing result or input"):
         open_bundle(tmp_path / "s")
 
 

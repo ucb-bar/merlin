@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.target.systolic.convolution.input_rows import plan_convolution_resident_panel
 from merlin.compiler.schedule.blocks import Geometry
 from merlin.compiler.target.systolic.convolution.output_groups import plan_convolution_output_group
@@ -28,11 +30,11 @@ def test_every_spatial_and_column_tail_retains_distinct_bounded_live_rows(ci, co
     assert plan_convolution_output_group(panel, pixels, max_row_blocks=1).row_blocks == 1
     for changes in ({"row_blocks": 0}, {"row_blocks": True},
                     {"row_blocks": panel.accumulator_capacity_rows // panel.accumulator_rows + 1}):
-        with pytest.raises(ValueError, match="live spatial/output group"):
+        with raises(ValueError, contains="live spatial/output group"):
             replace(group, **changes)
-    with pytest.raises(ValueError, match="spatial tile"):
+    with raises(ValueError, contains="spatial tile"):
         group.lhs_row(group.row_blocks)
-    with pytest.raises(ValueError, match="column tile"):
+    with raises(ValueError, contains="column tile"):
         group.accumulator_row(0, panel.column_blocks)
 
 
@@ -40,5 +42,5 @@ def test_every_spatial_and_column_tail_retains_distinct_bounded_live_rows(ci, co
 def test_unknown_or_overflowing_extent_and_expansion_bound_refuse(pixels, maximum):
     panel = plan_convolution_resident_panel((1, 1, 16, 16), Geometry(16, 128, 64, 64, True, {}),
                                              private_rows_owned=True)
-    with pytest.raises(ValueError, match="bounded spatial"):
+    with raises(ValueError, contains="bounded spatial"):
         plan_convolution_output_group(panel, pixels, max_row_blocks=maximum)

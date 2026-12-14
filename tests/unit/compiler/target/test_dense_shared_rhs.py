@@ -4,6 +4,8 @@
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, encode, project
 
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
@@ -290,9 +292,9 @@ def test_plan_context_and_output_roster_cannot_be_dropped():
     model = fixture()
     result = schedule(model)
     text = result.plan_text.replace("a" * 64, "b" * 64)
-    with pytest.raises(ValueError, match="binding"):
+    with raises(ValueError, contains="binding"):
         schedule(model, schedule_plan=parse_dense_schedule_plan(text))
-    with pytest.raises(ValueError, match="recheck"):
+    with raises(ValueError, contains="recheck"):
         replace(result, kernel=replace(result.kernel, args=result.kernel.args[:-1])).revalidate()
 
 
@@ -315,7 +317,7 @@ def test_capacity_missing_retention_and_unqualified_readout_decline():
     short = tuple(replace(x, rhs=replace(x.rhs, capacity=x.rhs.capacity - 1)) for x in s)
     assert schedule((p, r, short, a, law, encoder, projector, admission, epochs, readouts)) is None
     quantized = fixture(quantized=True)
-    with pytest.raises(ValueError, match="qualification"):
+    with raises(ValueError, contains="qualification"):
         schedule_dense_shared_rhs(
             *quantized[:4],
             encode_member=quantized[5],

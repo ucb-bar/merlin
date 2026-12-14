@@ -2,8 +2,8 @@
 
 import json
 import os
-import re
 from pathlib import Path
+from string import ascii_uppercase
 from unittest.mock import patch
 
 from merlin.agent.config import ConfigError, read_settings, settings_digest
@@ -11,8 +11,8 @@ from merlin.agent.study import load_study
 from merlin.api import load_bundle
 from merlin.common import paths
 from merlin.common.digest import sha256_bytes, sha256_file
+from merlin.common.text import identifier
 from merlin.verification.numerical import load_arguments
-
 
 BUNDLE_VARIABLES = ("MERLIN_BUNDLE_RESNET50", "MERLIN_QUALIFY_BUNDLE")
 FACT_VARIABLES = ("MERLIN_GEMMINI_FACTS", "MERLIN_RTL_FACTS")
@@ -46,7 +46,7 @@ def declared_inputs(study):
     if not isinstance(files, dict):
         raise ValueError("preparation.files must map environment variables to relative filenames")
     names = [roles["development"], roles["qualification"], *files]
-    if (any(not isinstance(k, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in names)
+    if (any(not isinstance(k, str) or not identifier(k, first=ascii_uppercase) for k in names)
             or len(set(names)) != len(names)):
         raise ValueError("preparation roles must name distinct environment variables")
     for filename in files.values():
@@ -267,7 +267,7 @@ def _check_timing_baseline(environment):
 
 def require_timing_baselines(run_config, environment):
     """Refuse a new performance study if its declared fixed comparator is absent."""
-    from merlin.oot.grading import blocks, phase, panel
+    from merlin.oot.grading import blocks, panel, phase
 
     def option(argv, key, default=None):
         return argv[argv.index(key) + 1] if key in argv else default

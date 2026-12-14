@@ -1,5 +1,5 @@
 import numpy as np
-import pytest
+from tests.assertions import raises
 
 from merlin.verification import reference
 
@@ -39,5 +39,5 @@ def test_binary32_fma_rounds_once():
 
 
 def test_unimplemented_f64_fma_is_refused():
-    with pytest.raises(reference.ReferenceError, match="no numpy evaluation for math.fma"):
+    with raises(reference.ReferenceError, contains="no numpy evaluation for math.fma"):
         reference.evaluate(program("f64"), [np.zeros(9)] * 3)

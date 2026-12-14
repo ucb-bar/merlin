@@ -1,4 +1,4 @@
-import pytest
+from tests.assertions import raises
 
 from merlin.runtime.rv64_trace import Command, Pointer, trace_words
 
@@ -19,9 +19,9 @@ def test_raw_rv64_trace_tracks_dma_pointer_and_signed_constant():
     assert trace_words(code, 1, is_command=_gemmini) == [
         Command((2 << 25) | (3 << 12) | 0x7B, Pointer(0), (1 << 64) - 1), None,
     ]
-    with pytest.raises(ValueError, match="pointer"):
+    with raises(ValueError, contains="pointer"):
         trace_words(_code(addi_a3_a0 | (1 << 20), 0x8067), 1, is_command=_gemmini)
-    with pytest.raises(ValueError, match="protected ABI register"):
+    with raises(ValueError, contains="protected ABI register"):
         trace_words(_code(0x00000113, 0x8067), 1, is_command=_gemmini)
-    with pytest.raises(ValueError, match="return precedes"):
+    with raises(ValueError, contains="return precedes"):
         trace_words(_code(0x8067, 0x8067), 1, is_command=_gemmini)

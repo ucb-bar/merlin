@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 
 import pytest
+
+from tests.assertions import raises
 import yaml
 
 from merlin.compiler.hardware.isa import spec as isa_spec
@@ -58,12 +60,12 @@ def test_design_supplies_every_resolved_number(tmp_path):
 
 def test_absent_quantities_and_stale_pins_refuse(tmp_path):
     facts = hardware_facts.load(DESIGN)
-    with pytest.raises(isa_spec.IsaSpecError, match="unresolved fact path"):
+    with raises(isa_spec.IsaSpecError, contains="unresolved fact path"):
         design_scheduling_contracts(DESIGN, write(tmp_path, software(facts, capacity=("origin",))),
                                     target="gemmini")
     stale = software(facts)
     stale["isa"]["facts_sha256"] = "0" * 64
-    with pytest.raises(isa_spec.IsaSpecError, match="pin"):
+    with raises(isa_spec.IsaSpecError, contains="pin"):
         design_scheduling_contracts(DESIGN, write(tmp_path, stale), target="gemmini")
 
 
@@ -74,7 +76,7 @@ def test_rtl_facts_change_the_pinned_document(tmp_path):
     assert facts.bytes != hardware_facts.load(DESIGN).bytes
     selected = design_scheduling_contracts(DESIGN, write(tmp_path, software(facts)), target="gemmini", facts_dir=rtl)
     assert selected.isa.resources[0].capacity == 262144
-    with pytest.raises(isa_spec.IsaSpecError, match="pin"):
+    with raises(isa_spec.IsaSpecError, contains="pin"):
         design_scheduling_contracts(DESIGN, write(tmp_path, software(facts)), target="gemmini")
 
 
@@ -83,5 +85,5 @@ def test_resolution_without_facts_yields_no_numbers(tmp_path):
     declaration = software(facts)["isa"]
     isa_spec.validate_isa_spec(declaration)
     assert isa_spec._resolve(declaration, None, "") is None
-    with pytest.raises(isa_spec.IsaSpecError, match="explicit RTL facts"):
+    with raises(isa_spec.IsaSpecError, contains="explicit RTL facts"):
         isa_spec.resolve_fact_integer(ref("memories", "scratchpad", "bytes"), None, label="capacity")

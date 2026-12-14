@@ -9,7 +9,6 @@ the real toolset, so a tool that a newer Codex adds by default shows up as
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -40,10 +39,14 @@ def observe(session_file: Path, toolset: Toolset) -> dict[str, Any] | None:
             tools = _tool_names(payload.get("tools") or [])
         elif payload.get("type") == "message" and payload.get("role") == "developer" and not skills:
             text = "".join(c.get("text", "") for c in payload.get("content") or [] if isinstance(c, dict))
-            block = re.search(r"<skills_instructions>(.*?)(?:</skills_instructions>|$)", text, re.S)
-            if block and "### Available skills" in block.group(1):
-                listing = block.group(1).split("### Available skills", 1)[1]
-                skills = re.findall(r"^- ([\w:.-]+): ", listing, re.M)
+            _, _, block = text.partition("<skills_instructions>")
+            block = block.partition("</skills_instructions>")[0]
+            _, _, listing = block.partition("### Available skills")
+            for line in listing.splitlines():
+                if line.startswith("- "):
+                    name, separator, _ = line[2:].partition(": ")
+                    if separator and name and all(ch.isalnum() or ch in "_:.-" for ch in name):
+                        skills.append(name)
     if tools is None:
         return None
     off = [SWITCHES[n] for n in SWITCHES if n not in toolset.enable]
@@ -60,5 +63,9 @@ def _tool_names(specs: list[dict[str, Any]], prefix: str = "") -> list[str]:
             continue
         name = prefix + str(spec.get("name") or spec.get("type"))
         names.append(name)
-        names += [f"{name}/{n}" for n in re.findall(r"^### `([^`]+)`", spec.get("description") or "", re.M)]
+        for line in (spec.get("description") or "").splitlines():
+            if line.startswith("### `"):
+                tool, closing, _ = line[5:].partition("`")
+                if closing and tool:
+                    names.append(f"{name}/{tool}")
     return names

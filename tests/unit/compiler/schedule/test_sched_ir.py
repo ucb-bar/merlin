@@ -3,6 +3,8 @@
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.kernel_ir.checks import check_kernel
 from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
 from merlin.compiler.schedule.kernel_ir.ir import (
@@ -141,16 +143,16 @@ def test_selected_c_index_width_bounds_intermediates_without_dynamic_expansion()
     from merlin.compiler.schedule.kernel_ir.ir import IsaError
 
     large = _kernel(extent=1 << 20, chunk=1 << 14)
-    with pytest.raises(IsaError, match="overflow"):
+    with raises(IsaError, contains="overflow"):
         emit_c_function(large, ISET, symbol="wide", index_bits=32)
     assert "for (int64_t i" in emit_c_function(large, ISET, symbol="wide", index_bits=64)
-    with pytest.raises(IsaError, match="loop extent"):
+    with raises(IsaError, contains="loop extent"):
         emit_c_function(_kernel(extent=1 << 31), ISET, symbol="wide", index_bits=32)
-    with pytest.raises(IsaError, match="32 or 64"):
+    with raises(IsaError, contains="32 or 64"):
         emit_c_function(_kernel(), ISET, symbol="wide", index_bits=True)
     i = Var("i")
     unsafe = Kernel("k", (), (loop("i", 2, call("value", n=mul(i, 1 << 31))),))
-    with pytest.raises(IsaError, match="overflow"):
+    with raises(IsaError, contains="overflow"):
         emit_c_function(unsafe, ISET, symbol="wide", index_bits=32)
     # Literal-only select branches also carry the selected width; assigning a
     # 32-bit-overflowed expression to a 64-bit operand would be too late.
@@ -159,7 +161,7 @@ def test_selected_c_index_width_bounds_intermediates_without_dynamic_expansion()
     assert render(add(-(1 << 63)), c=True, index_bits=64) == "INT64_MIN"
     cancelled = add(mul(i, (1 << 31) - 1), mul(i, (1 << 31) - 1), -((1 << 31) - 1))
     kernel = Kernel("k", (), (loop("i", 2, call("value", n=cancelled)),))
-    with pytest.raises(IsaError, match="sum intermediate"):
+    with raises(IsaError, contains="sum intermediate"):
         emit_c_function(kernel, ISET, symbol="wide", index_bits=32)
 
 

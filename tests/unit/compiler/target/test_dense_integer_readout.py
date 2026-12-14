@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import encode, project
 from test_dense_source import compile_source, contraction
 from test_selected_dense_contracts import inputs, schedule
@@ -112,7 +114,7 @@ def test_actual_store_must_reconstruct_readout_identity(tmp_path):
         adapter,
         project=lambda c: replace(actual_project(c), readout=None) if c.instr == "store_i8" else actual_project(c),
     )
-    with pytest.raises(ValueError, match="readout"):
+    with raises(ValueError, contains="readout"):
         schedule(
             model,
             adapter=corrupted,
@@ -124,7 +126,7 @@ def test_actual_store_must_reconstruct_readout_identity(tmp_path):
 @pytest.mark.parametrize("qualification", [None, "", " "])
 def test_readout_declaration_alone_never_qualifies_execution(tmp_path, qualification):
     model = readout_inputs(tmp_path)
-    with pytest.raises(ValueError, match="qualification"):
+    with raises(ValueError, contains="qualification"):
         schedule(model, output_readout=model[0].dense.output_readout, readout_qualification_identity=qualification)
 
 
@@ -142,7 +144,7 @@ def test_readout_declaration_requires_exact_integer_formats_and_effects(tmp_path
         else:
             dense["output_readout"]["instruction"] = "store"
 
-    with pytest.raises(ValueError, match="readout|integer"):
+    with raises(ValueError, alternatives=('readout', 'integer')):
         readout_inputs(tmp_path, mutate=change)
 
 
@@ -158,7 +160,7 @@ def test_compiled_readout_cannot_be_removed_or_replaced_after_checking(tmp_path,
         result = replace(result, output_readout=changed, checked_readout=changed.identity)
     else:
         object.__setattr__(readout, "output_dtype", "i32")
-    with pytest.raises(ValueError, match="readout|checked"):
+    with raises(ValueError, alternatives=('readout', 'checked')):
         result.revalidate()
 
 
@@ -169,7 +171,7 @@ def test_arbitrary_qualification_text_cannot_impersonate_a_different_readout(tmp
     result = schedule(
         model, output_readout=original, readout_qualification_identity=f"original:readout={changed.identity}:reviewed"
     )
-    with pytest.raises(ValueError, match="checked"):
+    with raises(ValueError, contains="checked"):
         replace(result, output_readout=changed, checked_readout=changed.identity).revalidate()
 
 
@@ -187,7 +189,7 @@ def test_original_source_readout_publishes_final_type_and_keeps_contraction(tmp_
 def test_unsupported_original_composition_preserves_dense_only_route(tmp_path, extra_use, altered):
     model = readout_inputs(tmp_path)
     module, dense, output = readout_source((5, 14, 13), model[0].dense.dtypes, extra_use=extra_use, altered=altered)
-    with pytest.raises(DenseSourceUnavailable, match="consumer|differs"):
+    with raises(DenseSourceUnavailable, alternatives=('consumer', 'differs')):
         compile_source(model, module, dense, output_operation=output, readout_qualification_identity=QUALIFICATION)
     baseline = compile_source(model, module, dense)
     assert baseline.output_dtype == "i32" and baseline.operations == (dense,)

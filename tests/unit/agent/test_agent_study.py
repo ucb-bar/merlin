@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from scripted import EXAMPLE
 
 from merlin.agent import ConfigError, RunError
@@ -70,14 +72,14 @@ def test_prepared_study_rejects_stale_inputs(tmp_path):
     receipt.write_text(json.dumps(record | {"environment": environment}))
     assert prepared_environment(study.path, receipt) == absolute
     catalog.write_text("{}\n\n")
-    with pytest.raises(ConfigError, match="MERLIN_PAPER_FIXTURES changed"):
+    with raises(ConfigError, contains="MERLIN_PAPER_FIXTURES changed"):
         prepared_environment(study.path, receipt)
     catalog.write_text("{}\n")
     facts.write_text("{}\n\n")
-    with pytest.raises(ConfigError, match="MERLIN_GEMMINI_FACTS changed"):
+    with raises(ConfigError, contains="MERLIN_GEMMINI_FACTS changed"):
         prepared_environment(study.path, receipt)
     study.run_config.write_text(study.run_config.read_text() + "\n")
-    with pytest.raises(ConfigError, match="configuration changed"):
+    with raises(ConfigError, contains="configuration changed"):
         prepared_environment(study.path, receipt)
 
 
@@ -101,7 +103,7 @@ def test_preflight_requires_an_untuned_development_catalog(tmp_path):
     for changes in ({"selected": ["fused"]}, {"selected": ["raw"], "comparisons": [{"cycles": 42}]}):
         record.update(changes)
         write_catalog()
-        with pytest.raises(ValueError, match="untuned baseline"):
+        with raises(ValueError, contains="untuned baseline"):
             _panel_digest(variable, catalog, "capture")
 
 
@@ -134,7 +136,7 @@ def test_declared_preflight_refuses_reused_evidence(tmp_path):
     receipt.write_text(json.dumps(prepare()))
     assert prepared_environment(study.path, receipt) == environment
     pin.write_text('{"changed":true}')
-    with pytest.raises(ConfigError, match="prepared study inputs or study configuration changed"):
+    with raises(ConfigError, contains="prepared study inputs or study configuration changed"):
         prepared_environment(study.path, receipt)
 
 
@@ -177,7 +179,7 @@ def test_plan_reports_what_makes_a_study_invalid(tmp_path):
     _, problems = plan(study)
     assert any("grant the same tools (EL1)" in p for p in problems)
     assert any("unknown tool 'nope'" in p for p in problems)
-    with pytest.raises(RunError, match="unknown tool"):
+    with raises(RunError, contains="unknown tool"):
         run_study(study, architect=FakeArchitect)
 
 
@@ -219,7 +221,7 @@ def test_interrupted_runs_are_resumed(tmp_path):
 
 def test_a_study_needs_arms(tmp_path):
     (tmp_path / "study.json").write_text(json.dumps({"name": "empty", "arms": []}))
-    with pytest.raises(ConfigError, match="at least one arm"):
+    with raises(ConfigError, contains="at least one arm"):
         load_study(tmp_path / "study.json")
 
 
@@ -348,7 +350,7 @@ def test_an_arms_feedback_level_is_part_of_its_grant_id(tmp_path):
     assert [r.grant for r in runs] == ["EL1", "EL1@performance"]
     assert runs[1].run_dir == tmp_path / "out" / "EL1@performance" / "rep-0"
     bad = _study(tmp_path, [{"level": 1, "feedback_level": "everything"}])
-    with pytest.raises(ConfigError, match="unknown experiment.feedback_level"):
+    with raises(ConfigError, contains="unknown experiment.feedback_level"):
         plan(bad)
 
 

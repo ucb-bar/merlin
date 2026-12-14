@@ -5,6 +5,8 @@ import os
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.common import cache, disk
 
 
@@ -63,7 +65,7 @@ def test_finish_run_compresses_large_logs_only(tmp_path):
 
 def test_the_guard_refuses_a_full_disk(tmp_path, monkeypatch):
     monkeypatch.setenv(disk.MIN_FREE_ENV, "1000T")
-    with pytest.raises(disk.DiskFull, match="MERLIN_MIN_FREE"):
+    with raises(disk.DiskFull, contains="MERLIN_MIN_FREE"):
         disk.guard(tmp_path / "not-yet" / "run", what="test run")
     with pytest.raises(disk.DiskFull):
         disk.check_free(tmp_path, cap=disk.size("1000T"))

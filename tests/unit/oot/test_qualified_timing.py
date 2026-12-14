@@ -1,6 +1,6 @@
 import json
 
-import pytest
+from tests.assertions import raises
 
 from merlin.common.digest import sha256_file
 from merlin.oot.grading import panel, phase, run
@@ -34,16 +34,16 @@ def test_qualified_timing_checks_complete_roster_and_elf_identity(tmp_path):
         outcomes.append(run.Outcome(name, "convolution", {}, True, cycles=index, elf=str(elf), sha256=digest,
                                     profile={"report": str(timing)}))
     options = {"catalog": catalog, "family": "convolution", "engine": engine}
-    with pytest.raises(ValueError, match="cover every case"):
+    with raises(ValueError, contains="cover every case"):
         panel.publish_qualified_baseline(receipt, outcomes=outcomes[:1], **options)
     assert not receipt.exists()
     panel.publish_qualified_baseline(receipt, outcomes=outcomes, **options)
     read = {"panel_sha256": sha256_file(catalog), "family": "convolution", "engine": engine}
     assert panel.qualified_baseline(receipt, **read)["strided"]["cycles"] == 2
-    with pytest.raises(ValueError, match="different timing panel, engine, or protocol"):
+    with raises(ValueError, contains="different timing panel, engine, or protocol"):
         panel.qualified_baseline(receipt, **(read | {"engine": {"pinned": True, "build": "other"}}))
     outcomes[1].cycles = 1
-    with pytest.raises(ValueError, match="evidence differs"):
+    with raises(ValueError, contains="evidence differs"):
         panel.publish_qualified_baseline(receipt, outcomes=outcomes, **options)
 
 
@@ -63,8 +63,8 @@ def test_qualified_phase_is_bound_to_entire_capture(tmp_path):
     panel.publish_baseline(receipt, roster_sha256=sha256_file(bundle), family="whole-phase",
                            roster=["forward"], engine=engine, outcomes=[result])
     assert phase._phase_baseline(tmp_path, receipt, engine, ["forward"])["forward"]["cycles"] == 23
-    with pytest.raises(ValueError, match="cover every captured phase"):
+    with raises(ValueError, contains="cover every captured phase"):
         phase._phase_baseline(tmp_path, receipt, engine, ["forward", "decode"])
     bundle.write_text('{"changed": true}')
-    with pytest.raises(ValueError, match="different timing panel"):
+    with raises(ValueError, contains="different timing panel"):
         phase._phase_baseline(tmp_path, receipt, engine, ["forward"])

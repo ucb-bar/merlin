@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin import library
 from merlin.contracts import load_design
 from merlin.contracts.traits import derive
@@ -43,7 +45,7 @@ def test_selection_follows_requires_and_any(tmp_path):
 def test_malformed_frontmatter_is_refused(tmp_path, front, message):
     path = tmp_path / "x.md"
     path.write_text(f"---\n{front}\n---\nbody\n")
-    with pytest.raises(ValueError, match=message):
+    with raises(ValueError, contains=message):
         library.parse(path, tmp_path)
 
 

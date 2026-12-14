@@ -7,15 +7,12 @@ are not slices. Each slice lists where it is used and the name its source line g
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 
 from merlin.tools.circt.dataflow import CONFLICT, Flow
 from merlin.tools.circt.facts import Fact
 from merlin.tools.circt.ir import Design, source_refs, text_attr
-from merlin.tools.circt.sources import Sources
-
-_ASSIGNED = re.compile(r"\b(?:val|var)\s+(\w+)\s*=")
+from merlin.tools.circt.sources import Sources, assignments, tokens
 
 
 def _run(bits) -> tuple[int, int, int] | None:
@@ -30,9 +27,8 @@ def _run(bits) -> tuple[int, int, int] | None:
 
 def _name(sources: Sources, op, refs) -> str | None:
     for ref in sources.authored(refs):
-        m = _ASSIGNED.search(sources.line(ref))
-        if m:
-            return m.group(1)
+        for name, _, _, _ in assignments(list(tokens(sources.line(ref))), {"val", "var"}):
+            return name
     hint = text_attr(op, "sv.namehint")
     return hint if hint and not hint.startswith("_") else None
 

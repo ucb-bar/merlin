@@ -2,6 +2,8 @@
 """Raw group pointer bindings keep their original singleton index domains."""
 
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense_group import fixture, schedule
 
 from merlin.compiler.target.systolic.shared_operands.shared_lhs_checks import _range
@@ -26,5 +28,5 @@ def test_actual_group_retains_singleton_scopes_for_original_pointer_bindings():
 
 @pytest.mark.parametrize("scopes", [(), ((1, "i", 1), (2, "i", 1))])
 def test_missing_or_ambiguous_pointer_domain_still_refuses(scopes):
-    with pytest.raises(ValueError, match="unbound or ambiguous"):
+    with raises(ValueError, contains="unbound or ambiguous"):
         _range(Var("i"), scopes)

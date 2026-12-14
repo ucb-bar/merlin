@@ -21,7 +21,6 @@ What Codex actually exposed is read back afterwards by :mod:`merlin.agent.codex.
 from __future__ import annotations
 
 import hashlib
-import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,8 +142,13 @@ def skill_name(skill_dir: Path) -> str:
     path = skill_dir / "SKILL.md"
     if not path.is_file():
         raise ValueError(f"{skill_dir} has no SKILL.md")
-    match = re.match(r"---\n(.*?)\n---\n", path.read_text(), re.S)
-    meta = dict(re.findall(r"^(\w+):\s*(.+?)\s*$", match.group(1), re.M)) if match else {}
+    lines = path.read_text().splitlines()
+    meta = {}
+    if lines and lines[0] == "---" and "---" in lines[1:]:
+        for line in lines[1:lines.index("---", 1)]:
+            key, separator, value = line.partition(":")
+            if separator and key in {"name", "description"}:
+                meta[key] = value.strip()
     if not meta.get("name") or not meta.get("description"):
         raise ValueError(f"{path} needs front matter with name and description")
     return meta["name"]

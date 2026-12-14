@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, verify
 from merlin.compiler.pipeline import PlanError, load_plan, lower, write
@@ -112,7 +114,7 @@ def test_a_variant_outside_the_legal_menu_is_refused():
     site = first.placement["sites"][0]
     count = sum(1 for a in site["alternatives"] if a["unit"] == "gemmini")
     plan = {"schema": "merlin.plan", "placement": {"sites": {site["site"]: {"unit": "gemmini", "variant": count}}}}
-    with pytest.raises(PlacementError, match="not a legal alternative"):
+    with raises(PlacementError, contains="not a legal alternative"):
         lower(FIXTURES / "int8", [GEMMINI], plan, check_level="none")
 
 

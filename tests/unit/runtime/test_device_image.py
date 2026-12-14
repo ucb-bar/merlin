@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.common.digest import sha256_bytes
 from merlin.contracts import load_design
 from merlin.contracts.machine import isa_digest
@@ -69,10 +71,10 @@ def test_rejects_mismatched_or_changed_image(compiled, tmp_path):
     linked = tmp_path / "linked.mlir"
     emit_image_call(interface, receipt, linked, design=design)
     interface.write_text(interface.read_text() + "\n")
-    with pytest.raises(ValueError, match="different MLIR interface"):
+    with raises(ValueError, contains="different MLIR interface"):
         emit_image_call(interface, receipt, linked, design=design)
     (receipt.parent / "program.bin").write_bytes(b"changed")
-    with pytest.raises(ValueError, match="differs from the compile receipt"):
+    with raises(ValueError, contains="differs from the compile receipt"):
         link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a changed image"))
 
 
@@ -81,7 +83,7 @@ def test_rejects_replaced_compile_receipt(compiled, tmp_path):
     linked = tmp_path / "linked.mlir"
     emit_image_call(interface, receipt, linked, design=design)
     receipt.write_text(receipt.read_text() + "\n")
-    with pytest.raises(ValueError, match="differs from the linked MLIR"):
+    with raises(ValueError, contains="differs from the linked MLIR"):
         link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a changed receipt"))
 
 
@@ -91,5 +93,5 @@ def test_rejects_an_image_path_that_disagrees_with_the_receipt(compiled, tmp_pat
     emit_image_call(interface, receipt, linked, design=design)
     (tmp_path / "other.bin").write_bytes((receipt.parent / "program.bin").read_bytes())
     linked.write_text(linked.read_text().replace("compiled/program.bin", "other.bin"))
-    with pytest.raises(ValueError, match="differs from the path in the compile receipt"):
+    with raises(ValueError, contains="differs from the path in the compile receipt"):
         link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a different image path"))

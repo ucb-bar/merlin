@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.schedule.kernel_ir.checks import check_placement
 from merlin.compiler.schedule.kernel_ir.ir import Kernel, Stage, TensorArg, call
 from merlin.compiler.schedule.kernel_ir.machine import Machine, Memory, Unit
@@ -194,13 +196,13 @@ def test_bind_bank_declares_a_bounded_check_and_stages_an_operand():
     ],
 )
 def test_bind_bank_refuses_what_it_cannot_justify(kwargs, expect):
-    with pytest.raises(NotApplicable, match=expect):
+    with raises(NotApplicable, contains=expect):
         bind_bank(Kernel("k", ARG, (call("mm", unit="mesh"),)), Cursor(index=0), machine=_machine(), **kwargs)
 
 
 def test_bind_bank_refuses_a_memory_the_machine_does_not_have():
     """Definite, not a miss: the caller was reasoning about a machine that is not this one."""
-    with pytest.raises(PrimitiveError, match="no memory named"):
+    with raises(PrimitiveError, contains="no memory named"):
         bind_bank(
             Kernel("k", ARG, (call("mm", unit="mesh"),)),
             Cursor(index=0),
@@ -270,7 +272,7 @@ def test_stage_mem_puts_the_move_before_its_consumer():
 )
 def test_stage_mem_refuses_what_it_cannot_justify(kwargs, expect):
     machine = _staging_machine()
-    with pytest.raises((NotApplicable, PrimitiveError), match=expect):
+    with raises((NotApplicable, PrimitiveError), contains=expect):
         stage_mem(
             Kernel("k", ARG, (call("mm", unit="mesh"),)),
             Cursor(index=0),
@@ -291,7 +293,7 @@ def test_stage_mem_refuses_to_overlap_rows_the_consumer_already_reads():
         rows=64,
         machine=machine,
     )
-    with pytest.raises(NotApplicable, match="overlaps"):
+    with raises(NotApplicable, contains="overlaps"):
         stage_mem(k, Cursor(index=1), move=call("mvin"), memory="stage", row=32, rows=8, machine=machine)
 
 
@@ -307,7 +309,7 @@ def test_two_operands_may_be_staged_into_disjoint_rows():
 
 def test_stage_mem_needs_the_move_from_the_caller():
     """Choosing the instruction would mean a per-target table inside a generic vocabulary."""
-    with pytest.raises(PrimitiveError, match="from its own ISA"):
+    with raises(PrimitiveError, contains="from its own ISA"):
         stage_mem(
             Kernel("k", ARG, (call("mm", unit="mesh"),)),
             Cursor(index=0),

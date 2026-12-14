@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 from merlin.contracts.traits import TRAITS, derive
 
@@ -29,5 +31,5 @@ def test_requirements_outside_the_vocabulary_are_errors():
     traits = derive(load_design(DESIGNS / "gemmini" / "spec"))
     assert traits.satisfies({"systolic", "accumulator"}) and not traits.satisfies({"simt"})
     assert traits.present <= TRAITS
-    with pytest.raises(ValueError, match="unknown trait"):
+    with raises(ValueError, contains="unknown trait"):
         traits.satisfies({"gemmini"})

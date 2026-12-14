@@ -4,11 +4,12 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import tarfile
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+
+from merlin.common.digest import PurePosixPath, is_sha256
 
 PROFILE = Path(__file__).with_name("fpga-sim.json")
 PREFIX = "share-rpmu-tl100/"
@@ -50,7 +51,7 @@ def prepare(source, out, *, manager_driver=None):
                 for line in manifest.read().decode().splitlines():
                     digest, name = line.split(maxsplit=1)
                     name = name.lstrip("*").removeprefix("./")
-                    if not re.fullmatch(r"[0-9a-f]{64}", digest) or name in listed or name not in entries:
+                    if not is_sha256(digest) or name in listed or name not in entries:
                         raise ValueError(f"invalid checksum entry {line!r}")
                     listed[name] = digest
             for name, digest in (listed | pinned).items():

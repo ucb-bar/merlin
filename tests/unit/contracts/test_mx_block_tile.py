@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import (
     evaluate_virtual_tile, mx_fp8_tile_signature, virtual_tile_signatures, with_tile_reduction,
@@ -45,13 +47,13 @@ def test_refuses_forged_scale_and_nonfinite_operands(selected):
     w = bytearray(33 * 16)
     a[32::33] = w[-16:] = bytes([127]) * 16
     a[0] = 0x7f
-    with pytest.raises(ValueError, match="nonfinite E4M3FN"):
+    with raises(ValueError, contains="nonfinite E4M3FN"):
         evaluate_virtual_tile(design, mapping, bytes(a), bytes(w))
     a[0], w[-1] = 0, 255
-    with pytest.raises(ValueError, match="nonfinite E8M0"):
+    with raises(ValueError, contains="nonfinite E8M0"):
         evaluate_virtual_tile(design, mapping, bytes(a), bytes(w))
     a[32], w[-1] = 0, 0
-    with pytest.raises(ValueError, match="combined E8M0 scale"):
+    with raises(ValueError, contains="combined E8M0 scale"):
         evaluate_virtual_tile(design, mapping, bytes(a), bytes(w))
 
 
@@ -99,5 +101,5 @@ def test_multiblock_packed_tile_uses_separate_row_and_column_scales(selected, ma
     offset = 2 * (32 * 2 + 4)
     expected[offset:offset + 2] = bytes.fromhex("40c1")  # -4 -8 = -12
     assert evaluate_virtual_tile(expanded, selected_mapping, bytes(a), bytes(b)) == bytes(expected)
-    with pytest.raises(ValueError, match="does not fit"):
+    with raises(ValueError, contains="does not fit"):
         with_tile_reduction(design, [mapping], 8192)

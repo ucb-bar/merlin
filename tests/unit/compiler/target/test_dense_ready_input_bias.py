@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import mutate
 from test_compact_dense_bias import ADAPTER
 from test_dense_retained_reduction import inputs
@@ -152,5 +154,5 @@ def test_bias_completion_and_original_varying_readouts_survive_pending_input(sha
     result.materialize_scf().verify()
     result.revalidate()
     changed = mutate(result.kernel, "bias_init", "src", 1)
-    with pytest.raises(ValueError, match="original source, actual commands"):
+    with raises(ValueError, contains="original source, actual commands"):
         replace(result, kernel=changed).revalidate()

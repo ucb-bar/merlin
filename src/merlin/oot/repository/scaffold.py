@@ -924,7 +924,8 @@ def plan(root: Path) -> list:
 
 
 def opt(text: str, name: str) -> str:
-    proc = subprocess.run([str(OPT), f"--{{name}}"], input=text, capture_output=True, text=True)
+    proc = subprocess.run([str(OPT), f"--{{name}}", "--mlir-print-op-generic"],
+                          input=text, capture_output=True, text=True)
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr)
         raise SystemExit(proc.returncode)

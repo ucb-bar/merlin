@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_retained_reduction import chosen, inputs
 from test_shared_input_schedule import source
@@ -102,13 +104,13 @@ def test_actual_counted_pointer_maps_execute_every_original_product_and_tail(m, 
     assert reads == m * k
     assert len(result.report["physical_sites"]) < 32 and not result.report["dynamic_command_expansion"]
     result.revalidate()
-    with pytest.raises(ValueError, match="mapping changed"):
+    with raises(ValueError, contains="mapping changed"):
         replace(result, kernel=original.kernel).revalidate()
 
 
 def test_crossing_or_unpartitioned_physical_rectangles_are_not_granted_member_identity():
     model = setup()
-    with pytest.raises(ValueError, match="aligned"):
+    with raises(ValueError, contains="aligned"):
         bind(model, panel_tiles=2)
     module, views, p, original = model
     with pytest.raises(ValueError):
@@ -132,7 +134,7 @@ def test_original_member_coefficients_and_output_precision_cannot_be_replaced():
         source_module=module, column_loop_paths=(("outer_m", "outer_n"), ("outer_n",)), panel_tiles=1, readouts=readouts
     )
     changed = replace(virtual, column_scale_bits=(readouts[1].column_scale_bits[0],) * 4 + words[4:])
-    with pytest.raises(ValueError, match="original column coefficient"):
+    with raises(ValueError, contains="original column coefficient"):
         bind_dense_projection(original.kernel, views, ADAPTER, virtual_readout=changed, **options)
-    with pytest.raises(ValueError, match="precision differs"):
+    with raises(ValueError, contains="precision differs"):
         bind_dense_projection(original.kernel, views, ADAPTER, virtual_readout=virtual, **options)

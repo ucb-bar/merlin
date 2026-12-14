@@ -1,6 +1,6 @@
 from pathlib import Path
 
-import pytest
+from tests.assertions import raises
 
 from merlin.tools.circt import api
 from merlin.tools.circt.facts import FactSet
@@ -50,5 +50,5 @@ def test_packed_record_layout_through_direct_slices_and_record_selection(tmp_pat
 def test_packed_record_layout_requires_all_indexed_records_to_agree(tmp_path):
     malformed = IR.replace('%e3 = "comb.extract"(%a1) <{lowBit = 6',
                            '%e3 = "comb.extract"(%a1) <{lowBit = 1')
-    with pytest.raises(ValueError, match="complete uniform packed-record layout"):
+    with raises(ValueError, contains="complete uniform packed-record layout"):
         extract(tmp_path, malformed, "Tables:table_a_0")

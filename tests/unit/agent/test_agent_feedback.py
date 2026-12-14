@@ -5,6 +5,8 @@ import json
 import sys
 
 import pytest
+
+from tests.assertions import raises
 from scripted import EXAMPLE, RIGHT, WRONG, ScriptedRunner, report
 
 from merlin.agent import Architect, ConfigError, Experiment, StopReason, load_config
@@ -131,14 +133,14 @@ def _config(tmp_path, *, tiers=None, **experiment):
 def test_config_validates_feedback_levels_and_advisory_tiers(tmp_path):
     assert _config(tmp_path).experiment.feedback_level == "checks"
     assert _config(tmp_path, feedback_level="profile").experiment.feedback_level == "profile"
-    with pytest.raises(ConfigError, match="unknown experiment.feedback_level 'cycles'"):
+    with raises(ConfigError, contains="unknown experiment.feedback_level 'cycles'"):
         _config(tmp_path, feedback_level="cycles")
     lint = {"name": "lint", "argv": ["true"], "cwd": str(EXAMPLE.parent / "grader"), "advisory": True}
     config = _config(tmp_path, tiers=lambda t: [*t, lint])
     assert [t.advisory for t in config.tiers] == [False, False, True]
-    with pytest.raises(ConfigError, match="both final and advisory"):
+    with raises(ConfigError, contains="both final and advisory"):
         _config(tmp_path, tiers=lambda t: [t[0], {**t[1], "advisory": True}])
-    with pytest.raises(ConfigError, match="not final and not advisory"):
+    with raises(ConfigError, contains="not final and not advisory"):
         _config(tmp_path, tiers=lambda t: [{**t[0], "advisory": True}, t[1]])
 
 

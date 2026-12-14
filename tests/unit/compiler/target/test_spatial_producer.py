@@ -6,6 +6,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from xdsl.dialects import llvm
 from xdsl.dialects.builtin import ModuleOp, StringAttr, UnregisteredOp
 
@@ -250,8 +252,8 @@ def test_band_choices_bind_actual_scratch_acc_and_recomputation_before_effects()
     choices=spatial_producer_band_choices(roomy,max_output_rows=3)
     assert [b.output_rows for b in choices]==[1,2,3]
     assert choices[1].report()['producer_halo_pixels']<choices[0].report()['producer_halo_pixels']
-    with pytest.raises(ValueError,match='capacity'):SpatialProducerBand(p,2)
-    with pytest.raises(ValueError,match='readouts'):SpatialProducerBand(small_plan(),2)
+    with raises(ValueError, contains="capacity"):SpatialProducerBand(p,2)
+    with raises(ValueError, contains="readouts"):SpatialProducerBand(small_plan(),2)
     band=choices[1];events=[]
     object.__setattr__(band.source.intermediate,'size',1)
     with pytest.raises(ValueError):emit_spatial_producer_band(band,Integers(),lambda *a:events.append(a),synchronous_completion=True,admission=None)
@@ -270,7 +272,7 @@ def test_band_target_law_refuses_before_real_source_effects(change):
     elif change=='source':admission=replace(admission,source_identity='changed-source')
     else:admission=replace(admission,original_q1_q2=False)
     events=[]
-    with pytest.raises(ValueError,match='admission'):
+    with raises(ValueError, contains="admission"):
         emit_spatial_producer_band(band,Integers(),lambda *a:events.append(a),
                                   synchronous_completion=True,admission=admission)
     assert not events
@@ -317,42 +319,42 @@ def test_spatial_registry_combines_band_and_rhs_orders_and_deduplicates_actual_e
     ],
 )
 def test_unknown_source_or_resources_refuse(change, match):
-    with pytest.raises(ValueError, match=match):
+    with raises(ValueError, contains=match):
         replace(small_plan(), **change)
 
 
 def test_completion_and_source_mutation_refuse():
     p = small_plan()
-    with pytest.raises(ValueError, match="synchronous"):
+    with raises(ValueError, contains="synchronous"):
         emit_spatial_producer(p, Integers(), lambda *_: None, synchronous_completion=False)
 
     def mutate(*_):
         object.__setattr__(p, "external_observers", ("additional_live_use",))
 
-    with pytest.raises(ValueError, match="external observers"):
+    with raises(ValueError, contains="external observers"):
         emit_spatial_producer(p, Integers(), mutate, synchronous_completion=True)
 
 
 def test_unknown_padding_and_mutated_readout_refuse():
     p = small_plan()
-    with pytest.raises(ValueError, match="minimum-valued"):
+    with raises(ValueError, contains="minimum-valued"):
         replace(p, spatial=replace(p.spatial, pad_value=0))
-    with pytest.raises(ValueError, match="completely padded"):
+    with raises(ValueError, contains="completely padded"):
         replace(p, spatial=replace(p.spatial, padding=(3, 1, 3, 1)))
     object.__setattr__(p.readouts[0].pool, "relu", "unknown")
-    with pytest.raises(ValueError, match="explicit activation"):
+    with raises(ValueError, contains="explicit activation"):
         emit_spatial_producer(p, Integers(), lambda *_: None, synchronous_completion=True)
 
 
 def test_staged_readouts_require_complete_explicit_private_scratch():
     p = small_plan(staged=True)
-    with pytest.raises(ValueError, match="explicit private"):
+    with raises(ValueError, contains="explicit private"):
         replace(p, intermediate=None)
-    with pytest.raises(ValueError, match="complete i8 halo"):
+    with raises(ValueError, contains="complete i8 halo"):
         replace(p, intermediate=AddressWindow("private", 0, 83))
-    with pytest.raises(ValueError, match="collapsed replacement"):
+    with raises(ValueError, contains="collapsed replacement"):
         replace(p, readouts=(replace(p.readouts[0], replacement=RoundedReadout((1.0,))), p.readouts[1]))
-    with pytest.raises(ValueError, match="rounded i8 producer"):
+    with raises(ValueError, contains="rounded i8 producer"):
         replace(p, readouts=(replace(p.readouts[0], producer=None), p.readouts[1]))
 
 

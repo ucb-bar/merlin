@@ -7,6 +7,8 @@ import os
 import sys
 
 import pytest
+
+from tests.assertions import raises
 from scripted import EXAMPLE, RIGHT, TRUNCATES, WRONG, ScriptedRunner, report, review
 
 from merlin.agent import Architect, ConfigError, Experiment, RunError, StopReason, load_config
@@ -94,7 +96,7 @@ def test_merlin_source_is_hidden_from_every_session(tmp_path):
 
 def test_a_tool_that_cannot_be_served_refuses_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr("merlin.agent.architect.unavailable", lambda t: "cca is broken" if t.name == "cca" else None)
-    with pytest.raises(RunError, match="cca is broken"):
+    with raises(RunError, contains="cca is broken"):
         make(tmp_path, [], experiment=Experiment(3))
 
 
@@ -194,13 +196,13 @@ def test_budget_stops_before_paying_for_another_round(tmp_path):
 
 def test_unknown_loop_and_old_tools_section_are_refused(tmp_path):
     config = load_config(EXAMPLE, run_dir=tmp_path / "run")
-    with pytest.raises(RunError, match="unknown loop"):
+    with raises(RunError, contains="unknown loop"):
         Architect(dataclasses.replace(config, loop="nope"))
     raw = json.loads(EXAMPLE.read_text())
     raw["tools"] = {"enable": ["web_search"]}
     path = tmp_path / "old.json"
     path.write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match="'tools' section is gone"):
+    with raises(ConfigError, contains="'tools' section is gone"):
         load_config(path)
 
 
@@ -225,7 +227,7 @@ def test_task_paths_fill_the_task_text(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(raw))
     assert load_config(tmp_path / "run.json").task == f"Read {tmp_path / 'inputs'}."
     (tmp_path / "task.md").write_text("Read $MISSING.")
-    with pytest.raises(ConfigError, match="MISSING"):
+    with raises(ConfigError, contains="MISSING"):
         load_config(tmp_path / "run.json")
 
 
@@ -298,11 +300,11 @@ def test_hidden_tiers_are_refused_and_a_config_needs_a_non_final_tier(tmp_path):
     raw["task"] = {"prompt": "do it"}
     path = tmp_path / "run.json"
     path.write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match='"final": true'):
+    with raises(ConfigError, contains='"final": true'):
         load_config(path)
     raw["grader"]["tiers"] = [{**t, "hidden": False, "final": True} for t in tiers]
     path.write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match="not final"):
+    with raises(ConfigError, contains="not final"):
         load_config(path)
 
 
@@ -384,7 +386,7 @@ def test_the_spend_cap_stops_before_paying_for_another_round(tmp_path):
         tier["cwd"] = str(EXAMPLE.parent / "grader")
     raw.update(workspace_template=None, task={"prompt": "do it"})
     (tmp_path / "run.json").write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match="needs a price"):
+    with raises(ConfigError, contains="needs a price"):
         load_config(tmp_path / "run.json")
 
 
@@ -431,5 +433,5 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
         tier["cwd"] = str(EXAMPLE.parent / "grader")
     raw.update(workspace_template=None, task={"prompt": "do it"})
     (tmp_path / "run.json").write_text(json.dumps(raw))
-    with pytest.raises(ConfigError, match="unknown experiment.feedback"):
+    with raises(ConfigError, contains="unknown experiment.feedback"):
         load_config(tmp_path / "run.json")

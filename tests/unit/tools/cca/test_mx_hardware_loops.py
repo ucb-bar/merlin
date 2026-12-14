@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts.io import load_design
 from merlin.tools.cca.effects import constants, footprints
 from merlin.tools.cca.lifting import _bank_names, _hardware_loops, _loop_env, _spec_layout
@@ -592,5 +594,5 @@ def test_local_rows_decode_the_way_localaddr_lays_them_out():
                                      "source_row": {"memory": "accumulator", "bank": 0, "row": 32}}
     # an RTL word narrower than the spec's row is not one row
     facts.facts[1] = Fact("storage.AsymmetricTwoPortSyncMem.banks", "storage", "", storage(2, 512, 512))
-    with pytest.raises(EffectError, match=r"rows per bank 256 \(spec\) vs 512 \(RTL\); row bits 1024 \(spec\) vs 512"):
+    with raises(EffectError, contains="rows per bank 256 (spec) vs 512 (RTL); row bits 1024 (spec) vs 512"):
         local_addresses(doc, design, facts)

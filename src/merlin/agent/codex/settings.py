@@ -6,13 +6,13 @@ caller that drives Codex validates the same settings the same way.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from merlin.agent.codex.tools import SWITCHES, McpServer, Toolset, skill_name
+from merlin.common.text import portable_name
 
 RUNNERS = ("exec", "sdk")
 SANDBOXES = ("read-only", "workspace-write")
@@ -133,7 +133,7 @@ def _validate_tools(tools: Toolset, deny_read: tuple[Path, ...]) -> None:
     if len(set(names)) != len(names):
         raise ConfigError(f"tools.skills has duplicate skill names: {names}")
     for server in tools.mcp:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", server.name):
+        if not server.name or portable_name(server.name, extra="_-", replacement="") != server.name:
             raise ConfigError(f"tools.mcp name {server.name!r} may use only letters, digits, '_' and '-'")
         if not server.command:
             raise ConfigError(f"tools.mcp.{server.name}.command must not be empty")

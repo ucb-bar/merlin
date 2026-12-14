@@ -13,6 +13,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER
 from test_dense_panel_pipeline import setup
 
@@ -275,24 +277,24 @@ def test_issued_budgets_bound_merged_epochs():
 
 def test_deferred_consumption_refuses_instead_of_dropping_an_unordered_rewrite():
     p, r, s, b, a, adapter, result = original(prefetch=False, issue_order="prefetch_rhs_between_columns")
-    with pytest.raises(ValueError, match="not read by the next step"):
+    with raises(ValueError, contains="not read by the next step"):
         schedule_dense_panel_epochs(result, p, b, r, s, adapter, a, law(adapter))
 
 
 def test_checked_epochs_refuse_changed_programs_laws_and_contracts():
     p, r, s, b, a, adapter, result = original(batch=True)
     checked = schedule_dense_panel_epochs(result, p, b, r, s, adapter, a, law(adapter))
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         replace(checked, kernel=result.kernel).revalidate()
-    with pytest.raises(ValueError, match="changed"):
+    with raises(ValueError, contains="changed"):
         replace(checked, law=law(adapter, accumulator_result_visibility=False)).revalidate()
-    with pytest.raises(ValueError, match="different hardware"):
+    with raises(ValueError, contains="different hardware"):
         schedule_dense_panel_epochs(result, p, b, r, s, adapter, a, replace(law(adapter), hardware_identity="other"))
-    with pytest.raises(ValueError, match="original overlap admission"):
+    with raises(ValueError, contains="original overlap admission"):
         schedule_dense_panel_epochs(result, p, b, r, s, adapter, replace(a, max_issued_loads=65), law(adapter))
-    with pytest.raises(ValueError, match="typed identities"):
+    with raises(ValueError, contains="typed identities"):
         DensePanelEpochLaw("h", "n", "q", local_read_after_write="yes")
-    with pytest.raises(ValueError, match="typed epoch law"):
+    with raises(ValueError, contains="typed epoch law"):
         propose_dense_panel_epochs(result.kernel, adapter, None, a)
 
 
@@ -358,7 +360,7 @@ def test_one_option_on_the_dense_entry_emits_only_the_remaining_drains():
     assert sum(1 for c, _ in instances(selected.kernel) if c.instr == DRAIN) < sum(
         1 for c, _ in instances(default.kernel) if c.instr == DRAIN
     )
-    with pytest.raises(ValueError, match="two-window"):
+    with raises(ValueError, contains="two-window"):
         schedule_dense_pipeline(
             p,
             r,

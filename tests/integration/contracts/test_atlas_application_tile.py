@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.contracts import load_design
 
 
@@ -50,7 +52,7 @@ def test_live_convolution_panels_retain_source_order_and_lower(tmp_path, monkeyp
         with np.load(out / "pytorch-fp8" / f"row-tile-{index}/tensors.npz", allow_pickle=False) as arrays:
             np.testing.assert_array_equal(arrays["lhs"], activations.reshape(64, 64).T[index * 32:(index + 1) * 32, :32])
             np.testing.assert_array_equal(arrays["rhs"], model.conv.weight.detach().reshape(32, 64)[:, :32])
-    with pytest.raises(ValueError, match="exactly one source matmul"):
+    with raises(ValueError, contains="exactly one source matmul"):
         build(design, parent / "bundle", tmp_path / "wrong-source", program="forward", mapping="mxu0_matmul", fqn="missing")
     assert not (tmp_path / "wrong-source").exists()
 

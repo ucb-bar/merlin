@@ -4,6 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+
+from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture
 from test_scf_commands import pointer_entry
 from xdsl.dialects import llvm
@@ -69,13 +71,13 @@ def test_gather_sources_keep_original_convolution_route(window):
 
 def test_bad_output_shape_and_mutated_current_source_refuse():
     source = Window2D((1, 2, 3, 5), (1, 1))
-    with pytest.raises(ValueError, match='result shape'):
+    with raises(ValueError, contains="result shape"):
         pointwise_dense_view(source, 4, output_shape=(5, 4))
-    with pytest.raises(ValueError, match='positive original'):
+    with raises(ValueError, contains="positive original"):
         pointwise_dense_view(source, True, output_shape=(6, 1))
     view = pointwise_dense_view(source, 4, output_shape=(6, 4))
     object.__setattr__(source, 'input_shape', (1, 3, 2, 5))
-    with pytest.raises(ValueError, match='original pointwise source changed'):
+    with raises(ValueError, contains="original pointwise source changed"):
         view.record()
     rebuilt = pointwise_dense_view(replace(source), 4, output_shape=(6, 4))
     assert rebuilt.dimensions == (6, 5, 4)

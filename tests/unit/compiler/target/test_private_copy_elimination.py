@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import pytest
 
+from tests.assertions import raises
+
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow, EncodedAccess
 from merlin.compiler.target.common.storage.spills import verify_device_spills, verify_storage_dataflow
 from merlin.compiler.target.common.storage.temporaries import StorageAdapter, StorageEffects, StorageOptimizationUnavailable, TemporaryObject, allocate_temporary_storage
@@ -126,7 +128,7 @@ def test_mutated_forwarding_across_an_overwrite_fails_actual_dataflow_check():
     original = replace(kernel, body=(*kernel.body[:3], command("increment", 32, 32, 8), kernel.body[3]))
     broken = replace(kernel, body=(*kernel.body[:2], command("increment", 32, 32, 8), command("copy", 32, 0, 8, 1, 3)))
     result = allocate_temporary_storage(broken, objects[:1], banks, ADAPTER, eliminate_copies=False, **model)
-    with pytest.raises(ValueError, match="ordered original semantics|overwritten storage"):
+    with raises(ValueError, alternatives=('ordered original semantics', 'overwritten storage')):
         verify_storage_dataflow(
             original, result.kernel, objects, banks, ADAPTER, eliminate_private_copies=True, **model
         )
@@ -252,14 +254,14 @@ def test_corrupt_rewriter_cannot_change_numerical_semantics():
     def broken(call, accesses):
         return replace(rewrite(call, accesses), instr="increment")
 
-    with pytest.raises(ValueError, match="decoded instruction semantics"):
+    with raises(ValueError, contains="decoded instruction semantics"):
         allocate_temporary_storage(kernel, objects, banks, replace(ADAPTER, rewrite=broken), **model)
 
 
 def test_dataflow_checker_rejects_new_reservations_and_unknown_copies():
     kernel, objects, banks, model = fixture()
     result = allocate_temporary_storage(kernel, objects, banks, ADAPTER, **model)
-    with pytest.raises(ValueError, match="address window"):
+    with raises(ValueError, contains="address window"):
         verify_storage_dataflow(
             kernel,
             result.kernel,
@@ -274,7 +276,7 @@ def test_dataflow_checker_rejects_new_reservations_and_unknown_copies():
     # silently accept an omitted original operation.
     with pytest.raises(ValueError):
         verify_storage_dataflow(kernel, result.kernel, objects, banks, ADAPTER, **model)
-    with pytest.raises(ValueError, match="spill-only"):
+    with raises(ValueError, contains="spill-only"):
         verify_device_spills(kernel, result.kernel, objects, banks, ADAPTER, (), eliminate_private_copies=True, **model)
 
 
@@ -326,9 +328,9 @@ def test_independent_checker_rejects_corrupted_realization(mutation):
 
 def test_unknown_effects_and_ownership_remain_barriers():
     kernel, objects, banks, model = fixture()
-    with pytest.raises(StorageOptimizationUnavailable, match="ownership"):
+    with raises(StorageOptimizationUnavailable, contains="ownership"):
         allocate_temporary_storage(kernel, objects, banks, ADAPTER, **{**model, "private_ownership": False})
-    with pytest.raises(StorageOptimizationUnavailable, match="unknown instruction"):
+    with raises(StorageOptimizationUnavailable, contains="unknown instruction"):
         allocate_temporary_storage(
             replace(kernel, body=(Call("unknown", ()), *kernel.body)), objects, banks, ADAPTER, **model
         )
