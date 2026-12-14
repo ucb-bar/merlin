@@ -8,7 +8,7 @@ uses, in this order:
 
 =========  ===================================================================
 batched    the products are rank 3, with equal batch dimensions
-shared     two bare products in one dispatch that share their right operand
+shared     multiple products in one dispatch sharing an operand, with independent commits
 bias       the product preloads an ``i32`` bias, one per column
 relu       the commit applies ``relu`` in ``i32``
 scale      the commit scales in ``f32``, rounds half to even, clamps, narrows to ``i8``
@@ -44,13 +44,33 @@ def parse_form(name: str) -> frozenset[str]:
         raise FormError(f"{name!r} is not a dispatch form: dispatch[_feature...] with features from {FEATURES}")
     if features != sorted(features, key=FEATURES.index):
         raise FormError(f"{name!r}: list features in the order {FEATURES}")
-    if "shared" in features and {"bias", "relu", "scale"} & set(features):
-        raise FormError(f"{name!r}: a shared dispatch holds bare products")
+    if "shared" in features and "bias" in features:
+        raise FormError(f"{name!r}: shared bias is not a supported dispatch form")
     return frozenset(features)
 
 
 def form_name(features: set[str] | frozenset[str]) -> str:
     return "_".join([PREFIX, *(f for f in FEATURES if f in features)])
+
+
+def region_form(region: dict[str, Any]) -> str:
+    """The form that materializing a discovered region will produce."""
+    params = region["parameters"]
+    features = params.keys() & {"relu", "scale"}
+    if params.keys() & {"batch", "batch_products", "row_batches"}:
+        features.add("batched")
+    if "retain" in params:
+        features.add("shared")
+    if "bias_argument" in params:
+        features.add("bias")
+    return form_name(features)
+
+
+def supports_region(manifest, region):
+    params = region["parameters"]
+    return region_form(region) in manifest.accepts and (
+        "direct_convolution" not in params or "direct_convolution" in manifest.dispatch_schedules
+    )
 
 
 def is_form(name: str) -> bool:
@@ -89,7 +109,8 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
                          "mapping": op.attributes["mapping"].data})
         elif _name(op) == f"{DIALECT}.dispatch":
             rows.append({"form": form_of(op), "sites": [s.data for s in op.attributes["sites"].data],
-                         "unit": op.attributes["unit"].data})
+                         "unit": op.attributes["unit"].data,
+                         **({"schedule": op.attributes["schedule"].data} if "schedule" in op.attributes else {})})
     return rows
 
 

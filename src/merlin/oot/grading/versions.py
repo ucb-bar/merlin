@@ -310,6 +310,7 @@ class Lane:
     skip: bool = False
     # (index, outcome) once the outcome is final, before it is reported: whole-phase checks and tidying.
     finish: Callable | None = None
+    progress: Callable | None = None
     prunes: bool = True
 
     tools: Tools | None = None
@@ -331,12 +332,12 @@ class _Simulations:
     def __init__(self):
         self.lock, self.runs = threading.Lock(), {}
 
-    def claim(self, digest: str) -> tuple[Future, bool]:
+    def claim(self, key: str | tuple[int, int]) -> tuple[Future, bool]:
         with self.lock:
-            if digest in self.runs:
-                return self.runs[digest], False
-            self.runs[digest] = Future()
-            return self.runs[digest], True
+            if key in self.runs:
+                return self.runs[key], False
+            self.runs[key] = Future()
+            return self.runs[key], True
 
 
 class _Shared:
@@ -490,7 +491,7 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
 
 def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *, tools: Tools | None, seed: int,
             timeout_s: float, jail, isa, unpinned: bool, keep: bool, jobs: int | None, priority: int | None,
-            cap: int | None = None, drop: bool = False) -> None:  # fmt: skip
+            cap: int | None = None, drop: bool = False, share_execution: bool = True) -> None:  # fmt: skip
     """Build, run and report every lane's programs in one pool; fill each lane's report and ``grading``'s tallies.
 
     Each version's own build step runs first, once per version that compiles anything. Then every
@@ -498,7 +499,8 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
     its materials (``materials(share) -> (inputs, expected, goldens)``, made once per share under a
     CPU slot and, with ``drop``, let go once the last lane took them), its compile and link under a
     CPU slot, and its simulation under the engine's hold, once per distinct ELF. ``jobs`` bounds the
-    workers (:func:`~merlin.oot.grading.run.jobs_for`); when it is not given, so does ``cap``. Each
+    workers (:func:`~merlin.oot.grading.run.jobs_for`); when it is not given, so does ``cap``.
+    Setting ``share_execution=False`` runs every linked program independently. Each
     outcome is recorded in the runs cache when its lane has a key, then handed to the lane's
     ``finish``. Results keep each lane's program order.
     """
@@ -510,7 +512,9 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
 
     def build(lane: Lane) -> None:  # the repository's own build step, once per version that compiles anything
         with cpu_pool.slot(priority=level, label=f"build {lane.version.label}"):
-            lane.report.build_error = _run(lane.manifest.build, lane.version.repo, {}, timeout_s * 4, jail, envs[lane.version.label]) or None
+            lane_jail = jail(lane) if callable(jail) else jail
+            lane.report.build_error = _run(lane.manifest.build, lane.version.repo, {}, timeout_s * 4,
+                                           lane_jail, envs[lane.version.label]) or None
 
     building = [lane for lane in lanes if lane.todo and lane.manifest.build]
     execution.ordered(build, building, len(building))
@@ -529,11 +533,14 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
     def compile_and_link(item: tuple[int, int]) -> tuple[Outcome, object]:
         lane, i = lanes[item[0]], item[1]
         program = lane.programs[i]
+        if lane.progress:
+            lane.progress(i, "compiling")
         with cpu_pool.slot(priority=level, label=f"prepare {program.name}"):
             inputs, expected, goldens = shared.take(lane.shares[i])
         return execution._build(lane.version.repo, lane.manifest.compile, lane.plan, program, i, seed, lane.dests[i],
                                 tools=lane_tools[lane.version.label], engine=runner, target=lane.manifest.target, timeout_s=timeout_s,
-                                jail=jail, env=envs[lane.version.label], isa=isa, inputs=inputs, expected=expected, goldens=goldens,
+                                jail=jail(lane) if callable(jail) else jail,
+                                env=envs[lane.version.label], isa=isa, inputs=inputs, expected=expected, goldens=goldens,
                                 priority=level)  # fmt: skip
 
     def settle(item: tuple[int, int], outcome: Outcome) -> Outcome:
@@ -555,7 +562,7 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
             outcome, job = compile_and_link(item)
             if job is None:
                 return settle(item, outcome)
-            claimed, mine = simulations.claim(outcome.sha256)
+            claimed, mine = simulations.claim(outcome.sha256 if share_execution else item)
             if not mine:
                 label, first = claimed.result()
                 outcome = settle(item, _take(outcome, first))
@@ -563,7 +570,11 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
                     grading.same_elf.setdefault(lanes[item[0]].version.label, {})[outcome.program] = label
                 return outcome
             try:
+                if lanes[item[0]].progress:
+                    lanes[item[0]].progress(item[1], "queued")
                 with runner.hold(priority=level, label=f"{runner.name} {outcome.program}"):
+                    if lanes[item[0]].progress:
+                        lanes[item[0]].progress(item[1], "simulating")
                     begun = time.monotonic()
                     runner.execute(tools, [job], timeout_s)
                     outcome.seconds = round(outcome.seconds + time.monotonic() - begun, 2)
@@ -578,22 +589,29 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
 
         execution.ordered(one, items, grading.jobs, cost=cost)
     else:  # a batching engine (a remote one): every program built first, then each distinct ELF in groups
-        firsts: dict[str, tuple[str, Outcome]] = {}
+        firsts: dict[str | tuple[int, int], tuple[str, Outcome]] = {}
         queued, copies, built = [], [], []
         for item, (outcome, job) in zip(items, execution.ordered(compile_and_link, items, grading.jobs, cost=cost),
                                         strict=True):  # fmt: skip
             built.append((item, outcome))
             if job is None:
                 continue
-            if outcome.sha256 in firsts:
-                copies.append((lanes[item[0]].version.label, outcome, *firsts[outcome.sha256]))
+            key = outcome.sha256 if share_execution else item
+            if key in firsts:
+                copies.append((lanes[item[0]].version.label, outcome, *firsts[key]))
                 continue
-            firsts[outcome.sha256] = (lanes[item[0]].version.label, outcome)
+            firsts[key] = (lanes[item[0]].version.label, outcome)
             job.unpinned = unpinned
             queued.append(job)
+            if lanes[item[0]].progress:
+                lanes[item[0]].progress(item[1], "queued")
         for first in range(0, len(queued), runner.batch):
             begun = time.monotonic()
             group = queued[first : first + runner.batch]
+            pending = {id(job.outcome) for job in group}
+            for item, outcome in built:
+                if id(outcome) in pending and lanes[item[0]].progress:
+                    lanes[item[0]].progress(item[1], "simulating")
             runner.execute(tools, group, timeout_s)
             for job in group:
                 job.outcome.seconds = round(time.monotonic() - begun, 2)

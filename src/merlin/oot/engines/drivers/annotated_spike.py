@@ -149,6 +149,8 @@ def summarize(report: dict[str, Any], path: Path | None = None) -> dict[str, Any
         "instructions": window.get("instructions", observation.get("scope_instructions")),
         "busy_cycles": busy,
         "instruction_classes": {c: counts[c] for c in classes if counts.get(c)},
+        "target_commands": {key.removeprefix("target.class."): value for key, value in counts.items()
+                            if key.startswith("target.class.") and value},
         "model_sha256": report.get("model_sha256"),
         "report": str(path) if path else None,
     }

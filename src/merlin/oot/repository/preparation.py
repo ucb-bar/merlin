@@ -8,7 +8,7 @@ from urllib.parse import quote
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.common.paths import model2mlir_dir, repo_root
 from merlin.contracts import load_design
-from merlin.oot.repository.aten_witnesses import publish_aten
+from merlin.oot.repository.aten_witnesses import publish_aten, publish_source, registry_bundle
 from merlin.oot.repository.dispatch_catalog import choices
 from merlin.oot.repository.manifest import MANIFEST, load
 from merlin.oot.repository.prepared_kernels import KERNEL_FIXTURE_POLICY, publish_kernels
@@ -46,23 +46,93 @@ def _tree(directory):
     return "\n".join([directory.name + "/", *branches(directory, "")]) + "\n"
 
 
-def _functional_cases(root, repository, rows, target):
-    directory = repository / "tests/functional"
+TEST_SCOPES = {
+    "aten": "Individual ATen overloads and their input signatures.",
+    "op": "Individual logical operators, including their conversions and exits.",
+    "kernel": "Bound tiles, numerical formats and dispatch-level device programs.",
+    "layer": "Application layers and connected sections of the captured graph.",
+    "model": "Whole models and complete declared phase programs.",
+}
+
+
+def _test_scope(root, target, bundle):
+    bundle = Path(bundle)
+    if root / bundle == registry_bundle(root, target)[1]:
+        return "aten"
+    if {"pytorch-sections", "linked-sections"} & set(bundle.parts):
+        return "layer"
+    if {"applications", "resnet50-recipe-validation"} & set(bundle.parts):
+        return "model"
+    if bundle.parts[:2] == ("numerical", "application"):
+        return "op"
+    return "kernel"
+
+
+def _functional_cases(root, repository, rows, target, evidence):
+    directory = repository / "tests"
     directory.mkdir(parents=True, exist_ok=True)
-    cases = []
-    lines = ["# Checked functional cases", "",
-             "The corpus records checked interfaces for this target. Check the compiler manifest for the forms this backend accepts.",
-             "", "| Program | Capture | PyTorch | Host golden | Merlin interface | Check |",
-             "| --- | --- | --- | --- | --- | --- |"]
+    groups = {scope: [] for scope in TEST_SCOPES}
     for row in rows:
-        files = {key: root / row[key] for key in ("bundle", "pytorch", "golden", "interface", "verification")}
-        labels = (row["group"].removesuffix("/bundle"), "Export", "Expected", "IR", "Receipt")
-        links = [_link(label, path, directory) for label, path in zip(labels, files.values(), strict=True)]
-        lines.append("| " + " | ".join([f"`{row['program']}`", *links]) + " |")
-        cases.append({"program": row["program"], "group": row["group"], "sha256": row["sha256"],
-                      **{key: relpath(path, directory) for key, path in files.items()}})
+        groups[_test_scope(root, target, row["bundle"])].append(row)
+    measurements = {scope: [] for scope in groups}
+    measurements["kernel"].extend(evidence.get("native_checks", ()))
+    catalogs = {row["sha256"]: row["path"] for row in evidence.get("catalogs", ())}
+    for item in evidence.get("catalog_tuning", ()):
+        receipt = _read(root / item["path"])
+        catalog = catalogs.get(receipt.get("catalog_sha256"))
+        scope = "kernel"
+        if catalog:
+            source = root / catalog
+            bundle = (source.parent / _read(source)["bundle"]).resolve() / "bundle.json"
+            scope = _test_scope(root, target, relpath(root / bundle, root))
+        if scope != "aten":
+            measurements[scope].append(item)
+
+    cases = []
+    lines = ["# Compiler tests", "",
+             "Checked Merlin interfaces live in the preparation run. "
+             "Tile and machine tests verify the generated dialects directly.", ""]
+    for scope, group in groups.items():
+        folder = directory / scope
+        lines.append(f"- [{scope} ({len(group)})]({scope}/README.md) — {TEST_SCOPES[scope]}")
+        if scope == "aten":
+            publish_aten(root, repository, target, group)
+            indexed = _read(folder / "index.json")["cases"]
+        else:
+            indexed = _scope_index(root, folder, group, target, scope, measurements[scope])
+        common = {"program", "group", "sha256", "overloads"}
+        cases.extend({"scope": scope, **{key: value if key in common else relpath(folder / value, directory)
+                                         for key, value in case.items()}} for case in indexed)
     write_pretty_json(directory / "index.json", {"target": target, "programs": cases})
     (directory / "README.md").write_text("\n".join(lines) + "\n")
+
+
+def _scope_index(root, folder, rows, target, scope, performance):
+    folder.mkdir(parents=True, exist_ok=True)
+    cases = []
+    lines = [f"# {scope.capitalize()} tests", "", TEST_SCOPES[scope], "",
+             "| Program | PyTorch source | Export | CPU golden | Cached interface |",
+             "| --- | --- | --- | --- | --- |"]
+    for row in rows:
+        keys = ("bundle", "pytorch", "golden", "interface", "verification", "model", "lowering")
+        paths = {key: relpath(root / row[key], folder) for key in keys if key in row}
+        if "pytorch_source" in row:
+            source_dir = folder / "cases" / Path(row["group"]).parent
+            paths["pytorch_source"] = publish_source(
+                root, source_dir, row, folder, name=f"functional_{row['program']}.py",
+            )
+        cases.append({"program": row["program"], "group": row["group"], "sha256": row["sha256"], **paths})
+        labels = {"pytorch_source": "Python", "pytorch": "Export", "golden": "Expected", "interface": "IR"}
+        links = [f"[{label}]({quote(paths[key])})" if key in paths else "—" for key, label in labels.items()]
+        lines.append("| " + " | ".join([f"`{row['program']}`", *links]) + " |")
+    write_pretty_json(folder / "functional.json", {"target": target, "programs": cases})
+    perf = [{**item, "path": relpath(root / item["path"], folder)} for item in performance]
+    write_pretty_json(folder / "perf.json", {"target": target, "measurements": perf})
+    lines.extend(["", "[Functional cases](functional.json) · [Performance evidence](perf.json)"])
+    if not performance:
+        lines.extend(["", "This run contains no performance measurements at this scope."])
+    (folder / "README.md").write_text("\n".join(lines) + "\n")
+    return cases
 
 
 def publish(root, *, config=None, quantization=None, cca=None):
@@ -91,8 +161,7 @@ def publish(root, *, config=None, quantization=None, cca=None):
         if target not in cases:
             continue
         evidence = handoff["targets"][target]
-        _functional_cases(root, repository, cases[target], target)
-        publish_aten(root, repository, target, cases[target])
+        _functional_cases(root, repository, cases[target], target, evidence)
         _fusion_page(root, repository, evidence)
         _files_page(repository / "spec", "Spec snapshot", [(Path(row["path"]).name, root / row["path"])
                                                             for row in evidence["spec"]])
@@ -233,7 +302,7 @@ def _overview(repository, root, evidence, count):
         ("Fusion and dispatch choices", "global-opt/fusion/candidates.py"),
         ("Scheduling and command realization", "dialect/transforms/scheduling/README.md"),
         ("TorchAO and recipe admission", "frontend/README.md"),
-        ("RTL facts and CIRCT", "rtl/README.md"), (f"Functional cases ({count})", "tests/functional/README.md"),
+        ("RTL facts and CIRCT", "rtl/README.md"), (f"Functional cases ({count})", "tests/README.md"),
         ("ATen operator tests", "tests/aten/README.md"), ("Lifted kernel fixtures", "kernels/README.md"),
         ("Study configuration and handoff", "experiment/study/README.md"),
         ("CCA kernels and lifts", "experiment/cca/README.md"), ("File tree", "experiment/repository-tree.txt"),

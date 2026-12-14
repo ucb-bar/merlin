@@ -196,16 +196,18 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
                    engine: str | None = None, fidelity: str | None = None, max_macs: int | None = None,
                    sandbox: bool = False, out: Path | None = None, timeout_s: float = 1800.0, isa: str | None = None,
                    tools=None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
-                   jobs: int | None = None, priority: int | None = None) -> dict:  # fmt: skip
+                   jobs: int | None = None, priority: int | None = None, baseline: Path | None = None) -> dict:  # fmt: skip
     """Compile and execute ``count`` of the bundle's residual blocks on the chosen engine; return a verdict.
 
     The engine defaults to ``cycle-approx``: a block is a whole layer group, sized for Annotated Spike.
     """
-    manifest, plan = load(repo), resolve(repo)
-    tools = tools or execution.Tools.find(repo=repo)
+    manifest = load(repo)
+    if baseline is not None and load(baseline).target != manifest.target:
+        raise ValueError("residual block baseline and candidate must target the same device")
+    candidate_tools = tools or execution.Tools.find(repo=repo)
     if engine is None and fidelity is None:
         fidelity = "cycle-approx"
-    choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
+    choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=candidate_tools, unpinned=unpinned,
                               sims=sims, design=design)  # raises ToolsMissing before any work  # fmt: skip
     seed = eval_seed(seed)
     admitted = load_bundle(bundle)
@@ -226,31 +228,48 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
                 arguments = None
             if arguments is not None:
                 capture(module, arguments, mine)
+            elif baseline is not None:
+                raise ValueError(f"{name}: paired blocks require captured model operands")
             else:
                 for i, b in enumerate(mine):
                     b.text, _ = cut(module, b)
                     params = execution.signature(b.text)
                     b.inputs, b.data = execution.inputs_for(params, seed, i), "random"
     out = (out or execution.default_out(f"blocks-{choice.engine.name}", seed)).resolve()
-    report = execution.RunReport.chosen(choice, seed, [b.describe() for b in chosen], str(out))
-    jail = _jail(()) if sandbox else None
-    env = tools.compile_env()
-    if manifest.build:
-        report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
-    todo = list(enumerate(chosen if not report.build_error else ()))
+    def measure(source, dest, selected_tools, other=None):
+        plan = resolve(source)
+        report = execution.RunReport.chosen(choice, seed, [b.describe() for b in chosen], str(dest))
+        private = (admitted.path, out) + ((other.resolve(),) if other and other.resolve() != source.resolve() else ())
+        jail = _jail(private) if sandbox else None
+        env = selected_tools.compile_env()
+        if plan.manifest.build:
+            report.build_error = _run(plan.manifest.build, source, {}, timeout_s * 4, jail, env) or None
+        todo = list(enumerate(chosen if not report.build_error else ()))
 
-    def one(item) -> execution.Outcome:
-        index, b = item
-        case = Program(b.name, b.text, {"macs": b.macs}, "block", design=design, bundle=admitted)
-        outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / b.name, tools=tools,
-                                 engine=choice.engine, target=manifest.target, timeout_s=timeout_s, jail=jail,
-                                 env=env, isa=isa, inputs=b.inputs, priority=priority)  # fmt: skip
-        outcome.detail = f"{b.shortcut} block, {'x'.join(map(str, b.shape))} ({b.data} operands): {outcome.detail}"
-        return outcome
+        def one(item):
+            index, block = item
+            case = Program(block.name, block.text, {"macs": block.macs}, "block", design=design, bundle=admitted,
+                           warmup=choice.engine.fidelity == "cycle-approx")
+            row = execution._one(source, plan.manifest.compile, plan, case, index, seed, dest / block.name,
+                                 tools=selected_tools, engine=choice.engine, target=manifest.target, timeout_s=timeout_s,
+                                 jail=jail, env=env, isa=isa, inputs=block.inputs,
+                                 goldens=[block.golden] if block.golden is not None else None, priority=priority)
+            row.detail = f"{block.shortcut} block, {'x'.join(map(str, block.shape))} ({block.data} operands): {row.detail}"
+            return row
 
-    report.jobs = execution.jobs_for(len(todo), jobs) if choice.engine.batch == 1 else 1
-    report.results.extend(execution.ordered(one, todo, report.jobs, cost=lambda item: item[1].macs))
-    result = execution.verdict(report)
+        report.jobs = execution.jobs_for(len(todo), jobs) if choice.engine.batch == 1 else 1
+        report.results.extend(execution.ordered(one, todo, report.jobs, cost=lambda item: item[1].macs))
+        return execution.prune(report, dest) if baseline is not None else report
+
+    report = measure(repo, out / "candidate" if baseline else out, candidate_tools, baseline)
+    reference_report = (measure(baseline, out / "baseline", tools or execution.Tools.find(repo=baseline), repo)
+                        if baseline else None)
+    result = execution.verdict(report, reference_report, gate=False)
+    if baseline is not None:
+        metrics = result["metrics"]
+        metrics["paired_count"] = len(metrics["speedup_by_program"])
+        if metrics["paired_count"] != len(chosen):
+            metrics["speedup"] = None
     if not chosen:
         reason = "no residual block found" if not found else f"no block is eligible (--max-macs {max_macs})"
         result["checks"].append({"name": "blocks", "passed": False, "detail": reason})

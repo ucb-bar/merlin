@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,20 @@ def _compile_env(repo, values, env):
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
     design = environment.get("MERLIN_OOT_DESIGN")
     environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
+    descriptor = repo / "compiler-provider.json"
+    if descriptor.is_file():
+        if environment.get("MERLIN_AGENT_AUTHORS_LOWERING") == "1":
+            raise ValueError("this experiment requires the agent's target lowering in its own repository")
+        from merlin.oot.designs import backend_source
+
+        provider = json.loads(descriptor.read_text())
+        target = load(repo).target
+        if provider != {"schema": "merlin.oot.compiler_provider.v1", "target": target}:
+            raise ValueError("compiler provider descriptor differs from the repository target")
+        root = backend_source(target)
+        if not root.is_dir():
+            raise ValueError(f"backend checkout is unavailable: {root}")
+        environment["PYTHONPATH"] = os.pathsep.join(filter(None, (str(root), environment.get("PYTHONPATH"))))
     if not design or "input" not in values or "context" in values:
         yield environment
         return
@@ -34,13 +49,16 @@ def _compile_env(repo, values, env):
     from merlin.compiler.discovery import discover
     from merlin.compiler.placement import place
     from merlin.contracts import load_design
+    from merlin.oot.repository.hooks import recipe_of
 
     source = Path(values["input"]).read_bytes()
     unit = load_design(Path(design))
     text = source.decode()
     candidates = discover(unit, text)
     # Both views refer to exactly the operations handed to the prepared-input driver.
-    candidates["dispatch_search"] = place(text, [unit], {"automatic": {"priority": "device_first"}}).search
+    recipe = recipe_of(Path(values["bundle"])) if values.get("bundle") else None
+    candidates["dispatch_search"] = place(text, [unit], {"automatic": {"priority": "device_first"}},
+                                          tile_recipe=recipe["recipe"] if recipe else None).search
     candidates["input_sha256"] = hashlib.sha256(source).hexdigest()
     with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temporary:
         path = Path(temporary) / "candidates.json"
@@ -73,18 +91,47 @@ def run_command(
     try:
         with _compile_env(repo, values, env) as environment, _context(argv, repo, values, environment) as values:
             command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
-            proc = subprocess.run(
-                command, check=False, cwd=repo, capture_output=True, text=True, timeout=timeout_s, env=environment
-            )
+            with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, env=environment, start_new_session=True) as proc:
+                try:
+                    stdout, stderr = proc.communicate(timeout=timeout_s)
+                except BaseException:
+                    _stop_compile(proc)
+                    raise
     except subprocess.TimeoutExpired:
         return f"timed out after {timeout_s:.0f}s"
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return f"could not invoke {argv[0]}: {exc}"
     if proc.returncode != 0:
-        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        lines = (stderr or stdout).strip().splitlines()
         errors = [line.strip() for line in lines if "error" in line.lower()]
         return f"exit {proc.returncode}: " + " | ".join(errors[-2:] or lines[-3:])
     return ""
+
+
+def _stop_compile(proc: subprocess.Popen) -> None:
+    # Bubblewrap may put the actual compiler in another session. Capture
+    # descendants before killing the launcher and reparenting its children.
+    with contextlib.ExitStack() as handles:
+        pending = [proc.pid]
+        while pending:
+            pid = pending.pop()
+            with contextlib.suppress(OSError):
+                fd = os.pidfd_open(pid)
+                handles.callback(os.close, fd)
+                signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                handles.callback(_kill_child, fd)
+                for thread in Path(f"/proc/{pid}/task").glob("*/children"):
+                    with contextlib.suppress(OSError):
+                        pending.extend(map(int, thread.read_text().split()))
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
+def _kill_child(fd: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
 
 
 def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False) -> str:

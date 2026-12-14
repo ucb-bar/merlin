@@ -330,7 +330,7 @@ def trace_harness(name: str, params: list[Param], inputs: list) -> str:
                                 call=", ".join(p.name for p in params))  # fmt: skip
 
 
-def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: str) -> Trace:
+def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: str, *, stack_args=()) -> Trace:
     """Replay a ``spike -l --log-commits`` log and keep what ``forward`` (entered at ``entry``) did."""
     trace = Trace(program)
     regs = [0] * 32
@@ -356,10 +356,11 @@ def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: st
                 if pc != entry:
                     continue
                 window, ret = True, regs[1]
-                if len(params) > 8:
-                    trace.error = "forward() takes more than 8 pointers; only register arguments are traced"
+                addresses = [*regs[10:18], *stack_args][:len(params)]
+                if len(addresses) != len(params):
+                    trace.error = "forward() is missing addresses for stack arguments"
                     break
-                for p, address in zip(params, regs[10:18], strict=False):
+                for p, address in zip(params, addresses, strict=True):
                     nbytes = p.size * ELEMENT_BYTES.get(p.element, 1)
                     trace.params.append({"name": p.name, "element": p.element, "shape": list(p.shape),
                                          "output": p.output, "address": address})  # fmt: skip
@@ -406,13 +407,22 @@ def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: st
     return trace
 
 
-def symbol(tools: Tools, elf: Path, name: str) -> int:
+def _trace_symbols(tools: Tools, elf: Path, params: list[Param]) -> tuple[int, list[int]]:
+    """Resolve the entry and the harness arrays passed as RV64 stack arguments."""
     out = subprocess.run([str(tools.bin / NM), str(elf)], capture_output=True, text=True, check=True).stdout
+    names = {p.name for p in params[8:]}
+    found = {}
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[2] == name and parts[1] in "Tt":
-            return int(parts[0], 16)
-    raise ValueError(f"{elf.name} defines no function {name}")
+        if len(parts) != 3:
+            continue
+        address, kind, name = parts
+        if (name == "forward" and kind in "Tt") or (name in names and kind in "BbDdRrSsGg"):
+            found[name] = int(address, 16)
+    missing = {"forward", *names} - found.keys()
+    if missing:
+        raise ValueError(f"{elf.name} is missing trace symbols: {', '.join(sorted(missing))}")
+    return found["forward"], [found[p.name] for p in params[8:]]
 
 
 def spike(tools: Tools) -> Path:
@@ -427,7 +437,7 @@ def spike(tools: Tools) -> Path:
 def capture(tools: Tools, elf: Path, params: list[Param], program: str, *, timeout_s: float = 300.0,
             isa: str | None = None) -> Trace:  # fmt: skip
     """Run ``elf`` (a trace harness) on Spike with a commit log and parse what ``forward`` did."""
-    entry = symbol(tools, elf, "forward")
+    entry, stack_args = _trace_symbols(tools, elf, params)
     log = elf.with_suffix(".log")
     command = [str(spike(tools)), "-l", "--log-commits", f"--log={log}", *([f"--isa={isa}"] if isa else []), str(elf)]
     try:
@@ -437,7 +447,7 @@ def capture(tools: Tools, elf: Path, params: list[Param], program: str, *, timeo
         return Trace(program, error=f"spike timed out after {timeout_s:.0f}s")
     try:
         with log.open(errors="replace") as lines:
-            return parse_log(lines, entry, params, program)
+            return parse_log(lines, entry, params, program, stack_args=stack_args)
     finally:
         log.unlink(missing_ok=True)
 

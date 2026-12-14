@@ -221,6 +221,7 @@ def _plan(hooks: Hooks) -> None:
                                            "lowers with"))
         return
     from merlin.compiler.pipeline import PlanError, load_plan
+    from merlin.compiler.placement import PlacementError, _validate
 
     try:
         hooks.plan = load_plan(raw)
@@ -232,6 +233,25 @@ def _plan(hooks: Hooks) -> None:
     if isinstance(named, list) and set(named) - units:
         hooks.problems.append(("plan", (f"{PLAN} places work on {sorted(set(named) - units)}, which this "
                                         f"repository does not have (target and units: {sorted(units)})")))
+        return
+    try:
+        _validate(hooks.plan["placement"], sorted(units))
+    except (PlacementError, TypeError) as exc:
+        hooks.problems.append(("plan", f"{PLAN}: {exc}"))
+
+
+def production_plan_problem(plan):
+    """Input-bound overrides may be replay artifacts, but cannot drive a released compiler."""
+    placement = (plan or {}).get("placement", {})
+    automatic = placement.get("automatic") or {}
+    if not isinstance(automatic, dict):
+        return "a reusable compiler plan requires automatic placement to be an object"
+    pinned = sorted(key for key in ("selections", "covers", "tile_reuse", "cost_models") if automatic.get(key))
+    if placement.get("sites"):
+        pinned.append("sites")
+    if pinned:
+        return "store input-bound choices with experiment receipts and publish a reusable compiler policy: " + ", ".join(pinned)
+    return ""
 
 
 def _leaves(declared: Any, where: str, problems: list[str]) -> None:
@@ -482,7 +502,7 @@ def refused_dispatches(manifest: Manifest, text: str, *, dialects=()) -> list[di
 def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
     return row["form"] in manifest.accepts and (
         row["form"] != "dispatch_tile" or row["mapping"] in manifest.tile_mappings
-    )
+    ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules)
 
 
 def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) -> str:
@@ -554,6 +574,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     """
     from merlin.compiler.pipeline import digest, write
     from merlin.compiler.pipeline import lower as pipeline_lower
+    from merlin.oot.repository.forms import supports_region
     from merlin.oot.repository.manifest import load as load_manifest
 
     manifest = load_manifest(repo)
@@ -568,7 +589,8 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         raise HookRefusal(problems)
     lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level,
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
-                             tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type)
+                             tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,
+                             supports_region=lambda region: supports_region(manifest, region))
     write(lowered, out, hooks.plan)
     from merlin.contracts import load_design, write_design
 

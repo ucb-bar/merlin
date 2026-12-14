@@ -84,6 +84,8 @@ class Program:
     bundle: Bundle | None = None
     captured: FrontendProgram | None = None
     interface: bool = False
+    exact_float: bool = False
+    warmup: bool = False
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
@@ -316,7 +318,9 @@ def _require_input_dependence(report: ProbeReport) -> None:
 
 
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
-            bundle: Path | None = None, context: Path | None = None, through: str | None = None) -> dict:
+            bundle: Path | None = None, context: Path | None = None, through: str | None = None,
+            design: Path | None = None, deny: tuple[Path, ...] = (),
+            scratch: Path | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
@@ -336,7 +340,9 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     if bundle is not None:
         values["bundle"] = str(Path(bundle).resolve())
     command = (*manifest.compile, "--through", through) if through else manifest.compile
-    error = _run(command, repo, values, timeout_s, _jail(()) if sandbox else None)
+    env = {"MERLIN_OOT_DESIGN": str(design.resolve())} if design else None
+    writable = (scratch,) if scratch is not None else ()
+    error = _run(command, repo, values, timeout_s, _jail(deny, write=writable) if sandbox else None, env)
     error = error or _check_record(plan, out, through=through)
     if error:
         raise RuntimeError(error)
@@ -359,14 +365,17 @@ def _compile(repo: Path, manifest: Manifest, plan, program: Program, timeout_s: 
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _jail(deny: tuple[Path, ...]) -> list[str]:
-    """The ``codex sandbox`` prefix for running code under test: repository and /tmp writable, hidden paths denied."""
+def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> list[str]:
+    """Confine candidate code and allow writes to the specified compile output directories."""
     if shutil.which("codex") is None:
         raise RuntimeError("sandboxed grading needs the codex CLI on PATH")
     paths = [*deny, *(Path(p) for p in os.environ.get("MERLIN_LOOP_DENY", "").split(os.pathsep) if p)]
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     paths += sorted(home.glob("auth.json*")) + [home / n for n in ("sessions", "archived_sessions", "history.jsonl")]
-    entries = ", ".join(f'{json.dumps(str(p.resolve()))}="deny"' for p in dict.fromkeys(paths))
+    access = {p.resolve(): "write" for p in write}
+    denied = {p.resolve() for p in paths}
+    access.update((p, "deny") for p in sorted(denied) if not denied.intersection(p.parents))
+    entries = ", ".join(f'{json.dumps(str(p))}="{mode}"' for p, mode in access.items())
     profile = f'{{extends=":workspace", filesystem={{{entries}}}, network={{enabled=false}}}}'
     return [
         "codex",

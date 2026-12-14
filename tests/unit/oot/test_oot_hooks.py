@@ -67,7 +67,8 @@ def test_form_names_follow_one_grammar():
 
 
 @pytest.mark.parametrize("form", ["dispatch", "dispatch_bias", "dispatch_relu_scale", "dispatch_bias_relu_scale",
-                                  "dispatch_batched_bias_scale", "dispatch_shared", "dispatch_batched_shared"])
+                                  "dispatch_batched_bias_scale", "dispatch_shared", "dispatch_batched_shared",
+                                  "dispatch_shared_scale", "dispatch_shared_relu_scale"])
 def test_drawn_programs_are_v1_and_mean_their_form(form):
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import verify
@@ -103,7 +104,8 @@ GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=IFACE)
 
 @pytest.mark.parametrize(("change", "message"), [
     (lambda m: m.update(accepts=["matmul"]), "not a dispatch form"),
-    (lambda m: m.update(accepts=["dispatch_shared_scale"]), "bare products"),
+    (lambda m: m.update(accepts=["dispatch_shared_bias"]), "shared bias"),
+    (lambda m: m.update(dispatch_schedules=["unknown"]), "dispatch_schedules"),
     (lambda m: m.update(accepts=[]), "non-empty"),
     (lambda m: m.update(input="merlin.prepared", accepts=["dispatch"]), "program classes"),
     (lambda m: m.update(fusion={"x": 1}), "unknown keys"),
@@ -127,11 +129,26 @@ def test_an_interface_manifest_defaults_to_the_bare_dispatch():
 def test_probe_applies_the_candidate_plan_to_prepared_families(tmp_path):
     repo = _iface_compiler(tmp_path / "r", accepts=("dispatch",))
     plan = repo / hooks.PLAN
-    result = probe.probe(repo, count=1, seed=11, families=("matmul_bias",))
-    assert not result.passed and "dispatch_bias" in result.results[0].detail
+    captures = []
+
+    def compile_case(source, program, destination):
+        from merlin.oot.grading.input import compile_case as compile_input
+        from merlin.oot.repository.composition import resolve
+
+        def invoke(command, repository, values, timeout, jail, env):
+            captures.append([row["form"] for row in forms.forms_of(Path(values["input"]).read_text())])
+            return "captured input"
+
+        resolved = resolve(repo)
+        return compile_input(invoke, resolved.manifest.compile, repo, resolved, program, source, destination, 10, None)
+
+    program, = probe.draw(1, 11, kinds=("matmul_bias",))
+    assert compile_case(tmp_path / "limited.mlir", program, tmp_path) == "captured input"
+    _edit(repo / "merlin-oot.json", lambda m: m.update(accepts=["dispatch", "dispatch_bias"]))
+    assert compile_case(tmp_path / "admitted.mlir", program, tmp_path) == "captured input"
     _edit(plan, lambda r: r["placement"].update(prefer="smallest"))
-    result = probe.probe(repo, count=1, seed=11, families=("matmul_bias",))
-    assert result.passed, result.results
+    assert compile_case(tmp_path / "smallest.mlir", program, tmp_path) == "captured input"
+    assert captures == [["dispatch"], ["dispatch_bias"], ["dispatch"]]
 
 
 def test_design_schemes_admit_explicit_epilogues_and_per_channel_weights():
@@ -345,10 +362,10 @@ def test_lower_uses_the_repository_plan_and_admits_its_forms(tmp_path):
         assert json.loads((tmp_path / "out" / name / "context.json").read_text())["input"] == IFACE
     assert record["ok"] == (not any(row["refused"] for row in programs.values()))
     assert json.loads((tmp_path / "out" / "hooks.json").read_text()) == record
-    # A repository that accepts no form the lowering produces gets every dispatch refused.
+    # A repository with no matching form keeps those operations on the host.
     _edit(repo / "merlin-oot.json", lambda m: m.update(accepts=["dispatch_batched_shared"]))
-    refused = hooks.lower(repo, FIXTURES / "int8", [gemmini], tmp_path / "out2", check_level="none")
-    assert not refused["ok"] and all(row["refused"] for row in refused["programs"].values() if row["forms"])
+    host = hooks.lower(repo, FIXTURES / "int8", [gemmini], tmp_path / "out2")
+    assert host["ok"] and all(row["check"] and not row["forms"] for row in host["programs"].values())
     # A recipe outside the schemes is refused before anything is lowered.
     _edit(repo / hooks.SCHEMES, lambda s: s["weight"].update(granularity=["tensor"]))
     with pytest.raises(hooks.HookRefusal, match="weight.granularity"):

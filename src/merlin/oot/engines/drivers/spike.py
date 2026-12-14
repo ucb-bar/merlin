@@ -5,6 +5,7 @@ Roles: ``spike`` (the simulator) and an optional ``extension`` (the target's ``l
 file with ``--extlib=<path>``, so it need not be installed beside Spike. Both are passed only
 when the extension file is on this host. ``run.env`` sets the extension's environment (a timing
 model's switches, for example) and ``run.report`` names a report it writes (see :class:`Engine`).
+An optional pinned ``gemmini-params`` role selects a libgemmini hardware profile.
 """
 
 from __future__ import annotations
@@ -23,3 +24,12 @@ class Spike(Engine):
         name = self.option.run.get("extension")
         extension = [f"--extlib={found['extension']}", f"--extension={name}"] if name and "extension" in found else []
         return [str(found["spike"]), *([f"--isa={isa}"] if isa else []), *extension, *self.args(elf)]
+
+    def env(self, job):
+        environment = super().env(job)
+        if "gemmini-params" in self.option.binaries:
+            # libgemmini reads additional timing overrides from the process environment.
+            declared = self.option.run.get("env", {})
+            environment = {k: v for k, v in environment.items() if not k.startswith("GEMMINI_") or k in declared}
+            environment["GEMMINI_PARAMS"] = str(self.option.locate("gemmini-params").resolve())
+        return environment

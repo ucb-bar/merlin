@@ -62,7 +62,8 @@ FLAVORS = ("cpp", "xdsl")
 PREPARED, IFACE = "merlin.prepared", "merlin_iface"
 INPUTS = (PREPARED, IFACE)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "extends", "units", "operations", "kernels", "summary", "target_pipeline"}
+        "families", "tile_mappings", "dispatch_schedules", "extends", "units", "operations", "kernels", "summary",
+        "target_pipeline"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
@@ -135,6 +136,7 @@ class Manifest:
     operations: tuple[Operation, ...] = ()
     kernels: tuple[Kernel, ...] = ()
     tile_mappings: tuple[str, ...] = ()
+    dispatch_schedules: tuple[str, ...] = ()
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
     @property
@@ -229,6 +231,10 @@ def parse(raw: dict[str, Any]) -> Manifest:
             or any(not isinstance(m, str) or not _NAME.fullmatch(m) for m in tile_mappings)
             or len(set(tile_mappings)) != len(tile_mappings)):
         raise ManifestError("tile_mappings must contain distinct mapping names")
+    schedules = raw.get("dispatch_schedules", [])
+    if (not isinstance(schedules, list) or any(name != "direct_convolution" for name in schedules)
+            or len(schedules) > 1 or (schedules and source != IFACE)):
+        raise ManifestError("dispatch_schedules can declare direct_convolution for interface input")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
@@ -242,6 +248,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         accepts=_accepts(raw.get("accepts"), source),
         families=_families(raw.get("families", ())),
         tile_mappings=tuple(tile_mappings),
+        dispatch_schedules=tuple(schedules),
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
         operations=_operations(raw.get("operations", ()), need),

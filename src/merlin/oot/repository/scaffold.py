@@ -100,11 +100,14 @@ def create(
     input: str = PREPARED,
     specir_source: Path | None = None,
     accepts: tuple[str, ...] = (),
+    dispatch_schedules: tuple[str, ...] = (),
+    author_lowering: bool = False,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
     Pass ``levels=None`` to declare only levels generated from ``design``. With
     explicit levels, any level without generated definitions is a starter stub.
+    Pass ``author_lowering=True`` to leave all conversion entry points unimplemented.
 
     With ``base``, the new repository extends that repository: the base is copied to
     ``base/<base target>-mlir/`` and pinned by commit (its git HEAD, or ``base_commit``)
@@ -118,6 +121,8 @@ def create(
         raise FileExistsError(f"{dest} is not empty")
     if levels is None and design is None:
         raise ValueError("automatic dialect levels require a design")
+    if author_lowering and base is not None:
+        raise ValueError("author-lowering scaffolds cannot inherit a compiler")
     generated = {}
     schemes = SCHEMES
     if specir_source is not None and design is None:
@@ -149,6 +154,8 @@ def create(
     raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
     if accepts:
         raw["accepts"] = list(accepts)
+    if dispatch_schedules:
+        raw["dispatch_schedules"] = list(dispatch_schedules)
     if input == IFACE and "dialect/tile/tile.py" in generated:
         from merlin.contracts.dialects.virtual import virtual_tile_signatures
         from merlin.contracts.isa.policy import forbidden, instruction_uses
@@ -159,7 +166,7 @@ def create(
         if mappings:
             raw["accepts"].append("dispatch_tile")
             raw["tile_mappings"] = mappings
-            if base is None and levels[0] == "tile":
+            if base is None and levels[0] == "tile" and not author_lowering:
                 generated.update(_tile_import(spec, mappings))
     for dialect in raw["dialects"]:
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
@@ -211,7 +218,11 @@ def _tile_import(spec, mappings):
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
     contracts = {name: contract_digest(spec, name) for name in mappings}
-    seeded_mappings = [name for name, signature in virtual_tile_signatures(spec).items() if signature.seeded]
+    signatures = virtual_tile_signatures(spec)
+    seeded_mappings = [name for name, signature in signatures.items() if signature.seeded]
+    raw_dispatch = tuple(name for name in mappings
+                         if signatures[name].element == "i8" and signatures[name].result == "i32"
+                         and not signatures[name].transposed)
     resident_weights = []
     for name in mappings:
         row = spec.software["mappings"][name]
@@ -229,11 +240,13 @@ from .importer import import_tiles
 CONTRACTS = {contracts!r}
 RESIDENT_WEIGHTS = {tuple(resident_weights)!r}
 SEEDED_MAPPINGS = {tuple(seeded_mappings)!r}
+RAW_DISPATCH_MAPPINGS = {raw_dispatch!r}
 
 
 def convert(text: str) -> str:
     return import_tiles(text, tile=Tile, target={spec.name!r}, design_sha256={spec.sha256!r},
-                        contracts=CONTRACTS, resident_weights=RESIDENT_WEIGHTS, seeded_mappings=SEEDED_MAPPINGS)
+                        contracts=CONTRACTS, resident_weights=RESIDENT_WEIGHTS, seeded_mappings=SEEDED_MAPPINGS,
+                        raw_dispatch_mappings=RAW_DISPATCH_MAPPINGS)
 ''',
     }
 
@@ -310,6 +323,13 @@ Run the same command without --publish to list choices. Supply --choice and
 --out to replay a choice, or --runner and --out to compare checked alternatives.
 The catalog records the source bundle and design hashes. Use the saved plan only
 on that input. Apply a fresh search when a graph rewrite changes the legal regions.
+
+Keep the production decision in `global-opt/plan.json`. Set
+`placement.automatic.fusion.prefer` to an ordered list of supported modes and
+use `min_products`, `max_products` and `min_reused_weight_bytes` to constrain grouping.
+Merlin applies those rules to newly discovered regions on each input. Publish
+input-bound replay receipts as experiment evidence. Use `merlin oot dispatch
+--policy PLAN --rv64-runner` to qualify the reusable plan before release.
 
 This directory documents how the compiler lowers each accepted form: where the bias is
 preloaded, how the `relu` and `scale` epilogue map onto the unit's output path, and what
@@ -486,6 +506,8 @@ When the last conversion also exposes ``emit(text: str, out: Path) -> str | None
 its code generation, the driver calls it on the final IR and records the file it
 wrote in ``out`` as the ``artifact`` (a RISC-V object or assembly defining ``forward``
 with the ``merlin.c`` C signature), which ``merlin oot run`` links and executes.
+An optional ``finalize(input, out, record)`` on that conversion binds backend-specific
+evidence to the completed stage chain before the compile record is written.
 Use ``--through tile`` to produce only the checked virtual tile stage.
 """
 
@@ -565,6 +587,9 @@ def main() -> int:
         if artifact:
             record["artifact"] = artifact
         record["abi"] = "merlin.c"
+        finalize = getattr(module, "finalize", None)
+        if finalize is not None:
+            finalize(args.input, args.out, record)
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 

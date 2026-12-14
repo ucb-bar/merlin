@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import select
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +17,32 @@ from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
 from merlin.oot.repository import provenance, scaffold
 from merlin.verification import reference
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="requires Linux process descriptors")
+def test_compile_timeout_reaps_a_compiler_in_a_nested_session(tmp_path, monkeypatch):
+    from merlin.oot.repository import driver
+
+    child = tmp_path / "child"
+    parent = (
+        "import pathlib, subprocess, sys, time; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True); "
+        f"pathlib.Path({str(child)!r}).write_text(str(p.pid)); time.sleep(60)"
+    )
+    real_stop = driver._stop_compile
+
+    def check_stopped(proc):
+        fd = os.pidfd_open(int(child.read_text()))
+        try:
+            real_stop(proc)
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            assert poll.poll(1000), "nested compiler is still running"
+        finally:
+            os.close(fd)
+
+    monkeypatch.setattr(driver, "_stop_compile", check_stopped)
+    assert driver.run_command(("{python}", "-c", parent), tmp_path, {}, 1) == "timed out after 1s"
 
 
 def test_the_abi_comes_from_the_program_signature():
@@ -117,6 +145,23 @@ def _report(cycles, engine="spike", failed=()):
     results = [execution.Outcome(name, "matmul", {}, name not in failed, "", c, f"/runs/{name}.elf", "ab" * 32)
                for name, c in cycles.items()]  # fmt: skip
     return execution.RunReport(engine, 3, [{"name": n} for n in cycles], results, fidelity="functional")
+
+
+def test_complete_timing_requires_every_candidate_and_baseline_measurement():
+    candidate = _report({"same": 50, "valid": 100}, engine="spike-timing")
+    baseline = _report({"same": 100, "valid": None}, engine="spike-timing")
+    assert execution.verdict(candidate, baseline)["metrics"]["speedup"] == 2
+    verdict = execution.verdict(candidate, baseline, require_full_timing=True)
+    assert not verdict["passed"]
+    assert verdict["metrics"]["speedup"] is None
+    assert verdict["checks"][-1]["name"] == "complete-timing"
+    assert "valid" in verdict["checks"][-1]["detail"]
+    recovered = execution.verdict(candidate, baseline, require_candidate_timing=True)
+    assert recovered["passed"]
+    assert recovered["metrics"]["speedup"] == 2
+    assert recovered["metrics"]["candidate_timed_count"] == 2
+    assert recovered["metrics"]["paired_timing_count"] == 1
+    assert not execution.verdict(baseline, baseline, require_candidate_timing=True)["passed"]
 
 
 def test_the_verdict_reports_cycles_and_artifacts():
@@ -319,6 +364,7 @@ def test_the_shared_harness_objects_are_compiled_once_and_linked_from_the_cache(
     assert sum(" -c " in f" {line} " for line in lines) == 2  # crt.S and syscalls.c, once each
     links = [line for line in lines if " -c " not in f" {line} " and "-T" in line]
     assert len(links) == 2 and all("crt.o" in line and "crt.S" not in line for line in links)
+    assert all(line.index("crt.o") < line.index("syscalls.o") < line.index("harness.c") for line in links)
     monkeypatch.setattr(toolchain, "_RUNTIME", {})  # a new process: the cache entry is found, nothing recompiled
     assert toolchain.Tools(bin_dir, tests).runtime()[0].name == "crt.o"
     assert sum(" -c " in f" {line} " for line in calls.read_text().splitlines()) == 2

@@ -17,10 +17,36 @@ from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.grading.probe import compile
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import check_compile_record
+from merlin.oot.repository.layout import check
 from merlin.oot.repository.scaffold import create
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("target", ["gemmini", "atlas", "mx_gemmini"])
+def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path, monkeypatch, target):
+    spec = ROOT / "examples/designs" / target / "spec"
+    design = load_design(spec)
+    repo = tmp_path / "candidate"
+    create(repo, target=target, flavor="xdsl", levels=None, design=spec, input="merlin_iface",
+           author_lowering=True)
+    manifest = resolve(repo).manifest
+    assert (repo / "dialect/isa/machine.py").is_file()
+    assert (repo / "dialect/tile/tile.py").is_file()
+    for stage in manifest.conversions:
+        assert "raise NotImplementedError" in (repo / stage.path / "__init__.py").read_text()
+
+    source = tmp_path / "input.mlir"
+    source.write_text(tile_program(design, manifest.tile_mappings[0]))
+    with pytest.raises(RuntimeError, match="not implemented yet"):
+        compile(repo, source, tmp_path / "empty")
+
+    monkeypatch.setenv("MERLIN_AGENT_AUTHORS_LOWERING", "1")
+    (repo / "compiler-provider.json").write_text("{}")
+    assert any(f.code == "compiler-provider" for f in check(repo, design=spec).errors)
+    with pytest.raises(RuntimeError, match="target lowering in its own repository"):
+        compile(repo, source, tmp_path / "external")
 
 
 @pytest.mark.parametrize("target, mapping", [("atlas", "mxu0_matmul"), ("mx_gemmini", "projection")])
@@ -119,3 +145,29 @@ def test_generated_driver_preserves_a_seeded_partial(tmp_path):
     one = bytes([0x38]) + bytes(1023)
     (golden,) = run_program(repo, stage, "forward", [one] * 4)
     assert golden == bytes.fromhex("0040") + bytes(2046)
+
+
+def test_generated_import_accepts_raw_aligned_dispatch_and_refuses_epilogue(tmp_path):
+    from merlin.oot.repository.forms import program
+
+    spec = ROOT / "examples/designs/gemmini/spec"
+    design = load_design(spec)
+    repo = tmp_path / "repo"
+    create(repo, target=design.name, flavor="xdsl", levels=None, design=spec, input="merlin_iface")
+    m, n, k = virtual_tile_signatures(design)["matmul"].mnk
+
+    def write_dispatch(form, rows):
+        module = ir.parse(program(form, rows, k, n, unit=design.name))
+        stamp(module, "probe", {design.name: design.sha256})
+        source = tmp_path / "input.mlir"
+        source.write_text(ir.print_generic(module))
+        return source
+
+    raw = write_dispatch("dispatch", m)
+    receipt = compile(repo, raw, tmp_path / "raw", through="tile")
+    text = (tmp_path / "raw" / receipt["stages"][0]["ir"]).read_text()
+    assert '"gemmini_tile.matmul"' in text
+    with pytest.raises(RuntimeError, match="raw product"):
+        compile(repo, write_dispatch("dispatch_scale", m), tmp_path / "scaled", through="tile")
+    with pytest.raises(RuntimeError):
+        compile(repo, write_dispatch("dispatch", 1), tmp_path / "tail", through="tile")

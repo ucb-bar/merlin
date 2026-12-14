@@ -289,16 +289,14 @@ def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_co
     experiment = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/experiments/compiler"
     base, fpga = (json.loads((experiment / name).read_text()) for name in ("run.json", "run-fpga.json"))
     tier = fpga["grader"]["tiers"].pop()
-    assert fpga["stages"][-1].pop("confirm") == [tier["name"]]  # the last stage's winner, confirmed once
-    assert "confirm" not in base["stages"][-1]
-    assert fpga == base  # run-fpga.json is run.json plus one tier that confirms the last stage, nothing else
+    assert fpga == base
     assert tier["final"] is True and tier["exclusive"] == "fpga" and "fpga-sim" in tier["argv"]
     assert "--whole-phase" in tier["argv"] and tier["argv"][tier["argv"].index("--max-cycles") + 1] == "none"
     assert all("fpga-sim" not in t["argv"] for t in base["grader"]["tiers"])  # opt-in: run.json never reaches the F2
     config = load_config(experiment / "run-fpga.json", run_dir=tmp_path / "run")
-    plan = stages.load(experiment / "run-fpga.json", config)  # valid as stages: the F2 only confirms
-    assert plan.stages[-1].confirm == (tier["name"],)
-    assert all(tier["name"] not in s.tiers for s in plan.stages)
+    plan = stages.load(experiment / "run-fpga.json", config)
+    assert plan.tier(tier["name"]).final
+    assert all(tier["name"] not in (*s.tiers, *s.confirm) for s in plan.stages)
 
 
 def test_a_pinned_platform_can_require_reported_identity(tmp_path, monkeypatch):

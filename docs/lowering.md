@@ -30,7 +30,7 @@ The split follows one rule. **Anything that decides what the program computes, o
 - **Normalization and cleanup** change no value, and no target would decline them, so they always run.
 - **Legality** of a region on a unit comes from the unit's design description, through shared discovery (`merlin.compiler.discovery.discover`): its mappings, numerics and readout bindings. An agent that could declare a region legal could make the program compute something else.
 - **Boundaries** are mechanical once placement is fixed. Their correctness is the outlining rules below, not a choice.
-- **Selectable:** which exact transforms run, and their order and options; which legal alternative each site takes (host, a unit, which fused variant); the unit preference order; and whether two products that share an operand become one dispatch. These depend on a target's costs, which an agent experiment measures. The host is always legal.
+- **Selectable:** the exact transforms and their order, each site's legal implementation, unit preference, and shared-operand dispatches. Ordinary contractions can run on the host. A recipe-bound tile has the route verified against its captured arithmetic contract.
 
 Fusion lives in two places. Fusion that never changes a value and that every target wants (pointwise chains, CSE through provenance) is normalization. A unit's fusion candidates (absorbing a bias preload, a rectifier and a scaled exit into the contraction's readout, or two products sharing a retained operand) are the alternatives legality offers at each site. The plan picks among them.
 

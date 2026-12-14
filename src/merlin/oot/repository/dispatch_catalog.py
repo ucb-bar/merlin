@@ -1,10 +1,13 @@
 """Publish and replay the input-bound dispatch choices stored in an OOT repository."""
 
-from pathlib import Path
 import json
+from os.path import relpath
+from pathlib import Path
 
+from merlin.api import load_bundle
 from merlin.common.digest import canonical_sha256, sha256_file, sha256_text, write_pretty_json
 from merlin.compiler.discovery import discover
+from merlin.compiler.discovery.space import placement_space
 from merlin.compiler.pipeline import load_plan, lower, write
 from merlin.oot.repository import hooks
 from merlin.oot.repository.forms import forms_of
@@ -17,7 +20,7 @@ def _json(path):
     return json.loads(path.read_text())
 
 
-def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elements=frozenset()):
+def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elements=frozenset(), verify_cpu=True):
     """Save the baseline, every legal region and the queue of compatible covers."""
     if not catalog or catalog in (".", "..") or Path(catalog).name != catalog:
         raise ValueError("dispatch catalog must be a single directory name")
@@ -38,43 +41,63 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
     automatic.setdefault("priority", "device_first")
     automatic["limit"] = limit
     # Rebuild the candidate space for the current transformed graph.
-    for key in ("selections", "tile_reuse"):
+    for key in ("selections", "covers", "tile_reuse", "fusion"):
         automatic.pop(key, None)
     recipe = hooks.recipe_of(bundle)
+    capture = load_bundle(bundle)
     options = {}
     if recipe and recipe["recipe"]["schema"] == "merlin.oot.tile_recipe.v1":
         options.update(tile_recipe=recipe["recipe"], tile_mappings=backend.tile_mappings)
-    results = lower(bundle, [design], plan, keep_stages=True, elements=elements, **options)
+    options.update(_region_options(backend))
+    admitted_elements = elements if capture.format == "as_authored" else frozenset()
+    results = lower(capture, [design], plan, keep_stages=True, elements=admitted_elements,
+                    check_level="final" if verify_cpu else "none", **options)
     write(results, destination, plan)
     programs = {}
     for result in results:
+        program = capture.program(result.name)
         search = result.dispatch_search
-        if search["selected"] != search["baseline"] or not result.record["check"]["final"]["ok"]:
-            raise ValueError(f"{result.name}: catalog requires a checked incumbent")
+        if search["selected"] != search["baseline"]:
+            raise ValueError(f"{result.name}: catalog requires the baseline selection")
         prefix = Path(result.name)
         source = result.stages["placement-input"]
         discovery = discover(design, source, limit=limit)
         discovery["input_sha256"] = sha256_text(source)
         paths = {key: prefix / file for key, file in (
             ("placement_input", "placement-input.mlir"), ("interface", "interface.mlir"),
+            ("dataflow", "dataflow.json"),
             ("discovery", "discovery.json"), ("search", "dispatch-search.json"))}
         write_pretty_json(destination / paths["discovery"], discovery)
+        dataflow = placement_space(source, discovery, program.record.get("deployed_aten_sites", ()))
+        del dataflow["candidates"]
+        for site in result.placement["sites"]:
+            if site["kind"] == "bound_tile":
+                dataflow["operations"][site["op"]]["placement"] = "bound_tile"
+        write_pretty_json(destination / paths["dataflow"], dataflow)
         tiles = search.get("bound_tile_count", 0)
         programs[result.name] = {
             "program_key": search["program_key"],
-            "source_sites": len(result.placement["sites"]) + tiles,
-            "device_sites": sum(site["placed"] != "host" for site in result.placement["sites"]) + tiles,
+            "source_sites": len(result.placement["sites"]),
+            "device_sites": sum(site["placed"] != "host" for site in result.placement["sites"]),
             "candidate_regions": sum(row["unit"] != "host" for row in search["alternatives"]),
+            "connected_regions": sum(row["unit"] != "host" and len(row["ops"]) > 1
+                                     for row in search["alternatives"]),
+            "conditional_candidates": len(discovery.get("conditional_candidates", ())),
+            "rewrite_candidates": len(discovery.get("rewrite_candidates", ())),
+            "rule_partitions_complete": discovery["complete_for_rules"],
+            "host_sites": sum(site["placed"] == "host" for site in result.placement["sites"]),
             "queued_trials": len(search["trial_queue"]),
             "components_complete_for_candidates": all(c["complete_for_candidates"] for c in search["components"]),
             "bound_tiles": tiles,
+            "bound_tile_mappings": sorted({row["mapping"] for row in result.placement.get("bound_tiles", ())}),
             "bound_tile_reuse_candidates": len(search.get("tile_reuse_candidates", ())),
             "incumbent_dispatch_forms": sorted({row["form"] for row in forms_of(result.text)}),
             **{key: path.as_posix() for key, path in paths.items()},
             "sha256": {key: sha256_file(destination / path) for key, path in paths.items()},
         }
     body = {"schema": SCHEMA, "design": design.name, "design_sha256": design.sha256,
-            "bundle": str(bundle), "bundle_sha256": sha256_file(bundle / "bundle.json"),
+            "validation": {"interface_verified": True, "cpu_checked": verify_cpu},
+            "bundle": relpath(bundle, destination), "bundle_sha256": sha256_file(bundle / "bundle.json"),
             "compiler_manifest_sha256": sha256_file(repository / MANIFEST),
             "scaffold_accepts": list(backend.accepts), "programs": programs, "elements": sorted(elements),
             "plan_sha256": sha256_file(destination / "selected-plan.json")}
@@ -90,7 +113,7 @@ def read_catalog(repository, catalog, design, *, bundle=None):
     record = _json(directory / "catalog.json")
     if record["schema"] != SCHEMA or (record["design"], record["design_sha256"]) != (design.name, design.sha256):
         raise ValueError("dispatch catalog and selected design differ")
-    source = Path(bundle or record["bundle"]).resolve(strict=True)
+    source = (Path(bundle) if bundle is not None else directory / record["bundle"]).resolve(strict=True)
     if sha256_file(source / "bundle.json") != record["bundle_sha256"]:
         raise ValueError("dispatch catalog and selected bundle differ")
     if sha256_file(Path(repository) / MANIFEST) != record["compiler_manifest_sha256"]:
@@ -111,8 +134,25 @@ def _component_key(component):
     return component["class"], component["baseline"]
 
 
+def _region_substitution(row, baseline):
+    sites = set(row["sites"])
+    replaced = [old for old in baseline if not sites.isdisjoint(old["sites"])]
+    if ({site for old in replaced for site in old["sites"]} != sites
+            or any(not set(row["ops"]).isdisjoint(old["ops"]) for old in baseline if old not in replaced)):
+        return None
+    return [old["id"] for old in replaced]
+
+
+def _confirmed_weight_reuse(confirmation, repeats):
+    samples = confirmation.get("samples", {})
+    loads = [[sample.get("command_trace", {}).get("weight_loads") for sample in samples.get(arm, [])]
+             for arm in ("baseline", "candidate")]
+    return (all(len(arm) == repeats and all(type(value) is int and value >= 0 for value in arm) for arm in loads)
+            and max(loads[1]) < min(loads[0]))
+
+
 def choices(directory, record, program):
-    """Flatten the queued covers and bound-tile residency options for a caller."""
+    """List bounded covers, individual substitutions, and bound-tile residency options."""
     if program not in record["programs"]:
         raise ValueError(f"unknown dispatch program {program!r}")
     entry = record["programs"][program]
@@ -133,7 +173,15 @@ def choices(directory, record, program):
                 cover.append({"kind": "cover", "choice": canonical_sha256([search["program_key"], row]), **row})
     residency = [{"kind": "residency", "choice": row["id"], "edge": row}
                  for row in search.get("tile_reuse_candidates", ())]
-    return cover + residency, search
+    alternatives = search.get("alternatives", ())
+    incumbent = set(search.get("baseline", ()))
+    baseline = [row for row in alternatives if row["id"] in incumbent]
+    regions = [{"kind": "region", "choice": canonical_sha256([search["program_key"], "region", row["id"]]),
+                "region": row["id"], "sites": row["sites"], "unit": row["unit"],
+                "parameters": row["signature"].get("parameters", {}), "replaces": replaced}
+               for row in alternatives if row["id"] not in incumbent and row["unit"] != "host"
+               if (replaced := _region_substitution(row, baseline))]
+    return cover + residency + regions, search
 
 
 def _stored_plan(directory, record):
@@ -143,12 +191,21 @@ def _stored_plan(directory, record):
     return _json(path)
 
 
+def _region_options(backend):
+    from .forms import supports_region
+
+    return {"supports_region": lambda region: supports_region(backend, region)} if backend.input == IFACE else {}
+
+
 def _import_options(repository, source, record):
     recipe = hooks.recipe_of(source)
     tile = recipe and recipe["recipe"]["schema"] == "merlin.oot.tile_recipe.v1"
     elements = frozenset(record.get("elements", ()))
-    return {"elements": elements,
-            **({"tile_mappings": load_backend(Path(repository)).tile_mappings} if tile else {})}
+    if _json(source / "bundle.json")["format"] != "as_authored":
+        elements = frozenset()
+    backend = load_backend(Path(repository))
+    return {"elements": elements, **({"tile_mappings": backend.tile_mappings} if tile else {}),
+            **_region_options(backend)}
 
 
 def _output(directory, destination):
@@ -181,9 +238,13 @@ def replay(repository, catalog, design, program, option, destination, *, bundle=
         raise ValueError("dispatch catalog no longer describes its baseline")
     covers = {}
     edges = []
+    substitutions = []
     for trial in trials:
         if trial["kind"] == "residency":
             edges.append(trial["choice"])
+            continue
+        if trial["kind"] == "region":
+            substitutions.append((trial["replaces"], [trial["region"]]))
             continue
         component = next(c for c in search["components"] if _component_key(c) == _component_key(trial)
                          and ("sites" not in trial or c["sites"] == trial["sites"]))
@@ -191,13 +252,14 @@ def replay(repository, catalog, design, program, option, destination, *, bundle=
         if sites in covers:
             raise ValueError(f"multiple dispatch covers selected for sites {', '.join(sites)}")
         covers[sites] = trial["option"]
-    if covers:
+        substitutions.append((component["options"][component["baseline"]], component["options"][trial["option"]]))
+    if substitutions:
         replaced, added = set(), []
-        for component in search["components"]:
-            sites = tuple(component["sites"])
-            if sites in covers:
-                replaced.update(component["options"][component["baseline"]])
-                added.extend(component["options"][covers[sites]])
+        for before, after in substitutions:
+            if not replaced.isdisjoint(before):
+                raise ValueError("dispatch choices replace overlapping baseline regions")
+            replaced.update(before)
+            added.extend(after)
         automatic["selections"][key] = [item for item in search["baseline"] if item not in replaced] + added
     if edges:
         automatic.setdefault("tile_reuse", {})[key] = edges
@@ -253,3 +315,76 @@ def tune(repository, catalog, design, destination, runner, *, bundle=None):
                   "interface_sha256": sha256_text(item.text)} for item in results}}
     write_pretty_json(Path(destination) / "catalog-tuning.json", receipt)
     return receipt
+
+
+def qualify_policy(repository, catalog, design, destination, runner, plan, *, bundle=None, min_speedup=1.0):
+    """Compare a reusable policy against the catalog baseline before installing it."""
+    from math import isfinite
+
+    from merlin.compiler.placement.experiment import compare_choices
+    from merlin.compiler.pipeline import load_plan
+
+    directory, source, record = read_catalog(repository, catalog, design, bundle=bundle)
+    destination = _output(directory, destination)
+    if not record["validation"]["cpu_checked"]:
+        raise ValueError("policy qualification requires a CPU-checked catalog")
+    baseline_plan = _stored_plan(directory, record)
+    policy = load_plan(plan)
+    if problem := hooks.production_plan_problem(policy):
+        raise ValueError(problem)
+    automatic = policy["placement"].get("automatic") or {}
+    if not isinstance(automatic, dict) or not isinstance(automatic.get("fusion"), dict) or not automatic["fusion"].get("prefer"):
+        raise ValueError("the production plan must declare a fusion policy")
+    if not isfinite(min_speedup) or min_speedup <= 0:
+        raise ValueError("policy minimum speedup must be positive and finite")
+    options = _import_options(repository, source, record)
+    baseline = lower(source, [design], baseline_plan, keep_stages=True, **options)
+    candidate = lower(source, [design], policy, keep_stages=True, **options)
+    comparisons = {}
+    for before, after in zip(baseline, candidate, strict=True):
+        if before.name != after.name:
+            raise ValueError("policy and catalog use different programs")
+        if before.text != _file(directory, record["programs"][before.name], "interface").read_text():
+            raise ValueError(f"{before.name}: baseline differs from the catalog")
+        if before.text == after.text:
+            comparisons[before.name] = {"status": "unchanged"}
+            continue
+        arms = {"baseline": before, "policy": after}
+        search = after.dispatch_search
+        selected = set(search["selected"])
+        trace_weights = design.name == "gemmini" and any(row["signature"]["parameters"].get("retain") == "rhs"
+                            for row in search["alternatives"] if row["id"] in selected)
+
+        def measure(ids):
+            item = arms[ids[0]]
+            search = item.dispatch_search
+            selected = set(search["selected"])
+            regions = [(row["unit"], {"ops": row["ops"], "mapping": row["signature"]["mapping"],
+                                      "parameters": row["signature"]["parameters"]}, row["sites"])
+                       for row in search["alternatives"] if row["id"] in selected and row["unit"] != "host"]
+            return runner.measure(source, item.name, item.placement["units"], item.text,
+                                  item.record["normalized"], item.stages["placement-input"], regions,
+                                  **({"trace_weights": True} if trace_weights else {}))
+
+        component = {"class": before.name, "sites": [before.name], "baseline": "baseline",
+                     "options": {"baseline": ["baseline"], "policy": ["policy"]}, "complete_for_candidates": True}
+        _, receipt = compare_choices([component], ["baseline"], measure, 0, runner.repeats,
+                                     model_proposal=["policy"])
+        confirmation = receipt["confirmation"] or {}
+        ratio = confirmation.get("median_ratio")
+        evidence = {"fewer_weight_loads": _confirmed_weight_reuse(confirmation, runner.repeats)} if trace_weights else {}
+        comparisons[before.name] = {
+            "passed": ratio is not None and ratio <= 1 / min_speedup and all(evidence.values()),
+            **evidence, **receipt,
+        }
+    changed = [row for row in comparisons.values() if "passed" in row]
+    passed = bool(changed) and all(row["passed"] for row in changed)
+    write(candidate, destination, policy)
+    result = {"passed": passed, "programs": comparisons, "catalog_sha256": sha256_file(directory / "catalog.json"),
+              "runner_sha256": runner.identity, "min_speedup": min_speedup}
+    write_pretty_json(destination / "policy-qualification.json", result)
+    if passed:
+        write_pretty_json(destination / "compiler-plan.json", policy)
+    else:
+        (destination / "compiler-plan.json").unlink(missing_ok=True)
+    return result

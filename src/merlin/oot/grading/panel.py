@@ -1,0 +1,428 @@
+"""Execute a pinned panel from prepared IR and independent captured outputs."""
+
+import json
+import os
+from contextlib import nullcontext
+from dataclasses import replace
+from fcntl import LOCK_EX, flock
+from pathlib import Path
+
+from merlin.api import load_bundle, prepare
+from merlin.common import cache, paths
+from merlin.common.digest import canonical_sha256, sha256_file
+from merlin.contracts import load_design
+from merlin.oot.grading import forbidden, measurement, phase, run
+from merlin.oot.grading.input import design_path
+from merlin.oot.grading.probe import Program, _jail, _run
+from merlin.oot.repository.composition import resolve
+from merlin.testgen.workload.study_timing import SCHEMA as STUDY_TIMING_SCHEMA
+from merlin.verification.numerical import load_program, read_npz
+
+
+PANEL_ENV = {"functional": "MERLIN_FUNCTIONAL_PANEL", "dense": "MERLIN_PERFORMANCE_PANEL",
+             "paper": "MERLIN_PAPER_FIXTURES", "performance": "MERLIN_STUDY_TIMING_PANEL"}
+DENSE_ENV = "MERLIN_DENSE_PANEL_BUNDLE"
+CAPTURES_ENV = "MERLIN_PAPER_CAPTURES"
+RECEIPTS_ENV = "MERLIN_BASELINE_RECEIPTS"
+
+
+def required_inputs(argv, cwd):
+    """Resolve the catalog and any accompanying files declared in a grade-panel tier."""
+    kind = argv[argv.index("--kind") + 1]
+    variable = argv[argv.index("--panel-env") + 1] if "--panel-env" in argv else PANEL_ENV[kind]
+    catalog = argv[argv.index("--panel") + 1] if "--panel" in argv else paths.env(variable)
+    catalog_file = {"paper": "cases.json", "performance": "panel.json"}.get(kind)
+    entries = [(variable, catalog, catalog_file)]
+    if kind == "dense":
+        entries.append((DENSE_ENV, paths.env(DENSE_ENV), "bundle.json"))
+    if kind == "performance" and catalog:
+        entries.append((f"{variable} bundle", catalog, "bundle/bundle.json"))
+    if kind == "paper":
+        captures = argv[argv.index("--captures") + 1] if "--captures" in argv else paths.env(CAPTURES_ENV)
+        entries.append((CAPTURES_ENV, captures, "summary.json"))
+    return [(variable, (cwd / value / basename if basename else cwd / value) if value else None)
+            for variable, value, basename in entries]
+
+
+def pinned(directory, record):
+    path = (directory / record["path"]).resolve(strict=True)
+    if sha256_file(path) != record["sha256"]:
+        raise ValueError(f"panel input changed: {path}")
+    return path
+
+
+def _baseline_domain(reference):
+    unsupported, missing = [], []
+    for row in reference:
+        if _positive_cycles(row):
+            continue
+        reasons = row.profile.get("unresolved") or ()
+        (unsupported if row.passed and reasons else missing).append(row.program)
+    return unsupported, missing
+
+
+def load_cases(panel, kind, *, dense=None, names=None, family=None):
+    """Yield the exact IR, fixtures and reference outputs for each selected case."""
+    record = json.loads(panel.read_text())
+    bundles, prepared = {}, {}
+
+    def capture(manifest, name, *, exact_float=False):
+        if manifest not in bundles:
+            bundles[manifest] = load_bundle(manifest.parent)
+            prepared[manifest] = {item.name: item for item in prepare(bundles[manifest])}
+        bundle, item = bundles[manifest], prepared[manifest][name]
+        data = load_program(bundle.path, name, io_only=True)
+        program = Program("forward", phase._forward(item), {}, kind, bundle=bundle, captured=item,
+                          exact_float=exact_float)
+        return program, data.arguments, data.goldens
+
+    if kind == "dense":
+        manifest = dense.resolve(strict=True) / "bundle.json"
+        package = json.loads((manifest.parent.parent / "package.json").read_text())
+        if record["schema"] != "merlin.measured_performance_gate.v1" or sha256_file(manifest) != package["bundle_sha256"]:
+            raise ValueError("dense panel does not identify the prepared bundle")
+        if record["package_sha256"] != sha256_file(manifest.parent.parent / "package.json"):
+            raise ValueError("dense performance selection names a different package")
+        for name in record["selected_cases"]:
+            if names is None or name in names:
+                yield name, *capture(manifest, "perf_" + name.replace(":", "_"))
+        return
+
+    if kind == "performance":
+        if record["schema"] != STUDY_TIMING_SCHEMA:
+            raise ValueError("expected a prepared study timing panel")
+        selected = record["families"].get(family)
+        if not selected or len(set(selected)) != len(selected):
+            raise ValueError(f"expected a nonempty, unique timing roster for {family!r}")
+        manifest = pinned(panel.parent, {"path": "bundle/bundle.json", "sha256": record["bundle_sha256"]})
+        for name in selected:
+            if names is None or name in names:
+                yield name, *capture(manifest, name, exact_float=True)
+        return
+
+    if record["schema"] != "merlin.functional_gate.v1" or record["uncovered"] or not record["replay"]["ok"]:
+        raise ValueError("expected a passing functional gate with complete modeled coverage")
+    for name in record["selected"]:
+        if names is not None and name not in names:
+            continue
+        case = record["full_cases"][name]
+        exact = case["comparison"] == "exact"
+        artifacts = {key: pinned(panel.parent, value) for key, value in case["artifacts"].items()}
+        if "bundle" in artifacts:
+            yield name, *capture(artifacts["bundle"], case["program"], exact_float=exact)
+            continue
+        arrays = read_npz(artifacts["tensors"])
+        inputs = [arrays[f"arg{i}"] for i in range(case["inputs"])]
+        goldens = [arrays[f"out{i}"] for i in range(case["outputs"])]
+        yield name, Program("forward", artifacts["mlir"].read_text(), {}, case["family"], exact_float=exact), inputs, goldens
+
+
+def _positive_cycles(outcome):
+    return outcome.passed and measurement.genuine_cycles(outcome.cycles)
+
+
+def _execute_baseline(job, choice, tools, timeout_s, directory, identity, *, cache_timing_domain=False):
+    """Pin execution by the linked harness (including its inputs and goldens) and engine."""
+    outcome = job.outcome
+    fingerprint = canonical_sha256({**identity, "elf_sha256": outcome.sha256})
+    receipt = directory / f"{fingerprint}.json"
+    with receipt.with_suffix(".lock").open("a") as lease:
+        flock(lease, LOCK_EX)
+        try:
+            record = json.loads(receipt.read_text())
+            cycles = record["cycles"]
+            if record["sha256"] == fingerprint and measurement.genuine_cycles(cycles):
+                outcome.passed, outcome.cycles, outcome.reused = True, cycles, True
+                outcome.detail = f"{cycles} cycles (reused identical baseline ELF)"
+                return fingerprint
+            if (cache_timing_domain and record["sha256"] == fingerprint and cycles is None
+                    and record.get("unresolved")):
+                outcome.passed, outcome.reused = True, True
+                outcome.profile["unresolved"] = record["unresolved"]
+                outcome.detail = "Correct; the pinned timing model could not time this baseline ELF."
+                return fingerprint
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+        with choice.engine.hold(label=f"baseline {outcome.program}"):
+            choice.engine.execute(tools, [job], timeout_s)
+        if _positive_cycles(outcome):
+            cache.write_artifact(receipt, json.dumps({"sha256": fingerprint, "cycles": outcome.cycles}).encode())
+        elif cache_timing_domain and outcome.passed and outcome.profile.get("unresolved"):
+            cache.write_artifact(receipt, json.dumps({"sha256": fingerprint, "cycles": None,
+                                                     "unresolved": outcome.profile["unresolved"]}).encode())
+    return fingerprint
+
+
+def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False, baseline=None, names=None,
+          fidelity, timeout_s, jobs, design=None, reuse_baseline=False, paired=False, strict_timing=False, family=None,
+          require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False):
+    """Compile all cases through the candidate's shared plan and native backend."""
+    panel = panel.resolve(strict=True)
+    out = out.resolve()
+    if dense is not None:
+        dense = dense.resolve(strict=True)
+    if captures is not None:
+        captures = captures.resolve(strict=True)
+    catalog_file = {"paper": "cases.json", "performance": "panel.json"}.get(kind)
+    catalog = panel / catalog_file if catalog_file else panel
+    record = json.loads(catalog.read_text())
+    chain = resolve(repo)
+    target = chain.manifest.target
+    expected_target = "gemmini" if kind == "paper" else record["target"]
+    if expected_target != target:
+        raise ValueError(f"panel target {expected_target} differs from compiler target {target}")
+    tools = run.Tools.find(repo=repo)
+    primary = run.select(target, fidelity=fidelity, tools=tools, design=design)
+    performance = kind == "performance"
+    if performance and (baseline is None or not family):
+        raise ValueError("performance grading requires a family and a baseline")
+    if require_weight_reuse and (not performance or family != "shared-projection" or target != "gemmini"):
+        raise ValueError("weight-reuse evidence requires the paired Gemmini shared-projection performance family")
+    if baseline_timing_domain and not performance:
+        raise ValueError("baseline timing domain requires a paired performance family")
+    if performance and primary.engine.driver != "annotated-spike":
+        raise ValueError("performance grading requires Annotated Spike")
+    if performance and record["design_sha256"] != load_design(design_path(target, design)).sha256:
+        raise ValueError("performance panel was generated for a different design spec")
+    strict_timing = strict_timing or performance
+    if strict_timing and (fidelity != "cycle-approx" or not primary.engine_build.get("pinned")):
+        raise ValueError("strict timing requires a pinned cycle-approx engine")
+    if paired and (kind != "paper" or baseline is None or fidelity != "cycle-approx"
+                   or primary.engine.driver != "annotated-spike" or not primary.engine_build.get("pinned")):
+        raise ValueError("paired paper replay requires a baseline and pinned Annotated Spike")
+    fallback = (run.select(target, fidelity="functional", tools=tools, design=design)
+                if fidelity == "cycle-approx" and not paired and not strict_timing else None)
+    policy = forbidden.load(target, design)
+    move_instructions = ()
+    if require_weight_reuse:
+        selected_design = load_design(design_path(target, design))
+        move_instructions = tuple(row for row in selected_design.isa["instructions"]
+                                  if any(form["name"] == "move_in" for form in row["payloads"]))
+        if not move_instructions:
+            raise ValueError("the weight-reuse gate requires the ISA's host-to-local load encodings")
+    # Only the per-case input IR is copied into the compiler's scratch directory.
+    private = [panel if catalog_file else panel.parent, out]
+    if dense is not None:
+        private.append(dense)
+    if kind == "functional":
+        for name in record["selected"]:
+            artifacts = record["full_cases"][name]["artifacts"]
+            if "bundle" in artifacts:
+                private.append((panel.parent / artifacts["bundle"]["path"]).resolve().parent)
+            else:
+                private.extend((panel.parent / item["path"]).resolve().parent for item in artifacts.values())
+    if kind == "paper":
+        from merlin.oot.grading.paper import cases as paper_cases
+
+        private.append(captures)
+        cases = list(paper_cases(panel, captures, names=names, main_only=main_only))
+    else:
+        cases = list(load_cases(catalog, kind, dense=dense, names=names, family=family))
+    if not cases or (names and set(names) != {row[0] for row in cases}):
+        raise ValueError("no cases found or requested case is outside the fixed panel")
+    catalog_sha256 = sha256_file(catalog)
+    if paired or performance:
+        cases = [(name, replace(program, warmup=True), args, goldens) for name, program, args, goldens in cases]
+    if reuse_baseline and (kind not in {"dense", "performance"} or fidelity != "cycle-approx" or baseline is None):
+        raise ValueError("--reuse-baseline needs a timed development panel and a baseline")
+    receipts = None
+    if reuse_baseline:
+        receipts = Path(os.getenv(RECEIPTS_ENV) or out.parent / "baseline-receipts").resolve()
+        receipts.mkdir(parents=True, exist_ok=True)
+        private.append(receipts)
+    can_reuse = (receipts is not None and primary.engine.driver == "annotated-spike"
+                 and primary.engine_build.get("pinned") and primary.engine.batch == 1
+                 and "1" not in (os.getenv("MERLIN_FINAL"), os.getenv(run.FRESH_ENV)))
+    private = set(private)
+    jail = _jail(tuple(sorted(path for path in private if not private.intersection(path.parents))))
+    descriptions = [program.describe() | {"name": name} for name, program, *_ in cases]
+    required_dispatch = {
+        name for name, *_ in cases
+        if kind != "functional" or record["full_cases"][name]["placement"] in {"device_only", "mixed"}
+    }
+
+    candidate_jail, baseline_jail = jail, jail
+    baseline_tools = tools
+    if reuse_baseline or paired or performance:
+        if resolve(baseline).manifest.target != target:
+            raise ValueError("the baseline must compile for the same target as the candidate")
+        if baseline.resolve() != repo.resolve():
+            candidate_jail = _jail((*private, baseline.resolve()))
+            baseline_jail = _jail((*private, repo.resolve()))
+        baseline_tools = run.Tools.find(repo=baseline)
+
+    def measure(candidate, directory, compile_jail, selected_tools, *, cached=False, session=None):
+        composition = resolve(candidate)
+        side = directory.name
+        report = run.RunReport.chosen(primary, 0, descriptions, str(directory))
+        if composition.manifest.build:
+            report.build_error = _run(composition.manifest.build, candidate, {}, timeout_s * 4,
+                                      compile_jail, selected_tools.compile_env()) or None
+            if report.build_error:
+                if session:
+                    for index, (name, *_) in enumerate(cases):
+                        if session.completed(side, index, name) is None:
+                            session.update(side, index, name, "failed")
+                return report
+
+        def one(index):
+            name, program, arguments, goldens = cases[index]
+            if session:
+                if previous := session.completed(side, index, name):
+                    return previous
+                session.update(side, index, name, "compiling")
+            dest = directory / f"{index:03d}"
+            env = selected_tools.compile_env()
+            if require_reusable_plan and candidate == repo:
+                env["MERLIN_REQUIRE_REUSABLE_PLAN"] = "1"
+            options = dict(tools=selected_tools, engine=primary.engine, target=target, timeout_s=timeout_s,
+                           jail=compile_jail, env=env, isa=None, inputs=arguments,
+                           goldens=goldens)
+            compile_args = (candidate, composition.manifest.compile, composition, program, index, 0, dest)
+            receipt = None
+            if cached and not require_weight_reuse:
+                result, job = run._build(*compile_args, **options)
+                if job is not None:
+                    identity = {"schema": "merlin.dense_baseline.v1", "panel": catalog_sha256, "case": name,
+                                "engine": primary.engine_build, "run": primary.engine.option.run}
+                    receipt = _execute_baseline(job, primary, selected_tools, timeout_s, receipts, identity,
+                                                cache_timing_domain=baseline_timing_domain)
+            elif session:
+                result, job = run._build(*compile_args, **options)
+                if job is not None:
+                    session.update(side, index, name, "queued")
+                    with primary.engine.hold(label=f"paper {name}"):
+                        session.update(side, index, name, "simulating")
+                        primary.engine.execute(selected_tools, [job], timeout_s)
+            else:
+                result = run._one(*compile_args, **options)
+            if fallback and not paired and not result.passed and result.cycles is None and any(s in result.detail for s in run.NO_RESULT):
+                if result.elf:
+                    with fallback.engine.hold(label=f"functional panel {name}"):
+                        fallback.engine.execute(selected_tools, [run.Job(Path(result.elf), dest, target, result, None)],
+                                                timeout_s)
+                    result.profile["fallback"] = fallback.engine.name
+                    result.cycles = None
+            forbidden.fail_outcome(result, dest / "compile", policy, composition)
+            if receipt is not None:
+                result.profile["baseline_receipt"] = receipt
+            if result.passed and name in required_dispatch:
+                placement = dest / "compile/input.placement.json"
+                if not placement.is_file() or not json.loads(placement.read_text())["dispatches"]:
+                    result.passed, result.detail = False, "the panel requires a device dispatch"
+            if result.passed and require_weight_reuse:
+                from merlin.compiler.normalize import WeightLayout, bind_layouts
+                from merlin.oot.grading.dispatch_measurement import count_weight_commands
+
+                try:
+                    compiled = dest / "compile"
+                    interface = compiled / "input.interface.mlir"
+                    params = run.signature(interface.read_text())
+                    record = json.loads((compiled / "compile.json").read_text())
+                    layouts = json.loads((compiled / "input.lowering.json").read_text())["normalized"]["weight_layouts"]
+                    weight = next(i for i, arg in enumerate(program.captured.program.arguments)
+                                  if arg.name == "weight")
+                    artifact, libraries = run._grading_artifact(compiled, record, len(params), selected_tools, candidate)
+                    result.profile["command_trace"] = count_weight_commands(
+                        selected_tools, artifact, dest, params, bind_layouts([WeightLayout(**r) for r in layouts], arguments),
+                        None, libraries=libraries, timeout=timeout_s, weight_arguments=(weight,),
+                        load_instructions=move_instructions)
+                except (OSError, ValueError, StopIteration, RuntimeError) as exc:
+                    result.profile["command_trace_error"] = str(exc)
+            result.program = name
+            if session:
+                session.finish(side, index, name, result)
+            result.pruned = phase.tidy(dest, result.passed, keep=bool(session and result.cycles))
+            return result
+
+        report.results = run.ordered(one, range(len(cases)), run.jobs_for(len(cases), jobs))
+        return report
+
+    with measurement.claim(out) if paired else nullcontext():
+        session = None
+        if paired:
+            session = measurement.open_measurement(out, {
+                "protocol": measurement.WARM_PROTOCOL, "panel_sha256": catalog_sha256, "programs": descriptions,
+                "baseline": measurement.compiler_identity(baseline), "candidate": measurement.compiler_identity(repo),
+                "spec": measurement.compiler_identity(design_path(target, design)),
+                "engine": primary.engine_build, "run": primary.engine.option.run,
+                "toolchains": [measurement.toolchain_identity(value) for value in (baseline_tools, tools)],
+                "core": measurement.compiler_identity(Path(__file__).resolve().parents[2]),
+            })
+        candidate = measure(repo, out / "candidate", candidate_jail, tools, session=session)
+        reference = (measure(baseline, out / "baseline", baseline_jail, baseline_tools,
+                             cached=can_reuse, session=session) if baseline is not None else None)
+        if paired:
+            from merlin.oot.grading.paper import coverage
+
+            replay = coverage(candidate, reference, catalog_sha256)
+            replay["measurement"] = measurement.INDEX
+            replay["measurement_sha256"] = session.fingerprint
+            measurement.write(out / "paper-coverage.json", replay)
+            verdict = run.verdict(candidate, reference, gate=True)
+            verdict["metrics"]["paired_count"] = replay["paired"]
+            verdict["metrics"][measurement.PENDING_METRIC] = any(
+                measurement.retryable(row) for report in (reference, candidate) for row in report.results
+            )
+            if replay["paired"] != replay["selected"]:
+                verdict["passed"] = False
+                verdict["metrics"]["speedup"] = None
+                verdict["checks"].append({"name": "paired-coverage", "passed": False,
+                                          "detail": f"{replay['paired']}/{replay['selected']} paper cases timed in both arms"})
+            verdict["paper_coverage"] = str(out / "paper-coverage.json")
+            verdict["artifacts"].extend({"path": str(out / leaf)} for leaf in ("paper-coverage.json", measurement.INDEX))
+            measurement.write(out / "verdict.json", verdict)
+            return verdict
+    verdict = run.verdict(candidate, reference, gate=performance,
+                          require_full_timing=performance and not baseline_timing_domain)
+    excluded = []
+    if baseline_timing_domain:
+        excluded, missing = _baseline_domain(reference.results)
+        scores = verdict["metrics"]["speedup_by_program"]
+        evidence = bool(scores) and not missing
+        verdict["checks"].append({"name": "baseline-timing-domain", "passed": evidence,
+                                  "detail": f"{len(scores)} paired cases. Outside baseline timing coverage: "
+                                  + (", ".join(excluded) or "none")
+                                  + (f". Missing baseline measurements: {', '.join(missing)}" if missing else "")})
+        verdict["passed"] = verdict["passed"] and evidence
+        verdict["metrics"]["outside_baseline_timing_domain"] = excluded
+    if require_weight_reuse:
+        before = {row.program: row.profile.get("command_trace", {}).get("weight_loads") for row in reference.results}
+        after = {row.program: row.profile.get("command_trace", {}).get("weight_loads") for row in candidate.results}
+        reductions = {name: {"baseline": base, "candidate": after.get(name)} for name, base in before.items()}
+        evidence = bool(reductions) and all(type(row["baseline"]) is int and type(row["candidate"]) is int
+                                           and 0 < row["candidate"] <= row["baseline"] for row in reductions.values())
+        improved = evidence and any(row["candidate"] < row["baseline"] for row in reductions.values())
+        verdict["metrics"]["weight_loads_by_program"] = reductions
+        if evidence:
+            scores = verdict["metrics"]["speedup_by_program"]
+            for name, row in reductions.items():
+                if name in scores and row["candidate"] == row["baseline"]:
+                    scores[name] = min(1.0, scores[name])
+            verdict["metrics"]["speedup"] = run.geomean(scores.values())
+        verdict["checks"].append({"name": "weight-residency", "passed": evidence,
+                                  "detail": ("Traced weight loads decreased." if improved else
+                                             "Weight loads held steady. No reuse speedup credited." if evidence else
+                                             "Weight-load counts increased or command evidence is missing.")})
+        verdict["passed"] = verdict["passed"] and evidence
+    if strict_timing and not performance:
+        timed = {row.program for row in candidate.results if row.passed and _positive_cycles(row)}
+        if untimed := sorted({name for name, *_ in cases} - timed):
+            verdict["passed"] = False
+            verdict["checks"].append({"name": "cycle-approx", "passed": False,
+                                      "detail": f"No valid estimated cycles for {', '.join(untimed)}."})
+    if reference is not None:
+        # A candidate cannot improve its score by dropping a case timed by the baseline.
+        metrics = verdict["metrics"]
+        paired = metrics["speedup_by_program"]
+        lost = [r.program for r in reference.results if r.passed and r.cycles and r.program not in paired]
+        metrics.update(paired_count=len(paired), lost_timing=lost)
+        if lost or not verdict["passed"] or (reuse_baseline and len(paired) != len(cases) - len(excluded)):
+            metrics["speedup"] = None
+        if reuse_baseline:
+            metrics["baseline_receipts"] = {
+                row.program: {"source": "reused" if row.reused else "fresh",
+                              "sha256": row.profile.get("baseline_receipt")}
+                for row in reference.results
+            }
+    return verdict | {"panel_sha256": catalog_sha256}

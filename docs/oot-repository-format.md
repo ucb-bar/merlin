@@ -11,11 +11,13 @@ SPEC=examples/designs/gemmini/spec
 OOT=out/scratch/gemmini-compiler
 
 merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
-  --design "$SPEC" --input merlin_iface
+  --design "$SPEC" --input merlin_iface --author-lowering
 merlin oot check "$OOT" --design "$SPEC" --input merlin_iface
 ```
 
-The generator writes ISA definitions and encoding tests, plus a virtual tile dialect where the spec defines one. The generated bound-tile importer checks the design and mapping hashes. Implement the conversions and code generation where the scaffold provides entry points. C++ repositories use TableGen, registered passes and CMake. xDSL conversions expose `convert(text)`, with optional object emission through `emit(text, out)`.
+The generator writes ISA definitions and encoding tests, plus a virtual tile dialect where the spec defines one. Implement the conversions and code generation where the scaffold provides entry points. C++ repositories use TableGen, registered passes and CMake. xDSL conversions expose `convert(text)`, with optional object emission through `emit(text, out)`.
+
+The Gemmini study sets `oot.author_lowering` to generate these same empty conversion entry points. Its grader rejects external backend provider bindings and compiles with the candidate's own conversion chain. Other consumers can omit `--author-lowering` to generate the spec-derived bound-tile importer.
 
 ## Where to look
 
@@ -39,17 +41,36 @@ Merlin applies the shared plan before invoking a `merlin_iface` study compiler. 
 
 [Notebook 02](../examples/tutorials/02-experiment-prep.ipynb) generates design-backed repositories for Gemmini, Atlas and MX-Gemmini. After preparation, `merlin oot index-preparation` writes `PREPARED.md` and `experiment/repository-tree.txt`. Keep the run directory together so its relative links resolve.
 
+`merlin oot index-study-tests` links a functional gate, measured performance gate, Lean certificates and native application receipts from `tests/study/`. Operator and layer indexes link the editable PyTorch sources, CPU goldens, and cached interfaces. Native entries identify the compiler input, compiled object and simulator receipt by digest. [Generate the gates](../examples/designs/gemmini/experiments/compiler/grader/README.md)
+
+A reference replay repository can bind an existing target backend through `compiler-provider.json`. Merlin resolves that checkout through `MERLIN_<TARGET>_OOT_SOURCE` or the sibling backend checkout. Keep reference replay artifacts separate from agent inputs and grades.
+
+For Gemmini's raw tile path, validate the compiler output with the selected spec and the matching RTL facts.
+
+```sh
+merlin oot compile "$OOT" "$INTERFACE" --out "$BUILD"
+merlin oot validate-translation "$INTERFACE" --design "$SPEC" --facts "$FACTS" \
+  --commands "$CCA_CONFIG" --build "$BUILD" --out "$VALIDATED" \
+  --lean-project "$LEAN_MLIR" --lake "$LAKE"
+```
+
+`$VALIDATED/validation.json` links the Lean proof, input, tile, ISA, LLVM, and validated `forward.o`. Use this exact object for the native check. [Proof domain and assumptions](derivation-capsules.md#gemmini-raw-tiles)
+
 | Item | Location in the prepared repository |
 | --- | --- |
 | Spec and extracted hardware facts | `spec/README.md`, `rtl/README.md` |
 | TorchAO adapter and recipe admission | `frontend/torchao_quantizer.py`, `global-opt/quantization/schemes.json` |
 | Legal regions, covers, residency choices and replay plans | `experiment/dispatch/<catalog>/` and `global-opt/fusion/candidates.{py,json}` |
-| ATen lineage and checked operator witnesses | `experiment/dispatch/aten-admission.json`, `tests/aten/` |
-| PyTorch exports, CPU goldens and checked interface IR | `tests/functional/index.json` links to shared artifacts in the preparation run |
+| ATen lineage and checked operator witnesses | `experiment/dispatch/aten-admission.json`, `tests/aten/`. Runnable PyTorch declarations are under `tests/aten/cases/`. |
+| Functional test suite | `tests/index.json` indexes `aten/`, `op/`, `kernel/`, `layer/` and `model/`. Exports, CPU goldens and checked interfaces are linked from the preparation run. |
 | Study inputs and configuration | `experiment/study/README.md` |
 | Lifted kernels | `kernels/`, populated from pinned lift fixtures when CCA evidence is supplied |
 
+Within `op/`, `kernel/`, `layer/` and `model/`, `functional.json` indexes numerical witnesses and `perf.json` indexes recorded measurement evidence. Python numerical cases use the `functional_` prefix. `aten/` keeps a single source-operator index.
+
 Use lifted kernels to inspect machine code and compare schedules. Build the compiler's reusable lowering in the conversion and pass modules. [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
+
+The ATen suite runs each Python declaration and its saved PyTorch export on the CPU. model2MLIR imports the export. Merlin lowers the imported program and keeps `interface.mlir` under the run's `out/` directory. The test index pins that chain and links to its checked cache. Rebuild the corpus after changing the source, inputs, spec, or compilation plan.
 
 ## Compiler input and receipt
 

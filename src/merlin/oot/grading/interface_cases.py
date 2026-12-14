@@ -16,7 +16,7 @@ from merlin.verification.numerical import load_program
 
 
 def check_interfaces(repository, bundle, program, variants, out, *, mode, design=None,
-                     engine=None, platform=None, timeout_s=300):
+                     engine=None, sims=None, exact_float=False, platform=None, timeout_s=300):
     """Use the generated tile interpreter, OOT image checker, or RV64 harness.
 
     The bundle is admitted before its byte buffers reach the verifier. Only the
@@ -42,7 +42,7 @@ def check_interfaces(repository, bundle, program, variants, out, *, mode, design
         if design is not None and load(repository).target != load_design(design).name:
             raise ValueError("OOT and selected design targets differ")
         choice, arms, count = run_interfaces(repository, capture, program, variants, out,
-                                            engine=engine, timeout_s=timeout_s)
+                                            engine=engine, sims=sims, exact_float=exact_float, timeout_s=timeout_s)
         counts = {"output_elements_checked": count}
         if selected_program.results and all(result.tensor.dtype == "bf16" for result in selected_program.results):
             counts["bf16_words_checked"] = count

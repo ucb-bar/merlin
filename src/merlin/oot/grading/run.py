@@ -112,7 +112,7 @@ ABI = ABIS[0]
 FLOATS = ("f32", "f64")
 
 
-def run_interfaces(repo, bundle, program, variants, out, *, engine, timeout_s=300):
+def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, exact_float=False, timeout_s=300):
     """Compile and execute named interfaces on the same captured inputs and goldens."""
     repo, out = Path(repo), Path(out)
     if not variants or any(name in ("", ".", "..") or Path(name).name != name for name in variants):
@@ -123,12 +123,12 @@ def run_interfaces(repo, bundle, program, variants, out, *, engine, timeout_s=30
     tools = Tools.find(repo=repo)
     chain = resolve(repo)
     target = chain.manifest.target
-    choice = select(target, engine=engine, tools=tools)
+    choice = select(target, engine=engine, tools=tools, sims=sims)
     arms = {}
     out.mkdir(parents=True, exist_ok=False)
     for name, interface in variants.items():
         text = Path(interface).read_text()
-        case = Program(program, text, {}, bundle=capture, interface=True)
+        case = Program(program, text, {}, bundle=capture, interface=True, exact_float=exact_float)
         result = _one(repo, chain.manifest.compile, chain, case, 0, 0, out / name,
                       tools=tools, engine=choice.engine, target=target, timeout_s=timeout_s, jail=None,
                       env=tools.compile_env(), isa=None, inputs=tensors.arguments, goldens=tensors.goldens)
@@ -296,6 +296,7 @@ def run(
     keep: bool = False,
     jobs: int | None = None,
     priority: int | None = None,
+    deny: tuple[Path, ...] = (),
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
 
@@ -323,7 +324,7 @@ def run(
     if identity and all(found):  # nothing to compile, link or simulate: not even the repository's build
         report.results = found
         return report
-    jail = _jail(()) if sandbox else None
+    jail = _jail(deny) if sandbox else None
     env = tools.compile_env()
     if manifest.build:
         report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
@@ -373,7 +374,7 @@ NO_RESULT = ("with no result (a trap, hang or crash)", "timed out after")
 def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, families: tuple[str, ...] | None = None,
              max_dim: int = 96, sandbox: bool = False, timeout_s: float = 300.0, isa: str | None = None,
              tools: Tools | None = None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
-             jobs: int | None = None, priority: int | None = None) -> RunReport:  # fmt: skip
+             jobs: int | None = None, priority: int | None = None, deny: tuple[Path, ...] = ()) -> RunReport:  # fmt: skip
     """Run again on ``fidelity`` each program ``report``'s engine read no result for (a trap, crash or hang).
 
     For an engine that may reject code the hardware runs (chipyard's Gemmini Spike model crashed on
@@ -393,7 +394,7 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     programs = draw(count, report.seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim,
                     unit=manifest.target, manifest=manifest, design=design)  # fmt: skip
     out = Path(report.out) / f"escalated-{choice.engine.name}"
-    jail = _jail(()) if sandbox else None
+    jail = _jail(deny) if sandbox else None
     env = tools.compile_env()
 
     def one(index: int) -> Outcome:
@@ -617,12 +618,12 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
          goldens: list[np.ndarray] | None = None, priority: int | None = None,
-         expected: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
+         expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = ()) -> Outcome:  # fmt: skip
     """Build ``program`` (:func:`_build`), then execute it under the engine's share of the CPU pool."""
     level = cpu_pool.priority() if priority is None else priority
     outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
                           timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens,
-                          priority=level, expected=expected)  # fmt: skip
+                          priority=level, expected=expected, private=private)  # fmt: skip
     if job is not None:
         with engine.hold(priority=level, label=f"{engine.name} {program.name}"):
             start = time.monotonic()
@@ -634,7 +635,7 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
 def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
            target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
            goldens: list[np.ndarray] | None = None, priority: int | None = None,
-           expected: list[np.ndarray] | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
+           expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = ()) -> tuple[Outcome, Job | None]:  # fmt: skip
     """Compile ``program``, write its harness and link the ELF, holding one CPU slot: the outcome so far, and the job.
 
     ``inputs`` and ``expected`` (the reference outputs on them) may be computed once for several
@@ -645,7 +646,7 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
         start = time.monotonic()
         outcome, job = _compile_and_link(repo, command, plan, program, index, seed, dest, tools=tools, target=target,
                                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs,
-                                         goldens=goldens, expected=expected)  # fmt: skip
+                                         goldens=goldens, expected=expected, private=private)  # fmt: skip
         outcome.seconds = round(time.monotonic() - start, 2)
         return outcome, job
 
@@ -660,20 +661,22 @@ def _grading_artifact(directory, record, count, tools, repo):
 def _compile_and_link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
                       target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None,
                       goldens: list[np.ndarray] | None,
-                      expected: list[np.ndarray] | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
+                      expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = ()) -> tuple[Outcome, Job | None]:  # fmt: skip
     outcome = Outcome(program.name, program.family, program.shape, False)
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     try:
         # Compile in a temporary directory: sandboxed code may write only there and to the repository.
         source, compiled = work / f"{program.name}.mlir", work / "out"
         compiled.mkdir()
+        if private:
+            jail = _jail(private, write=(work,))
         error = compile_case(_run, command, repo, plan, program, source, compiled, timeout_s, jail, env)
         if error:
             outcome.detail = f"compile: {error}"
             return outcome, None
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(compiled, dest / "compile")
+        shutil.copytree(compiled, dest / "compile", symlinks=bool(private))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     record = json.loads((dest / "compile" / "compile.json").read_text())
@@ -701,7 +704,8 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     else:
         from merlin.oot.grading.phase import harness as phase_harness
 
-        sources = phase_harness(dest, params, inputs, goldens)
+        sources = phase_harness(dest, params, inputs, goldens, exact_float=program.exact_float,
+                                warmup=program.warmup)
     elf = dest / f"{program.name}.elf"
     error = tools.link([*sources, artifact], elf, link_inputs=libraries)
     if error:
@@ -719,7 +723,8 @@ def geomean(values) -> float | None:
     return round(math.exp(sum(math.log(v) for v in values) / len(values)), 3) if values else None
 
 
-def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool = True) -> dict:
+def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool = True,
+            require_full_timing: bool = False, require_candidate_timing: bool = False) -> dict:
     """A grading verdict: one check per program, cycles (and speedups over ``baseline``) and the ELFs.
 
     With ``gate`` (``run --baseline``) a program passes only if the baseline passes it too, and a
@@ -729,6 +734,9 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     A correct program the engine could not time (an estimate may be missing) is neither a failure nor
     free: it passes, it is left out of the geomeans and the speedup (taken over the programs both
     versions were timed on), and it is named in ``metrics.untimed`` (``untimed_count``) and the summary.
+
+    Candidate timing can be required independently to let a compiler recover cases the baseline
+    could not time. The speedup still uses only cases with a genuine estimate on both sides.
     """
     others = {r.program: r for r in baseline.results} if baseline else {}
     checks, cycles, speedups, profiles, base_cycles, base_failed, untimed = [], {}, {}, {}, {}, {}, []
@@ -771,6 +779,22 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
         metrics["baseline_cycles"] = geomean(r.cycles for r in baseline.results if r.passed)
         metrics["speedup"], metrics["speedup_by_program"] = geomean(speedups.values()), speedups
         metrics["baseline_cycles_by_program"], metrics["baseline_failed"] = base_cycles, base_failed
+    if require_full_timing or require_candidate_timing:
+        from merlin.oot.grading.measurement import genuine_cycles
+
+        paired_required = require_full_timing and baseline is not None
+        candidate_timed = {name for name, value in cycles.items() if genuine_cycles(value)}
+        paired_timed = candidate_timed & {name for name, value in base_cycles.items() if genuine_cycles(value)}
+        timed = paired_timed if paired_required else candidate_timed
+        missing = [r.program for r in report.results if r.program not in timed]
+        metrics["candidate_timed_count"] = len(candidate_timed)
+        if baseline is not None:
+            metrics["paired_timing_count"] = len(paired_timed)
+        if missing:
+            metrics["speedup"] = None
+            kind = "comparable" if paired_required else "candidate"
+            checks.append({"name": "complete-timing", "passed": False,
+                           "detail": f"{len(missing)} programs lack {kind} timings: {', '.join(missing)}"})
     artifacts = [{"path": r.elf, "sha256": r.sha256, "run": f"fpga-run-elf {r.elf} {r.program}"}
                  | ({"pruned": True} if r.pruned else {}) for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)

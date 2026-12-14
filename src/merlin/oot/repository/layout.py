@@ -32,6 +32,7 @@ with ``forbid``, which are errors. The decisive test is behavioral:
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -81,6 +82,8 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
     """Layout, manifest, hooks and kernel-library signs. ``design`` (else ``$MERLIN_OOT_DESIGN``) is the
     design description the manifest's ``families`` are checked against."""
     report = Report()
+    if os.environ.get("MERLIN_AGENT_AUTHORS_LOWERING") == "1" and (repo / "compiler-provider.json").exists():
+        report.error("compiler-provider", "the experiment requires target lowering inside the candidate repository")
     try:
         if load(repo).kind == "kernels":
             return _check_kernels(repo, report)
@@ -125,8 +128,6 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
 
 def _hooks(repo: Path, manifest: Manifest, report: Report, design: Path | None) -> None:
     """Every hook file is present and valid (:mod:`merlin.oot.repository.hooks`); families fit the design."""
-    import os
-
     from merlin.oot.repository.hooks import check_families, load
 
     hooks = load(repo, manifest)

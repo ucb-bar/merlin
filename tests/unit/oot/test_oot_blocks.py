@@ -1,6 +1,7 @@
 """Residual blocks as model sites: finding them in a prepared program, cutting them out, their operands."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from oot_fixtures import fake_sims, make_compiler
@@ -118,3 +119,26 @@ def test_a_model_without_residual_blocks_fails_qualification(tmp_path, monkeypat
     assert not result["passed"] and result["checks"][-1] == {
         "name": "blocks", "passed": False, "detail": "no residual block found"}
     assert result["metrics"]["fidelity"] == "cycle-approx" and result["metrics"]["blocks_total"] == 0
+
+
+def test_paired_blocks_check_the_same_capture_on_both_sides(tmp_path, monkeypatch):
+    text = _network()
+    _, arguments = _parsed()
+    monkeypatch.setattr(blocks, "prepare", lambda _: [SimpleNamespace(name="forward", prepared_text=text)])
+    monkeypatch.setattr(blocks, "load_program", lambda *_, **__: SimpleNamespace(arguments=arguments))
+    observed = {}
+
+    def measure(repo, *_, inputs, goldens, **__):
+        observed[repo.name] = (inputs, goldens[0])
+        cycles = 50 if repo.name == "candidate" else 75
+        return execution.Outcome("forward.block0", "block", {}, True, cycles=cycles)
+
+    monkeypatch.setattr(execution, "_one", measure)
+    tools = SimpleNamespace(bin=tmp_path, compile_env=lambda: {})
+    sims = fake_sims(tmp_path / "sims", monkeypatch, "cycle-approx")
+    result = blocks.qualify_blocks(make_compiler(tmp_path / "candidate"), BUNDLE,
+                                   baseline=make_compiler(tmp_path / "baseline"), out=tmp_path / "out",
+                                   count=1, tools=tools, sims=sims)
+    assert result["passed"] and result["metrics"]["speedup"] == 1.5
+    assert observed["baseline"][0] is observed["candidate"][0]
+    assert observed["baseline"][1] is observed["candidate"][1]

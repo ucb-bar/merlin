@@ -31,6 +31,28 @@ def test_catalog_uses_the_repositories_upstream_pass_order(tmp_path, capsys):
     assert [row["pass"] for row in record["transforms"]] == [step["pass"] for step in transforms]
 
 
+def test_discovery_catalog_preserves_typed_edges_and_cannot_admit_study(tmp_path):
+    from merlin.agent.preflight import _panel_digest
+    from merlin.contracts import load_design
+    from merlin.oot.repository.dispatch_catalog import publish
+    from merlin.oot.repository.scaffold import create
+
+    repo = tmp_path / "oot"
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface")
+    directory, record = publish(BUNDLE, load_design(DESIGN), repo, verify_cpu=False)
+    assert record["validation"] == {"cpu_checked": False, "interface_verified": True}
+    index = record["programs"]["forward"]
+    graph = json.loads((directory / index["dataflow"]).read_text())
+    values = {row["value"] for row in graph["arguments"]}
+    for operation in graph["operations"]:
+        assert set(operation["inputs"]) <= values
+        for result in operation["results"]:
+            assert result["value"] not in values and result["type"]
+            values.add(result["value"])
+    with pytest.raises(ValueError, match="CPU-checked baseline"):
+        _panel_digest("MERLIN_DEVELOPMENT_DISPATCH_CATALOG", directory / "catalog.json", record["bundle_sha256"])
+
+
 def test_dispatch_cli_publishes_lists_replays_and_checks_file_pins(tmp_path, capsys):
     repo = tmp_path / "oot"
     assert main(["new", str(repo), "--target", "gemmini", "--flavor", "xdsl",
@@ -88,6 +110,74 @@ def test_catalog_lists_a_repeated_component_as_an_explicit_choice(tmp_path):
     (representative, occurrence), _ = choices(tmp_path, record, "forward")
     assert representative["rank_in_component"] == 0
     assert occurrence["sites"] == ["b"] and occurrence["choice"] != representative["choice"]
+
+
+def test_region_choice_is_replayable_outside_the_bounded_cover_queue(tmp_path):
+    from merlin.contracts import load_design
+    from merlin.oot.repository.dispatch_catalog import publish, replay
+    from merlin.oot.repository.scaffold import create
+
+    repo = tmp_path / "oot"
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface",
+           dispatch_schedules=("direct_convolution",))
+    design = load_design(DESIGN)
+    catalog, record = publish(BUNDLE, design, repo, catalog="limited", limit=1)
+    listed, search = choices(catalog, record, "forward")
+    assert not search["trial_queue"]
+    region = next(row for row in listed if row["kind"] == "region")
+    receipt = replay(repo, "limited", design, "forward", region["choice"], tmp_path / "replay")
+    assert receipt["check"]["ok"] and receipt["choice"]["region"] == region["region"]
+
+
+def test_policy_qualification_exports_only_the_reusable_plan(tmp_path):
+    from merlin.contracts import load_design
+    from merlin.oot.repository.dispatch_catalog import publish, qualify_policy
+    from merlin.oot.repository.scaffold import create
+
+    repo = tmp_path / "oot"
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface",
+           dispatch_schedules=("direct_convolution",))
+    design = load_design(DESIGN)
+    publish(BUNDLE, design, repo, catalog="policy")
+    plan = {"schema": "merlin.plan", "placement": {
+        "units": ["gemmini"], "automatic": {"fusion": {"prefer": ["direct_convolution"]}},
+    }}
+
+    class Runner:
+        identity = "a" * 64
+        repeats = 1
+
+        def measure(self, bundle, program, units, text, normalized, prepared, regions):
+            return {"cycles": 80 if 'schedule = "direct_convolution"' in text else 100}
+
+    destination = tmp_path / "tuning"
+    assert qualify_policy(repo, "policy", design, destination, Runner(), plan)["passed"]
+    result = json.loads((destination / "compiler-plan.json").read_text())
+    assert result["placement"] == plan["placement"]
+    assert not qualify_policy(repo, "policy", design, destination, Runner(), plan, min_speedup=1.5)["passed"]
+    assert not (destination / "compiler-plan.json").exists()
+
+
+def test_weight_reuse_needs_measured_load_reductions_on_both_arms():
+    from merlin.oot.repository.dispatch_catalog import _confirmed_weight_reuse
+
+    baseline = {"command_trace": {"weight_loads": 12}}
+    faster = {"command_trace": {"weight_loads": 6}}
+    samples = {"baseline": [baseline], "candidate": [faster]}
+    assert _confirmed_weight_reuse({"samples": samples}, 1)
+    assert not _confirmed_weight_reuse({"samples": samples}, 2)
+    assert not _confirmed_weight_reuse({"samples": samples | {"candidate": [baseline]}}, 1)
+    assert not _confirmed_weight_reuse({"samples": samples | {"candidate": [{}]}}, 1)
+
+
+def test_baseline_timing_domain_distinguishes_model_limits_from_timeouts():
+    from merlin.oot.grading.panel import _baseline_domain
+    from merlin.oot.grading.run import Outcome
+
+    timed = Outcome("timed", "conv", {}, True, cycles=42)
+    unsupported = Outcome("unsupported", "conv", {}, True, profile={"unresolved": ["cache service"]})
+    timeout = Outcome("timeout", "conv", {}, False, detail="time limit")
+    assert _baseline_domain([timed, unsupported, timeout]) == (["unsupported"], ["timeout"])
 
 
 def test_rv64_runner_binds_the_selected_repo_and_engine_without_mutating_environment(tmp_path, monkeypatch):

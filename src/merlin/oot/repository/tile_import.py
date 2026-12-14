@@ -10,8 +10,37 @@ from xdsl.printer import Printer
 from xdsl.rewriter import Rewriter
 
 TILE = "merlin_iface.tile"
+DISPATCH = "merlin_iface.dispatch"
 REUSE = "merlin_iface.tile_reuse"
 PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
+
+
+def _raw_dispatch(op, target, mappings):
+    """Recognize a single, unscaled product with operand and result order intact."""
+    mapping = op.attributes.get("mapping")
+    if (not isinstance(mapping, builtin.StringAttr) or mapping.data not in mappings
+            or op.attributes.get("unit") != builtin.StringAttr(target)
+            or op.successors or len(op.operands) != 2 or len(op.results) != 1
+            or len(op.regions) != 1 or len(op.regions[0].blocks) != 1
+            or not isinstance(op.attributes.get("resident"), builtin.DenseArrayBase)
+            or not isinstance(op.attributes.get("resident_results"), builtin.DenseArrayBase)
+            or not set(op.attributes["resident"].get_values()) <= {0, 1}
+            or tuple(op.attributes["resident_results"].get_values())):
+        raise ValueError("virtual import requires one raw dispatch with no retained result")
+    block = op.regions[0].block
+    if (len(block.args) != 2 or [arg.type for arg in block.args] != [value.type for value in op.operands]
+            or len(block.ops) != 3):
+        raise ValueError("virtual import requires a single raw product")
+    product, commit, end = block.ops
+    if (any(not isinstance(inner, builtin.UnregisteredOp) or inner.regions or inner.successors for inner in block.ops)
+            or [inner.op_name.data for inner in block.ops] != ["merlin_iface.matmul", "merlin_iface.commit", "merlin_iface.yield"]
+            or tuple(product.operands) != tuple(block.args) or len(product.results) != 1
+            or tuple(commit.operands) != tuple(product.results) or len(commit.results) != 1
+            or commit.attributes.get("epilogue") != builtin.ArrayAttr([]) or "scale" in commit.attributes
+            or tuple(end.operands) != tuple(commit.results) or end.results
+            or commit.results[0].type != product.results[0].type or op.results[0].type != commit.results[0].type):
+        raise ValueError("virtual import requires a raw product, raw commit and its only result")
+    return mapping.data
 
 
 def _check_residency(module, operations, mappings, target, resident_weights, seeded_mappings):
@@ -53,7 +82,8 @@ def _check_residency(module, operations, mappings, target, resident_weights, see
         seen.add(key)
 
 
-def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_weights, seeded_mappings=()) -> str:
+def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_weights, seeded_mappings=(),
+                 raw_dispatch_mappings=()) -> str:
     """Check the pinned tile signatures and preserve computation order and residency metadata."""
     ctx = Context(allow_unregistered=True)
     for dialect in (builtin.Builtin, func.Func, tile):
@@ -74,6 +104,9 @@ def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_
     operations = list(block.ops)[:-1]
     mappings = []
     for op in operations:
+        if isinstance(op, builtin.UnregisteredOp) and op.op_name.data == DISPATCH:
+            mappings.append(_raw_dispatch(op, target, raw_dispatch_mappings))
+            continue
         if (not isinstance(op, builtin.UnregisteredOp) or op.op_name.data != TILE
                 or op.regions or op.successors or len(op.operands) not in (2, 3) or len(op.results) != 1):
             raise ValueError(f"tile import only supports {TILE} computations")

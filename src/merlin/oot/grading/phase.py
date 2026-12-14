@@ -19,7 +19,8 @@ import numpy as np
 from merlin.api import load_bundle, prepare
 from merlin.common import cache
 from merlin.compiler.frontend import ir
-from merlin.oot.grading import forbidden, versions
+from merlin.oot.grading import forbidden, measurement, versions
+from merlin.oot.grading.input import design_path
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail
 from merlin.oot.repository.composition import resolve
@@ -32,7 +33,7 @@ _CLOCK = "  uint64_t start = cycle();"
 PREPARE = "  merlin_prepare();\n"
 
 
-def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy()):
+def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), *, exact_float=False, warmup=False):
     """Embed the captured bytes in the ELF. Compare integer and boolean outputs byte for byte, and
     ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does.
 
@@ -81,7 +82,7 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy()):
                     f"  for (size_t i = 0; i < {value.nbytes}; ++i) "
                     f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
                 )
-                if value.dtype in FLOAT_CTYPES:
+                if value.dtype in FLOAT_CTYPES and not exact_float:
                     checks.append(float_check(name, value, policy))
                 else:
                     checks.append(
@@ -102,6 +103,18 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy()):
         + ")"
     )
     template = execution.HARNESS.replace(_CLOCK, PREPARE + _CLOCK, 1)
+    if warmup:
+        # Adapted from mlsys27/megaphase@06967fa7c warm_profile_harness.py.
+        # Keep one direct call to forward in main for Annotated Spike's PC
+        # binding. Gemmini completion is inside both invocation boundaries.
+        completion = '  asm volatile ("fence rw, rw" ::: "memory");\n'
+        declarations.insert(0, prototype + ";")
+        arguments = ", ".join(call)
+        declarations.append("__attribute__((noinline, noclone)) static void merlin_warm(void) {\n"
+                            f"  forward({arguments});\n{completion}" + "}")
+        template = template.replace(PREPARE, PREPARE + "  merlin_warm();\n" + PREPARE, 1)
+        template = template.replace("  forward({call});\n", "  forward({call});\n" + completion, 1)
+        template = template.replace(' : "=r"(value));', ' : "=r"(value) :: "memory");', 1)
     sources[0].write_text(
         "#include <stddef.h>\n"
         + template.format(
@@ -183,7 +196,7 @@ def _default_out(bundle: Path, engine, fidelity) -> Path:
 def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
                   timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
                   jobs: int | None = None, priority: int | None = None, baseline=None,
-                  compile_only: bool = False) -> dict:  # fmt: skip
+                  compile_only: bool = False, placement_evidence: bool = False, paired: bool = False) -> dict:  # fmt: skip
     """Compile every prepared phase of ``bundle`` whole, run it on its stored inputs and compare each result.
 
     Phases are worked on at once (:func:`grade`): up to ``jobs``, else up to the engine's
@@ -194,19 +207,26 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     and ``<out>/baseline/phase-<i>`` with a baseline; ``out`` must be empty or new. ``compile_only``
     compiles and links every phase (forbidden instructions included) and executes none (:class:`CompileOnly`).
     """
-    out = Path(out or _default_out(Path(bundle), engine, fidelity)).resolve()
+    if paired and baseline is None:
+        raise ValueError("paired measurement requires a baseline")
+    fallback = "cycle-approx" if paired and fidelity is None and engine is None else fidelity
+    out = Path(out or _default_out(Path(bundle), engine, fallback)).resolve()
     specs = [str(repo)] if baseline is None else [str(baseline), str(repo)]
+    if paired:
+        specs = [f"baseline={baseline}", f"candidate={repo}"]
     places = [out] if baseline is None else [out / "baseline", out / "candidate"]
     grading = grade(specs, bundle, program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, out=out,
                     timeout_s=timeout_s, isa=isa, tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep,
-                    jobs=jobs, priority=priority, places=places, compile_only=compile_only)  # fmt: skip
+                    jobs=jobs, priority=priority, places=places, compile_only=compile_only,
+                    placement_evidence=placement_evidence, paired=paired)  # fmt: skip
     return grading.verdict_of(len(specs) - 1, None if baseline is None else 0)
 
 
 def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
           timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
           jobs: int | None = None, priority: int | None = None, baseline: int = 0,
-          places: list[Path] | None = None, compile_only: bool = False) -> versions.Grading:  # fmt: skip
+          places: list[Path] | None = None, compile_only: bool = False,
+          placement_evidence: bool = False, paired: bool = False) -> versions.Grading:  # fmt: skip
     """Grade every version ``specs`` names (``[LABEL=]PATH[@REV]``) on the whole phases of ``bundle``, in one pool.
 
     Each phase's stored inputs and outputs are read once, when the first version builds it, and let
@@ -218,15 +238,25 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
     directories); with ``sandbox`` the bundle and every version's directory are hidden from compiles.
     """
     if engine is None and fidelity is None:
-        fidelity = "cycle-accurate"
+        fidelity = "cycle-approx" if paired else "cycle-accurate"
     out = Path(out or _default_out(Path(bundle), engine, fidelity)).resolve()
-    if out.is_dir() and any(out.iterdir()):
+    if not paired and out.is_dir() and any(out.iterdir()):
         raise FileExistsError(f"whole-phase output must be empty: {out}")
     options = dict(program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, timeout_s=timeout_s, isa=isa,
                    tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep, jobs=jobs, priority=priority,
-                   places=places, compile_only=compile_only)  # fmt: skip
-    return versions.together(specs, out, lambda found, out: _grade(found, Path(bundle), out, **options),
-                             baseline=baseline)  # fmt: skip
+                   places=places, compile_only=compile_only, placement_evidence=placement_evidence,
+                   paired=paired)  # fmt: skip
+
+    def run_grading():
+        return versions.together(specs, out, lambda found, out: _grade(found, Path(bundle), out, **options),
+                                 baseline=baseline)
+
+    if not paired:
+        return run_grading()
+    with measurement.claim(out):
+        result = run_grading()
+        measurement.write(out / "verdict.json", result.verdict_of(1 - baseline, baseline))
+        return result
 
 
 def _forward(phase) -> str:
@@ -270,10 +300,17 @@ class CompileOnly:
 
 
 def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fidelity, sandbox, timeout_s, isa, tools,
-           unpinned, sims, design, keep, jobs, priority, places, compile_only=False) -> versions.Grading:  # fmt: skip
+           unpinned, sims, design, keep, jobs, priority, places, compile_only=False,
+           placement_evidence=False, paired=False) -> versions.Grading:  # fmt: skip
     manifests, choice = versions.engine_for(found_versions, fidelity=fidelity, engine=engine, tools=tools,
                                             unpinned=unpinned, sims=sims, design=design)  # fmt: skip
     runner = CompileOnly(choice.engine) if compile_only else choice.engine
+    if paired and (compile_only or len(found_versions) != 2 or unpinned or not choice.engine_build.get("pinned")
+                   or runner.option.target != "gemmini" or runner.fidelity != "cycle-approx"
+                   or runner.driver != "annotated-spike"):
+        raise ValueError("paired phase measurement requires two Gemmini revisions and pinned Annotated Spike")
+    if placement_evidence and (compile_only or runner.driver != "annotated-spike" or runner.option.target != "gemmini"):
+        raise ValueError("phase placement evidence currently requires Gemmini Annotated Spike execution")
     if places is not None and len(places) != len(found_versions):
         raise ValueError(f"{len(places)} output directories for {len(found_versions)} versions")
     admitted = load_bundle(bundle)
@@ -281,7 +318,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     if not phases:
         raise ValueError(f"no captured phase matching {program!r}")
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
-    cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase)
+    cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
+                     warmup=paired)
              for phase in phases]
     costs = [_cost(phase) for phase in phases]
     described = []
@@ -294,14 +332,15 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     lanes = []
     for n, (version, manifest) in enumerate(zip(found_versions, manifests, strict=True)):
         lane_out = Path(places[n]).resolve() if places is not None else out / version.label
-        lane_out.mkdir(parents=True, exist_ok=True)
+        if not paired:
+            lane_out.mkdir(parents=True, exist_ok=True)
         report = execution.RunReport.chosen(choice, 0, [dict(d) for d in described], str(lane_out))
         if compile_only:
             report.engine, report.fidelity, report.engine_build, report.engine_choice = runner.name, None, None, None
         lane = versions.Lane(version, manifest, resolve(version.repo), list(cases), report, lane_out, costs=costs,
                              dests=[lane_out / f"phase-{i}" for i in range(len(phases))],
                              shares=list(range(len(phases))), prunes=False)  # fmt: skip
-        lane.finish = _settle(lane, phases, policy, keep)
+        lane.finish = _settle(lane, phases, policy, keep or paired, placement_evidence=placement_evidence)
         lanes.append(lane)
 
     def materials(index: int) -> tuple[list, None, list]:  # read when the first version builds the phase
@@ -315,26 +354,152 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
             result = result | {"summary": f"{ok}/{len(result['checks'])} phases compile and link (not executed)",
                                "metrics": {k: v for k, v in result["metrics"].items() if k not in timed}
                                | {"compile_only": True}}  # fmt: skip
+        if placement_evidence or paired:
+            metrics = result["metrics"]
+            if "speedup_by_program" in metrics:
+                missing = [p.name for p in phases if p.name not in metrics["speedup_by_program"]]
+                metrics["unpaired_phases"] = missing
+                if missing:
+                    metrics["speedup"] = None
+                    if paired or os.environ.get("MERLIN_FINAL") == "1":
+                        result["passed"] = False
+                        result["checks"].append({"name": "paired-timing", "passed": False,
+                                                 "detail": "no comparable cycles for " + ", ".join(missing)})
+                if paired:
+                    metrics[measurement.PENDING_METRIC] = any(
+                        measurement.retryable(row) for lane in lanes for row in lane.report.results
+                    )
+                    metrics["measurement"] = str(out / measurement.INDEX)
+                    result["artifacts"].append({"path": str(out / measurement.INDEX)})
         return result | {"bundle_sha256": digest, "workload": admitted.workload, "programs": lanes[index].report.programs,
                          "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
 
     # The capture and output oracle stay outside the candidate workspace.
-    jail = _jail((admitted.path, *(lane.out for lane in lanes))) if sandbox else None
+    private = (admitted.path, *(lane.out for lane in lanes))
+    if paired:
+        private += (out / "receipts", out / measurement.INDEX, out / "verdict.json")
+    jail = None
+    if sandbox:
+        jail = _phase_jail(lanes, private) if placement_evidence or paired else _jail(private)
     grading = versions.Grading(found_versions, [lane.report for lane in lanes], out=str(out), decorate=decorate)
-    versions.execute(lanes, grading, runner, materials, tools=tools, seed=0, timeout_s=timeout_s, jail=jail,
-                     isa=isa, unpinned=unpinned, keep=keep, jobs=jobs, priority=priority,
-                     cap=choice.engine.limits[0], drop=True)  # fmt: skip
+    options = dict(tools=tools, seed=0, timeout_s=timeout_s, jail=jail, isa=isa, unpinned=unpinned, keep=keep,
+                   jobs=jobs, priority=priority, cap=choice.engine.limits[0], drop=True,
+                   share_execution=not (paired or placement_evidence and os.environ.get("MERLIN_FINAL") == "1"))
+    if paired:
+        identity = {
+            "protocol": measurement.WARM_PROTOCOL, "bundle_sha256": digest,
+            "cases": described, "compilers": {lane.version.label: measurement.compiler_identity(
+                lane.version.repo, lane.version.commit) for lane in lanes},
+            "engine": choice.engine_build, "run": runner.option.run, "isa": isa,
+            "spec": measurement.compiler_identity(design_path("gemmini", design)),
+            "toolchains": [measurement.toolchain_identity(tools or execution.Tools.find(repo=lane.version.repo))
+                           for lane in lanes],
+            "core": measurement.compiler_identity(Path(__file__).resolve().parents[2]),
+            "placement_evidence": placement_evidence,
+        }
+        session = measurement.open_measurement(out, identity)
+        for lane in lanes:
+            _track(lane, phases, session, keep)
+        versions.execute(lanes, grading, runner, materials, **options)
+        for lane in lanes:
+            if lane.report.build_error:
+                for i in lane.todo:
+                    session.update(lane.version.label, i, phases[i].name, "failed")
+    else:
+        versions.execute(lanes, grading, runner, materials, **options)
     return grading
 
 
-def _settle(lane, phases, policy, keep: bool):
+def _track(lane, phases, session, keep):
+    side = lane.version.label
+    lane.found = [session.completed(side, i, phase.name) for i, phase in enumerate(phases)]
+    for i, phase in enumerate(phases):
+        if lane.found[i] is None:
+            session.update(side, i, phase.name, "pending")
+    lane.progress = lambda i, state: session.update(side, i, phases[i].name, state)
+    settle = lane.finish
+
+    def finish(index, outcome):
+        if outcome.reused:
+            return
+        settle(index, outcome)
+        session.finish(side, index, phases[index].name, outcome)
+        tidy(lane.dests[index], outcome.passed, keep=keep or bool(outcome.cycles))
+
+    lane.finish = finish
+
+
+def _phase_jail(lanes, private):
+    configs = {
+        lane.version.label: _jail((*private, *(other.version.repo for other in lanes
+                                              if other.version.repo != lane.version.repo)))
+        for lane in lanes
+    }
+    return lambda lane: configs[lane.version.label]
+
+
+def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
+    """Relate the shared lowering's legal site menu to commands from a digest-bound execution."""
+    sites = placement["sites"]
+    eligible = [row["site"] for row in sites if any(a["unit"] != "host" for a in row["alternatives"])]
+    device_sites = [row for row in sites if row["placed"] != "host"]
+    selected = [row["site"] for row in device_sites]
+    omitted = sorted(set(eligible) - set(selected))
+    binding = measurement.counter_scope(timing)
+    pcs = ("begin_pc", "end_pc")
+    bound = (timing.get("elf_sha256") == binding.get("elf_sha256") == elf_sha256
+             and elf_sha256 is not None and timing.get("execution_completed") is True
+             and timing.get("functional_status") == "PASS")
+    features = timing.get("feature_counts") or {}
+    counts = {name.removeprefix("target.class."): count for name, count in features.items()
+              if name.startswith("target.class.compute") and type(count) is int and count >= 0}
+    computes = sum(counts.values()) if bound and counts else None
+    # The model decodes m, n, k from Gemmini's actual commands. Each selected
+    # integer rank-2 contraction contributes its logical m*n*k once.
+    matrix_shapes = (row["shape"] for row in device_sites if row["kind"] == "integer")
+    expected_macs = sum(shape[0] * shape[1] * shape[3] for shape in matrix_shapes
+                        if len(shape) == 4 and shape[1] == shape[2])
+    observed_macs = features.get("target.useful_shape_macs") if bound else None
+    enough_work = expected_macs == 0 or (type(observed_macs) is int and observed_macs >= expected_macs)
+    return {
+        "schema": "merlin.phase_placement_evidence.v1", "elf_sha256": elf_sha256,
+        "eligible_sites": eligible, "selected_sites": selected, "eligible_on_host": omitted,
+        "observed_compute_by_class": counts if bound else {}, "observed_device_computes": computes,
+        "expected_contraction_macs": expected_macs, "observed_device_macs": observed_macs,
+        "counter_window": {key: binding[key] for key in pcs} if bound else None,
+        "runtime_scope": "whole phase",
+        "passed": not omitted and computes is not None and (not selected or computes > 0) and enough_work,
+    }
+
+
+def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False):
     """A lane's ``finish``: the outcome takes its phase's name, fails on a forbidden instruction in its compile,
     and its directory is tidied at once (:func:`tidy`)."""
 
     def finish(index: int, outcome: execution.Outcome) -> None:
         outcome.program = phases[index].name
-        forbidden.fail_outcome(outcome, lane.dests[index] / "compile", policy, lane.plan)
-        outcome.pruned = tidy(lane.dests[index], outcome.passed, keep=keep)
+        directory = lane.dests[index]
+        forbidden.fail_outcome(outcome, directory / "compile", policy, lane.plan)
+        if placement_evidence and outcome.passed:
+            def read(path):
+                return json.loads(path.read_text()) if path.is_file() else {}
+
+            plan = read(directory / "compile/input.placement.json")
+            timing = read(Path(outcome.profile["report"])) if outcome.profile.get("report") else {}
+            evidence = _placement_evidence(plan, timing, outcome.sha256) if plan else {
+                "passed": False, "detail": "no placement receipt from the shared frontend",
+            }
+            (directory / "placement-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+            outcome.profile["placement"] = evidence
+            if not evidence["passed"]:
+                outcome.passed = False
+                outcome.detail = evidence.get("detail") or (
+                    f"placement check failed: {len(evidence['eligible_on_host'])} eligible sites stayed on host, "
+                    f"observed device computes: {evidence['observed_device_computes']}, "
+                    f"device MACs {evidence['observed_device_macs']}/{evidence['expected_contraction_macs']} "
+                    "observed/expected"
+                )
+        outcome.pruned = tidy(directory, outcome.passed, keep=keep)
 
     return finish
 

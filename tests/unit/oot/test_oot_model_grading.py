@@ -13,10 +13,108 @@ from oot_fixtures import make_compiler
 from test_oot_qualify import BUNDLE
 
 from merlin.common import cpu_pool
+from merlin.common.digest import sha256_file
 from merlin.oot import cli, engines
 from merlin.oot.engines import base
-from merlin.oot.grading import phase, qualify, versions
+from merlin.oot.grading import measurement, panel, paper, phase, qualify, versions
 from merlin.oot.grading import run as execution
+
+
+def test_paired_resume_preserves_only_completed_side_and_refuses_changed_inputs(tmp_path):
+    identity = {"bundle": "a", "engine": "b"}
+    elf = tmp_path / "forward.elf"
+    elf.write_bytes(b"linked test payload")
+    digest = sha256_file(elf)
+    scope = {"elf_sha256": digest, "begin_pc": 1, "end_pc": 2}
+    timing = tmp_path / "trace.json"
+    paired = tmp_path / "pair"
+    measurement.write(timing, {"elf_sha256": digest, "scope_binding": scope, "execution_completed": True,
+                               "counter_windows": [scope], "timing_complete": True, "estimated_cycles": 12})
+    with measurement.claim(paired):
+        session = measurement.open_measurement(paired, identity)
+        baseline = base.Outcome("forward", "phase", {}, True, cycles=12, sha256=digest, elf=str(elf),
+                                profile={"report": str(timing)})
+        session.finish("baseline", 0, "forward", baseline)
+        session.update("candidate", 0, "forward", "simulating")
+        assert any("simulating" in line for line in measurement.describe(paired))
+        with pytest.raises(ValueError, match="already active"), measurement.claim(paired):
+            pass
+    with measurement.claim(paired):
+        session = measurement.open_measurement(paired, identity)
+        assert session.completed("baseline", 0, "forward").cycles == 12
+        assert session.completed("candidate", 0, "forward") is None
+        assert session.completed("baseline", 0, "other") is None
+        with pytest.raises(ValueError, match="inputs changed"):
+            measurement.open_measurement(paired, identity | {"bundle": "changed"})
+        candidate = base.Outcome("forward", "phase", {}, True, cycles=12, sha256="different",
+                                 profile={"report": str(timing)})
+        session.finish("candidate", 0, "forward", candidate)
+        assert candidate.cycles is None and measurement.retryable(candidate)
+        elf.write_bytes(b"changed payload")
+        assert session.completed("baseline", 0, "forward") is None
+
+
+def test_paper_coverage_includes_failed_and_untimed_cases():
+    cases = [{"name": name, "family": "main16"} for name in ("T05", "T06", "T07")]
+    baseline = execution.RunReport("engine", 0, cases, [
+        base.Outcome(name, "paper", {}, True, cycles=30) for name in ("T05", "T06", "T07")
+    ])
+    candidate = execution.RunReport("engine", 0, cases, [
+        base.Outcome("T05", "paper", {}, True, cycles=20),
+        base.Outcome("T06", "paper", {}, False, detail="unsupported result"),
+        base.Outcome("T07", "paper", {}, True),
+    ])
+    report = paper.coverage(candidate, baseline, "catalog")
+    assert report["selected"] == 3 and report["paired"] == 1
+    assert report["status_counts"]["candidate"] == {"timed": 1, "failed": 1, "untimed": 1}
+    assert [row["speedup"] for row in report["cases"]] == [1.5, None, None]
+    assert report["cases"][1]["candidate"]["detail"] == "unsupported result"
+
+
+def test_phase_requires_eligible_placement_and_compute_from_the_same_elf():
+    site = {"site": "matmul_0", "kind": "integer", "shape": [2, 3, 3, 4],
+            "placed": "gemmini", "alternatives": [{"unit": "gemmini"}]}
+    window = {"begin_pc": 1, "end_pc": 2}
+    timing = {"elf_sha256": "elf", "scope_binding": {"elf_sha256": "elf", **window},
+              "counter_windows": [window], "execution_completed": True,
+              "functional_status": "PASS",
+              "feature_counts": {"target.class.compute_ws": 4, "target.useful_shape_macs": 24}}
+    evidence = phase._placement_evidence({"sites": [site]}, timing, "elf")
+    assert evidence["passed"] and evidence["observed_device_computes"] == 4
+    assert not phase._placement_evidence({"sites": [site]}, timing, "other-elf")["passed"]
+    assert not phase._placement_evidence({"sites": [site]}, timing | {"counter_windows": []}, "elf")["passed"]
+    assert not phase._placement_evidence(
+        {"sites": [site]}, timing | {"feature_counts": {"target.class.compute_ws": 4, "target.useful_shape_macs": 6}},
+        "elf",
+    )["passed"]
+    skipped = phase._placement_evidence({"sites": [site | {"placed": "host"}]}, timing, "elf")
+    assert not skipped["passed"] and skipped["eligible_on_host"] == ["matmul_0"]
+
+
+def test_dense_receipt_reuses_only_the_same_elf_and_engine(tmp_path):
+    import contextlib
+
+    calls = []
+
+    def execute(_tools, jobs, _timeout):
+        outcome = jobs[0].outcome
+        calls.append(outcome.sha256)
+        outcome.cycles, outcome.passed = 128, True
+
+    choice = SimpleNamespace(engine=SimpleNamespace(hold=lambda **_: contextlib.nullcontext(), execute=execute))
+
+    def measure(elf, engine):
+        outcome = base.Outcome("forward", "dense", {}, False, sha256=elf)
+        job = SimpleNamespace(outcome=outcome)
+        panel._execute_baseline(job, choice, None, 5, tmp_path, {"engine": engine})
+        return outcome
+
+    assert not measure("elf", "engine").reused
+    reused = measure("elf", "engine")
+    assert (reused.cycles, reused.passed, reused.reused) == (128, True, True)
+    assert not measure("other-elf", "engine").reused
+    assert not measure("elf", "other-engine").reused
+    assert calls == ["elf", "other-elf", "elf"]
 
 #: Cycles per MAC (per phase: per 1000) by the version's name; "picky" fails the site forward.matmul_1.
 SPEED = {"slow": 4, "fast": 1, "fast_copy": 1, "picky": 2, "broken": 1}
@@ -53,7 +151,7 @@ def fake(tmp_path, monkeypatch):
         with lock:
             state["building"] += 1
             state["most_built"] = max(state["most_built"], state["building"])
-            state["built"].append((repo.name, program.name, id(kwargs["inputs"]), id(kwargs["goldens"])))
+            state["built"].append((repo.name, program.name, kwargs["inputs"], kwargs["goldens"]))
         time.sleep(state.get("build_sleep", 0))
         with lock:
             state["building"] -= 1
@@ -133,7 +231,7 @@ def test_a_baseline_runs_the_same_sites_on_the_same_operands_and_reports_speedup
     assert "baseline 6912 cycles, speedup 4.0x" in result["checks"][0]["detail"]
     operands = {}
     for repo, site, inputs, _ in fake["built"]:
-        operands.setdefault(site, set()).add(inputs)
+        operands.setdefault(site, set()).add(id(inputs))
     assert all(len(ids) == 1 for ids in operands.values())  # one capture, the same arrays for both compilers
     assert result["out"] == str((tmp_path / "o" / "candidate").resolve()) and (tmp_path / "o" / "baseline").is_dir()
 
@@ -233,7 +331,8 @@ def test_versions_on_whole_phases_share_captures_and_match_each_alone(tmp_path, 
     assert sorted(grading.same_elf.get("fast", {}) | grading.same_elf.get("fast_copy", {})) == sorted(phases)
     goldens = {}
     for _, _, _, stored in fake["built"]:
-        goldens[stored] = goldens.get(stored, 0) + 1
+        identity = id(stored)
+        goldens[identity] = goldens.get(identity, 0) + 1
     assert sorted(goldens.values()) == [3, 3, 3]  # each phase's capture read once, for all three versions
     together = grading.verdicts()
     for name in ("slow", "fast"):

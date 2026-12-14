@@ -4,42 +4,66 @@ import json
 from os.path import relpath
 from urllib.parse import quote
 
-from merlin.common.digest import write_pretty_json
+from merlin.common.digest import sha256_bytes, write_pretty_json
+
+
+def registry_bundle(root, target):
+    registry = (root / "numerical/registry/operators/registry.json" if target == "gemmini"
+                else root / "numerical" / target / "source-registry/registry.json")
+    capture = registry.parent.parent if target == "gemmini" else registry.parent
+    return registry, capture / "bundle/bundle.json"
 
 
 def publish_aten(root, repository, target, rows):
     directory = repository / "tests/aten"
     directory.mkdir(parents=True, exist_ok=True)
-    registry = root / ("numerical/registry/operators/registry.json" if target == "gemmini"
-                       else f"numerical/{target}/source-registry/registry.json")
-    capture = registry.parent.parent if target == "gemmini" else registry.parent
-    bundle = capture / "bundle/bundle.json"
-    if not bundle.is_file():
-        return
-    programs = {program["name"]: program for program in json.loads(bundle.read_text())["programs"]}
+    registry, bundle = registry_bundle(root, target)
+    programs = {program["name"]: program for program in json.loads(bundle.read_text())["programs"]} if rows else {}
     cases = []
     for row in rows:
-        if root / row["bundle"] != bundle:
-            continue
         program = programs[row["program"]]
         operators = sorted({site["overload"] for site in program.get("original_aten_sites", ())})
         if not operators:
             continue
-        paths = {key: relpath(root / row[key], directory) for key in ("bundle", "pytorch", "interface", "golden")}
-        cases.append({"program": row["program"], "overloads": operators, "sha256": row["sha256"], **paths})
+        keys = ("bundle", "pytorch", "interface", "golden", "model", "lowering")
+        paths = {key: relpath(root / row[key], directory) for key in keys if key in row}
+        digests = dict(row["sha256"])
+        if "pytorch_source" in row:
+            paths["pytorch_source"] = publish_source(root, directory / "cases" / row["program"], row, directory)
+        cases.append({"program": row["program"], "group": row["group"], "overloads": operators,
+                      "sha256": digests, **paths})
     index = directory / "index.json"
     write_pretty_json(index, {"target": target, "cases": cases})
     (directory / "test_operators.py").write_text(_TEST)
     lines = ["# ATen operator witnesses", "",
-             "Each row is a concrete CPU witness. The application admission index records device coverage separately.",
-             "", f"[Registry screen]({quote(relpath(registry, directory))}) · [Runnable cases](test_operators.py)", "",
-             "| ATen overloads | PyTorch export | Interface | Golden |", "| --- | --- | --- | --- |"]
+             "The PyTorch declarations in `cases/` show the computation checked by this suite. "
+             "The saved exports, CPU goldens and cached Merlin interfaces live in the preparation run.",
+             "", "[Runnable cases](test_operators.py)", "",
+             "| ATen overloads | PyTorch source | Export | Cached interface | Golden |",
+             "| --- | --- | --- | --- | --- |"]
     for case in cases:
         operators = ", ".join(f"`{op}`" for op in case["overloads"])
-        links = [f"[{label}]({quote(case[key])})"
-                 for key, label in (("pytorch", "Export"), ("interface", "IR"), ("golden", "Expected"))]
+        links = [f"[{label}]({quote(case[key])})" if key in case else "—"
+                 for key, label in (("pytorch_source", "Python"), ("pytorch", "Export"),
+                                    ("interface", "IR"), ("golden", "Expected"))]
         lines.append("| " + " | ".join([operators, *links]) + " |")
+    if not cases:
+        lines.extend(["", "This run contains no ATen witnesses."])
+    if registry.is_file():
+        lines.extend(["", f"[Registry screen]({quote(relpath(registry, directory))})"])
     (directory / "README.md").write_text("\n".join(lines) + "\n")
+
+
+def publish_source(root, case_directory, row, index_directory, *, name="program.py"):
+    """Copy the editable source into tests and return its path relative to the index."""
+    source = root / row["pytorch_source"]
+    payload = source.read_bytes()
+    if sha256_bytes(payload) != row["sha256"]["pytorch_source"]:
+        raise ValueError(f"{source} differs from its captured PyTorch declaration")
+    declaration = case_directory / name
+    declaration.parent.mkdir(parents=True, exist_ok=True)
+    declaration.write_bytes(payload)
+    return relpath(declaration, index_directory)
 
 
 _TEST = '''"""Run the screened ATen overloads and their lowered interfaces against CPU goldens."""
@@ -51,6 +75,8 @@ import numpy as np
 import pytest
 
 from merlin.common.digest import sha256_file
+from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
+from merlin.testgen.workload.aten_source import load_declaration
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 from merlin.verification.tile import exact_words
@@ -70,7 +96,18 @@ def test_aten_witness(case):
     arguments = [torch.from_numpy(np.array(value, copy=True)) for value in witness.arguments]
     with torch.no_grad():
         actual = torch.utils._pytree.tree_leaves(export.module()(*arguments))
-    compiled = reference.evaluate(reference.parse((ROOT / case["interface"]).read_text()), witness.arguments)
+        if "pytorch_source" in case:
+            source = load_declaration(ROOT / case["pytorch_source"])
+            expected = torch.utils._pytree.tree_leaves(source(*arguments))
+            for pytorch, golden in zip(expected, witness.goldens, strict=True):
+                assert exact_words(pytorch.numpy(), golden), case["overloads"]
+    bound = witness.arguments
+    if "lowering" in case:
+        receipt = json.loads((ROOT / case["lowering"]).read_text())
+        layouts = [WeightLayout(**{**row, "stored_shape": tuple(row["stored_shape"])})
+                   for row in receipt["normalized"]["weight_layouts"]]
+        bound = bind_layouts(layouts, bound)
+    compiled = reference.evaluate(reference.parse((ROOT / case["interface"]).read_text()), bound)
 
     for pytorch, lowered, golden in zip(actual, compiled, witness.goldens, strict=True):
         assert exact_words(pytorch.numpy(), golden), case["overloads"]

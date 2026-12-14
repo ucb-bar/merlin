@@ -14,12 +14,40 @@ from merlin.common import cache
 from merlin.common.digest import canonical_sha256, sha256_file, sha256_text
 from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
-from merlin.oot.grading import run
+from merlin.oot.grading import rtlchecks, run
+from merlin.oot.grading.input import design_path
 from merlin.oot.grading.probe import Program, _run
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import IFACE, load
 from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 from merlin.verification.numerical import load_program
+
+
+def count_weight_commands(tools, artifact, directory, params, arrays, instruction, *, host=False, libraries=None,
+                          timeout=300, weight_arguments=(), load_instructions=()):
+    """Trace one invocation and count this weight-load encoding from the selected ISA."""
+    source, elf = directory / "trace.c", directory / "trace.elf"
+    source.write_text(rtlchecks.trace_harness("forward", params, arrays))
+    if error := tools.link([source, artifact], elf, host=host, link_inputs=libraries):
+        raise ValueError(error)
+    with run.cpu_pool.slot(label="dispatch weight trace"):
+        trace = rtlchecks.capture(tools, elf, params, "forward", timeout_s=timeout)
+    if trace.error or not trace.returned:
+        raise ValueError(trace.error or "weight-load trace did not return from forward")
+    weights = [(trace.params[i]["address"], arrays[i].nbytes) for i in weight_arguments]
+
+    def weight_load(event):
+        if event["op"] != "rocc":
+            return False
+        if not weights:
+            return event["insn"] & instruction["mask"] == instruction["match"]
+        return (any(base <= event["rs1"] < base + size for base, size in weights)
+                and any(event["insn"] & mode["mask"] == mode["match"] for mode in load_instructions))
+
+    return {
+        "weight_loads": sum(weight_load(event) for event in trace.events),
+        "fences": sum(event["op"] == "fence" for event in trace.events),
+    }
 
 
 def measure(request):
@@ -79,7 +107,8 @@ def measure(request):
             repo,
             manifest.compile,
             resolve(repo),
-            Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input == IFACE),
+            Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input == IFACE,
+                    exact_float=True, warmup=choice.engine.fidelity == "cycle-approx"),
             0,
             0,
             dest / "trial",
@@ -93,12 +122,28 @@ def measure(request):
             inputs=arrays,
             goldens=captured.goldens,
         )
-        if not result.passed:
+        if not result.passed or not result.cycles:
             raise ValueError(result.detail)
+        requested_modes = {mode for row in request["regions"] for mode in row["region"].get("parameters", {})
+                           if mode in {"retain", "direct_convolution"}}
         record = json.loads((dest / "trial/compile/compile.json").read_text())
-        if ((manifest.input != IFACE or request.get("tile_reuse"))
+        if ((manifest.input != IFACE or request.get("tile_reuse") or requested_modes)
                 and record.get("dispatch_trial_sha256") != request["trial_sha256"]):
             raise ValueError("driver did not acknowledge the requested selection in compile.json")
+        trace = {}
+        if request.get("trace_weights"):
+            from merlin.contracts import load_design
+
+            if manifest.target != "gemmini" or manifest.input != IFACE:
+                raise ValueError("weight-load tracing requires a placed Gemmini interface")
+            design = load_design(design_path(manifest.target))
+            if design.sha256 != module.attributes["merlin_iface.units"].data[manifest.target].data:
+                raise ValueError("trace ISA differs from the placed design")
+            instruction = next(row for row in design.isa["instructions"] if row["id"] == "MVIN2")
+            params = run.signature(text)
+            artifact, libraries = run._grading_artifact(dest / "trial/compile", record, len(params), tools, repo)
+            trace = count_weight_commands(tools, artifact, dest, params, arrays, instruction,
+                                          libraries=libraries, timeout=timeout)
     context = {
         "repo": cache.tree_digest(repo, ignore=SNAPSHOT_IGNORE),
         "engine": choice.engine.name,
@@ -115,6 +160,8 @@ def measure(request):
         "engine": choice.engine.name,
         "fidelity": choice.engine.fidelity,
         "elf_sha256": result.sha256,
+        "target_commands": result.profile.get("target_commands", {}),
+        **({"command_trace": trace} if trace else {}),
     }
 
 

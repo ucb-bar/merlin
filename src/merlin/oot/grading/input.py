@@ -39,12 +39,16 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             controls = hooks.load(repo, manifest)
             if controls.problems:
                 raise hooks.HookRefusal([message for _, message in controls.problems])
+            if (env or {}).get("MERLIN_REQUIRE_REUSABLE_PLAN", os.environ.get("MERLIN_REQUIRE_REUSABLE_PLAN")) == "1":
+                if problem := hooks.production_plan_problem(controls.plan):
+                    raise hooks.HookRefusal([problem])
             recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
             if problems := hooks.admit_recipe(controls.schemes, recipe):
                 raise hooks.HookRefusal(problems)
             prepared = FrontendProgram.from_prepared_ir(program.name, program.text, captured=program.captured)
             lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
-                                     tile_recipe=recipe["recipe"] if recipe else None)
+                                     tile_recipe=recipe["recipe"] if recipe else None,
+                                     supports_region=lambda region: forms.supports_region(manifest, region))
             if refused := hooks.refused_dispatches(manifest, lowered.text, dialects=prepared.dialects):
                 raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
             host_only = lowered.placement["dispatches"] == 0
@@ -66,7 +70,16 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         if program.design or program.family == "dispatch_tile":
             env = {**(env or {}), designs.ENV: str(design_path(manifest.target, program.design, env))}
         if program.bundle:
-            values["bundle"] = str(program.bundle.path)
+            if jail is not None and program.interface:
+                # The compiler needs the numerical recipe, while the capture stores the oracle.
+                context = source.parent / "context.json"
+                design = design_path(manifest.target, program.design, env)
+                settings = hooks.context(hooks.load(repo, manifest), recipe=hooks.recipe_of(program.bundle.path),
+                                         designs={manifest.target: str(design)})
+                context.write_text(json.dumps(settings) + "\n")
+                values["context"] = str(context)
+            else:
+                values["bundle"] = str(program.bundle.path)
         if program.interface:
             host_only = not forms.forms_of(text)
     source.write_text(text)

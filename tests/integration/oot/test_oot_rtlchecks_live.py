@@ -62,6 +62,23 @@ def test_a_correct_chain_is_clean_across_both_products(tmp_path, capsys):
     assert coverage["passed"] and "all 2 output(s)" in coverage["detail"]
 
 
+def test_trace_checks_outputs_passed_on_the_stack(tmp_path):
+    tools = execution.Tools.find()
+    params = [execution.Param(f"arg{i}", "i32", (1,)) for i in range(8)]
+    params += [execution.Param("out0", "i32", (1,), True), execution.Param("out1", "i32", (1,), True)]
+    harness = tmp_path / "trace.c"
+    harness.write_text(rtlchecks.trace_harness("stack output", params, execution.inputs_for(params, 0, 0)))
+    source = tmp_path / "forward.c"
+    source.write_text("#include <stdint.h>\n" + execution.prototype(params) + " { *out0 = *arg0; *out1 = *arg7; }\n")
+    elf = tmp_path / "stack.elf"
+    assert not tools.link([harness, source], elf)
+    trace = rtlchecks.capture(tools, elf, params, "stack output")
+    assert trace.returned and not trace.error
+    outputs = {p["address"] for p in trace.params if p["output"]}
+    assert len(outputs) == 2
+    assert {event["addr"] for event in trace.events if event["op"] == "store"} == outputs
+
+
 @pytest.mark.parametrize("family", ["matmul", "matmul_chain"])
 @pytest.mark.parametrize(
     "fault, check",
