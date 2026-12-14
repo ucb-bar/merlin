@@ -1,6 +1,5 @@
 """The FireSim engine with a fake ``fpga-run-elf`` and a fake results bucket: no AWS, no FPGA."""
 
-import json
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -284,10 +283,10 @@ def test_the_cli_reports_a_refused_fpga_run_as_a_grader_error(tmp_path, monkeypa
 
 def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_config(tmp_path):
     from merlin.agent import stages
-    from merlin.agent.config import load_config
+    from merlin.agent.config import load_config, read_settings
 
     experiment = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/experiments/compiler"
-    base, fpga = (json.loads((experiment / name).read_text()) for name in ("run.json", "run-fpga.json"))
+    base, fpga = (read_settings(experiment / name) for name in ("run.json", "run-fpga.json"))
     tier = fpga["grader"]["tiers"].pop()
     assert fpga == base
     assert tier["final"] is True and tier["exclusive"] == "fpga" and "fpga-sim" in tier["argv"]
