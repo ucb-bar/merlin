@@ -55,14 +55,21 @@ Each family contributes a separate speedup with a 0.99× floor against the stage
 baseline. Both compilers must produce exact outputs and complete warm-call
 estimates on pinned Annotated Spike for every selected case.
 
-Use [the qualified study](../study-qualified.json) when convolution is a promotion
-criterion. First run `merlin oot grade-panel BASE --kind performance --family convolution --panel TIMING_DIR --qualify-baseline --out BASELINE_DIR`.
-The command writes `baseline.json` only after every case matches the exact CPU
-reference and has a complete cycle estimate. Set `MERLIN_CONVOLUTION_TIMING_BASELINE`
-to that receipt before preparing the study. Every arm then measures against the
-same private baseline. Preparation checks the panel digest, the Annotated Spike
-build, the warm-call protocol and the case roster before authoring starts.
-The qualified study also uses Merlin's shared host compiler for mixed graphs.
+Use `--qualify-baseline` to prepare the six private comparison receipts for
+[the qualified study](../study-qualified.json). A receipt requires a complete
+warm estimate and checked output for every case. Set each variable to its
+`baseline.json` before preparing the study. Preflight checks the input digest,
+Annotated Spike build, warm-call protocol, and complete roster. Every arm uses
+the same comparators and Merlin's shared host compiler.
+
+| Variable | Qualification command options after the baseline compiler path |
+| --- | --- |
+| `MERLIN_DENSE_TIMING_BASELINE` | `grade-panel --kind dense --qualify-baseline` |
+| `MERLIN_INT8_READOUT_TIMING_BASELINE` | `grade-panel --kind performance --family int8-readout --qualify-baseline` |
+| `MERLIN_SHARED_PROJECTION_TIMING_BASELINE` | `grade-panel --kind performance --family shared-projection --require-weight-reuse --qualify-baseline` |
+| `MERLIN_CONVOLUTION_TIMING_BASELINE` | `grade-panel --kind performance --family convolution --qualify-baseline` |
+| `MERLIN_PUBLIC_PHASE_TIMING_BASELINE` | `qualify --whole-phase --bundle tests/fixtures/frontend/int8 --placement-evidence --qualify-baseline` |
+| `MERLIN_MODEL_BLOCK_TIMING_BASELINE` | `qualify --blocks --bundle-env MERLIN_BUNDLE_RESNET50 --sites 2 --seed 20261212 --qualify-baseline` |
 
 The public phase and functional panel collect independent failures after the quick checks pass. Two measurement tiers can run at once after the correctness gates pass. Each gets a copy of the candidate tree, and simulator work uses the shared CPU pool. A stage compares every worker with its starting compiler. [Agentic loop notebook](../../../../../tutorials/03-agentic-loop-experiment.ipynb)
 

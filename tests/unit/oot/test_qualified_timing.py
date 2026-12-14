@@ -3,7 +3,7 @@ import json
 import pytest
 
 from merlin.common.digest import sha256_file
-from merlin.oot.grading import panel, run
+from merlin.oot.grading import panel, phase, run
 
 
 def test_qualified_timing_checks_complete_roster_and_elf_identity(tmp_path):
@@ -33,3 +33,26 @@ def test_qualified_timing_checks_complete_roster_and_elf_identity(tmp_path):
     outcomes[1].cycles = 1
     with pytest.raises(ValueError, match="evidence differs"):
         panel.publish_qualified_baseline(receipt, outcomes=outcomes, **options)
+
+
+def test_qualified_phase_is_bound_to_entire_capture(tmp_path):
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text("{}")
+    engine = {"pinned": True, "build": "test"}
+    receipt = tmp_path / "baseline.json"
+    elf = tmp_path / "forward.elf"
+    elf.write_bytes(b"forward")
+    digest = sha256_file(elf)
+    timing = tmp_path / "timing.json"
+    timing.write_text(json.dumps({"execution_completed": True, "timing_complete": True,
+                                  "estimated_cycles": 23, "elf_sha256": digest}))
+    result = run.Outcome("forward", "whole_phase", {}, True, cycles=23, elf=str(elf), sha256=digest,
+                         profile={"report": str(timing)})
+    panel.publish_baseline(receipt, roster_sha256=sha256_file(bundle), family="whole-phase",
+                           roster=["forward"], engine=engine, outcomes=[result])
+    assert phase._phase_baseline(tmp_path, receipt, engine, ["forward"])["forward"]["cycles"] == 23
+    with pytest.raises(ValueError, match="cover every captured phase"):
+        phase._phase_baseline(tmp_path, receipt, engine, ["forward", "decode"])
+    bundle.write_text('{"changed": true}')
+    with pytest.raises(ValueError, match="different timing panel"):
+        phase._phase_baseline(tmp_path, receipt, engine, ["forward"])

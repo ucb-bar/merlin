@@ -392,7 +392,8 @@ def _grade_panel(args) -> int:
                              captures=Path(captures) if captures else None, main_only=args.main_only,
                              baseline=execution.baseline_repo(args.baseline, args.baseline_from_env),
                              names=args.case, fidelity=args.fidelity or (
-                                 "cycle-approx" if args.paired or args.kind == "performance" else "functional"),
+                                 "cycle-approx" if args.paired or args.kind == "performance" or receipt
+                                 or args.qualify_baseline else "functional"),
                              timeout_s=args.timeout, jobs=args.jobs, design=args.design,
                              reuse_baseline=args.reuse_baseline, paired=args.paired, family=args.family,
                              require_reusable_plan=args.require_reusable_plan,
@@ -565,15 +566,26 @@ def _qualify(args) -> int:
     if args.paired and (not args.whole_phase or args.compile_only or len(args.repo) > 1):
         print("error: --paired requires whole-phase execution of one candidate and a baseline", file=sys.stderr)
         return 2
+    fixed = args.qualified_baseline_env or args.qualify_baseline
+    if fixed and (not (args.whole_phase or args.blocks) or args.paired or args.compile_only or len(args.repo) > 1):
+        print("error: qualified model timing requires one compiler and whole-phase or block execution", file=sys.stderr)
+        return 2
     several = len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo) and not args.paired
     try:
         base = execution.baseline_repo(args.baseline, args.baseline_from_env)
+        if fixed and several:
+            raise ValueError("qualified phase timing takes one compiler directory")
+        receipt = None
+        if args.qualified_baseline_env:
+            receipt = paths.env(args.qualified_baseline_env)
+            if not receipt:
+                raise ValueError(f"set {args.qualified_baseline_env} to a qualified phase baseline")
         options = dict(program=args.program, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
                        isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args))  # fmt: skip
         if args.whole_phase:
             if not (args.fidelity or args.engine):  # a whole phase is graded on RTL unless told otherwise; a
                 # compile-only check executes nothing, so any engine of the target will do for its link
-                options["fidelity"] = "functional" if args.compile_only else "cycle-accurate"
+                options["fidelity"] = "functional" if args.compile_only else "cycle-approx" if fixed else "cycle-accurate"
             options["compile_only"] = args.compile_only
             options["placement_evidence"] = args.placement_evidence
             options["paired"] = args.paired
@@ -592,6 +604,7 @@ def _qualify(args) -> int:
             options.pop("keep")
             options["max_macs"] = args.max_macs
             options["baseline"] = base
+            options.update(baseline_receipt=receipt, qualify_baseline=args.qualify_baseline)
             result = qualify_blocks(_repo(args), Path(bundle).resolve(), **options)
         elif several:  # every version on the same sites (or phases); the baseline, if any, is graded first
             specs = [*([str(base)] if base is not None else []), *(str(r) for r in args.repo)]
@@ -600,7 +613,8 @@ def _qualify(args) -> int:
             if not args.verdict:
                 result = {**result, "grading": grading.to_dict()}
         elif args.whole_phase:
-            result = phase.qualify_phase(_repo(args), Path(bundle).resolve(), baseline=base, **options)
+            result = phase.qualify_phase(_repo(args), Path(bundle).resolve(), baseline=base,
+                                         baseline_receipt=receipt, qualify_baseline=args.qualify_baseline, **options)
         else:
             result = qualify.qualify(_repo(args), Path(bundle).resolve(), baseline=base, **options)
     except (execution.ToolsMissing, disk.DiskFull, grading_versions.VersionError, OSError, ValueError) as exc:
@@ -1134,6 +1148,9 @@ def register(commands) -> None:
                     help="require eligible Gemmini sites on device and observe compute in the whole-phase timing trace")
     qu.add_argument("--paired", action="store_true",
                     help="warm, measure and resume the baseline and candidate separately on Annotated Spike")
+    qualified = qu.add_mutually_exclusive_group()
+    qualified.add_argument("--qualified-baseline-env", help="environment variable naming a checked whole-phase baseline")
+    qualified.add_argument("--qualify-baseline", action="store_true", help="publish a checked whole-phase timing baseline")
     qu.add_argument("--blocks", action="store_true",
                     help="run the model's residual blocks (convolutions, epilogues, residual add, ReLU) instead of its "
                     "contraction sites; default fidelity cycle-approx")  # fmt: skip

@@ -22,6 +22,11 @@ PANEL_VARIABLES = {
     "MERLIN_DENSE_PANEL_BUNDLE": "bundle.json",
     "MERLIN_STUDY_TIMING_PANEL": "panel.json",
     "MERLIN_CONVOLUTION_TIMING_BASELINE": None,
+    "MERLIN_PUBLIC_PHASE_TIMING_BASELINE": None,
+    "MERLIN_DENSE_TIMING_BASELINE": None,
+    "MERLIN_INT8_READOUT_TIMING_BASELINE": None,
+    "MERLIN_SHARED_PROJECTION_TIMING_BASELINE": None,
+    "MERLIN_MODEL_BLOCK_TIMING_BASELINE": None,
     "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": None,
     "MERLIN_DEVELOPMENT_WITNESS_CATALOG": None,
     "MERLIN_PAPER_FIXTURES": "cases.json",
@@ -101,7 +106,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
         else:
             files[name] = sha256_file(member)
     _prepared_panels(environment, development=training, qualification=held)
-    _check_timing_baseline(environment)
+    require_timing_baselines(run_config, environment)
     distinct = _distinct_inputs(phase_inputs, (training, held)) and not set(
         map(tuple, phase_inputs[training].values())
     ).intersection(map(tuple, phase_inputs[held].values()))
@@ -262,14 +267,48 @@ def _check_timing_baseline(environment):
 
 def require_timing_baselines(run_config, environment):
     """Refuse a new performance study if its declared fixed comparator is absent."""
+    from merlin.oot.grading import blocks, phase, panel
+
+    def option(argv, key, default=None):
+        return argv[argv.index(key) + 1] if key in argv else default
+
     settings = read_settings(run_config)
     for tier in settings["grader"].get("tiers", ()):
         argv = tier.get("argv", ())
         if "--qualified-baseline-env" not in argv:
             continue
-        name = argv[argv.index("--qualified-baseline-env") + 1]
+        name = option(argv, "--qualified-baseline-env")
         if name not in environment:
             raise ConfigError(f"prepare and pin {name} before starting this study")
+        cwd = run_config.parent / tier.get("cwd", ".")
+        design = cwd / option(argv, "--design") if "--design" in argv else None
+        if "grade-panel" in argv:
+            kind = option(argv, "--kind")
+            family = option(argv, "--family", kind)
+            roster = option(argv, "--panel") or environment.get(option(argv, "--panel-env", panel.PANEL_ENV[kind]))
+            if not roster:
+                raise ConfigError(f"{name} requires the prepared timing panel")
+            target = settings["oot"]["target"] if family == "dense" else None
+            cases = panel.check_qualified_baseline(cwd / roster, family, Path(environment[name]), design=design,
+                                                   target=target)
+            if "--require-weight-reuse" in argv and any(type(row.get("weight_loads")) is not int
+                                                         or row["weight_loads"] <= 0 for row in cases.values()):
+                raise ConfigError(f"{name} requires observed weight loads on every case")
+        elif "qualify" in argv and ("--whole-phase" in argv or "--blocks" in argv):
+            bundle = option(argv, "--bundle") or environment.get(option(argv, "--bundle-env", "MERLIN_QUALIFY_BUNDLE"))
+            if not bundle:
+                raise ConfigError(f"{name} requires a captured bundle")
+            if "--blocks" in argv:
+                limit = option(argv, "--max-macs")
+                count = option(argv, "--sites", "3")
+                blocks.check_qualified_baseline(cwd / bundle, Path(environment[name]), design=design,
+                                                count=None if count == "all" else int(count),
+                                                seed=int(option(argv, "--seed")), program=option(argv, "--program"),
+                                                max_macs=int(limit) if limit is not None else None)
+            else:
+                phase.check_qualified_baseline(cwd / bundle, Path(environment[name]), design=design)
+        else:
+            raise ConfigError(f"{tier['name']}: unsupported qualified timing command")
 
 
 def prepared_environment(study, receipt):

@@ -7,6 +7,40 @@
   },
   "grader": {
     "tiers": {
+      "model-block-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "qualify", "--blocks", "--bundle-env", "MERLIN_BUNDLE_RESNET50",
+          "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_MODEL_BLOCK_TIMING_BASELINE",
+          "--sites", "2", "--seed", "20261212", "--timeout", "2400", "--sandbox", "--verdict"
+        ]
+      },
+      "speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "dense", "--fidelity", "cycle-approx",
+          "--qualified-baseline-env", "MERLIN_DENSE_TIMING_BASELINE", "--verdict"
+        ]
+      },
+      "int8-readout-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "int8-readout",
+          "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_INT8_READOUT_TIMING_BASELINE",
+          "--require-reusable-plan", "--timeout", "600", "--verdict"
+        ]
+      },
+      "shared-projection-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "shared-projection",
+          "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_SHARED_PROJECTION_TIMING_BASELINE",
+          "--require-reusable-plan", "--require-weight-reuse", "--timeout", "600", "--verdict"
+        ]
+      },
+      "public-phase-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "qualify", "--bundle", ".", "--whole-phase",
+          "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_PUBLIC_PHASE_TIMING_BASELINE",
+          "--placement-evidence", "--timeout", "900", "--sandbox", "--verdict"
+        ]
+      },
       "convolution-speed": {
         "argv": [
           "{python}",

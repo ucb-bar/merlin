@@ -132,18 +132,16 @@ def _run_stages(args: argparse.Namespace) -> int:
 
 @_command
 def _study(args: argparse.Namespace) -> int:
-    from merlin.agent.preflight import declared_inputs, prepared_environment
+    from merlin.agent.preflight import declared_inputs, prepared_environment, require_timing_baselines
 
     try:
         if args.prepared_inputs is None and not args.report and not args.plan and declared_inputs(args.study) is not None:
             raise ConfigError("this study requires --prepared-inputs from agent prepare")
         environment = prepared_environment(args.study, args.prepared_inputs) if args.prepared_inputs is not None else None
+        if not args.plan and not args.report:
+            require_timing_baselines(load_study(args.study).run_config, environment or {})
     except (OSError, TypeError, ValueError, KeyError) as exc:
         raise ConfigError(str(exc)) from exc
-    if not args.plan and not args.report:
-        from merlin.agent.preflight import require_timing_baselines
-
-        require_timing_baselines(load_study(args.study).run_config, environment or {})
     if environment is None:
         return _run_study(args)
     with patch.dict(os.environ, environment):

@@ -48,6 +48,13 @@ def qualified_baseline(path, *, panel_sha256, family, engine):
 def publish_qualified_baseline(path, *, catalog, family, engine, outcomes, compiler_sha256=None):
     """Publish a full reference family from exact numerical and complete timing receipts."""
     panel = json.loads(catalog.read_text())
+    roster = panel["selected_cases"] if family == "dense" else panel["families"][family]
+    publish_baseline(path, roster_sha256=sha256_file(catalog), family=family, roster=roster,
+                     engine=engine, outcomes=outcomes, compiler_sha256=compiler_sha256)
+
+
+def publish_baseline(path, *, roster_sha256, family, roster, engine, outcomes, compiler_sha256=None):
+    """Publish a comparator for a complete roster measured after a warm call."""
     if engine.get("pinned") is not True:
         raise ValueError("qualified baselines require a pinned simulator")
     if compiler_sha256 is not None and not is_sha256(compiler_sha256):
@@ -66,22 +73,32 @@ def publish_qualified_baseline(path, *, catalog, family, engine, outcomes, compi
             raise ValueError(f"{case}: timing evidence differs from the executed ELF")
         cases[case] = {"passed": True, "cycles": outcome.cycles, "elf_sha256": outcome.sha256,
                        "timing_sha256": sha256_file(timing)}
-    if set(cases) != set(panel["families"][family]):
+        if (loads := outcome.profile.get("command_trace", {}).get("weight_loads")) is not None:
+            cases[case]["weight_loads"] = loads
+    if set(cases) != set(roster):
         raise ValueError("qualified baseline must cover every case in the timing family")
-    measurement.write(path, {"schema": QUALIFIED_BASELINE, "panel_sha256": sha256_file(catalog),
+    measurement.write(path, {"schema": QUALIFIED_BASELINE, "panel_sha256": roster_sha256,
                              "family": family, "engine": engine, "protocol": measurement.WARM_PROTOCOL,
                              "compiler_sha256": compiler_sha256, "cases": cases})
 
 
-def check_qualified_baseline(panel, family, path, *, design=None):
+def check_qualified_baseline(panel, family, path, *, design=None, target=None):
     """Verify that a study can obtain a score for every case in a required timing family."""
-    catalog = panel / "panel.json"
+    catalog = panel if family == "dense" else panel / "panel.json"
     record = json.loads(catalog.read_text())
-    if record.get("schema") != STUDY_TIMING_SCHEMA or not record.get("families", {}).get(family):
+    engine = run.select(target or record["target"], fidelity="cycle-approx", tools=run.Tools.find(), design=design)
+    return _checked_baseline(path, catalog, record, family, engine.engine_build)
+
+
+def _checked_baseline(path, catalog, record, family, engine):
+    if family == "dense":
+        roster = record.get("selected_cases") if record.get("schema") == "merlin.measured_performance_gate.v1" else None
+    else:
+        roster = record.get("families", {}).get(family) if record.get("schema") == STUDY_TIMING_SCHEMA else None
+    if not roster:
         raise ValueError(f"the timing panel does not declare {family!r}")
-    engine = run.select(record["target"], fidelity="cycle-approx", tools=run.Tools.find(), design=design)
-    cases = qualified_baseline(path, panel_sha256=sha256_file(catalog), family=family, engine=engine.engine_build)
-    if set(cases) != set(record["families"][family]):
+    cases = qualified_baseline(path, panel_sha256=sha256_file(catalog), family=family, engine=engine)
+    if set(cases) != set(roster):
         raise ValueError("qualified baseline must cover every case in the timing family")
     return cases
 
@@ -238,15 +255,18 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     tools = run.Tools.find(repo=repo)
     primary = run.select(target, fidelity=fidelity, tools=tools, design=design)
     performance = kind == "performance"
-    if qualify_baseline and (not performance or names or baseline is not None or baseline_receipt is not None):
+    qualified = baseline_receipt is not None or qualify_baseline
+    family = "dense" if kind == "dense" and qualified else family
+    if qualify_baseline and (kind not in ("dense", "performance") or names or baseline is not None or baseline_receipt is not None):
         raise ValueError("baseline qualification measures one complete performance family")
     if performance and ((baseline is None and baseline_receipt is None and not qualify_baseline) or not family):
         raise ValueError("performance grading requires a family and a baseline")
     if baseline_receipt is not None and (
-        not performance or baseline is not None or reuse_baseline or baseline_timing_domain or require_weight_reuse
+        kind not in ("dense", "performance") or baseline is not None or reuse_baseline or baseline_timing_domain
     ):
         raise ValueError("a qualified baseline is a standalone fully timed performance reference")
-    if require_weight_reuse and (not performance or family != "shared-projection" or target != "gemmini"):
+    if require_weight_reuse and (not performance or family != "shared-projection" or target != "gemmini"
+                                 or baseline is None and baseline_receipt is None and not qualify_baseline):
         raise ValueError("weight-reuse evidence requires the paired Gemmini shared-projection performance family")
     if baseline_timing_domain and not performance:
         raise ValueError("baseline timing domain requires a paired performance family")
@@ -254,7 +274,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError("performance grading requires Annotated Spike")
     if performance and record["design_sha256"] != load_design(design_path(target, design)).sha256:
         raise ValueError("performance panel was generated for a different design spec")
-    strict_timing = strict_timing or performance
+    strict_timing = strict_timing or performance or qualified
     if strict_timing and (fidelity != "cycle-approx" or not primary.engine_build.get("pinned")):
         raise ValueError("strict timing requires a pinned cycle-approx engine")
     if paired and (kind != "paper" or baseline is None or fidelity != "cycle-approx"
@@ -294,12 +314,12 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     fixed = None
     if baseline_receipt is not None:
         baseline_receipt = baseline_receipt.resolve(strict=True)
-        fixed = qualified_baseline(baseline_receipt, panel_sha256=catalog_sha256, family=family,
-                                   engine=primary.engine_build)
-        if set(fixed) != set(record["families"][family]):
-            raise ValueError("qualified baseline must cover every case in the timing family")
+        fixed = _checked_baseline(baseline_receipt, catalog, record, family, primary.engine_build)
+        if require_weight_reuse and any(type(row.get("weight_loads")) is not int or row["weight_loads"] <= 0
+                                        for row in fixed.values()):
+            raise ValueError("the shared projection baseline requires observed weight loads")
         private.append(baseline_receipt)
-    if paired or performance:
+    if paired or performance or qualified:
         cases = [(name, replace(program, warmup=True), args, goldens) for name, program, args, goldens in cases]
     if reuse_baseline and (kind not in {"dense", "performance"} or fidelity != "cycle-approx" or baseline is None):
         raise ValueError("--reuse-baseline needs a timed development panel and a baseline")
@@ -434,10 +454,16 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         if fixed is not None:
             reference = replace(candidate, build_error=None, results=[
                 run.Outcome(name, program.family, program.shape, True, cycles=fixed[name]["cycles"],
-                            sha256=fixed[name]["elf_sha256"])
+                            sha256=fixed[name]["elf_sha256"],
+                            profile={"command_trace": {"weight_loads": fixed[name].get("weight_loads")}})
                 for name, program, *_ in cases
             ])
         if qualify_baseline:
+            if require_weight_reuse and any(
+                type(row.profile.get("command_trace", {}).get("weight_loads")) is not int
+                or row.profile["command_trace"]["weight_loads"] <= 0 for row in candidate.results
+            ):
+                raise ValueError("the shared projection baseline requires observed weight loads")
             publish_qualified_baseline(out / "baseline.json", catalog=catalog, family=family,
                                        engine=primary.engine_build, outcomes=candidate.results,
                                        compiler_sha256=measurement.compiler_identity(repo))
@@ -463,7 +489,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             measurement.write(out / "verdict.json", verdict)
             return verdict
     verdict = run.verdict(candidate, reference, gate=performance,
-                          require_full_timing=performance and not baseline_timing_domain)
+                          require_full_timing=(performance or qualified) and not baseline_timing_domain)
     if fixed is not None:
         verdict["metrics"]["qualified_baseline_sha256"] = sha256_file(baseline_receipt)
     excluded = []
@@ -477,7 +503,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                                   + (f". Missing baseline measurements: {', '.join(missing)}" if missing else "")})
         verdict["passed"] = verdict["passed"] and evidence
         verdict["metrics"]["outside_baseline_timing_domain"] = excluded
-    if require_weight_reuse:
+    if require_weight_reuse and reference is not None:
         before = {row.program: row.profile.get("command_trace", {}).get("weight_loads") for row in reference.results}
         after = {row.program: row.profile.get("command_trace", {}).get("weight_loads") for row in candidate.results}
         reductions = {name: {"baseline": base, "candidate": after.get(name)} for name, base in before.items()}
@@ -516,4 +542,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                               "sha256": row.profile.get("baseline_receipt")}
                 for row in reference.results
             }
-    return verdict | {"panel_sha256": catalog_sha256}
+    verdict["panel_sha256"] = catalog_sha256
+    if qualified:
+        measurement.write(out / "verdict.json", verdict)
+    return verdict

@@ -33,15 +33,17 @@ from __future__ import annotations
 
 import hashlib
 import random
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from merlin.api import load_bundle, prepare
 from merlin.common import cpu_pool
+from merlin.common.digest import canonical_sha256, sha256_file
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.residuals import Residual, dependency_slice, producer, residuals
+from merlin.oot.grading import measurement
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run, eval_seed
 from merlin.oot.repository.composition import resolve
@@ -192,16 +194,53 @@ def capture(module, arguments, chosen: list[Block]) -> None:
             raise RuntimeError(f"{b.name}: the cut program does not reproduce the model's block output")
 
 
+def _block_roster(bundle, *, program, count, seed, max_macs):
+    admitted = load_bundle(bundle)
+    prepared = [p for p in prepare(admitted) if program in (None, p.name)]
+    if not prepared:
+        raise ValueError(f"{bundle}: no program {program!r}")
+    modules = {p.name: reference.parse(p.prepared_text) for p in prepared}
+    found = [b for name, module in modules.items() for b in blocks(module, name)]
+    chosen, skipped = choose(found, count, seed, max_macs)
+    return admitted, modules, found, chosen, skipped
+
+
+def _block_baseline(path, bundle, chosen, engine):
+    from merlin.oot.grading.panel import qualified_baseline
+
+    roster = block_roster_digest(bundle, (block.name for block in chosen))
+    cases = qualified_baseline(Path(path), panel_sha256=roster, family="residual-blocks", engine=engine)
+    if set(cases) != {b.name for b in chosen}:
+        raise ValueError("qualified block baseline must cover every selected block")
+    return cases
+
+
+def block_roster_digest(bundle, names):
+    """Bind a timing receipt to the exact capture and ordered block roster."""
+    return canonical_sha256({"bundle": sha256_file(bundle.path / "bundle.json"),
+                             "blocks": list(names)})
+
+
+def check_qualified_baseline(bundle, receipt, *, count, seed, program=None, max_macs=None, design=None):
+    admitted, _, _, chosen, _ = _block_roster(bundle, program=program, count=count, seed=seed, max_macs=max_macs)
+    engine = execution.select("gemmini", fidelity="cycle-approx", tools=execution.Tools.find(), design=design)
+    return _block_baseline(receipt, admitted, chosen, engine.engine_build)
+
+
 def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, count: int = 2, seed: int | None = None,
                    engine: str | None = None, fidelity: str | None = None, max_macs: int | None = None,
                    sandbox: bool = False, out: Path | None = None, timeout_s: float = 1800.0, isa: str | None = None,
                    tools=None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
-                   jobs: int | None = None, priority: int | None = None, baseline: Path | None = None) -> dict:  # fmt: skip
+                   jobs: int | None = None, priority: int | None = None, baseline: Path | None = None,
+                   baseline_receipt=None, qualify_baseline=False) -> dict:  # fmt: skip
     """Compile and execute ``count`` of the bundle's residual blocks on the chosen engine; return a verdict.
 
     The engine defaults to ``cycle-approx``: a block is a whole layer group, sized for Annotated Spike.
     """
     manifest = load(repo)
+    fixed = baseline_receipt is not None or qualify_baseline
+    if fixed and (baseline is not None or baseline_receipt is not None and qualify_baseline or seed is None):
+        raise ValueError("qualified block timing requires an explicit selection seed and one compiler")
     if baseline is not None and load(baseline).target != manifest.target:
         raise ValueError("residual block baseline and candidate must target the same device")
     candidate_tools = tools or execution.Tools.find(repo=repo)
@@ -210,13 +249,12 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
     choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=candidate_tools, unpinned=unpinned,
                               sims=sims, design=design)  # raises ToolsMissing before any work  # fmt: skip
     seed = eval_seed(seed)
-    admitted = load_bundle(bundle)
-    prepared = [p for p in prepare(admitted) if program in (None, p.name)]
-    if not prepared:
-        raise ValueError(f"{bundle}: no program {program!r}")
-    modules = {p.name: reference.parse(p.prepared_text) for p in prepared}
-    found = [b for name, module in modules.items() for b in blocks(module, name)]
-    chosen, skipped = choose(found, count, seed, max_macs)
+    admitted, modules, found, chosen, skipped = _block_roster(bundle, program=program, count=count, seed=seed,
+                                                            max_macs=max_macs)
+    if fixed and (not chosen or unpinned or not choice.engine_build.get("pinned")
+                  or choice.engine.driver != "annotated-spike" or choice.engine.fidelity != "cycle-approx"):
+        raise ValueError("qualified block timing requires selected blocks and pinned Annotated Spike")
+    cases = _block_baseline(baseline_receipt, admitted, chosen, choice.engine_build) if baseline_receipt else None
     for name, module in modules.items():
         mine = [b for b in chosen if b.program == name]
         if not mine:
@@ -228,7 +266,7 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
                 arguments = None
             if arguments is not None:
                 capture(module, arguments, mine)
-            elif baseline is not None:
+            elif baseline is not None or fixed:
                 raise ValueError(f"{name}: paired blocks require captured model operands")
             else:
                 for i, b in enumerate(mine):
@@ -240,6 +278,8 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
         plan = resolve(source)
         report = execution.RunReport.chosen(choice, seed, [b.describe() for b in chosen], str(dest))
         private = (admitted.path, out) + ((other.resolve(),) if other and other.resolve() != source.resolve() else ())
+        if baseline_receipt:
+            private += (Path(baseline_receipt).resolve(),)
         jail = _jail(private) if sandbox else None
         env = selected_tools.compile_env()
         if plan.manifest.build:
@@ -264,8 +304,22 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
     report = measure(repo, out / "candidate" if baseline else out, candidate_tools, baseline)
     reference_report = (measure(baseline, out / "baseline", tools or execution.Tools.find(repo=baseline), repo)
                         if baseline else None)
-    result = execution.verdict(report, reference_report, gate=False)
-    if baseline is not None:
+    if qualify_baseline:
+        from merlin.oot.grading.panel import publish_baseline
+
+        roster = [block.name for block in chosen]
+        publish_baseline(out / "baseline.json", roster_sha256=block_roster_digest(admitted, roster), family="residual-blocks",
+                         roster=roster, engine=choice.engine_build, outcomes=report.results,
+                         compiler_sha256=measurement.compiler_identity(repo))
+    if cases is not None:
+        reference_report = replace(report, build_error=None, results=[
+            execution.Outcome(block.name, "block", {}, True, cycles=cases[block.name]["cycles"],
+                              sha256=cases[block.name]["elf_sha256"]) for block in chosen
+        ])
+    result = execution.verdict(report, reference_report, gate=bool(cases), require_full_timing=fixed)
+    if baseline_receipt:
+        result["metrics"]["qualified_baseline_sha256"] = sha256_file(Path(baseline_receipt))
+    if reference_report is not None:
         metrics = result["metrics"]
         metrics["paired_count"] = len(metrics["speedup_by_program"])
         if metrics["paired_count"] != len(chosen):

@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -196,7 +197,8 @@ def _default_out(bundle: Path, engine, fidelity) -> Path:
 def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
                   timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
                   jobs: int | None = None, priority: int | None = None, baseline=None,
-                  compile_only: bool = False, placement_evidence: bool = False, paired: bool = False) -> dict:  # fmt: skip
+                  compile_only: bool = False, placement_evidence: bool = False, paired: bool = False,
+                  baseline_receipt=None, qualify_baseline=False) -> dict:  # fmt: skip
     """Compile every prepared phase of ``bundle`` whole, run it on its stored inputs and compare each result.
 
     Phases are worked on at once (:func:`grade`): up to ``jobs``, else up to the engine's
@@ -209,7 +211,17 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     """
     if paired and baseline is None:
         raise ValueError("paired measurement requires a baseline")
-    fallback = "cycle-approx" if paired and fidelity is None and engine is None else fidelity
+    fixed = baseline_receipt is not None or qualify_baseline
+    if fixed and (baseline is not None or paired or compile_only or unpinned or program is not None
+                  or baseline_receipt is not None and qualify_baseline):
+        raise ValueError("qualified phase timing measures a complete bundle on pinned Annotated Spike")
+    fallback = "cycle-approx" if (paired or fixed) and fidelity is None and engine is None else fidelity
+    if fixed:
+        bundle = Path(bundle).resolve()
+        fidelity = fallback
+        if baseline_receipt:
+            baseline_receipt = Path(baseline_receipt).resolve(strict=True)
+            check_qualified_baseline(bundle, baseline_receipt, design=design)
     out = Path(out or _default_out(Path(bundle), engine, fallback)).resolve()
     specs = [str(repo)] if baseline is None else [str(baseline), str(repo)]
     if paired:
@@ -218,15 +230,51 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     grading = grade(specs, bundle, program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, out=out,
                     timeout_s=timeout_s, isa=isa, tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep,
                     jobs=jobs, priority=priority, places=places, compile_only=compile_only,
-                    placement_evidence=placement_evidence, paired=paired)  # fmt: skip
+                    placement_evidence=placement_evidence, paired=paired, warm=fixed,
+                    private_inputs=(Path(baseline_receipt).resolve(),) if baseline_receipt else ())  # fmt: skip
+    if fixed:
+        from merlin.oot.grading import panel
+
+        candidate = grading.reports[0]
+        catalog = bundle / "bundle.json"
+        roster = [row["name"] for row in candidate.programs]
+        if qualify_baseline:
+            panel.publish_baseline(out / "baseline.json", roster_sha256=cache.sha256(catalog), family="whole-phase",
+                                   roster=roster, engine=candidate.engine_build, outcomes=candidate.results,
+                                   compiler_sha256=measurement.compiler_identity(repo))
+            return grading.verdict_of(0)
+        cases = _phase_baseline(bundle, baseline_receipt, candidate.engine_build, roster)
+        reference = replace(candidate, build_error=None, results=[
+            execution.Outcome(name, "whole_phase", {}, True, cycles=cases[name]["cycles"],
+                              sha256=cases[name]["elf_sha256"]) for name in roster
+        ])
+        verdict = execution.verdict(candidate, reference, require_full_timing=True)
+        verdict["metrics"]["qualified_baseline_sha256"] = cache.sha256(Path(baseline_receipt))
+        return grading.decorate(0, verdict)
     return grading.verdict_of(len(specs) - 1, None if baseline is None else 0)
+
+
+def _phase_baseline(bundle, receipt, engine, roster):
+    from merlin.oot.grading.panel import qualified_baseline
+
+    cases = qualified_baseline(Path(receipt), panel_sha256=cache.sha256(bundle / "bundle.json"),
+                               family="whole-phase", engine=engine)
+    if set(cases) != set(roster):
+        raise ValueError("qualified phase baseline must cover every captured phase")
+    return cases
+
+
+def check_qualified_baseline(bundle, receipt, *, design=None):
+    admitted = load_bundle(bundle)
+    engine = execution.select("gemmini", fidelity="cycle-approx", tools=execution.Tools.find(), design=design)
+    return _phase_baseline(admitted.path, receipt, engine.engine_build, [p.name for p in admitted.programs])
 
 
 def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
           timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
           jobs: int | None = None, priority: int | None = None, baseline: int = 0,
           places: list[Path] | None = None, compile_only: bool = False,
-          placement_evidence: bool = False, paired: bool = False) -> versions.Grading:  # fmt: skip
+          placement_evidence: bool = False, paired: bool = False, warm=False, private_inputs=()) -> versions.Grading:  # fmt: skip
     """Grade every version ``specs`` names (``[LABEL=]PATH[@REV]``) on the whole phases of ``bundle``, in one pool.
 
     Each phase's stored inputs and outputs are read once, when the first version builds it, and let
@@ -245,7 +293,7 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
     options = dict(program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, timeout_s=timeout_s, isa=isa,
                    tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep, jobs=jobs, priority=priority,
                    places=places, compile_only=compile_only, placement_evidence=placement_evidence,
-                   paired=paired)  # fmt: skip
+                   paired=paired, warm=warm, private_inputs=private_inputs)  # fmt: skip
 
     def run_grading():
         return versions.together(specs, out, lambda found, out: _grade(found, Path(bundle), out, **options),
@@ -301,10 +349,13 @@ class CompileOnly:
 
 def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fidelity, sandbox, timeout_s, isa, tools,
            unpinned, sims, design, keep, jobs, priority, places, compile_only=False,
-           placement_evidence=False, paired=False) -> versions.Grading:  # fmt: skip
+           placement_evidence=False, paired=False, warm=False, private_inputs=()) -> versions.Grading:  # fmt: skip
     manifests, choice = versions.engine_for(found_versions, fidelity=fidelity, engine=engine, tools=tools,
                                             unpinned=unpinned, sims=sims, design=design)  # fmt: skip
     runner = CompileOnly(choice.engine) if compile_only else choice.engine
+    if warm and (not choice.engine_build.get("pinned") or runner.option.target != "gemmini"
+                 or runner.driver != "annotated-spike" or runner.fidelity != "cycle-approx"):
+        raise ValueError("qualified phase timing requires pinned Gemmini Annotated Spike")
     if paired and (compile_only or len(found_versions) != 2 or unpinned or not choice.engine_build.get("pinned")
                    or runner.option.target != "gemmini" or runner.fidelity != "cycle-approx"
                    or runner.driver != "annotated-spike"):
@@ -319,7 +370,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         raise ValueError(f"no captured phase matching {program!r}")
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
-                     warmup=paired)
+                     warmup=paired or warm)
              for phase in phases]
     costs = [_cost(phase) for phase in phases]
     described = []
@@ -340,7 +391,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         lane = versions.Lane(version, manifest, resolve(version.repo), list(cases), report, lane_out, costs=costs,
                              dests=[lane_out / f"phase-{i}" for i in range(len(phases))],
                              shares=list(range(len(phases))), prunes=False)  # fmt: skip
-        lane.finish = _settle(lane, phases, policy, keep or paired, placement_evidence=placement_evidence)
+        lane.finish = _settle(lane, phases, policy, keep or paired or warm, placement_evidence=placement_evidence)
         lanes.append(lane)
 
     def materials(index: int) -> tuple[list, None, list]:  # read when the first version builds the phase
@@ -375,7 +426,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                          "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
 
     # The capture and output oracle stay outside the candidate workspace.
-    private = (admitted.path, *(lane.out for lane in lanes))
+    private = (admitted.path, *(lane.out for lane in lanes), *private_inputs)
     if paired:
         private += (out / "receipts", out / measurement.INDEX, out / "verdict.json")
     jail = None
