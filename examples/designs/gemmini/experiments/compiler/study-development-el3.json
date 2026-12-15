@@ -26,6 +26,7 @@
       "MERLIN_DENSE_TIMING_BASELINE": null,
       "MERLIN_INT8_READOUT_TIMING_BASELINE": null,
       "MERLIN_SHARED_PROJECTION_TIMING_BASELINE": null,
+      "MERLIN_MODEL_BLOCK_TIMING_BASELINE": null,
       "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
       "MERLIN_DEVELOPMENT_WITNESS_CATALOG": null,
       "MERLIN_DEVELOPMENT_TIMING_WITNESSES": null,
@@ -36,5 +37,6 @@
       "MERLIN_PUBLIC_FRONTEND_BUNDLE": "bundle.json"
     }
   },
-  "authoring_seconds": 14400
+  "authoring_seconds": 14400,
+  "grading_drain_seconds": 900
 }

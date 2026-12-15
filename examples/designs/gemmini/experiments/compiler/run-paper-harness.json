@@ -67,8 +67,9 @@
         "max_rounds": 4
       },
       "objective": {
-        "tier": "dense-speed",
+        "tier": "model-development",
         "minimums": {
+          "dense-speed": 0.99,
           "convolution-speed": 0.99,
           "int8-readout-speed": 0.99,
           "shared-projection-speed": 0.99
