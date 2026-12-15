@@ -94,6 +94,7 @@ class BrokerLaunch:
     # Background jobs (oot_run with wait=false) the session runs at once (codex.jobs).
     jobs: int = 2
     author_lowering: bool = False
+    compiler_profile: str | None = None
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
@@ -110,6 +111,8 @@ class BrokerLaunch:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         if self.author_lowering:
             env["MERLIN_AGENT_AUTHORS_LOWERING"] = "1"
+        if self.compiler_profile:
+            env["MERLIN_COMPILER_PROFILE"] = self.compiler_profile
         return McpServer(
             name=BROKER_SERVER,
             command=tuple(command),

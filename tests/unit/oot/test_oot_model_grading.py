@@ -119,6 +119,22 @@ def test_phase_requires_eligible_placement_and_compute_from_the_same_elf():
     assert not skipped["passed"] and skipped["eligible_on_host"] == ["matmul_0"]
 
 
+def test_runtime_offload_requires_observed_compute_in_the_bound_invocation(tmp_path):
+    report = tmp_path / "timing.json"
+    window = {"begin_pc": 1, "end_pc": 2}
+    timing = {"elf_sha256": "elf", "scope_binding": {"elf_sha256": "elf", **window},
+              "counter_windows": [window], "execution_completed": True, "functional_status": "PASS",
+              "feature_counts": {"target.class.compute_ws": 1}}
+    outcome = base.Outcome("forward", "dense", {}, True, sha256="elf", profile={"report": str(report)})
+    assert not phase.executed_device_work(outcome)
+    report.write_text(json.dumps(timing))
+    assert phase.executed_device_work(outcome)
+    report.write_text(json.dumps(timing | {"feature_counts": {"target.class.compute_ws": 0}}))
+    assert not phase.executed_device_work(outcome)
+    report.write_text(json.dumps(timing | {"elf_sha256": "another-elf"}))
+    assert not phase.executed_device_work(outcome)
+
+
 def test_dense_receipt_reuses_only_the_same_elf_and_engine(tmp_path):
     import contextlib
 

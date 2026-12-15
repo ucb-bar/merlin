@@ -49,7 +49,7 @@ _ENFORCEMENT = {
     Transport.BROKER: (
         "served only by the merlin MCP broker outside the sandbox, which lists only the granted actions "
         "(enabled_tools), refuses hidden inputs and outputs outside the workspace, and logs every call; "
-        "Merlin's source is unreadable inside the sandbox, so there is no way around it"
+        "source access is restricted by the run's sandbox profile"
     ),
     Transport.SKILL: "copied into <workspace>/.agents/skills only when granted; its scripts run inside the sandbox",
 }

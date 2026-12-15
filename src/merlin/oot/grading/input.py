@@ -40,7 +40,14 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             controls = hooks.load(repo, manifest)
             if controls.problems:
                 raise hooks.HookRefusal([message for _, message in controls.problems])
-            if (env or {}).get("MERLIN_REQUIRE_REUSABLE_PLAN", os.environ.get("MERLIN_REQUIRE_REUSABLE_PLAN")) == "1":
+            profile = (env or {}).get("MERLIN_COMPILER_PROFILE", os.environ.get("MERLIN_COMPILER_PROFILE"))
+            placement = controls.plan["placement"]
+            if profile in ("framework", "dispatch") and controls.plan.get("transforms"):
+                raise hooks.HookRefusal(["this condition excludes optional shared library passes"])
+            if profile == "framework" and (placement.get("automatic") is not None or placement.get("shared_operands")):
+                raise hooks.HookRefusal(["this condition uses basic placement without optional optimization policies"])
+            reusable = (env or {}).get("MERLIN_REQUIRE_REUSABLE_PLAN", os.environ.get("MERLIN_REQUIRE_REUSABLE_PLAN"))
+            if profile or reusable == "1":
                 if problem := hooks.production_plan_problem(controls.plan):
                     raise hooks.HookRefusal([problem])
             recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None

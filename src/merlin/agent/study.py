@@ -99,6 +99,15 @@ class Study:
     full_stages: bool = False
     defer_final: bool = False
     balance_arms: bool = False
+    authoring_seconds: int | None = None
+    arm_configs: dict[int, Path] = dataclasses.field(default_factory=dict)
+
+    def config_for(self, experiment: Experiment) -> Path:
+        return self.arm_configs.get(experiment.level, self.run_config)
+
+    @property
+    def run_configs(self) -> tuple[Path, ...]:
+        return tuple(dict.fromkeys(self.config_for(experiment) for experiment in self.arms))
 
 
 @dataclass(frozen=True)
@@ -168,6 +177,15 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     )
     if not arms:
         raise ConfigError(f"{path}: a study needs at least one arm")
+    arm_configs = {}
+    for arm in raw["arms"]:
+        if "run" not in arm:
+            continue
+        level, filename = int(arm["level"]), arm["run"]
+        if (not isinstance(filename, str) or Path(filename).name != filename
+                or not filename.endswith(".json") or level in arm_configs):
+            raise ConfigError(f"{path}: each level can override its run with one sibling JSON file")
+        arm_configs[level] = path.parent / filename
     repeats = int(raw.get("repeats", 1))
     if repeats < 1:
         raise ConfigError(f"{path}: repeats must be at least 1")
@@ -188,6 +206,9 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     balance_arms = raw.get("balance_arms", False)
     if type(balance_arms) is not bool:
         raise ConfigError("study.balance_arms must be a boolean")
+    seconds = raw.get("authoring_seconds")
+    if seconds is not None and (type(seconds) is not int or seconds < 1 or not full_stages):
+        raise ConfigError("study.authoring_seconds needs a positive integer and full_stages")
     return Study(
         name,
         path,
@@ -201,18 +222,21 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
         full_stages=full_stages,
         defer_final=defer_final,
         balance_arms=balance_arms,
+        authoring_seconds=seconds,
+        arm_configs=arm_configs,
     )
 
 
 def arm_config(study: Study, experiment: Experiment, run_dir: Path) -> RunConfig:
-    config = load_config(study.run_config, run_dir=run_dir)
+    source = study.config_for(experiment)
+    config = load_config(source, run_dir=run_dir)
     from merlin.agent import stages  # stages runs its arms with this module's processes
 
-    staged = stages.declared(study.run_config)
+    staged = stages.declared(source)
     if study.full_stages and not staged:
         raise ConfigError("study.full_stages requires a staged run configuration")
     if staged and not study.full_stages:
-        plan = stages.load(study.run_config, config)
+        plan = stages.load(source, config)
         first = stages.stage_config(plan, plan.stages[0], run_dir, seed=None)
         config = dataclasses.replace(first, tiers=tuple(t for t in config.tiers if t in first.tiers or t.final))
     config = dataclasses.replace(config, experiment=experiment, workspace=run_dir / "workspace")
@@ -230,8 +254,13 @@ def blocking(problems: list[str]) -> list[str]:
 def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
     """Every run of the study, and the problems that would make it invalid or incomparable."""
     runs, problems, seen = [], [], {}
-    for experiment in study.arms:
-        config = arm_config(study, experiment, study.out / "_plan")
+    configurations = [arm_config(study, experiment, study.out / "_plan") for experiment in study.arms]
+    base = configurations[0]
+    for experiment, config in zip(study.arms, configurations, strict=True):
+        if study.arm_configs and (config.codex.model, config.codex.effort, config.codex.cli_version, config.tiers) != (
+            base.codex.model, base.codex.effort, base.codex.cli_version, base.tiers
+        ):
+            problems.append(f"EL{experiment.level} differs in the model, reasoning, CLI version or evaluation tiers")
         try:
             grant = resolve_grant(config)
         except RunError as exc:
@@ -247,17 +276,18 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
             tools = tuple(t.name for t in grant.tools)
             runs.append(PlannedRun(grant.id, k, experiment, study.out / grant.id / f"rep-{k}", tools,
                                    full_stages=study.full_stages))
-    base = arm_config(study, study.arms[0], study.out / "_plan")
     if study.full_stages:
         from merlin.agent import stages
         from merlin.oot.grading.panel import required_inputs
 
-        stages.load(study.run_config, base)
-        for tier in base.tiers:
-            if "grade-panel" in tier.argv:
-                for variable, path in required_inputs(tier.argv, tier.cwd):
-                    if not path or not path.is_file():
-                        problems.append(f"{tier.name}: missing {path or variable}, expected a prepared panel input")
+        for run in runs[::study.repeats]:
+            config = arm_config(study, run.experiment, study.out / "_plan")
+            stages.load(config.source, config)
+            for tier in config.tiers:
+                if "grade-panel" in tier.argv:
+                    for variable, path in required_inputs(tier.argv, tier.cwd):
+                        if not path or not path.is_file():
+                            problems.append(f"{tier.name}: missing {path or variable}, expected a prepared panel input")
     if base.codex.model is None:
         problems.append("codex.model is not pinned: runs use Codex's default model, which can change mid-study")
     if base.codex.effort is None:
@@ -402,8 +432,9 @@ def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], ar
     if planned.full_stages:
         from merlin.agent import stages
 
-        driver = stages.StageDriver(stages.load(study.run_config, config), architect=architect, extra_deny=others)
-        if driver.run(resume=resume, defer_final=study.defer_final) == "interrupted" or driver.record.get("final_error"):
+        driver = stages.StageDriver(stages.load(config.source, config), architect=architect, extra_deny=others)
+        if driver.run(resume=resume, defer_final=study.defer_final,
+                      authoring_seconds=study.authoring_seconds) == "interrupted" or driver.record.get("final_error"):
             raise RunError("staged run interrupted or its final grader failed")
         return
     architect(config, extra_deny=others).run(resume=resume)
@@ -424,7 +455,7 @@ def _frozen_arm(study: Study, planned: PlannedRun, others: list[Path]) -> None:
     from merlin.agent import stages
 
     config = arm_config(study, planned.experiment, planned.run_dir)
-    driver = stages.StageDriver(stages.load(study.run_config, config), extra_deny=others)
+    driver = stages.StageDriver(stages.load(config.source, config), extra_deny=others)
     if not driver.evaluate_frozen():
         raise RunError("frozen evaluation is incomplete")
 

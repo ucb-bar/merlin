@@ -349,6 +349,14 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
             from merlin.agent.study import load_study
 
             study = load_study(path)
+            if study.arm_configs:
+                checks = []
+                for source in study.run_configs:
+                    experiments = [arm for arm in study.arms if study.config_for(arm) == source
+                                   and (not levels or arm.level in levels)]
+                    if experiments:
+                        checks.extend(_config_checks(load_config(source), experiments, study.parallel))
+                return checks
             path = study.run_config
         config = load_config(path)
     except (ConfigError, OSError, json.JSONDecodeError) as exc:
@@ -357,25 +365,33 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
         experiments = [dataclasses.replace(config.experiment, level=n) for n in levels]
     else:
         experiments = list(study.arms) if study else [config.experiment]
+    return _config_checks(config, experiments, study.parallel if study else 1)
+
+
+def _config_checks(config, experiments, parallel: int) -> list[Check]:
+    from merlin.agent.architect import resolve_grant
+
     checks = [Check("config", "ok", f"{config.name}: loop {config.loop}")]
     try:
-        grant = resolve_grant(config)
-        problems = [p for p in map(unavailable, grant.tools) if p]
-        checks.append(Check("grant", "fail" if problems else "ok", "; ".join(problems) or grant.id))
+        for experiment in experiments:
+            grant = resolve_grant(dataclasses.replace(config, experiment=experiment))
+            problems = [p for p in map(unavailable, grant.tools) if p]
+            checks.append(Check("grant", "fail" if problems else "ok", "; ".join(problems) or grant.id))
     except Exception as exc:  # noqa: BLE001 - report any resolution problem as a failed check
         checks.append(Check("grant", "fail", str(exc)))
     c = config.codex
     pinned = c.model is not None and c.effort is not None
     checks.append(Check("model and effort pinned", "ok" if pinned else "fail", f"model={c.model} effort={c.effort}"))
-    checks += [_cli_version(c), _helpers(c), _cpus(c, study.parallel if study else 1)]
-    if config.oot and any("cycle-approx" in tier.argv for tier in config.tiers):
+    checks += [_cli_version(c), _helpers(c), _cpus(c, parallel)]
+    target = config.oot.target if config.oot else config.native_target
+    if target and any("cycle-approx" in tier.argv for tier in config.tiers):
         from merlin.oot.engines import ToolsMissing, select
 
-        design = config.inputs.get(config.oot.design_input)
+        design = config.inputs.get(config.oot.design_input if config.oot else "DESIGN")
         if design is not None and design.name == "spec":
             design = design.parent
         try:
-            timing = select(config.oot.target, fidelity="cycle-approx", design=design)
+            timing = select(target, fidelity="cycle-approx", design=design)
             pinned = timing.engine_build.get("pinned")
             checks.append(Check("cycle-approx engine", "ok" if pinned else "fail",
                                 f"{timing.engine.name} · {timing.engine_build['state']}"))

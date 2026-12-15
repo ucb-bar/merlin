@@ -39,6 +39,20 @@ def _study(tmp_path, arms, **extra):
     return load_study(tmp_path / "study.json", out=tmp_path / "out")
 
 
+def test_arm_run_overrides_preserve_the_study_name_and_evaluation(tmp_path):
+    study = _study(tmp_path, [{"level": 1}, {"level": 2, "run": "framework.json"}], repeats=3)
+    framework = tmp_path / "framework.json"
+    framework.write_text(json.dumps({"extends": "run.json", "name": "framework"}))
+
+    assert study.name == "s"
+    assert [run.name for run in study.run_configs] == ["run.json", "framework.json"]
+    assert arm_config(study, study.arms[1], study.out / "framework").name == "framework"
+    assert not blocking(plan(study)[1])
+
+    framework.write_text(json.dumps({"extends": "run.json", "codex": {"model": "different"}}))
+    assert any("differs in the model" in problem for problem in blocking(plan(study)[1]))
+
+
 def test_prepared_study_rejects_stale_inputs(tmp_path):
     study = _study(tmp_path, [{"level": 1}])
     fixture = repo_root() / "tests/fixtures/frontend/int8"

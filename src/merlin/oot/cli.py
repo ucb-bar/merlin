@@ -405,6 +405,7 @@ def _grade_panel(args) -> int:
                              require_dispatch=args.require_dispatch, min_case_speedup=args.min_case_speedup,
                              baseline_timing_domain=args.baseline_timing_domain, baseline_receipt=receipt,
                              qualify_baseline=args.qualify_baseline, witness=args.witness,
+                             runtime_evidence=args.runtime_evidence,
                              paper_reference=Path(historical) if historical else None)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1078,6 +1079,8 @@ def register(commands) -> None:
                        help="verify weight-load reduction for a shared-projection speedup")
     fixed.add_argument("--require-dispatch", choices=("direct_convolution", "scaled", "shared_scaled"),
                        help="require verified lowering and device commands for this dispatch on every case")
+    fixed.add_argument("--runtime-evidence", action="store_true",
+                       help="establish device compute from the executed ELF instead of a placement receipt")
     fixed.add_argument("--min-case-speedup", type=float,
                        help="require this paired speedup on every case")
     fixed.add_argument("--baseline-timing-domain", action="store_true",

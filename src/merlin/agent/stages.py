@@ -63,6 +63,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -567,12 +568,16 @@ class StageDriver:
 
     # ---- the run ----------------------------------------------------------------------------------
 
-    def run(self, *, resume: bool = False, only: str | None = None, defer_final: bool = False) -> str:
+    def run(self, *, resume: bool = False, only: str | None = None, defer_final: bool = False,
+            authoring_seconds: int | None = None) -> str:
         """Run (or resume) every stage, or only stage ``only``; return ``done``, ``failed`` or ``interrupted``."""
         names = [s.name for s in self.plan.stages]
         if only is not None and only not in names:
             raise RunError(f"no stage {only!r}; the config's stages are {', '.join(names)}")
         self._open(resume, only)
+        if authoring_seconds is not None:
+            self.record.setdefault("authoring_deadline", time.time() + authoring_seconds)
+            self._save()
         base = self.plan.base
         with experiment_record.recording(self.top, base.source) as outcome:
             status = self._stages(only)
@@ -644,6 +649,8 @@ class StageDriver:
                     log.info("stage %s already finished (%s)", stage.name, st["status"])
                     return "done"
                 continue
+            if self._remaining_authoring() == 0:
+                return "done" if incumbent is not None else "failed"
             if only is not None and only != stage.name:
                 raise RunError(f"stage {only!r} starts from stage {stage.name!r}'s result; run {stage.name!r} first")
             log.info("stage %s: from %s", stage.name, incumbent.spec if incumbent else "an empty compiler")
@@ -731,7 +738,9 @@ class StageDriver:
         st.setdefault("gates", self.plan.gates(stage))
         st.setdefault("regression_gates", self.plan.regression_gates(stage))
         st.setdefault("confirm_tiers", list(stage.confirm))
-        st.setdefault("select_seed", _select_seed(self.plan.base.name, stage.name))
+        base = self.plan.base
+        seed_number = base.eval_seed if base.compiler_profile else None
+        st.setdefault("select_seed", seed_number if seed_number is not None else _select_seed(base.name, stage.name))
         if seed is not None:
             if _baseline_receipts(self.plan, stage) is not None:
                 self._baseline(stage, seed)
@@ -739,6 +748,8 @@ class StageDriver:
         current = seed
         generations = st.setdefault("generations", [])
         for g in range(stage.generations):
+            if self._remaining_authoring() == 0:
+                break
             if g == len(generations):
                 generations.append({"index": g, "seed": current.to_dict() if current else None})
             gen = generations[g]
@@ -749,13 +760,17 @@ class StageDriver:
                     st["status"] = "interrupted"
                     return status
             current = Candidate.from_dict(gen["result"]) or current
-        winner = next((Candidate.from_dict(gen["result"]) for gen in reversed(generations) if gen["result"]), None)
+        winner = next((Candidate.from_dict(gen["result"]) for gen in reversed(generations) if gen.get("result")), None)
         status = self._finish(stage, st, seed, winner)
         if status == "interrupted":
             st["status"] = "interrupted"
         else:
             shutil.rmtree(self._dir(stage) / "baseline", ignore_errors=True)
         return status
+
+    def _remaining_authoring(self) -> float | None:
+        deadline = self.record.get("authoring_deadline")
+        return None if deadline is None else max(0, deadline - time.time())
 
     def _generation(self, stage: Stage, st: dict, gen: dict, seed: Candidate | None) -> str:
         g = gen["index"]
@@ -774,6 +789,7 @@ class StageDriver:
                 continue
             assignment = gen["assignments"][k] if "assignments" in gen else ()
             config = stage_config(self.plan, stage, run_dir, seed=self._seed(seed))
+            config = dataclasses.replace(config, authoring_deadline=self.record.get("authoring_deadline"))
             config = self._worker_config(config, stage, k, assignment)
             bound = config.bound("development")
             public = json.loads(bound["assignment"].read_text()) if "assignment" in bound else {}
@@ -1146,6 +1162,10 @@ class StageDriver:
             env["MERLIN_OOT_DESIGN"] = str(base.inputs[base.oot.design_input])
         if base.oot and base.oot.author_lowering:
             env["MERLIN_AGENT_AUTHORS_LOWERING"] = "1"
+        if base.compiler_profile:
+            env["MERLIN_COMPILER_PROFILE"] = base.compiler_profile
+        if base.native_target:
+            env["MERLIN_NATIVE_TARGET"] = base.native_target
         for grader in (*ladder.graders, *ladder.measure, *ladder.advisory):
             grader.env.update(env)
             if grader.tier.final:  # a held-out tier: the run's evaluation seed, as the architect's final grade

@@ -1,0 +1,1 @@
+Use `schedule_verify` with a schedule MLIR file in the workspace. The verifier checks the schedule dialect's operations, types and structural invariants. Apply the verified decisions in your compiler, and validate the emitted commands and outputs on the execution panel.

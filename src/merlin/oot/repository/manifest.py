@@ -54,6 +54,7 @@ Merlin writes for every compile: :mod:`merlin.oot.repository.hooks`).
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from string import Formatter, ascii_lowercase
@@ -165,6 +166,11 @@ class Manifest:
 
 
 def load(repo: Path) -> Manifest:
+    if os.environ.get("MERLIN_COMPILER_PROFILE") == "native":
+        # Evaluator-owned adapter. The agent supplies only the executable compile entry point.
+        if not (target := os.environ.get("MERLIN_NATIVE_TARGET")):
+            raise ManifestError("the native evaluator needs a target")
+        return Manifest(target, "cpp", PREPARED, (), (), "", ("./compile", "{input}", "{out}"))
     path = repo / MANIFEST
     try:
         raw = json.loads(path.read_text())

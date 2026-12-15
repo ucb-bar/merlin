@@ -27,6 +27,11 @@ COMPILE_SCHEMA = "merlin.oot.compile"
 def _compile_env(repo, values, env):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
+    if environment.get("MERLIN_COMPILER_PROFILE") == "native":
+        environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
+        environment.pop("PYTHONPATH", None)
+        yield environment
+        return
     design = environment.get("MERLIN_OOT_DESIGN")
     environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
     descriptor = repo / "compiler-provider.json"
@@ -147,6 +152,12 @@ def _kill_child(fd: int) -> None:
 def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False,
                          interface_text: str | None = None, interface_dialects=(), timeout_s=120) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
+    if os.environ.get("MERLIN_COMPILER_PROFILE") == "native":
+        record = {"schema": COMPILE_SCHEMA, "artifact": "forward.o", "abi": "merlin.c"}
+        if problem := check_artifact(record, out):
+            return problem
+        (out / "compile.json").write_text(json.dumps(record) + "\n")
+        return ""
     try:
         record = json.loads((out / "compile.json").read_text())
     except FileNotFoundError:

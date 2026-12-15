@@ -303,7 +303,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
           fidelity, timeout_s, jobs, design=None, reuse_baseline=False, paired=False, strict_timing=False, family=None,
           require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False,
           baseline_receipt=None, qualify_baseline=False, require_dispatch=None, min_case_speedup=None,
-          witness=False, paper_reference=None):
+          witness=False, paper_reference=None, runtime_evidence=False):
     """Compile all cases through the candidate's shared plan and native backend."""
     panel = panel.resolve(strict=True)
     out = out.resolve()
@@ -321,6 +321,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError(f"panel target {expected_target} differs from compiler target {target}")
     tools = run.Tools.find(repo=repo)
     primary = run.select(target, fidelity=fidelity, tools=tools, design=design)
+    if runtime_evidence and (primary.engine.driver != "annotated-spike" or not primary.engine_build.get("pinned")):
+        raise ValueError("runtime evidence requires pinned Annotated Spike")
     performance = kind == "performance"
     if witness and (not performance or not record.get("development") or not names or len(names) != 1
                     or baseline is not None or baseline_receipt is not None or qualify_baseline):
@@ -521,9 +523,13 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             if receipt is not None:
                 result.profile["baseline_receipt"] = receipt
             if result.passed and name in required_dispatch:
-                placement = dest / "compile/input.placement.json"
-                if not placement.is_file() or not json.loads(placement.read_text())["dispatches"]:
-                    result.passed, result.detail = False, "the panel requires a device dispatch"
+                if runtime_evidence:
+                    if not phase.executed_device_work(result):
+                        result.passed, result.detail = False, "the measured invocation did not establish Gemmini compute"
+                else:
+                    placement = dest / "compile/input.placement.json"
+                    if not placement.is_file() or not json.loads(placement.read_text())["dispatches"]:
+                        result.passed, result.detail = False, "the panel requires a device dispatch"
             if result.passed and require_dispatch and candidate == repo:
                 try:
                     compiled = dest / "compile"

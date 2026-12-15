@@ -139,7 +139,8 @@ def _study(args: argparse.Namespace) -> int:
             raise ConfigError("this study requires --prepared-inputs from agent prepare")
         environment = prepared_environment(args.study, args.prepared_inputs) if args.prepared_inputs is not None else None
         if not args.plan and not args.report:
-            require_timing_baselines(load_study(args.study).run_config, environment or {})
+            for config in load_study(args.study).run_configs:
+                require_timing_baselines(config, environment or {})
     except (OSError, TypeError, ValueError, KeyError) as exc:
         raise ConfigError(str(exc)) from exc
     if environment is None:
@@ -286,7 +287,8 @@ def _tools(args: argparse.Namespace) -> int:
     for problem in tool_input_problems(config, grant):
         print(f"  ! {problem}")
     deny = (*config.codex.deny_read, merlin_source(), *(b.path for b in config.tool_inputs if b.path))
-    broker = BrokerLaunch(config.workspace, deny, config.run_dir / "broker" / "<role>.jsonl", bindings=bound)
+    broker = BrokerLaunch(config.workspace, deny, config.run_dir / "broker" / "<role>.jsonl", bindings=bound,
+                          compiler_profile=config.compiler_profile)
     entries = config_entries(toolset(grant.tools, broker))
     print("\ncodex config:")
     for key, value in entries:

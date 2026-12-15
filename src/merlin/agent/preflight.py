@@ -92,7 +92,7 @@ def _prepared_panels(environment, *, development, qualification):
 
 def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     roles = declared_inputs(study)
-    run_config = load_study(study).run_config
+    configs = load_study(study).run_configs
     training, held = roles["development"], roles["qualification"]
     phase_inputs = {name: _phase_inputs(load_bundle(environment[name])) for name in (training, held)}
     bundle_digests = {name: sha256_file(Path(environment[name]) / "bundle.json") for name in (training, held)}
@@ -102,17 +102,25 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
         member = (path / filename).resolve(strict=True) if filename else path
         if filename is not None and not member.is_relative_to(path):
             raise ValueError(f"{name}: declared input file escapes {path}")
+        if name == "MERLIN_PUBLIC_STUDY_TESTS":
+            from merlin.testgen.workload.public_tests import validate
+
+            validate(path)
         if name in PANEL_VARIABLES and PANEL_VARIABLES[name] == filename:
             files[name] = _panel_digest(name, path, bundle_digests[training])
         else:
             files[name] = sha256_file(member)
     _prepared_panels(environment, development=training, qualification=held)
-    require_timing_baselines(run_config, environment)
+    for config in configs:
+        require_timing_baselines(config, environment)
     distinct = _distinct_inputs(phase_inputs, (training, held)) and not set(
         map(tuple, phase_inputs[training].values())
     ).intersection(map(tuple, phase_inputs[held].values()))
-    return {"schema": PREPARATION_SCHEMA, "study_sha256": sha256_file(study),
-            "run_config_sha256": settings_digest(run_config), "prompt_sha256s": _prompt_digests(run_config),
+    pins = ({"run_config_sha256": settings_digest(configs[0]), "prompt_sha256s": _prompt_digests(configs[0])}
+            if len(configs) == 1 else
+            {"run_configs": {config.name: {"sha256": settings_digest(config), "prompts": _prompt_digests(config)}
+                             for config in configs}})
+    return {"schema": PREPARATION_SCHEMA, "study_sha256": sha256_file(study), **pins,
             "bundle_sha256s": bundle_digests, "phase_input_sha256s": phase_inputs, "file_sha256s": files,
             "environment": environment, "distinct_development_and_held_out_captures": distinct,
             "doctor_exit": doctor_exit, "disk": {"free_bytes": free_bytes, "minimum_bytes": minimum},
@@ -282,7 +290,7 @@ def require_timing_baselines(run_config, environment):
         if name := option(argv, "--paper-reference-env"):
             if not environment.get(name) or not environment.get(panel.PANEL_ENV["paper"]):
                 raise ConfigError(f"prepare and pin {name} with the paper panel")
-            target = settings["oot"]["target"]
+            target = settings.get("oot", {}).get("target") or settings["design"]
             engine = run.select(target, fidelity="cycle-approx").engine_build
             paper.timed_reference(Path(environment[name]), Path(environment[panel.PANEL_ENV["paper"]]) / "cases.json", engine)
         if "--qualified-baseline-env" not in argv:
@@ -298,7 +306,7 @@ def require_timing_baselines(run_config, environment):
             roster = option(argv, "--panel") or environment.get(option(argv, "--panel-env", panel.PANEL_ENV[kind]))
             if not roster:
                 raise ConfigError(f"{name} requires the prepared timing panel")
-            target = settings["oot"]["target"] if family == "dense" else None
+            target = (settings.get("oot", {}).get("target") or settings["design"]) if family == "dense" else None
             cases = panel.check_qualified_baseline(cwd / roster, family, Path(environment[name]), design=design,
                                                    target=target)
             if "--require-weight-reuse" in argv and any(type(row.get("weight_loads")) is not int

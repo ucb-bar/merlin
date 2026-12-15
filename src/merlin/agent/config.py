@@ -263,6 +263,10 @@ class RunConfig:
     tool_inputs: tuple[BoundInput, ...] = ()
     # Inputs owned by grading. They must never be visible to the candidate or author.
     private_inputs: tuple[Path, ...] = ()
+    public_tests: Path | None = None
+    compiler_profile: str | None = None
+    native_target: str | None = None
+    authoring_deadline: float | None = None
     oot: OotSpec | None = None
     seed: Seed | None = None
     source: Path | None = None
@@ -346,6 +350,14 @@ class RunConfig:
         if b.max_cost_usd is not None and self.price is None:
             raise ConfigError("budget.max_cost_usd needs a price section (USD per million tokens)")
         ws = self.workspace.resolve()
+        if self.compiler_profile not in (None, "native", "framework", "dispatch", "optimized"):
+            raise ConfigError("compiler_profile must be native, framework, dispatch or optimized")
+        if self.compiler_profile == "native" and (self.oot or self.seed or self.workspace_template):
+            raise ConfigError("a native compiler starts in an empty workspace")
+        if self.compiler_profile == "native" and not self.native_target:
+            raise ConfigError("a native compiler requires a design for the evaluator")
+        if self.compiler_profile not in (None, "native") and self.oot is None:
+            raise ConfigError("an assisted compiler profile requires an OOT specification")
         for tier in self.tiers:
             if inside(tier.cwd.resolve(), ws):
                 raise ConfigError(f"grader tier {tier.name!r} runs inside the workspace; keep graders outside it")
@@ -671,6 +683,9 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         inputs={k: Path(v) for k, v in paths.items()},
         tool_inputs=_tool_inputs(task.get("tool_inputs", {}), rel),
         private_inputs=tuple(private_inputs),
+        public_tests=rel(config_env(task["public_tests_env"])) if task.get("public_tests_env") else None,
+        compiler_profile=raw.get("compiler_profile"),
+        native_target=raw.get("design") if raw.get("compiler_profile") == "native" else None,
         oot=oot,
         seed=Seed(rel(raw["seed"]["from"]), raw["seed"].get("ref")) if raw.get("seed") else None,
         source=path,

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import time
 
 from merlin.agent import prompts
 from merlin.agent.codex import TurnOutcome, TurnStatus
@@ -40,7 +41,12 @@ def run_turn(ctx: RoundContext, session: Session, prompt: str) -> TurnOutcome | 
     turn_dir = role_dir / f"attempt-{len(list(role_dir.glob('attempt-*')))}"
     turn_dir.mkdir(parents=True)  # claims the attempt number even if the turn writes nothing
     log.info("round %d: %s (%s thread)", ctx.index, session.subagent.role, "continued" if session.thread_id else "new")
-    outcome = session.turn(prompt, turn_dir, ctx.config.budget.round_timeout_s)
+    timeout = ctx.config.budget.round_timeout_s
+    if ctx.config.authoring_deadline is not None:
+        timeout = min(timeout, ctx.config.authoring_deadline - time())
+        if timeout <= 0:
+            return StopReason.WALL_BUDGET
+    outcome = session.turn(prompt, turn_dir, timeout)
     ctx.state.active_wall_s += outcome.duration_s
     ctx.state.add_usage(outcome.usage)
     if not outcome.usage_complete:

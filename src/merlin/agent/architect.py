@@ -114,10 +114,11 @@ def merlin_source() -> Path:
 def grader_inputs(config: RunConfig) -> tuple[Path, ...]:
     """Receipts and compiler sources held outside the authoring workspace."""
     protected = [path for path in (config.baseline_receipts, config.comparison_baseline) if path is not None]
-    if config.oot and config.oot.author_lowering:
+    target = config.native_target or (config.oot.target if config.oot and config.oot.author_lowering else None)
+    if target:
         from merlin.oot.designs import backend_source
 
-        protected.append(backend_source(config.oot.target))
+        protected.append(backend_source(target))
     return tuple(Path(path).resolve() for path in protected)
 
 
@@ -125,7 +126,7 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     """Everything the agent may not read, beyond what Codex hides itself.
 
     - the config's ``codex.deny_read`` (the grader and other task-private files);
-    - Merlin's own source, so levels and ablations hold;
+    - Merlin's own source, except the generic compiler modules in the optimization condition;
     - this run's records: graded snapshots and verdicts, the compiler history, the state, the final grade,
       the baseline graders compare against;
     - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
@@ -144,6 +145,41 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     machine = [Path(p) for p in os.environ.get("MERLIN_AGENT_DENY", "").split(os.pathsep) if p]
     bound = [b.path for b in config.tool_inputs if b.path is not None]
     references = list(grader_inputs(config))
+    source = merlin_source()
+    if config.compiler_profile == "optimized":
+        shared = {"__init__.py", "common", "compiler", "contracts", "infra", "runtime", "tools", "verification"}
+        references.extend(path for path in source.iterdir() if path.name not in shared)
+    else:
+        references.append(source)
+    if config.compiler_profile:
+        from merlin.common.paths import repo_root
+
+        root = repo_root()
+        references.extend((root / "docs", root / ".git", root / "tests", root / "tmp", root / "lib/prompts"))
+        if config.compiler_profile != "optimized":
+            references.append(root / "lib/transformations")
+        git_entry = root / ".git"
+        if git_entry.is_file():
+            git_directory = (root / git_entry.read_text().removeprefix("gitdir:").strip()).resolve()
+            references.append(git_directory)
+            if (git_directory / "commondir").is_file():
+                references.append((git_directory / (git_directory / "commondir").read_text().strip()).resolve())
+        target = config.native_target if config.oot is None else config.oot.target
+        design = root / "examples" / "designs" / target
+        references.extend((design / "experiments", design / "sims"))
+        experiments = root / "out" / "experiments" / target / "compiler" / "runs"
+        references.extend(experiments.glob("*"))
+        references.extend(root.glob(".venv/**/site-packages/merlin*"))
+        project = root.parent.parent.parent
+        if (project / "tasks").is_dir() and root.parent.parent.name == "tasks":
+            references.extend(project / name for name in (
+                "main", "repos", "private", "experiments", "paper", "examples", "venvs",
+            ))
+            references.extend(path for path in (project / "tasks").iterdir() if path != root.parent)
+        if config.compiler_profile == "native":
+            references.extend(root.glob(".venv/**/site-packages/xdsl*"))
+            if (spec := importlib.util.find_spec("xdsl")) is not None and spec.submodule_search_locations:
+                references.extend(map(Path, spec.submodule_search_locations))
     if config.oot and config.oot.author_lowering:
         from merlin.common.paths import experiment_dir, repo_root
 
@@ -154,7 +190,7 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
             runs = experiment_dir(design, name) / "runs"
             references.extend(sorted(path for path in runs.glob("*") if path.is_dir() and path not in run.parents))
     workspace = config.workspace.resolve()
-    paths = [*config.codex.deny_read, *config.private_inputs, merlin_source(), *own, *siblings, *extra, *machine,
+    paths = [*config.codex.deny_read, *config.private_inputs, *own, *siblings, *extra, *machine,
              *bound, *references]
     # A path that contains the workspace would hide the workspace itself; such entries are dropped.
     kept = [
@@ -185,6 +221,15 @@ def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
     tools must also exist, since the broker supplies them.
     """
     problems = []
+    if config.compiler_profile:
+        from merlin.testgen.workload.public_tests import validate
+
+        try:
+            if config.public_tests is None:
+                raise ValueError("set MERLIN_PUBLIC_STUDY_TESTS to a published public test directory")
+            validate(config.public_tests)
+        except (OSError, ValueError) as exc:
+            problems.append(f"public study tests: {exc}")
     granted = set(grant.names)
     for bound in config.tool_inputs:
         problem = unbindable(bound.tool, bound.param) or bound.problem
@@ -258,6 +303,8 @@ class Architect:
                    *getattr(self.grader, "advisory", ()))  # fmt: skip
         for tier in in_loop:
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
+            if config.compiler_profile and config.eval_seed is not None:
+                tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
         for tier in getattr(self.final_grader, "graders", ()):
             tier.env.setdefault("MERLIN_LOOP_DENY", final_deny)
             tier.env.setdefault("MERLIN_FINAL", "1")
@@ -266,6 +313,11 @@ class Architect:
         if config.oot and config.oot.author_lowering:
             for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
                 tier.env["MERLIN_AGENT_AUTHORS_LOWERING"] = "1"
+        if config.compiler_profile:
+            for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
+                tier.env["MERLIN_COMPILER_PROFILE"] = config.compiler_profile
+                if config.native_target:
+                    tier.env["MERLIN_NATIVE_TARGET"] = config.native_target
         if self.oot_design:
             for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
                 tier.env["MERLIN_OOT_DESIGN"] = str(self.oot_design)
@@ -359,12 +411,27 @@ class Architect:
                 author_lowering=o.author_lowering, host_compilation=o.host_compilation,
                 outlined_dispatches=o.outlined_dispatches,
             )
+            if cfg.compiler_profile == "framework":
+                from merlin.oot.repository.hooks import PLAN
+
+                path = cfg.workspace / PLAN
+                plan = json.loads(path.read_text())
+                plan["placement"].pop("automatic", None)
+                write_json(path, plan)
             origin = f"merlin.oot scaffold ({o.flavor}, {o.input}, levels {', '.join(o.levels)})"
             if base is not None:
                 origin += f", extending {state.base['target']} at {pin[:12]}"
                 shutil.rmtree(base.parent, ignore_errors=True)
         else:
-            origin = "existing workspace"
+            if cfg.compiler_profile == "native":
+                cfg.workspace.mkdir(parents=True, exist_ok=True)
+                if any(cfg.workspace.iterdir()):
+                    raise RunError("the native compiler must start in an empty workspace")
+            origin = "existing workspace" if cfg.compiler_profile != "native" else "empty native compiler"
+        if cfg.public_tests is not None:
+            from merlin.testgen.workload.public_tests import install
+
+            install(cfg.public_tests, cfg.workspace / "public-tests")
         if self.versioned and cfg.workspace.is_dir():
             versions.init(self.history)
             versions.commit(self.history, cfg.workspace, f"start: {origin}")
@@ -431,7 +498,7 @@ class Architect:
             subagent = ROLES[role]
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
                                   design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs,
-                                  author_lowering=author_lowering)
+                                  author_lowering=author_lowering, compiler_profile=cfg.compiler_profile)
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
@@ -521,9 +588,13 @@ class Architect:
         while True:
             reason = self._settle(state, sessions, grades, state.next_round - 1 - ahead)
             if reason is None:
-                reason = before_round(state, self.config.budget, self.config.price) or self._round(
-                    state, sessions, grades
-                )
+                deadline = self.config.authoring_deadline
+                if deadline is not None and time.time() >= deadline:
+                    reason = StopReason.WALL_BUDGET
+                else:
+                    reason = before_round(state, self.config.budget, self.config.price) or self._round(
+                        state, sessions, grades
+                    )
                 if reason is not None:
                     reason = self._settle(state, sessions, grades, state.next_round - 1) or reason
             if reason is not None:

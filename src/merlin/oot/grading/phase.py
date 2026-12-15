@@ -489,6 +489,21 @@ def _phase_jail(lanes, private):
     return lambda lane: configs[lane.version.label]
 
 
+def executed_device_work(outcome) -> bool:
+    """Check for accelerator compute in the measured scope of this linked ELF."""
+    path = outcome.profile.get("report")
+    if not path:
+        return False
+    try:
+        timing = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(timing, dict):
+        return False
+    evidence = _placement_evidence({"sites": []}, timing, outcome.sha256)
+    return bool(evidence["passed"] and evidence["observed_device_computes"])
+
+
 def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
     """Relate the shared lowering's legal site menu to commands from a digest-bound execution."""
     sites = placement["sites"]

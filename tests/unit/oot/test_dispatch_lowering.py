@@ -11,9 +11,12 @@ from merlin.compiler.interface import InterfaceError, verify as verify_interface
 from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts import load_design
 from merlin.oot.grading import families
+from merlin.oot.grading.input import compile_case
+from merlin.oot.grading.probe import Program
 from merlin.oot.grading.run import inputs_for, signature
 from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository import hooks, manifest, scaffold
+from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.dispatch_checks import requirements, verify
 from merlin.oot.repository.forms import forms_of, placed_program, program
 from merlin.runtime.device_calls import connect
@@ -38,6 +41,32 @@ def test_convolution_outline_removes_host_window_materialization():
     del compute.attributes["stride"]
     with raises(InterfaceError, contains="stride"):
         verify_interface(module)
+
+
+def test_basic_placement_admits_direct_convolution_without_enabling_optional_passes(tmp_path, monkeypatch):
+    design = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"
+    repo = tmp_path / "oot"
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=None, design=design, input=manifest.PLACED,
+                    dispatch_schedules=("direct_convolution",))
+    chain = resolve(repo)
+    _, source = families.draw("conv", random.Random(5), 16)
+    program = Program("forward", source, {}, "conv", design=design)
+    config = repo / hooks.PLAN
+    config.write_text('{"schema":"merlin.plan"}')
+    inputs = tmp_path / "input.mlir"
+    out = tmp_path / "out"
+    monkeypatch.setenv("MERLIN_COMPILER_PROFILE", "framework")
+
+    def invoke(*_args):
+        assert 'schedule = "direct_convolution"' in inputs.read_text()
+        return "stop after examining compiler input"
+
+    assert compile_case(invoke, (), repo, chain, program, inputs, out, 1, None) == "stop after examining compiler input"
+    config.write_text('{"schema":"merlin.plan","transforms":[{"pass":"layout.propagate"}]}')
+    for profile in ("framework", "dispatch"):
+        monkeypatch.setenv("MERLIN_COMPILER_PROFILE", profile)
+        problem = compile_case(invoke, (), repo, chain, program, inputs, out, 1, None)
+        assert "excludes optional shared library passes" in problem
 
 
 @pytest.mark.parametrize("boundary", ["structured", "outlined"])

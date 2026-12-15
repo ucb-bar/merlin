@@ -190,9 +190,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         for region in base:
             root = region["ops"][0]
             menus[root].setdefault(design.name, []).append(region)
-        if plan["automatic"] is not None:
-            for region in admitted(found.get("direct_convolutions", ())):
-                menus[region["ops"][0]].setdefault(design.name, []).append(region)
+        for region in admitted(found.get("direct_convolutions", ())):
+            menus[region["ops"][0]].setdefault(design.name, []).append(region)
     for index, site in sites.items():
         site.alternatives = [
             _summary(region, k, unit) for unit in names for k, region in enumerate(menus[index].get(unit, []))]
@@ -231,7 +230,11 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                 continue
             sizes = [len(r["ops"]) for r in menus[index][unit]]
             target = max(sizes) if plan["prefer"] == "largest" else min(sizes)
-            variant, why = sizes.index(target), f"default: {plan['prefer']} legal region on the first preferred unit"
+            variant = sizes.index(target)
+            if plan["automatic"] is None:
+                variant = next((i for i, region in enumerate(menus[index][unit]) if sizes[i] == target
+                                and "direct_convolution" in region["parameters"]), variant)
+            why = f"default: {plan['prefer']} legal region on the first preferred unit"
         site.unit, site.variant, site.why = unit, variant, why
         chosen[index] = (unit, menus[index][unit][variant])
 
