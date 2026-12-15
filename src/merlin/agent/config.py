@@ -287,6 +287,8 @@ class RunConfig:
     baseline_receipts: Path | None = None
     comparison_baseline: Path | None = None
     optimization_guides: tuple[str, ...] = ()
+    # Stage selection already graded this original seed under the stage's common evaluation seed.
+    seed_grade: tuple[str, int, Path] | None = None
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
@@ -645,10 +647,11 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         private_inputs.append(rel(value))
     for tier in grader.get("tiers", ()):
         argv = tier.get("argv", ())
-        if "--qualified-baseline-env" in argv:
-            binding = argv[argv.index("--qualified-baseline-env") + 1]
-            if value := config_env(binding):
-                private_inputs.append(rel(value))
+        for option in ("--qualified-baseline-env", "--paper-reference-env"):
+            if option in argv:
+                binding = argv[argv.index(option) + 1]
+                if value := config_env(binding):
+                    private_inputs.append(rel(value))
     config = RunConfig(
         name=name,
         task=text(task, "prompt"),

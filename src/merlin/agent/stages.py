@@ -101,7 +101,7 @@ STAGES_FILE = "stages.json"
 # A stage that reached one of these is not run again.
 FINISHED = ("done", "fallback", "failed")
 FIELDS = ("name", "tiers", "objective", "confirm", "arms", "generations", "focus", "grader", "experiment", "budget",
-          "repair", "integration", "goal", "assign_cases", "guides")  # fmt: skip
+          "repair", "integration", "goal", "assign_cases", "case_tiers", "guides")  # fmt: skip
 GRADER_FIELDS = ("background", "lanes", "ahead", "snapshot")
 EXPERIMENT_FIELDS = ("level", "with", "without", "feedback", "feedback_level")
 DEFAULT_REPAIR = {"max_rounds": 2}
@@ -127,6 +127,7 @@ class Stage:
     integration: Mapping[str, Any] | None = None
     goal: str | None = None
     assign_cases: bool = False
+    case_tiers: tuple[tuple[str, ...], ...] = ()
     guides: tuple[tuple[str, ...], ...] = ()
 
 
@@ -213,6 +214,13 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         raise ConfigError(f"{where}: assign_cases needs at least two arms with distinct focus")
     if assign_cases and len(set(focus)) != arms:
         raise ConfigError(f"{where}: assign_cases needs distinct focus")
+    case_tiers = data.get("case_tiers", [])
+    if not isinstance(case_tiers, list) or (case_tiers and (not assign_cases or len(case_tiers) != arms)):
+        raise ConfigError(f"{where}: case_tiers needs one list of measure tiers per assigned arm")
+    case_tiers = tuple(_names(row, f"{where}: case_tiers") for row in case_tiers)
+    named = [name for row in case_tiers for name in row]
+    if len(set(named)) != len(named) or set(named) - {t.name for t in base.tiers if t.measure and t.name in tiers}:
+        raise ConfigError(f"{where}: case_tiers must name distinct measure tiers in this stage")
     guides = data.get("guides", [])
     if not isinstance(guides, list) or (guides and len(guides) != arms):
         raise ConfigError(f"{where}: guides needs one list of IDs per arm")
@@ -253,6 +261,7 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         integration=None if integration is False else ({"max_rounds": 2} if integration is True else dict(integration)),
         goal=None if data.get("goal") is None else str(data["goal"]),
         assign_cases=assign_cases,
+        case_tiers=case_tiers,
         guides=guide_ids,
     )  # fmt: skip
 
@@ -375,12 +384,22 @@ def grade_error(verdict: Verdict, objective: Objective | None) -> str | None:
     return None
 
 
-def assign_performance_cases(verdict: Verdict | None, objective: Objective, arms: int) -> list[list[dict]]:
+def assign_performance_cases(verdict: Verdict | None, objective: Objective, arms: int, *,
+                             case_tiers=()) -> list[list[dict]]:
     """Split measured development cases into disjoint assignments for a generation's workers."""
     assigned = [[] for _ in range(arms)]
     if verdict is None:
         return assigned
-    measurement = verdict.measured.get(objective.tier) or {}
+    if case_tiers:
+        return [[row | {"tier": tier} for tier in tiers for row in _rank_cases(verdict, tier)[:4]]
+                for tiers in case_tiers]
+    for index, row in enumerate(_rank_cases(verdict, objective.tier)[:4 * arms]):
+        assigned[index % arms].append(row)
+    return assigned
+
+
+def _rank_cases(verdict, tier):
+    measurement = verdict.measured.get(tier) or {}
     metrics = measurement.get("metrics") or {}
     cycles = metrics.get("cycles_by_program") or {}
     speedups = metrics.get("speedup_by_program") or {}
@@ -392,14 +411,15 @@ def assign_performance_cases(verdict: Verdict | None, objective: Objective, arms
     cases = sorted(set(cycles) | set(speedups) | missing, key=lambda name: (
         name not in missing, speedups.get(name, 1.0) >= 1, -(cycles.get(name) or 0), name,
     ))
-    for index, name in enumerate(cases[:4 * arms]):
+    ranked = []
+    for name in cases:
         busy = (profiles.get(name) or {}).get("busy_cycles") or {}
         resource = max(sorted(busy), key=busy.get, default=None)
-        assigned[index % arms].append({
+        ranked.append({
             "case": name, "cycles": cycles.get(name), "speedup": speedups.get(name),
             "busy_resource": resource,
         })
-    return assigned
+    return ranked
 
 
 def failed_gates(verdict: Verdict, gates: Sequence[str]) -> list[str]:
@@ -547,7 +567,7 @@ class StageDriver:
 
     # ---- the run ----------------------------------------------------------------------------------
 
-    def run(self, *, resume: bool = False, only: str | None = None) -> str:
+    def run(self, *, resume: bool = False, only: str | None = None, defer_final: bool = False) -> str:
         """Run (or resume) every stage, or only stage ``only``; return ``done``, ``failed`` or ``interrupted``."""
         names = [s.name for s in self.plan.stages]
         if only is not None and only not in names:
@@ -556,7 +576,7 @@ class StageDriver:
         base = self.plan.base
         with experiment_record.recording(self.top, base.source) as outcome:
             status = self._stages(only)
-            if status == "done" and all(st["status"] in FINISHED for st in self.record["stages"]):
+            if not defer_final and status == "done" and all(st["status"] in FINISHED for st in self.record["stages"]):
                 self._held_out()
             self.record["status"] = status
             self._save()
@@ -607,6 +627,8 @@ class StageDriver:
                 "repair": stage.repair, "integration": stage.integration}  # fmt: skip
         if stage.assign_cases:
             details["assign_cases"] = True
+        if stage.case_tiers:
+            details["case_tiers"] = stage.case_tiers
         if stage.guides:
             details["guides"] = stage.guides
         return details
@@ -634,7 +656,22 @@ class StageDriver:
                 return "done"
         return "done"
 
-    def _held_out(self) -> None:
+    def evaluate_frozen(self) -> bool:
+        """Evaluate the most recent promoted stage after author work has stopped."""
+        self._open(resume=True, only=None)
+        finished = [st for st in self.record["stages"] if st["status"] in FINISHED and st.get("commit")]
+        if not finished:
+            return False
+        frozen = finished[-1]
+        stage = next(item for item in self.plan.stages if item.name == frozen["name"])
+        if versions.head(self.history, f"{stage.name}^{{commit}}") != frozen["commit"]:
+            raise RunError(f"frozen tag {stage.name} disagrees with stages.json")
+        result = Candidate(stage.name, str(self.top), frozen["commit"])
+        self._held_out(stage=stage, stage_record=frozen, result=result)
+        self._save()
+        return bool(self.record.get("final")) and not self.record.get("final_error")
+
+    def _held_out(self, *, stage=None, stage_record=None, result=None) -> None:
         """The base config's final tiers that no stage confirms, once, on the run's result (``final`` in stages.json).
 
         They are the held-out checks: graded as a final tier is in a run without stages (``MERLIN_FINAL=1``,
@@ -643,10 +680,10 @@ class StageDriver:
         """
         confirmed = {n for s in self.plan.stages for n in s.confirm}
         tiers = [t for t in self.plan.base.tiers if t.final and t.name not in confirmed]
-        result = Candidate.from_dict(self.record.get("incumbent"))
+        result = result or Candidate.from_dict(self.record.get("incumbent"))
         if not tiers or result is None or (self.record.get("final") or {}).get("commit") == result.commit:
             return
-        last, st = self.plan.stages[-1], self.record["stages"][-1]
+        last, st = stage or self.plan.stages[-1], stage_record or self.record["stages"][-1]
         out = self.top / "final"
         verdict = self._grade(self._ladder(last, st, tiers, out, complete=True), result, out)
         write_json(self.top / "final" / f"{result.commit}.json", verdict.to_dict())
@@ -660,7 +697,7 @@ class StageDriver:
             return
         self.record.pop("final_error", None)
         self.record["final"] = {
-            "commit": result.commit, "tiers": [t.name for t in tiers], "passed": verdict.passed,
+            "commit": result.commit, "stage": last.name, "tiers": [t.name for t in tiers], "passed": verdict.passed,
             "checks": f"{verdict.n_passed}/{len(verdict.checks)}", "summary": clip(verdict.summary, 2000),
             "failing": [{"name": c.name, "detail": clip(c.detail, 600)} for c in verdict.failing()][:MAX_REGRESSED],
             "seed": self.plan.base.eval_seed, "verdict": verdict.to_dict(),
@@ -728,7 +765,7 @@ class StageDriver:
                                 for k, d in enumerate(arm_dirs)])  # fmt: skip
         if stage.assign_cases and "assignments" not in gen:
             grade = self._stored(stage, seed.commit) if seed else None
-            gen["assignments"] = assign_performance_cases(grade, stage.objective, stage.arms)
+            gen["assignments"] = assign_performance_cases(grade, stage.objective, stage.arms, case_tiers=stage.case_tiers)
             self._save()
         jobs = []
         for k, run_dir in enumerate(arm_dirs):
@@ -738,9 +775,12 @@ class StageDriver:
             assignment = gen["assignments"][k] if "assignments" in gen else ()
             config = stage_config(self.plan, stage, run_dir, seed=self._seed(seed))
             config = self._worker_config(config, stage, k, assignment)
+            bound = config.bound("development")
+            public = json.loads(bound["assignment"].read_text()) if "assignment" in bound else {}
             brief = self._brief(stage, st, seed, generation=g, arm=k, assignment=assignment,
-                                replay="assignment" in config.bound("development"))
-            config = dataclasses.replace(config, stage_brief=brief)
+                                replay="assignment" in bound, witnesses=public.get("timing", ()),
+                                dense_cases=public.get("cases", ()))
+            config = dataclasses.replace(config, stage_brief=brief, seed_grade=self._seed_grade(stage, st, seed))
             deny = self._others(run_dir, planned=arm_dirs)
             jobs.append(Job(f"{stage.name} gen {g} arm {k}", run_dir, status, _run_arm,
                             (config, status == "resume", deny, self.architect)))  # fmt: skip
@@ -784,13 +824,40 @@ class StageDriver:
         if not (inputs or guides) or "development" not in resolve_grant(config).names:
             return config
         bound = config.tool_inputs
-        if assignment and {"panel", "bundle"} <= inputs.keys():
+        if {"panel", "bundle"} <= inputs.keys():
             from merlin.common.digest import sha256_file
 
-            path = config.run_dir / "development-assignment.json"
-            write_json(path, {"panel_sha256": sha256_file(inputs["panel"]), "cases": [row["case"] for row in assignment]})
-            bound += (BoundInput("development", "assignment", "stage assignment", path),)
+            dense = json.loads(inputs["panel"].read_text())["selected_cases"]
+            cases = [row["case"] for row in assignment if row["case"] in dense]
+            timing = {}
+            if stage.case_tiers and "timing" in inputs:
+                record = json.loads(inputs["timing"].read_text())
+                if not record.get("development"):
+                    raise ConfigError("development replay needs a public timing panel")
+                for name in stage.case_tiers[arm]:
+                    argv = self.plan.tier(name).argv
+                    if "--family" in argv:
+                        family = argv[argv.index("--family") + 1]
+                        requirement = argv[argv.index("--require-dispatch") + 1] if "--require-dispatch" in argv else None
+                        timing.update({case: {"family": family, "require_dispatch": requirement}
+                                       for case in record["families"][family]})
+            if cases or timing:
+                path = config.run_dir / "development-assignment.json"
+                write_json(path, {"panel_sha256": sha256_file(inputs["panel"]), "cases": cases, "timing": timing,
+                                  "timing_sha256": sha256_file(inputs["timing"]) if timing else None})
+                bound += (BoundInput("development", "assignment", "stage assignment", path),)
         return dataclasses.replace(config, optimization_guides=guides, tool_inputs=bound)
+
+    def _seed_grade(self, stage, st, seed):
+        start = Candidate.from_dict(st["seed"])
+        if seed is None or start is None or seed.commit != start.commit:
+            return None
+        if any(self.plan.tier(name).advisory for name in stage.tiers):
+            return None
+        path = self._dir(stage) / "grades" / f"{seed.commit}.json"
+        if path.is_file():
+            return seed.commit, st["select_seed"], path
+        return None
 
     def _integration(self, stage: Stage, st: dict, gen: dict, gen_dir: Path, winner: Candidate):
         """ONE run seeded from the winner, told to combine the losing arms' ideas; its result if it beats the winner."""
@@ -1169,7 +1236,7 @@ class StageDriver:
     def _brief(self, stage: Stage, st: dict, incumbent: Candidate | None, *, generation: int | None = None,
                arm: int | None = None, integration: Mapping[str, Sequence[Path]] | None = None,
                repair: Mapping[str, Any] | None = None, budget: Mapping[str, Any] | None = None,
-               assignment: Sequence[dict] = (), replay: bool = False) -> str:  # fmt: skip
+               assignment: Sequence[dict] = (), replay: bool = False, witnesses=(), dense_cases=()) -> str:  # fmt: skip
         """The stage section of every round's brief (``prompts/turns/stage.md``)."""
         level = stage_config(self.plan, stage, self.top, seed=None).experiment.feedback_level
         o = stage.objective
@@ -1194,17 +1261,27 @@ class StageDriver:
             if stage.focus:
                 position += "\n\n" + prompts.render("turns/stage/focus", focus=stage.focus[arm])
             if assignment and _at_least(level, "performance"):
-                position += "\n\nUse these development cases to diagnose your focus. Derive the change as a reusable compiler rule."
-                if replay:
-                    position += (" Run `development_replay(case=..., wait=false)` before and after a focused change. "
-                                 "Collect it with `development_result(job=...)`. Check outputs before comparing cycles.")
+                position += "\n\nAssigned timing failures help prioritize reusable compiler changes."
+                families = sorted({row["tier"] for row in assignment if row.get("tier") != stage.objective.tier
+                                   and "tier" in row and row["cycles"] is None})
+                if families:
+                    position += "\n- Missing timing in " + ", ".join(f"`{family}`" for family in families)
                 for row in assignment:
+                    if stage.case_tiers and row["case"] not in dense_cases:
+                        continue
                     detail = f"estimated {row['cycles']} cycles" if row["cycles"] is not None else "timing missing"
                     if row.get("speedup") is not None:
                         detail += f", {row['speedup']:.3g}× relative to baseline"
                     if row.get("busy_resource") is not None:
                         detail += f", most modeled busy cycles on `{row['busy_resource']}`"
                     position += f"\n- `{row['case']}` · {detail}"
+            if replay:
+                position += ("\n\nRun `development_replay(case=..., wait=false)` around a focused change. "
+                             "Collect it with `development_result(job=...)`.")
+                if witnesses:
+                    position += " Inspect the actual placed input and its ABI with `development_witness(case=...)`."
+                for case in witnesses:
+                    position += f"\n- `{case}`"
         budget = dataclasses.replace(self.plan.base.budget, **{**stage.budget, **(budget or {})})
         return prompts.render(
             "turns/stage",

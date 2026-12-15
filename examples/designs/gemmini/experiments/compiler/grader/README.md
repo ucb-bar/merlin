@@ -18,6 +18,10 @@ Set `MERLIN_FUNCTIONAL_PANEL` to the passing `functional-gate` JSON, `MERLIN_PER
 
 The [study configuration](../study.json) runs all three stages for each of four levels, with three repeats at GPT-6.1 Sol and high reasoning. `merlin agent study STUDY --prepared-inputs RECEIPT --plan` reports the arm directories and verifies the prepared inputs. Each completed run records its selected commits and final verdict in `stages.json`.
 
+The [qualified cycle-approximate study](../study-qualified.json) starts the first repeat of all four tool levels together. Its public timing witnesses come from `merlin design study-panel --emit-timing-witnesses`. Bind the generated `panel.json` as `MERLIN_DEVELOPMENT_TIMING_WITNESSES`. A worker can inspect the live input and replay its assigned witnesses. Merlin verifies the ABI, checks the PyTorch outputs and observed commands, then times that same ELF. Promotion still requires the full regression and paired timing panels.
+
+After the authoring window closes, run `merlin agent study STUDY --prepared-inputs RECEIPT --out RUN --evaluate-frozen`. The evaluator reads each run's latest promoted tag. It compares the original 89 paper cases against `MERLIN_PAPER_TIMING_REFERENCE`, a receipt with complete historical timing on the same pinned Annotated Spike build. The report includes case-level coverage and separate FireSim values wherever the reference contains them.
+
 Set `MERLIN_LEAN_PROJECT` to the pinned LeanMLIR checkout and `MERLIN_LAKE` to its Lake executable if it is outside `PATH`. The proof tier reports missing tools and saves the certificate under the round's `oot-run/` directory on success. [Proof scope and assumptions](../../../../../../docs/derivation-capsules.md#gemmini-raw-tiles)
 
 Use `merlin oot sims --target gemmini --check` to inspect available engines. Simulator fidelity, toolchain and engine build are part of each performance record. See [simulator configuration](../../../sims/README.md) and [OOT grading](../../../../../../docs/oot-repository-format.md).

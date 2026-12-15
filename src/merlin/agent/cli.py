@@ -49,7 +49,7 @@ from merlin.agent.experiments import LEVELS, level_tools
 from merlin.agent.loops import LOOPS
 from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, toolset
 from merlin.agent.state import STATE_FILE, RunState
-from merlin.agent.study import blocking, load_study, plan, run_study, write_results
+from merlin.agent.study import blocking, evaluate_frozen, load_study, plan, run_study, write_results
 from merlin.agent.subagents import ROLES
 
 
@@ -199,6 +199,12 @@ def _run_study(args: argparse.Namespace) -> int:
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    if args.evaluate_frozen:
+        if not study.defer_final or blocking(problems):
+            raise ConfigError("frozen evaluation needs a prepared staged study with defer_final enabled")
+        failures = evaluate_frozen(study, runs, only=args.only, parallel=args.parallel)
+        write_results(study, runs)
+        return 3 if failures else 0
     rows = run_study(study, only=args.only, parallel=args.parallel)
     print((study.out / "results.md").read_text())
     selected = [r for r in rows if not args.only or r["grant"] == args.only]
@@ -359,6 +365,7 @@ def register(commands) -> None:
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
     study.add_argument("--prepared-inputs", type=Path, help="use the pinned environment from a passing prep.json")
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
+    study.add_argument("--evaluate-frozen", action="store_true", help="evaluate promoted tags after authoring has stopped")
     study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
     study.add_argument("--out", type=Path, help="override the study's output directory (default: the newest unfinished "
                        "run of this study under out/experiments/<design>/<name>/runs/, else a new one)")  # fmt: skip

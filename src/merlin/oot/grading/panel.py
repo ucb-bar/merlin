@@ -122,6 +122,9 @@ def required_inputs(argv, cwd):
     if kind == "paper":
         captures = argv[argv.index("--captures") + 1] if "--captures" in argv else paths.env(CAPTURES_ENV)
         entries.append((CAPTURES_ENV, captures, "summary.json"))
+        if "--paper-reference-env" in argv:
+            key = argv[argv.index("--paper-reference-env") + 1]
+            entries.append((key, paths.env(key), None))
     return [(variable, (cwd / value / basename if basename else cwd / value) if value else None)
             for variable, value, basename in entries]
 
@@ -154,13 +157,8 @@ def _case_floor(verdict, names, floor):
                                         + (f". Below floor or untimed: {', '.join(misses)}" if misses else "")})
 
 
-def _require_dispatch(outcome, compiled, requirement, *, expected_groups, tools, spec, design, timeout):
-    from merlin.oot.grading import dispatch_commands, dispatch_trace, rtlchecks
-    from merlin.oot.repository.dispatch_checks import requirements
-
+def _dispatch_rows(compiled, requirement, expected_groups):
     path = compiled / "dispatch-lowering.json"
-    proof = compiled / "dispatch-commands.json"
-    proof.unlink(missing_ok=True)
     rows = json.loads(path.read_text()) if path.is_file() else []
     predicates = {
         "direct_convolution": lambda row: row["schedule"] == "direct_convolution",
@@ -169,10 +167,20 @@ def _require_dispatch(outcome, compiled, requirement, *, expected_groups, tools,
     }
     if sum(map(predicates[requirement], rows)) < expected_groups:
         raise ValueError(f"the panel requires {expected_groups} checked {requirement} lowerings")
+    return rows
+
+
+def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, scope=None):
+    from merlin.oot.grading import dispatch_commands, dispatch_trace, rtlchecks
+    from merlin.oot.repository.dispatch_checks import requirements
+
     contracts = {}
     requirements((compiled / "input.interface.mlir").read_text(), contracts=contracts)
     protocol = rtlchecks.protocol_for(spec.name, design)
-    calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout)
+    if scope is None:
+        calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout)
+    else:
+        calls = dispatch_trace.replay(outcome, scope, rows, tools, spec.name, design, timeout=timeout)
     observed = []
     for row in rows:
         try:
@@ -182,10 +190,13 @@ def _require_dispatch(outcome, compiled, requirement, *, expected_groups, tools,
         observed.append({"index": row["index"], "symbol": row["symbol"], **summary})
     evidence = {"schema": "merlin.oot.dispatch_commands.v1", "elf_sha256": outcome.sha256,
                 "interface_sha256": sha256_file(compiled / "input.interface.mlir"),
-                "lowering_sha256": sha256_file(path), "timing_sha256": sha256_file(outcome.profile["report"]),
+                "lowering_sha256": sha256_file(compiled / "dispatch-lowering.json"),
                 "calls": observed}
-    measurement.write(proof, evidence)
-    outcome.profile["dispatch_commands"] = evidence
+    if scope is None:
+        evidence["timing_sha256"] = sha256_file(outcome.profile["report"])
+    else:
+        evidence["scope"] = scope
+    return evidence
 
 
 def _bundle_io(directory, name):
@@ -291,7 +302,8 @@ def _execute_baseline(job, choice, tools, timeout_s, directory, identity, *, cac
 def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False, baseline=None, names=None,
           fidelity, timeout_s, jobs, design=None, reuse_baseline=False, paired=False, strict_timing=False, family=None,
           require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False,
-          baseline_receipt=None, qualify_baseline=False, require_dispatch=None, min_case_speedup=None):
+          baseline_receipt=None, qualify_baseline=False, require_dispatch=None, min_case_speedup=None,
+          witness=False, paper_reference=None):
     """Compile all cases through the candidate's shared plan and native backend."""
     panel = panel.resolve(strict=True)
     out = out.resolve()
@@ -310,6 +322,9 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     tools = run.Tools.find(repo=repo)
     primary = run.select(target, fidelity=fidelity, tools=tools, design=design)
     performance = kind == "performance"
+    if witness and (not performance or not record.get("development") or not names or len(names) != 1
+                    or baseline is not None or baseline_receipt is not None or qualify_baseline):
+        raise ValueError("a development replay requires one public timing witness and no baseline")
     qualified = baseline_receipt is not None or qualify_baseline
     family = "dense" if kind == "dense" and qualified else family
     if min_case_speedup is not None and (
@@ -326,7 +341,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError("minimum_groups must give a positive dispatch count for each named case")
     if qualify_baseline and (kind not in ("dense", "performance") or names or baseline is not None or baseline_receipt is not None):
         raise ValueError("baseline qualification measures one complete performance family")
-    if performance and ((baseline is None and baseline_receipt is None and not qualify_baseline) or not family):
+    if performance and ((baseline is None and baseline_receipt is None and not qualify_baseline and not witness)
+                        or not family):
         raise ValueError("performance grading requires a family and a baseline")
     if baseline_receipt is not None and (
         kind not in ("dense", "performance") or baseline is not None or reuse_baseline or baseline_timing_domain
@@ -339,12 +355,15 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError("baseline timing domain requires a paired performance family")
     if performance and primary.engine.driver != "annotated-spike":
         raise ValueError("performance grading requires Annotated Spike")
+    functional = run.select(target, fidelity="functional", tools=tools, design=design) if witness and not require_dispatch else None
     if performance and record["design_sha256"] != load_design(design_path(target, design)).sha256:
         raise ValueError("performance panel was generated for a different design spec")
     strict_timing = strict_timing or performance or qualified
     if strict_timing and (fidelity != "cycle-approx" or not primary.engine_build.get("pinned")):
         raise ValueError("strict timing requires a pinned cycle-approx engine")
-    if paired and (kind != "paper" or baseline is None or fidelity != "cycle-approx"
+    if paper_reference is not None and (not paired or baseline is not None or baseline_receipt is not None):
+        raise ValueError("a saved paper reference requires paired paper replay and no baseline compiler")
+    if paired and (kind != "paper" or (baseline is None and paper_reference is None) or fidelity != "cycle-approx"
                    or primary.engine.driver != "annotated-spike" or not primary.engine_build.get("pinned")):
         raise ValueError("paired paper replay requires a baseline and pinned Annotated Spike")
     fallback = (run.select(target, fidelity="functional", tools=tools, design=design)
@@ -379,6 +398,13 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError("no cases found or requested case is outside the fixed panel")
     catalog_sha256 = sha256_file(catalog)
     fixed = None
+    paper_fixed = None
+    if paper_reference is not None:
+        from merlin.oot.grading.paper import timed_reference
+
+        paper_reference = paper_reference.resolve(strict=True)
+        paper_fixed = timed_reference(paper_reference, catalog, primary.engine_build)
+        private.append(paper_reference)
     if baseline_receipt is not None:
         baseline_receipt = baseline_receipt.resolve(strict=True)
         fixed = _checked_baseline(baseline_receipt, catalog, record, family, primary.engine_build)
@@ -444,6 +470,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                            jail=compile_jail, env=env, isa=None, load_io=load_io)
             compile_args = (candidate, composition.manifest.compile, composition, program, index, 0, dest)
             receipt = None
+            rows = []
+            proof = None
             if cached and not require_weight_reuse:
                 result, job = run._build(*compile_args, **options)
                 if job is not None:
@@ -458,6 +486,28 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     with primary.engine.hold(label=f"paper {name}"):
                         session.update(side, index, name, "simulating")
                         primary.engine.execute(selected_tools, [job], timeout_s)
+            elif candidate == repo and (require_dispatch or witness):
+                result, job = run._build(*compile_args, **options)
+                if job is not None:
+                    compiled = dest / "compile"
+                    try:
+                        if require_dispatch:
+                            rows = _dispatch_rows(compiled, require_dispatch, minimum_groups.get(name, 1))
+                            if witness:
+                                scope = primary.engine.bind(selected_tools, job)
+                                proof = _require_dispatch(result, compiled, rows, tools=selected_tools, spec=spec,
+                                                          design=design, timeout=timeout_s, scope=scope)
+                                measurement.write(compiled / "dispatch-functional.json", proof)
+                        elif witness:
+                            with functional.engine.hold(label=f"functional witness {name}"):
+                                functional.engine.execute(selected_tools, [job], timeout_s)
+                            if not result.passed:
+                                raise ValueError(result.detail)
+                    except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                        result.passed, result.detail = False, f"before timing: {exc}"
+                    else:
+                        with primary.engine.hold(label=f"{primary.engine.name} {name}"):
+                            primary.engine.execute(selected_tools, [job], timeout_s)
             else:
                 result = run._one(*compile_args, **options)
             if fallback and not paired and not result.passed and result.cycles is None and any(s in result.detail for s in run.NO_RESULT):
@@ -476,9 +526,18 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     result.passed, result.detail = False, "the panel requires a device dispatch"
             if result.passed and require_dispatch and candidate == repo:
                 try:
-                    _require_dispatch(
-                        result, dest / "compile", require_dispatch, tools=selected_tools, spec=spec,
-                        design=design, timeout=timeout_s, expected_groups=minimum_groups.get(name, 1))
+                    compiled = dest / "compile"
+                    if proof is None:
+                        proof = _require_dispatch(result, compiled, rows, tools=selected_tools, spec=spec,
+                                                  design=design, timeout=timeout_s)
+                    else:
+                        timing = Path(result.profile["report"])
+                        timing_scope = measurement.counter_scope(json.loads(timing.read_text()))
+                        if timing_scope != proof.pop("scope"):
+                            raise ValueError("timing and functional replay used different counter windows")
+                        proof["timing_sha256"] = sha256_file(timing)
+                    measurement.write(compiled / "dispatch-commands.json", proof)
+                    result.profile["dispatch_commands"] = proof
                 except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                     result.passed, result.detail = False, f"dispatch command evidence: {exc}"
             if result.passed and require_weight_reuse:
@@ -508,7 +567,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             result.program = name
             if session:
                 session.finish(side, index, name, result)
-            result.pruned = phase.tidy(dest, result.passed, keep=qualify_baseline or bool(session and result.cycles))
+            result.pruned = phase.tidy(dest, result.passed, keep=witness or qualify_baseline or bool(session and result.cycles))
             return result
 
         report.results = run.ordered(one, range(len(cases)), run.jobs_for(len(cases), jobs))
@@ -519,7 +578,9 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         if paired:
             session = measurement.open_measurement(out, {
                 "protocol": measurement.WARM_PROTOCOL, "panel_sha256": catalog_sha256, "programs": descriptions,
-                "baseline": measurement.compiler_identity(baseline), "candidate": measurement.compiler_identity(repo),
+                "baseline": (sha256_file(paper_reference) if paper_reference is not None
+                             else measurement.compiler_identity(baseline)),
+                "candidate": measurement.compiler_identity(repo),
                 "spec": measurement.compiler_identity(design_path(target, design)),
                 "engine": primary.engine_build, "run": primary.engine.option.run,
                 "toolchains": [measurement.toolchain_identity(value) for value in (baseline_tools, tools)],
@@ -528,6 +589,12 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         candidate = measure(repo, out / "candidate", candidate_jail, tools, session=session)
         reference = (measure(baseline, out / "baseline", baseline_jail, baseline_tools,
                              cached=can_reuse, session=session) if baseline is not None else None)
+        if paper_fixed is not None:
+            reference = replace(candidate, build_error=None, results=[
+                run.Outcome(name, program.family, program.shape, True, detail="historical pinned timing",
+                            cycles=paper_fixed[name]["cycles"], sha256=paper_fixed[name]["elf_sha256"])
+                for name, program, *_ in cases
+            ])
         if fixed is not None:
             reference = replace(candidate, build_error=None, results=[
                 run.Outcome(name, program.family, program.shape, True, cycles=fixed[name]["cycles"],
@@ -548,6 +615,10 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             from merlin.oot.grading.paper import coverage
 
             replay = coverage(candidate, reference, catalog_sha256)
+            if paper_fixed is not None:
+                replay["paper_reference_sha256"] = sha256_file(paper_reference)
+                for row in replay["cases"]:
+                    row["paper_firesim_cycles"] = paper_fixed[row["case"]].get("firesim_cycles")
             replay["measurement"] = measurement.INDEX
             replay["measurement_sha256"] = session.fingerprint
             measurement.write(out / "paper-coverage.json", replay)
@@ -624,6 +695,6 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 for row in reference.results
             }
     verdict["panel_sha256"] = catalog_sha256
-    if qualified:
+    if qualified or witness:
         measurement.write(out / "verdict.json", verdict)
     return verdict

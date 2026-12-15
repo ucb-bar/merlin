@@ -388,6 +388,9 @@ def _grade_panel(args) -> int:
             label = f"{label}-{args.family}"
         elif args.family is not None:
             raise ValueError("--family requires --kind performance")
+        historical = args.paper_reference or (paths.env(args.paper_reference_env) if args.paper_reference_env else None)
+        if args.paper_reference_env and not historical:
+            raise ValueError(f"set {args.paper_reference_env} to a frozen paper reference")
         result = panel.grade(_repo(args), Path(source), args.kind, args.out or execution.default_out(label, 0),
                              dense=Path(dense) if dense else None,
                              captures=Path(captures) if captures else None, main_only=args.main_only,
@@ -401,7 +404,8 @@ def _grade_panel(args) -> int:
                              require_weight_reuse=args.require_weight_reuse,
                              require_dispatch=args.require_dispatch, min_case_speedup=args.min_case_speedup,
                              baseline_timing_domain=args.baseline_timing_domain, baseline_receipt=receipt,
-                             qualify_baseline=args.qualify_baseline)
+                             qualify_baseline=args.qualify_baseline, witness=args.witness,
+                             paper_reference=Path(historical) if historical else None)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1083,6 +1087,7 @@ def register(commands) -> None:
     fixed.add_argument("--captures", type=Path, help="checked PyTorch replay directory for the paper panel")
     fixed.add_argument("--main-only", action="store_true", help="use the 16 main paper workloads")
     fixed.add_argument("--case", action="append", help="restrict to selected case IDs for a smoke run")
+    fixed.add_argument("--witness", action="store_true", help="qualify one public timing witness before measuring cycles")
     fixed.add_argument("--design", type=Path)
     fixed.add_argument("--fidelity", choices=("functional", "cycle-approx"))
     fixed.add_argument("--timeout", type=float, default=300)
@@ -1098,6 +1103,9 @@ def register(commands) -> None:
     fixed.add_argument("--reuse-baseline", action="store_true",
                        help="reuse a checked development baseline with the same compiler, inputs and engine")
     fixed.add_argument("--paired", action="store_true", help="measure the frozen paper cases on Annotated Spike")
+    historical = fixed.add_mutually_exclusive_group()
+    historical.add_argument("--paper-reference", type=Path, help="complete historical timing receipt for the paper roster")
+    historical.add_argument("--paper-reference-env", help="environment variable naming a historical timing receipt")
     fixed.add_argument("--verdict", action="store_true")
     fixed.set_defaults(func=_grade_panel)
     images = commands.add_parser("grade-images", help="compile and check device images on a private oracle panel")

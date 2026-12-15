@@ -21,7 +21,8 @@ and resumes interrupted ones, so a study can be stopped and restarted at will.
 (spawned, so no run shares another's working directory, environment, logging or CPU-pool state),
 with its console going to ``<run dir>/console.txt`` while the study prints one line per start and
 finish. A run that fails is reported and the others carry on; it resumes on the next start. Runs
-start in plan order and results are aggregated in plan order, so the results, and what a restart
+start in plan order. Set ``"balance_arms": true`` to start one repeat across every arm before the next.
+Results are aggregated in plan order, so the results, and what a restart
 resumes, do not depend on N. The heavy work inside each run (grading) takes slots of the shared
 CPU allowance (:mod:`merlin.common.cpu_pool`), so N mainly bounds how many agent sessions run.
 The default, 1, runs one after another in this process, with the console on the terminal.
@@ -96,6 +97,8 @@ class Study:
     # Runs at once (``"parallel"``, ``--parallel``); 1 runs them one after another in this process.
     parallel: int = 1
     full_stages: bool = False
+    defer_final: bool = False
+    balance_arms: bool = False
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,12 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     full_stages = raw.get("full_stages", False)
     if not isinstance(full_stages, bool):
         raise ConfigError("study.full_stages must be a boolean")
+    defer_final = raw.get("defer_final", False)
+    if type(defer_final) is not bool or (defer_final and not full_stages):
+        raise ConfigError("study.defer_final must be a boolean and needs full_stages")
+    balance_arms = raw.get("balance_arms", False)
+    if type(balance_arms) is not bool:
+        raise ConfigError("study.balance_arms must be a boolean")
     return Study(
         name,
         path,
@@ -190,6 +199,8 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
         price=Price.from_dict(raw.get("price")),
         parallel=parallel,
         full_stages=full_stages,
+        defer_final=defer_final,
+        balance_arms=balance_arms,
     )
 
 
@@ -275,6 +286,8 @@ def run_study(
         raise RunError(str(exc)) from None
     todo = [(r, r.status) for r in runs if not only or r.grant == only]
     todo = [(r, status) for r, status in todo if status != "done"]
+    if study.balance_arms:
+        todo.sort(key=lambda item: item[0].repeat)
     width = parallel or study.parallel
     run = _in_processes if width > 1 and len(todo) > 1 else _in_turn
     # A study in out/experiments/<design>/<name>/runs/ records itself there. Its arms compress their own
@@ -390,10 +403,30 @@ def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], ar
         from merlin.agent import stages
 
         driver = stages.StageDriver(stages.load(study.run_config, config), architect=architect, extra_deny=others)
-        if driver.run(resume=resume) == "interrupted" or driver.record.get("final_error"):
+        if driver.run(resume=resume, defer_final=study.defer_final) == "interrupted" or driver.record.get("final_error"):
             raise RunError("staged run interrupted or its final grader failed")
         return
     architect(config, extra_deny=others).run(resume=resume)
+
+
+def evaluate_frozen(study: Study, runs: list[PlannedRun], *, only=None, parallel=None) -> list[tuple[Job, str]]:
+    """Run the final graders on promoted tags, without opening author sessions."""
+    jobs = [Job(f"frozen {run.grant} rep {run.repeat}", run.run_dir / "final", "evaluate", _frozen_arm,
+                (study, run, _others(runs, run))) for run in runs
+            if (not only or run.grant == only) and any(
+                stage.get("commit") for stage in _read(run.run_dir / "stages.json").get("stages", ()))]
+    if not jobs:
+        raise RunError("no promoted stage is available for frozen evaluation")
+    return in_processes(jobs, min(parallel or study.parallel, len(jobs)))
+
+
+def _frozen_arm(study: Study, planned: PlannedRun, others: list[Path]) -> None:
+    from merlin.agent import stages
+
+    config = arm_config(study, planned.experiment, planned.run_dir)
+    driver = stages.StageDriver(stages.load(study.run_config, config), extra_deny=others)
+    if not driver.evaluate_frozen():
+        raise RunError("frozen evaluation is incomplete")
 
 
 def _stopped(run_dir: Path) -> str:

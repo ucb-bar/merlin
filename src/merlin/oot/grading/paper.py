@@ -7,12 +7,32 @@ from pathlib import Path
 
 import numpy as np
 
-from merlin.common.digest import sha256_bytes, sha256_file
+from merlin.common.digest import is_sha256, sha256_bytes, sha256_file
 from merlin.oot.grading.panel import pinned
 from merlin.oot.grading.probe import Program
 
 CATALOG_SHA256 = "3b75c1bed23621764cbe5e7196f4c90d91da34ab0b46f8b67de1b39f15f8336e"
 DTYPES = {"i8": "i1", "i32": "<i4", "f32": "<f4"}
+REFERENCE_SCHEMA = "merlin.paper_reference.v1"
+
+
+def timed_reference(path, catalog, engine):
+    """Read a complete historical replay on the same pinned timing engine."""
+    from merlin.oot.grading import measurement
+
+    record = json.loads(path.read_text())
+    if (record.get("schema") != REFERENCE_SCHEMA or record.get("catalog_sha256") != sha256_file(catalog)
+            or record.get("engine") != engine or not engine.get("pinned")
+            or record.get("protocol") != measurement.WARM_PROTOCOL):
+        raise ValueError("paper reference uses a different case catalog, timing protocol or engine")
+    roster = {case["case_id"]: case["family"] for case in json.loads(catalog.read_text())["cases"]}
+    cases = record["cases"]
+    if cases.keys() != roster.keys():
+        raise ValueError("paper reference must account for the entire frozen case roster")
+    if any(row.get("family") != roster[name] or not measurement.genuine_cycles(row.get("cycles"))
+           or not is_sha256(row.get("elf_sha256")) for name, row in cases.items()):
+        raise ValueError("paper reference contains an invalid case measurement")
+    return cases
 
 
 def _fixture_io(fixture, tensors, operands, outputs):

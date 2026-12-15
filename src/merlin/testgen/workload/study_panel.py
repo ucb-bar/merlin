@@ -281,6 +281,7 @@ def configure(parser):
     parser.add_argument("--out", type=Path, required=True, help="JSON output for the derived case roster")
     parser.add_argument("--emit-kernels", type=Path, help="fresh output directory for runnable selected dense witnesses")
     parser.add_argument("--emit-performance", type=Path, help="fresh output for INT8 readout, shared-weight and convolution timing")
+    parser.add_argument("--emit-timing-witnesses", type=Path, help="fresh output for small public timing replays")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
     parser.add_argument("--emit-operators", type=Path, help="fresh output directory for captured operator option witnesses")
     parser.add_argument("--emit-attention", type=Path, help="fresh output directory for coupled attention shape witnesses")
@@ -362,18 +363,20 @@ def run(args):
                   rtl_config=rtl if args.rtl_config or rtl.is_file() else None, elements=frozenset(args.element))
     write_pretty_json(args.out, report, mkdir=True)
     print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
-    if args.emit_kernels or args.emit_dense_holdout or args.emit_performance:
+    if args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses:
         import torch
 
         torch.set_num_threads(1)
     if args.emit_kernels:
         receipt = emit_kernels(design, report, args.emit_kernels)
         print(f"{len(receipt['programs'])} checked PyTorch dense probes in {args.emit_kernels}")
-    if args.emit_performance:
+    for destination, development in ((args.emit_performance, False), (args.emit_timing_witnesses, True)):
+        if not destination:
+            continue
         from merlin.testgen.workload.study_timing import emit_performance
 
-        timing = emit_performance(design, report, args.emit_performance)
-        print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {args.emit_performance}")
+        timing = emit_performance(design, report, destination, development=development)
+        print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {destination}")
     if args.emit_dense_holdout:
         from merlin.testgen.workload.study_precision import dense_holdout
 

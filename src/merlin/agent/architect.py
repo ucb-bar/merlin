@@ -36,6 +36,7 @@ import dataclasses
 import hashlib
 import importlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -73,6 +74,7 @@ from merlin.agent.state import STATE_FILE, RoundRecord, RunState
 from merlin.agent.subagents import ROLES, Session
 from merlin.common import cache, disk
 from merlin.common import experiment as experiment_record
+from merlin.common.digest import sha256_file
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -400,10 +402,17 @@ class Architect:
         return tree, commit
 
     def _grade_seed(self, state: RunState, grades: Grades) -> None:
-        """Grade the seed before round 0. The run inherits no results; this grade only informs the first brief."""
+        """Prepare the seed feedback for round 0, using the stage's verified grade when available."""
         seed_dir = self.run_dir / "rounds" / "seed"
-        snapshot = versions.snapshot_into(self.config.workspace, seed_dir / "snapshot")
-        verdict = grades.now(self.grader, snapshot, -1)
+        stage_grade = self.config.seed_grade
+        if stage_grade is not None and stage_grade[0] == state.seed["commit"]:
+            commit, eval_seed, path = stage_grade
+            verdict = Verdict.from_dict(json.loads(path.read_text()))
+            write_json(seed_dir / "source.json", {"kind": "stage-selection", "commit": commit,
+                                                 "eval_seed": eval_seed, "sha256": sha256_file(path)})
+        else:
+            snapshot = versions.snapshot_into(self.config.workspace, seed_dir / "snapshot")
+            verdict = grades.now(self.grader, snapshot, -1)
         write_json(seed_dir / "verdict.json", verdict.to_dict())
         state.seed["verdict"] = verdict.to_dict()
         state.save(self.run_dir)
@@ -449,8 +458,6 @@ class Architect:
         if not self.config.optimization_guides:
             return "", []
         from merlin.agent.nodes.tools.development import guides_for
-        from merlin.common.digest import sha256_file
-
         if self.oot_design is None:
             raise RunError("optimization guides require an OOT design input")
         available = guides_for(self.oot_design)
@@ -646,12 +653,27 @@ class Architect:
 
     # ---- final grade ----------------------------------------------------------------------
 
-    @staticmethod
-    def _best(state: RunState) -> RoundRecord | None:
-        """The run's result: the best round (``state.best_round``), else the last graded round, else None."""
+    def _best(self, state: RunState) -> RoundRecord | None:
+        """Preserve a functional snapshot if no version has met the performance objective."""
         if state.best_round is not None:
             with contextlib.suppress(KeyError):
                 return state.round(state.best_round)
+        if (objective := self.config.objective) is not None:
+            functional = [row for row in state.rounds if not row.pending and row.verdict_obj.passed
+                          and not row.verdict_obj.error and row.audit.get("clean", True)]
+            if functional:
+                def rank(row):
+                    measured = row.verdict_obj.measured
+
+                    def score(tier):
+                        value = (measured.get(tier, {}).get("metrics") or {}).get(objective.metric)
+                        return value if type(value) in (int, float) and math.isfinite(value) else -math.inf
+
+                    achieved = sum(measured.get(tier, {}).get("passed", False) and score(tier) >= floor
+                                   for tier, floor in objective.minimums.items())
+                    return achieved, score(objective.tier), -row.index
+
+                return max(functional, key=rank)
         return state.last
 
     def _final(self, state: RunState, grades: Grades | None = None, *, again: bool = False) -> None:

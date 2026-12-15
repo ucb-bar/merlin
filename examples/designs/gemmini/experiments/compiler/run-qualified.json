@@ -1,12 +1,26 @@
 {
   "extends": "run-exploration.json",
   "name": "gemmini-compiler-qualified",
-  "task": {"prompt_file": "task-qualified.md"},
+  "task": {
+    "prompt_file": "task-qualified.md",
+    "tool_inputs": {"development": {"timing": "$MERLIN_DEVELOPMENT_TIMING_WITNESSES"}}
+  },
   "oot": {
     "host_compilation": "merlin"
   },
+  "stages": {
+    "performance": {
+      "case_tiers": [["speed"], ["convolution-speed"], ["int8-readout-speed", "shared-projection-speed"]]
+    }
+  },
   "grader": {
     "tiers": {
+      "paper-correctness": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "paper", "--fidelity", "cycle-approx",
+          "--paper-reference-env", "MERLIN_PAPER_TIMING_REFERENCE", "--paired", "--timeout", "3600", "--verdict"
+        ]
+      },
       "model-block-speed": {
         "argv": [
           "{python}", "-m", "merlin.oot", "qualify", "--blocks", "--bundle-env", "MERLIN_BUNDLE_RESNET50",

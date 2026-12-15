@@ -66,15 +66,21 @@ def _calls(lines, begin, end, entries, arities):
 
 
 def capture(outcome, rows, tools, target, design, *, timeout):
-    """Replay the identical ELF with the pinned functional accelerator enabled."""
-    elf = Path(outcome.elf).resolve(strict=True)
+    """Replay a completed timing window with the pinned functional accelerator."""
     timing = json.loads(Path(outcome.profile["report"]).read_text())
     scope = measurement.counter_scope(timing)
-    if (sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256
-            or timing.get("elf_sha256") != outcome.sha256 or not timing.get("timing_complete")
+    if (timing.get("elf_sha256") != outcome.sha256 or not timing.get("timing_complete")
             or not timing.get("execution_completed") or timing.get("estimated_cycles") != outcome.cycles
             or timing.get("functional_status") != "PASS"):
         raise ValueError("command replay requires a complete, digest-bound timing window")
+    return replay(outcome, scope, rows, tools, target, design, timeout=timeout)
+
+
+def replay(outcome, scope, rows, tools, target, design, *, timeout):
+    """Execute the numerical harness and trace the digest-bound counter window."""
+    elf = Path(outcome.elf).resolve(strict=True)
+    if sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256:
+        raise ValueError("command replay requires a counter window bound to the linked ELF")
     names = {row["symbol"]: len(row["inputs"]) + len(row["outputs"]) for row in rows}
     listing = subprocess.run([tools.bin / NM, "--defined-only", elf], check=True, capture_output=True,
                              text=True, timeout=timeout).stdout
@@ -91,9 +97,10 @@ def capture(outcome, rows, tools, target, design, *, timeout):
     command = engine.command(tools, elf)
     if not choice.engine_build.get("pinned") or not any(arg.startswith("--extension=") for arg in command):
         raise ValueError("command replay requires pinned functional Spike with its accelerator extension")
+    job = run.Job(elf, elf.parent, target, outcome, None)
     with engine.hold(label="dispatch command replay"), tempfile.TemporaryFile(mode="w+t", dir=elf.parent) as output:
         with subprocess.Popen([command[0], "-l", "--log-commits", *command[1:]], cwd=elf.parent,
-                              stdout=output, stderr=subprocess.PIPE, text=True, env=run.cpu_pool.child_env()) as proc:
+                              stdout=output, stderr=subprocess.PIPE, text=True, env=engine.env(job)) as proc:
             watchdog = Timer(timeout, proc.kill)
             watchdog.start()
             try:
@@ -108,6 +115,7 @@ def capture(outcome, rows, tools, target, design, *, timeout):
                 watchdog.cancel()
                 if proc.poll() is None:
                     proc.kill()
+                    proc.wait()
     if any(len(calls.get(symbol, ())) != 1 for symbol in names):
         raise ValueError("each checked dispatch must execute exactly once in the measured invocation")
     return {name: invocations[0] for name, invocations in calls.items()}

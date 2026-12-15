@@ -33,11 +33,18 @@ TOOLS = (
             Action("development_replay", "Compile one assigned development case, check its output and estimate cycles.",
                    ("replay",), (Param("repo", "path", "compiler checkout (defaults to the workspace)", positional=True),
                                  Param("case", "str", "assigned case ID", required=True),
+                                 Param("timing", "path", "bound public timing panel"),
                                  *(Param(name, "path", f"bound {name}", required=True) for name in REPLAY_INPUTS)),
                    background=True, requires_bound=REPLAY_INPUTS, workspace_repo=True),
             Action("development_status", "Inspect background development jobs.", (),
                    (Param("job", "str", "job ID, omitted to list all jobs"),), job="status",
                    requires_bound=REPLAY_INPUTS),
+            Action("development_witness", "Inspect input MLIR and the ABI of an assigned public witness.",
+                   ("witness",), (Param("repo", "path", "compiler checkout (defaults to the workspace)", positional=True),
+                                  Param("case", "str", "assigned case ID", required=True),
+                                  Param("timing", "path", "bound public timing panel", required=True),
+                                  Param("assignment", "path", "bound worker assignment", required=True)),
+                   requires_bound=("timing", "assignment"), workspace_repo=True),
             Action("development_result", "Collect a background development result.", (),
                    (Param("job", "str", "job ID", required=True),
                     Param("wait_s", "int", f"wait up to {MAX_WAIT_S} seconds")), job="result",
@@ -60,9 +67,16 @@ def register(commands):
     replay = commands.add_parser("replay")
     replay.add_argument("repo", nargs="?", type=Path, default=Path.cwd())
     replay.add_argument("--case", required=True)
+    replay.add_argument("--timing", type=Path)
     for name in REPLAY_INPUTS:
         replay.add_argument(f"--{name}", required=True, type=Path)
     replay.set_defaults(func=_replay)
+    witness = commands.add_parser("witness")
+    witness.add_argument("repo", nargs="?", type=Path, default=Path.cwd())
+    witness.add_argument("--case", required=True)
+    witness.add_argument("--timing", type=Path, required=True)
+    witness.add_argument("--assignment", type=Path, required=True)
+    witness.set_defaults(func=_witness)
 
 
 def guides_for(spec: Path) -> dict[str, "Prompt"]:
@@ -180,6 +194,47 @@ def _choices(args):
     return 0
 
 
+def _timing_case(args, assignment):
+    from merlin.common.digest import sha256_file
+
+    timing = assignment.get("timing", {}).get(args.case)
+    if timing is not None and (args.timing is None or sha256_file(args.timing) != assignment["timing_sha256"]):
+        raise ValueError("the public timing witnesses changed after assignment")
+    return timing
+
+
+def _witness(args):
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.pipeline import lower_prepared
+    from merlin.contracts import load_design
+    from merlin.oot.grading.input import design_path
+    from merlin.oot.grading.panel import load_cases
+    from merlin.oot.placement import PlacedProgram
+    from merlin.oot.repository import forms, hooks
+    from merlin.oot.repository.manifest import load
+
+    try:
+        assignment = json.loads(args.assignment.read_text())
+        timing = _timing_case(args, assignment)
+        if timing is None:
+            raise ValueError("choose a public timing witness from this worker's assignment")
+        (_, program, _), = load_cases(args.timing, "performance", family=timing["family"], names=[args.case])
+        manifest = load(args.repo)
+        design = load_design(design_path(manifest.target))
+        prepared = FrontendProgram.from_prepared_ir(program.name, program.text, captured=program.captured)
+        controls = hooks.load(args.repo, manifest)
+        if controls.problems:
+            raise ValueError("the compiler hooks could not be read")
+        lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
+                                 outlined=True, supports_region=lambda region: forms.supports_region(manifest, region))
+        dispatches = PlacedProgram(lowered.text, design, dialects=prepared.dialects).contracts()
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        print(f"Could not inspect the public witness. {exc}")
+        return 2
+    print(json.dumps({"case": args.case, "dispatches": dispatches, "mlir": lowered.text}))
+    return 0
+
+
 def _replay(args):
     from merlin.agent.nodes.tools.oot import HIDDEN_ENV, _without
     from merlin.common.digest import sha256_file
@@ -187,25 +242,34 @@ def _replay(args):
 
     try:
         assignment = json.loads(args.assignment.read_text())
-        if args.case not in assignment["cases"]:
+        timing = _timing_case(args, assignment)
+        if timing is None and args.case not in assignment["cases"]:
             print("Choose a case from this worker's assignment.")
             return 2
         if sha256_file(args.panel) != assignment["panel_sha256"]:
             print("The development catalog changed after assignment.")
             return 2
-        with tempfile.TemporaryDirectory(prefix="development-", dir=os.environ.get(SCRATCH_ENV) or None) as tmp:
-            with _without(HIDDEN_ENV):
-                result = panel.grade(args.repo, args.panel, "dense", Path(tmp), dense=args.bundle, names=[args.case],
-                                     fidelity="cycle-approx", timeout_s=240, jobs=1, strict_timing=True)
+        with (tempfile.TemporaryDirectory(prefix="development-", dir=os.environ.get(SCRATCH_ENV) or None) as tmp,
+              _without(HIDDEN_ENV)):
+            common = {"names": [args.case], "fidelity": "cycle-approx", "timeout_s": 240, "jobs": 1,
+                      "strict_timing": True}
+            if timing is None:
+                result = panel.grade(args.repo, args.panel, "dense", Path(tmp), dense=args.bundle, **common)
+            else:
+                result = panel.grade(args.repo, args.timing.parent, "performance", Path(tmp), witness=True,
+                                     require_reusable_plan=True, **timing, **common)
     except (OSError, ValueError, RuntimeError, KeyError):
         print("Development replay could not start. Check the compiler manifest or ask the study operator to check its inputs.")
         return 2
     metrics = result["metrics"]
     print(json.dumps({
         "case": args.case, "passed": result["passed"],
-        "checks": [{"name": check["name"], "passed": check["passed"]} for check in result["checks"]],
+        "checks": [{"name": check["name"], "passed": check["passed"],
+                    **({"detail": check["detail"].replace(tmp, "<build>")[-1200:]} if timing is not None else {})}
+                   for check in result["checks"]],
         "engine": metrics["engine"], "engine_build": metrics["engine_build"],
         "estimated_cycles": metrics["cycles_by_program"].get(args.case),
         "resources": (metrics.get("profile_by_program", {}).get(args.case) or {}).get("busy_cycles"),
+        "command_evidence": (metrics.get("profile_by_program", {}).get(args.case) or {}).get("dispatch_commands"),
     }))
     return 0 if result["passed"] else 1

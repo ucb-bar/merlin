@@ -2,8 +2,10 @@
   "name": "gemmini-compiler-qualified",
   "run": "run-qualified.json",
   "repeats": 3,
-  "parallel": 2,
+  "parallel": 4,
+  "balance_arms": true,
   "full_stages": true,
+  "defer_final": true,
   "eval_seed": 1,
   "arms": [{"level": 1}, {"level": 2}, {"level": 3}, {"level": 4}],
   "preparation": {
@@ -24,7 +26,9 @@
       "MERLIN_MODEL_BLOCK_TIMING_BASELINE": null,
       "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
       "MERLIN_DEVELOPMENT_WITNESS_CATALOG": null,
+      "MERLIN_DEVELOPMENT_TIMING_WITNESSES": null,
       "MERLIN_PAPER_FIXTURES": "cases.json",
+      "MERLIN_PAPER_TIMING_REFERENCE": null,
       "MERLIN_PAPER_CAPTURES": "summary.json"
     }
   }

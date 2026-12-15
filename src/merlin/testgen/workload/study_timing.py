@@ -1,7 +1,7 @@
 """Generate application-shaped timing probes with exact CPU PyTorch goldens."""
 
 from collections import Counter
-from math import prod
+from math import isqrt, prod
 
 from merlin.common.digest import canonical_sha256, write_pretty_json
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
@@ -72,7 +72,22 @@ def _padded(options):
     return padding == "same" if isinstance(padding, str) else any(padding)
 
 
-def emit_performance(design, report, destination):
+def _witness_window(options, tile):
+    m, k, n = tile
+    kh, kw = options["weight"][-2:]
+    sh, sw = options["stride"]
+    dh, dw = options["dilation"]
+    _, channels, height, width = options["input"]
+    channels = min(channels, max(1, k // (kh * kw)) + 1)
+    filters = min(options["weight"][0], n + 1)
+    # Keep several neighboring windows and a tile tail, bounded by the original shape.
+    side = max(2, isqrt(m))
+    height = min(height, dh * (kh - 1) + sh * (side - 1) + 1)
+    width = min(width, dw * (kw - 1) + sw * (side - 1) + 1)
+    return options | {"input": [1, channels, height, width], "weight": [filters, channels, kh, kw]}
+
+
+def emit_performance(design, report, destination, *, development=False):
     import numpy as np
     import torch
     from torch.nn import functional as F
@@ -123,7 +138,13 @@ def emit_performance(design, report, destination):
         cases.append((name, source, inputs, outputs))
 
     bounds = {}
+    tiles = {row["mapping"]: tuple(row["tile_mkn"]) for row in report["functional_mapping_contracts"]
+             if "tile_mkn" in row}
+    seen_shapes = Counter()
     for mapping, (m, k, n) in dense:
+        if development and seen_shapes[mapping] >= 2:
+            continue
+        seen_shapes[mapping] += 1
         reduction = design.numerics["reductions"][design.software["mappings"][mapping]["reduction"]]
         formats = design.numerics["formats"]
         operand = formats[reduction["operand"]]
@@ -141,7 +162,7 @@ def emit_performance(design, report, destination):
         storage = spec["result_storage"]
         capacity = design.memory(storage)["bytes"] // design.tile_storage(mapping)["bytes"][storage]
         tile_m, tile_n, tile_k = spec["tile"]
-        if capacity > 2 and (m, n, k) == (tile_m, tile_n, tile_k):
+        if not development and capacity > 2 and (m, n, k) == (tile_m, tile_n, tile_k):
             # Cross capacity with a tail that can still share one weight load.
             count = capacity + 2
             case = f"shared_{mapping}_{shape}_capacity_tail"
@@ -150,6 +171,8 @@ def emit_performance(design, report, destination):
             minimum_groups[case] = 2
     for mapping, operand_bounds in bounds.items():
         for options in _convolutions(design, report, mapping):
+            if development:
+                options = _witness_window(options, tiles[mapping])
             flags = {key: options[key] for key in ("stride", "padding", "dilation", "groups")}
             name = f"conv_{mapping}_{canonical_sha256(options)[:12]}"
             capture("convolution", name, Convolution(flags), [options["input"], options["weight"]], operand_bounds,
@@ -161,5 +184,7 @@ def emit_performance(design, report, destination):
              "study_panel_sha256": canonical_sha256(report), "bundle_sha256": receipt["bundle_sha256"],
              "families": {name: cases for name, cases in families.items() if cases},
              "minimum_groups": minimum_groups}
+    if development:
+        panel["development"] = True
     write_pretty_json(destination / "panel.json", panel)
     return panel

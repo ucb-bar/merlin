@@ -21,6 +21,7 @@ PANEL_VARIABLES = {
     "MERLIN_PERFORMANCE_PANEL": None,
     "MERLIN_DENSE_PANEL_BUNDLE": "bundle.json",
     "MERLIN_STUDY_TIMING_PANEL": "panel.json",
+    "MERLIN_DEVELOPMENT_TIMING_WITNESSES": None,
     "MERLIN_CONVOLUTION_TIMING_BASELINE": None,
     "MERLIN_PUBLIC_PHASE_TIMING_BASELINE": None,
     "MERLIN_DENSE_TIMING_BASELINE": None,
@@ -122,14 +123,17 @@ def _panel_digest(variable, path, development_bundle):
     leaf = PANEL_VARIABLES[variable]
     catalog = path / leaf if leaf else path
     digest = sha256_file(catalog)
-    if variable == "MERLIN_STUDY_TIMING_PANEL":
+    if variable in {"MERLIN_STUDY_TIMING_PANEL", "MERLIN_DEVELOPMENT_TIMING_WITNESSES"}:
         from merlin.oot.grading.panel import pinned
         from merlin.testgen.workload.study_timing import SCHEMA
 
         panel = json.loads(catalog.read_text())
         if panel.get("schema") != SCHEMA or not panel.get("families"):
             raise ValueError("expected a prepared study timing panel")
-        pinned(path, {"path": "bundle/bundle.json", "sha256": panel["bundle_sha256"]})
+        public = variable == "MERLIN_DEVELOPMENT_TIMING_WITNESSES"
+        if bool(panel.get("development")) != public:
+            raise ValueError(f"{variable}: timing panel has the wrong development status")
+        pinned(catalog.parent, {"path": "bundle/bundle.json", "sha256": panel["bundle_sha256"]})
     if variable not in {"MERLIN_DEVELOPMENT_DISPATCH_CATALOG", "MERLIN_DEVELOPMENT_WITNESS_CATALOG"}:
         return digest
     from merlin.oot.repository.dispatch_catalog import SCHEMA, choices
@@ -267,7 +271,7 @@ def _check_timing_baseline(environment):
 
 def require_timing_baselines(run_config, environment):
     """Refuse a new performance study if its declared fixed comparator is absent."""
-    from merlin.oot.grading import blocks, panel, phase
+    from merlin.oot.grading import blocks, panel, paper, phase, run
 
     def option(argv, key, default=None):
         return argv[argv.index(key) + 1] if key in argv else default
@@ -275,6 +279,12 @@ def require_timing_baselines(run_config, environment):
     settings = read_settings(run_config)
     for tier in settings["grader"].get("tiers", ()):
         argv = tier.get("argv", ())
+        if name := option(argv, "--paper-reference-env"):
+            if not environment.get(name) or not environment.get(panel.PANEL_ENV["paper"]):
+                raise ConfigError(f"prepare and pin {name} with the paper panel")
+            target = settings["oot"]["target"]
+            engine = run.select(target, fidelity="cycle-approx").engine_build
+            paper.timed_reference(Path(environment[name]), Path(environment[panel.PANEL_ENV["paper"]]) / "cases.json", engine)
         if "--qualified-baseline-env" not in argv:
             continue
         name = option(argv, "--qualified-baseline-env")
