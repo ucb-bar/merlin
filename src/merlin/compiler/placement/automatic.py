@@ -148,3 +148,33 @@ def _replace_covers(components, requested):
             raise PlacementError(f"unknown dispatch cover for {site!r}")
     return [item for site, component in by_site.items()
             for item in component["options"][requested.get(site, component["baseline"])]]
+
+
+def apply_patterns(block, design, regions, fusion):
+    """Place proved single-exit alternatives and retain the original indices at their exits."""
+    from merlin.compiler.frontend import ir
+
+    from . import Placement, PlacementError, Site, _validate
+
+    ops = list(block.ops)
+    groups = []
+    indices = set()
+    for region in regions:
+        members = region["ops"]
+        if ("derivation" in region or len(members) < 2 or any(type(i) is not int for i in members)
+                or members != sorted(set(members))
+                or members[0] < 0 or members[-1] >= len(ops) - 1):
+            raise PlacementError("a pattern requires ordered non-terminator operations")
+        inside = {child for i in members for child in ops[i].walk()}
+        if any(use.operation not in inside for i in members[:-1] for v in ops[i].results for use in v.uses):
+            raise PlacementError("pattern intermediates must be private")
+        indices.update(members)
+        groups.append((design.name, region))
+
+    sites = {i: Site(f"op{i}", i, "pattern", []) for i in sorted(indices)}
+    baseline = Placement(list(sites.values()), [], [], {design.name: design.sha256})
+    plan = _validate({"automatic": {"fusion": fusion}}, [design.name])
+    placement = select(ir.print_generic(block.parent_op()), ops, sites, {i: {} for i in sites},
+                       groups, plan, baseline, None, None, [])
+    internal = {i for _, region, _ in placement.regions for i in region["ops"][:-1]}
+    return [(i, op) for i, op in enumerate(ops) if i not in internal], placement
