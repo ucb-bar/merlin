@@ -26,13 +26,13 @@
       "path": "spec/public/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
       "source_sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
-      "sha256": "8c40295cb3b94461df3482f6b6d659c7b581e120cd7026ffbbc808455b4060e4"
+      "sha256": "35474aac6eaffccd31f84f8f5da26121b030fa267805d1421ae58e99a99a3022"
     },
     {
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "sha256": "a12289721c6f1447222b2570e9a1ba268977fdaf77967834b50ee85bd8763ad6"
+      "sha256": "8f4c41465f7a185b5fa0ae815374f008a8039cd99d7f68315ef67e084b9eb54a"
     }
   ],
   "notices": [
@@ -87,9 +87,10 @@
     "authored_word_layouts": 99
   },
   "local_additions": {
-    "design_sha256": "85056702a753abab3b360570c88f0bd49f737d19e7a41292fee6ab3d0772199d",
+    "design_sha256": "285d2b352ea3197002ba2f201fbf28c429b09f61800b6c7f14b6b06d34600cbd",
     "configuration_agreement": "not rerun",
     "changes": [
+      "Typed static quantization, scaled biased product, sign clamp, and permitted tile chains",
       "spec/public/nums.py: MXU0 operand exponent_range [1, 15], up from [1, 14], admits finite E4M3FN operands up to 448",
       "spec/public/sw.py: MXU0 load_seed stage, VMATPUSH_ABF16_MXU0 on the accumulator"
     ]

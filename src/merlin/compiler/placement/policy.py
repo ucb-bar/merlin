@@ -1,6 +1,6 @@
 """Select legal fusion using reusable rules on the current program."""
 
-FEATURES = ("direct_convolution", "retain", "row_stack", "column_stack", "batch_products", "row_batches")
+FEATURES = ("chain", "direct_convolution", "retain", "row_stack", "column_stack", "batch_products", "row_batches")
 
 
 def validate(policy):

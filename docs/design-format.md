@@ -99,3 +99,7 @@ Notebook 02 runs this export and replays the generated tests. Gemmini derives ge
 
 
 Gemmini's extended numerical and software views bind accumulator exits to ISA fields and workload regression policies. The runnable commands for machine dialect generation, PyTorch capture, ATen coverage, dispatch analysis and regression are in [Deriving compiler artifacts](design-derivation.md).
+
+## Bound tile operations
+
+The optional `sw.tile_operations` table names a tile shape, required ISA instructions, and a function in `nums.tile_functions`. A scaled product also names a raw matrix mapping in `product`. The portable signatures and arithmetic are in [tile_functions.py](../src/merlin/contracts/numerics/tile_functions.py). The recipe pins the design and mapping. A static pack consumes BF16 and returns both E4M3 codes and a scalar i32 exponent. The scaled product consumes both results and per-channel weight exponents, restores a power-of-two scale, and truncates the bias sum to BF16. The sign clamp clears every word with its sign bit set. These operations require explicit numerical authorization. See [dispatch selection](dispatch-selection.md) for the optional chain schedule.

@@ -34,7 +34,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     baseline = [
         r["id"]
         for r in rows
-        if (id(r["region"]) in selected_regions or r["sites"][0] in bound
+        if (id(r["region"]) in selected_regions or (len(r["sites"]) == 1 and r["sites"][0] in bound)
             or (r["unit"] == HOST and r["sites"][0] in on_host))
     ]
     components = comparisons(names, rows, baseline, auto.get("limit", 64))
@@ -54,7 +54,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
             used_ops.update(r["ops"])
             for name in r["sites"]:
                 covered_sites[name] = r
-            if r["unit"] != HOST and r["sites"][0] not in bound:
+            if r["unit"] != HOST and (r["sites"][0] not in bound or len(r["sites"]) > 1):
                 new_regions.append((r["unit"], r["region"], r["sites"]))
                 if len(r["sites"]) > 1:
                     new_shared.append({"unit": r["unit"], "sites": r["sites"], **r["region"]["parameters"]})
@@ -110,7 +110,11 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
         selected = choose(rows, baseline, auto["fusion"])
         study["status"] = "fusion_policy"
     output = materialize(selected) if selected != baseline else result
-    rows_selected = [by_id[id_] for id_ in selected]
+    singles = {r["sites"][0]: r["id"] for r in rows if len(r["sites"]) == 1 and r["sites"][0] in bound}
+    for row in rows:
+        if "chain" in row["signature"].get("parameters", {}):
+            row["members"] = [singles[site] for site in row["sites"]]
+    rows_selected = [by_id[member] for id_ in selected for member in by_id[id_].get("members", [id_])]
     producers = {value: row["id"] for row in rows_selected for value in row["outputs"]}
     edges = [
         {**port, "producer": producers[port["value"]], "consumer": row["id"]}

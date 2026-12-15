@@ -67,7 +67,8 @@ class Placement:
         for site in self.sites:
             placed[site.unit] = placed.get(site.unit, 0) + 1
         return {"schema": "merlin.placement", "units": self.units, "sites_by_placement": placed,
-                "dispatches": len(self.regions) + sum(s.kind == "bound_tile" for s in self.sites),
+                "dispatches": len(self.regions) + sum(s.kind == "bound_tile" for s in self.sites)
+                              - sum(len(r.get("chain", ())) for r in self.shared),
                 "shared_operand_dispatches": sum(bool(r.keys() & {"retain", "row_stack", "column_stack", "row_batches"})
                                                  for r in self.shared),
                 **({"grouped_dispatches": self.shared} if self.shared else {}),
@@ -176,6 +177,10 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         base = [r for r in available if "retain" not in r["parameters"]]
         pairs.extend((design.name, r) for r in available if "retain" in r["parameters"])
         if plan["automatic"] is not None:
+            from merlin.compiler.discovery.tile_chain import tile_chains
+
+            stacks.extend((design.name, r) for r in tile_chains(design, ops, bound)
+                          if supports_region is None or supports_region(r))
             stacks.extend((design.name, r) for r in found.get("grouped_products", ())
                           if supports_region is None or supports_region(r))
         for region in base:

@@ -47,7 +47,7 @@ def _check_edges(rows, returns, inputs, read_key, write_key, aliases):
 
 
 def assemble_regions(commands, returns, *, inputs=None, aliases=None):
-    """Group consecutive host operations, keeping device and intrinsic calls individually bound."""
+    """Group host operations and preserve explicitly selected device dispatches."""
     commands, returns = tuple(commands), tuple(returns)
     aliases = aliases or {}
     _check_edges(commands, returns, inputs, "reads", "writes", aliases)
@@ -62,10 +62,12 @@ def assemble_regions(commands, returns, *, inputs=None, aliases=None):
         target = command["target"]
         if target not in ("host", "device"):
             raise ValueError(f"unknown execution placement {target!r}")
+        if target == "device" and "dispatch" in command:
+            return target, ("dispatch", command["dispatch"])
         return target, index if command.get("intrinsic") or target == "device" else None
 
     regions = []
-    for (target, _), items in groupby(enumerate(commands), key=group):
+    for (target, identity), items in groupby(enumerate(commands), key=group):
         defined = {}
         reads = {}
         operations = []
@@ -73,6 +75,8 @@ def assemble_regions(commands, returns, *, inputs=None, aliases=None):
             operations.append(row["key"])
             reads.update(dict.fromkeys(slot for slot in row["reads"] if slot not in defined))
             defined.update(dict.fromkeys(row["writes"]))
+        if isinstance(identity, tuple) and (identity[1] != operations[0] or len(operations) < 2):
+            raise ValueError("a selected dispatch must be contiguous and named by its first member")
         regions.append({"target": target, "operations": operations, "inputs": list(reads),
                         "outputs": [slot for slot in defined if last.get(slot, -1) > end]})
     return regions

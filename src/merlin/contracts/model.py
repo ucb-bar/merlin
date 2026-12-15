@@ -62,10 +62,10 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "storage_resources"},
+            "sw": {"readout_bindings", "storage_resources", "tile_chains", "tile_operations"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256"},
-            "nums": {"readouts", "regression"},  # absent budgets select exact comparison
+            "nums": {"readouts", "regression", "tile_functions"},  # absent budgets select exact comparison
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
             fields = set(view) if isinstance(view, dict) else set()
@@ -79,6 +79,30 @@ class Design:
             targets.add(view["target"])
             if not isinstance(view["unresolved"], (list, tuple)) or any(not isinstance(x, str) or not x for x in view["unresolved"]):
                 raise ValueError(f"{key}: unresolved requirements must be explicit strings")
+        operations = self.software.get("tile_operations", {})
+        functions = self.numerics.get("tile_functions", {})
+        if not isinstance(operations, dict) or not isinstance(functions, dict):
+            raise ValueError("expected tile operation and function dictionaries")
+        if operations.keys() & self.software["mappings"].keys():
+            raise ValueError("tile operations and matrix mappings must have distinct names")
+        for name, row in operations.items():
+            from .numerics.tile_functions import signature
+
+            signature(self, name)
+            if (not isinstance(row.get("instructions"), list) or not row["instructions"]
+                    or set(row["instructions"]) - {r["id"] for r in self.isa["instructions"]}):
+                raise ValueError(f"{name} requires declared instructions")
+        if "tile_chains" in self.software:
+            rules = self.software["tile_chains"]
+            mappings = self.software["mappings"] | operations
+            if (not isinstance(rules, dict) or set(rules) - {"program_only"} != {"starts", "next", "exits"}
+                    or not isinstance(rules.get("program_only", []), list)
+                    or any(name not in rules["starts"] for name in rules.get("program_only", []))
+                    or not isinstance(rules["next"], dict) or rules["next"].keys() - mappings.keys()
+                    or any(not isinstance(items, list) or not items or any(
+                        not isinstance(item, str) or item not in mappings for item in items)
+                        for items in (rules["starts"], rules["exits"], *rules["next"].values()))):
+                raise ValueError("tile chains require declared start, transition and exit mappings")
         if len(targets) != 1:
             raise ValueError("the four views describe different targets")
         if not isinstance(self.software["configuration"], dict) or not self.software["configuration"]:

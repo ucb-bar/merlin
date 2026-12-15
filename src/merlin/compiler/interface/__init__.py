@@ -103,7 +103,7 @@ def _check_commit(op: Any) -> None:
         raise InterfaceError(f"commit result {result}")
 
 
-def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
+def _check_dispatch(op: Any, units: dict[str, Any], designs=None) -> dict[str, Any]:
     for key in ("unit", "mapping", "sites", "resident", "resident_results"):
         if key not in op.attributes:
             raise InterfaceError(f"dispatch without {key}")
@@ -123,6 +123,10 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
         raise InterfaceError("a dispatch body ends with merlin_iface.yield")
     if [v.type for v in inner[-1].operands] != [r.type for r in op.results]:
         raise InterfaceError("yield types must match the dispatch results")
+    if getattr(op.attributes.get("schedule"), "data", None) == "chain":
+        from .tiles import verify_chain
+
+        return verify_chain(op, inner, units[unit].data, designs)
     if schedule := op.attributes.get("schedule"):
         from merlin.compiler.discovery.convolution_window import match
 
@@ -163,7 +167,7 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
     attributes = module.attributes
     if f"{DIALECT}.program" not in attributes or f"{DIALECT}.units" not in attributes:
         raise InterfaceError(f"a {DIALECT} module names its program and units")
-    units = set(attributes[f"{DIALECT}.units"].data)
+    units = attributes[f"{DIALECT}.units"].data
     functions = [op for op in module.ops if op.name == "func.func" and op.body.blocks]
     if len(functions) != 1:
         raise InterfaceError("one function with a body")
@@ -180,8 +184,8 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
             unit = attrs["unit"]
             if (unit not in units or not attrs["mapping"] or not is_sha256(attrs["design_sha256"])
                     or attrs["design_sha256"] != attributes[f"{DIALECT}.units"].data[unit].data
-                    or not is_sha256(attrs["contract_sha256"]) or len(op.operands) not in (2, 3)
-                    or len(op.results) != 1 or op.regions or op.successors):
+                    or not is_sha256(attrs["contract_sha256"]) or op.regions or op.successors
+                    or (designs is None and (len(op.operands) not in (2, 3) or len(op.results) != 1))):
                 raise InterfaceError("invalid typed tile or unit digest")
             if designs is not None:
                 selected = next((d for d in designs if d.name == unit), None)
@@ -189,10 +193,12 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
                     raise InterfaceError(f"missing design for {unit}")
                 verify_tile(op, selected)
             dispatches[unit] = dispatches.get(unit, 0) + 1
-            contractions[unit] = contractions.get(unit, 0) + 1
+            operations = selected.software.get("tile_operations", {}) if designs is not None else {}
+            if attrs["mapping"] not in operations or "product" in operations[attrs["mapping"]]:
+                contractions[unit] = contractions.get(unit, 0) + 1
             continue
         if name == DISPATCH:
-            row = _check_dispatch(op, units)
+            row = _check_dispatch(op, units, designs)
             dispatches[row["unit"]] = dispatches.get(row["unit"], 0) + 1
             contractions[row["unit"]] = contractions.get(row["unit"], 0) + row["matmuls"]
             continue

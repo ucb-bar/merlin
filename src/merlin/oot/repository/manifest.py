@@ -232,9 +232,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
             or len(set(tile_mappings)) != len(tile_mappings)):
         raise ManifestError("tile_mappings must contain distinct mapping names")
     schedules = raw.get("dispatch_schedules", [])
-    if (not isinstance(schedules, list) or any(name != "direct_convolution" for name in schedules)
-            or len(schedules) > 1 or (schedules and source != IFACE)):
-        raise ManifestError("dispatch_schedules can declare direct_convolution for interface input")
+    if (not isinstance(schedules, list) or any(name not in ("direct_convolution", "chain") for name in schedules)
+            or len(schedules) != len(set(schedules)) or (schedules and source != IFACE)):
+        raise ManifestError("dispatch_schedules can declare direct_convolution or chain for interface input")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
