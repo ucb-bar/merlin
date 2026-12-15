@@ -17,7 +17,7 @@ merlin agent study "$STUDY" --prepared-inputs "$PREP/prep.json" --plan
 
 `PREP` is the prepared run directory. The plan command validates its pinned inputs and lists the arms and repeats. Run the same command without `--plan` to start or resume that study. Use [the agent guide](../../../../src/merlin/agent/README.md) to configure grants, grading and run budgets.
 
-The compiler receives a whole `merlin_iface` module. Merlin applies the repository's shared plan first. The target compiler owns interface conversion, scheduling, target dialect passes, host lowering and code generation. Correctness uses independent references. The performance tiers compare versions on the same inputs and engine. [Compiler task](compiler/task.md) · [Grader](compiler/grader/README.md)
+The compiler receives a whole placed MLIR module after Merlin applies the repository's shared plan. The target compiler owns conversion, scheduling, target dialect passes, and device code generation. The qualified study uses Merlin's host compiler. Correctness uses independent references. The performance tiers compare versions on the same inputs and engine. [Compiler task](compiler/task.md) · [Grader](compiler/grader/README.md)
 
 The prepared functional corpus, seeded grader draws, and held-out captures serve separate purposes. The ATen screen applies schema, numerical and IR legality filters to the installed registry. Application coverage also traces contractions derived from operators such as convolution through the captured graph. [Derivation and operator screening](../../../../docs/design-derivation.md)
 

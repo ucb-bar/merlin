@@ -2,7 +2,7 @@
 
 The pilot builds an OOT xDSL compiler from the Atlas ISA and typed mappings. The
 author sees the generated dialect and writes conversions and scheduling passes.
-The grader compiles checked `merlin_iface` tile programs, validates the image
+The grader compiles checked MLIR tile calls, validates the image
 and ABI, then runs Penguin in strict mode. The entire output window, original
 inputs and memory guards must match the independent host result before cycles
 count. The final panel runs on separate PyTorch captures.
