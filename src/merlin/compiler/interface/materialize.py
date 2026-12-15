@@ -3,8 +3,8 @@
 A region's operations are replaced, at the position of its last operation, by one dispatch
 whose operands are the values the region reads (activations, stored weights, a bias) and
 whose results are the values the rest of the program reads. Its body states the region's
-computation in ``merlin_iface`` operations, derived from the matched parameters, not copied
-from the captured operations. Everything else stays on the host as it was.
+computation in standard MLIR for opt-in window and scaled projection dispatches, or
+in ``merlin_iface`` operations for the original format. Everything else stays on the host.
 
 A region is outlined only when that is exact as a program transformation: none of its
 intermediate values is read outside it, and every reader of its results comes after it. A
@@ -90,6 +90,19 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
     return [product], [members[-1].results[0]], members
 
 
+def _attributes(unit, region, sites, operands, kinds):
+    resident = [i for i, v in enumerate(operands) if kinds.get(_argument_index(v)) in STORED]
+    attrs = {"unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "sites": _strings(sites),
+             "resident": DenseArrayBase.from_list(i64, resident),
+             "resident_results": DenseArrayBase.from_list(i64, []),
+             "prov.original_sites": _strings(region["original_sites"])}
+    if "direct_convolution" in region["parameters"]:
+        attrs["schedule"] = StringAttr("direct_convolution")
+    if "retain" in region["parameters"]:
+        attrs["retain"] = StringAttr(region["parameters"]["retain"])
+    return attrs
+
+
 def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, output_types, kinds, *, convolution=None) -> Operation:
     operands: list[Any] = []
     for value in (v for p in products for v in p[:3] if v is not None):
@@ -112,17 +125,48 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
         block.add_ops([accumulator, commit])
         yielded.append(commit.results[0])
     block.add_op(_op(YIELD, operands=yielded))
-    resident = [i for i, v in enumerate(operands) if kinds.get(_argument_index(v)) in STORED]
-    attributes = {"unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "sites": _strings(sites),
-                  "resident": DenseArrayBase.from_list(i64, resident),
-                  "resident_results": DenseArrayBase.from_list(i64, []),
-                  "prov.original_sites": _strings(region["original_sites"])}
-    if "direct_convolution" in region["parameters"]:
-        attributes["schedule"] = StringAttr("direct_convolution")
-    if "retain" in region["parameters"]:
-        attributes["retain"] = StringAttr(region["parameters"]["retain"])
-    return _op(DISPATCH, operands=operands, result_types=output_types, attributes=attributes,
+    return _op(DISPATCH, operands=operands, result_types=output_types,
+               attributes=_attributes(unit, region, sites, operands, kinds),
                regions=[Region(block)])
+
+
+def _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution):
+    from merlin.compiler.interface.structured import window_body
+
+    operands = list(dict.fromkeys(v for product in products for v in product[:2]))
+    block = Block(arg_types=[v.type for v in operands])
+    attrs = _attributes(unit, region, sites, operands, kinds)
+
+    def end(values):
+        return _op(YIELD, operands=values)
+
+    if convolution is not None:
+        attrs["window"] = window_body(block, convolution, end)
+    else:
+        mapper = dict(zip(operands, block.args, strict=True))
+        selected = set(members)
+
+        def clone(op):
+            for child in op.walk():
+                for value in child.operands:
+                    if value in mapper or op.is_ancestor(value.owner):
+                        continue
+                    owner = value.owner
+                    if owner in selected or getattr(owner, "name", None) in {
+                        "arith.constant", "tensor.empty", "tensor.splat", "linalg.fill",
+                    }:
+                        clone(owner)
+                    else:
+                        raise OutlineError(f"{sites}: structured projection has an unexpected captured operand")
+            block.add_op(op.clone(mapper))
+
+        for member in members:
+            if any(value not in mapper for value in member.results):
+                clone(member)
+        block.add_op(end([mapper[value] for value in outputs]))
+    attrs["body"] = StringAttr("structured")
+    return _op(DISPATCH, operands=operands, result_types=[value.type for value in outputs],
+               attributes=attrs, regions=[Region(block)])
 
 
 def _group_products(unit, region, sites, products, outputs, kinds, point):
@@ -182,7 +226,8 @@ def _argument_index(value: Any) -> int | None:
     return value.index if isinstance(value, BlockArgument) else None
 
 
-def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str]) -> list[Operation]:
+def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
+            *, structured=False) -> list[Operation]:
     """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
 
     ``placed`` holds (unit, region, site names), with region op indices into the function's
@@ -224,8 +269,14 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                     # The narrowing chain already exposes spatial rows by filter.
                     convolution = replace(convolution, transpose_output=False)
                 products = [[convolution.image, convolution.weights, *tail]]
-            dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds,
-                                 convolution=convolution)
+            params = region["parameters"]
+            window_body = convolution is not None and not params.keys() & {"bias_argument", "scale", "relu"}
+            projection_body = convolution is None and "scale" in params and "bias_argument" not in params
+            if structured and (window_body or projection_body):
+                dispatch = _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution)
+            else:
+                dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds,
+                                     convolution=convolution)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         for output, result in zip(outputs, results, strict=True):

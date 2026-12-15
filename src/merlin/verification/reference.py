@@ -632,26 +632,33 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
     if reduced:
         contraction = _contraction(op, block, elements)
         if (contraction is not None and len(outputs) == 1
-                and not _REDUCED_FLOATS.keys() & set(elements)):
+                and not _REDUCED_FLOATS.keys() & set(elements)
+                and all(isinstance(e, AffineDimExpr) for e in maps[-1].results)):
             (li, lchain), (ri, rchain), product = contraction
             benv: dict[int, Any] = {}
-
-            def through(index, chain_ops):
-                value = _load(raw[index], elements[index])
-                benv[id(block.args[index])] = value
-                for c in chain_ops:
-                    benv[id(c.results[0])] = _body_op(c, benv)
-                return benv[id(chain_ops[-1].results[0])] if chain_ops else value
-
-            a, b = through(li, lchain), through(ri, rchain)
             letters = _einsum_letters(n)
 
-            def subscript(m):
-                return "".join(letters[int(e.position)] for e in m.results if isinstance(e, AffineDimExpr))
+            def operand(index, chain_ops):
+                results = maps[index].results
+                if all(isinstance(expr, AffineDimExpr) for expr in results):
+                    dims = [expr.position for expr in results]
+                    benv[id(block.args[index])] = _load(raw[index], elements[index])
+                else:
+                    # Gather only the axes used by this operand. Let einsum
+                    # contract over them without broadcasting the full product.
+                    used = set().union(*(expr.used_dims() for expr in results))
+                    dims = sorted(used)
+                    axes = tuple(d for d in range(n) if d not in used)
+                    benv[id(block.args[index])] = np.squeeze(views[index], axis=axes)
+                for c in chain_ops:
+                    benv[id(c.results[0])] = _body_op(c, benv)
+                result = chain_ops[-1].results[0] if chain_ops else block.args[index]
+                return benv[id(result)], "".join(letters[d] for d in dims)
 
-            if any(not isinstance(e, AffineDimExpr) for m in maps for e in m.results):
-                raise LinalgNumpyError("a contraction whose maps take constants is not evaluated")
-            spec = f"{subscript(maps[li])},{subscript(maps[ri])}->{subscript(maps[-1])}"
+            a, lhs = operand(li, lchain)
+            b, rhs = operand(ri, rchain)
+            out = "".join(letters[expr.position] for expr in maps[-1].results)
+            spec = f"{lhs},{rhs}->{out}"
             out_element = elements[-1]
             if np.issubdtype(np.asarray(a).dtype, np.integer):
                 # EXACT: products of int8-range operands and their sums stay far below 2**53, so float64

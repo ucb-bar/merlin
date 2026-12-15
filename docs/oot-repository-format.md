@@ -76,6 +76,8 @@ The ATen suite runs each Python declaration and its saved PyTorch export on the 
 
 `merlin_iface` consists of a whole function containing host operations and placed dispatches or typed tiles. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, `scale`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. `dispatch_tile` uses a declared `tile_mappings` contract. Repositories that take `merlin.prepared` declare accepted workload families instead.
 
+Set `"structured_dispatches": true` if the compiler can consume the standard MLIR bodies for direct convolution and scaled projections. The same form and schedule declarations apply. Check the body format on each dispatch because other forms still use the original bodies. The grader derives the required readout and residency evidence from the verified computation. [Structured dispatch bodies](lowering.md#standard-mlir-dispatch-bodies)
+
 `compiler.compile` is an argv array with `{input}` and `{out}` placeholders. Optional placeholders are `{python}`, `{repo}`, and `{context}`. The context supplies admitted recipe data, knob values, and the available dispatch search. Every conversion advances one level in the declared chain. A compiler using the tile and ISA levels returns a receipt of this shape:
 
 ```json

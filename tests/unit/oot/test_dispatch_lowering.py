@@ -11,6 +11,7 @@ from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts import load_design
 from merlin.oot.grading import families
 from merlin.oot.grading.run import inputs_for, signature
+from merlin.oot.repository import hooks, manifest, scaffold
 from merlin.oot.repository.dispatch_checks import requirements, verify
 from merlin.oot.repository.forms import program
 from merlin.verification import reference
@@ -33,6 +34,41 @@ def test_convolution_outline_removes_host_window_materialization():
         np.testing.assert_array_equal(actual, expected)
     del compute.attributes["stride"]
     with raises(InterfaceError, contains="stride"):
+        verify_interface(module)
+
+
+def test_structured_window_preserves_values_and_required_commands():
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    source = families.conv_program({"c": 16, "f": 19, "kernel": 3, "stride": 2, "h": 7, "w": 9})
+    prepared = FrontendProgram.from_prepared_ir("forward", source)
+    plan = {"schema": "merlin.plan",
+            "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
+    legacy = lower_prepared(prepared, [design], plan)
+    structured = lower_prepared(prepared, [design], plan, structured=True)
+    old_contracts, new_contracts = {}, {}
+    assert requirements(legacy.text, contracts=old_contracts) == requirements(structured.text, contracts=new_contracts)
+    assert old_contracts == new_contracts
+    raw = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=manifest.IFACE)
+    raw["dispatch_schedules"] = ["direct_convolution"]
+    refused, = hooks.refused_dispatches(manifest.parse(raw), structured.text)
+    assert refused["body"] == "structured"
+    raw["structured_dispatches"] = True
+    assert not hooks.refused_dispatches(manifest.parse(raw), structured.text)
+
+    module = ir.parse(structured.text)
+    dispatch, = [op for op in module.walk() if ir.op_name(op) == "merlin_iface.dispatch"]
+    compute, = [op for op in dispatch.walk() if op.name == "linalg.generic"]
+    assert "merlin_iface.conv2d" not in structured.text and "tensor.concat" not in structured.text
+    inputs = inputs_for(signature(source), 17, 0)
+    for actual, expected in zip(reference.evaluate(module, inputs),
+                                reference.evaluate(prepared.module, inputs), strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+    from xdsl.dialects.builtin import ArrayAttr
+
+    image_map, weight_map, output_map = compute.indexing_maps
+    compute.properties["indexing_maps"] = ArrayAttr([weight_map, image_map, output_map])
+    with raises(InterfaceError, contains="window body disagrees"):
         verify_interface(module)
 
 

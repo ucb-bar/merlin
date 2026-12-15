@@ -48,6 +48,24 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
     """The dispatch's results; ``observe(body_op, value)`` sees every commit."""
     block = op.regions[0].blocks[0]
     local = {id(arg): env[id(value)] for arg, value in zip(block.args, op.operands, strict=True)}
+    if "body" in op.attributes:
+        from collections import defaultdict
+
+        from merlin.verification.reference import evaluate_op, last_uses
+
+        release = defaultdict(list)
+        for value, index in last_uses(block).items():
+            release[index].append(value)
+        for index, inner in enumerate(block.ops):
+            if inner is block.last_op:
+                break
+            values = evaluate_op(inner, local)
+            local.update((id(result), value) for result, value in zip(inner.results, values, strict=True))
+            if observe is not None and values:
+                observe(inner, values[0])
+            for value in release[index]:
+                local.pop(value, None)
+        return [local[id(value)] for value in block.last_op.operands]
     for inner in block.ops:
         name = _name(inner)
         args = [local[id(v)] for v in inner.operands]

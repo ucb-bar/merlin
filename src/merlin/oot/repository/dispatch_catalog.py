@@ -194,7 +194,10 @@ def _stored_plan(directory, record):
 def _region_options(backend):
     from .forms import supports_region
 
-    return {"supports_region": lambda region: supports_region(backend, region)} if backend.input == IFACE else {}
+    if backend.input != IFACE:
+        return {}
+    return {"supports_region": lambda region: supports_region(backend, region),
+            "structured": backend.structured_dispatches}
 
 
 def _import_options(repository, source, record):

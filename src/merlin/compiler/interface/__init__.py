@@ -44,6 +44,9 @@ mapping the region was matched to), ``sites`` (the contractions' ``prov.region_i
 packed once and kept on the unit) and ``resident_results`` (results read only by later
 dispatches on the same unit: they need not return to the host). Residency is intent;
 where a value lives is the target compiler's decision.
+
+Opt-in dispatches with ``body = "structured"`` carry the same placement contract around
+standard Linalg, Tensor, Arith and Math operations.
 """
 
 from __future__ import annotations
@@ -81,16 +84,20 @@ def _strings(attribute: Any) -> list[str]:
 
 
 def _check_matmul(op: Any) -> None:
-    if len(op.operands) not in (2, 3) or len(op.results) != 1:
+    _check_matmul_signature(op.operands, op.results)
+
+
+def _check_matmul_signature(operands, results) -> None:
+    if len(operands) not in (2, 3) or len(results) != 1:
         raise InterfaceError("matmul takes lhs, rhs and an optional bias, and has one result")
-    lhs, rhs = (_shape(v.type) for v in op.operands[:2])
-    out = op.results[0].type
+    lhs, rhs = (_shape(v.type) for v in operands[:2])
+    out = results[0].type
     if (len(lhs) not in (2, 3) or len(rhs) != len(lhs) or lhs[:-2] != rhs[:-2] or lhs[-1] != rhs[-2]
             or _shape(out) != (*lhs[:-1], rhs[-1])):
         raise InterfaceError(f"matmul shapes {lhs} x {rhs} -> {_shape(out)}")
-    if [_element(v.type) for v in op.operands[:2]] != ["i8", "i8"] or _element(out) != "i32":
+    if [_element(v.type) for v in operands[:2]] != ["i8", "i8"] or _element(out) != "i32":
         raise InterfaceError("matmul is i8 x i8 -> i32")
-    if len(op.operands) == 3 and (_element(op.operands[2].type) != "i32" or _shape(op.operands[2].type) != (rhs[-1],)):
+    if len(operands) == 3 and (_element(operands[2].type) != "i32" or _shape(operands[2].type) != (rhs[-1],)):
         raise InterfaceError("a matmul bias is i32, one per column")
 
 
@@ -128,6 +135,10 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
         raise InterfaceError("a dispatch body ends with merlin_iface.yield")
     if [v.type for v in inner[-1].operands] != [r.type for r in op.results]:
         raise InterfaceError("yield types must match the dispatch results")
+    if body := op.attributes.get("body"):
+        if getattr(body, "data", None) != "structured":
+            raise InterfaceError("unknown dispatch body format")
+        return _check_structured(op, unit, block)
     if schedule := op.attributes.get("schedule"):
         if (schedule.data != "direct_convolution" or len(op.operands) not in (2, 3) or len(op.results) != 1
                 or tuple(map(op_name, inner)) not in ((CONV2D, COMMIT, YIELD), (MATMUL, COMMIT, YIELD))
@@ -177,6 +188,52 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
     return {"unit": unit, "contractions": contractions, "convolution": convolution}
 
 
+def _check_structured(op, unit, block):
+    from xdsl.dialects.builtin import MemRefType, TensorType
+    from xdsl.dialects.linalg.abstract_ops import LinalgStructuredOperation
+    from xdsl.ir import BlockArgument
+    from xdsl.traits import is_side_effect_free
+
+    from .structured import projections, window
+
+    # xDSL does not yet attach memory-effect traits to these two scalar ops.
+    pure_without_traits = {"arith.extsi", "linalg.yield"}
+    for child in block.walk():
+        tensor_only = isinstance(child, LinalgStructuredOperation) and child.outputs and all(
+            isinstance(value.type, TensorType) for value in child.outputs
+        ) and not any(isinstance(value.type, MemRefType) for value in child.inputs)
+        if child is not block.last_op and (
+            not child.name.startswith(("linalg.", "tensor.", "arith.", "math."))
+            or not (tensor_only or child.name in pure_without_traits or is_side_effect_free(child))
+        ):
+            raise InterfaceError(f"{child.name} is not a pure structured dispatch operation")
+        for value in child.operands:
+            owner = value.owner
+            if isinstance(value, BlockArgument):
+                in_scope = block.is_ancestor(owner) and owner.is_ancestor(child)
+            else:
+                scope = owner.parent_block()
+                reader = child
+                while reader is not None and reader.parent_block() is not scope:
+                    reader = reader.parent_op()
+                in_scope = (scope is not None and block.is_ancestor(scope) and reader is not None
+                            and owner is not reader and owner.is_before_in_block(reader))
+            if not in_scope:
+                raise InterfaceError(f"{child.name} reads a value outside its dispatch scope")
+    try:
+        schedule = op.attributes.get("schedule")
+        if schedule is not None:
+            if getattr(schedule, "data", None) != "direct_convolution" or "retain" in op.attributes:
+                raise ValueError("invalid structured convolution schedule")
+            return {"unit": unit, "contractions": 1, "convolution": window(op)}
+        if "window" in op.attributes:
+            raise ValueError("window metadata requires direct convolution")
+        products = projections(op)
+        return {"unit": unit, "contractions": len(products), "convolution": None, "products": products}
+    except ValueError as exc:
+        raise InterfaceError(str(exc)) from exc
+
+
 def verify(module: Any, designs=None) -> dict[str, Any]:
     """Check a parsed module against these rules; returns its census or raises ``InterfaceError``."""
     attributes = module.attributes
@@ -212,6 +269,11 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
             continue
         if name == DISPATCH:
             row = _check_dispatch(op, units)
+            if designs is not None and "products" in row:
+                from .structured import check_mapping
+
+                design = next((d for d in designs if d.name == row["unit"]), None)
+                check_mapping(op, row["products"], design)
             if designs is not None and (convolution := row["convolution"]) is not None:
                 from math import prod
 

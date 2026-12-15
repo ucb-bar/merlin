@@ -106,6 +106,7 @@ GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=IFACE)
     (lambda m: m.update(accepts=["matmul"]), "not a dispatch form"),
     (lambda m: m.update(accepts=["dispatch_shared_bias"]), "shared bias"),
     (lambda m: m.update(dispatch_schedules=["unknown"]), "dispatch_schedules"),
+    (lambda m: m.update(structured_dispatches="true"), "structured_dispatches"),
     (lambda m: m.update(accepts=[]), "non-empty"),
     (lambda m: m.update(input="merlin.prepared", accepts=["dispatch"]), "program classes"),
     (lambda m: m.update(fusion={"x": 1}), "unknown keys"),

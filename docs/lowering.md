@@ -88,13 +88,22 @@ There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow
 
 Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
 
+### Standard MLIR dispatch bodies
+
+`merlin lower --structured-dispatches` keeps placement, operand residency, and the result list on the dispatch. The pilot expresses the computation with standard Linalg, Tensor, Arith and Math operations.
+
+- **Direct signed INT8 convolution.** A `linalg.generic` reduces over kernel rows, kernel columns, and input channels. The input indexing map reads `image[n, y * stride_y + ky * dilation_y, x * stride_x + kx * dilation_x, c]` after spatial padding. Tensor reshapes preserve the original input and output ABI. Merlin verifies that the body's maps, padding, and yield agree with the dispatch's window metadata before handing it to the backend.
+- **Scaled signed INT8 projections.** Merlin outlines the selected contraction and readout from the normalized SSA graph. The body retains the signed multiply–accumulate and the exact rounding and saturation. A shared-weight group takes the weight once and yields every result. The backend and grader recover the operands and readout from the body.
+
+Use a backend that opts in to this format. Biased convolutions and other forms outside the pilot use the original bodies. [Fusion and dispatch notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb)
+
 ## Outlining rules (materialize)
 
 A placed region is replaced at the position of its last operation by one dispatch:
 
 - **Operands:** the values the region reads (activation, stored weight, bias).
 - **Results:** the values the rest of the program reads.
-- **Body:** built from the matched parameters, not copied from the captured operations.
+- **Body:** built from the matched window geometry or contraction parameters, or cloned from checked SSA operations for a structured projection.
 
 Outlining is refused, before anything changes, if an intermediate value of the region is read outside it, or if a result is read before the region's last operation. Operations that become unread afterwards (scale splats, empty initializers) are removed.
 

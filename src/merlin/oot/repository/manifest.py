@@ -35,6 +35,8 @@ Optional fields:
   traits each requires.
 - ``host_compilation``: ``"merlin"`` delegates standard host IR to Merlin for an
   interface-input compiler. The default ``"backend"`` accepts a complete native entry.
+- ``structured_dispatches``: an interface-input compiler accepts standard MLIR
+  bodies for the verified window and scaled projection forms.
 - ``extends``: inherit a base repository vendored at ``path`` (``base/<target>-mlir``),
   pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.repository.composition`.
 - ``units``: hardware units this repository adds (an SoC's accelerators).
@@ -66,7 +68,8 @@ FLAVORS = ("cpp", "xdsl")
 PREPARED, IFACE = "merlin.prepared", "merlin_iface"
 INPUTS = (PREPARED, IFACE)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "dispatch_schedules", "extends", "units", "operations", "kernels", "summary",
+        "families", "tile_mappings", "dispatch_schedules", "structured_dispatches",
+        "extends", "units", "operations", "kernels", "summary",
         "target_pipeline", "host_compilation"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
@@ -145,6 +148,7 @@ class Manifest:
     tile_mappings: tuple[str, ...] = ()
     dispatch_schedules: tuple[str, ...] = ()
     host_compilation: str = "backend"
+    structured_dispatches: bool = False
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
     @property
@@ -252,6 +256,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
     host_compilation = raw.get("host_compilation", "backend")
     if host_compilation not in ("backend", "merlin") or (host_compilation == "merlin" and source != IFACE):
         raise ManifestError("host_compilation must be backend, or merlin for interface input")
+    structured = raw.get("structured_dispatches", False)
+    if not isinstance(structured, bool) or (structured and source != IFACE):
+        raise ManifestError("structured_dispatches can be enabled for interface input")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
@@ -267,6 +274,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         tile_mappings=tuple(tile_mappings),
         dispatch_schedules=tuple(schedules),
         host_compilation=host_compilation,
+        structured_dispatches=structured,
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
         operations=_operations(raw.get("operations", ()), need),

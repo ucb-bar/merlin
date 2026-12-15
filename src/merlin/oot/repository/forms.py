@@ -84,6 +84,20 @@ def _name(op: Any) -> str:
 
 def form_of(dispatch: Any) -> str:
     """The form of one parsed ``merlin_iface.dispatch`` operation."""
+    if "body" in dispatch.attributes:
+        from merlin.compiler.interface.structured import projections
+
+        if "schedule" in dispatch.attributes:
+            return PREFIX
+        products = projections(dispatch)
+        features = {"scale"}
+        if len(products) > 1:
+            features.add("shared")
+        if any(product.relu for product in products):
+            features.add("relu")
+        if any(len(result.type.get_shape()) == 3 for result in dispatch.results):
+            features.add("batched")
+        return form_name(features)
     body = list(dispatch.regions[0].blocks[0].ops)
     products = [op for op in body if _name(op) in (f"{DIALECT}.matmul", f"{DIALECT}.conv2d")]
     commits = [op for op in body if _name(op) == f"{DIALECT}.commit"]
@@ -100,7 +114,7 @@ def form_of(dispatch: Any) -> str:
 
 
 def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
-    """``{form, sites, unit}`` for every dispatch of a ``merlin_iface`` module, in program order."""
+    """Forms and admission attributes for every dispatch, in program order."""
     from merlin.compiler.frontend import ir
 
     rows = []
@@ -111,6 +125,7 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
         elif _name(op) == f"{DIALECT}.dispatch":
             rows.append({"form": form_of(op), "sites": [s.data for s in op.attributes["sites"].data],
                          "unit": op.attributes["unit"].data,
+                         **({"body": op.attributes["body"].data} if "body" in op.attributes else {}),
                          **({"schedule": op.attributes["schedule"].data} if "schedule" in op.attributes else {})})
     return rows
 

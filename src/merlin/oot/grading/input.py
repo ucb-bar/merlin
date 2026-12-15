@@ -49,6 +49,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             prepared = FrontendProgram.from_prepared_ir(program.name, program.text, captured=program.captured)
             lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
                                      tile_recipe=recipe["recipe"] if recipe else None,
+                                     structured=manifest.structured_dispatches,
                                      supports_region=lambda region: forms.supports_region(manifest, region))
             if refused := hooks.refused_dispatches(manifest, lowered.text, dialects=prepared.dialects):
                 raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
@@ -82,7 +83,19 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             else:
                 values["bundle"] = str(program.bundle.path)
         if program.interface:
-            host_only = not forms.forms_of(text)
+            try:
+                from merlin.compiler.frontend import ir
+                from merlin.compiler.interface import verify
+
+                dialects = getattr(program.captured, "dialects", ())
+                rows = forms.forms_of(text, dialects=dialects)
+                if any("body" in row for row in rows):
+                    verify(ir.parse(text, dialects=dialects))
+                    if refused := hooks.refused_forms(manifest, rows):
+                        return f"interface admission: compiler does not accept dispatches {refused[:3]}"
+            except (ValueError, ParseError, VerifyException) as exc:
+                return f"interface admission: {exc}"
+            host_only = not rows
     source.write_text(text)
     error = invoke(command, repo, values, timeout_s, jail, env) if env is not None else invoke(
         command, repo, values, timeout_s, jail)

@@ -9,6 +9,7 @@ from merlin.common.digest import sha256_text
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, op_name
 from merlin.compiler.interface import verify as verify_interface
+from merlin.compiler.interface import structured
 from merlin.compiler.interface.window import decode
 
 
@@ -24,20 +25,30 @@ def requirements(text, *, dialects=(), contracts=None):
         if op_name(dispatch) != DISPATCH:
             continue
         body = dispatch.regions[0].block
-        scaled = any(op_name(op) == COMMIT and "scale" in op.attributes for op in body.ops)
+        standard = "body" in dispatch.attributes
+        commits = [op for op in body.ops if op_name(op) == COMMIT]
         retained = "retain" in dispatch.attributes
         schedule = dispatch.attributes.get("schedule")
+        products = structured.projections(dispatch) if standard and schedule is None else []
+        scaled = bool(products) or any("scale" in op.attributes for op in commits)
         if not (schedule or scaled or retained):
             continue
         conv = None
         if schedule:
-            if op_name(body.first_op) == CONV2D:
+            if standard:
+                conv = structured.window(dispatch)
+            elif op_name(body.first_op) == CONV2D:
                 conv = decode(body.first_op, dispatch.operands)
             else:
                 from merlin.compiler.discovery.convolution_window import match
 
                 conv = match(*dispatch.operands, dispatch.results[0])
-        operands = (conv.image, conv.weights, *dispatch.operands[2:]) if conv else dispatch.operands
+        if conv:
+            operands = (conv.image, conv.weights, *dispatch.operands[2:])
+        elif len(products) == 1:
+            operands = tuple(dispatch.operands[i] for i in products[0].operands)
+        else:
+            operands = dispatch.operands
         layouts = (None,) * len(operands)
         if conv:
             layouts = (conv.image_permutation, conv.weight_permutation, *layouts[2:])
@@ -47,20 +58,27 @@ def requirements(text, *, dialects=(), contracts=None):
         outputs = [(value.type, result_axes, None) for value in dispatch.results]
         found[index] = (inputs, outputs, schedule.data if schedule else None, scaled, retained)
         if contracts is not None:
-            commits = [op for op in body.ops if op_name(op) == COMMIT]
             held = dispatch.attributes.get("retain")
             retained_port = None
             if held is not None:
-                first = next(op for op in body.ops if op_name(op) == MATMUL)
-                retained_port = first.operands[int(held.data == "rhs")].index
+                slot = int(held.data == "rhs")
+                if products:
+                    retained_port = products[0].operands[slot]
+                else:
+                    first = next(op for op in body.ops if op_name(op) == MATMUL)
+                    retained_port = first.operands[slot].index
+            readouts = [{"scale": product.scale, "relu": product.relu} for product in products]
+            if standard and conv:
+                readouts = [{"scale": None, "relu": False}]
+            elif not standard:
+                readouts = [{"scale": op.attributes["scale"].value.data if "scale" in op.attributes else None,
+                             "relu": any(step.data == "relu" for step in op.attributes["epilogue"])}
+                            for op in commits]
             contracts[index] = {
                 "mapping": dispatch.attributes["mapping"].data,
                 "window": asdict(conv.window) if conv else None,
                 "retained_port": retained_port,
-                "readouts": [{"scale": op.attributes["scale"].value.data
-                              if "scale" in op.attributes else None,
-                              "relu": any(step.data == "relu" for step in op.attributes["epilogue"])}
-                             for op in commits],
+                "readouts": readouts,
             }
     return found
 

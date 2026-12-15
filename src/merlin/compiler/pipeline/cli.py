@@ -18,6 +18,8 @@ def configure(parser) -> None:
                         help="compare with the prepared program after the last phase (default), after every "
                              "transform too, or not at all")
     parser.add_argument("--stages", action="store_true", help="also write intermediate IR, including the input to dispatch search")
+    parser.add_argument("--structured-dispatches", action="store_true",
+                        help="emit standard MLIR bodies for supported convolution and scaled projections")
     parser.add_argument("--auto-dispatch", action="store_true", help="discover representative dispatch comparisons")
     runners = parser.add_mutually_exclusive_group()
     runners.add_argument("--dispatch-runner", type=Path, help="time checked complete programs using this executable")
@@ -46,7 +48,7 @@ def _main(args) -> int:
     if args.auto_dispatch or runner is not None:
         plan["placement"].setdefault("automatic", {})
     lowered = lower(args.bundle, [load_design(d) for d in args.design], plan, check_level=args.check,
-                    keep_stages=args.stages, dispatch_runner=runner)
+                    keep_stages=args.stages, dispatch_runner=runner, structured=args.structured_dispatches)
     write(lowered, args.out, plan)
     for result in lowered:
         interface, placement = result.record["interface"], result.record["placement"]

@@ -509,13 +509,19 @@ def admit_forms(accepts: tuple[str, ...], text: str) -> list[dict[str, Any]]:
 def refused_dispatches(manifest: Manifest, text: str, *, dialects=()) -> list[dict[str, Any]]:
     from merlin.oot.repository.forms import forms_of
 
-    return [row for row in forms_of(text, dialects=dialects) if not _accepts_dispatch(manifest, row)]
+    return refused_forms(manifest, forms_of(text, dialects=dialects))
+
+
+def refused_forms(manifest: Manifest, rows) -> list[dict[str, Any]]:
+    return [row for row in rows if not _accepts_dispatch(manifest, row)]
 
 
 def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
     return row["form"] in manifest.accepts and (
         row["form"] != "dispatch_tile" or row["mapping"] in manifest.tile_mappings
-    ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules)
+    ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules) and (
+        "body" not in row or (row["body"] == "structured" and manifest.structured_dispatches)
+    )
 
 
 def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) -> str:
@@ -603,6 +609,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level,
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
                              tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,
+                             structured=manifest.structured_dispatches,
                              supports_region=lambda region: supports_region(manifest, region))
     write(lowered, out, hooks.plan)
     from merlin.contracts import load_design, write_design
@@ -623,7 +630,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         census: dict[str, int] = {}
         for row in rows:
             census[row["form"]] = census.get(row["form"], 0) + 1
-        refused = [row for row in rows if not _accepts_dispatch(manifest, row)]
+        refused = refused_forms(manifest, rows)
         directory = out / result.name
         candidates = str((directory / "dispatch-search.json").resolve()) if result.dispatch_search is not None else None
         driver_context = context(hooks, recipe=recipe, designs=paths, candidates=candidates)
