@@ -87,6 +87,10 @@ Branch-and-bound prunes partial placements whose lower bound reaches the incumbe
 
 The design draws on the full-model source pinned in `sources.lock.json`. Its `xdsl_dialects/lowering/output_fusion.py` records exact fusion cuts and refusals, and `perf/global_planner.py` defines evidence-backed whole-program bounds. This implementation operates on the clean branch's legal `merlin_iface` alternatives. Its serial cost adapter is applicable when the target can justify that accounting.
 
+## Window selection
+
+A backend can pass verified single-exit groups to `apply_patterns`, which checks that intermediate results stay inside each group and preserves the original exit indices. Add `window` to `placement.automatic.fusion.prefer` to prefer declared window groups over separate operations.
+
 ## Connected bound tiles
 
 A design can describe legal chains in `sw.tile_chains`. The `starts` and `exits` lists name mappings, and `next` maps each predecessor to its allowed successors. The compiler must advertise `dispatch_tile`, include `chain` in `dispatch_schedules`, and list raw members in `tile_mappings`. A backend that has authenticated an authored program can instead admit the design's `tile_operations`. The optional `program_only` list in `sw.tile_chains` restricts named starting mappings to chains spanning the entire program body before the return.

@@ -97,14 +97,14 @@ def reference_recipe(design, mapping):
     return {"schema": "merlin.oot.tile_recipe.v1", **identity, "precision_authorization": authorization}
 
 
-def reduction_op(design, mapping, operand, *, source=True):
+def reduction_op(design, mapping, operand):
     row = design.software["mappings"].get(mapping, {})
     if row.get("operation") != "row_reduction" or not isinstance(operand.type, builtin.TensorType):
         raise InterfaceError("expected a row reduction with one tensor operand")
     attrs = {key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()}
     attrs["axis"] = builtin.StringAttr(str(row["axis"]))
     output = builtin.TensorType(builtin.bf16, operand.type.get_shape())
-    op = ir.context().get_op(ROW_SOURCE if source else ROW).create(
+    op = ir.context().get_op(ROW_SOURCE).create(
         operands=[operand], result_types=[output], attributes=attrs)
     verify_tile(op, design)
     return op

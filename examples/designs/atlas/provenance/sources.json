@@ -87,9 +87,10 @@
     "authored_word_layouts": 99
   },
   "local_additions": {
-    "design_sha256": "285d2b352ea3197002ba2f201fbf28c429b09f61800b6c7f14b6b06d34600cbd",
+    "design_sha256": "e46e45683d3f4b7eb9d100d920d5e48ee852c96f98e638e3d99c04619ede4e21",
     "configuration_agreement": "not rerun",
     "changes": [
+      "Last-axis row mappings for rms_norm, softmax, and softmax_rne",
       "Typed static quantization, scaled biased product, sign clamp, and permitted tile chains",
       "spec/public/nums.py: MXU0 operand exponent_range [1, 15], up from [1, 14], admits finite E4M3FN operands up to 448",
       "spec/public/sw.py: MXU0 load_seed stage, VMATPUSH_ABF16_MXU0 on the accumulator"
