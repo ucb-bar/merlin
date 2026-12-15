@@ -1,6 +1,18 @@
 """Kernel-check the ordered, finite tile semantics against each captured BF16 result word."""
 
-from .certificate import projected_certificate
+from .certificate import PROOFS, projected_certificate
+
+
+def _high(profile):
+    if profile["exponent_range"] not in ([1, 14], [1, 15]):
+        raise ValueError("unsupported finite exponent range")
+    return profile["exponent_range"][1]
+
+
+def finite_step_query(profiles):
+    """The widest declared range covers every nested operand domain."""
+    high = max(_high(profile) for profile in profiles)
+    return (PROOFS / "FiniteStep.smt2").read_text().replace("#xf", f"#x{high:x}", 1)
 
 
 def finite_tile_certificate(profile, lhs, rhs, expected):
@@ -9,9 +21,11 @@ def finite_tile_certificate(profile, lhs, rhs, expected):
     if (lhs.shape != (m, k) or cols.shape != (n, k) or expected.shape != (m, n)
             or lhs.dtype.name != "uint8" or cols.dtype.name != "uint8" or expected.dtype.name != "uint16"):
         raise ValueError("captured operands differ from the finite tile signature")
+    high = _high(profile)
     for operand in (lhs, cols):
         exp = (operand >> 3) & 15
-        if ((exp == 15) | ((exp == 0) & ((operand & 7) != 0))).any():
+        magnitude = operand & 0x7f
+        if ((exp > high) | (magnitude == 0x7f) | ((exp == 0) & (magnitude != 0))).any():
             raise ValueError("operand outside the finite normal-or-zero quantizer image")
     weights = ", ".join(str(row.tolist()) for row in cols)
     terms = ["set_option maxRecDepth 16384", "set_option maxHeartbeats 8000000",

@@ -240,7 +240,10 @@ def profile(mapping, **options):
 
 
 def quantizer(mapping, **options):
-    """Build the quantizer for a mapping declared in the spec."""
+    """Build the quantizer for a mapping declared in the spec.
+
+    Given a model, an anchored-integer mapping returns a TorchAO FqnToConfig, not a quantizer.
+    """
     return build_quantizer(SPEC, mapping, design_sha256=DESIGN_SHA256, **options)
 '''
 

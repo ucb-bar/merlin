@@ -15,7 +15,7 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
 
 Open `forward/dispatch-search.json`. Each **alternative** records the covered operations, site names, boundary tensor IDs, types, implementation parameters and design identity. Each **component** contains a baseline and compatible covers of the same sites. Each **representative** identifies a class and one occurrence to measure. `complete_for_candidates` says whether the local search exhausted that component's menu. The selected plan pins the input bundle, transformed IR, design, baseline and alternatives. Replay rechecks legality. A manually edited selection is a requested experiment.
 
-A recipe-bound tile is a placement site with one verified route. Its candidate carries the numerical contract digest. Additional routes require a verified implementation of the same typed arithmetic, including its operand encodings and rounding rules.
+A recipe-bound tile or row reduction is a placement site with one verified route. Its candidate carries the numerical contract digest. Additional routes require a verified implementation of the same typed arithmetic, including its operand encodings and rounding rules.
 
 `selected_edges` records direct SSA connections between selected alternatives. A value ID such as `op:12:1` identifies operation 12's second result. The edge also records the consuming operation and operand index. This records dataflow for backend composition. Physical residency and single-image execution require separate backend checks.
 
@@ -86,3 +86,15 @@ An OOT with evidence for a serial cycle model may supply `placement.automatic.co
 Branch-and-bound prunes partial placements whose lower bound reaches the incumbent upper bound. Missing entries contribute an unknown interval with zero lower bound. The report gives explored states, pruned branches, bounds, and the remaining model gap over the enumerated covers. Physical cycles have independent evidence requirements. A model proposal also goes through whole-program measurement before promotion. With no supplied model, the representative queue and measured confirmation operate directly.
 
 The design draws on the full-model source pinned in `sources.lock.json`. Its `xdsl_dialects/lowering/output_fusion.py` records exact fusion cuts and refusals, and `perf/global_planner.py` defines evidence-backed whole-program bounds. This implementation operates on the clean branch's legal `merlin_iface` alternatives. Its serial cost adapter is applicable when the target can justify that accounting.
+
+## Window selection
+
+A backend can pass verified single-exit groups to `apply_patterns`, which checks that intermediate results stay inside each group and preserves the original exit indices. Add `window` to `placement.automatic.fusion.prefer` to prefer declared window groups over separate operations.
+
+## Connected bound tiles
+
+A design can describe legal chains in `sw.tile_chains`. The `starts` and `exits` lists name mappings, and `next` maps each predecessor to its allowed successors. The compiler must advertise `dispatch_tile`, include `chain` in `dispatch_schedules`, and list raw members in `tile_mappings`. A backend that has authenticated an authored program can instead admit the design's `tile_operations`. The optional `program_only` list in `sw.tile_chains` restricts named starting mappings to chains spanning the entire program body before the return.
+
+Each chain alternative covers consecutive bound sites of one unit. Every intermediate result has exactly one use in the next tile. A declared exit requires every result of the last tile to be used and yields all of them in order. The plan can prefer this schedule with `placement.automatic.fusion.prefer = ["chain"]`. The alternative's `members` are the ordered singleton IDs used by `selected_edges`, so two results of one producer remain distinguishable. The usual cover and selection replay checks apply.
+
+A selected chain becomes one `merlin_iface.dispatch` with `schedule = "chain"`. Its body contains the ordered `merlin_iface.tile` operations and a yield. Reuse analysis follows the original SSA values through arguments and yields, keeping tile ordinals and candidate IDs stable for the same program. The compiler must acknowledge physical retention separately.

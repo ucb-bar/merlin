@@ -34,7 +34,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     baseline = [
         r["id"]
         for r in rows
-        if (id(r["region"]) in selected_regions or r["sites"][0] in bound
+        if (id(r["region"]) in selected_regions or (len(r["sites"]) == 1 and r["sites"][0] in bound)
             or (r["unit"] == HOST and r["sites"][0] in on_host))
     ]
     components = comparisons(names, rows, baseline, auto.get("limit", 64))
@@ -54,7 +54,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
             used_ops.update(r["ops"])
             for name in r["sites"]:
                 covered_sites[name] = r
-            if r["unit"] != HOST and r["sites"][0] not in bound:
+            if r["unit"] != HOST and (r["sites"][0] not in bound or len(r["sites"]) > 1):
                 new_regions.append((r["unit"], r["region"], r["sites"]))
                 if len(r["sites"]) > 1:
                     new_shared.append({"unit": r["unit"], "sites": r["sites"], **r["region"]["parameters"]})
@@ -110,7 +110,11 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
         selected = choose(rows, baseline, auto["fusion"])
         study["status"] = "fusion_policy"
     output = materialize(selected) if selected != baseline else result
-    rows_selected = [by_id[id_] for id_ in selected]
+    singles = {r["sites"][0]: r["id"] for r in rows if len(r["sites"]) == 1 and r["sites"][0] in bound}
+    for row in rows:
+        if "chain" in row["signature"].get("parameters", {}):
+            row["members"] = [singles[site] for site in row["sites"]]
+    rows_selected = [by_id[member] for id_ in selected for member in by_id[id_].get("members", [id_])]
     producers = {value: row["id"] for row in rows_selected for value in row["outputs"]}
     edges = [
         {**port, "producer": producers[port["value"]], "consumer": row["id"]}
@@ -144,3 +148,33 @@ def _replace_covers(components, requested):
             raise PlacementError(f"unknown dispatch cover for {site!r}")
     return [item for site, component in by_site.items()
             for item in component["options"][requested.get(site, component["baseline"])]]
+
+
+def apply_patterns(block, design, regions, fusion):
+    """Place proved single-exit alternatives and retain the original indices at their exits."""
+    from merlin.compiler.frontend import ir
+
+    from . import Placement, PlacementError, Site, _validate
+
+    ops = list(block.ops)
+    groups = []
+    indices = set()
+    for region in regions:
+        members = region["ops"]
+        if ("derivation" in region or len(members) < 2 or any(type(i) is not int for i in members)
+                or members != sorted(set(members))
+                or members[0] < 0 or members[-1] >= len(ops) - 1):
+            raise PlacementError("a pattern requires ordered non-terminator operations")
+        inside = {child for i in members for child in ops[i].walk()}
+        if any(use.operation not in inside for i in members[:-1] for v in ops[i].results for use in v.uses):
+            raise PlacementError("pattern intermediates must be private")
+        indices.update(members)
+        groups.append((design.name, region))
+
+    sites = {i: Site(f"op{i}", i, "pattern", []) for i in sorted(indices)}
+    baseline = Placement(list(sites.values()), [], [], {design.name: design.sha256})
+    plan = _validate({"automatic": {"fusion": fusion}}, [design.name])
+    placement = select(ir.print_generic(block.parent_op()), ops, sites, {i: {} for i in sites},
+                       groups, plan, baseline, None, None, [])
+    internal = {i for _, region, _ in placement.regions for i in region["ops"][:-1]}
+    return [(i, op) for i, op in enumerate(ops) if i not in internal], placement

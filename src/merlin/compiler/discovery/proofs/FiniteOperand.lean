@@ -40,25 +40,27 @@ def quantize (maxMag flush frameworkLimit : Nat) (sign : Bool) (inputMagnitude :
 
 /-- Bind all three numerical constants read from SSA. The source is a finite f32,
     so its sign and magnitude in 2^-149 units are defined even for negative zero. -/
-theorem admissible (maxMag flush frameworkLimit : Nat)
-    (cap : maxMag = 240 * 2^149) (cut : flush = 15 * 2^139)
+theorem admissible (high maxMag flush frameworkLimit : Nat)
+    (cap : (high = 14 ∧ maxMag = 240 * 2^149) ∨ (high = 15 ∧ maxMag = 448 * 2^149)) (cut : flush = 15 * 2^139)
     (outer : maxMag ≤ frameworkLimit) (sign : Bool) (x : Nat) :
     let byte := quantize maxMag flush frameworkLimit sign x
     byte < 256 ∧ (byte / 128 = if sign then 1 else 0) ∧
-      ((byte % 128 = 0) ∨ (1 ≤ byte / 8 % 16 ∧ byte / 8 % 16 ≤ 14)) := by
+      ((byte % 128 = 0) ∨ (1 ≤ byte / 8 % 16 ∧ byte / 8 % 16 ≤ high ∧ byte % 128 < 127)) := by
   dsimp only
-  have c : carrier maxMag = 119 := by rw [cap]; decide
+  have c : carrier maxMag ≤ high * 8 + 7 ∧ carrier maxMag ≤ 126 := by
+    rcases cap with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> decide
   have f : carrier flush = 8 := by rw [cut]; decide
   have zero : carrier 0 = 0 := by decide
   have bnd : min maxMag x ≤ frameworkLimit := by omega
   by_cases small : min maxMag x < flush
   · simp only [quantize, if_pos small, Nat.min_zero, zero]
-    cases sign <;> decide
+    cases sign <;> simp [encode]
   · simp only [quantize, if_neg small, Nat.min_eq_right bnd]
     have lower := carrier_mono (Nat.le_of_not_gt small)
     have upper := carrier_mono (Nat.min_le_left maxMag x)
     rw [f] at lower
-    rw [c] at upper
+    have bound := Nat.le_trans upper c.1
+    have finite := Nat.le_trans upper c.2
     cases sign <;> simp [encode] <;> omega
 
 end Merlin.FiniteOperand

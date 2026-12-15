@@ -62,10 +62,10 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "storage_resources"},
+            "sw": {"readout_bindings", "storage_resources", "tile_chains", "tile_operations"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256"},
-            "nums": {"readouts", "regression"},  # absent budgets select exact comparison
+            "nums": {"readouts", "regression", "tile_functions"},  # absent budgets select exact comparison
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
             fields = set(view) if isinstance(view, dict) else set()
@@ -79,6 +79,30 @@ class Design:
             targets.add(view["target"])
             if not isinstance(view["unresolved"], (list, tuple)) or any(not isinstance(x, str) or not x for x in view["unresolved"]):
                 raise ValueError(f"{key}: unresolved requirements must be explicit strings")
+        operations = self.software.get("tile_operations", {})
+        functions = self.numerics.get("tile_functions", {})
+        if not isinstance(operations, dict) or not isinstance(functions, dict):
+            raise ValueError("expected tile operation and function dictionaries")
+        if operations.keys() & self.software["mappings"].keys():
+            raise ValueError("tile operations and matrix mappings must have distinct names")
+        for name, row in operations.items():
+            from .numerics.tile_functions import signature
+
+            signature(self, name)
+            if (not isinstance(row.get("instructions"), list) or not row["instructions"]
+                    or set(row["instructions"]) - {r["id"] for r in self.isa["instructions"]}):
+                raise ValueError(f"{name} requires declared instructions")
+        if "tile_chains" in self.software:
+            rules = self.software["tile_chains"]
+            mappings = self.software["mappings"] | operations
+            if (not isinstance(rules, dict) or set(rules) - {"program_only"} != {"starts", "next", "exits"}
+                    or not isinstance(rules.get("program_only", []), list)
+                    or any(name not in rules["starts"] for name in rules.get("program_only", []))
+                    or not isinstance(rules["next"], dict) or rules["next"].keys() - mappings.keys()
+                    or any(not isinstance(items, list) or not items or any(
+                        not isinstance(item, str) or item not in mappings for item in items)
+                        for items in (rules["starts"], rules["exits"], *rules["next"].values()))):
+                raise ValueError("tile chains require declared start, transition and exit mappings")
         if len(targets) != 1:
             raise ValueError("the four views describe different targets")
         if not isinstance(self.software["configuration"], dict) or not self.software["configuration"]:
@@ -199,6 +223,11 @@ class Design:
             elif not isinstance(reduction["unsupported"], str) or not reduction["unsupported"]:
                 raise ValueError("unsupported arithmetic requires an explanation")
         for name, mapping in self.software["mappings"].items():
+            if mapping.get("operation") == "row_reduction":
+                from .numerics.staged import validate
+
+                validate(self, mapping)
+                continue
             extra = {"indexing", "retained_inputs"} & set(mapping)
             if (set(mapping) - extra != {"operation", "tile", "reduction", "operand_storage", "result_storage", "stages",
                                          "transpose_weights", "weight_slots", "result"}
@@ -272,7 +301,7 @@ class Design:
             if not isinstance(case["name"], str) or not case["name"] or case["name"] in seen:
                 raise ValueError("duplicate or missing case name")
             seen.add(case["name"])
-            if case["mapping"] not in self.software["mappings"]:
+            if self.software["mappings"].get(case["mapping"], {}).get("operation") != "matmul":
                 raise ValueError("test references an unknown mapping")
             for axis in ("m", "k", "n"):
                 _positive(case[axis], "case extent")
@@ -298,6 +327,8 @@ class Design:
         """Minimum two input tiles plus one accumulator tile, without overlap."""
         self.validate()
         row = self.software["mappings"][mapping]
+        if row["operation"] != "matmul":
+            raise ValueError("tile storage requires a matrix mapping")
         reduction = self.numerics["reductions"][row["reduction"]]
         formats = self.numerics["formats"]
         m, n, k = row["tile"]

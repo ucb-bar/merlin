@@ -17,10 +17,14 @@ def operand (byte : Nat) : Int :=
   let mag := if e == 0 then 0 else (8 + byte % 8) * 2^(e-1)
   if byte < 128 then Int.ofNat mag else -(Int.ofNat mag)
 
+/-- Kernel-reducible floor(log2) for clamped BF16 sums in 2^-18 units (below 2^147). -/
+def topBit (m : Nat) : Nat :=
+  [128, 64, 32, 16, 8, 4, 2, 1].foldl (fun i bit => if 2^(i + bit) ≤ m then i + bit else i) 0
+
 /-- Round an exact signed sum of products in units of 2^-18 to eight significant bits. -/
 def rne (value : Int) : Int :=
   let m := value.natAbs
-  let quantum := 2^(m.log2 - 7)
+  let quantum := 2^(topBit m - 7)
   let integral := m / quantum
   let twice := 2 * (m % quantum)
   let up := decide (twice > quantum ∨ (twice = quantum ∧ integral % 2 = 1))
@@ -32,7 +36,7 @@ def rne (value : Int) : Int :=
 def word (value : Int) : Nat :=
   if value == 0 then 0 else
     let mag := value.natAbs
-    let top := mag.log2
+    let top := topBit mag
     (if value < 0 then 32768 else 0) + (top + 109) * 128 + ((mag * 128 / 2^top) % 128)
 
 def dot : List Nat → List Nat → Int → Int

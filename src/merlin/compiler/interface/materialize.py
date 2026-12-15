@@ -62,6 +62,8 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
     """Per product (lhs, rhs, bias or None, epilogue, scale, anchor), the region's outputs, and its operations."""
     members = [ops[i] for i in region["ops"]]
     parameters = region["parameters"]
+    if "chain" in parameters:
+        return [], list(members[-1].results), members
     if "products" in region:
         entries = [_computation(ops, product) for product in region["products"]]
         return [entry[0][0] for entry in entries], [entry[1][0] for entry in entries], members
@@ -194,7 +196,11 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         # Earlier dispatches may have replaced inputs of this region.
         products, outputs, members = _computation(ops, region)
         point = InsertPoint.before(max(members, key=lambda m: position[id(m)]))
-        if region["parameters"].keys() & PACKING:
+        if "chain" in region["parameters"]:
+            dispatch = _chain(unit, sites, members, kinds)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+        elif region["parameters"].keys() & PACKING:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point)
         else:
             dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds)
@@ -226,6 +232,22 @@ def stamp(module: Any, program: str, units: dict[str, str]) -> None:
     """The module attributes of a ``merlin_iface`` module."""
     module.attributes["merlin_iface.program"] = StringAttr(program)
     module.attributes["merlin_iface.units"] = DictionaryAttr({u: StringAttr(s) for u, s in units.items()})
+
+
+def _chain(unit, sites, members, kinds):
+    operands = list(dict.fromkeys(v for op in members for v in op.operands if v.owner not in members))
+    block = Block(arg_types=[v.type for v in operands])
+    values = dict(zip(operands, block.args, strict=True))
+    for op in members:
+        block.add_op(op.clone(values))
+    outputs = [values[v] for v in members[-1].results]
+    block.add_op(_op(YIELD, operands=outputs))
+    stored = [i for i, v in enumerate(operands) if kinds.get(_argument_index(v)) in STORED]
+    return _op(DISPATCH, operands=operands, result_types=[v.type for v in outputs], regions=[Region(block)],
+               attributes={"unit": StringAttr(unit), "mapping": members[0].attributes["mapping"],
+                           "schedule": StringAttr("chain"), "sites": _strings(sites),
+                           "resident": DenseArrayBase.from_list(i64, stored),
+                           "resident_results": DenseArrayBase.from_list(i64, [])})
 
 
 __all__ = ["OutlineError", "outline", "stamp"]

@@ -60,7 +60,7 @@ def mapping_formats(design, mapping):
     report = {
         "reduction": row["reduction"],
         "roles": roles,
-        "tile_k": row["tile"][2],
+        "tile_k": row["tile"][2] if row["operation"] == "matmul" else None,
         "readouts": exits,
         "integer_grids": [],
     }

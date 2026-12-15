@@ -342,6 +342,8 @@ def _mappings(table: _Table, design, facts):
     formats = design.numerics["formats"]
     arrays = _arrays(facts)
     for name, mapping in design.software["mappings"].items():
+        if mapping["operation"] != "matmul":
+            continue
         base = f"sw.mappings.{name}"
         m, n, k = mapping["tile"]
         table.put(("mappings", name, "tile", "m"), m, Source(spec=base + ".tile[0]"))

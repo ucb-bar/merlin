@@ -167,7 +167,8 @@ def _run(
 
     def substitute(op, _index, results, env):
         if op.name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
-            evaluate_dispatch(op, env, observe=record)
+            if getattr(op.attributes.get("schedule"), "data", None) != "chain":
+                evaluate_dispatch(op, env, observe=record)
         elif results:
             record(op, results[0])
 
@@ -227,7 +228,7 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
             materialize_tiles(trial, designs, tile_recipe)
         stamp(trial, prepared.name, candidate.units)
         trial.verify()
-        verify(trial)
+        verify(trial, designs)
         trial_text = ir.print_generic(trial)
         pin = hashlib.sha256(trial_text.encode()).hexdigest()
         if pin not in verified:
@@ -279,7 +280,7 @@ def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
           elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
-          supports_region=None) -> list[Lowered]:
+          supports_region=None, numerical_tables=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from functools import partial
 
@@ -308,7 +309,8 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     intake_s = time.perf_counter() - start
     return _lower_programs(programs, bundle, designs, tile_designs, plan, intake_s=intake_s,
                            check_level=check_level, keep_stages=keep_stages, dispatch_runner=dispatch_runner,
-                           tile_recipe=tile_recipe, dialects=dialects, supports_region=supports_region)
+                           tile_recipe=tile_recipe, dialects=dialects, supports_region=supports_region,
+                           numerical_tables=numerical_tables)
 
 
 def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=None, supports_region=None) -> Lowered:
@@ -322,10 +324,10 @@ def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=Non
 
 
 def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, check_level, keep_stages,
-                    dispatch_runner, tile_recipe, dialects, supports_region=None) -> list[Lowered]:
+                    dispatch_runner, tile_recipe, dialects, supports_region=None, numerical_tables=None) -> list[Lowered]:
     from merlin.compiler.interface import verify as verify_interface
     from merlin.compiler.interface.materialize import outline, stamp
-    from merlin.compiler.interface.tiles import SOURCE, materialize_tiles, reuse_options, select_reuse
+    from merlin.compiler.interface.tiles import SOURCES, materialize_tiles, reuse_options, select_reuse
     from merlin.compiler.normalize import normalize
     from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
     from merlin.compiler.normalize.cse import eliminate_common
@@ -337,11 +339,11 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
     for prepared in programs:
         evaluate_bound = None
         if (check_level != "none" or dispatch_runner is not None) and any(
-            ir.op_name(op) == SOURCE for op in prepared.module.walk()
+            ir.op_name(op) in SOURCES for op in prepared.module.walk()
         ):
             from merlin.verification.tile import evaluator
 
-            evaluate_bound = evaluator(tile_designs)
+            evaluate_bound = evaluator(tile_designs, tables=numerical_tables)
         clock = _Clock({"intake_s": round(intake_s, 3)})
         lap, timing = clock.lap, clock.timing
         stages: dict[str, str] = {}

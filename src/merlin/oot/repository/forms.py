@@ -56,6 +56,8 @@ def form_name(features: set[str] | frozenset[str]) -> str:
 def region_form(region: dict[str, Any]) -> str:
     """The form that materializing a discovered region will produce."""
     params = region["parameters"]
+    if "chain" in params:
+        return "dispatch_tile"
     features = params.keys() & {"relu", "scale"}
     if params.keys() & {"batch", "batch_products", "row_batches"}:
         features.add("batched")
@@ -66,8 +68,12 @@ def region_form(region: dict[str, Any]) -> str:
     return form_name(features)
 
 
-def supports_region(manifest, region):
+def supports_region(manifest, region, *, tile_operations=None):
     params = region["parameters"]
+    if "chain" in params:
+        mappings = manifest.tile_mappings if tile_operations is None else tile_operations
+        return ("chain" in manifest.dispatch_schedules and "dispatch_tile" in manifest.accepts
+                and set(params["chain"]).issubset(mappings))
     return region_form(region) in manifest.accepts and (
         "direct_convolution" not in params or "direct_convolution" in manifest.dispatch_schedules
     )
@@ -83,6 +89,8 @@ def _name(op: Any) -> str:
 
 def form_of(dispatch: Any) -> str:
     """The form of one parsed ``merlin_iface.dispatch`` operation."""
+    if getattr(dispatch.attributes.get("schedule"), "data", None) == "chain":
+        return "dispatch_tile"
     body = list(dispatch.regions[0].blocks[0].ops)
     matmuls = [op for op in body if _name(op) == f"{DIALECT}.matmul"]
     commits = [op for op in body if _name(op) == f"{DIALECT}.commit"]
@@ -104,12 +112,16 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
 
     rows = []
     for op in ir.entry_function(ir.parse(text, dialects=dialects)).body.block.ops:
-        if _name(op) == f"{DIALECT}.tile":
+        if _name(op) in (f"{DIALECT}.tile", f"{DIALECT}.reduction"):
             rows.append({"form": "dispatch_tile", "sites": [], "unit": op.attributes["unit"].data,
                          "mapping": op.attributes["mapping"].data})
         elif _name(op) == f"{DIALECT}.dispatch":
             rows.append({"form": form_of(op), "sites": [s.data for s in op.attributes["sites"].data],
                          "unit": op.attributes["unit"].data,
+                         **({"mapping": op.attributes["mapping"].data,
+                             "mappings": [tile.attributes["mapping"].data
+                                          for tile in op.regions[0].block.ops if _name(tile) == f"{DIALECT}.tile"]}
+                            if form_of(op) == "dispatch_tile" else {}),
                          **({"schedule": op.attributes["schedule"].data} if "schedule" in op.attributes else {})})
     return rows
 
