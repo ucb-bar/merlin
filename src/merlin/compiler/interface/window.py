@@ -28,13 +28,13 @@ def decode(op, operands=None) -> Convolution:
     """Check the serialized geometry and layouts and bind them to the image and weights."""
     if len(op.operands) not in (2, 3) or len(op.results) != 1 or op.regions or op.successors:
         raise ValueError("conv2d takes an image, weights and optional bias and returns one accumulator")
-    return decode_geometry(op.attributes, op.operands if operands is None else operands, op.results[0])
+    return decode_geometry(op.attributes, op.operands if operands is None else operands, op.results[0].type)
 
 
-def decode_geometry(attrs, operands, result) -> Convolution:
+def decode_geometry(attrs, operands, result_type) -> Convolution:
     image, weights, *bias = operands
-    for value, element in ((image, "i8"), (weights, "i8"), (result, "i32")):
-        if not isinstance(value.type, TensorType) or str(value.type.element_type) != element:
+    for typ, element in ((image.type, "i8"), (weights.type, "i8"), (result_type, "i32")):
+        if not isinstance(typ, TensorType) or str(typ.element_type) != element:
             raise ValueError(f"conv2d requires ranked {element} tensors")
 
     def read(key, optional=False):
@@ -69,7 +69,7 @@ def decode_geometry(attrs, operands, result) -> Convolution:
         raise ValueError("conv2d requires an explicit result layout")
     transposed = layout.data == "filters_positions"
     positions = window.input_shape[0] * prod(window.output_spatial)
-    if filters * positions >= 2**63 or result.type.get_shape() != (
+    if filters * positions >= 2**63 or result_type.get_shape() != (
         (filters, positions) if transposed else (positions, filters)
     ):
         raise ValueError("conv2d result shape does not match its geometry and layout")

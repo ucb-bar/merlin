@@ -130,14 +130,18 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
                regions=[Region(block)])
 
 
-def _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution):
+def _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution, *, module=None):
     from merlin.compiler.interface.structured import window_body
 
-    operands = list(dict.fromkeys(v for product in products for v in product[:2]))
+    operands = list(dict.fromkeys(v for product in products for v in product[:3] if v is not None))
     block = Block(arg_types=[v.type for v in operands])
     attrs = _attributes(unit, region, sites, operands, kinds)
 
     def end(values):
+        if module is not None:
+            from xdsl.dialects.func import ReturnOp
+
+            return ReturnOp(*values)
         return _op(YIELD, operands=values)
 
     if convolution is not None:
@@ -164,12 +168,17 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
             if any(value not in mapper for value in member.results):
                 clone(member)
         block.add_op(end([mapper[value] for value in outputs]))
+    result_types = [value.type for value in outputs]
+    if module is not None:
+        from merlin.compiler.placement.outlined import insert
+
+        return insert(module, operands, result_types, Region(block), attrs)
     attrs["body"] = StringAttr("structured")
-    return _op(DISPATCH, operands=operands, result_types=[value.type for value in outputs],
+    return _op(DISPATCH, operands=operands, result_types=result_types,
                attributes=attrs, regions=[Region(block)])
 
 
-def _group_products(unit, region, sites, products, outputs, kinds, point):
+def _group_products(unit, region, sites, products, outputs, kinds, point, *, module=None):
     from xdsl.dialects import tensor
     from xdsl.dialects.builtin import IntegerAttr
 
@@ -202,7 +211,19 @@ def _group_products(unit, region, sites, products, outputs, kinds, point):
     rhs = pack(weights, int(columns)) if batched or columns else weights[0]
     output_shape = (*lhs.type.get_shape()[:-1], rhs.type.get_shape()[-1])
     output_type = TensorType(outputs[0].type.element_type, output_shape)
-    dispatch = _dispatch(unit, region, sites, [[lhs, rhs, None, [], None, None]], [output_type], kinds)
+    if module is None:
+        dispatch = _dispatch(unit, region, sites, [[lhs, rhs, None, [], None, None]], [output_type], kinds)
+    else:
+        from xdsl.dialects.func import ReturnOp
+
+        from merlin.compiler.interface.structured import signed_dot
+        from merlin.compiler.placement.outlined import insert as define_dispatch
+
+        operands = [lhs, rhs]
+        block = Block(arg_types=[value.type for value in operands])
+        block.add_op(ReturnOp(signed_dot(block, *block.args)))
+        dispatch = define_dispatch(module, operands, [output_type], Region(block),
+                                   _attributes(unit, region, sites, operands, kinds))
     flat = insert(dispatch)
     if batched:
         flat_type = TensorType(output_type.element_type, (batch*output_shape[1], output_shape[2]))
@@ -227,7 +248,7 @@ def _argument_index(value: Any) -> int | None:
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
-            *, structured=False) -> list[Operation]:
+            *, structured=False, module=None) -> list[Operation]:
     """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
 
     ``placed`` holds (unit, region, site names), with region op indices into the function's
@@ -255,7 +276,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         products, outputs, members = _computation(ops, region)
         point = InsertPoint.before(max(members, key=lambda m: position[id(m)]))
         if region["parameters"].keys() & PACKING:
-            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point)
+            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module)
         else:
             convolution = None
             if "direct_convolution" in region["parameters"]:
@@ -270,11 +291,20 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                     convolution = replace(convolution, transpose_output=False)
                 products = [[convolution.image, convolution.weights, *tail]]
             params = region["parameters"]
-            window_body = convolution is not None and not params.keys() & {"bias_argument", "scale", "relu"}
-            projection_body = convolution is None and "scale" in params and "bias_argument" not in params
-            if structured and (window_body or projection_body):
-                dispatch = _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution)
+            window_body = convolution is not None and (
+                not params.keys() & {"bias_argument", "scale", "relu"}
+                or module is not None and "bias_argument" in params and params.get("scale") == 1.0
+                and not params.get("relu")
+            )
+            projection_body = convolution is None and (
+                module is not None or "scale" in params and "bias_argument" not in params
+            )
+            if (structured or module is not None) and (window_body or projection_body):
+                dispatch = _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution,
+                                                module=module)
             else:
+                if module is not None:
+                    raise OutlineError(f"{sites}: placed functions do not yet support this dispatch form")
                 dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds,
                                      convolution=convolution)
             Rewriter.insert_op(dispatch, point)
@@ -285,12 +315,21 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
             Rewriter.erase_op(member)
         dispatches.append(dispatch)
     eliminate_dead(function)
-    for dispatch in dispatches:
-        unit = dispatch.attributes["unit"].data
+    attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
+    definitions = {}
+    if module is not None:
+        from merlin.compiler.placement.outlined import PLACEMENT, dispatches as outlined_dispatches
+
+        definitions = {row.call: row.function for row in outlined_dispatches(module)}
+        attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
+    for dispatch, attributes in attrs.items():
+        unit = attributes["unit"].data
         kept = [i for i, result in enumerate(dispatch.results)
-                if result.uses and all(op_name(use.operation) == DISPATCH
-                                       and use.operation.attributes["unit"].data == unit for use in result.uses)]
-        dispatch.attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
+                if result.uses and all(use.operation in attrs and attrs[use.operation]["unit"].data == unit
+                                       for use in result.uses)]
+        attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
+        if module is not None:
+            definitions[dispatch].attributes[PLACEMENT] = DictionaryAttr(attributes)
     return dispatches
 
 

@@ -23,7 +23,7 @@
   "oot": {
     "target": "gemmini",
     "flavor": "xdsl",
-    "input": "merlin_iface",
+    "input": "merlin.placed",
     "accepts": ["dispatch", "dispatch_bias"],
     "design_input": "DESIGN",
     "author_lowering": true,
@@ -80,7 +80,7 @@
           "merlin.oot",
           "check",
           "--input",
-          "merlin_iface",
+          "merlin.placed",
           "--verdict",
           "--forbid",
           "three_panels",

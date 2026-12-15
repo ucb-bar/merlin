@@ -86,7 +86,10 @@ def op_name(op: Any) -> str:
 
 
 def entry_function(module: ModuleOp) -> Any:
-    functions = [op for op in module.ops if op.name == "func.func" and op.body.blocks]
+    from merlin.common.placed_ir import PLACEMENT
+
+    functions = [op for op in module.ops if op.name == "func.func" and op.body.blocks
+                 and PLACEMENT not in op.attributes]
     if len(functions) != 1:
         raise ValueError(f"expected one function with a body, found {len(functions)}")
     return functions[0]

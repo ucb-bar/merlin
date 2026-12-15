@@ -239,7 +239,7 @@ def _family_interface(root, design, converted, wanted, index):
             "format": "as_authored", "workload": {"name": f"aten_case_{index:03d}"},
             "programs": [{"name": "forward", "dir": "forward", "census": census(converted.module), **entry}],
         })
-        result, = lower(open_bundle(bundle), [design], check_level="none")
+        result, = lower(open_bundle(bundle), [design], check_level="none", outlined=True)
     return result
 
 

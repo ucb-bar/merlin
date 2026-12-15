@@ -12,7 +12,7 @@ from xdsl.utils.exceptions import ParseError, VerifyException
 from merlin.oot import designs
 from merlin.oot.repository import forms, hooks
 from merlin.oot.repository.driver import check_compile_record
-from merlin.oot.repository.manifest import IFACE, PREPARED
+from merlin.oot.repository.manifest import PLACED_INPUTS, PREPARED
 
 
 def design_path(target, explicit=None, env=None) -> Path:
@@ -27,7 +27,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     lowered, host_only, search_text = None, False, None
     manifest = getattr(plan, "manifest", None)
     text = program.text
-    if getattr(manifest, "input", PREPARED) == IFACE and not (program.interface or forms.is_form(program.family)):
+    if getattr(manifest, "input", PREPARED) in PLACED_INPUTS and not (program.interface or forms.is_form(program.family)):
         from merlin.compiler.frontend.prepare import FrontendProgram
         from merlin.compiler.pipeline import lower_prepared
         from merlin.contracts import load_design
@@ -50,6 +50,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
                                      tile_recipe=recipe["recipe"] if recipe else None,
                                      structured=manifest.structured_dispatches,
+                                     outlined=manifest.outlined_dispatches,
                                      supports_region=lambda region: forms.supports_region(manifest, region))
             if refused := hooks.refused_dispatches(manifest, lowered.text, dialects=prepared.dialects):
                 raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
@@ -68,7 +69,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
                                                     recipe=recipe, candidates=candidates)) + "\n")
         values["context"] = str(context)
         env = {**(env or {}), designs.ENV: str(path)}
-    elif getattr(manifest, "input", PREPARED) == IFACE:
+    elif getattr(manifest, "input", PREPARED) in PLACED_INPUTS:
         if program.design or program.family == "dispatch_tile":
             env = {**(env or {}), designs.ENV: str(design_path(manifest.target, program.design, env))}
         if program.bundle:
@@ -89,8 +90,9 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
 
                 dialects = getattr(program.captured, "dialects", ())
                 rows = forms.forms_of(text, dialects=dialects)
-                if any("body" in row for row in rows):
-                    verify(ir.parse(text, dialects=dialects))
+                if manifest.outlined_dispatches or any("body" in row for row in rows):
+                    if any(row.get("body") == "structured" for row in rows):
+                        verify(ir.parse(text, dialects=dialects))
                     if refused := hooks.refused_forms(manifest, rows):
                         return f"interface admission: compiler does not accept dispatches {refused[:3]}"
             except (ValueError, ParseError, VerifyException) as exc:
@@ -101,7 +103,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         command, repo, values, timeout_s, jail)
     if plan is not None and not error:
         error = check_compile_record(plan, out, host_only=host_only,
-                                     interface_text=text if manifest.input == IFACE else None,
+                                     interface_text=text if manifest.input in PLACED_INPUTS else None,
                                      interface_dialects=getattr(program.captured, "dialects", ()), timeout_s=timeout_s)
         if not error and manifest.host_compilation == "merlin":
             from merlin.infra.processes import ToolError

@@ -90,6 +90,13 @@ Everything outside a dispatch runs on the host. The signature is the normalized 
 
 ### Standard MLIR dispatch bodies
 
+`merlin lower` emits private `func.func` definitions and
+`func.call` sites for the signed INT8 path. The module pins each design under
+`merlin.units`, and each private function records its placement under
+`merlin.placement`. Function types describe the operands and every live result.
+A backend can select this path with `"input": "merlin.placed"` in its OOT
+manifest. See the executed [Fusion and dispatch notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb).
+
 `merlin lower --structured-dispatches` keeps placement, operand residency, and the result list on the dispatch. The pilot expresses the computation with standard Linalg, Tensor, Arith and Math operations.
 
 - **Direct signed INT8 convolution.** A `linalg.generic` reduces over kernel rows, kernel columns, and input channels. The input indexing map reads `image[n, y * stride_y + ky * dilation_y, x * stride_x + kx * dilation_x, c]` after spatial padding. Tensor reshapes preserve the original input and output ABI. Merlin verifies that the body's maps, padding, and yield agree with the dispatch's window metadata before handing it to the backend.

@@ -100,7 +100,7 @@ from merlin.oot.grading.probe import (
     eval_seed,
 )
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import IFACE, load
+from merlin.oot.repository.manifest import PLACED_INPUTS, load
 from merlin.runtime.abi import Param, prototype, signature
 from merlin.runtime.artifact import link_input
 from merlin.runtime.host_phase import HostProfile
@@ -492,7 +492,7 @@ def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | 
     caller keeps the programs' files (``keep``: a reused outcome has none).
     """
     build = report.engine_build or {}
-    if (getattr(manifest, "input", None) == IFACE or batch != 1 or not build.get("pinned")
+    if (getattr(manifest, "input", None) in PLACED_INPUTS or batch != 1 or not build.get("pinned")
             or "1" in (os.environ.get("MERLIN_FINAL"), os.environ.get(FRESH_ENV))):
         return None
     from merlin.oot.repository.versions import SNAPSHOT_IGNORE

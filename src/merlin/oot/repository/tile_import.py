@@ -44,8 +44,7 @@ def _raw_dispatch(op, target, mappings):
     return mapping.data
 
 
-def _check_residency(module, operations, mappings, target, resident_weights, seeded_mappings):
-    requests = module.attributes.get(REUSE)
+def _check_residency(requests, operations, mappings, target, resident_weights, seeded_mappings):
     if requests is None:
         return
     if not isinstance(requests, builtin.ArrayAttr):
@@ -86,32 +85,59 @@ def _check_residency(module, operations, mappings, target, resident_weights, see
 def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_weights, seeded_mappings=(),
                  raw_dispatch_mappings=()) -> str:
     """Check the pinned tile signatures and preserve computation order and residency metadata."""
+    from xdsl.dialects import arith, math, scf, tensor
+    from xdsl.dialects.linalg import Linalg
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
+
     ctx = Context(allow_unregistered=True)
-    for dialect in (builtin.Builtin, func.Func, tile):
+    for dialect in (builtin.Builtin, func.Func, arith.Arith, math.Math, scf.Scf, tensor.Tensor, Linalg, tile):
         ctx.load_dialect(dialect)
     module = Parser(ctx, text).parse_module()
     module.verify()
-    units = module.attributes.get("merlin_iface.units")
-    program = module.attributes.get("merlin_iface.program")
+    placed = outlined.UNITS in module.attributes
+    units = module.attributes.get(outlined.UNITS if placed else "merlin_iface.units")
+    entry = ir.entry_function(module)
+    program = entry.sym_name if placed else module.attributes.get("merlin_iface.program")
     if (not isinstance(program, builtin.StringAttr) or not program.data or not isinstance(units, builtin.DictionaryAttr)
             or units.data != {target: builtin.StringAttr(design_sha256)}):
         raise ValueError("the interface module must identify the program and the generated design")
     functions = list(module.body.block.ops)
-    if len(functions) != 1 or not isinstance(functions[0], func.FuncOp) or len(functions[0].body.blocks) != 1:
+    if (not placed and len(functions) != 1) or len(entry.body.blocks) != 1:
         raise ValueError("tile import requires exactly one single-block function")
-    block = functions[0].body.block
+    block = entry.body.block
     if not isinstance(block.last_op, func.ReturnOp):
         raise ValueError("tile import requires func.return")
     operations = list(block.ops)[:-1]
     mappings = []
+    placed_calls = {}
+    if placed:
+        outlined.verify(module)
+        placed_calls = {row.call: row for row in outlined.dispatches(module)}
     for op in operations:
+        attrs = op.attributes
+        if placed:
+            dispatch = placed_calls.get(op)
+            if dispatch is None:
+                raise ValueError("tile import requires a straight-line region of placed calls")
+            attrs = dispatch.attributes
+            if attrs.get("kind") != builtin.StringAttr("tile"):
+                mapping = getattr(attrs.get("mapping"), "data", None)
+                if attrs.get("schedule") or mapping not in raw_dispatch_mappings:
+                    raise ValueError("tile import requires one raw placed product")
+                product, = dispatch.projections()
+                if product.operands != (0, 1) or product.scale is not None or product.bias is not None:
+                    raise ValueError("tile import requires a raw product in ABI order")
+                mappings.append(mapping)
+                continue
         if isinstance(op, builtin.UnregisteredOp) and op.op_name.data == DISPATCH:
             mappings.append(_raw_dispatch(op, target, raw_dispatch_mappings))
             continue
-        if (not isinstance(op, builtin.UnregisteredOp) or op.op_name.data != TILE
+        if ((not placed and (not isinstance(op, builtin.UnregisteredOp) or op.op_name.data != TILE))
                 or op.regions or op.successors or len(op.operands) not in (2, 3) or len(op.results) != 1):
             raise ValueError(f"tile import only supports {TILE} computations")
-        pins = [op.attributes.get(key) for key in PINS]
+        pins = [attrs.get(key) for key in PINS]
         if not all(isinstance(pin, builtin.StringAttr) for pin in pins):
             raise ValueError("bound tiles require typed design and mapping pins")
         unit, mapping, design, contract = (pin.data for pin in pins)
@@ -122,12 +148,19 @@ def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_
         mappings.append(mapping)
     if not operations:
         raise ValueError("tile import requires at least one bound tile")
-    _check_residency(module, operations, mappings, target, resident_weights, seeded_mappings)
+    requests = module.attributes.get(outlined.REUSE if placed else REUSE)
+    _check_residency(requests, operations, mappings, target, resident_weights, seeded_mappings)
     for op, mapping in zip(operations, mappings, strict=True):
         replacement = ctx.get_op(f"{tile.name}.{mapping}").create(
             operands=op.operands, result_types=[op.results[0].type]
         )
         Rewriter.replace_op(op, replacement)
+        if placed:
+            Rewriter.erase_op(placed_calls[op].function)
+    if placed:
+        module.attributes.pop(outlined.REUSE, None)
+        if requests is not None:
+            module.attributes[outlined.REUSE] = requests
     module.verify()
     stream = StringIO()
     Printer(stream=stream, print_generic_format=True).print_op(module)

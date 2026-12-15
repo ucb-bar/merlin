@@ -79,8 +79,13 @@ def grade(repo, panel, sims, out, *, design, baseline=None, timeout=300):
         data = load_program(bundle, program, io_only=True)
         text = interface.read_text()
         module = ir.parse(text)
-        module.verify()
-        verify(module, [design])
+        if chain.manifest.outlined_dispatches:
+            from merlin.compiler.placement import outlined
+
+            text = ir.print_generic(outlined.adapt_tile_panel(module, design))
+        else:
+            module.verify()
+            verify(module, [design])
         if not forms_of(text):
             raise ValueError(f"{name}: RV64 panel requires a placed device program")
         case = Program(phase.name, text, {}, design=design_path, bundle=capture,

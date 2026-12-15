@@ -14,7 +14,7 @@ from pathlib import Path
 
 from merlin.oot.repository.manifest import (
     FLAVORS,
-    IFACE,
+    PLACED_INPUTS,
     INPUT,
     INPUTS,
     MANIFEST,
@@ -72,12 +72,12 @@ def manifest_for(
         "target_pipeline": TARGET_PIPELINE,
         "compiler": compiler,
     }
-    if input == IFACE:
+    if input in PLACED_INPUTS:
         raw["accepts"] = ["dispatch"]
     if base is not None:
         unit = unit or f"{target}_unit"
         # The base must handle what the extension leaves.
-        raw["accepts"] = ["dispatch", "dispatch_bias"] if input == IFACE else ["matmul", "matmul_bias"]
+        raw["accepts"] = ["dispatch", "dispatch_bias"] if input in PLACED_INPUTS else ["matmul", "matmul_bias"]
         raw["extends"] = base
         raw["units"] = [{"name": unit, "summary": "TODO: the hardware unit this SoC adds"}]
         raw["operations"] = [
@@ -103,6 +103,7 @@ def create(
     dispatch_schedules: tuple[str, ...] = (),
     author_lowering: bool = False,
     host_compilation: str | None = None,
+    outlined_dispatches: bool = False,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -157,14 +158,16 @@ def create(
     if accepts:
         raw["accepts"] = list(accepts)
     if host_compilation is None:
-        host_compilation = "merlin" if author_lowering and input == IFACE and flavor == "xdsl" else "backend"
+        host_compilation = "merlin" if author_lowering and input in PLACED_INPUTS and flavor == "xdsl" else "backend"
     if host_compilation != "backend":
         if flavor != "xdsl":
             raise ValueError("the generated host graph driver requires xDSL")
         raw["host_compilation"] = host_compilation
     if dispatch_schedules:
         raw["dispatch_schedules"] = list(dispatch_schedules)
-    if input == IFACE and "dialect/tile/tile.py" in generated:
+    if outlined_dispatches:
+        raw["outlined_dispatches"] = True
+    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
         from merlin.contracts.dialects.virtual import virtual_tile_signatures
         from merlin.contracts.isa.policy import forbidden, instruction_uses
 
@@ -203,6 +206,13 @@ def create(
             "and replace lowered dispatches with typed device calls. Define target routines in LLVM or a device object. "
             "Merlin lowers standard host operations and links the entry.\n"
         )
+    if manifest.outlined_dispatches:
+        files["README.md"] += (
+            "\n## Placed input\n\n"
+            "The host calls private tensor functions marked with `merlin.placement`. "
+            "Read their standard MLIR bodies and lower the selected computations through the target dialects. "
+            "Preserve the live operands and results when connecting the device routines to the host.\n"
+        )
     if design is not None:
         files["global-opt/quantization/README.md"] = DERIVED_QUANTIZATION
         files["tests/README.md"] += (
@@ -211,7 +221,7 @@ def create(
             "\nGenerate the mathematical witnesses and replay tests with "
             "`merlin design capsules SPEC --oot .`. The index is written to `tests/capsules/README.md`.\n"
         )
-    if input == IFACE:
+    if input in PLACED_INPUTS:
         files["global-opt/plan.json"] = _json(PLAN)
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
     if generated:
@@ -360,7 +370,7 @@ For C++, register the pass in the driver's optimizer. The compile receipt
 records the executed pass and conversion names in order.
 
 Merlin runs the shared transformations, fusion and dispatch selection specified
-by `global-opt/plan.json` before giving `merlin_iface` to the target compiler.
+by `global-opt/plan.json` before giving the placed program to the target compiler.
 """
 HEURISTICS = """# Heuristics
 
@@ -429,13 +439,13 @@ def _readme(raw: dict) -> str:
     chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), OUTPUT])
     fusion = (
         " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
-        if raw["input"] == IFACE else ""
+        if raw["input"] in PLACED_INPUTS else ""
     )
     virtual = ""
     if raw.get("tile_mappings") and "extends" not in raw and raw["dialects"][0]["level"] == "tile":
         virtual = """
 The generated [tile importer](conversion/input_to_tile/__init__.py) checks the
-design and mapping hashes and translates bound `merlin_iface.tile`
+design and mapping hashes and translates bound tile computations
 operations to the generated virtual dialect. Run
 `merlin oot compile . INTERFACE --through tile --out DIR` for the virtual IR
 receipt. Run `python tools/run_tile.py --help` for the raw buffer options.

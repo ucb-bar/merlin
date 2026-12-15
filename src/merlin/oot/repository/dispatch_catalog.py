@@ -11,7 +11,7 @@ from merlin.compiler.discovery.space import placement_space
 from merlin.compiler.pipeline import load_plan, lower, write
 from merlin.oot.repository import hooks
 from merlin.oot.repository.forms import forms_of
-from merlin.oot.repository.manifest import IFACE, MANIFEST, load as load_backend
+from merlin.oot.repository.manifest import PLACED_INPUTS, MANIFEST, load as load_backend
 
 SCHEMA = "merlin.tutorial.dispatch_catalog.v1"
 
@@ -32,7 +32,7 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
     backend = load_backend(repository)
     if backend.target != design.name:
         raise ValueError(f"{repository} targets {backend.target}, expected {design.name}")
-    plan = load_plan(repository / hooks.PLAN if backend.input == IFACE else None)
+    plan = load_plan(repository / hooks.PLAN if backend.input in PLACED_INPUTS else None)
     placement = plan["placement"]
     placement.setdefault("units", [design.name])
     automatic = placement.setdefault("automatic", {})
@@ -194,10 +194,10 @@ def _stored_plan(directory, record):
 def _region_options(backend):
     from .forms import supports_region
 
-    if backend.input != IFACE:
+    if backend.input not in PLACED_INPUTS:
         return {}
     return {"supports_region": lambda region: supports_region(backend, region),
-            "structured": backend.structured_dispatches}
+            "structured": backend.structured_dispatches, "outlined": backend.outlined_dispatches}
 
 
 def _import_options(repository, source, record):

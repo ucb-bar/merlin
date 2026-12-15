@@ -47,7 +47,7 @@ def _block(module, function_type, return_type):
     return block
 
 
-def _products(block, design, *, placed):
+def _products(block, design, *, placed, calls=None):
     ops = list(block.ops)[:-1]
     arguments = {value: index for index, value in enumerate(block.args)}
     returned = list(block.last_op.operands)
@@ -60,7 +60,15 @@ def _products(block, design, *, placed):
     rows = []
     for op in ops:
         name = ir.op_name(op)
-        if placed and name == "merlin_iface.dispatch":
+        if calls is not None:
+            dispatch = calls.get(op)
+            if dispatch is None or dispatch.attributes["mapping"].data != "matmul" or "schedule" in dispatch.attributes:
+                raise ValueError("expected a placed raw matmul tile")
+            if getattr(dispatch.attributes.get("kind"), "data", None) != "tile":
+                product, = dispatch.projections()
+                if product.operands != (0, 1) or product.scale is not None or product.bias is not None:
+                    raise ValueError("expected an unscaled signed dot in ABI order")
+        elif placed and name == "merlin_iface.dispatch":
             _raw_dispatch(op, design.name, {"matmul"})
         elif placed and name == "merlin_iface.tile":
             if op.attributes["mapping"].data != "matmul":
@@ -248,12 +256,22 @@ def validate(design_path, facts, binding, source, build, destination, *, lean_pr
     if facts.is_dir():
         facts /= "facts.json"
     input_module = ir.parse(source.read_text())
-    verify(input_module, [design])
+    from merlin.compiler.placement import outlined
+
+    calls = None
+    if outlined.UNITS in input_module.attributes:
+        outlined.verify(input_module, [design])
+        units, reuse = outlined.UNITS, outlined.REUSE
+        calls = {row.call: row for row in outlined.dispatches(input_module)}
+        input_block = ir.entry_function(input_module).body.block
+    else:
+        verify(input_module, [design])
+        units, reuse = "merlin_iface.units", "merlin_iface.tile_reuse"
+        input_block = _block(input_module, func.FuncOp, func.ReturnOp)
     unit = builtin.DictionaryAttr({design.name: builtin.StringAttr(design.sha256)})
-    if input_module.attributes["merlin_iface.units"] != unit:
+    if input_module.attributes[units] != unit:
         raise ValueError("interface must pin exactly the selected design")
-    input_block = _block(input_module, func.FuncOp, func.ReturnOp)
-    inputs, expected = _products(input_block, design, placed=True)
+    inputs, expected = _products(input_block, design, placed=True, calls=calls)
     parameters = inputs + len(expected)
     if parameters > 8:
         raise ValueError("Gemmini certified object requires a register-only pointer ABI")
@@ -267,8 +285,7 @@ def validate(design_path, facts, binding, source, build, destination, *, lean_pr
         raise ValueError("a compiler stage escapes the build directory")
     tile_module = ir.parse(paths["tile"].read_text())
     tile_block = _block(tile_module, func.FuncOp, func.ReturnOp)
-    reuse = "merlin_iface.tile_reuse"
-    if (tile_module.attributes.get("merlin_iface.units") != unit
+    if (tile_module.attributes.get(units) != unit
             or tile_module.attributes.get(reuse) != input_module.attributes.get(reuse)
             or _products(tile_block, design, placed=False) != (inputs, expected)):
         raise ValueError("tile lowering changed a source operand, result or residency selection")

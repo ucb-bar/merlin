@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from tests.assertions import raises
@@ -15,7 +16,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.interface.materialize import stamp
 from merlin.compiler.interface.tiles import contract_digest, reuse_options, select_reuse, tile_op, tile_program
 from merlin.contracts import load_design
-from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_tile_signatures
 from merlin.oot.grading.probe import compile
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import check_compile_record
@@ -24,6 +25,54 @@ from merlin.oot.repository.scaffold import create
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("target,mapping,seeded", [
+    ("atlas", "mxu0_matmul", False),
+    ("atlas", "mxu1_matmul", True),
+    ("mx_gemmini", "projection", False),
+    ("mx_gemmini", "matmul_fp4", False),
+    ("mx_gemmini", "matmul_fp6_lut", False),
+])
+def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_path):
+    from merlin.verification import reference
+
+    spec = ROOT / "examples/designs" / target / "spec"
+    design = load_design(spec)
+    signature = virtual_tile_signatures(design)[mapping]
+    m, n, k = signature.mnk
+    rng = np.random.default_rng(43)
+    if signature.packed_format:
+        data = [rng.integers(0, 256, shape, dtype=np.uint8) for shape in signature.shapes[:2]]
+        for operand, extent in zip(data, (m, n), strict=True):
+            scales = extent // 2 * k
+            operand[:, scales:scales + extent] = rng.integers(125, 130, extent, dtype=np.uint8)
+            if signature.packed_format == "fp6_lut":
+                operand[:, scales + extent:] = 0x41
+    else:
+        codes = np.array([0, *range(16, 60), *range(144, 188)], dtype=np.uint8)
+        data = [rng.choice(codes, size=shape) for shape in signature.shapes[:2]]
+        if signature.lane_precision:
+            data[0][:, -1] = rng.integers(125, 130, m, dtype=np.uint8)
+            data[1][-1, :] = rng.integers(125, 130, n, dtype=np.uint8)
+    if seeded:
+        data.append(rng.integers(0x3e00, 0x4200, (m, n), dtype=np.uint16))
+    text = tile_program(design, mapping, seeded=seeded, outlined=True)
+    assert "merlin_iface" not in text
+    module = ir.parse(text)
+    args = ir.entry_function(module).args
+    values = [value.view(reference.storage_dtype(str(arg.type.element_type)))
+              for value, arg in zip(data, args, strict=True)]
+    actual, = reference.evaluate(module, values)
+    assert actual.tobytes() == evaluate_virtual_tile(design, mapping, *(value.tobytes() for value in data))
+    repo = tmp_path / "oot"
+    create(repo, target=target, flavor="xdsl", levels=None, design=spec, input="merlin.placed")
+    source = tmp_path / "placed.mlir"
+    source.write_text(text)
+    out = tmp_path / "compiled"
+    receipt = compile(repo, source, out, through="tile")
+    lowered = (out / receipt["stages"][0]["ir"]).read_text()
+    assert f'"{target}_tile.{mapping}"' in lowered and "merlin_iface" not in lowered
 
 
 def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeypatch):

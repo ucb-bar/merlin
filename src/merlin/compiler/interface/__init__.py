@@ -189,22 +189,44 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
 
 
 def _check_structured(op, unit, block):
+    _check_tensor_body(block)
+
+    from .structured import projections, window
+
+    try:
+        schedule = op.attributes.get("schedule")
+        if schedule is not None:
+            if getattr(schedule, "data", None) != "direct_convolution" or "retain" in op.attributes:
+                raise ValueError("invalid structured convolution schedule")
+            return {"unit": unit, "contractions": 1, "convolution": window(op)}
+        if "window" in op.attributes:
+            raise ValueError("window metadata requires direct convolution")
+        products = projections(op)
+        return {"unit": unit, "contractions": len(products), "convolution": None, "products": products}
+    except ValueError as exc:
+        raise InterfaceError(str(exc)) from exc
+
+
+def _check_tensor_body(block, *, allow_scalar_loops=False):
     from xdsl.dialects.builtin import MemRefType, TensorType
     from xdsl.dialects.linalg.abstract_ops import LinalgStructuredOperation
     from xdsl.ir import BlockArgument
     from xdsl.traits import is_side_effect_free
 
-    from .structured import projections, window
-
     # xDSL does not yet attach memory-effect traits to these two scalar ops.
     pure_without_traits = {"arith.extsi", "linalg.yield"}
+    dialects = ("linalg.", "tensor.", "arith.", "math.")
+    if allow_scalar_loops:
+        pure_without_traits.update(("arith.extui", "arith.remui", "linalg.index", "scf.yield"))
+        dialects += ("scf.",)
     for child in block.walk():
         tensor_only = isinstance(child, LinalgStructuredOperation) and child.outputs and all(
             isinstance(value.type, TensorType) for value in child.outputs
         ) and not any(isinstance(value.type, MemRefType) for value in child.inputs)
         if child is not block.last_op and (
-            not child.name.startswith(("linalg.", "tensor.", "arith.", "math."))
-            or not (tensor_only or child.name in pure_without_traits or is_side_effect_free(child))
+            not child.name.startswith(dialects)
+            or not (tensor_only or child.name in pure_without_traits or is_side_effect_free(child)
+                    or allow_scalar_loops and child.name == "scf.for")
         ):
             raise InterfaceError(f"{child.name} is not a pure structured dispatch operation")
         for value in child.operands:
@@ -220,18 +242,6 @@ def _check_structured(op, unit, block):
                             and owner is not reader and owner.is_before_in_block(reader))
             if not in_scope:
                 raise InterfaceError(f"{child.name} reads a value outside its dispatch scope")
-    try:
-        schedule = op.attributes.get("schedule")
-        if schedule is not None:
-            if getattr(schedule, "data", None) != "direct_convolution" or "retain" in op.attributes:
-                raise ValueError("invalid structured convolution schedule")
-            return {"unit": unit, "contractions": 1, "convolution": window(op)}
-        if "window" in op.attributes:
-            raise ValueError("window metadata requires direct convolution")
-        products = projections(op)
-        return {"unit": unit, "contractions": len(products), "convolution": None, "products": products}
-    except ValueError as exc:
-        raise InterfaceError(str(exc)) from exc
 
 
 def verify(module: Any, designs=None) -> dict[str, Any]:

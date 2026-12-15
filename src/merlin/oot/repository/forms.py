@@ -116,9 +116,40 @@ def form_of(dispatch: Any) -> str:
 def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
     """Forms and admission attributes for every dispatch, in program order."""
     from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
 
+    module = ir.parse(text, dialects=dialects)
+    if outlined.UNITS in module.attributes:
+        outlined.verify(module)
+        rows = []
+        for dispatch in outlined.dispatches(module):
+            attrs = dispatch.attributes
+            if getattr(attrs.get("kind"), "data", None) == "tile":
+                rows.append({"form": "dispatch_tile", "unit": attrs["unit"].data, "sites": [],
+                             "mapping": attrs["mapping"].data, "body": "outlined"})
+                continue
+            schedule = attrs.get("schedule")
+            features = set()
+            if schedule is None:
+                products = dispatch.projections()
+                if len(products) > 1:
+                    features.add("shared")
+                if any(product.bias is not None for product in products):
+                    features.add("bias")
+                if any(product.scale is not None for product in products):
+                    features.add("scale")
+                if any(product.relu for product in products):
+                    features.add("relu")
+                if any(len(result.type.get_shape()) == 3 for result in dispatch.call.results):
+                    features.add("batched")
+            elif len(dispatch.call.operands) == 3:
+                features.update(("bias", "scale"))
+            rows.append({"form": form_name(features), "unit": attrs["unit"].data,
+                         "sites": [site.data for site in attrs["sites"]], "body": "outlined",
+                         **({"schedule": schedule.data} if schedule is not None else {})})
+        return rows
     rows = []
-    for op in ir.entry_function(ir.parse(text, dialects=dialects)).body.block.ops:
+    for op in ir.entry_function(module).body.block.ops:
         if _name(op) == f"{DIALECT}.tile":
             rows.append({"form": "dispatch_tile", "sites": [], "unit": op.attributes["unit"].data,
                          "mapping": op.attributes["mapping"].data})
@@ -187,6 +218,56 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
 }}) {{merlin_iface.program = "forward",
      merlin_iface.units = {{{unit} = "probe"}}}} : () -> ()
 '''
+
+
+def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
+    """Draw a standard MLIR witness for an accepted signed INT8 form."""
+    from xdsl.dialects import builtin, func
+    from xdsl.ir import Block, Region
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface import structured
+    from merlin.compiler.placement import outlined
+
+    features = parse_form(form)
+    lead = (batch,) if "batched" in features else ()
+    lhs = builtin.TensorType(builtin.i8, (*lead, m, k))
+    rhs = builtin.TensorType(builtin.i8, (*lead, k, n))
+    bias_type = builtin.TensorType(builtin.i32, (n,))
+    inputs = [lhs] * (2 if "shared" in features else 1) + [rhs]
+    resident = [len(inputs) - 1]
+    if "bias" in features:
+        resident.append(len(inputs))
+        inputs.append(bias_type)
+    inner = Block(arg_types=inputs)
+    weight = inner.args[resident[0]]
+    outputs = []
+    for activation in inner.args[:resident[0]]:
+        result = structured.signed_dot(inner, activation, weight)
+        if "bias" in features:
+            result = structured.bias_add(inner, result, inner.args[-1])
+        if "relu" in features:
+            result = structured.relu(inner, result)
+        if "scale" in features:
+            result = structured.scaled_readout(inner, result, scale)
+        outputs.append(result)
+    inner.add_op(func.ReturnOp(*outputs))
+    result_types = [value.type for value in outputs]
+    host = func.FuncOp("forward", (inputs, result_types))
+    module = builtin.ModuleOp([host], {outlined.UNITS: builtin.DictionaryAttr({
+        design.name: builtin.StringAttr(design.sha256),
+    })})
+    attrs = {"unit": builtin.StringAttr(design.name), "mapping": builtin.StringAttr("matmul"),
+             "sites": builtin.ArrayAttr([builtin.StringAttr(form)]),
+             "resident": builtin.DenseArrayBase.from_list(builtin.i64, resident),
+             "resident_results": builtin.DenseArrayBase.from_list(builtin.i64, [])}
+    if "shared" in features:
+        attrs["retain"] = builtin.StringAttr("rhs")
+    call = outlined.insert(module, host.args, result_types, Region(inner), attrs)
+    host.body.block.add_ops([call, func.ReturnOp(*call.results)])
+    module.verify()
+    outlined.verify(module, [design])
+    return ir.print_generic(module)
 
 
 def draw_shape(rng: random.Random, form: str, max_dim: int) -> tuple[dict[str, int], dict[str, Any]]:

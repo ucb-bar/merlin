@@ -98,8 +98,13 @@ def emit_image_call(interface, receipt, destination, *, design):
     """Write a typed call to the compiled interface using a relative receipt path."""
     text = Path(interface).read_bytes()
     module = ir.parse(text.decode())
-    module.verify()
-    verify(module, [design])
+    from merlin.compiler.placement import outlined
+
+    if outlined.UNITS in module.attributes:
+        outlined.verify(module, [design])
+    else:
+        module.verify()
+        verify(module, [design])
     receipt = Path(receipt).resolve()
     image = load_image(receipt, design)
     if sha256_bytes(text) != image.record["input_sha256"]:

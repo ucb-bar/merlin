@@ -46,7 +46,7 @@ from string import Template
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
 from merlin.common.paths import env as config_env
-from merlin.oot.repository.manifest import IFACE, INPUTS, PREPARED
+from merlin.oot.repository.manifest import INPUTS, PLACED, PLACED_INPUTS, PREPARED
 
 __all__ = [
     "BoundInput",
@@ -229,7 +229,7 @@ class OotSpec:
     ``oot.git``) or a git repository, vendored pinned at ``base/<target>-mlir``. ``unit``
     names the hardware unit the SoC adds. ``input`` is what Merlin hands the compiler:
     ``merlin.prepared`` (the prepared program; the compiler places and lowers everything) or
-    ``merlin_iface`` (the program Merlin placed; the compiler lowers its dispatches and host ops).
+    ``merlin.placed`` (the program Merlin placed using standard MLIR functions and calls).
     """
 
     target: str
@@ -242,6 +242,7 @@ class OotSpec:
     accepts: tuple[str, ...] = ()
     author_lowering: bool = False
     host_compilation: str | None = None
+    outlined_dispatches: bool = False
 
 
 @dataclass(frozen=True)
@@ -365,8 +366,8 @@ class RunConfig:
             if self.oot.accepts:
                 from merlin.oot.repository.forms import parse_form
 
-                if self.oot.input != IFACE or len(set(self.oot.accepts)) != len(self.oot.accepts):
-                    raise ConfigError("oot.accepts must list distinct dispatch forms for merlin_iface")
+                if self.oot.input not in PLACED_INPUTS or len(set(self.oot.accepts)) != len(self.oot.accepts):
+                    raise ConfigError("oot.accepts must list distinct dispatch forms for placed MLIR")
                 try:
                     for form in self.oot.accepts:
                         if form == "dispatch_tile":
@@ -451,9 +452,12 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
     if type(author_lowering) is not bool:
         raise ConfigError("oot.author_lowering must be a boolean")
     host_compilation = data.get("host_compilation", "backend")
+    outlined_dispatches = data.get("outlined_dispatches", data.get("input") == PLACED)
+    if type(outlined_dispatches) is not bool or (outlined_dispatches and data.get("input") not in PLACED_INPUTS):
+        raise ConfigError("oot.outlined_dispatches requires interface input")
     if host_compilation not in ("backend", "merlin"):
         raise ConfigError("oot.host_compilation must be backend or merlin")
-    if host_compilation == "merlin" and (data["flavor"] != "xdsl" or data.get("input") != "merlin_iface"):
+    if host_compilation == "merlin" and (data["flavor"] != "xdsl" or data.get("input") not in PLACED_INPUTS):
         raise ConfigError("oot.host_compilation: merlin requires an xDSL interface compiler")
     return OotSpec(
         target=str(data["target"]),
@@ -466,6 +470,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         accepts=tuple(str(form) for form in data.get("accepts", ())),
         author_lowering=author_lowering,
         host_compilation=host_compilation,
+        outlined_dispatches=outlined_dispatches,
     )
 
 

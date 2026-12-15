@@ -65,7 +65,7 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import COMPILE_SCHEMA
 from merlin.oot.repository.driver import check_compile_record as _check_record
 from merlin.oot.repository.driver import run_command as _run
-from merlin.oot.repository.manifest import IFACE, Manifest, load
+from merlin.oot.repository.manifest import PLACED_INPUTS, Manifest, load
 from merlin.runtime.artifact import ABIS
 
 if TYPE_CHECKING:
@@ -195,6 +195,11 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
     rng = random.Random(seed)
     programs = []
     selected = None
+    outlined = getattr(manifest, "outlined_dispatches", False)
+    if outlined:
+        from merlin.contracts import load_design
+
+        selected = load_design(design_path(unit, design))
     if "dispatch_tile" in kinds:
         from merlin.contracts import load_design
 
@@ -221,8 +226,9 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             seeded = bool((i // (len(kinds) * len(tile_mappings))) % 2 and
                           any(s["role"] == "load_seed" for s in row["stages"]))
             shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
-            programs.append(Program(f"{kind}_{mapping}_{i}", tile_program(selected, mapping, seeded=seeded),
-                                    shape, kind, design=design))
+            programs.append(Program(f"{kind}_{mapping}_{i}",
+                                    tile_program(selected, mapping, seeded=seeded, outlined=outlined),
+                                    shape, kind, design=design, interface=outlined))
             continue
         if kind in families.FAMILIES:
             variants = profile["patterns"][kind] if profile else ()
@@ -233,9 +239,11 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             continue
         if forms.is_form(kind):
             shape, extra = forms.draw_shape(rng, kind, max_dim)
-            text = forms.program(kind, shape["m"], shape["k"], shape["n"], unit=unit, **extra)
+            dims = shape["m"], shape["k"], shape["n"]
+            text = (forms.placed_program(kind, *dims, design=selected, **extra) if outlined
+                    else forms.program(kind, *dims, unit=unit, **extra))
             programs.append(Program(f"{kind}_{i}_{'x'.join(str(v) for v in shape.values())}", text, shape, kind,
-                                    design=design))
+                                    design=design, interface=outlined))
             continue
         m, k, n = (rng.randint(1, max_dim) for _ in range(3))
         programs.append(Program(f"{kind}_{i}_{m}x{k}x{n}", PROGRAMS[kind](m, k, n), {"m": m, "k": k, "n": n},
@@ -344,7 +352,7 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     writable = (scratch,) if scratch is not None else ()
     error = _run(command, repo, values, timeout_s, _jail(deny, write=writable) if sandbox else None, env)
     error = error or _check_record(plan, out, through=through,
-                                   interface_text=source.read_text() if manifest.input == IFACE and not through else None,
+                                   interface_text=source.read_text() if manifest.input in PLACED_INPUTS and not through else None,
                                    timeout_s=timeout_s)
     if error:
         raise RuntimeError(error)

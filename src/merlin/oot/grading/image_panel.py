@@ -12,6 +12,8 @@ from pathlib import Path
 from merlin.api import load_bundle
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
+from merlin.compiler.frontend import ir
+from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
 from merlin.contracts.isa.policy import forbidden
@@ -186,7 +188,11 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
             with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
                 work = Path(scratch)
                 source = work / "input.mlir"
-                source.write_bytes(interface.read_bytes())
+                if manifest.outlined_dispatches:
+                    placed = outlined.adapt_tile_panel(ir.parse(interface.read_text()), design)
+                    source.write_text(ir.print_generic(placed))
+                else:
+                    source.write_bytes(interface.read_bytes())
                 settings = work / "context.json"
                 write_pretty_json(settings, context)
                 built = work / "build" / "compiled"
@@ -196,7 +202,9 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
                 copied = destination / "compiled"
                 shutil.copytree(built, copied, symlinks=True)
                 receipt = copied / "compile.json"
-                signature = emit_image_call(interface, receipt, destination / "linked.mlir", design=design)
+                pinned = destination / "input.mlir"
+                shutil.copyfile(source, pinned)
+                signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
                 image = load_image(receipt, design)
                 if len(image.code) % 4:
                     raise ValueError("an Atlas device image must contain complete 32-bit words")

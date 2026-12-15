@@ -1,6 +1,6 @@
 # Atlas native image compiler pilot
 
-Implement the xDSL conversions from the placed `merlin_iface` tile graph to
+Implement the xDSL conversions from the placed `merlin.placed` calls to private arithmetic functions to
 Atlas's tile and ISA dialects and emit a native `program.bin`. Use the published
 spec, encodings and numerics in $DESIGN. Derive code from the program's shapes,
 tile dependencies and numerical contract. Use one lowering for all captures.

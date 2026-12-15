@@ -326,14 +326,19 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         ua, ub = _unsigned(a, element), _unsigned(b, element)
         keep_a = ua <= ub if name == "arith.minui" else ua >= ub
         return np.where(keep_a, a, b).astype(_compute_dtype(element))
-    if name == "arith.shrsi":
-        # Arithmetic shift; an amount outside [0, width) is poison in the IR, so it is refused rather
+    if name in ("arith.shrsi", "arith.shrui", "arith.shli"):
+        # An amount outside [0, width) is poison in the IR, so it is refused rather
         # than given whatever value numpy's shift would produce.
         width = int(element[1:])
         a, s = fl(args[0]), fl(args[1]).astype(np.int64)
         if np.any((s < 0) | (s >= width)):
-            raise LinalgNumpyError(f"arith.shrsi by an amount outside [0, {width}) is poison")
-        return np.right_shift(a.astype(_compute_dtype(element)), s.astype(_compute_dtype(element)))
+            raise LinalgNumpyError(f"{name} by an amount outside [0, {width}) is poison")
+        dtype = _compute_dtype(element)
+        if name == "arith.shrui":
+            unsigned = _unsigned(a, element)
+            return np.right_shift(unsigned, s.astype(unsigned.dtype)).astype(dtype)
+        shift = np.left_shift if name == "arith.shli" else np.right_shift
+        return shift(a.astype(dtype), s.astype(dtype))
     if name == "arith.cmpi":
         return _CMPI[_predicate(op)](fl(args[0]), fl(args[1]))
     if name == "arith.cmpf":
@@ -369,6 +374,14 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         if source in {"i4", "i6"}:
             value = _unsigned(value, source)
         return value.view(target_dtype)
+    if name == "math.absi":
+        return np.abs(fl(args[0]).astype(_compute_dtype(element)))
+    if name == "math.ctlz":
+        value = _unsigned(args[0], element)
+        # frexp gives the exact bit length for a 32-bit word, including powers of two.
+        if int(element[1:]) <= 32:
+            return (int(element[1:]) - np.frexp(value)[1]).astype(_compute_dtype(element))
+        raise LinalgNumpyError(f"unsupported count-leading-zeros type {element}")
     if name.startswith("math."):
         x = fl(args[0])
         with np.errstate(all="ignore"):
@@ -380,6 +393,12 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
                 y = _erf(x)
             elif name == "math.tanh":
                 y = np.tanh(x)
+            elif name == "math.absf":
+                y = np.abs(x)
+            elif name == "math.copysign":
+                y = np.copysign(x, args[1])
+            elif name == "math.trunc":
+                y = np.trunc(x)
             elif name == "math.rsqrt":
                 y = 1.0 / np.sqrt(x)
             elif name == "math.sqrt":
@@ -1096,10 +1115,17 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     ``evaluate_bound`` can supply the semantics of a top-level operation bound to
     an explicit numerical contract. Returning ``None`` uses the standard interpreter.
     """
-    functions = [op for op in module.walk() if op.name == "func.func" and op.body.blocks]
-    if len(functions) != 1:
-        raise ReferenceError(f"expected one function with a body, found {len(functions)}")
-    block = functions[0].body.blocks[0]
+    from merlin.common.placed_ir import PLACEMENT
+
+    functions = [op for op in module.ops if op.name == "func.func" and op.body.blocks]
+    entries = [op for op in functions if PLACEMENT not in op.attributes]
+    if len(entries) != 1:
+        raise ReferenceError(f"expected one entry function with a body, found {len(entries)}")
+    placed = {op.sym_name.data: op for op in functions if PLACEMENT in op.attributes}
+    return _evaluate_block(entries[0].body.block, arguments, observe, substitute, evaluate_bound, placed)
+
+
+def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, placed):
     if len(arguments) != len(block.args):
         raise ReferenceError(f"the function takes {len(block.args)} arguments, {len(arguments)} were given")
     env: dict[int, Any] = {id(arg): value for arg, value in zip(block.args, arguments, strict=True)}
@@ -1111,6 +1137,9 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
             return [np.asarray(env[id(o)]) for o in op.operands]
         try:
             values = evaluate_bound(op, env) if evaluate_bound is not None else None
+            if values is None and op.name == "func.call" and (target := placed.get(op.callee.root_reference.data)):
+                args = [env[id(value)] for value in op.operands]
+                values = _evaluate_block(target.body.block, args, observe, None, evaluate_bound, {})
             if values is None:
                 values = evaluate_op(op, env)
         except ReferenceError as error:

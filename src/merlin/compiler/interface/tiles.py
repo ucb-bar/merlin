@@ -83,12 +83,13 @@ def reference_recipe(design, mapping):
     return {"schema": "merlin.oot.tile_recipe.v1", **identity, "precision_authorization": "raw_virtual_tile"}
 
 
-def verify_tile(op, design):
-    if ir.op_name(op) not in (SOURCE, TILE) or op.regions or op.successors or len(op.operands) not in (2, 3):
+def verify_tile(op, design, *, attributes=None):
+    if attributes is None and (ir.op_name(op) not in (SOURCE, TILE) or op.regions or op.successors):
         raise InterfaceError("a bound tile has two operands, an optional seed and no regions or successors")
-    if len(op.results) != 1:
-        raise InterfaceError("a bound tile has one result")
-    attrs = {k: getattr(op.attributes.get(k), "data", None) for k in PINS}
+    if len(op.operands) not in (2, 3) or len(op.results) != 1:
+        raise InterfaceError("a bound tile has two operands, an optional seed and one result")
+    metadata = op.attributes if attributes is None else attributes
+    attrs = {k: getattr(metadata.get(k), "data", None) for k in PINS}
     mapping = attrs["mapping"]
     if mapping not in design.software["mappings"] or attrs != _pins(design, mapping):
         raise InterfaceError("tile mapping, unit or contract digest differs from the selected design")
@@ -108,32 +109,43 @@ def tile_op(design, mapping, operands):
     return op
 
 
-def tile_program(design, mapping, *, seeded=False):
+def tile_program(design, mapping, *, seeded=False, outlined=False):
     from merlin.compiler.interface.materialize import stamp
 
     inputs, output = _types(design, mapping, seeded)
     block = Block(arg_types=inputs)
-    op = tile_op(design, mapping, block.args)
-    block.add_ops((op, func.ReturnOp(op.results[0])))
+    attributes = {key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()}
     module = builtin.ModuleOp([func.FuncOp("forward", (inputs, [output]), Region(block))])
-    stamp(module, "forward", {design.name: design.sha256})
+    if outlined:
+        from merlin.compiler.placement.outlined import UNITS, insert_tile, verify
+
+        module.attributes[UNITS] = builtin.DictionaryAttr({design.name: attributes["design_sha256"]})
+        op = insert_tile(module, design, mapping, block.args, output, attributes)
+    else:
+        op = tile_op(design, mapping, block.args)
+        stamp(module, "forward", {design.name: design.sha256})
+    block.add_ops((op, func.ReturnOp(op.results[0])))
     module.verify()
+    if outlined:
+        verify(module, [design])
     return ir.print_generic(module)
 
 
-def reuse_candidates(function, designs):
+def reuse_candidates(function, designs, *, placed=None):
     """Dataflow eligibility only. A physical backend still checks resource allocation and timing."""
     units = {d.name: d for d in designs}
     candidates = []
     last_weight, partials = {}, {}
     site = 0
+    if placed is None:
+        placed = {op: op.attributes for op in function.body.block.ops if ir.op_name(op) == TILE}
     for op in function.body.block.ops:
-        if ir.op_name(op) != TILE:
+        if op not in placed:
             # An unknown host operation or a different dispatch can clobber device state.
             last_weight.clear()
             partials.clear()
             continue
-        attrs = op.attributes
+        attrs = placed[op]
         unit, mapping = attrs["unit"].data, attrs["mapping"].data
         row = units[unit].software["mappings"][mapping]
         roles = {s["role"] for s in row["stages"]}
@@ -142,7 +154,7 @@ def reuse_candidates(function, designs):
         previous = last_weight.get(group)
         resident = (row["weight_slots"] and "load_weights" in roles) or "rhs" in row.get("retained_inputs", ())
         if (previous and previous[0] is weight and resident
-                and all(ir.op_name(use.operation) == TILE and use.index == 1 for use in weight.uses)):
+                and all(use.operation in placed and use.index == 1 for use in weight.uses)):
             candidates.append({"kind": "retain_weight", "producer": previous[1], "consumer": site,
                                "unit": unit, "mapping": mapping})
         if len(op.operands) == 3 and {"load_seed", "next_product"} <= roles:
@@ -156,13 +168,13 @@ def reuse_candidates(function, designs):
     return candidates
 
 
-def reuse_options(function, designs, program_key):
+def reuse_options(function, designs, program_key, *, placed=None):
     """Give each legal residency edge an identity tied to this exact program."""
     return [{"id": canonical_sha256([program_key, row]), **row}
-            for row in reuse_candidates(function, designs)]
+            for row in reuse_candidates(function, designs, placed=placed)]
 
 
-def select_reuse(module, options, selection):
+def select_reuse(module, options, selection, *, attribute=REUSE):
     """Record backend residency requests without changing the ordered tile computations."""
     from merlin.compiler.placement import PlacementError
 
@@ -172,7 +184,7 @@ def select_reuse(module, options, selection):
         raise PlacementError("tile reuse selection references unknown or duplicate candidates")
     rows = [ids[key] for key in selection]
     if rows:
-        module.attributes[REUSE] = builtin.ArrayAttr([
+        module.attributes[attribute] = builtin.ArrayAttr([
             builtin.DictionaryAttr({
                 key: builtin.IntegerAttr(value, 64) if type(value) is int else builtin.StringAttr(value)
                 for key, value in row.items()
@@ -182,14 +194,17 @@ def select_reuse(module, options, selection):
     return rows
 
 
-def verify_reuse(module, designs):
+def verify_reuse(module, designs, *, placed=None, attribute=REUSE):
     """Recheck every explicit request against the selected design and actual SSA edges."""
-    if REUSE not in module.attributes:
+    if attribute not in module.attributes:
         return
-    value = module.attributes[REUSE]
+    value = module.attributes[attribute]
     if not isinstance(value, builtin.ArrayAttr):
         raise InterfaceError("tile reuse requires an array of residency requests")
-    tiles = [op for op in ir.entry_function(module).body.block.ops if ir.op_name(op) == TILE]
+    entry = ir.entry_function(module)
+    if placed is None:
+        placed = {op: op.attributes for op in entry.body.block.ops if ir.op_name(op) == TILE}
+    tiles = list(placed)
     rows = []
     for row in value:
         if not isinstance(row, builtin.DictionaryAttr) or set(row.data) != set(REUSE_FIELDS):
@@ -206,7 +221,7 @@ def verify_reuse(module, designs):
                 or not 0 <= record["producer"] < record["consumer"] < len(tiles)):
             raise InterfaceError("invalid tile reuse kind or tile indices")
         for index in REUSE_INDICES:
-            attrs = tiles[record[index]].attributes
+            attrs = placed[tiles[record[index]]]
             if any(attrs[key].data != record[key] for key in ("unit", "mapping")):
                 raise InterfaceError("tile reuse request crosses units or mappings")
         rows.append(record)
@@ -214,7 +229,7 @@ def verify_reuse(module, designs):
     if len({row["id"] for row in rows}) != len(rows) or any(not is_sha256(row["id"]) for row in rows):
         raise InterfaceError("tile reuse requests need distinct candidate IDs")
     if designs is not None:
-        legal = reuse_candidates(ir.entry_function(module), designs)
+        legal = reuse_candidates(entry, designs, placed=placed)
         if any({key: row[key] for key in REUSE_FIELDS if key != "id"} not in legal for row in rows):
             raise InterfaceError("tile reuse request does not match a legal residency edge")
 

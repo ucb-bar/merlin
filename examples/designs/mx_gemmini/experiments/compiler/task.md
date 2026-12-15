@@ -1,6 +1,6 @@
 # MX-Gemmini profiled compiler pilot
 
-Implement the xDSL conversions from typed `merlin_iface` tiles through the
+Implement the xDSL conversions from typed `merlin.placed` calls through the
 generated tile and ISA dialects, then emit the RV64 entry implementing the
 declared C ABI. Use the mappings, format selectors and ordered numerical
 semantics in $DESIGN. Derive instructions from tile SSA and the target mapping.

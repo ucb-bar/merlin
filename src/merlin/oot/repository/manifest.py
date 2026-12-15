@@ -5,7 +5,7 @@
     {"schema": "merlin.oot",
      "target": "gemmini",
      "flavor": "xdsl",                       # or "cpp"
-     "input": "merlin_iface",             # what Merlin hands the compiler (or "merlin.prepared")
+     "input": "merlin.placed",            # what Merlin hands the compiler (or "merlin.prepared")
      "accepts": ["dispatch", "dispatch_bias_relu_scale"],  # dispatch forms (merlin.oot.repository.forms)
      "dialects": [                           # ordered from the input side down to the machine
        {"level": "tile", "name": "gemmini_tile", "path": "dialect/tile", "summary": "..."},
@@ -28,7 +28,7 @@ Optional fields:
   declared kernel library: ``kernels`` lists each kernel, no chain is required).
 - ``accepts``: what the compiler takes, and what the probe draws. For ``merlin.prepared``,
   program classes (:data:`merlin.oot.grading.probe.PROGRAMS`, default ``["matmul"]``); for
-  ``merlin_iface``, dispatch forms (:mod:`merlin.oot.repository.forms`, default ``["dispatch"]``),
+  placed MLIR, dispatch forms (:mod:`merlin.oot.repository.forms`, default ``["dispatch"]``),
   and ``merlin oot lower`` refuses a dispatch of any other form.
 - ``families``: the library schedule families the compiler uses
   (``lib/transformations/target/<family>``); ``merlin oot check --design`` checks the
@@ -37,6 +37,7 @@ Optional fields:
   interface-input compiler. The default ``"backend"`` accepts a complete native entry.
 - ``structured_dispatches``: an interface-input compiler accepts standard MLIR
   bodies for the verified window and scaled projection forms.
+- ``outlined_dispatches``: pass placed MLIR functions to the compiler.
 - ``extends``: inherit a base repository vendored at ``path`` (``base/<target>-mlir``),
   pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.repository.composition`.
 - ``units``: hardware units this repository adds (an SoC's accelerators).
@@ -64,11 +65,12 @@ SCHEMA = "merlin.oot"
 MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")
 # What Merlin can hand a compiler. "merlin.prepared" is the frontend's prepared linalg-on-tensors
-# (src/merlin/compiler/frontend); "merlin_iface" is the placed program (src/merlin/compiler/interface).
-PREPARED, IFACE = "merlin.prepared", "merlin_iface"
-INPUTS = (PREPARED, IFACE)
+# (src/merlin/compiler/frontend); "merlin.placed" adds private functions for device dispatches.
+PREPARED, IFACE, PLACED = "merlin.prepared", "merlin_iface", "merlin.placed"
+PLACED_INPUTS = (IFACE, PLACED)
+INPUTS = (PREPARED, *PLACED_INPUTS)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "dispatch_schedules", "structured_dispatches",
+        "families", "tile_mappings", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
         "extends", "units", "operations", "kernels", "summary",
         "target_pipeline", "host_compilation"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
@@ -149,6 +151,7 @@ class Manifest:
     dispatch_schedules: tuple[str, ...] = ()
     host_compilation: str = "backend"
     structured_dispatches: bool = False
+    outlined_dispatches: bool = False
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
     @property
@@ -251,14 +254,18 @@ def parse(raw: dict[str, Any]) -> Manifest:
         raise ManifestError("tile_mappings must contain distinct mapping names")
     schedules = raw.get("dispatch_schedules", [])
     if (not isinstance(schedules, list) or any(name != "direct_convolution" for name in schedules)
-            or len(schedules) > 1 or (schedules and source != IFACE)):
+            or len(schedules) > 1 or (schedules and source not in PLACED_INPUTS)):
         raise ManifestError("dispatch_schedules can declare direct_convolution for interface input")
     host_compilation = raw.get("host_compilation", "backend")
-    if host_compilation not in ("backend", "merlin") or (host_compilation == "merlin" and source != IFACE):
+    if host_compilation not in ("backend", "merlin") or (host_compilation == "merlin" and source not in PLACED_INPUTS):
         raise ManifestError("host_compilation must be backend, or merlin for interface input")
     structured = raw.get("structured_dispatches", False)
     if not isinstance(structured, bool) or (structured and source != IFACE):
         raise ManifestError("structured_dispatches can be enabled for interface input")
+    outlined = raw.get("outlined_dispatches", source == PLACED)
+    if (not isinstance(outlined, bool) or (outlined and (source not in PLACED_INPUTS or structured))
+            or source == PLACED and not outlined):
+        raise ManifestError("outlined_dispatches requires interface input and a single dispatch format")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
@@ -275,6 +282,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         dispatch_schedules=tuple(schedules),
         host_compilation=host_compilation,
         structured_dispatches=structured,
+        outlined_dispatches=outlined,
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
         operations=_operations(raw.get("operations", ()), need),
@@ -289,10 +297,10 @@ def parse(raw: dict[str, Any]) -> Manifest:
 def _accepts(items, source: str) -> tuple[str, ...]:
     """Program classes (prepared input) or dispatch forms (interface input); each must be known."""
     if items is None:
-        return ("dispatch",) if source == IFACE else ("matmul",)
+        return ("dispatch",) if source in PLACED_INPUTS else ("matmul",)
     if not isinstance(items, list) or not items or len(set(items)) != len(items):
         raise ManifestError("accepts is a non-empty list of distinct names")
-    if source == IFACE:
+    if source in PLACED_INPUTS:
         from merlin.oot.repository.forms import FormError, parse_form
 
         for name in items:

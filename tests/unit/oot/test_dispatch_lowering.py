@@ -2,6 +2,7 @@ import random
 from pathlib import Path
 
 import numpy as np
+import pytest
 from tests.assertions import raises
 
 from merlin.compiler.frontend import ir
@@ -13,7 +14,7 @@ from merlin.oot.grading import families
 from merlin.oot.grading.run import inputs_for, signature
 from merlin.oot.repository import hooks, manifest, scaffold
 from merlin.oot.repository.dispatch_checks import requirements, verify
-from merlin.oot.repository.forms import program
+from merlin.oot.repository.forms import forms_of, placed_program, program
 from merlin.verification import reference
 
 
@@ -37,27 +38,36 @@ def test_convolution_outline_removes_host_window_materialization():
         verify_interface(module)
 
 
-def test_structured_window_preserves_values_and_required_commands():
+@pytest.mark.parametrize("boundary", ["structured", "outlined"])
+def test_structured_window_preserves_values_and_required_commands(boundary):
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
     source = families.conv_program({"c": 16, "f": 19, "kernel": 3, "stride": 2, "h": 7, "w": 9})
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan",
             "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
     legacy = lower_prepared(prepared, [design], plan)
-    structured = lower_prepared(prepared, [design], plan, structured=True)
+    structured = lower_prepared(prepared, [design], plan, **{boundary: True})
     old_contracts, new_contracts = {}, {}
     assert requirements(legacy.text, contracts=old_contracts) == requirements(structured.text, contracts=new_contracts)
     assert old_contracts == new_contracts
-    raw = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=manifest.IFACE)
-    raw["dispatch_schedules"] = ["direct_convolution"]
-    refused, = hooks.refused_dispatches(manifest.parse(raw), structured.text)
-    assert refused["body"] == "structured"
-    raw["structured_dispatches"] = True
-    assert not hooks.refused_dispatches(manifest.parse(raw), structured.text)
-
     module = ir.parse(structured.text)
-    dispatch, = [op for op in module.walk() if ir.op_name(op) == "merlin_iface.dispatch"]
-    compute, = [op for op in dispatch.walk() if op.name == "linalg.generic"]
+    if boundary == "outlined":
+        from merlin.compiler.placement import outlined
+
+        assert "merlin_iface" not in structured.text
+        dispatch, = outlined.dispatches(module)
+        compute, = [op for op in dispatch.block.ops if op.name == "linalg.generic"]
+        verify_boundary = outlined.verify
+    else:
+        raw = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=manifest.IFACE)
+        raw["dispatch_schedules"] = ["direct_convolution"]
+        refused, = hooks.refused_dispatches(manifest.parse(raw), structured.text)
+        assert refused["body"] == "structured"
+        raw["structured_dispatches"] = True
+        assert not hooks.refused_dispatches(manifest.parse(raw), structured.text)
+        dispatch, = [op for op in module.walk() if ir.op_name(op) == "merlin_iface.dispatch"]
+        compute, = [op for op in dispatch.walk() if op.name == "linalg.generic"]
+        verify_boundary = verify_interface
     assert "merlin_iface.conv2d" not in structured.text and "tensor.concat" not in structured.text
     inputs = inputs_for(signature(source), 17, 0)
     for actual, expected in zip(reference.evaluate(module, inputs),
@@ -69,7 +79,20 @@ def test_structured_window_preserves_values_and_required_commands():
     image_map, weight_map, output_map = compute.indexing_maps
     compute.properties["indexing_maps"] = ArrayAttr([weight_map, image_map, output_map])
     with raises(InterfaceError, contains="window body disagrees"):
-        verify_interface(module)
+        verify_boundary(module)
+
+
+@pytest.mark.parametrize("form", ["dispatch", "dispatch_batched", "dispatch_shared_scale", "dispatch_bias_relu_scale"])
+def test_placed_probe_preserves_dispatch_form_and_reference(form):
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    original = program(form, 3, 4, 5, unit=design.name, batch=3, scale=0.5)
+    placed = placed_program(form, 3, 4, 5, design=design, batch=3, scale=0.5)
+    assert "merlin_iface" not in placed
+    assert forms_of(placed)[0]["form"] == form
+    inputs = inputs_for(signature(placed), 17, 0)
+    for actual, golden in zip(reference.evaluate(ir.parse(placed), inputs),
+                              reference.evaluate(ir.parse(original), inputs), strict=True):
+        np.testing.assert_array_equal(actual, golden)
 
 
 def test_checked_dispatch_abi_refuses_packed_input_dead_output_and_missing_command():

@@ -355,6 +355,7 @@ class Architect:
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
                 base=base, base_commit=pin, unit=o.unit, design=self.oot_design, input=o.input, accepts=o.accepts,
                 author_lowering=o.author_lowering, host_compilation=o.host_compilation,
+                outlined_dispatches=o.outlined_dispatches,
             )
             origin = f"merlin.oot scaffold ({o.flavor}, {o.input}, levels {', '.join(o.levels)})"
             if base is not None:

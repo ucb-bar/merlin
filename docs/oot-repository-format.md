@@ -78,6 +78,8 @@ The ATen suite runs each Python declaration and its saved PyTorch export on the 
 
 Set `"structured_dispatches": true` if the compiler can consume the standard MLIR bodies for direct convolution and scaled projections. The same form and schedule declarations apply. Check the body format on each dispatch because other forms still use the original bodies. The grader derives the required readout and residency evidence from the verified computation. [Structured dispatch bodies](lowering.md#standard-mlir-dispatch-bodies)
 
+Select `"input": "merlin.placed"` for private outlined functions and standard host calls. Keep the same `accepts` and `dispatch_schedules` declarations to describe what the target conversion supports.
+
 `compiler.compile` is an argv array with `{input}` and `{out}` placeholders. Optional placeholders are `{python}`, `{repo}`, and `{context}`. The context supplies admitted recipe data, knob values, and the available dispatch search. Every conversion advances one level in the declared chain. A compiler using the tile and ISA levels returns a receipt of this shape:
 
 ```json

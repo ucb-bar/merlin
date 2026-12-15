@@ -1,1 +1,1 @@
-"""Requantization and exact integer readout lowering."""
+"""Numerical contractions and readouts lowered to executable MLIR."""

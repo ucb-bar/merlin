@@ -11,32 +11,47 @@ from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, op_name
 from merlin.compiler.interface import verify as verify_interface
 from merlin.compiler.interface import structured
 from merlin.compiler.interface.window import decode
+from merlin.compiler.placement import outlined
 
 
 def requirements(text, *, dialects=(), contracts=None):
     """Index dispatches in entry-block order, including ordinary and bound dispatches."""
     module = ir.parse(text, dialects=dialects)
-    dispatches = [op for op in ir.entry_function(module).body.block.ops
-                  if op_name(op) in (DISPATCH, "merlin_iface.tile")]
+    placed = {}
+    if outlined.UNITS in module.attributes:
+        outlined.verify(module)
+        placed = {row.call: row for row in outlined.dispatches(module)}
+        dispatches = list(placed)
+    else:
+        dispatches = [op for op in ir.entry_function(module).body.block.ops
+                      if op_name(op) in (DISPATCH, "merlin_iface.tile")]
+        if dispatches:
+            verify_interface(module)
     found = {}
-    if dispatches:
-        verify_interface(module)
     for index, dispatch in enumerate(dispatches):
-        if op_name(dispatch) != DISPATCH:
+        definition = placed.get(dispatch)
+        if definition is None and op_name(dispatch) != DISPATCH:
             continue
-        body = dispatch.regions[0].block
-        standard = "body" in dispatch.attributes
+        body = definition.block if definition is not None else dispatch.regions[0].block
+        attrs = definition.attributes if definition is not None else dispatch.attributes
+        if getattr(attrs.get("kind"), "data", None) == "tile":
+            continue
+        standard = definition is not None or "body" in attrs
         commits = [op for op in body.ops if op_name(op) == COMMIT]
-        retained = "retain" in dispatch.attributes
-        schedule = dispatch.attributes.get("schedule")
-        products = structured.projections(dispatch) if standard and schedule is None else []
-        scaled = bool(products) or any("scale" in op.attributes for op in commits)
+        retained = "retain" in attrs
+        schedule = attrs.get("schedule")
+        products = []
+        if schedule is None and standard:
+            products = definition.projections() if definition is not None else structured.projections(dispatch)
+        scaled_window = standard and schedule is not None and len(dispatch.operands) == 3
+        scaled = (scaled_window or any(product.scale is not None for product in products)
+                  or any("scale" in op.attributes for op in commits))
         if not (schedule or scaled or retained):
             continue
         conv = None
         if schedule:
             if standard:
-                conv = structured.window(dispatch)
+                conv = structured.window(dispatch, block=body, attributes=attrs)
             elif op_name(body.first_op) == CONV2D:
                 conv = decode(body.first_op, dispatch.operands)
             else:
@@ -46,7 +61,9 @@ def requirements(text, *, dialects=(), contracts=None):
         if conv:
             operands = (conv.image, conv.weights, *dispatch.operands[2:])
         elif len(products) == 1:
-            operands = tuple(dispatch.operands[i] for i in products[0].operands)
+            product = products[0]
+            indices = product.operands if product.bias is None else (*product.operands, product.bias)
+            operands = tuple(dispatch.operands[i] for i in indices)
         else:
             operands = dispatch.operands
         layouts = (None,) * len(operands)
@@ -58,7 +75,7 @@ def requirements(text, *, dialects=(), contracts=None):
         outputs = [(value.type, result_axes, None) for value in dispatch.results]
         found[index] = (inputs, outputs, schedule.data if schedule else None, scaled, retained)
         if contracts is not None:
-            held = dispatch.attributes.get("retain")
+            held = attrs.get("retain")
             retained_port = None
             if held is not None:
                 slot = int(held.data == "rhs")
@@ -69,13 +86,13 @@ def requirements(text, *, dialects=(), contracts=None):
                     retained_port = first.operands[slot].index
             readouts = [{"scale": product.scale, "relu": product.relu} for product in products]
             if standard and conv:
-                readouts = [{"scale": None, "relu": False}]
+                readouts = [{"scale": 1.0 if scaled_window else None, "relu": False}]
             elif not standard:
                 readouts = [{"scale": op.attributes["scale"].value.data if "scale" in op.attributes else None,
                              "relu": any(step.data == "relu" for step in op.attributes["epilogue"])}
                             for op in commits]
             contracts[index] = {
-                "mapping": dispatch.attributes["mapping"].data,
+                "mapping": attrs["mapping"].data,
                 "window": asdict(conv.window) if conv else None,
                 "retained_port": retained_port,
                 "readouts": readouts,

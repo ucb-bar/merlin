@@ -50,7 +50,7 @@ from typing import Any
 
 from merlin.common.digest import canonical_sha256
 from merlin.common.text import identifier
-from merlin.oot.repository.manifest import IFACE, Manifest
+from merlin.oot.repository.manifest import PLACED, PLACED_INPUTS, Manifest
 
 PLAN = "global-opt/plan.json"
 SCHEMES = "global-opt/quantization/schemes.json"
@@ -222,14 +222,14 @@ def staged_pass_names(hooks: Hooks, through: str | None = None) -> list[str]:
 def _plan(hooks: Hooks) -> None:
     path = hooks.root / PLAN
     raw = _read(path, hooks, "plan")
-    if hooks.manifest.input != IFACE:
+    if hooks.manifest.input not in PLACED_INPUTS:
         if path.is_file():
-            hooks.warnings.append(("plan", f"{PLAN} is unused: Merlin lowers to {IFACE} only for repositories "
+            hooks.warnings.append(("plan", f"{PLAN} is unused: Merlin lowers to {PLACED} only for repositories "
                                            "that take it"))
         return
     if raw is None:
         if not path.is_file():
-            hooks.problems.append(("plan", f"{PLAN} is missing: an {IFACE} repository states the plan Merlin "
+            hooks.problems.append(("plan", f"{PLAN} is missing: an {PLACED} repository states the plan Merlin "
                                            "lowers with"))
         return
     from merlin.compiler.pipeline import PlanError, load_plan
@@ -517,10 +517,12 @@ def refused_forms(manifest: Manifest, rows) -> list[dict[str, Any]]:
 
 
 def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
+    body = row.get("body")
     return row["form"] in manifest.accepts and (
         row["form"] != "dispatch_tile" or row["mapping"] in manifest.tile_mappings
     ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules) and (
-        "body" not in row or (row["body"] == "structured" and manifest.structured_dispatches)
+        body == "outlined" if manifest.outlined_dispatches else
+        body is None or (body == "structured" and manifest.structured_dispatches)
     )
 
 
@@ -597,8 +599,8 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     from merlin.oot.repository.manifest import load as load_manifest
 
     manifest = load_manifest(repo)
-    if manifest.input != IFACE:
-        raise HookRefusal([f"{repo} takes {manifest.input}; merlin oot lower produces {IFACE}"])
+    if manifest.input not in PLACED_INPUTS:
+        raise HookRefusal([f"{repo} takes {manifest.input}; merlin oot lower produces {PLACED}"])
     hooks = load(repo, manifest)
     if hooks.problems:
         raise HookRefusal([f"{code}: {message}" for code, message in hooks.problems])
@@ -610,6 +612,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
                              tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,
                              structured=manifest.structured_dispatches,
+                             outlined=manifest.outlined_dispatches,
                              supports_region=lambda region: supports_region(manifest, region))
     write(lowered, out, hooks.plan)
     from merlin.contracts import load_design, write_design

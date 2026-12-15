@@ -426,7 +426,7 @@ def _check_interface(design, bundle, case, goldens):
     bundle = replace(bundle, programs=(model,))
     plan = {"schema": "merlin.plan", "placement": {"units": [design.name]}}
     elements = frozenset(case.get("elements", ()))
-    result, = lower(bundle, [design], plan, check_level="final", elements=elements)
+    result, = lower(bundle, [design], plan, check_level="final", elements=elements, outlined=True)
     placement = _placement(result.record["interface"])
     if placement != case["placement"]:
         raise ValueError(f"expected {case['placement']} placement; obtained {placement}")

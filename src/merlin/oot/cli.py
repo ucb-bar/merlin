@@ -181,7 +181,8 @@ def _prove_raw_tile(args) -> int:
     receipt = None
     try:
         repo = _repo(args)
-        target = load(repo).target
+        manifest = load(repo)
+        target = manifest.target
         view = args.design or designs.directory(target)
         if view is None:
             raise ValueError(f"no design found for {target}")
@@ -207,7 +208,7 @@ def _prove_raw_tile(args) -> int:
             out = args.out.resolve()
             out.mkdir(parents=True, exist_ok=False)
         source = out / "interface.mlir"
-        expected = tile_program(design, "matmul")
+        expected = tile_program(design, "matmul", outlined=manifest.outlined_dispatches)
         source.write_text(expected)
         build = out / "compile"
         scratch = TemporaryDirectory(prefix="merlin-raw-tile-") if args.sandbox else nullcontext(str(out))
@@ -880,7 +881,7 @@ def _new(args) -> int:
             args.dest, target=args.target, flavor=args.flavor, levels=levels,
             base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
             input=args.input, specir_source=args.specir_source,
-            author_lowering=args.author_lowering,
+            author_lowering=args.author_lowering, outlined_dispatches=args.outlined_dispatches,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -966,7 +967,7 @@ def register(commands) -> None:
     check.add_argument("--design", type=Path,
                        help="check the manifest's families against this design (default: $MERLIN_OOT_DESIGN)")
     check.set_defaults(func=_check)
-    lo = commands.add_parser("lower", help="lower a bundle to merlin_iface on a repository's terms, and admit it")
+    lo = commands.add_parser("lower", help="lower and admit a bundle in the repository's placed input format")
     lo.add_argument("repo", type=Path, nargs="?")
     lo.add_argument("--bundle", type=Path, required=True, help="an m2m.bundle directory")
     lo.add_argument("--design", type=Path, action="append",
@@ -1218,7 +1219,7 @@ def register(commands) -> None:
     comp.add_argument("--lake", default="lake")
     comp.set_defaults(func=_compile)
     validate = commands.add_parser("validate-translation", help="check a raw Gemmini tile compilation through RV64")
-    validate.add_argument("input", type=Path, help="the original merlin_iface program")
+    validate.add_argument("input", type=Path, help="the original placed MLIR program")
     for option in ("design", "facts", "commands", "build", "out", "lean-project"):
         validate.add_argument(f"--{option}", required=True, type=Path)
     validate.add_argument("--lake", default="lake")
@@ -1245,6 +1246,7 @@ def register(commands) -> None:
     new.add_argument("--specir-source", type=Path, help="trusted SpecIR checkout used to assemble --design")
     new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
     new.add_argument("--author-lowering", action="store_true", help="leave every target conversion for the author")
+    new.add_argument("--outlined-dispatches", action="store_true", help="accept placed standard MLIR functions")
     new.set_defaults(func=_new)
     export = commands.add_parser("export", help="clone a run's compiler history (every round and version)")
     export.add_argument("run_dir", type=Path, help="an agent run directory, or a git directory")

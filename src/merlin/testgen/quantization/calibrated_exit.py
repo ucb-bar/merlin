@@ -10,7 +10,8 @@ from merlin.api import prepare
 from merlin.common.digest import canonical_sha256, sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.materialize import outline, stamp
+from merlin.compiler.interface.materialize import outline
+from merlin.compiler.placement.outlined import stamp, verify
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 
@@ -123,9 +124,10 @@ def _export_kernel(inputs, multiplier, bounds, expected, design, mapping, direct
                and r["parameters"].get("bias_argument") == 2 and r["parameters"].get("scale") == multiplier]
     _require(len(matched) == 1, "no unique returned dispatch with the captured bias, multiplier and ReLU")
     region, = matched
-    outline(function, [(design.name, region, region["original_sites"])], {0: "input", 1: "buffer", 2: "buffer"})
-    stamp(module, function.sym_name.data, {design.name: design.sha256})
-    module.verify()
+    outline(function, [(design.name, region, region["original_sites"])], {0: "input", 1: "buffer", 2: "buffer"},
+            module=module)
+    stamp(module, {design.name: design.sha256})
+    verify(module, [design])
     device, = reference.evaluate(module, inputs)
     _exact(device, expected, "outlined interface result")
 

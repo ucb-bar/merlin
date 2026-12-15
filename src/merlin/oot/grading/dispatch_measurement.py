@@ -14,13 +14,14 @@ from xdsl.ir import BlockArgument
 from merlin.api import load_bundle
 from merlin.common import cache
 from merlin.common.digest import canonical_sha256, sha256_file, sha256_text
+from merlin.common.placed_ir import UNITS
 from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.oot.grading import rtlchecks, run
 from merlin.oot.grading.input import design_path
 from merlin.oot.grading.probe import Program, _run
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import IFACE, load
+from merlin.oot.repository.manifest import PLACED_INPUTS, load
 from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 from merlin.verification.numerical import load_program
 
@@ -83,8 +84,8 @@ def measure(request):
     captured = load_program(admitted.path, request["program"], io_only=True)
     layouts = [WeightLayout.from_record(row) for row in request["normalized"]["weight_layouts"]]
     arrays = bind_layouts(layouts, captured.arguments)
-    source = Path(request["interface"] if manifest.input == IFACE else request["prepared"])
-    hash_key = "interface_sha256" if manifest.input == IFACE else "prepared_sha256"
+    source = Path(request["interface"] if manifest.input in PLACED_INPUTS else request["prepared"])
+    hash_key = "interface_sha256" if manifest.input in PLACED_INPUTS else "prepared_sha256"
     source_hash = request[hash_key]
     if sha256_file(source) != source_hash:
         raise ValueError("trial input differs from the pinned interface or prepared source")
@@ -115,7 +116,7 @@ def measure(request):
             repo,
             manifest.compile,
             resolve(repo),
-            Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input == IFACE,
+            Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input in PLACED_INPUTS,
                     exact_float=True, warmup=choice.engine.fidelity == "cycle-approx"),
             0,
             0,
@@ -145,17 +146,18 @@ def measure(request):
                 checked_modes.add("retain")
             if row["scaled"]:
                 checked_modes.add("scale")
-        if ((manifest.input != IFACE or request.get("tile_reuse") or not requested_modes <= checked_modes)
+        if ((manifest.input not in PLACED_INPUTS or request.get("tile_reuse") or not requested_modes <= checked_modes)
                 and record.get("dispatch_trial_sha256") != request["trial_sha256"]):
             raise ValueError("driver did not acknowledge the requested selection in compile.json")
         trace = {}
         if request.get("trace_weights"):
             from merlin.contracts import load_design
 
-            if manifest.target != "gemmini" or manifest.input != IFACE:
+            if manifest.target != "gemmini" or manifest.input not in PLACED_INPUTS:
                 raise ValueError("weight-load tracing requires a placed Gemmini interface")
             design = load_design(design_path(manifest.target))
-            if design.sha256 != module.attributes["merlin_iface.units"].data[manifest.target].data:
+            units = module.attributes.get(UNITS, module.attributes.get("merlin_iface.units"))
+            if design.sha256 != units.data[manifest.target].data:
                 raise ValueError("trace ISA differs from the placed design")
             instruction = next(row for row in design.isa["instructions"] if row["id"] == "MVIN2")
             params = run.signature(text)

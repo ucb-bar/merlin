@@ -1,11 +1,11 @@
-"""Lower a bundle to merlin_iface under a plan the agent writes (``merlin lower``)."""
+"""Lower a bundle under a plan the agent writes (``merlin lower``)."""
 
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 
 TOOLS = (
     ToolSpec(
         name="lower",
-        summary="Lower a model2MLIR bundle to merlin_iface for a design, steered by a merlin.plan plan.",
+        summary="Lower a model2MLIR bundle to placed MLIR for a design, steered by a merlin.plan plan.",
         transport=Transport.BROKER,
         module="merlin.compiler.pipeline.cli",
         actions=(
@@ -21,6 +21,7 @@ TOOLS = (
                     Param("out", "out", "output directory", required=True),
                     Param("check", "str", "final (default), each (also after every transform) or none"),
                     Param("stages", "bool", "also write normalized.mlir and transformed.mlir"),
+                    Param("outlined_dispatches", "bool", "use standard placed functions and calls"),
                 ),
             ),
         ),

@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import prod
 
-from xdsl.dialects import arith, tensor
-from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, DictionaryAttr, IntegerAttr, TensorType, i8, i32, i64
+from xdsl.dialects import arith, math, tensor
+from xdsl.dialects.builtin import (
+    AffineMapAttr, ArrayAttr, DictionaryAttr, FloatAttr, IntegerAttr, StringAttr, TensorType, f32, i8, i32, i64,
+)
 from xdsl.dialects.linalg.attrs import IteratorTypeAttr
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Block, Region
@@ -20,8 +22,9 @@ from merlin.compiler.interface.window import attributes, decode_geometry
 @dataclass(frozen=True)
 class Product:
     operands: tuple[int, int]
-    scale: float
+    scale: float | None
     relu: bool
+    bias: int | None = None
 
 
 def _zero(block, shape, element):
@@ -29,6 +32,33 @@ def _zero(block, shape, element):
     splat = tensor.SplatOp(zero.result, [], TensorType(element, shape))
     block.add_ops([zero, splat])
     return splat.result
+
+
+def signed_dot(block, lhs, rhs):
+    """Build a rank-two or batched signed dot."""
+    shape = lhs.type.get_shape()
+    d = AffineExpr.dimension
+    m, n, k = (d(i) for i in range(len(shape) - 2, len(shape) + 1))
+    batch = (d(0),) if len(shape) == 3 else ()
+    init = _zero(block, (*shape[:-1], rhs.type.get_shape()[-1]), i32)
+    return _signed_reduction(block, lhs, rhs, init, [(*batch, m, k), (*batch, k, n), (*batch, m, n)],
+                             parallel=len(shape), reduction=1)
+
+
+def _signed_reduction(block, lhs, rhs, init, maps, *, parallel, reduction):
+    body = Block(arg_types=[i8, i8, i32])
+    lhs_i32, rhs_i32 = (arith.ExtSIOp(arg, i32) for arg in body.args[:2])
+    product = arith.MuliOp(lhs_i32, rhs_i32)
+    added = arith.AddiOp(product, body.args[2])
+    body.add_ops([lhs_i32, rhs_i32, product, added, YieldOp(added.result)])
+    compute = GenericOp(
+        [lhs, rhs], [init], Region(body),
+        [AffineMapAttr(AffineMap(parallel + reduction, 0, tuple(indices))) for indices in maps],
+        [IteratorTypeAttr.parallel()] * parallel + [IteratorTypeAttr.reduction()] * reduction,
+        [init.type],
+    )
+    block.add_op(compute)
+    return compute.results[0]
 
 
 def _collapse(block, value, groups):
@@ -44,7 +74,7 @@ def _collapse(block, value, groups):
 
 def _window(block, conv):
     """Build a signed window reduction over the source tensors, with spatial padding."""
-    image, weight = block.args
+    image, weight, *bias = block.args
     batch, height, width, channels = conv.window.input_shape
     kh, kw = conv.window.kernel
     oh, ow = conv.window.output_spatial
@@ -88,20 +118,80 @@ def _window(block, conv):
         weight_map,
         output_dims,
     ]
-    body = Block(arg_types=[i8, i8, i32])
-    lhs, rhs = (arith.ExtSIOp(arg, i32) for arg in body.args[:2])
-    product = arith.MuliOp(lhs, rhs)
-    added = arith.AddiOp(product, body.args[2])
-    body.add_ops([lhs, rhs, product, added, YieldOp(added.result)])
-    compute = GenericOp(
-        [image, weight], [init], Region(body),
-        [AffineMapAttr(AffineMap(7, 0, tuple(indices))) for indices in maps],
-        [IteratorTypeAttr.parallel()] * 4 + [IteratorTypeAttr.reduction()] * 3,
-        [init.type],
-    )
-    block.add_op(compute)
+    compute = _signed_reduction(block, image, weight, init, maps, parallel=4, reduction=3)
     groups = ((0,), (1, 2, 3)) if conv.transpose_output else ((0, 1, 2), (3,))
-    return _collapse(block, compute.results[0], groups)
+    result = _collapse(block, compute, groups)
+    if bias:
+        return _narrow_window(block, result, bias[0])
+    return result
+
+
+def _narrow_window(block, result, bias):
+    """Add per-filter bias, clamp and narrow to signed INT8."""
+    result = bias_add(block, result, bias)
+
+    def compute(body):
+        acc, _ = body.args
+        lower = arith.ConstantOp.from_int_and_width(-128, i32)
+        upper = arith.ConstantOp.from_int_and_width(127, i32)
+        bounded_below = arith.MaxSIOp(acc, lower)
+        bounded = arith.MinSIOp(bounded_below, upper)
+        narrow = arith.TruncIOp(bounded, i8)
+        body.add_ops([lower, upper, bounded_below, bounded, narrow, YieldOp(narrow.result)])
+
+    return _tensor_map(block, [result], i8, compute)
+
+
+def bias_add(block, result, bias):
+    def compute(body):
+        acc, shift, _ = body.args
+        summed = arith.AddiOp(acc, shift)
+        body.add_ops([summed, YieldOp(summed.result)])
+
+    rank = len(result.type.get_shape())
+    channel = AffineMap(rank, 0, (AffineExpr.dimension(rank - 1),))
+    return _tensor_map(block, [result, bias], i32, compute, input_maps=[AffineMap.identity(rank), channel])
+
+
+def relu(block, result):
+    def compute(body):
+        acc, _ = body.args
+        zero = arith.ConstantOp.from_int_and_width(0, i32)
+        maximum = arith.MaxSIOp(acc, zero)
+        body.add_ops([zero, maximum, YieldOp(maximum.result)])
+
+    return _tensor_map(block, [result], i32, compute)
+
+
+def scaled_readout(block, result, scale):
+    def compute(body):
+        acc, _ = body.args
+        gain, lower, upper = (arith.ConstantOp(FloatAttr(value, f32)) for value in (scale, -128.0, 127.0))
+        converted = arith.SIToFPOp(acc, f32)
+        scaled = arith.MulfOp(converted, gain)
+        rounded = math.RoundEvenOp(scaled.result)
+        bounded_below = arith.MaximumfOp(rounded.result, lower)
+        bounded = arith.MinimumfOp(bounded_below, upper)
+        byte = arith.FPToSIOp(bounded, i8)
+        body.add_ops([gain, lower, upper, converted, scaled, rounded, bounded_below, bounded, byte, YieldOp(byte.result)])
+
+    return _tensor_map(block, [result], i8, compute)
+
+
+def _tensor_map(block, inputs, element, scalar_body, *, input_maps=None):
+    shape = inputs[0].type.get_shape()
+    rank = len(shape)
+    identity = AffineMap.identity(rank)
+    output = tensor.EmptyOp([], TensorType(element, shape))
+    body = Block(arg_types=[*(value.type.element_type for value in inputs), element])
+    scalar_body(body)
+    compute = GenericOp(
+        inputs, [output.tensor], Region(body),
+        [AffineMapAttr(indexing) for indexing in (*(input_maps or [identity]), identity)],
+        [IteratorTypeAttr.parallel()] * rank, [output.tensor.type],
+    )
+    block.add_ops([output, compute])
+    return compute.results[0]
 
 
 def window_body(block, conv, end):
@@ -110,13 +200,20 @@ def window_body(block, conv, end):
     return DictionaryAttr(attributes(conv))
 
 
-def window(dispatch):
+def window(dispatch, *, block=None, attributes=None):
     """Validate that the window contract agrees with the structured computation."""
-    geometry = dispatch.attributes.get("window")
-    if not isinstance(geometry, DictionaryAttr) or len(dispatch.operands) != 2 or len(dispatch.results) != 1:
+    attrs = dispatch.attributes if attributes is None else attributes
+    geometry = attrs.get("window")
+    if not isinstance(geometry, DictionaryAttr) or len(dispatch.operands) not in (2, 3) or len(dispatch.results) != 1:
         raise ValueError("structured convolution requires window metadata, image, weights and one result")
-    conv = decode_geometry(geometry.data, dispatch.operands, dispatch.results[0])
-    block = dispatch.regions[0].block
+    result_type = dispatch.results[0].type
+    if len(dispatch.operands) == 3:
+        if (not isinstance(result_type, TensorType) or result_type.element_type != i8 or
+                geometry.data.get("output_layout") != StringAttr("positions_filters")):
+            raise ValueError("a biased window must return signed bytes in positions-by-filters order")
+        result_type = TensorType(i32, result_type.get_shape())
+    conv = decode_geometry(geometry.data, dispatch.operands, result_type)
+    block = dispatch.regions[0].block if block is None else block
     expected = Block(arg_types=block.arg_types)
     value = _window(expected, conv)
     terminator = block.last_op.clone({block.last_op.operands[0]: value})
@@ -127,35 +224,43 @@ def window(dispatch):
     return conv
 
 
-def projections(dispatch):
+def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
     """Recover the operand roles and exact device readout from the standard SSA body."""
     from merlin.compiler.interface import _check_matmul_signature
 
-    block = dispatch.regions[0].block
+    block = dispatch.regions[0].block if block is None else block
+    attrs = dispatch.attributes if attributes is None else attributes
     by_output = {}
+    outputs = tuple(block.last_op.operands)
     for root in block.ops:
         if not ir.integer_contraction(root):
             continue
         _check_matmul_signature(root.inputs, root.results)
         if any(value.owner is not block for value in root.inputs):
             raise ValueError("structured projection requires external contraction operands")
-        relu = _accumulator_consumer(root, block, bias=False)
-        try:
-            members, scale, _ = _scaled_exit(relu if relu is not None else root, 8)
-        except _CutRefused as exc:
-            raise ValueError("structured projection requires an exact scaled readout") from exc
-        if relu is not None and scale < 0:
+        bias = _accumulator_consumer(root, block, bias=True) if not scaled_only else None
+        start = bias if bias is not None else root
+        relu = _accumulator_consumer(start, block, bias=False)
+        output = start.results[0]
+        scale = None
+        if scaled_only or output not in outputs:
+            try:
+                members, scale, _ = _scaled_exit(relu if relu is not None else start, 8)
+            except _CutRefused as exc:
+                raise ValueError("structured projection requires an exact scaled readout") from exc
+            output = members[-1].results[0]
+        if relu is not None and (scale is None or scale < 0):
             raise ValueError("negative scaling cannot commute with the device ReLU")
-        output = members[-1].results[0]
-        if output.type != TensorType(i8, root.results[0].type.get_shape()):
-            raise ValueError("structured projection readout must preserve the contraction shape")
+        element = i32 if scale is None else i8
+        if output.type != TensorType(element, root.results[0].type.get_shape()):
+            raise ValueError("structured projection result must preserve the contraction shape")
         lhs, rhs = root.inputs
-        by_output[output] = Product((lhs.index, rhs.index), scale, relu is not None)
-    outputs = tuple(block.last_op.operands)
+        by_output[output] = Product((lhs.index, rhs.index), scale, relu is not None,
+                                    bias.inputs[1].index if bias is not None else None)
     if not outputs or len(outputs) != len(by_output) or set(outputs) != by_output.keys():
         raise ValueError("structured projection must yield every contraction exactly once")
     products = [by_output[value] for value in outputs]
-    retain = dispatch.attributes.get("retain")
+    retain = attrs.get("retain")
     if retain is not None:
         if getattr(retain, "data", None) not in ("lhs", "rhs") or len(products) < 2:
             raise ValueError("retention requires multiple products and a shared operand role")
@@ -167,12 +272,13 @@ def projections(dispatch):
     return products
 
 
-def check_mapping(dispatch, products, design):
+def check_mapping(dispatch, products, design, *, attributes=None):
     from merlin.compiler.interface import InterfaceError
     from merlin.contracts.numerics.arithmetic import bounded_signed_dot
     from merlin.contracts.numerics.readout import SCALED
 
-    mapping = dispatch.attributes["mapping"].data
+    attrs = dispatch.attributes if attributes is None else attributes
+    mapping = attrs["mapping"].data
     if design is None or mapping not in design.software["mappings"]:
         raise InterfaceError("structured projection requires a declared mapping")
     bindings = design.software["readout_bindings"].get(mapping, {})
@@ -184,14 +290,16 @@ def check_mapping(dispatch, products, design):
         lengths.add(lhs[-1])
     if not all(bounded_signed_dot(design, mapping, k) for k in lengths):
         raise InterfaceError("structured projection requires a bounded signed-dot mapping")
-    relu = any(product.relu for product in products)
-    if not any(
-        design.numerics["readouts"][name]["steps"] == SCALED
-        and (not relu or "relu_after_narrow" in binding)
-        for name, binding in bindings.items()
-    ):
-        raise InterfaceError("structured projection requires a matching declared scaled readout")
-    if retain := dispatch.attributes.get("retain"):
+    for scaled, relu in {(product.scale is not None, product.relu) for product in products}:
+        if not any(
+            design.numerics["readouts"][name]["steps"] == (SCALED if scaled else [])
+            and (not relu or "relu_after_narrow" in binding)
+            for name, binding in bindings.items()
+        ):
+            raise InterfaceError("structured projection requires a matching declared readout")
+    if any(product.bias is not None for product in products) and not any("bias_preload" in row for row in bindings.values()):
+        raise InterfaceError("structured projection requires a declared bias preload")
+    if retain := attrs.get("retain"):
         spec = design.software["mappings"][mapping]
         if retain.data not in spec["retained_inputs"]:
             raise InterfaceError("structured projection requires a declared retained operand")

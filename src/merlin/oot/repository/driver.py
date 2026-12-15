@@ -17,7 +17,7 @@ from xdsl.utils.exceptions import ParseError
 from merlin.common import cpu_pool
 from merlin.compiler.frontend import ir
 from merlin.infra.toolchains import ToolNotFound
-from merlin.oot.repository.manifest import IFACE, MANIFEST, OUTPUT, load
+from merlin.oot.repository.manifest import PLACED_INPUTS, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
@@ -46,7 +46,7 @@ def _compile_env(repo, values, env):
     if not design or "input" not in values or "context" in values:
         yield environment
         return
-    if (repo / MANIFEST).exists() and load(repo).input == IFACE:
+    if (repo / MANIFEST).exists() and load(repo).input in PLACED_INPUTS:
         yield environment
         return
     from merlin.compiler.discovery import discover

@@ -3,7 +3,7 @@
     bundle = load_bundle("out/models/tiny_llama/int8/bundle")  # an m2m.bundle directory
     programs = prepare(bundle)                     # admitted, checked and prepared programs
     normalized = normalize(bundle)                 # the exact rewrites every program receives
-    lowered = lower(bundle, [load_design(spec)])   # merlin_iface per program (docs/lowering.md)
+    lowered = lower(bundle, [load_design(spec)])   # placed MLIR per program (docs/lowering.md)
     report = verify(bundle)                        # independent numerical checks
     inspect(bundle, verify=True)                   # out/models/<workload>/<format>/inspect/REPORT.md
 
@@ -56,14 +56,17 @@ def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:
 
 
 def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, check: str = "final",
-          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None, structured=False) -> list[Any]:
-    """Lower every program to ``merlin_iface`` for the units ``designs`` describe, steered by a
+          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None, structured=False,
+          outlined=None) -> list[Any]:
+    """Lower every program to placed MLIR for the units ``designs`` describe, steered by a
     ``merlin.plan`` plan (``merlin.compiler.pipeline``); each result is checked bit for bit
     against its prepared program unless ``check`` is ``"none"``."""
     from merlin.compiler.pipeline import lower as _lower
 
+    if outlined is None:
+        outlined = not structured
     return _lower(bundle, designs, plan, check_level=check, elements=elements,
-                  dialects=dialects, storage_type=storage_type, structured=structured)
+                  dialects=dialects, storage_type=storage_type, structured=structured, outlined=outlined)
 
 
 def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3,

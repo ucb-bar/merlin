@@ -13,7 +13,7 @@
   "oot": {
     "target": "atlas",
     "flavor": "xdsl",
-    "input": "merlin_iface",
+    "input": "merlin.placed",
     "design_input": "DESIGN",
     "author_lowering": true,
     "levels": ["tile", "isa"]
@@ -42,7 +42,7 @@
     "tiers": [
       {
         "name": "format",
-        "argv": ["{python}", "-m", "merlin.oot", "check", "--input", "merlin_iface", "--verdict"]
+        "argv": ["{python}", "-m", "merlin.oot", "check", "--input", "merlin.placed", "--verdict"]
       },
       {
         "name": "functional",

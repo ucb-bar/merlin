@@ -117,15 +117,14 @@ def generate(design, out, *, mapping=None, program=None, lean_project=None, lake
                 if graph_regions != regions:
                     raise ValueError("inconsistent convolution e-graph projection")
                 (directory / "egraph.mlir").write_text(graph)
-                from merlin.compiler.interface import verify
-                from merlin.compiler.interface.materialize import outline, stamp
+                from merlin.compiler.interface.materialize import outline
                 from merlin.compiler.placement import place
+                from merlin.compiler.placement.outlined import stamp, verify
                 placed = place(packed, [design])
                 module = ir.parse(packed)
                 function = ir.entry_function(module)
-                outline(function, placed.regions, {})
-                stamp(module, function.sym_name.data, placed.units)
-                module.verify()
+                outline(function, placed.regions, {}, module=module)
+                stamp(module, placed.units)
                 report["interface"] = verify(module)
                 (directory / "packed.mlir").write_text(packed)
                 (directory / "interface.mlir").write_text(ir.print_generic(module))

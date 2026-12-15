@@ -1,4 +1,4 @@
-"""From a model2MLIR bundle to ``merlin_iface``: the phases, which of them a plan steers, and the checks.
+"""From a model2MLIR bundle to placed MLIR, including the phases a plan steers and the checks.
 
     lowered = lower(bundle, [load_design(spec)], plan)     # one Lowered per program
     write(lowered, out)                                    # interface.mlir, placement.json, lowering.json
@@ -213,7 +213,7 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
-                        evaluate_bound=None, designs=(), tile_recipe=None, structured=False):
+                        evaluate_bound=None, designs=(), tile_recipe=None, structured=False, outlined=False):
     from merlin.compiler.interface import verify
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.normalize.check import _arguments
@@ -223,14 +223,26 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
     def measure(candidate):
         nonlocal reference
         trial = ir.parse(text, dialects=prepared.dialects)
-        outline(ir.entry_function(trial), candidate.regions, kinds, structured=structured)
-        if evaluate_bound is not None:
-            from merlin.compiler.interface.tiles import materialize_tiles
+        outline(ir.entry_function(trial), candidate.regions, kinds, structured=structured,
+                module=trial if outlined else None)
+        if outlined:
+            from merlin.compiler.placement.outlined import materialize_tiles, stamp as stamp_outlined
 
-            materialize_tiles(trial, designs, tile_recipe)
-        stamp(trial, prepared.name, candidate.units)
+            tiles = materialize_tiles(trial, designs, tile_recipe)
+            stamp_outlined(trial, candidate.units, tiles)
+        else:
+            if evaluate_bound is not None:
+                from merlin.compiler.interface.tiles import materialize_tiles
+
+                materialize_tiles(trial, designs, tile_recipe)
+            stamp(trial, prepared.name, candidate.units)
         trial.verify()
-        verify(trial)
+        if outlined:
+            from merlin.compiler.placement.outlined import verify as verify_outlined
+
+            verify_outlined(trial, designs)
+        else:
+            verify(trial)
         trial_text = ir.print_generic(trial)
         pin = hashlib.sha256(trial_text.encode()).hexdigest()
         if pin not in verified:
@@ -247,15 +259,21 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
 
 
 def _measure_tile_reuse(runner, bundle, prepared, normalized, source, module, placement, options,
-                        designs, evaluate_bound):
+                        designs, evaluate_bound, *, outlined=False):
     from merlin.compiler.interface import verify
     from merlin.compiler.interface.tiles import select_reuse
     from merlin.compiler.placement.experiment import compare_residency
 
     def measure(ids):
         candidate = module.clone()
-        edges = select_reuse(candidate, options, ids)
-        verify(candidate, designs)
+        if outlined:
+            from merlin.compiler.placement.outlined import REUSE, verify as verify_outlined
+
+            edges = select_reuse(candidate, options, ids, attribute=REUSE)
+            verify_outlined(candidate, designs)
+        else:
+            edges = select_reuse(candidate, options, ids)
+            verify(candidate, designs)
         text = ir.print_generic(candidate)
         receipt = check(bundle.path, prepared, normalized, text, evaluate_bound=evaluate_bound)
         if not receipt["ok"]:
@@ -282,7 +300,7 @@ def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
           elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
-          supports_region=None, structured=False) -> list[Lowered]:
+          supports_region=None, structured=False, outlined=False) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from functools import partial
 
@@ -312,22 +330,24 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     return _lower_programs(programs, bundle, designs, tile_designs, plan, intake_s=intake_s,
                            check_level=check_level, keep_stages=keep_stages, dispatch_runner=dispatch_runner,
                            tile_recipe=tile_recipe, dialects=dialects, supports_region=supports_region,
-                           structured=structured)
+                           structured=structured, outlined=outlined)
 
 
 def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=None, supports_region=None,
-                   structured=False) -> Lowered:
+                   structured=False, outlined=False) -> Lowered:
     """Apply the compiler pipeline to verified prepared IR whose oracle is checked by the caller."""
     plan = load_plan(plan)
     allowed_units = plan["placement"].get("units")
     tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
     return _lower_programs([prepared], bundle, designs, tile_designs, plan, intake_s=0,
                            check_level="none", keep_stages=False, dispatch_runner=None, tile_recipe=tile_recipe,
-                           dialects=prepared.dialects, supports_region=supports_region, structured=structured)[0]
+                           dialects=prepared.dialects, supports_region=supports_region, structured=structured,
+                           outlined=outlined)[0]
 
 
 def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, check_level, keep_stages,
-                    dispatch_runner, tile_recipe, dialects, supports_region=None, structured=False) -> list[Lowered]:
+                    dispatch_runner, tile_recipe, dialects, supports_region=None, structured=False,
+                    outlined=False) -> list[Lowered]:
     from merlin.compiler.interface import verify as verify_interface
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.interface.tiles import SOURCE, materialize_tiles, reuse_options, select_reuse
@@ -406,7 +426,7 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         if dispatch_runner is not None:
             benchmark = _dispatch_benchmark(dispatch_runner, bundle, prepared, normalized, text, kinds, reference,
                                             evaluate_bound=evaluate_bound, designs=tile_designs, tile_recipe=tile_recipe,
-                                            structured=structured)
+                                            structured=structured, outlined=outlined)
         identity = None
         if plan["placement"].get("automatic") is not None:
             from merlin.common.digest import sha256_file
@@ -416,15 +436,27 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                           dialects=dialects, tile_recipe=tile_recipe, supports_region=supports_region)
         _refuse_forbidden(placement, designs)
         lap("place")
-        outline(function, placement.regions, kinds, structured=structured)
-        tiles = materialize_tiles(module, tile_designs, tile_recipe)
-        stamp(module, prepared.name, placement.units)
+        outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None)
+        if outlined:
+            from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
+
+            tiles = place_tiles(module, tile_designs, tile_recipe)
+            stamp_outlined(module, placement.units, tiles)
+        else:
+            tiles = materialize_tiles(module, tile_designs, tile_recipe)
+            stamp(module, prepared.name, placement.units)
         placed = placement.record()
         if tiles:
             from merlin.common.digest import sha256_text
             from merlin.compiler.placement.experiment import compare_residency
+
             key = placement.search["program_key"] if placement.search is not None else sha256_text(text)
-            options = reuse_options(function, tile_designs, key)
+            if outlined:
+                from merlin.compiler.placement.outlined import REUSE, dispatches, tile_calls
+
+                options = reuse_options(function, tile_designs, key, placed=tile_calls(dispatches(module)))
+            else:
+                options = reuse_options(function, tile_designs, key)
             explicit = key in reuse_selection
             requested = reuse_selection.pop(key, [])
             if explicit and dispatch_runner is not None:
@@ -433,13 +465,13 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             if options and dispatch_runner is not None:
                 requested, study = _measure_tile_reuse(
                     dispatch_runner, bundle, prepared, normalized, text, module, placement,
-                    options, tile_designs, evaluate_bound,
+                    options, tile_designs, evaluate_bound, outlined=outlined,
                 )
             elif options:
                 _, study = compare_residency(options, None, 0, 3)
                 if explicit:
                     study["status"] = "replayed"
-            selected_reuse = select_reuse(module, options, requested)
+            selected_reuse = select_reuse(module, options, requested, **({"attribute": REUSE} if outlined else {}))
             placed["bound_tiles"] = tiles
             placed["tile_reuse_candidates"] = options
             placed["selected_tile_reuse"] = selected_reuse
@@ -450,7 +482,12 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                 placement.search["tile_reuse_search"] = study
         module.verify()
         lap("materialize")
-        census = verify_interface(module, designs)
+        if outlined:
+            from merlin.compiler.placement.outlined import verify as verify_outlined
+
+            census = verify_outlined(module, designs)
+        else:
+            census = verify_interface(module, designs)
         text = ir.print_generic(module)
         lap("emit")
         record: dict[str, Any] = {
@@ -467,6 +504,8 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                                 if name in captured}
         if structured:
             record["structured_dispatches"] = True
+        if outlined:
+            record["outlined_dispatches"] = True
         if check_level != "none":
             report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound)
             record["check"] = {"transforms": checks, "final": report}

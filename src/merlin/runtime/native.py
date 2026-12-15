@@ -21,7 +21,7 @@ from merlin.oot.engines import Job, Outcome, select
 from merlin.oot.grading import forbidden
 from merlin.oot.repository import driver, hooks
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import IFACE, load
+from merlin.oot.repository.manifest import PLACED_INPUTS, load
 from merlin.runtime.toolchain import Tools, host_link_inputs
 
 from .abi import signature
@@ -120,7 +120,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     with cpu_pool.slot(label="assemble OOT graph"):
         report = None
         verify_tiles = None
-        if manifest is not None and manifest.input == IFACE:
+        if manifest is not None and manifest.input in PLACED_INPUTS:
             if contract is None:
                 raise ValueError("interface-input compiler requires a design")
             report = hooks.lower(repo, admitted.path, [contract], lowered, check_level="none",
@@ -144,7 +144,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                          else phase_placement(program, contract, forms))
             placements.append({"name": program.name, "repeat": (repeats or {}).get(program.name, 1), **placement})
             host = placement["executor"] == "host"
-            if not host and manifest.input == IFACE:
+            if not host and manifest.input in PLACED_INPUTS:
                 directory = lowered / program.name
                 module = ir.parse((directory / "interface.mlir").read_text(), dialects=dialects)
                 record = json.loads((directory / "lowering.json").read_text())
