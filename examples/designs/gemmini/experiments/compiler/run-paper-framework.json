@@ -1,0 +1,32 @@
+{
+  "extends": "run-paper-native.json",
+  "name": "gemmini-paper-framework",
+  "compiler_profile": "framework",
+  "task": {
+    "prompt_file": "task-paper-framework.md",
+    "tools": [
+      "oot"
+    ],
+    "tool_inputs": {
+      "frontend": {
+        "bundle": "$MERLIN_PUBLIC_FRONTEND_BUNDLE"
+      }
+    }
+  },
+  "oot": {
+    "target": "gemmini",
+    "flavor": "xdsl",
+    "input": "merlin.placed",
+    "design_input": "DESIGN",
+    "levels": [
+      "tile",
+      "isa"
+    ],
+    "author_lowering": true,
+    "host_compilation": "merlin",
+    "accepts": [
+      "dispatch",
+      "dispatch_bias"
+    ]
+  }
+}

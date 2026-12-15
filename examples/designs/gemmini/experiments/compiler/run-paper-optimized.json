@@ -1,0 +1,53 @@
+{
+  "extends": "run-paper-harness.json",
+  "name": "gemmini-paper-optimized",
+  "compiler_profile": "optimized",
+  "task": {
+    "prompt_file": "task-paper-optimized.md",
+    "paths": {
+      "TRANSFORMATIONS": "../../../../../lib/transformations"
+    },
+    "tools": [
+      "oot",
+      "development",
+      "schedule",
+      "lower"
+    ],
+    "tool_inputs": {
+      "lower": {
+        "bundle": "$MERLIN_PUBLIC_FRONTEND_BUNDLE"
+      },
+      "development": {
+        "catalog": "$MERLIN_DEVELOPMENT_DISPATCH_CATALOG",
+        "witness_catalog": "$MERLIN_DEVELOPMENT_WITNESS_CATALOG",
+        "panel": "$MERLIN_PERFORMANCE_PANEL",
+        "bundle": "$MERLIN_DENSE_PANEL_BUNDLE",
+        "timing": "$MERLIN_DEVELOPMENT_TIMING_WITNESSES"
+      },
+      "cca": {
+        "target": "../../cca.json",
+        "facts": "$MERLIN_RTL_FACTS"
+      },
+      "circt": {
+        "facts": "$MERLIN_RTL_FACTS"
+      }
+    }
+  },
+  "stages": {
+    "performance": {
+      "assign_cases": true,
+      "case_tiers": [
+        [
+          "dense-speed"
+        ],
+        [
+          "convolution-speed"
+        ],
+        [
+          "int8-readout-speed",
+          "shared-projection-speed"
+        ]
+      ]
+    }
+  }
+}

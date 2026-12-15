@@ -1,0 +1,40 @@
+{
+  "name": "gemmini-development-el3",
+  "run": "run-development-el3.json",
+  "repeats": 1,
+  "full_stages": true,
+  "defer_final": true,
+  "eval_seed": 1,
+  "arms": [
+    {
+      "level": 3,
+      "without": [
+        "cca"
+      ]
+    }
+  ],
+  "preparation": {
+    "development": "MERLIN_BUNDLE_RESNET50",
+    "qualification": "MERLIN_QUALIFY_BUNDLE",
+    "files": {
+      "MERLIN_RTL_FACTS": "facts.json",
+      "MERLIN_FUNCTIONAL_PANEL": null,
+      "MERLIN_PERFORMANCE_PANEL": null,
+      "MERLIN_DENSE_PANEL_BUNDLE": "bundle.json",
+      "MERLIN_STUDY_TIMING_PANEL": "panel.json",
+      "MERLIN_CONVOLUTION_TIMING_BASELINE": null,
+      "MERLIN_DENSE_TIMING_BASELINE": null,
+      "MERLIN_INT8_READOUT_TIMING_BASELINE": null,
+      "MERLIN_SHARED_PROJECTION_TIMING_BASELINE": null,
+      "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
+      "MERLIN_DEVELOPMENT_WITNESS_CATALOG": null,
+      "MERLIN_DEVELOPMENT_TIMING_WITNESSES": null,
+      "MERLIN_PAPER_FIXTURES": "cases.json",
+      "MERLIN_PAPER_TIMING_REFERENCE": null,
+      "MERLIN_PAPER_CAPTURES": "summary.json",
+      "MERLIN_PUBLIC_STUDY_TESTS": "public-tests.json",
+      "MERLIN_PUBLIC_FRONTEND_BUNDLE": "bundle.json"
+    }
+  },
+  "authoring_seconds": 14400
+}

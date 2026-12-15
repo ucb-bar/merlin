@@ -1,0 +1,304 @@
+{
+  "name": "gemmini-paper-native",
+  "design": "gemmini",
+  "compiler_profile": "native",
+  "task": {
+    "prompt_file": "task-paper-native.md",
+    "paths": {
+      "DESIGN": "../../spec"
+    },
+    "public_tests_env": "MERLIN_PUBLIC_STUDY_TESTS"
+  },
+  "loop": "compiler",
+  "codex": {
+    "runner": "exec",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "thread": "continue",
+    "cli_version": "0.167.1",
+    "helpers": 0,
+    "deny_read": [
+      "../../../../../../private",
+      "../../../../../../gemmini-mlir",
+      "../../../../../../atlas-mlir",
+      "../../../../../../mx-gemmini-mlir",
+      "../../../../../../model2mlir",
+      "../../../../../../.tmp/merlin-m2m",
+      "../../../../tutorials",
+      "../../../../../out/development",
+      "../../../../../out/tutorials",
+      "../../../../../out/experiments/multi",
+      "../../../../../out/experiments/gemmini/compiler/review"
+    ]
+  },
+  "budget": {
+    "min_rounds": 1,
+    "max_rounds": 100,
+    "max_wall_s": 14400,
+    "plateau_rounds": 0,
+    "accept_author_stop": false
+  },
+  "grader": {
+    "snapshot": true,
+    "private_inputs": [
+      "$MERLIN_GEMMINI_FACTS",
+      "$MERLIN_RTL_FACTS",
+      "$MERLIN_FUNCTIONAL_PANEL",
+      "$MERLIN_PERFORMANCE_PANEL",
+      "$MERLIN_DENSE_PANEL_BUNDLE",
+      "$MERLIN_STUDY_TIMING_PANEL",
+      "$MERLIN_CONVOLUTION_TIMING_BASELINE",
+      "$MERLIN_DENSE_TIMING_BASELINE",
+      "$MERLIN_INT8_READOUT_TIMING_BASELINE",
+      "$MERLIN_SHARED_PROJECTION_TIMING_BASELINE",
+      "$MERLIN_DEVELOPMENT_DISPATCH_CATALOG",
+      "$MERLIN_DEVELOPMENT_WITNESS_CATALOG",
+      "$MERLIN_DEVELOPMENT_TIMING_WITNESSES",
+      "$MERLIN_PAPER_FIXTURES",
+      "$MERLIN_PAPER_TIMING_REFERENCE",
+      "$MERLIN_PAPER_CAPTURES",
+      "$MERLIN_PUBLIC_STUDY_TESTS",
+      "$MERLIN_PUBLIC_FRONTEND_BUNDLE",
+      "$MERLIN_BUNDLE_RESNET50",
+      "$MERLIN_QUALIFY_BUNDLE"
+    ],
+    "tiers": [
+      {
+        "name": "functional-panel",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "grade-panel",
+          "--kind",
+          "functional",
+          "--fidelity",
+          "cycle-approx",
+          "--runtime-evidence",
+          "--timeout",
+          "300",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "offload",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "offload",
+          "--families",
+          "matmul,matmul_chain,residual,conv",
+          "--count",
+          "4",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "rtl-checks",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "rtl-checks",
+          "--gate",
+          "fence_before_return,output_store_coverage,decode_clean,funct_legal,local_address_bounds,forbidden_instructions",
+          "--families",
+          "matmul,matmul_chain,residual,conv",
+          "--count",
+          "4",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "dense-speed",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "grade-panel",
+          "--kind",
+          "dense",
+          "--fidelity",
+          "cycle-approx",
+          "--runtime-evidence",
+          "--qualified-baseline-env",
+          "MERLIN_DENSE_TIMING_BASELINE",
+          "--verdict"
+        ],
+        "measure": true
+      },
+      {
+        "name": "convolution-speed",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "grade-panel",
+          "--kind",
+          "performance",
+          "--fidelity",
+          "cycle-approx",
+          "--runtime-evidence",
+          "--family",
+          "convolution",
+          "--qualified-baseline-env",
+          "MERLIN_CONVOLUTION_TIMING_BASELINE",
+          "--timeout",
+          "900",
+          "--verdict"
+        ],
+        "measure": true
+      },
+      {
+        "name": "int8-readout-speed",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "grade-panel",
+          "--kind",
+          "performance",
+          "--fidelity",
+          "cycle-approx",
+          "--runtime-evidence",
+          "--family",
+          "int8-readout",
+          "--qualified-baseline-env",
+          "MERLIN_INT8_READOUT_TIMING_BASELINE",
+          "--timeout",
+          "900",
+          "--verdict"
+        ],
+        "measure": true
+      },
+      {
+        "name": "shared-projection-speed",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "grade-panel",
+          "--kind",
+          "performance",
+          "--fidelity",
+          "cycle-approx",
+          "--runtime-evidence",
+          "--family",
+          "shared-projection",
+          "--qualified-baseline-env",
+          "MERLIN_SHARED_PROJECTION_TIMING_BASELINE",
+          "--timeout",
+          "900",
+          "--verdict"
+        ],
+        "measure": true
+      },
+      {
+        "name": "model-development",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--whole-phase",
+          "--bundle-env",
+          "MERLIN_BUNDLE_RESNET50",
+          "--fidelity",
+          "cycle-approx",
+          "--sandbox",
+          "--timeout",
+          "3600",
+          "--verdict"
+        ],
+        "measure": true
+      },
+      {
+        "name": "paper",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "grade-panel",
+          "--kind",
+          "paper",
+          "--fidelity",
+          "cycle-approx",
+          "--runtime-evidence",
+          "--paired",
+          "--paper-reference-env",
+          "MERLIN_PAPER_TIMING_REFERENCE",
+          "--timeout",
+          "3600",
+          "--verdict"
+        ],
+        "final": true
+      },
+      {
+        "name": "model-heldout",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--whole-phase",
+          "--bundle-env",
+          "MERLIN_QUALIFY_BUNDLE",
+          "--fidelity",
+          "cycle-approx",
+          "--sandbox",
+          "--timeout",
+          "7200",
+          "--verdict"
+        ],
+        "final": true
+      }
+    ]
+  },
+  "stages": [
+    {
+      "name": "construction",
+      "tiers": [
+        "functional-panel",
+        "offload",
+        "rtl-checks",
+        "dense-speed",
+        "convolution-speed",
+        "int8-readout-speed",
+        "shared-projection-speed",
+        "model-development"
+      ],
+      "repair": false,
+      "objective": {
+        "tier": "dense-speed",
+        "minimums": {
+          "convolution-speed": 0.99,
+          "int8-readout-speed": 0.99,
+          "shared-projection-speed": 0.99
+        }
+      }
+    }
+  ]
+}

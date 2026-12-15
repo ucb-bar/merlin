@@ -1,0 +1,48 @@
+{
+  "extends": "run-paper-harness.json",
+  "name": "gemmini-development-el3",
+  "compiler_profile": "dispatch",
+  "task": {
+    "prompt_file": "task-development-el3.md",
+    "tools": [
+      "oot",
+      "development",
+      "circt"
+    ],
+    "tool_inputs": {
+      "development": {
+        "catalog": "$MERLIN_DEVELOPMENT_DISPATCH_CATALOG",
+        "witness_catalog": "$MERLIN_DEVELOPMENT_WITNESS_CATALOG",
+        "panel": "$MERLIN_PERFORMANCE_PANEL",
+        "bundle": "$MERLIN_DENSE_PANEL_BUNDLE",
+        "timing": "$MERLIN_DEVELOPMENT_TIMING_WITNESSES"
+      },
+      "circt": {
+        "facts": "$MERLIN_RTL_FACTS"
+      }
+    }
+  },
+  "experiment": {
+    "level": 3,
+    "without": [
+      "cca"
+    ]
+  },
+  "stages": {
+    "performance": {
+      "assign_cases": true,
+      "case_tiers": [
+        [
+          "dense-speed"
+        ],
+        [
+          "convolution-speed"
+        ],
+        [
+          "int8-readout-speed",
+          "shared-projection-speed"
+        ]
+      ]
+    }
+  }
+}
