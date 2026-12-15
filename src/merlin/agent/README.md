@@ -30,7 +30,7 @@ The runner snapshots a candidate before grading. It distinguishes grader errors,
 
 ## Build a compiler
 
-A compiler experiment uses an OOT workspace and records versions of the graded changes. For `merlin_iface` input, the shared plan in `global-opt/plan.json` controls transformations and placement. The target driver lowers the placed interface, runs the target passes, and generates executable code. [OOT format and grading](../../../docs/oot-repository-format.md)
+A compiler experiment uses an OOT workspace and records versions of the graded changes. For `merlin.placed` input, the shared plan in `global-opt/plan.json` controls transformations and placement. The target driver lowers the placed functions, runs the target passes, and generates executable code. [OOT format and grading](../../../docs/oot-repository-format.md)
 
 The `oot` configuration selects the target, compiler flavor, dialect levels and input boundary. `oot.design_input` names the spec from `task.paths`. `oot.accepts` can supply starting interface dispatch forms. The design generator selects typed tile mappings. See the [compiler run configuration](../../../examples/designs/gemmini/experiments/compiler/run.json) for a complete example.
 

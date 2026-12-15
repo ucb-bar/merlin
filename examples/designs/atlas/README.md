@@ -14,7 +14,7 @@ OOT=out/scratch/atlas-compiler
 
 merlin design inspect "$SPEC"
 merlin oot new "$OOT" --target atlas --flavor xdsl --levels auto \
-  --design "$SPEC" --input merlin_iface
+  --design "$SPEC" --input merlin.placed
 python -m pytest "$OOT/tests/machine" "$OOT/tests/tile"
 ```
 

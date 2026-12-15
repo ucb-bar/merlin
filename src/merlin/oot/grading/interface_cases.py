@@ -4,8 +4,10 @@ from pathlib import Path
 
 from merlin.api import load_bundle
 from merlin.common.digest import sha256_file, write_pretty_json
+from merlin.common.placed_ir import UNITS
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import verify
+from merlin.compiler.interface import verify as verify_legacy
+from merlin.compiler.placement.outlined import verify as verify_placed
 from merlin.contracts import load_design
 from merlin.contracts.dialects.tile_runner import run_program
 from merlin.oot.grading import probe
@@ -94,8 +96,8 @@ def check_interfaces(repository, bundle, program, variants, out, *, mode, design
             continue
 
         module = ir.parse(interface.read_text())
-        module.verify()
-        verify(module, [selected])
+        verifier = verify_placed if UNITS in module.attributes else verify_legacy
+        verifier(module, [selected])
         receipt = probe.compile(repository, interface, destination, context=context, through="tile",
                                 timeout_s=timeout_s)
         tile, = [destination / stage["ir"] for stage in receipt["stages"] if stage["level"] == "tile"]

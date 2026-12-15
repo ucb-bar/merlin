@@ -96,6 +96,7 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
             "sha256": {key: sha256_file(destination / path) for key, path in paths.items()},
         }
     body = {"schema": SCHEMA, "design": design.name, "design_sha256": design.sha256,
+            "outlined": options.get("outlined", True),
             "validation": {"interface_verified": True, "cpu_checked": verify_cpu},
             "bundle": relpath(bundle, destination), "bundle_sha256": sha256_file(bundle / "bundle.json"),
             "compiler_manifest_sha256": sha256_file(repository / MANIFEST),
@@ -207,7 +208,8 @@ def _import_options(repository, source, record):
     if _json(source / "bundle.json")["format"] != "as_authored":
         elements = frozenset()
     backend = load_backend(Path(repository))
-    return {"elements": elements, **({"tile_mappings": backend.tile_mappings} if tile else {}),
+    return {"elements": elements, "outlined": record.get("outlined", False),
+            **({"tile_mappings": backend.tile_mappings} if tile else {}),
             **_region_options(backend)}
 
 

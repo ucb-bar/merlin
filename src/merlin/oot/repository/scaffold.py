@@ -175,7 +175,8 @@ def create(
         mappings = sorted(name for name in virtual_tile_signatures(spec)
                           if not prohibited.keys() & instruction_uses(spec, name).keys())
         if mappings:
-            raw["accepts"].append("dispatch_tile")
+            if "dispatch_tile" not in raw["accepts"]:
+                raw["accepts"].append("dispatch_tile")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
                 generated.update(_tile_import(spec, mappings))

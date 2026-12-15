@@ -1,6 +1,6 @@
 # Gemmini compiler grading
 
-[run.json](../run.json) declares tier commands and thresholds. [run-fpga.json](../run-fpga.json) also declares a final FPGA confirmation. Both require the compiler to accept `merlin_iface`. The grader applies the candidate's shared plan before target compilation.
+[run.json](../run.json) declares tier commands and thresholds. [run-fpga.json](../run-fpga.json) also declares a final FPGA confirmation. Both accept placed MLIR through the `merlin.placed` contract. The grader applies the candidate's shared plan before target compilation.
 
 | Evidence | How it is checked |
 | --- | --- |

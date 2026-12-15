@@ -13,7 +13,12 @@ from merlin.compiler.lower.quant.anchored import Scalar
 
 
 def _finite_binary(block, signature):
-    """Round each FP8 product and sum to BF16 with finite saturation."""
+    """Round each FP8 product and sum to BF16 with finite saturation.
+
+    FP8 products are exact in FP32. The exact sum of two BF16 values can only
+    affect BF16 tie-breaking when their exponents are close enough for FP32
+    to keep both significands. The admitted FP8 products are normal in BF16.
+    """
     lhs, rhs = block.args
     m, n, k = signature.mnk
     output = tensor.EmptyOp([], TensorType(bf16, (m, n)))

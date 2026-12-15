@@ -7,7 +7,7 @@ SPEC=examples/designs/gemmini/spec
 merlin design inspect "$SPEC"
 merlin design generate "$SPEC" --case three_panels --out out/scratch/gemmini-three-panels
 merlin oot new out/scratch/gemmini-compiler --target gemmini --flavor xdsl \
-  --levels auto --design "$SPEC" --input merlin_iface
+  --levels auto --design "$SPEC" --input merlin.placed
 ```
 
 The reference case multiplies a 16×48 matrix by a 48×16 matrix with deterministic inputs. The generator writes standard MLIR, operands and exact outputs. The OOT generator writes the virtual tile and ISA definitions and their tests. Device execution requires a completed backend.

@@ -300,7 +300,7 @@ def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
           elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
-          supports_region=None, structured=False, outlined=False) -> list[Lowered]:
+          supports_region=None, structured=False, outlined=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from functools import partial
 
@@ -308,6 +308,8 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     from merlin.compiler.frontend import prepare
     from merlin.compiler.interface.tiles import verified_tile_values
 
+    if outlined is None:
+        outlined = not structured
     if check_level not in CHECKS:
         raise ValueError(f"check_level is one of {CHECKS}")
     plan = load_plan(plan)
@@ -334,7 +336,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
 
 
 def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=None, supports_region=None,
-                   structured=False, outlined=False) -> Lowered:
+                   structured=False, outlined=None) -> Lowered:
     """Apply the compiler pipeline to verified prepared IR whose oracle is checked by the caller."""
     plan = load_plan(plan)
     allowed_units = plan["placement"].get("units")
@@ -342,12 +344,12 @@ def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=Non
     return _lower_programs([prepared], bundle, designs, tile_designs, plan, intake_s=0,
                            check_level="none", keep_stages=False, dispatch_runner=None, tile_recipe=tile_recipe,
                            dialects=prepared.dialects, supports_region=supports_region, structured=structured,
-                           outlined=outlined)[0]
+                           outlined=not structured if outlined is None else outlined)[0]
 
 
 def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, check_level, keep_stages,
-                    dispatch_runner, tile_recipe, dialects, supports_region=None, structured=False,
-                    outlined=False) -> list[Lowered]:
+                    dispatch_runner, tile_recipe, dialects, outlined, supports_region=None,
+                    structured=False) -> list[Lowered]:
     from merlin.compiler.interface import verify as verify_interface
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.interface.tiles import SOURCE, materialize_tiles, reuse_options, select_reuse

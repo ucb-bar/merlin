@@ -24,7 +24,7 @@ def test_convolution_outline_removes_host_window_materialization():
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan",
             "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    lowered = lower_prepared(prepared, [design], plan)
+    lowered = lower_prepared(prepared, [design], plan, outlined=False)
     module = ir.parse(lowered.text)
     compute, = [op for op in module.walk() if ir.op_name(op) == "merlin_iface.conv2d"]
     assert "tensor.concat" not in lowered.text and "tensor.insert_slice" not in lowered.text
@@ -45,7 +45,7 @@ def test_structured_window_preserves_values_and_required_commands(boundary):
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan",
             "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    legacy = lower_prepared(prepared, [design], plan)
+    legacy = lower_prepared(prepared, [design], plan, outlined=False)
     structured = lower_prepared(prepared, [design], plan, **{boundary: True})
     old_contracts, new_contracts = {}, {}
     assert requirements(legacy.text, contracts=old_contracts) == requirements(structured.text, contracts=new_contracts)

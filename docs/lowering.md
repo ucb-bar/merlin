@@ -1,6 +1,6 @@
-# Lowering: from a model2MLIR bundle to `merlin_iface`
+# Lowering from model2MLIR to placed MLIR
 
-`merlin lower` takes a captured bundle and the design descriptions of the units a target has. It produces, per program, the placed and target-agnostic program a target compiler receives: `merlin_iface`. Everything up to that point belongs to Merlin. What happens after it belongs to the out-of-tree repository (`docs/oot-repository-format.md`).
+`merlin lower` takes a captured bundle and the design descriptions of the units a target has. It produces, per program, a placed MLIR program for the target compiler. Everything up to that point belongs to Merlin. What happens after it belongs to the out-of-tree repository (`docs/oot-repository-format.md`).
 
 ```sh
 merlin lower BUNDLE --design examples/designs/gemmini/spec [--design OTHER] [--plan plan.json] --out DIR \
@@ -55,54 +55,23 @@ A plan is data that an agent experiment or a person writes:
 
 Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. Without a plan, no transforms run and every site takes its largest legal region on the first unit.
 
-## `merlin_iface`
+## Placed MLIR
 
-There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow-unregistered-dialect` and xDSL parse it without a dialect definition. The function is the whole program, so host work and device work are in one place and nothing is spliced back by role:
+A placed program uses a host entry and private computation functions. The host calls each placed function by symbol, and its typed results rejoin the host SSA graph. The compilation metadata lives in attributes on ordinary MLIR operations.
 
-```mlir
-"builtin.module"() ({
-  "func.func"() <{function_type = (...) -> ..., sym_name = "forward"}> ({
-  ^bb0(%x: tensor<24x64xi8>, %w: tensor<64x64xi8>, ...):
-    ... host operations: linalg, arith, math, tensor ...
-    %y = "merlin_iface.dispatch"(%x, %w) ({
-    ^bb0(%a: tensor<24x64xi8>, %b: tensor<64x64xi8>):
-      %acc = "merlin_iface.matmul"(%a, %b) : (tensor<24x64xi8>, tensor<64x64xi8>) -> tensor<24x64xi32>
-      %out = "merlin_iface.commit"(%acc) {epilogue = []} : (tensor<24x64xi32>) -> tensor<24x64xi32>
-      "merlin_iface.yield"(%out) : (tensor<24x64xi32>) -> ()
-    }) {unit = "gemmini", mapping = "matmul", sites = ["matmul_0"], resident = array<i64: 1>,
-        resident_results = array<i64>, prov.original_sites = ["_int_mm"]} : (...) -> tensor<24x64xi32>
-    ... host operations ...
-  }) : () -> ()
-}) {merlin_iface.program = "forward",
-    merlin_iface.units = {gemmini = "<design sha256>"}} : () -> ()
-```
-
-| Operation | Meaning |
+| Location | What Merlin records |
 | --- | --- |
-| `merlin_iface.dispatch(operands...)` | Runs its body on one unit. The body reads only its block arguments. Attributes: `unit` (a key of `merlin_iface.units`), `mapping` (the unit's mapping the region matched), `sites` (the contractions' `prov.region_id`), `resident` (operands stored in the bundle, so invariant across calls: pack once, keep on the unit), `resident_results` (results read only by later dispatches on the same unit) |
-| `merlin_iface.conv2d(image, weights[, bias])` | Signed INT8 convolution with an INT32 accumulator. Carries zero padding, kernel, stride, dilation, operand permutations, and result layout. The enclosing dispatch selects `direct_convolution` and passes the verified image and weights. A matched per-filter bias and byte saturation can use a gain-one commit. |
-| `merlin_iface.matmul(lhs, rhs[, bias])` | `i8 x i8 -> i32`, rank 2 or 3 with equal batch dimensions, computed as an exact sum. `bias` is `i32`, one per column, preloaded into the accumulator, and wraps in two's complement |
-| `merlin_iface.commit(acc) {epilogue, scale}` | The accumulator leaving the unit. `epilogue` is an ordered subset of `["relu", "scale"]`. `relu` is `max(acc, 0)` in `i32`. `scale` is `fptosi(min(max(roundeven(f32(acc) * scale), -128), 127))` to `i8`. It may carry `prov.int8_conversion` |
-| `merlin_iface.tile` | Bound tile calculation with a design and mapping contract, including its typed inputs and results |
-| `merlin_iface.yield(values...)` | The body's results |
+| Module `merlin.units` | Design names and their content digests |
+| Function `merlin.placement` | Unit, mapping, source sites, and any verified window or numerical contract |
+| Function signature and call site | Operand order, tensor types, and all live results |
+| Function body | Standard MLIR for the selected computation |
+| Residency metadata | Values the target may retain and any selected reuse edges |
 
-Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
+The direct convolution body reduces over kernel rows, kernel columns, and input channels. The affine indices reference the source image with stride, dilation, and spatial padding. A scaled projection retains the signed multiply–accumulate, rounding, and saturation in standard operations. A bound floating-point tile implements the selected arithmetic, including Atlas anchored accumulation or MX block scaling, in the body.
 
-### Standard MLIR dispatch bodies
+The OOT manifest uses `"input": "merlin.placed"`. The backend lowers these functions to its target dialect and returns the host graph with the selected calls replaced by synchronous device calls. [Fusion and dispatch notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb)
 
-`merlin lower` emits private `func.func` definitions and
-`func.call` sites for the signed INT8 path. The module pins each design under
-`merlin.units`, and each private function records its placement under
-`merlin.placement`. Function types describe the operands and every live result.
-A backend can select this path with `"input": "merlin.placed"` in its OOT
-manifest. See the executed [Fusion and dispatch notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb).
-
-`merlin lower --structured-dispatches` keeps placement, operand residency, and the result list on the dispatch. The pilot expresses the computation with standard Linalg, Tensor, Arith and Math operations.
-
-- **Direct signed INT8 convolution.** A `linalg.generic` reduces over kernel rows, kernel columns, and input channels. The input indexing map reads `image[n, y * stride_y + ky * dilation_y, x * stride_x + kx * dilation_x, c]` after spatial padding. Tensor reshapes preserve the original input and output ABI. Merlin verifies that the body's maps, padding, and yield agree with the dispatch's window metadata before handing it to the backend.
-- **Scaled signed INT8 projections.** Merlin outlines the selected contraction and readout from the normalized SSA graph. The body retains the signed multiply–accumulate and the exact rounding and saturation. A shared-weight group takes the weight once and yields every result. The backend and grader recover the operands and readout from the body.
-
-Use a backend that opts in to this format. Biased convolutions and other forms outside the pilot use the original bodies. [Fusion and dispatch notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb)
+For archived compiler revisions, `merlin lower --legacy-dispatches` reproduces the earlier interface. `--structured-dispatches` reproduces the intermediate pilot.
 
 ## Outlining rules (materialize)
 
@@ -118,7 +87,7 @@ Outlining is refused, before anything changes, if an intermediate value of the r
 
 `DIR/<program>/`:
 
-- `interface.mlir`: `merlin_iface`.
+- `interface.mlir` contains the placed MLIR program.
 - `placement.json` (`merlin.placement`): for every contraction site, its kind, shape, full menu of legal alternatives (unit, variant, mapping, exit, absorbed operations, parameters), the choice and why. Float contractions are listed, with the reason they stay on the host.
 - `lowering.json` (`merlin.lowering`): the phases, the plan digest, unit design digests, normalization rewrites and weight layouts, transforms with rewrite counts, the interface census (dispatches and contractions per unit, host operations), the check, and the time per phase.
 - With `--stages`, inspect `normalized.mlir`, each `transform-NN-PASS.mlir` before cleanup, and

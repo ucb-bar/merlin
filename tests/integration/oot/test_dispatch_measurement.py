@@ -64,6 +64,7 @@ def test_compare_real_compiled_arms(tmp_path, monkeypatch):
         [load_design(ROOT / "examples/designs/gemmini/spec")],
         plan,
         dispatch_runner=runner,
+        outlined=False,
     )
     trial = result.dispatch_search["comparisons"][0]
     assert "refusal" not in trial, trial

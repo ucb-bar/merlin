@@ -1,4 +1,4 @@
-"""From a bundle to merlin_iface: fixed phases, plan-steered choices, and the bit-exact check."""
+"""From a bundle to placed MLIR: pipeline phases, plan choices, and bit-exact checks."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ import pytest
 from tests.assertions import raises
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import InterfaceError, verify
+from merlin.compiler.interface import InterfaceError, verify as verify_legacy
 from merlin.compiler.pipeline import PlanError, load_plan, lower, write
 from merlin.compiler.placement import PlacementError
+from merlin.compiler.placement.outlined import dispatches, verify
 from merlin.contracts import load_design
 from merlin.verification import reference
 from merlin.verification.interface import commit, matmul
@@ -25,13 +26,13 @@ GEMMINI = load_design(ROOT / "examples" / "designs" / "gemmini" / "spec")
 
 
 def _dispatches(text):
-    function = ir.entry_function(ir.parse(text))
-    return [op for op in function.body.block.ops if ir.op_name(op) == "merlin_iface.dispatch"]
+    return dispatches(ir.parse(text))
 
 
 @pytest.mark.parametrize("fixture", ["int8", "attention-int8", "session-int8", "fp32"])
 def test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact(fixture):
     for result in lower(FIXTURES / fixture, [GEMMINI]):
+        assert "merlin_iface" not in result.text
         census = verify(ir.parse(result.text))
         sites = result.placement["sites"]
         on_unit = [s for s in sites if s["placed"] == "gemmini"]
@@ -135,7 +136,7 @@ def test_the_artifacts_are_written_and_upstream_mlir_parses_the_interface(tmp_pa
             mlir_opt = resolve("mlir-opt")
         except (ImportError, ToolNotFound):
             continue
-        subprocess.run([str(mlir_opt.path), "--allow-unregistered-dialect", str(directory / "interface.mlir"),
+        subprocess.run([str(mlir_opt.path), str(directory / "interface.mlir"),
                         "-o", str(tmp_path / "roundtrip.mlir")], check=True)
 
 
@@ -144,8 +145,8 @@ def _replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def test_the_verifier_refuses_what_the_interface_does_not_allow():
-    (result,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none")
+def test_the_legacy_verifier_refuses_invalid_archived_interfaces():
+    (result,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none", outlined=False)
     text = result.text
     broken = {
         "program": _replace_once(text, 'merlin_iface.program = "forward", ', ''),
@@ -154,7 +155,7 @@ def test_the_verifier_refuses_what_the_interface_does_not_allow():
     }
     for bad in broken.values():
         with pytest.raises(InterfaceError):
-            verify(ir.parse(bad))
+            verify_legacy(ir.parse(bad))
 
 
 def test_the_independent_semantics_round_half_to_even_and_wrap():

@@ -22,7 +22,7 @@ def configure(parser) -> None:
     boundaries.add_argument("--structured-dispatches", action="store_true",
                             help="emit standard MLIR bodies for supported convolution and scaled projections")
     boundaries.add_argument("--outlined-dispatches", action="store_true",
-                            help="emit placed functions and calls for supported signed INT8 dispatches")
+                            help="emit placed functions and calls (the default)")
     boundaries.add_argument("--legacy-dispatches", action="store_true",
                             help="emit the original merlin_iface format for replaying a historical compiler")
     parser.add_argument("--auto-dispatch", action="store_true", help="discover representative dispatch comparisons")

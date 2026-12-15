@@ -123,9 +123,9 @@ import json,sys
 from pathlib import Path
 r=json.loads(Path(sys.argv[1]).read_text())
 assert r["scope"] == "whole_program" and r["normalized"]["weight_layouts"] is not None
-m=Path(r["interface"]).read_text()
+assert Path(r["interface"]).is_file()
 print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256=r["trial_sha256"],
-                      exact=True, context_sha256="a"*64, cycles=1 + m.count('"merlin_iface.dispatch"'))))
+                      exact=True, context_sha256="a"*64, cycles=1 + len(r["regions"]))))
 """)
     runner.chmod(0o755)
     results = lower(FIXTURE, [DESIGN], PLAN, dispatch_runner=DispatchRunner(runner, budget=8, repeats=1))

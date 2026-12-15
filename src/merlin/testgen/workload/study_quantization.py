@@ -1,4 +1,4 @@
-"""Run selected numerical policies through PyTorch, model2MLIR and merlin_iface."""
+"""Run selected numerical policies through PyTorch, model2MLIR and placed MLIR."""
 
 from pathlib import Path
 

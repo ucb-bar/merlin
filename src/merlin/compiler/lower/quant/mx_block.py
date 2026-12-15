@@ -35,6 +35,9 @@ def _quantum(b, value, floor, fraction):
 
 
 def _round(b, value, exponent_bits, fraction_bits):
+    # The rounded lane significands fit in eight bits. Binary64 keeps the
+    # relevant low bits for ties when adding two such dyadics. A term too
+    # small to survive binary64 addition cannot affect the lane rounding.
     bias = (1 << (exponent_bits - 1)) - 1
     quantum = _quantum(b, value, 1 - bias, fraction_bits)
     scaled = b.emit(arith.DivfOp, value, quantum)

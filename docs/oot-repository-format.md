@@ -11,8 +11,8 @@ SPEC=examples/designs/gemmini/spec
 OOT=out/scratch/gemmini-compiler
 
 merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
-  --design "$SPEC" --input merlin_iface --author-lowering
-merlin oot check "$OOT" --design "$SPEC" --input merlin_iface
+  --design "$SPEC" --input merlin.placed --author-lowering
+merlin oot check "$OOT" --design "$SPEC" --input merlin.placed
 ```
 
 The generator writes ISA definitions and encoding tests, plus a virtual tile dialect where the spec defines one. Implement the conversions and code generation where the scaffold provides entry points. C++ repositories use TableGen, registered passes and CMake. xDSL conversions expose `convert(text)`, with optional object emission through `emit(text, out)`.
@@ -24,7 +24,7 @@ The Gemmini study sets `oot.author_lowering` to generate these same empty conver
 | Path | Role |
 | --- | --- |
 | `merlin-oot.json` | Input form, accepted dispatches, dialect levels, conversion chain, build and compile commands |
-| `global-opt/plan.json` | Shared transformations in execution order and fusion and dispatch choices before `merlin_iface` |
+| `global-opt/plan.json` | Shared transformations in execution order and fusion and dispatch choices before `merlin.placed` |
 | `global-opt/fusion/` | Published candidate indexes and placement guidance |
 | `global-opt/heuristics/knobs.json` | Knob types, domains, default values and supporting facts |
 | `global-opt/quantization/schemes.json` | Admitted numerical recipes |
@@ -35,7 +35,7 @@ The Gemmini study sets `oot.author_lowering` to generate these same empty conver
 | `runtime/` | Optional host toolchain profile or device image adapter |
 | `tests/` | Dialect, conversion, and functional verification |
 
-Merlin applies the shared plan before invoking a `merlin_iface` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`; xDSL entries also name a Python module exposing `run(text)`. The driver records actual pass execution and the resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
+Merlin applies the shared plan before invoking a `merlin.placed` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`; xDSL entries also name a Python module exposing `run(text)`. The driver records actual pass execution and the resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
 
 ### Prepared artifacts
 
@@ -74,11 +74,9 @@ The ATen suite runs each Python declaration and its saved PyTorch export on the 
 
 ## Compiler input and receipt
 
-`merlin_iface` consists of a whole function containing host operations and placed dispatches or typed tiles. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, `scale`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. `dispatch_tile` uses a declared `tile_mappings` contract. Repositories that take `merlin.prepared` declare accepted workload families instead.
+`merlin.placed` uses private tensor functions and standard host calls. The definitions carry checked placement attributes. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, `scale`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. `dispatch_tile` uses a declared `tile_mappings` contract. Repositories that take `merlin.prepared` declare accepted workload families instead.
 
-Set `"structured_dispatches": true` if the compiler can consume the standard MLIR bodies for direct convolution and scaled projections. The same form and schedule declarations apply. Check the body format on each dispatch because other forms still use the original bodies. The grader derives the required readout and residency evidence from the verified computation. [Structured dispatch bodies](lowering.md#standard-mlir-dispatch-bodies)
-
-Select `"input": "merlin.placed"` for private outlined functions and standard host calls. Keep the same `accepts` and `dispatch_schedules` declarations to describe what the target conversion supports.
+The grader derives the required readout and residency evidence from the verified computation. Declare supported schedules with `dispatch_schedules`. [Placed MLIR](lowering.md#placed-mlir)
 
 `compiler.compile` is an argv array with `{input}` and `{out}` placeholders. Optional placeholders are `{python}`, `{repo}`, and `{context}`. The context supplies admitted recipe data, knob values, and the available dispatch search. Every conversion advances one level in the declared chain. A compiler using the tile and ISA levels returns a receipt of this shape:
 
@@ -105,7 +103,7 @@ Print custom target operations in MLIR's generic form so Merlin can parse them w
 
 The `merlin.c` entry `forward` takes one pointer per static, row-major argument, then one per caller-owned result. The host-facing compiler may return LLVM-dialect IR or name a relocatable object or assembly file in `artifact`. Complete device writes before returning. A device with its own instruction format can return an image and ABI through the [runtime adapter](runtime.md#calling-an-oot-device-image-from-mlir).
 
-Fresh xDSL scaffolds for `merlin_iface` set `host_compilation` to `merlin`. The backend lowers device operations through every target stage. Its final conversion's `host_graph(source, device_llvm)` returns standard MLIR with a tensor-typed `forward` and synchronous calls to device routines. The compile receipt names that file in `host_graph` and can supply a device object in `artifact`. Otherwise Merlin assembles the final device LLVM dialect. Merlin compiles the common host entry, checks the bare-pointer ABI and links the two objects. [Host graph compiler](../src/merlin/runtime/host_calls.py) · [Host lowering pipeline](../src/merlin/infra/mlir.py)
+Fresh authoring xDSL scaffolds for `merlin.placed` set `host_compilation` to `merlin`. The backend lowers device operations through every target stage. Its final conversion's `host_graph(source, device_llvm)` returns standard MLIR with a tensor-typed `forward` and synchronous calls to device routines. The compile receipt names that file in `host_graph` and can supply a device object in `artifact`. Otherwise Merlin assembles the final device LLVM dialect. Merlin compiles the common host entry, checks the bare-pointer ABI and links the two objects. [Host graph compiler](../src/merlin/runtime/host_calls.py) · [Host lowering pipeline](../src/merlin/infra/mlir.py)
 
 Recipe admission accepts whole contracts keyed by design and recipe digest, or the supported fields of `merlin.oot.quantization`. A recipe controls numerical behavior before placement. The [TorchAO notebook](../examples/tutorials/01a-nums-to-torchao.ipynb) shows how the authored rules reach the framework quantizer. [Manifest parser](../src/merlin/oot/repository/manifest.py) · [Hook validation](../src/merlin/oot/repository/hooks.py)
 

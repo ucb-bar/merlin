@@ -63,8 +63,6 @@ def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, 
     against its prepared program unless ``check`` is ``"none"``."""
     from merlin.compiler.pipeline import lower as _lower
 
-    if outlined is None:
-        outlined = not structured
     return _lower(bundle, designs, plan, check_level=check, elements=elements,
                   dialects=dialects, storage_type=storage_type, structured=structured, outlined=outlined)
 
