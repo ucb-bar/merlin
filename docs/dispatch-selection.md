@@ -15,7 +15,7 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
 
 Open `forward/dispatch-search.json`. Each **alternative** records the covered operations, site names, boundary tensor IDs, types, implementation parameters and design identity. Each **component** contains a baseline and compatible covers of the same sites. Each **representative** identifies a class and one occurrence to measure. `complete_for_candidates` says whether the local search exhausted that component's menu. The selected plan pins the input bundle, transformed IR, design, baseline and alternatives. Replay rechecks legality. A manually edited selection is a requested experiment.
 
-A recipe-bound tile is a placement site with one verified route. Its candidate carries the numerical contract digest. Additional routes require a verified implementation of the same typed arithmetic, including its operand encodings and rounding rules.
+A recipe-bound tile or row reduction is a placement site with one verified route. Its candidate carries the numerical contract digest. Additional routes require a verified implementation of the same typed arithmetic, including its operand encodings and rounding rules.
 
 `selected_edges` records direct SSA connections between selected alternatives. A value ID such as `op:12:1` identifies operation 12's second result. The edge also records the consuming operation and operand index. This records dataflow for backend composition. Physical residency and single-image execution require separate backend checks.
 

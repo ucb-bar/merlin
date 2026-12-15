@@ -26,13 +26,13 @@
       "path": "spec/public/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
       "source_sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
-      "sha256": "35474aac6eaffccd31f84f8f5da26121b030fa267805d1421ae58e99a99a3022"
+      "sha256": "9fdd050a2ee472439b33ed88f059fe225eb44b2399dc0e33932ff7bfef7e26c6"
     },
     {
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "sha256": "8f4c41465f7a185b5fa0ae815374f008a8039cd99d7f68315ef67e084b9eb54a"
+      "sha256": "3ea61920c79464cb5c2d0259b9b256d9e7e56322c17fb2033ab354300207fc3d"
     }
   ],
   "notices": [

@@ -1,4 +1,4 @@
-"""VMEM geometry and the instruction bindings for two matrix arithmetic implementations."""
+"""VMEM geometry and the instruction bindings for matrix and row operations."""
 
 from .config import CONFIG, TILE, VMEM_BYTES, VMEM_BANKS, VMEM_LINE_BYTES, WEIGHT_SLOTS
 
@@ -7,6 +7,25 @@ WEIGHT = {'field': 'weight_slot', 'selector': 'weight_slot'}
 ACC = {'field': 'accumulator', 'selector': 'accumulator'}
 RESULT = {'readout': {'dtype': 'bf16.raw', 'bits': 16},
           'application': {'dtype': 'fp32.raw', 'bits': 32}, 'conversion': 'lib.numerics.e4m3.widen_bf16'}
+
+RMS_STAGES = [
+    {'role': 'square', 'instruction': 'VSQUARE_BF16', 'controls': []},
+    {'role': 'row_sum', 'instruction': 'VREDSUM_ROW_BF16', 'controls': []},
+    {'role': 'mul', 'instruction': 'VMUL_BF16', 'controls': []},
+    {'role': 'add', 'instruction': 'VADD_BF16', 'controls': []},
+    {'role': 'sqrt', 'instruction': 'VSQRT', 'controls': []},
+    {'role': 'recip', 'instruction': 'VRECIP_BF16', 'controls': []},
+    {'role': 'mul', 'instruction': 'VMUL_BF16', 'controls': []},
+]
+SOFTMAX_STAGES = [
+    {'role': 'row_max', 'instruction': 'VREDMAX_ROW_BF16', 'controls': []},
+    {'role': 'sub', 'instruction': 'VSUB_BF16', 'controls': []},
+    {'role': 'max', 'instruction': 'VMAX_BF16', 'controls': []},
+    {'role': 'exp', 'instruction': 'VEXP', 'controls': []},
+    {'role': 'row_sum', 'instruction': 'VREDSUM_ROW_BF16', 'controls': []},
+    {'role': 'recip', 'instruction': 'VRECIP_BF16', 'controls': []},
+    {'role': 'mul', 'instruction': 'VMUL_BF16', 'controls': []},
+]
 
 SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'atlas',
@@ -57,7 +76,17 @@ SOFTWARE = {'schema': 'merlin.design.sw',
              {'role': 'first_product', 'instruction': 'VMATMUL_MXU1', 'controls': [WEIGHT, ACC]},
              {'role': 'next_product', 'instruction': 'VMATMUL_ACC_MXU1', 'controls': [WEIGHT, ACC]},
              {'role': 'readout', 'instruction': 'VMATPOP_BF16_MXU1', 'controls': [ACC]},
-         ]}},
+         ]},
+     'rms_norm': {
+         'operation': 'row_reduction', 'axis': -1, 'max_width': 2048,
+         'reduction': 'rms_norm', 'stages': RMS_STAGES},
+     'softmax': {
+         'operation': 'row_reduction', 'axis': -1, 'max_width': 1024,
+         'reduction': 'softmax', 'stages': SOFTMAX_STAGES},
+     'softmax_rne': {
+         'operation': 'row_reduction', 'axis': -1, 'max_width': 1024,
+         'reduction': 'softmax_rne', 'stages': SOFTMAX_STAGES},
+ },
  'programming': {'ingress': 'host_run_csr',
                  'issue_order': 'in_order',
                  'hazard_policy': 'software_scheduled',

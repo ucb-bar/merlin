@@ -1,9 +1,9 @@
-"""Selected FP8/BF16 matrix precision and Atlas compiler conversion rules."""
+"""Matrix precision, staged row arithmetic and Atlas conversion rules."""
 
 from merlin.contracts import floating
 from .config import TILE
 
-FORMATS = {"operand": floating("fp8.e4m3.raw", 8), "partial_sum": floating("bf16.raw", 16),
+FORMATS = {"scores": floating("fp32.raw", 32), "operand": floating("fp8.e4m3.raw", 8), "partial_sum": floating("bf16.raw", 16),
            "accumulator": floating("bf16.raw", 16), "result": floating("bf16.raw", 16)}
 
 POLICY = {'model': {'engine': 'finite_binary_reference'},
@@ -54,13 +54,61 @@ ANCHORED = {
                      "readout": "bf16_rne", "tail": "positive_zero"},
 }
 
+# BF16 unary tables from penguin-perfmodel 6184baa, rtl-math/src/tables.
+RMS_STEPS = [
+    ['q', 'square', ['x']],
+    ['s', 'row_sum', ['q', 0]],
+    ['v', 'mul', ['s', 'inv_n']],
+    ['p', 'add', ['v', 0x3728]],
+    ['sd', 'sqrt', ['p']],
+    ['r', 'recip', ['sd']],
+    ['n', 'mul', ['x', 'r']],
+]
+RMS_TABLES = {
+    'square': '6f08614d1fe61cbfd7b4f4275808cf1b5e79c4da403194fb08b9a98965ddba17',
+    'sqrt': '7bd5222d1e3af2b82b6a5fc56c3c763fc8d1aa231bd8104790368c663148eed9',
+    'recip': 'c61286dc1754fcd6be2cb578042df5162395050ae300f064206863060e2c0109',
+}
+SOFTMAX_STEPS = [
+    ['m', 'row_max', ['x', 0xFF80]],
+    ['d', 'sub', ['x', 'm']],
+    ['f', 'max', ['d', 0xC300]],
+    ['e', 'exp', ['f']],
+    ['s', 'row_sum', ['e', 0]],
+    ['r', 'recip', ['s']],
+    ['y', 'mul', ['e', 'r']],
+]
+SOFTMAX_TABLES = {
+    'exp': '2a7c2926e33679d733be4da69c15e9bdd790c9399dcefdbfaa4bc5059a34b59c',
+    'recip': 'c61286dc1754fcd6be2cb578042df5162395050ae300f064206863060e2c0109',
+}
+
 NUMERICS = {
     "schema": "merlin.design.nums", "target": "atlas", "formats": FORMATS, "functions": {},
     "reductions": {'fp8_bf16_systolic': {'operand': 'operand', 'partial_sum': 'partial_sum', 'accumulator': 'accumulator', 'result': 'result', 'mac': None, 'add': None, 'readout': None, 'unsupported': 'FP8/BF16 matrix arithmetic is not implemented by the public integer reference.'},
                   'anchored_dot': {'operand': 'operand', 'partial_sum': 'partial_sum',
                                    'accumulator': 'accumulator', 'result': 'result',
                                    'mac': None, 'add': None, 'readout': None, 'policy': ANCHORED,
-                                   'unsupported': 'Uses the anchored instruction oracle supplied by the backend.'}},
+                                   'unsupported': 'Uses the anchored instruction oracle supplied by the backend.'},
+        'rms_norm': {
+            'operand': 'result', 'partial_sum': 'partial_sum', 'accumulator': 'accumulator',
+            'result': 'result', 'mac': None, 'add': None, 'readout': None,
+            'unsupported': 'Uses staged BF16 arithmetic outside the scalar integer reference.',
+            'policy': {'model': {'engine': 'staged_bf16'}, 'entry': 'bf16', 'nonfinite': 'forbid',
+                       'lanes': TILE, 'sequence': RMS_STEPS, 'tables': RMS_TABLES}},
+        'softmax': {
+            'operand': 'result', 'partial_sum': 'partial_sum', 'accumulator': 'accumulator',
+            'result': 'result', 'mac': None, 'add': None, 'readout': None,
+            'unsupported': 'Uses staged BF16 arithmetic outside the scalar integer reference.',
+            'policy': {'model': {'engine': 'staged_bf16'}, 'entry': 'bf16', 'nonfinite': 'forbid',
+                       'lanes': TILE, 'sequence': SOFTMAX_STEPS, 'tables': SOFTMAX_TABLES}},
+        'softmax_rne': {
+            'operand': 'scores', 'partial_sum': 'partial_sum', 'accumulator': 'accumulator',
+            'result': 'result', 'mac': None, 'add': None, 'readout': None,
+            'unsupported': 'Uses staged BF16 arithmetic outside the scalar integer reference.',
+            'policy': {'model': {'engine': 'staged_bf16'}, 'entry': 'f32_rne', 'nonfinite': 'forbid',
+                       'lanes': TILE, 'sequence': SOFTMAX_STEPS, 'tables': SOFTMAX_TABLES}},
+    },
     "policy": POLICY,
     "tile_functions": {
         "static_pack": "bf16_to_e4m3_rne_flush_saturate_i32_exponent",

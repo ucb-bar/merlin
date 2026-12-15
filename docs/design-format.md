@@ -42,6 +42,14 @@ The emitted scalar record has `name`, `arguments`, `result` and `expression`, th
 
 `load_design(path)` assembles the Gemmini spec shipped with the checkout and parses portable declarations as data. `write_design(design, fresh_path)` exports the public format as a flat directory, including configuration when present. The semantic digest covers all resolved views and configuration data. The file hashes identify the public inputs used by the compiler.
 
+## Bound row reductions
+
+A mapping with `operation = "row_reduction"` declares `axis = -1`, a positive `max_width`, a numerical `reduction`, and the ordered instruction `stages`. Each stage has its arithmetic role, instruction ID and empty controls. The input and output are dense tensors of identical positive static shape. See [the instruction bindings](../examples/designs/atlas/spec/public/sw.py) and [the corresponding arithmetic](../examples/designs/atlas/spec/public/nums.py).
+
+The `staged_bf16` engine takes a BF16 input or rounds an explicitly authorized FP32 input once to nearest even. The `sequence` defines named values from `x`, the BF16 reciprocal width `inv_n`, and literal BF16 words. Row sums use adjacent pairs of FP32 values and round once to BF16 per group. Row maxima compare BF16 values. Both pad each group with the specified word and repeat with the partials until one value remains. Addition and subtraction truncate FP32 to BF16. Multiplication rounds to nearest even. The final vector must be finite.
+
+The reference checks a SHA-256 digest for each unary table. Pass the table bytes by role in `numerical_tables` to the compiler pipeline or in `tables` to the tile evaluator. Each table contains 65,536 little-endian BF16 words indexed by input bits. Missing tables refuse execution.
+
 ## Inspect and generate a test
 
 ```sh
@@ -65,8 +73,8 @@ The Gemmini description additionally includes a partial-tile case and the origin
 | Four-view loading and validation | Supported | Supported | Supported |
 | Instruction/payload records | 27 instructions | 99 instructions | 42 instructions |
 | Raw bounded integer matrix tests | Supported | Not applicable | Not applicable |
-| Floating-point tile checks | — | Ordered E4M3FN to BF16 on MXU1 | Block-scaled E4M3FN, packed FP4 and FP6 LUT to BF16 |
-| Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | Bound MXU1 tiles and partial retention | Bound MX tiles and FP8 shared-weight retention |
+| Floating-point tile checks | — | Ordered E4M3FN to BF16 and staged BF16 rows | Block-scaled E4M3FN, packed FP4 and FP6 LUT to BF16 |
+| Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | Bound matrix tiles, partial retention and last-axis rows | Bound MX tiles and FP8 shared-weight retention |
 | Device compilation and execution | Selected raw integer tiles and product cases | MXU1 floating tile witnesses on CIRCT Arc | Block-scaled floating tile witnesses on Rocket Verilator |
 
 MX-Gemmini separates floating-point precision from packed storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts are recorded as `None`. The typed packed mapping checks the matrix storage and per-half scale and codebook capacity for multi-block reductions. The Rocket witnesses in [Notebook 02b](../examples/tutorials/02b-dispatch-and-native-validation.ipynb) show complete K64 reductions with block-major scales and one FP6 codebook per row or column pair.

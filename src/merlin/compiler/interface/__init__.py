@@ -176,6 +176,17 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
     host = 0
     for op in functions[0].body.blocks[0].ops:
         name = op_name(op)
+        if name == "merlin_iface.reduction":
+            from .tiles import verify_tile
+
+            unit = getattr(op.attributes.get("unit"), "data", None)
+            design = next((d for d in designs or () if d.name == unit), None)
+            if (unit not in units or design is None
+                    or op.attributes.get("design_sha256") != attributes[f"{DIALECT}.units"].data[unit]):
+                raise InterfaceError("bound reduction requires its selected design")
+            verify_tile(op, design)
+            dispatches[unit] = dispatches.get(unit, 0) + 1
+            continue
         if name == "merlin_iface.tile":
             from merlin.common.digest import is_sha256
             from .tiles import PINS, verify_tile

@@ -223,6 +223,11 @@ class Design:
             elif not isinstance(reduction["unsupported"], str) or not reduction["unsupported"]:
                 raise ValueError("unsupported arithmetic requires an explanation")
         for name, mapping in self.software["mappings"].items():
+            if mapping.get("operation") == "row_reduction":
+                from .numerics.staged import validate
+
+                validate(self, mapping)
+                continue
             extra = {"indexing", "retained_inputs"} & set(mapping)
             if (set(mapping) - extra != {"operation", "tile", "reduction", "operand_storage", "result_storage", "stages",
                                          "transpose_weights", "weight_slots", "result"}
@@ -296,7 +301,7 @@ class Design:
             if not isinstance(case["name"], str) or not case["name"] or case["name"] in seen:
                 raise ValueError("duplicate or missing case name")
             seen.add(case["name"])
-            if case["mapping"] not in self.software["mappings"]:
+            if self.software["mappings"].get(case["mapping"], {}).get("operation") != "matmul":
                 raise ValueError("test references an unknown mapping")
             for axis in ("m", "k", "n"):
                 _positive(case[axis], "case extent")
@@ -322,6 +327,8 @@ class Design:
         """Minimum two input tiles plus one accumulator tile, without overlap."""
         self.validate()
         row = self.software["mappings"][mapping]
+        if row["operation"] != "matmul":
+            raise ValueError("tile storage requires a matrix mapping")
         reduction = self.numerics["reductions"][row["reduction"]]
         formats = self.numerics["formats"]
         m, n, k = row["tile"]

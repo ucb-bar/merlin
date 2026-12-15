@@ -13,6 +13,9 @@ from merlin.compiler.interface import InterfaceError
 
 SOURCE = "m2m_contract.tile"
 TILE = "merlin_iface.tile"
+ROW_SOURCE = "m2m_contract.reduction"
+ROW = "merlin_iface.reduction"
+SOURCES = (SOURCE, ROW_SOURCE)
 PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
 REUSE = "merlin_iface.tile_reuse"
 REUSE_FIELDS = ("id", "kind", "producer", "consumer", "unit", "mapping")
@@ -24,6 +27,10 @@ def contract_digest(design, mapping):
         return canonical_sha256([design.sha256, mapping])
     row = design.software["mappings"][mapping]
     reduction = design.numerics["reductions"][row["reduction"]]
+    if row.get("operation") == "row_reduction":
+        from merlin.contracts.numerics.staged import digest
+
+        return digest(design, mapping)
     return canonical_sha256({
         "mapping": row, "reduction": reduction, "policy": design.reduction_policy(mapping),
         "isa": canonical_sha256(design.isa),
@@ -56,6 +63,8 @@ def _types(design, mapping, seeded):
         lhs, rhs, result = signature.shapes
         return [builtin.TensorType(builtin.i8, shape) for shape in (lhs, rhs)], builtin.TensorType(builtin.bf16, result)
     row = design.software["mappings"][mapping]
+    if row.get("operation") == "row_reduction":
+        raise InterfaceError("a row requires a typed reduction operand")
     reduction = design.numerics["reductions"][row["reduction"]]
     roles = {s["role"] for s in row["stages"]}
     if not {"load_weights", "first_product", "readout"} <= roles or seeded and "load_seed" not in roles:
@@ -78,22 +87,58 @@ def reference_recipe(design, mapping):
     """Identity of a tile whose executable semantics the selected spec defines."""
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
-    if mapping not in design.software.get("tile_operations", {}) and mapping not in virtual_tile_signatures(design):
+    row = design.software["mappings"].get(mapping, {}).get("operation") == "row_reduction"
+    operation = mapping in design.software.get("tile_operations", {})
+    if not row and not operation and mapping not in virtual_tile_signatures(design):
         raise InterfaceError(f"{design.name}.{mapping} has no executable virtual tile")
     identity = _pins(design, mapping)
     del identity["unit"]
-    authorization = "bound_tile_operation" if mapping in design.software.get("tile_operations", {}) else "raw_virtual_tile"
+    authorization = "bound_reduction" if row else "bound_tile_operation" if operation else "raw_virtual_tile"
     return {"schema": "merlin.oot.tile_recipe.v1", **identity, "precision_authorization": authorization}
 
 
+def reduction_op(design, mapping, operand, *, source=True):
+    row = design.software["mappings"].get(mapping, {})
+    if row.get("operation") != "row_reduction" or not isinstance(operand.type, builtin.TensorType):
+        raise InterfaceError("expected a row reduction with one tensor operand")
+    attrs = {key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()}
+    attrs["axis"] = builtin.StringAttr(str(row["axis"]))
+    output = builtin.TensorType(builtin.bf16, operand.type.get_shape())
+    op = ir.context().get_op(ROW_SOURCE if source else ROW).create(
+        operands=[operand], result_types=[output], attributes=attrs)
+    verify_tile(op, design)
+    return op
+
+
 def verify_tile(op, design):
+    if ir.op_name(op) in (ROW_SOURCE, ROW):
+        from merlin.contracts.isa.policy import forbidden, instruction_uses, refuse
+
+        attrs = {k: getattr(op.attributes.get(k), "data", None) for k in PINS}
+        mapping = attrs["mapping"]
+        row = design.software["mappings"].get(mapping, {})
+        if (row.get("operation") != "row_reduction" or attrs != _pins(design, mapping)
+                or op.attributes.get("axis") != builtin.StringAttr(str(row["axis"]))
+                or op.regions or op.successors or len(op.operands) != 1 or len(op.results) != 1
+                or not isinstance(op.operands[0].type, builtin.TensorType)):
+            raise InterfaceError("invalid bound reduction or numerical contract")
+        shape = op.operands[0].type.get_shape()
+        dtype = builtin.f32 if design.reduction_policy(mapping)["entry"] == "f32_rne" else builtin.bf16
+        if (not shape or min(shape) <= 0 or shape[-1] > row["max_width"]
+                or op.operands[0].type != builtin.TensorType(dtype, shape)
+                or op.results[0].type != builtin.TensorType(builtin.bf16, shape)):
+            raise InterfaceError("bound reduction has unsupported types or width")
+        refuse(forbidden(design), instruction_uses(design, mapping), what=f"reduction {mapping}")
+        return
     if ir.op_name(op) not in (SOURCE, TILE) or op.regions or op.successors:
         raise InterfaceError("a bound tile has no regions or successors")
 
     attrs = {k: getattr(op.attributes.get(k), "data", None) for k in PINS}
     mapping = attrs["mapping"]
     operations = design.software.get("tile_operations", {})
-    if (mapping not in operations and mapping not in design.software["mappings"]) or attrs != _pins(design, mapping):
+    if ((mapping not in operations and mapping not in design.software["mappings"])
+            or design.software["mappings"].get(mapping, {}).get("operation") == "row_reduction"
+            or attrs != _pins(design, mapping)):
         raise InterfaceError("tile mapping, unit or contract digest differs from the selected design")
     from merlin.contracts.isa.policy import forbidden, instruction_uses, refuse
 
@@ -259,7 +304,7 @@ def source_tiles(module, designs, recipe, mappings=None):
     """Yield source tiles whose typed computation and capture recipe agree."""
     units = {d.name: d for d in designs}
     for op in module.walk():
-        if ir.op_name(op) != SOURCE:
+        if ir.op_name(op) not in SOURCES:
             continue
         attrs = {k: getattr(op.attributes.get(k), "data", None) for k in PINS}
         design = units.get(attrs["unit"])
@@ -269,7 +314,7 @@ def source_tiles(module, designs, recipe, mappings=None):
         if mappings is not None and attrs["mapping"] not in mappings:
             raise InterfaceError("source tile mapping is unavailable from the selected compiler")
         recipes = recipe if isinstance(recipe, list) else [recipe]
-        if attrs["mapping"] in design.software.get("tile_operations", {}):
+        if ir.op_name(op) == ROW_SOURCE or attrs["mapping"] in design.software.get("tile_operations", {}):
             admitted = reference_recipe(design, attrs["mapping"]) in recipes
         else:
             admitted = any(isinstance(r, dict) and all(r.get(k) == attrs[k] for k in PINS[1:]) for r in recipes)
@@ -287,9 +332,10 @@ def verified_tile_values(module, designs, recipe, mappings=None):
 def materialize_tiles(module, designs, recipe):
     bound = []
     for op, design, attrs in list(source_tiles(module, designs, recipe)):
-        replacement = ir.context().get_op(TILE).create(
+        replacement = ir.context().get_op(ROW if ir.op_name(op) == ROW_SOURCE else TILE).create(
             operands=op.operands, result_types=[r.type for r in op.results],
-            attributes={k: v for k, v in op.attributes.items() if k in PINS or k == "exponent" or k.startswith("prov.")},
+            attributes={k: v for k, v in op.attributes.items() if k in PINS
+                        or k in ("axis", "exponent") or k.startswith("prov.")},
         )
         Rewriter.replace_op(op, replacement)
         bound.append(attrs)

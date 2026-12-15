@@ -162,6 +162,8 @@ def virtual_tile_signatures(design):
     """Derive the set of pure reduction ops eligible for virtual dialect generation."""
     signatures = {}
     for name, mapping in design.software["mappings"].items():
+        if mapping.get("operation") == "row_reduction":
+            continue
         signature = (mx_fp8_tile_signature(design, name) or _mx_packed_signature(design, name, mapping)
                      or _anchored_signature(design, name, mapping)
                      or _dense_tile_signature(design, name, mapping))
@@ -179,6 +181,8 @@ def with_tile_reduction(design, mappings, depth):
     names = {}
     for name in mappings:
         mapping = declared[name]
+        if mapping.get("operation") == "row_reduction":
+            raise ValueError("physical K requires a matrix mapping")
         rows, columns, native_depth = mapping["tile"]
         selected = f"{name}_k{depth}" if depth != native_depth else name
         updated = {**mapping, "tile": [rows, columns, depth]}

@@ -132,10 +132,10 @@ def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, r
     checker.check("C01", "E", [f for f in functions if f not in entry] if len(entry) == 1 else functions or ["<none>"],
                   f"expected exactly one function @{program.entry} with a body")
     checker.check("C02", "E", [op for op in module.walk() if op.name == "func.call"], "opaque func.call ops")
-    from merlin.compiler.interface.tiles import SOURCE
+    from merlin.compiler.interface.tiles import SOURCES
 
     allowed_elements = ALLOWED_ELEMENTS | elements
-    unregistered = [op for op in module.walk() if op.name == "builtin.unregistered" and ir.op_name(op) != SOURCE]
+    unregistered = [op for op in module.walk() if op.name == "builtin.unregistered" and ir.op_name(op) not in SOURCES]
     if received:
         unregistered = [op for op in unregistered if ir.op_name(op) not in quant.RECEIVED_OPS]
     allowed = ALLOWED_DIALECTS | {dialect.name for dialect in dialects}
@@ -143,7 +143,7 @@ def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, r
         allowed.add("quant_ext")
     checker.check("C03", "E", unregistered, "unregistered ops")
     checker.check("C04", "E", [op for op in module.walk()
-                               if ir.op_name(op) != SOURCE and ir.op_name(op).split(".")[0] not in allowed
+                               if ir.op_name(op) not in SOURCES and ir.op_name(op).split(".")[0] not in allowed
                                or (op.name.startswith("cf.") and op.name != "cf.assert")],
                   f"ops outside {sorted(allowed)}")
     dynamic, unsupported = [], []

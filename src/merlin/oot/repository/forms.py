@@ -112,7 +112,7 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
 
     rows = []
     for op in ir.entry_function(ir.parse(text, dialects=dialects)).body.block.ops:
-        if _name(op) == f"{DIALECT}.tile":
+        if _name(op) in (f"{DIALECT}.tile", f"{DIALECT}.reduction"):
             rows.append({"form": "dispatch_tile", "sites": [], "unit": op.attributes["unit"].data,
                          "mapping": op.attributes["mapping"].data})
         elif _name(op) == f"{DIALECT}.dispatch":
