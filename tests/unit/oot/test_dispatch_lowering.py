@@ -12,9 +12,11 @@ from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts import load_design
 from merlin.oot.grading import families
 from merlin.oot.grading.run import inputs_for, signature
+from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository import hooks, manifest, scaffold
 from merlin.oot.repository.dispatch_checks import requirements, verify
 from merlin.oot.repository.forms import forms_of, placed_program, program
+from merlin.runtime.device_calls import connect
 from merlin.verification import reference
 
 
@@ -58,6 +60,7 @@ def test_structured_window_preserves_values_and_required_commands(boundary):
         dispatch, = outlined.dispatches(module)
         compute, = [op for op in dispatch.block.ops if op.name == "linalg.generic"]
         verify_boundary = outlined.verify
+        _check_host_bindings(structured.text, design)
     else:
         raw = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=manifest.IFACE)
         raw["dispatch_schedules"] = ["direct_convolution"]
@@ -89,10 +92,27 @@ def test_placed_probe_preserves_dispatch_form_and_reference(form):
     placed = placed_program(form, 3, 4, 5, design=design, batch=3, scale=0.5)
     assert "merlin_iface" not in placed
     assert forms_of(placed)[0]["form"] == form
+    _check_host_bindings(placed, design)
     inputs = inputs_for(signature(placed), 17, 0)
     for actual, golden in zip(reference.evaluate(ir.parse(placed), inputs),
                               reference.evaluate(ir.parse(original), inputs), strict=True):
         np.testing.assert_array_equal(actual, golden)
+
+
+def _check_host_bindings(source, design):
+    from xdsl.dialects import bufferization, memref
+
+    checked = PlacedProgram(source, design)
+    module = ir.parse(source)
+    rows = checked.contracts()
+    binding = connect(module, rows, {0: "device"})
+    expected = {str(index): "device" for index in requirements(source)}
+    assert binding == expected
+    checked.bind(0, "device")
+    host, bindings = checked.host_graph()
+    assert bindings == expected
+    assert host == ir.print_generic(module)
+    ir.parse(host, dialects=(bufferization.Bufferization, memref.MemRef)).verify()
 
 
 def test_checked_dispatch_abi_refuses_packed_input_dead_output_and_missing_command():

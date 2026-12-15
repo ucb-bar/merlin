@@ -560,22 +560,34 @@ def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) 
     return ""
 
 
-def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None, candidates: str | None = None) -> dict[str, Any]:
+def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None, candidates: str | None = None,
+            dispatches=None) -> dict[str, Any]:
     """What Merlin hands the driver beside the program (``{context}``)."""
     return {"schema": CONTEXT_SCHEMA, "input": hooks.manifest.input, "knobs": hooks.knob_values(),
-            "quantization": recipe, "dispatch_candidates": candidates, **({"designs": designs} if designs else {})}
+            "quantization": recipe, "dispatch_candidates": candidates, **({"designs": designs} if designs else {}),
+            **({"dispatches": dispatches} if dispatches is not None else {})}
 
 
 @contextlib.contextmanager
 def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | None = None,
-                 candidates: str | None = None, design: str | Path | None = None) -> Iterator[Path]:
+                 candidates: str | None = None, design: str | Path | None = None, source: Path | None = None) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="merlin-oot-context-") as temporary:
         path = Path(temporary) / "context.json"
         from merlin.contracts import load_design
 
         selected = design or os.environ.get("MERLIN_OOT_DESIGN")
-        paths = {load_design(selected).name: str(Path(selected).resolve())} if selected else {}
-        path.write_text(json.dumps(context(load(repo, manifest), recipe=recipe, candidates=candidates, designs=paths), indent=1))
+        dispatches = None
+        if selected:
+            spec = load_design(selected)
+            paths = {spec.name: str(Path(selected).resolve())}
+            if manifest.outlined_dispatches and source is not None:
+                from merlin.oot.placement import PlacedProgram
+
+                dispatches = PlacedProgram(source.read_text(), spec).contracts()
+        else:
+            paths = {}
+        settings = context(load(repo, manifest), recipe=recipe, candidates=candidates, designs=paths, dispatches=dispatches)
+        path.write_text(json.dumps(settings, indent=1))
         yield path
 
 
@@ -637,6 +649,10 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         directory = out / result.name
         candidates = str((directory / "dispatch-search.json").resolve()) if result.dispatch_search is not None else None
         driver_context = context(hooks, recipe=recipe, designs=paths, candidates=candidates)
+        if manifest.outlined_dispatches:
+            from merlin.oot.placement import PlacedProgram
+
+            driver_context["dispatches"] = PlacedProgram(result.text, designs, dialects=dialects).contracts()
         (directory / "context.json").write_text(json.dumps(driver_context, indent=1) + "\n")
         programs[result.name] = {"forms": census, "refused": refused,
                                  "check": result.record.get("check", {}).get("final", {}).get("ok")}

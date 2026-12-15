@@ -81,7 +81,14 @@ def _context(argv, repo: Path, values: dict, environment: dict):
     from merlin.oot.repository.hooks import context_file, recipe_of
 
     recipe = recipe_of(Path(values["bundle"])) if values.get("bundle") else None
-    with context_file(repo, load(repo), recipe=recipe, design=environment.get("MERLIN_OOT_DESIGN"),
+    manifest = load(repo)
+    design = environment.get("MERLIN_OOT_DESIGN")
+    source = Path(values["input"]) if "input" in values else None
+    if design is None and manifest.outlined_dispatches and source is not None:
+        from merlin.oot.designs import root
+
+        design = root() / manifest.target / "spec"
+    with context_file(repo, manifest, recipe=recipe, design=design, source=source,
                       candidates=environment.get("MERLIN_DISPATCH_CANDIDATES")) as path:
         yield {**values, "context": str(path)}
 

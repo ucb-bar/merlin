@@ -10,6 +10,7 @@ interface scaffold imports typed tiles. Physical lowering requires backend code.
 from __future__ import annotations
 
 import json
+from importlib.resources import files as resources
 from pathlib import Path
 
 from merlin.oot.repository.manifest import (
@@ -213,6 +214,9 @@ def create(
             "The host calls private tensor functions marked with `merlin.placement`. "
             "Read their standard MLIR bodies and lower the selected computations through the target dialects. "
             "Preserve the live operands and results when connecting the device routines to the host.\n"
+            "\nThe compile context's `dispatches` lists the verified window geometry, projections and retained "
+            "operands in entry order. The generated `_host_abi.connect(module, contracts, symbols)` builds the "
+            "typed calls and their evidence map. See `tools/compile.py` for the optional context-aware hook.\n"
         )
     if design is not None:
         files["global-opt/quantization/README.md"] = DERIVED_QUANTIZATION
@@ -225,6 +229,8 @@ def create(
     if input in PLACED_INPUTS:
         files["global-opt/plan.json"] = _json(PLAN)
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
+    if manifest.outlined_dispatches and manifest.host_compilation == "merlin":
+        files["tools/_host_abi.py"] = resources("merlin.runtime").joinpath("device_calls.py").read_text()
     if generated:
         files["pyproject.toml"] += (
             f'\n[tool.setuptools.package-data]\n"{target}_mlir.dialect.isa" = ["machine.json"]\n'
@@ -536,6 +542,11 @@ An optional ``finalize(input, out, record)`` on that conversion binds backend-sp
 evidence to the completed stage chain before the compile record is written.
 With ``host_compilation: merlin``, the final conversion supplies
 ``host_graph(source, device_llvm)``, a standard MLIR graph with typed calls to device symbols.
+Alternatively implement ``host_graph_with_context(source, device_llvm, context)`` and
+return the graph text and dispatch bindings. The context lists the verified input
+dispatches. Use ``_host_abi.connect(module, context["dispatches"], symbols)`` to build
+the host-side calls, where ``symbols`` maps dispatch indices to emitted routines.
+Conversion entry points can also use ``convert_with_context(text, context)``.
 The final LLVM IR defines the device routines called by the graph. An optional
 ``emit`` can supply the device object instead. The host owns the ``forward`` entry.
 For a direct convolution, scaled readout or retained operand, use ``finalize`` to
@@ -599,7 +610,8 @@ def main() -> int:
             level = entry["level"]
         else:
             module = importlib.import_module(f"{package}.conversion.{Path(entry['path']).name}")
-            text = module.convert(text)
+            convert_with_context = getattr(module, "convert_with_context", None)
+            text = module.convert(text) if convert_with_context is None else convert_with_context(text, context)
             passes.append(entry["pass"])
             level = entry["to"]
         if level is None or (index < len(steps) and steps[index][0] == "pass"
@@ -624,7 +636,13 @@ def main() -> int:
         record["abi"] = "merlin.c"
         if manifest.get("host_compilation") == "merlin":
             graph = "host.graph.mlir"
-            (args.out / graph).write_text(module.host_graph(args.input.read_text(), text))
+            with_context = getattr(module, "host_graph_with_context", None)
+            source = args.input.read_text()
+            host = module.host_graph(source, text) if with_context is None else with_context(source, text, context)
+            if isinstance(host, tuple):
+                host, bindings = host
+                record["dispatch_lowerings"] = bindings
+            (args.out / graph).write_text(host)
             record["host_graph"] = graph
         finalize = getattr(module, "finalize", None)
         if finalize is not None:
@@ -672,8 +690,8 @@ from xdsl.ir import Dialect
         last = c.target == OUTPUT
         host = '''
 
-def host_graph(source: str, device_llvm: str) -> str:
-    """Return the standard MLIR graph with calls to the generated device routines."""
+def host_graph(source: str, device_llvm: str) -> str | tuple[str, dict[str, str]]:
+    """Return host MLIR, optionally with the checked dispatch bindings."""
     raise NotImplementedError("provide the host graph with typed device calls")
 ''' if last and manifest.host_compilation == "merlin" else ""
         codegen = (" Return final LLVM dialect defining the device routines."

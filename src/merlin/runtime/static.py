@@ -1,9 +1,9 @@
 from dataclasses import dataclass
 
 from .abi import Param, prototype
+from .device_calls import HOST_TEMPORARY_ALIGNMENT as HOST_TEMPORARY_ALIGNMENT
 
 ALIGNMENT = 16
-HOST_TEMPORARY_ALIGNMENT = 64
 
 
 @dataclass(frozen=True)

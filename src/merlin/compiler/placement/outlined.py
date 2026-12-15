@@ -8,6 +8,7 @@ from xdsl.ir import Block, Region
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.placed_ir import PLACEMENT, REUSE, UNITS
+from merlin.compiler.discovery.convolution_window import Convolution
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, _check_tensor_body, structured
 
@@ -25,10 +26,39 @@ class Dispatch:
     def block(self):
         return self.function.body.block
 
-    def window(self):
+    @property
+    def unit(self) -> str:
+        return self.attributes["unit"].data
+
+    @property
+    def mapping(self) -> str:
+        return self.attributes["mapping"].data
+
+    @property
+    def sites(self) -> tuple[str, ...]:
+        return tuple(site.data for site in self.attributes["sites"])
+
+    @property
+    def schedule(self) -> str | None:
+        return getattr(self.attributes.get("schedule"), "data", None)
+
+    @property
+    def retained_operand(self) -> str | None:
+        return getattr(self.attributes.get("retain"), "data", None)
+
+    @property
+    def is_tile(self) -> bool:
+        return self.attributes.get("kind") == builtin.StringAttr("tile")
+
+    @property
+    def requires_command_proof(self) -> bool:
+        return not self.is_tile and bool(self.schedule or self.retained_operand
+                                         or any(product.scale is not None for product in self.projections()))
+
+    def window(self) -> Convolution:
         return structured.window(self.call, block=self.block, attributes=self.attributes)
 
-    def projections(self):
+    def projections(self) -> list[structured.Product]:
         return structured.projections(self.call, block=self.block, attributes=self.attributes, scaled_only=False)
 
 

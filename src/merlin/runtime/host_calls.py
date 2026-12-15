@@ -2,43 +2,17 @@
 
 from pathlib import Path
 
-from xdsl.dialects import bufferization, builtin, func, memref
+from xdsl.dialects import builtin, func, memref
 from xdsl.parser import Parser
-from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.runtime.static import HOST_TEMPORARY_ALIGNMENT
+from merlin.runtime.device_calls import HOST_TEMPORARY_ALIGNMENT, replace_with_call as _replace_with_call
 
 
 def replace_with_call(module, operation, symbol, *, arguments=None, result_types=None, restore=None):
     """Replace a tensor operation with a bare-pointer output-parameter call."""
-    if (operation.parent is not ir.entry_function(module).body.block
-            or any(op.sym_name.data == symbol for op in module.ops if isinstance(op, func.FuncOp))):
-        raise ValueError("native device calls require a top-level operation and a fresh symbol")
-
-    def buffer_type(typ):
-        if (not isinstance(typ, builtin.TensorType) or any(size < 0 for size in typ.get_shape())
-                or not isinstance(typ.encoding, builtin.NoneAttr)):
-            raise ValueError("native device calls require statically shaped dense tensors")
-        return memref.MemRefType(typ.element_type, typ.get_shape())
-
-    arguments = operation.operands if arguments is None else arguments
-    expected = [value.type for value in operation.results]
-    result_types = expected if result_types is None else result_types
-    inputs = [bufferization.ToBufferOp.build(operands=[value], result_types=[buffer_type(value.type)],
-                                            properties={"read_only": builtin.UnitAttr()})
-              for value in arguments]
-    outputs = [memref.AllocOp([], [], buffer_type(typ),
-                             alignment=builtin.IntegerAttr(HOST_TEMPORARY_ALIGNMENT, 64)) for typ in result_types]
-    views = [bufferization.ToTensorOp(output, restrict=True, writable=True) for output in outputs]
-    parameters = [op.results[0] for op in (*inputs, *outputs)]
-    call = func.CallOp(symbol, parameters, [])
-    values = [op.results[0] for op in views]
-    adapters, results = ([], values) if restore is None else restore(values)
-    if [value.type for value in results] != expected:
-        raise ValueError("native call results must preserve the operation's logical types")
-    module.body.block.add_op(func.FuncOp.external(symbol, [value.type for value in parameters], []))
-    Rewriter.replace_op(operation, [*inputs, *outputs, call, *views, *adapters], results)
+    _replace_with_call(module, ir.entry_function(module), operation, symbol, arguments=arguments,
+                       result_types=result_types, restore=restore)
 
 
 def _reserve_globals(text):

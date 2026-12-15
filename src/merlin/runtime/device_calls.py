@@ -1,0 +1,95 @@
+"""Construct host-to-device calls using only standard xDSL operations."""
+
+from xdsl.dialects import bufferization, builtin, func, memref, tensor
+from xdsl.dialects.linalg.ops import TransposeOp
+from xdsl.rewriter import InsertPoint, Rewriter
+
+# Native output buffers and the host scratch arena use the same alignment.
+HOST_TEMPORARY_ALIGNMENT = 64
+PLACEMENT = "merlin.placement"
+
+
+def replace_with_call(module, entry, operation, symbol, *, arguments=None, result_types=None, restore=None):
+    """Replace a tensor operation with a bare-pointer output-parameter call."""
+    if (operation.parent is not entry.body.block
+            or any(op.sym_name.data == symbol for op in module.ops if isinstance(op, func.FuncOp))):
+        raise ValueError("native device calls require a top-level operation and a fresh symbol")
+
+    def buffer_type(typ):
+        if (not isinstance(typ, builtin.TensorType) or any(size < 0 for size in typ.get_shape())
+                or not isinstance(typ.encoding, builtin.NoneAttr)):
+            raise ValueError("native device calls require statically shaped dense tensors")
+        return memref.MemRefType(typ.element_type, typ.get_shape())
+
+    arguments = operation.operands if arguments is None else arguments
+    expected = [value.type for value in operation.results]
+    result_types = expected if result_types is None else result_types
+    inputs = [bufferization.ToBufferOp.build(operands=[value], result_types=[buffer_type(value.type)],
+                                            properties={"read_only": builtin.UnitAttr()})
+              for value in arguments]
+    outputs = [memref.AllocOp([], [], buffer_type(typ),
+                             alignment=builtin.IntegerAttr(HOST_TEMPORARY_ALIGNMENT, 64)) for typ in result_types]
+    views = [bufferization.ToTensorOp(output, restrict=True, writable=True) for output in outputs]
+    parameters = [op.results[0] for op in (*inputs, *outputs)]
+    call = func.CallOp(symbol, parameters, [])
+    values = [op.results[0] for op in views]
+    adapters, results = ([], values) if restore is None else restore(values)
+    if [value.type for value in results] != expected:
+        raise ValueError("native call results must preserve the operation's logical types")
+    module.body.block.add_op(func.FuncOp.external(symbol, [value.type for value in parameters], []))
+    Rewriter.replace_op(operation, [*inputs, *outputs, call, *views, *adapters], results)
+
+
+def _transpose(value, axes):
+    shape = tuple(value.type.get_shape()[axis] for axis in axes)
+    empty = tensor.EmptyOp([], builtin.TensorType(value.type.element_type, shape))
+    transpose = TransposeOp(value, empty.tensor, builtin.DenseArrayBase.from_list(builtin.i64, axes))
+    return [empty, transpose], list(transpose.results)
+
+
+def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, result_types=None, restore=None):
+    """Bind a placed call, with default layout adapters for a verified window or projection."""
+    window = contract.get("window")
+    if arguments is None and window is not None:
+        arguments = list(call.operands)
+        for index, field in enumerate(("image_permutation", "weight_permutation")):
+            if axes := window[field]:
+                ops, values = _transpose(arguments[index], axes)
+                Rewriter.insert_op(ops, InsertPoint.before(call))
+                arguments[index], = values
+    elif arguments is None and len(products := contract.get("projections", ())) == 1:
+        product = products[0]
+        indices = product["operands"]
+        if product["bias"] is not None:
+            indices = (*indices, product["bias"])
+        arguments = [call.operands[index] for index in indices]
+    if restore is None and result_types is None and window and window["transpose_output"]:
+        typ = call.results[0].type
+        result_types = [builtin.TensorType(typ.element_type, typ.get_shape()[::-1])]
+
+        def restore(values):
+            return _transpose(values[0], (1, 0))
+
+    replace_with_call(module, entry, call, symbol, arguments=arguments, result_types=result_types, restore=restore)
+
+
+def connect(module, contracts, symbols):
+    """Build host calls in entry order from compiler-provided device symbols."""
+    functions = [op for op in module.ops if isinstance(op, func.FuncOp) and op.body.blocks]
+    entry, = [op for op in functions if PLACEMENT not in op.attributes]
+    if set(symbols) != {row["index"] for row in contracts}:
+        raise ValueError("device symbols must cover each placed dispatch index exactly once")
+    definitions = {op.sym_name.data: op for op in functions if PLACEMENT in op.attributes}
+    calls = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)
+             and op.callee.root_reference.data in definitions]
+    bindings = {}
+    for call, row in zip(calls, contracts, strict=True):
+        if call.callee.root_reference.data != row["function"]:
+            raise ValueError("placed dispatch descriptors disagree with entry order")
+        bind_dispatch(module, entry, call, symbols[row["index"]], contract=row)
+        if row["command_proof"]:
+            bindings[str(row["index"])] = symbols[row["index"]]
+    for function in definitions.values():
+        Rewriter.erase_op(function)
+    return bindings
+

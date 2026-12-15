@@ -55,6 +55,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             if refused := hooks.refused_dispatches(manifest, lowered.text, dialects=prepared.dialects):
                 raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
             host_only = lowered.placement["dispatches"] == 0
+            config = _context(controls, design, path, lowered.text, recipe, prepared.dialects)
         except (OSError, ValueError, ParseError, VerifyException) as exc:
             return f"interface lowering: {exc}"
         text = lowered.text
@@ -65,39 +66,38 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             search.write_text(search_text)
             candidates = str(search)
         context = source.parent / "context.json"
-        context.write_text(json.dumps(hooks.context(controls, designs={design.name: str(path)},
-                                                    recipe=recipe, candidates=candidates)) + "\n")
+        context.write_text(json.dumps(config | {"dispatch_candidates": candidates}) + "\n")
         values["context"] = str(context)
         env = {**(env or {}), designs.ENV: str(path)}
     elif getattr(manifest, "input", PREPARED) in PLACED_INPUTS:
+        dialects = getattr(program.captured, "dialects", ())
         if program.design or program.family == "dispatch_tile":
             env = {**(env or {}), designs.ENV: str(design_path(manifest.target, program.design, env))}
-        if program.bundle:
-            if jail is not None and program.interface:
-                # The compiler needs the numerical recipe, while the capture stores the oracle.
-                context = source.parent / "context.json"
-                design = design_path(manifest.target, program.design, env)
-                settings = hooks.context(hooks.load(repo, manifest), recipe=hooks.recipe_of(program.bundle.path),
-                                         designs={manifest.target: str(design)})
-                context.write_text(json.dumps(settings) + "\n")
-                values["context"] = str(context)
-            else:
-                values["bundle"] = str(program.bundle.path)
-        if program.interface:
+        if program.interface or manifest.outlined_dispatches:
             try:
+                # The compiler needs the numerical recipe, while the capture stores the oracle.
                 from merlin.compiler.frontend import ir
                 from merlin.compiler.interface import verify
+                from merlin.contracts import load_design
 
-                dialects = getattr(program.captured, "dialects", ())
                 rows = forms.forms_of(text, dialects=dialects)
                 if manifest.outlined_dispatches or any("body" in row for row in rows):
                     if any(row.get("body") == "structured" for row in rows):
                         verify(ir.parse(text, dialects=dialects))
                     if refused := hooks.refused_forms(manifest, rows):
                         return f"interface admission: compiler does not accept dispatches {refused[:3]}"
+                if manifest.outlined_dispatches or (jail is not None and program.bundle):
+                    path = design_path(manifest.target, program.design, env)
+                    recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
+                    settings = _context(hooks.load(repo, manifest), load_design(path), path, text, recipe, dialects)
+                    context = source.parent / "context.json"
+                    context.write_text(json.dumps(settings) + "\n")
+                    values["context"] = str(context)
             except (ValueError, ParseError, VerifyException) as exc:
                 return f"interface admission: {exc}"
             host_only = not rows
+        if program.bundle and "context" not in values:
+            values["bundle"] = str(program.bundle.path)
     source.write_text(text)
     error = invoke(command, repo, values, timeout_s, jail, env) if env is not None else invoke(
         command, repo, values, timeout_s, jail)
@@ -124,3 +124,13 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         if search_text is not None:
             (out / "input.dispatch-search.json").write_text(search_text)
     return error
+
+
+def _context(controls, design, path, text, recipe, dialects):
+    dispatches = None
+    if controls.manifest.outlined_dispatches:
+        from merlin.oot.placement import PlacedProgram
+
+        dispatches = PlacedProgram(text, design, dialects=dialects).contracts()
+    return hooks.context(controls, designs={design.name: str(path)}, recipe=recipe,
+                         dispatches=dispatches)

@@ -105,6 +105,19 @@ The `merlin.c` entry `forward` takes one pointer per static, row-major argument,
 
 Fresh authoring xDSL scaffolds for `merlin.placed` set `host_compilation` to `merlin`. The backend lowers device operations through every target stage. Its final conversion's `host_graph(source, device_llvm)` returns standard MLIR with a tensor-typed `forward` and synchronous calls to device routines. The compile receipt names that file in `host_graph` and can supply a device object in `artifact`. Otherwise Merlin assembles the final device LLVM dialect. Merlin compiles the common host entry, checks the bare-pointer ABI and links the two objects. [Host graph compiler](../src/merlin/runtime/host_calls.py) · [Host lowering pipeline](../src/merlin/infra/mlir.py)
 
+Python clients can read placed MLIR through `PlacedProgram(source, design)`. `dispatch.window()` returns the checked geometry and layout. `dispatch.projections()` returns the ordered operand and result roles and exact readout arithmetic. The sandboxed compiler gets those same facts in `context["dispatches"]`, in entry-block order. The generated xDSL driver can pass the context to `convert_with_context` and `host_graph_with_context`. The backend emits device routines and supplies their symbols. The generated ABI helper links them to the tensor graph.
+
+```python
+def host_graph_with_context(source, device_llvm, context):
+    module = parse_standard_mlir(source)
+    contracts = context["dispatches"]
+    symbols = device_symbols_for(module, device_llvm)
+    bindings = _host_abi.connect(module, contracts, symbols)
+    return print_standard_mlir(module), bindings
+```
+
+`parse_standard_mlir`, `device_symbols_for`, and `print_standard_mlir` are backend entry points in this example. The helper creates the synchronous buffer ABI and applies the verified input and output layout adapters. The backend defines the device routines, pass pipeline, and scheduling policy. [Placed program API](../src/merlin/oot/placement.py) · [Host ABI helper](../src/merlin/runtime/device_calls.py) · [Executable check](../tests/unit/oot/test_dispatch_lowering.py)
+
 Recipe admission accepts whole contracts keyed by design and recipe digest, or the supported fields of `merlin.oot.quantization`. A recipe controls numerical behavior before placement. The [TorchAO notebook](../examples/tutorials/01a-nums-to-torchao.ipynb) shows how the authored rules reach the framework quantizer. [Manifest parser](../src/merlin/oot/repository/manifest.py) · [Hook validation](../src/merlin/oot/repository/hooks.py)
 
 ## Check and execute

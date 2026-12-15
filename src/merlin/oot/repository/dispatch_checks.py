@@ -36,6 +36,8 @@ def requirements(text, *, dialects=(), contracts=None):
         attrs = definition.attributes if definition is not None else dispatch.attributes
         if getattr(attrs.get("kind"), "data", None) == "tile":
             continue
+        if definition is not None and not definition.requires_command_proof:
+            continue
         standard = definition is not None or "body" in attrs
         commits = [op for op in body.ops if op_name(op) == COMMIT]
         retained = "retain" in attrs
