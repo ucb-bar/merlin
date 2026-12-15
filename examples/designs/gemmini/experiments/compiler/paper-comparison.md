@@ -4,7 +4,29 @@
 
 Use one [EL3 development run](study-development-el3.json) for the immediate comparison. It starts fresh with Sol high, uses the staged harness, and gives the author four hours on 20 CPU slots. It supplies hardware facts and legal fusion, dispatch and residency choices. The author writes the target lowering and compiler policy. Expert kernels, reference schedules, CCA, checked scheduling IR and library transforms are withheld.
 
-The comparator is `F10-FULL-NOREF-NOCCA`, the four-hour construction compiler shown as “Merlin, no expert kernels” in Figure 8. The paper's E3 scaffolding result is a separate result in Figure 9. Current EL3 is the experimental setup for the new compiler. The frozen evaluation measures both compilers on the original 89-case panel using pinned Annotated Spike. Report the 16 Figure 8 workloads as `main16` and show the other shape families separately. Keep paired speedup and coverage together. The original FireSim cycles are recorded alongside the matched Spike cycles.
+The comparator is `F10-FULL-NOREF-NOCCA`, the four-hour construction compiler shown as “Merlin, no expert kernels” in Figure 8. The paper's E3 scaffolding result is a separate result in Figure 9. Current EL3 is the experimental setup for the new compiler. The frozen evaluation measures both compilers on the original 89-case panel using pinned Annotated Spike. Keep paired speedup and coverage together.
+
+- **Figure 8** covers 16 main workloads and four held-out shapes. Restore the original plot data for IREE, TVM, Voyager, expert Exo, iterative agentic optimization, both Gemmini libraries, and both historical Merlin versions. The archived data retain the arithmetic and correctness flags and the missing bars.
+- **Figure 12** uses 55 distinct shapes across 11 sweeps. It shows no-FSM software, automatic FSM, no-expert Merlin, and Exo-refined Merlin. The 89-case evaluation also includes the VALID convolution cases that the figure omits.
+
+Run this after frozen grading. The figure data directory is the restored `paper-v1/figures` directory from the reported figure archive. The CSVs retain the reported utilization and append the new compiler's estimated utilization, computed as useful MACs divided by cycles and the 256 MAC/cycle peak.
+
+```sh
+merlin oot paper-libraries \
+  --archive "$PAPER_KERNEL_ARCHIVE" \
+  --panel "$MERLIN_PAPER_FIXTURES" --captures "$MERLIN_PAPER_CAPTURES" \
+  --out "$PAPER_LIBRARY_OUTPUT"
+merlin oot paper-figures \
+  --catalog "$MERLIN_PAPER_FIXTURES/cases.json" \
+  --figure-data "$PAPER_FIGURE_DATA" \
+  --coverage "$PAPER_COVERAGE" \
+  --libraries "$PAPER_LIBRARY_OUTPUT/libraries.json" \
+  --out "$PAPER_FIGURE_OUTPUT"
+```
+
+The library replay uses the original software and FSM objects, the original inputs and independent exact outputs, and the same warmed call protocol and Spike model as the frozen compiler. The figure summary reports paired speedups and how many cases contributed to each one. The current cycle model can execute stock hardware loops for correctness but leaves their timing unresolved. Use the paper FireSim image for the matched stock FSM comparison. Keep the library archive and figure inputs in evaluator custody.
+
+For hardware comparison, replay a frozen ELF with `MERLIN_FINAL=1 merlin runtime run-elf "$ELF" --sha256 "$ELF_SHA256" --target gemmini --engine firesim --out "$FIRESIM_RESULTS/$CASE"`. Use the ELF and hash from the frozen grading receipts. Pass `--firesim "$FIRESIM_RESULTS"` to the figure export. It verifies the same ELF, hardware configuration and AGFI before appending a hardware point. The current harness measures one warmed call. The archived native points use a median of five warmed calls. The external bars retain their published hardware, arithmetic and measurement scope.
 
 ## Four-condition tooling study
 

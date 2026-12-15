@@ -18,7 +18,8 @@ from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 from merlin.oot import cli, engines
 from merlin.oot.engines import base
-from merlin.oot.grading import measurement, panel, paper, phase, qualify, versions
+from merlin.oot.grading import measurement, panel, paper, paper_figures, phase, qualify, versions
+from merlin.oot.grading.paper_libraries import _adapter
 from merlin.oot.grading import run as execution
 
 
@@ -78,6 +79,34 @@ def test_paper_coverage_includes_failed_and_untimed_cases():
     assert report["by_family"]["qk10"]["paired_speedup"] is None
     assert [row["speedup"] for row in report["cases"]] == [1.5, None, None]
     assert report["cases"][1]["candidate"]["detail"] == "unsupported result"
+
+
+def test_paper_figures_bind_hardware_results_to_the_frozen_elf(tmp_path):
+    dest = tmp_path / "G01"
+    dest.mkdir()
+    receipt = dest / "elf-replay.json"
+    measurement.write(receipt, {"elf_sha256": "frozen", "runs": [{
+        "fidelity": "fpga-sim", "passed": True, "timed_cycles": 20,
+        "profile": {"pinned": True, "agfi": paper_figures.PAPER_AGFI, "hw_config": paper_figures.PAPER_HW_CONFIG},
+    }]})
+    candidates = {"G01": {"elf_sha256": "frozen"}}
+    rows, digests = paper_figures._firesim_receipts(tmp_path, candidates)
+    assert rows["G01"]["cycles"] == 20 and digests["G01"] == sha256_file(receipt)
+    with raises(ValueError, contains="differs from the frozen candidate ELF"):
+        paper_figures._firesim_receipts(tmp_path, {"G01": {"elf_sha256": "different"}})
+    saved = json.loads(receipt.read_text())
+    saved["runs"][0]["profile"].pop("agfi")
+    measurement.write(receipt, saved)
+    with raises(ValueError, contains="did not identify the paper hardware"):
+        paper_figures._firesim_receipts(tmp_path, candidates)
+
+
+def test_paper_library_adapter_preserves_the_archived_argument_order():
+    source = _adapter(["A", "W", "Y"], ["W", "A", "Y"])
+    assert "kernel_entry((int64_t)(uintptr_t)p1, (int64_t)(uintptr_t)p0, (int64_t)(uintptr_t)p2);" in source
+    assert "kernel_complete();" in source
+    with raises(ValueError, contains="ABI differs"):
+        _adapter(["A", "W", "Y"], ["W", "W", "Y"])
 
 
 def test_functional_panel_defers_the_tensors_until_a_case_is_built(tmp_path, monkeypatch):

@@ -47,6 +47,14 @@ def _fixture_io(fixture, tensors, operands, outputs):
     return [tensor(key) for key in operands], [tensor(key) for key in outputs]
 
 
+def tensor_order(case):
+    """The PyTorch replay and bare-pointer compiler order for the frozen case."""
+    if case["kind"] == "conv":
+        return ["IFM", "W", "B"], ["Y0"]
+    operands = list(dict.fromkeys(term[key] for term in case["products"] for key in ("lhs", "rhs")))
+    return operands, [term["output"] for term in case["products"]]
+
+
 def cases(root: Path, captures: Path, *, names=None, main_only=False):
     catalog = pinned(root, {"path": "cases.json", "sha256": CATALOG_SHA256})
     for case in json.loads(catalog.read_text())["cases"]:
@@ -58,11 +66,7 @@ def cases(root: Path, captures: Path, *, names=None, main_only=False):
         if (receipt["case_id"] != name or receipt["interface_sha256"] != case["interface_sha256"]
                 or not receipt["mlir_verified"] or not receipt["exported_exact"]):
             raise ValueError(f"{name}: expected a checked PyTorch replay of the frozen interface")
-        if case["kind"] == "conv":
-            operands, outputs = ["IFM", "W", "B"], ["Y0"]
-        else:
-            operands = list(dict.fromkeys(term[key] for term in case["products"] for key in ("lhs", "rhs")))
-            outputs = [term["output"] for term in case["products"]]
+        operands, outputs = tensor_order(case)
         input_hashes = {key: case["tensors"][key]["sha256"] for key in operands}
         output_hashes = {key: case["tensors"][key]["sha256"] for key in outputs}
         if (receipt["inputs"] != input_hashes or receipt["outputs"] != outputs

@@ -414,6 +414,32 @@ def _grade_panel(args) -> int:
     return 0 if args.verdict or result["passed"] else 1
 
 
+def _paper_figures(args) -> int:
+    from merlin.oot.grading import paper_figures
+
+    try:
+        paper_figures.compare(args.catalog, args.figure_data, args.out, coverage=args.coverage, firesim=args.firesim,
+                              libraries=args.libraries)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(args.out / "comparison.json")
+    return 0
+
+
+def _paper_libraries(args) -> int:
+    from merlin.oot.grading import paper_libraries
+
+    try:
+        paper_libraries.replay(args.archive, args.panel, args.captures, args.out, names=args.case,
+                               jobs=args.jobs, timeout=args.timeout)
+    except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(args.out / "libraries.json")
+    return 0
+
+
 def _grade_images(args) -> int:
     from merlin.oot.grading import image_panel
 
@@ -1115,6 +1141,23 @@ def register(commands) -> None:
     historical.add_argument("--paper-reference-env", help="environment variable naming a historical timing receipt")
     fixed.add_argument("--verdict", action="store_true")
     fixed.set_defaults(func=_grade_panel)
+    figures = commands.add_parser("paper-figures", help="export Gemmini paper figure data with a frozen compiler")
+    figures.add_argument("--catalog", type=Path, required=True, help="the frozen paper cases.json")
+    figures.add_argument("--figure-data", type=Path, required=True, help="the archived paper figure notes directory")
+    figures.add_argument("--coverage", type=Path, help="paper-coverage.json from the frozen compiler")
+    figures.add_argument("--firesim", type=Path, help="case directories with optional FireSim elf-replay.json receipts")
+    figures.add_argument("--libraries", type=Path, help="pinned same-engine libraries.json from paper-libraries")
+    figures.add_argument("--out", type=Path, required=True)
+    figures.set_defaults(func=_paper_figures)
+    libraries = commands.add_parser("paper-libraries", help="replay the original Gemmini libraries on Annotated Spike")
+    libraries.add_argument("--archive", type=Path, required=True, help="restored frozen kernel evaluation directory")
+    libraries.add_argument("--panel", type=Path, required=True, help="frozen paper catalog and fixture directory")
+    libraries.add_argument("--captures", type=Path, required=True, help="checked PyTorch replay directory")
+    libraries.add_argument("--case", action="append", help="restrict replay to selected case IDs")
+    libraries.add_argument("--jobs", type=int)
+    libraries.add_argument("--timeout", type=float, default=900)
+    libraries.add_argument("--out", type=Path, required=True)
+    libraries.set_defaults(func=_paper_libraries)
     images = commands.add_parser("grade-images", help="compile and check device images on a private oracle panel")
     images.add_argument("repo", type=Path, nargs="?")
     images.add_argument("--design", type=Path, required=True)
