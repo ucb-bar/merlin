@@ -60,7 +60,10 @@ def run_turn(ctx: RoundContext, session: Session, prompt: str) -> TurnOutcome | 
         ctx.state.rate_limit_waits += 1
         log.warning("round %d: rate limited; waiting %.0fs, then retrying", ctx.index, budget.rate_limit_wait_s)
         ctx.state.save(ctx.run_dir)
-        ctx.sleep(budget.rate_limit_wait_s)
+        wait = budget.rate_limit_wait_s
+        if ctx.config.authoring_deadline is not None:
+            wait = min(wait, max(0, ctx.config.authoring_deadline - time()))
+        ctx.sleep(wait)
         return RETRY
     if not outcome.status.graded:
         log.error("round %d: %s: %s", ctx.index, outcome.status.value, outcome.error or "no detail")

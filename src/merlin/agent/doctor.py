@@ -336,7 +336,33 @@ def _tool_inputs(config, experiments) -> list[Check]:
             check = probed[tool]
             checks.append(dataclasses.replace(check, name=f"{grant.id} {check.name}"))
     checks.append(_sandbox_hides_inputs(config, deny))
+    if config.compiler_profile:
+        checks.append(_compiler_imports(config.compiler_profile, deny))
     return checks
+
+
+def _compiler_imports(profile: str, deny: tuple[Path, ...]) -> Check:
+    """Run the actual Python imports the author and the compiled snapshot can access."""
+    name = f"{profile} compiler sandbox imports"
+    if shutil.which("codex") is None:
+        return Check(name, "skip", "codex CLI missing")
+    modules = {"typing_extensions": True, "xdsl.dialects.builtin": profile != "native",
+               "merlin.compiler.target.systolic.dense.compact": profile == "optimized"}
+    code = """import importlib
+import sys
+for module in sys.argv[1:]:
+    try:
+        importlib.import_module(module)
+    except (ImportError, OSError):
+        print('denied', module)
+    else:
+        print('ok', module)
+"""
+    proc = _in_sandbox(deny, code, *modules)
+    expected = [f"{'ok' if allowed else 'denied'} {module}" for module, allowed in modules.items()]
+    ok = proc.returncode == 0 and proc.stdout.splitlines() == expected
+    detail = proc.stdout.strip().replace("\n", ", ") or proc.stderr.strip()[-300:]
+    return Check(name, "ok" if ok else "fail", detail)
 
 
 def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:

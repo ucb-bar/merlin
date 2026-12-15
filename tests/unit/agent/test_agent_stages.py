@@ -10,6 +10,7 @@ tiers (:data:`MARK`) that fail when the kernel holds ``# <tier>-fail``.
 import json
 import os
 from pathlib import Path
+from time import time
 
 import pytest
 
@@ -19,7 +20,7 @@ from scripted import EXAMPLE, RIGHT, WRONG, ScriptedRunner, measure_tier, report
 from merlin.agent import Architect, ConfigError, load_config, stages
 from merlin.agent.architect import RunError
 from merlin.agent.codex import TurnStatus
-from merlin.agent.nodes.steps.grade import Check, Verdict
+from merlin.agent.nodes.steps.grade import Check, CommandGrader, Verdict
 from merlin.agent.state import RunState
 from merlin.common import cpu_pool
 from merlin.oot.repository import versions
@@ -640,6 +641,33 @@ def test_full_stage_study_qualifies_only_the_frozen_result(tmp_path):
     assert len([tier for tier in tier_log(tmp_path) if tier["tier"] == "held" and tier["final"] == "1"]) == 2
     run_study(study, architect=Scripted)
     assert len(calls(tmp_path)) == 6
+
+
+def test_grading_cutoff_keeps_the_last_promoted_stage(tmp_path, monkeypatch):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})
+    run = driver(p)
+    assert run.run(only="functional", defer_final=True) == "done"
+
+    def interrupted(stage, entry, seed):
+        assert stage.name == "performance" and seed is not None
+        run.record["grading_deadline"] = time() - 1
+        return "interrupted"
+
+    monkeypatch.setattr(run, "_stage", interrupted)
+    assert run.run(resume=True, defer_final=True, authoring_seconds=60, grading_drain_seconds=1) == "done"
+    receipt = record(p)
+    assert receipt["cutoff"] == "grading-deadline"
+    assert receipt["stages"][1]["status"] == "cutoff"
+    assert receipt["incumbent"]["commit"] == receipt["stages"][0]["commit"]
+
+
+def test_command_tier_honors_study_grading_deadline(tmp_path):
+    from merlin.agent.config import GradeTier
+
+    tier = GradeTier("slow", ("{python}", "-c", "import time; time.sleep(30)"), tmp_path, timeout_s=30)
+    grader = CommandGrader(tier, deadline=time() + 0.2)
+    assert grader.grade(tmp_path, 0, tmp_path).error == "tier slow: study grading deadline reached"
 
 
 # ---- the command line, and configs without stages -----------------------------------------------------

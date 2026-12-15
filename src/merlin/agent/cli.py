@@ -183,10 +183,16 @@ def _prepare(args: argparse.Namespace) -> int:
 def _run_study(args: argparse.Namespace) -> int:
     study = load_study(args.study, out=args.out, latest=args.plan or args.report)
     runs, problems = plan(study)
+    if args.repeat is not None and not 0 <= args.repeat < study.repeats:
+        raise ConfigError(f"repeat must be in [0, {study.repeats})")
+    selected = [run for run in runs if (not args.only or run.grant == args.only)
+                and (args.repeat is None or run.repeat == args.repeat)]
+    if args.only and not selected:
+        raise RunError(f"no arm has grant {args.only}; see --plan")
     if args.plan:
         scope = " (all stages)" if study.full_stages else ""
-        print(f"{study.name}: {len(runs)} runs in {study.out}, {args.parallel or study.parallel} at once{scope}")
-        for run in runs:
+        print(f"{study.name}: {len(selected)} runs in {study.out}, {args.parallel or study.parallel} at once{scope}")
+        for run in selected:
             print(f"  {run.status:<6} {run.grant:<28} rep {run.repeat}  {run.run_dir}")
         for problem in problems:
             print(f"  ! {problem}")
@@ -195,21 +201,18 @@ def _run_study(args: argparse.Namespace) -> int:
         write_results(study, runs)
         print((study.out / "results.md").read_text())
         return 0
-    if args.only and args.only not in {r.grant for r in runs}:
-        raise RunError(f"no arm has grant {args.only}; see --plan")
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     if args.evaluate_frozen:
         if not study.defer_final or blocking(problems):
             raise ConfigError("frozen evaluation needs a prepared staged study with defer_final enabled")
-        failures = evaluate_frozen(study, runs, only=args.only, parallel=args.parallel)
+        failures = evaluate_frozen(study, runs, only=args.only, repeat=args.repeat, parallel=args.parallel)
         write_results(study, runs)
         return 3 if failures else 0
-    rows = run_study(study, only=args.only, parallel=args.parallel)
+    run_study(study, only=args.only, repeat=args.repeat, parallel=args.parallel)
     print((study.out / "results.md").read_text())
-    selected = [r for r in rows if not args.only or r["grant"] == args.only]
-    return 0 if all(r["finished"] == r["planned"] for r in selected) else 3
+    return 0 if all(run.status == "done" for run in selected) else 3
 
 
 @_command
@@ -369,6 +372,7 @@ def register(commands) -> None:
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--evaluate-frozen", action="store_true", help="evaluate promoted tags after authoring has stopped")
     study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
+    study.add_argument("--repeat", type=int, metavar="INDEX", help="run only this zero-based repeat")
     study.add_argument("--out", type=Path, help="override the study's output directory (default: the newest unfinished "
                        "run of this study under out/experiments/<design>/<name>/runs/, else a new one)")  # fmt: skip
     study.add_argument("--parallel", type=_positive, metavar="N",

@@ -569,18 +569,24 @@ class StageDriver:
     # ---- the run ----------------------------------------------------------------------------------
 
     def run(self, *, resume: bool = False, only: str | None = None, defer_final: bool = False,
-            authoring_seconds: int | None = None) -> str:
+            authoring_seconds: int | None = None, grading_drain_seconds: int | None = None) -> str:
         """Run (or resume) every stage, or only stage ``only``; return ``done``, ``failed`` or ``interrupted``."""
         names = [s.name for s in self.plan.stages]
         if only is not None and only not in names:
             raise RunError(f"no stage {only!r}; the config's stages are {', '.join(names)}")
         self._open(resume, only)
         if authoring_seconds is not None:
-            self.record.setdefault("authoring_deadline", time.time() + authoring_seconds)
+            deadline = self.record.setdefault("authoring_deadline", time.time() + authoring_seconds)
+            if grading_drain_seconds is not None:
+                self.record.setdefault("grading_deadline", deadline + grading_drain_seconds)
             self._save()
         base = self.plan.base
         with experiment_record.recording(self.top, base.source) as outcome:
             status = self._stages(only)
+            if self._grading_expired():
+                self.record["cutoff"] = "grading-deadline"
+            elif self._remaining_authoring() == 0:
+                self.record["cutoff"] = "authoring-deadline"
             if not defer_final and status == "done" and all(st["status"] in FINISHED for st in self.record["stages"]):
                 self._held_out()
             self.record["status"] = status
@@ -650,11 +656,16 @@ class StageDriver:
                     return "done"
                 continue
             if self._remaining_authoring() == 0:
+                self.record["cutoff"] = "authoring-deadline"
                 return "done" if incumbent is not None else "failed"
             if only is not None and only != stage.name:
                 raise RunError(f"stage {only!r} starts from stage {stage.name!r}'s result; run {stage.name!r} first")
             log.info("stage %s: from %s", stage.name, incumbent.spec if incumbent else "an empty compiler")
             status = self._stage(stage, st, incumbent)
+            if status == "interrupted" and self._grading_expired():
+                self.record["cutoff"] = "grading-deadline"
+                st["status"] = "cutoff"
+                return "done" if incumbent is not None else "failed"
             self._save()
             if status in ("interrupted", "failed"):
                 return status
@@ -692,7 +703,7 @@ class StageDriver:
             return
         last, st = stage or self.plan.stages[-1], stage_record or self.record["stages"][-1]
         out = self.top / "final"
-        verdict = self._grade(self._ladder(last, st, tiers, out, complete=True), result, out)
+        verdict = self._grade(self._ladder(last, st, tiers, out, complete=True, held_out=True), result, out)
         write_json(self.top / "final" / f"{result.commit}.json", verdict.to_dict())
         from merlin.oot.grading.measurement import PENDING_METRIC
 
@@ -772,6 +783,10 @@ class StageDriver:
         deadline = self.record.get("authoring_deadline")
         return None if deadline is None else max(0, deadline - time.time())
 
+    def _grading_expired(self) -> bool:
+        deadline = self.record.get("grading_deadline")
+        return deadline is not None and time.time() >= deadline
+
     def _generation(self, stage: Stage, st: dict, gen: dict, seed: Candidate | None) -> str:
         g = gen["index"]
         gen_dir = self._dir(stage) / f"gen-{g}"
@@ -789,7 +804,7 @@ class StageDriver:
                 continue
             assignment = gen["assignments"][k] if "assignments" in gen else ()
             config = stage_config(self.plan, stage, run_dir, seed=self._seed(seed))
-            config = dataclasses.replace(config, authoring_deadline=self.record.get("authoring_deadline"))
+            config = self._with_deadlines(config)
             config = self._worker_config(config, stage, k, assignment)
             bound = config.bound("development")
             public = json.loads(bound["assignment"].read_text()) if "assignment" in bound else {}
@@ -806,7 +821,7 @@ class StageDriver:
         for job, why in failed:
             log.error("%s failed: %s", job.name, why)
             next(a for a in gen["arms"] if a["run_dir"] == str(job.run_dir))["error"] = why
-        if any(a["status"] != "done" for a in gen["arms"]):
+        if any(a["status"] != "done" for a in gen["arms"]) and not self._grading_expired():
             log.error("stage %s gen %d: an arm did not finish; starting again with --resume resumes it", stage.name, g)
             return "interrupted"
         # Selection: every arm's released version and the incumbent, graded together.
@@ -815,7 +830,10 @@ class StageDriver:
             if seed is not None:
                 candidates.append(seed.relabel("incumbent"))
             grades = self._grades(stage, st, candidates)
-            if self._grader_error(stage, grades):
+            if self._grading_expired():
+                candidates = [candidate for candidate in candidates if not grade_error(grades[candidate.label], stage.objective)]
+                grades = {candidate.label: grades[candidate.label] for candidate in candidates}
+            elif self._grader_error(stage, grades):
                 return "interrupted"
             gen["candidates"] = {c.label: c.to_dict() for c in candidates}
             gen["selection"] = select(grades, st["gates"], stage.objective)
@@ -880,6 +898,8 @@ class StageDriver:
         record = gen.setdefault("integration", {})
         if "kept" in record:
             return Candidate.from_dict(record["result"]) if record["kept"] else None
+        if self._remaining_authoring() == 0:
+            return None
         losers = [Candidate.from_dict(a["version"]) for a in gen["arms"] if a.get("version")]
         losers = [c for c in losers if c.label != winner.label]
         if not losers:
@@ -892,8 +912,8 @@ class StageDriver:
         status = run_status(run_dir)
         if status != "done":
             brief = self._brief(stage, st, winner, generation=gen["index"], integration=notes, budget=stage.integration)
-            config = stage_config(self.plan, stage, run_dir, seed=self._seed(winner), brief=brief,
-                                  budget=stage.integration)  # fmt: skip
+            config = self._with_deadlines(stage_config(self.plan, stage, run_dir, seed=self._seed(winner),
+                                                       brief=brief, budget=stage.integration))
             deny = self._others(run_dir, keep=[gen_dir / "losers"])
             failed = self._launch([Job(f"{stage.name} gen {gen['index']} integration", run_dir, status, _run_arm,
                                        (config, status == "resume", deny, self.architect))], 1)  # fmt: skip
@@ -973,6 +993,8 @@ class StageDriver:
 
     def _repair(self, stage: Stage, st: dict, winner: Candidate, confirm: dict):
         """A short functional-style run from the regressed winner; its result if it passes the gates and confirm."""
+        if self._remaining_authoring() == 0:
+            return None, None
         if stage.repair is None:
             st["repair"] = {"skipped": "repair is off for this stage"}
             return None, None
@@ -985,8 +1007,8 @@ class StageDriver:
         if status != "done":
             self._adopt(winner)
             brief = self._brief(stage, st, winner, repair=confirm, budget=stage.repair)
-            config = stage_config(self.plan, stage, run_dir, seed=self._seed(winner), brief=brief,
-                                  budget=stage.repair, objective=False)  # fmt: skip
+            config = self._with_deadlines(stage_config(self.plan, stage, run_dir, seed=self._seed(winner),
+                                                       brief=brief, budget=stage.repair, objective=False))
             failed = self._launch([Job(f"{stage.name} repair", run_dir, status, _run_arm,
                                        (config, status == "resume", self._others(run_dir), self.architect))], 1)  # fmt: skip
             record.update(self._outcome(run_dir, "repair"))
@@ -1143,7 +1165,7 @@ class StageDriver:
         return result
 
     def _ladder(self, stage: Stage, st: dict, tiers: Sequence[GradeTier], directory: Path, *,
-                complete: bool = False) -> Ladder:
+                complete: bool = False, held_out: bool = False) -> Ladder:
         """A ladder of ``tiers`` with the environment the architect gives tiers, for versions outside any run."""
         base = self.plan.base
         ladder = ladder_from_tiers(tiers, complete=complete, parallel_measures=base.grading.parallel_measures)
@@ -1172,7 +1194,13 @@ class StageDriver:
                 grader.env["MERLIN_FINAL"] = "1"
                 if base.eval_seed is not None:
                     grader.env["MERLIN_EVAL_SEED"] = str(base.eval_seed)
+            if not held_out:
+                grader.deadline = self.record.get("grading_deadline")
         return ladder
+
+    def _with_deadlines(self, config: RunConfig) -> RunConfig:
+        return dataclasses.replace(config, authoring_deadline=self.record.get("authoring_deadline"),
+                                   grading_deadline=self.record.get("grading_deadline"))
 
     def _baseline(self, stage: Stage, seed: Candidate) -> Path:
         path = self._dir(stage) / "baseline"
@@ -1202,7 +1230,7 @@ class StageDriver:
                                   else "not started"}  # fmt: skip
         if status != "new":
             state = RunState.load(run_dir)
-            version = released(run_dir, label) if status == "done" else None
+            version = released(run_dir, label) if status == "done" and state.stop_reason != StopReason.AUDIT_FAILED else None
             record.update(stop_reason=state.stop_reason, rounds=len(state.rounds), best_round=state.best_round,
                           best_objective=state.best_objective, version=version.to_dict() if version else None)  # fmt: skip
         return record
@@ -1435,6 +1463,8 @@ def _budget_lines(b: Budget) -> str:
 def describe(record: Mapping[str, Any]) -> list[str]:
     """Per-stage progress lines for ``merlin agent status``."""
     lines = [f"{record.get('name')}: {len(record['stages'])} stages, {record.get('status', 'running')}"]
+    if cutoff := record.get("cutoff"):
+        lines.append(f"  stopped at {cutoff.replace('-', ' ')}")
     for st in record["stages"]:
         parts = [f"  {st['name']:<14} {st['status']:<11}"]
         gens = st.get("generations") or []

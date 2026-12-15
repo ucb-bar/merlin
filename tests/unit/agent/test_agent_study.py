@@ -53,6 +53,16 @@ def test_arm_run_overrides_preserve_the_study_name_and_evaluation(tmp_path):
     assert any("differs in the model" in problem for problem in blocking(plan(study)[1]))
 
 
+def test_plan_can_select_the_first_repeat_of_one_arm(tmp_path, capsys):
+    from merlin.agent.cli import main
+
+    study = _study(tmp_path, [{"level": 1}, {"level": 2}], repeats=3)
+    assert main(["study", str(study.path), "--out", str(study.out), "--plan", "--only", "EL1", "--repeat", "0"]) == 0
+    result = capsys.readouterr().out
+    assert "1 runs" in result and "EL1/rep-0" in result
+    assert "EL2/" not in result and "rep-1" not in result
+
+
 def test_prepared_study_rejects_stale_inputs(tmp_path):
     study = _study(tmp_path, [{"level": 1}])
     fixture = repo_root() / "tests/fixtures/frontend/int8"

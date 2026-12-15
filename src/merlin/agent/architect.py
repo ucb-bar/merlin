@@ -40,6 +40,7 @@ import math
 import os
 import shutil
 import signal
+import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -169,7 +170,8 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         references.extend((design / "experiments", design / "sims"))
         experiments = root / "out" / "experiments" / target / "compiler" / "runs"
         references.extend(experiments.glob("*"))
-        references.extend(root.glob(".venv/**/site-packages/merlin*"))
+        # Readable .pth files can supply third-party dependencies. Hide the package paths themselves.
+        references.extend(path for path in root.glob(".venv/**/site-packages/merlin*") if path.suffix != ".pth")
         project = root.parent.parent.parent
         if (project / "tasks").is_dir() and root.parent.parent.name == "tasks":
             references.extend(project / name for name in (
@@ -177,9 +179,9 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
             ))
             references.extend(path for path in (project / "tasks").iterdir() if path != root.parent)
         if config.compiler_profile == "native":
-            references.extend(root.glob(".venv/**/site-packages/xdsl*"))
-            if (spec := importlib.util.find_spec("xdsl")) is not None and spec.submodule_search_locations:
-                references.extend(map(Path, spec.submodule_search_locations))
+            locations = dict.fromkeys([*map(Path, filter(None, sys.path)), *root.glob(".venv/**/site-packages")])
+            for location in locations:
+                references.extend(location.glob("xdsl*"))
     if config.oot and config.oot.author_lowering:
         from merlin.common.paths import experiment_dir, repo_root
 
@@ -303,6 +305,8 @@ class Architect:
                    *getattr(self.grader, "advisory", ()))  # fmt: skip
         for tier in in_loop:
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
+            if config.grading_deadline is not None:
+                tier.deadline = config.grading_deadline
             if config.compiler_profile and config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
         for tier in getattr(self.final_grader, "graders", ()):
@@ -565,6 +569,9 @@ class Architect:
             finally:
                 for session in sessions.values():
                     session.close()
+            grade_deadline = self.config.grading_deadline
+            if reason is StopReason.GRADER_ERROR and grade_deadline is not None and time.time() >= grade_deadline:
+                reason = StopReason.WALL_BUDGET
             state.stop_reason = reason.value
             self._final(state, grades)
         if self.versioned and self.history.is_dir():
@@ -745,6 +752,9 @@ class Architect:
                     return achieved, score(objective.tier), -row.index
 
                 return max(functional, key=rank)
+        if self.config.grading_deadline is not None and time.time() >= self.config.grading_deadline:
+            return next((row for row in reversed(state.rounds) if not row.pending and not row.verdict_obj.error
+                         and row.audit.get("clean", True)), None)
         return state.last
 
     def _final(self, state: RunState, grades: Grades | None = None, *, again: bool = False) -> None:

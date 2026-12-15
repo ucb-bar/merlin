@@ -267,6 +267,7 @@ class RunConfig:
     compiler_profile: str | None = None
     native_target: str | None = None
     authoring_deadline: float | None = None
+    grading_deadline: float | None = None
     oot: OotSpec | None = None
     seed: Seed | None = None
     source: Path | None = None

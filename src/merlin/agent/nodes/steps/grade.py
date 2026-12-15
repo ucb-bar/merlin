@@ -195,14 +195,30 @@ LAUNCH: contextvars.ContextVar[Launch | None] = contextvars.ContextVar("merlin_g
 class CommandGrader:
     tier: GradeTier
     env: dict[str, str] = field(default_factory=dict)
+    deadline: float | None = None
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         if self.tier.exclusive is None:
             return self._grade(workspace, round_index, run_dir)
-        with cpu_pool.limit(self.tier.exclusive, 1, priority=cpu_pool.GRADE, label=f"tier {self.tier.name}"):
+        left = None if self.deadline is None else max(0, self.deadline - time.time())
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(cpu_pool.limit(self.tier.exclusive, 1, priority=cpu_pool.GRADE,
+                                                   label=f"tier {self.tier.name}", timeout=left))
+            except TimeoutError:
+                return self._cutoff()
             return self._grade(workspace, round_index, run_dir)
 
+    def _cutoff(self) -> Verdict:
+        return Verdict(False, error=f"tier {self.tier.name}: study grading deadline reached")
+
     def _grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
+        timeout = self.tier.timeout_s
+        left = None if self.deadline is None else self.deadline - time.time()
+        if left is not None and left <= 0:
+            return self._cutoff()
+        if left is not None:
+            timeout = min(timeout, left)
         launch = LAUNCH.get() or Launch()
         extra = dict(launch.env)
         if cpu.ENV in self.env:  # a tier that chose its own class keeps it: nothing lowers it
@@ -233,13 +249,12 @@ class CommandGrader:
             return Verdict(False, error=f"tier {self.tier.name} could not start: {exc}")
         launch.started(proc.pid)
         try:
-            stdout, stderr = proc.communicate(timeout=self.tier.timeout_s)
+            stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             _end(proc)
-            return Verdict(
-                False,
-                error=f"tier {self.tier.name} timed out after {self.tier.timeout_s:.0f}s",
-            )
+            if timeout < self.tier.timeout_s:
+                return self._cutoff()
+            return Verdict(False, error=f"tier {self.tier.name} timed out after {timeout:.0f}s")
         except BaseException:  # interrupted (Ctrl-C, or SIGTERM turned into SystemExit): take the tier down too
             _end(proc)
             raise

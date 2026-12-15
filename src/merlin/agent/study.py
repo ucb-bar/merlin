@@ -100,6 +100,7 @@ class Study:
     defer_final: bool = False
     balance_arms: bool = False
     authoring_seconds: int | None = None
+    grading_drain_seconds: int | None = None
     arm_configs: dict[int, Path] = dataclasses.field(default_factory=dict)
 
     def config_for(self, experiment: Experiment) -> Path:
@@ -209,6 +210,9 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     seconds = raw.get("authoring_seconds")
     if seconds is not None and (type(seconds) is not int or seconds < 1 or not full_stages):
         raise ConfigError("study.authoring_seconds needs a positive integer and full_stages")
+    drain = raw.get("grading_drain_seconds")
+    if drain is not None and (type(drain) is not int or drain < 1 or seconds is None or not defer_final):
+        raise ConfigError("study.grading_drain_seconds needs a positive integer, authoring_seconds and defer_final")
     return Study(
         name,
         path,
@@ -223,6 +227,7 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
         defer_final=defer_final,
         balance_arms=balance_arms,
         authoring_seconds=seconds,
+        grading_drain_seconds=drain,
         arm_configs=arm_configs,
     )
 
@@ -300,7 +305,8 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
 
 
 def run_study(
-    study: Study, *, only: str | None = None, architect=Architect, parallel: int | None = None
+    study: Study, *, only: str | None = None, repeat: int | None = None, architect=Architect,
+    parallel: int | None = None
 ) -> list[dict[str, Any]]:
     """Run what is new, resume what was interrupted, up to ``parallel`` (default ``study.parallel``) at once.
 
@@ -314,7 +320,7 @@ def run_study(
         disk.guard(study.out, what=f"study {study.out.name}")
     except disk.DiskFull as exc:
         raise RunError(str(exc)) from None
-    todo = [(r, r.status) for r in runs if not only or r.grant == only]
+    todo = [(r, r.status) for r in runs if (not only or r.grant == only) and (repeat is None or r.repeat == repeat)]
     todo = [(r, status) for r, status in todo if status != "done"]
     if study.balance_arms:
         todo.sort(key=lambda item: item[0].repeat)
@@ -434,18 +440,26 @@ def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], ar
 
         driver = stages.StageDriver(stages.load(config.source, config), architect=architect, extra_deny=others)
         if driver.run(resume=resume, defer_final=study.defer_final,
-                      authoring_seconds=study.authoring_seconds) == "interrupted" or driver.record.get("final_error"):
+                      authoring_seconds=study.authoring_seconds,
+                      grading_drain_seconds=study.grading_drain_seconds) == "interrupted" or driver.record.get("final_error"):
             raise RunError("staged run interrupted or its final grader failed")
         return
     architect(config, extra_deny=others).run(resume=resume)
 
 
-def evaluate_frozen(study: Study, runs: list[PlannedRun], *, only=None, parallel=None) -> list[tuple[Job, str]]:
+def evaluate_frozen(study: Study, runs: list[PlannedRun], *, only=None, repeat=None,
+                    parallel=None) -> list[tuple[Job, str]]:
     """Run the final graders on promoted tags, without opening author sessions."""
-    jobs = [Job(f"frozen {run.grant} rep {run.repeat}", run.run_dir / "final", "evaluate", _frozen_arm,
-                (study, run, _others(runs, run))) for run in runs
-            if (not only or run.grant == only) and any(
-                stage.get("commit") for stage in _read(run.run_dir / "stages.json").get("stages", ()))]
+    jobs = []
+    for run in runs:
+        if (only and run.grant != only) or (repeat is not None and run.repeat != repeat):
+            continue
+        record = _read(run.run_dir / "stages.json")
+        if record.get("status") in {"done", "failed"} and any(
+            stage.get("commit") for stage in record.get("stages", ())
+        ):
+            jobs.append(Job(f"frozen {run.grant} rep {run.repeat}", run.run_dir / "final", "evaluate", _frozen_arm,
+                            (study, run, _others(runs, run))))
     if not jobs:
         raise RunError("no promoted stage is available for frozen evaluation")
     return in_processes(jobs, min(parallel or study.parallel, len(jobs)))
@@ -492,8 +506,9 @@ def _compress_console(run_dir: Path) -> None:
 
 def _staged_state(run: PlannedRun) -> tuple[RunState, dict]:
     record = _read(run.run_dir / "stages.json")
-    state = RunState(record["name"], stop_reason="solved" if record["status"] == "done" else "stage_failed",
-                     final=record.get("final"))
+    stop = (StopReason.WALL_BUDGET.value if record.get("cutoff") else
+            StopReason.SOLVED.value if record["status"] == "done" else "stage_failed")
+    state = RunState(record["name"], stop_reason=stop, final=record.get("final"))
     # Account for every author branch, including candidates discarded at selection.
     for path in sorted((run.run_dir / "stages").rglob(STATE_FILE)):
         child = RunState.load(path.parent)
@@ -528,6 +543,8 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
                 report["stages"] = [{k: stage[k] for k in ("name", "status", "commit", "score", "measured") if k in stage}
                                     for stage in record["stages"]]
                 report["selected_commit"] = (record.get("incumbent") or {}).get("commit")
+                if cutoff := record.get("cutoff"):
+                    report["cutoff"] = cutoff
                 settings = arm_config(study, run.experiment, run.run_dir).codex
                 report["settings"].update(model=settings.model, effort=settings.effort, codex_cli=settings.cli_version)
             reports.append(report)
