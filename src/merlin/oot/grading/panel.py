@@ -400,12 +400,14 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError("no cases found or requested case is outside the fixed panel")
     catalog_sha256 = sha256_file(catalog)
     fixed = None
+    paper_record = None
     paper_fixed = None
     if paper_reference is not None:
         from merlin.oot.grading.paper import timed_reference
 
         paper_reference = paper_reference.resolve(strict=True)
-        paper_fixed = timed_reference(paper_reference, catalog, primary.engine_build)
+        paper_record = timed_reference(paper_reference, catalog, primary.engine_build)
+        paper_fixed = paper_record["cases"]
         private.append(paper_reference)
     if baseline_receipt is not None:
         baseline_receipt = baseline_receipt.resolve(strict=True)
@@ -621,6 +623,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
 
             replay = coverage(candidate, reference, catalog_sha256)
             if paper_fixed is not None:
+                replay["paper_reference"] = paper_record.get("name")
                 replay["paper_reference_sha256"] = sha256_file(paper_reference)
                 for row in replay["cases"]:
                     row["paper_firesim_cycles"] = paper_fixed[row["case"]].get("firesim_cycles")
@@ -631,6 +634,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             if min_case_speedup is not None:
                 _case_floor(verdict, [name for name, *_ in cases], min_case_speedup)
             verdict["metrics"]["paired_count"] = replay["paired"]
+            verdict["metrics"]["paired_only_speedup"] = replay["paired_speedup"]
             verdict["metrics"][measurement.PENDING_METRIC] = any(
                 measurement.retryable(row) for report in (reference, candidate) for row in report.results
             )

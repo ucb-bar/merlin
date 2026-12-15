@@ -10,6 +10,7 @@ import numpy as np
 from merlin.common.digest import is_sha256, sha256_bytes, sha256_file
 from merlin.oot.grading.panel import pinned
 from merlin.oot.grading.probe import Program
+from merlin.oot.grading.run import geomean
 
 CATALOG_SHA256 = "3b75c1bed23621764cbe5e7196f4c90d91da34ab0b46f8b67de1b39f15f8336e"
 DTYPES = {"i8": "i1", "i32": "<i4", "f32": "<f4"}
@@ -32,7 +33,7 @@ def timed_reference(path, catalog, engine):
     if any(row.get("family") != roster[name] or not measurement.genuine_cycles(row.get("cycles"))
            or not is_sha256(row.get("elf_sha256")) for name, row in cases.items()):
         raise ValueError("paper reference contains an invalid case measurement")
-    return cases
+    return record
 
 
 def _fixture_io(fixture, tensors, operands, outputs):
@@ -96,8 +97,15 @@ def coverage(candidate, baseline, catalog):
         base, trial = (entry[side]["cycles"] for side in ("baseline", "candidate"))
         entry["speedup"] = base / trial if base and trial else None
         rows.append(entry)
-    return {"schema": "merlin.paper_replay.v1", "catalog_sha256": catalog,
-            "selected": len(rows), "paired": sum(row["speedup"] is not None for row in rows),
+    families = {}
+    for row in rows:
+        families.setdefault(row["family"], []).append(row)
+    return {"schema": "merlin.paper_replay.v1", "catalog_sha256": catalog, **_coverage_summary(rows),
+            "by_family": {name: _coverage_summary(group) for name, group in families.items()}, "cases": rows}
+
+
+def _coverage_summary(rows):
+    speedups = [row["speedup"] for row in rows if row["speedup"] is not None]
+    return {"selected": len(rows), "paired": len(speedups), "paired_speedup": geomean(speedups),
             "status_counts": {side: dict(Counter(row[side]["status"] for row in rows))
-                              for side in ("baseline", "candidate")},
-            "cases": rows}
+                              for side in ("baseline", "candidate")}}

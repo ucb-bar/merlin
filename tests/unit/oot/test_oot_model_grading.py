@@ -57,18 +57,25 @@ def test_paired_resume_preserves_only_completed_side_and_refuses_changed_inputs(
 
 
 def test_paper_coverage_includes_failed_and_untimed_cases():
-    cases = [{"name": name, "family": "main16"} for name in ("T05", "T06", "T07")]
+    cases = [{"name": "T05", "family": "main16"}, {"name": "T06", "family": "main16"},
+             {"name": "QK_q8c8", "family": "qk10"}]
     baseline = execution.RunReport("engine", 0, cases, [
-        base.Outcome(name, "paper", {}, True, cycles=30) for name in ("T05", "T06", "T07")
+        base.Outcome(case["name"], "paper", {}, True, cycles=30) for case in cases
     ])
     candidate = execution.RunReport("engine", 0, cases, [
         base.Outcome("T05", "paper", {}, True, cycles=20),
         base.Outcome("T06", "paper", {}, False, detail="unsupported result"),
-        base.Outcome("T07", "paper", {}, True),
+        base.Outcome("QK_q8c8", "paper", {}, True),
     ])
     report = paper.coverage(candidate, baseline, "catalog")
     assert report["selected"] == 3 and report["paired"] == 1
     assert report["status_counts"]["candidate"] == {"timed": 1, "failed": 1, "untimed": 1}
+    assert report["paired_speedup"] == 1.5
+    assert report["by_family"]["main16"] == {
+        "selected": 2, "paired": 1, "paired_speedup": 1.5,
+        "status_counts": {"baseline": {"timed": 2}, "candidate": {"timed": 1, "failed": 1}},
+    }
+    assert report["by_family"]["qk10"]["paired_speedup"] is None
     assert [row["speedup"] for row in report["cases"]] == [1.5, None, None]
     assert report["cases"][1]["candidate"]["detail"] == "unsupported result"
 

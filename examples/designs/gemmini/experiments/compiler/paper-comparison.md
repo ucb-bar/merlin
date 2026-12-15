@@ -1,6 +1,14 @@
 # Gemmini compiler construction study
 
-Use [study-paper.json](study-paper.json) for the four-condition comparison. Each arm starts fresh with Sol high, the same public tests, and a four-hour authoring window. Three repeats give 12 runs. [paper-comparison.json](paper-comparison.json) records the comparison design. The earlier [qualified study](study-qualified.json) gives every arm xDSL and prepared infrastructure, so use its results to assess development with that setup.
+## Compare with the paper's four-hour compiler
+
+Use one [EL3 development run](study-development-el3.json) for the immediate comparison. It starts fresh with Sol high, uses the staged harness, and gives the author four hours on 20 CPU slots. It supplies hardware facts and legal fusion, dispatch and residency choices. The author writes the target lowering and compiler policy. Expert kernels, reference schedules, CCA, checked scheduling IR and library transforms are withheld.
+
+The comparator is `F10-FULL-NOREF-NOCCA`, the four-hour construction compiler shown as “Merlin, no expert kernels” in Figure 8. The paper's E3 scaffolding result is a separate result in Figure 9. Current EL3 is the experimental setup for the new compiler. The frozen evaluation measures both compilers on the original 89-case panel using pinned Annotated Spike. Report the 16 Figure 8 workloads as `main16` and show the other shape families separately. Keep paired speedup and coverage together. The original FireSim cycles are recorded alongside the matched Spike cycles.
+
+## Four-condition tooling study
+
+[study-paper.json](study-paper.json) runs four conditions with three repeats each. Use this matrix when measuring the separate effects of the compiler framework, harness and optimization tools. [paper-comparison.json](paper-comparison.json) records that design. The earlier [qualified study](study-qualified.json) gives every arm xDSL and prepared infrastructure.
 
 | Condition | Author receives | Main comparison |
 | --- | --- | --- |
