@@ -8,7 +8,7 @@ The layout is the same for both flavors; only the file types inside differ::
       dialect/<level>/         one directory per dialect level, from the input side down
       conversion/<a>_to_<b>/   one directory per step: input -> level ... -> llvm
       global-opt/              everything above the dialects (the hooks: merlin.oot.repository.hooks)
-        plan.json              merlin.plan: Merlin's transforms and the fusion choices (merlin_iface input)
+        plan.json              merlin.plan: shared transformations and placement choices
         fusion/                upstream fusion and dispatch policy
         heuristics/knobs.json  merlin.oot.knobs: knobs with domain, default and the facts they rest on
         quantization/schemes.json  merlin.oot.quantization: the recipes this compiler consumes

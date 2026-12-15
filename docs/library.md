@@ -4,7 +4,7 @@
 
 | Directory | Import name | Holds |
 | --- | --- | --- |
-| `src/merlin/compiler/{pipeline,placement,interface}/` | `merlin.compiler.pipeline` | The phases from a bundle to `merlin_iface`: which library passes a plan may select, placement among legal alternatives, dispatch materialization ([lowering.md](lowering.md)) |
+| `src/merlin/compiler/{pipeline,placement,interface}/` | `merlin.compiler.pipeline` | The phases from a bundle to placed MLIR: which library passes a plan may select, placement among legal alternatives, dispatch materialization ([lowering.md](lowering.md)) |
 | `src/merlin/compiler/normalize/` | `merlin.compiler.normalize` | The exact rewrites every prepared program receives: canonicalization, CSE through provenance, weight layouts bound at build time, pointwise fusion, dead code |
 | [Core discovery](../src/merlin/compiler/discovery/) | `merlin.compiler.discovery` | Match source math to declared mappings, enumerate legal dispatch and rewrite candidates, and supply proof witnesses |
 | [Global transformations](../lib/transformations/global-opt/) | `merlin.compiler.global_opt` | Optional rewrites an agent or OOT compiler can apply, including activation layout, padded-dot packing and tile-row packing |
@@ -27,7 +27,7 @@ merlin lib prompts examples/designs/atlas/spec --out out/atlas-hardware-guidance
 ## How the pieces interact
 
 ```
-bundle ─► frontend.prepare ─► normalize (always) ─► plan-selected global_opt passes ─► placement ─► merlin_iface (docs/lowering.md)
+bundle ─► frontend.prepare ─► normalize (always) ─► plan-selected global_opt passes ─► placement ─► placed MLIR (docs/lowering.md)
 
 examples/designs/<d>/spec ─┬─► contracts.traits.derive ──► Traits ──┬─► prompt selection (agent skills)
                            │                                      └─► which families and passes apply

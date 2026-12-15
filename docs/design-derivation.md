@@ -17,7 +17,7 @@ SPEC=examples/designs/gemmini/spec
 OOT=out/scratch/gemmini-compiler
 
 merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
-  --design "$SPEC" --input merlin_iface
+  --design "$SPEC" --input merlin.placed
 merlin design support "$SPEC" --out out/scratch/gemmini-operators
 ```
 

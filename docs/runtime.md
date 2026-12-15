@@ -84,7 +84,7 @@ Atlas uses this interface for the mixed regions of each phase, and for the prefi
 
 ### Calling an OOT device image from MLIR
 
-`emit_image_call` checks that an OOT compile receipt belongs to the original `merlin_iface` and selected spec. It writes a typed `func.call` whose declaration names the `.bin` and compile receipt using paths relative to the MLIR file. The declaration pins the receipt by SHA-256. The receipt pins the image and ABI hashes, the spec, and the ISA encoding. Keep the MLIR and compile directory together when moving the artifacts.
+`emit_image_call` checks that an OOT compile receipt belongs to the original placed MLIR and selected spec. It writes a typed `func.call` whose declaration names the `.bin` and compile receipt using paths relative to the MLIR file. The declaration pins the receipt by SHA-256. The receipt pins the image and ABI hashes, the spec, and the ISA encoding. Keep the MLIR and compile directory together when moving the artifacts.
 
 `image_binder` reads `runtime/device-image.json` from the OOT repository. Its `adapter` is a repo-relative Python file defining `bind_image(image, signature, *, design, **options)`. The adapter checks the typed signature against the generated buffer layout and returns a synchronous call accepting live argument bytes and a runtime context. `link_image_calls` uses the graph runtime to bind those calls, pass their actual results to consumers, and return the final outputs. This entry point supports straight-line MLIR containing device calls. Use the existing mixed-region API when the graph also contains host operations.
 

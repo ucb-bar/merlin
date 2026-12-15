@@ -1,6 +1,6 @@
 # Merlin
 
-Merlin builds and evaluates accelerator compilers. It imports model2MLIR captures, applies shared transformations, and places legal regions in `merlin_iface`. An out-of-tree compiler lowers those dispatches into its target dialects and executable code. Merlin also extracts RTL facts, lifts compiled kernels, and checks compiler output against independently generated numerical references.
+Merlin builds and evaluates accelerator compilers. It imports model2MLIR captures, applies shared transformations, and outlines legal regions as standard MLIR functions with placement metadata. An out-of-tree compiler lowers those calls into its target dialects and executable code. Merlin also extracts RTL facts, lifts compiled kernels, and checks compiler output against independently generated numerical references.
 
 The repository includes design examples for [Gemmini](examples/designs/gemmini/), [Atlas](examples/designs/atlas/), and [MX-Gemmini](examples/designs/mx_gemmini/).
 
@@ -54,7 +54,7 @@ uv pip install --python .venv/bin/python jupyterlab ipykernel ml_dtypes pygments
 
 Run the notebooks from a checkout to regenerate the artifacts linked in their outputs under `out/tutorials/`. The notebooks list the requirements for each example. Backend sources default to sibling checkouts named `gemmini-mlir`, `mx-gemmini-mlir` and `atlas-mlir`. Use the corresponding `MERLIN_*_OOT_SOURCE` settings in [.env.example](.env.example) to choose another location. The [example support](examples/tutorials/support/README.md) explains the shared fixtures and run directories.
 
-1. [PyTorch to `merlin_iface`](examples/tutorials/01-pytorch-to-merlin-iface.ipynb) · [Numerical specs to TorchAO](examples/tutorials/01a-nums-to-torchao.ipynb)
+1. [PyTorch to placed MLIR](examples/tutorials/01-pytorch-to-merlin-iface.ipynb) · [Numerical specs to TorchAO](examples/tutorials/01a-nums-to-torchao.ipynb)
 2. [Experiment preparation](examples/tutorials/02-experiment-prep.ipynb) · [RTL and numerical checks](examples/tutorials/02a-rtl-and-numerical-validation.ipynb) · [Dispatch and native checks](examples/tutorials/02b-dispatch-and-native-validation.ipynb) · [Coverage and handoff](examples/tutorials/02c-coverage-and-study-handoff.ipynb) · [Operand shapes](examples/tutorials/02d-operand-shapes.ipynb)
 3. [Agentic loop](examples/tutorials/03-agentic-loop-experiment.ipynb)
 4. [Fusion and dispatches](examples/tutorials/04-fusion-and-dispatches.ipynb)
