@@ -589,12 +589,15 @@ def _qualify(args) -> int:
                 raise ValueError(f"set {args.qualified_baseline_env} to a qualified phase baseline")
         options = dict(program=args.program, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
                        isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args))  # fmt: skip
+        if args.runtime_evidence and not (args.whole_phase or args.blocks):
+            raise ValueError("--runtime-evidence requires --whole-phase or --blocks")
         if args.whole_phase:
             if not (args.fidelity or args.engine):  # a whole phase is graded on RTL unless told otherwise; a
                 # compile-only check executes nothing, so any engine of the target will do for its link
                 options["fidelity"] = "functional" if args.compile_only else "cycle-approx" if fixed else "cycle-accurate"
             options["compile_only"] = args.compile_only
             options["placement_evidence"] = args.placement_evidence
+            options["runtime_evidence"] = args.runtime_evidence
             options["paired"] = args.paired
             if args.paired and not (args.fidelity or args.engine):
                 options["fidelity"] = "cycle-approx"
@@ -611,7 +614,8 @@ def _qualify(args) -> int:
             options.pop("keep")
             options["max_macs"] = args.max_macs
             options["baseline"] = base
-            options.update(baseline_receipt=receipt, qualify_baseline=args.qualify_baseline)
+            options.update(baseline_receipt=receipt, qualify_baseline=args.qualify_baseline,
+                           runtime_evidence=args.runtime_evidence)
             result = qualify_blocks(_repo(args), Path(bundle).resolve(), **options)
         elif several:  # every version on the same sites (or phases); the baseline, if any, is graded first
             specs = [*([str(base)] if base is not None else []), *(str(r) for r in args.repo)]
@@ -1163,6 +1167,8 @@ def register(commands) -> None:
                     "execute none (the whole model compiles; forbidden instructions still fail)")  # fmt: skip
     qu.add_argument("--placement-evidence", action="store_true",
                     help="require eligible Gemmini sites on device and observe compute in the whole-phase timing trace")
+    qu.add_argument("--runtime-evidence", action="store_true",
+                    help="with --whole-phase or --blocks: require Gemmini compute in the measured execution")
     qu.add_argument("--paired", action="store_true",
                     help="warm, measure and resume the baseline and candidate separately on Annotated Spike")
     qualified = qu.add_mutually_exclusive_group()

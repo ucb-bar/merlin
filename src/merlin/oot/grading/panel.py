@@ -524,8 +524,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 result.profile["baseline_receipt"] = receipt
             if result.passed and name in required_dispatch:
                 if runtime_evidence:
-                    if not phase.executed_device_work(result):
-                        result.passed, result.detail = False, "the measured invocation did not establish Gemmini compute"
+                    phase.require_device_work(result)
                 else:
                     placement = dest / "compile/input.placement.json"
                     if not placement.is_file() or not json.loads(placement.read_text())["dispatches"]:

@@ -198,7 +198,7 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
                   timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
                   jobs: int | None = None, priority: int | None = None, baseline=None,
                   compile_only: bool = False, placement_evidence: bool = False, paired: bool = False,
-                  baseline_receipt=None, qualify_baseline=False) -> dict:  # fmt: skip
+                  baseline_receipt=None, qualify_baseline=False, runtime_evidence=False) -> dict:  # fmt: skip
     """Compile every prepared phase of ``bundle`` whole, run it on its stored inputs and compare each result.
 
     Phases are worked on at once (:func:`grade`): up to ``jobs``, else up to the engine's
@@ -230,7 +230,7 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     grading = grade(specs, bundle, program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, out=out,
                     timeout_s=timeout_s, isa=isa, tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep,
                     jobs=jobs, priority=priority, places=places, compile_only=compile_only,
-                    placement_evidence=placement_evidence, paired=paired, warm=fixed,
+                    placement_evidence=placement_evidence, runtime_evidence=runtime_evidence, paired=paired, warm=fixed,
                     private_inputs=(Path(baseline_receipt).resolve(),) if baseline_receipt else ())  # fmt: skip
     if fixed:
         from merlin.oot.grading import panel
@@ -274,7 +274,8 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
           timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
           jobs: int | None = None, priority: int | None = None, baseline: int = 0,
           places: list[Path] | None = None, compile_only: bool = False,
-          placement_evidence: bool = False, paired: bool = False, warm=False, private_inputs=()) -> versions.Grading:  # fmt: skip
+          placement_evidence: bool = False, paired: bool = False, warm=False,
+          runtime_evidence: bool = False, private_inputs=()) -> versions.Grading:  # fmt: skip
     """Grade every version ``specs`` names (``[LABEL=]PATH[@REV]``) on the whole phases of ``bundle``, in one pool.
 
     Each phase's stored inputs and outputs are read once, when the first version builds it, and let
@@ -293,6 +294,7 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
     options = dict(program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, timeout_s=timeout_s, isa=isa,
                    tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep, jobs=jobs, priority=priority,
                    places=places, compile_only=compile_only, placement_evidence=placement_evidence,
+                   runtime_evidence=runtime_evidence,
                    paired=paired, warm=warm, private_inputs=private_inputs)  # fmt: skip
 
     def run_grading():
@@ -349,7 +351,8 @@ class CompileOnly:
 
 def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fidelity, sandbox, timeout_s, isa, tools,
            unpinned, sims, design, keep, jobs, priority, places, compile_only=False,
-           placement_evidence=False, paired=False, warm=False, private_inputs=()) -> versions.Grading:  # fmt: skip
+           placement_evidence=False, runtime_evidence=False, paired=False, warm=False,
+           private_inputs=()) -> versions.Grading:  # fmt: skip
     manifests, choice = versions.engine_for(found_versions, fidelity=fidelity, engine=engine, tools=tools,
                                             unpinned=unpinned, sims=sims, design=design)  # fmt: skip
     runner = CompileOnly(choice.engine) if compile_only else choice.engine
@@ -362,6 +365,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         raise ValueError("paired phase measurement requires two Gemmini revisions and pinned Annotated Spike")
     if placement_evidence and (compile_only or runner.driver != "annotated-spike" or runner.option.target != "gemmini"):
         raise ValueError("phase placement evidence currently requires Gemmini Annotated Spike execution")
+    if runtime_evidence:
+        check_runtime_evidence(choice, compile_only=compile_only)
     if places is not None and len(places) != len(found_versions):
         raise ValueError(f"{len(places)} output directories for {len(found_versions)} versions")
     admitted = load_bundle(bundle)
@@ -391,7 +396,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         lane = versions.Lane(version, manifest, resolve(version.repo), list(cases), report, lane_out, costs=costs,
                              dests=[lane_out / f"phase-{i}" for i in range(len(phases))],
                              shares=list(range(len(phases))), prunes=False)  # fmt: skip
-        lane.finish = _settle(lane, phases, policy, keep or paired or warm, placement_evidence=placement_evidence)
+        lane.finish = _settle(lane, phases, policy, keep or paired or warm, placement_evidence=placement_evidence,
+                              runtime_evidence=runtime_evidence)
         lanes.append(lane)
 
     def materials(index: int) -> tuple[list, None, list]:  # read when the first version builds the phase
@@ -447,6 +453,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                            for lane in lanes],
             "core": measurement.compiler_identity(Path(__file__).resolve().parents[2]),
             "placement_evidence": placement_evidence,
+            "runtime_evidence": runtime_evidence,
         }
         session = measurement.open_measurement(out, identity)
         for lane in lanes:
@@ -504,6 +511,19 @@ def executed_device_work(outcome) -> bool:
     return bool(evidence["passed"] and evidence["observed_device_computes"])
 
 
+def check_runtime_evidence(choice, *, compile_only=False) -> None:
+    engine = choice.engine
+    if (compile_only or not choice.engine_build.get("pinned") or engine.option.target != "gemmini"
+            or engine.driver != "annotated-spike" or engine.fidelity != "cycle-approx"):
+        raise ValueError("runtime evidence requires execution on pinned Gemmini Annotated Spike")
+
+
+def require_device_work(outcome) -> None:
+    if outcome.passed and not executed_device_work(outcome):
+        outcome.passed = False
+        outcome.detail = "the measured invocation did not establish Gemmini compute"
+
+
 def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
     """Relate the shared lowering's legal site menu to commands from a digest-bound execution."""
     sites = placement["sites"]
@@ -538,7 +558,7 @@ def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
     }
 
 
-def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False):
+def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runtime_evidence=False):
     """A lane's ``finish``: the outcome takes its phase's name, fails on a forbidden instruction in its compile,
     and its directory is tidied at once (:func:`tidy`)."""
 
@@ -546,6 +566,8 @@ def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False):
         outcome.program = phases[index].name
         directory = lane.dests[index]
         forbidden.fail_outcome(outcome, directory / "compile", policy, lane.plan)
+        if runtime_evidence:
+            require_device_work(outcome)
         if placement_evidence and outcome.passed:
             def read(path):
                 return json.loads(path.read_text()) if path.is_file() else {}

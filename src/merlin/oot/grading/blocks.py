@@ -44,6 +44,7 @@ from merlin.common.digest import canonical_sha256, sha256_file
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.residuals import Residual, dependency_slice, producer, residuals
 from merlin.oot.grading import measurement
+from merlin.oot.grading import phase
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run, eval_seed
 from merlin.oot.repository.composition import resolve
@@ -232,7 +233,7 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
                    sandbox: bool = False, out: Path | None = None, timeout_s: float = 1800.0, isa: str | None = None,
                    tools=None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
                    jobs: int | None = None, priority: int | None = None, baseline: Path | None = None,
-                   baseline_receipt=None, qualify_baseline=False) -> dict:  # fmt: skip
+                   baseline_receipt=None, qualify_baseline=False, runtime_evidence=False) -> dict:  # fmt: skip
     """Compile and execute ``count`` of the bundle's residual blocks on the chosen engine; return a verdict.
 
     The engine defaults to ``cycle-approx``: a block is a whole layer group, sized for Annotated Spike.
@@ -248,6 +249,8 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
         fidelity = "cycle-approx"
     choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=candidate_tools, unpinned=unpinned,
                               sims=sims, design=design)  # raises ToolsMissing before any work  # fmt: skip
+    if runtime_evidence:
+        phase.check_runtime_evidence(choice)
     seed = eval_seed(seed)
     admitted, modules, found, chosen, skipped = _block_roster(bundle, program=program, count=count, seed=seed,
                                                             max_macs=max_macs)
@@ -294,6 +297,8 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
                                  tools=selected_tools, engine=choice.engine, target=manifest.target, timeout_s=timeout_s,
                                  jail=jail, env=env, isa=isa, inputs=block.inputs,
                                  goldens=[block.golden] if block.golden is not None else None, priority=priority)
+            if runtime_evidence:
+                phase.require_device_work(row)
             row.detail = f"{block.shortcut} block, {'x'.join(map(str, block.shape))} ({block.data} operands): {row.detail}"
             return row
 

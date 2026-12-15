@@ -133,6 +133,9 @@ def test_runtime_offload_requires_observed_compute_in_the_bound_invocation(tmp_p
     assert not phase.executed_device_work(outcome)
     report.write_text(json.dumps(timing | {"elf_sha256": "another-elf"}))
     assert not phase.executed_device_work(outcome)
+    phase.require_device_work(outcome)
+    assert not outcome.passed
+    assert "did not establish Gemmini compute" in outcome.detail
 
 
 def test_dense_receipt_reuses_only_the_same_elf_and_engine(tmp_path):
