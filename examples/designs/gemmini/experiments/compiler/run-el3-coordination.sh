@@ -72,7 +72,8 @@ for variant in team-continuation forks-continuation; do
     [[ $status == done ]]
 done
 
-"$python" - "$out" <<'PY'
+report_continuations() {
+    "$python" - "$out" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -87,8 +88,18 @@ for variant in ("team-continuation", "forks-continuation"):
     (run,) = arm["runs"]
     comparison[variant] = {"selected_commit": run["selected_commit"], "stages": run["stages"],
                            **run["coordination"]}
+    staged = json.loads((output / variant / "EL3-cca/rep-0/stages.json").read_text())
+    if final := staged.get("final"):
+        comparison[variant]["held_out"] = {
+            key: final[key] for key in ("commit", "passed", "checks", "summary")
+        }
+        comparison[variant]["held_out"]["metrics"] = final["verdict"]["metrics_by_tier"]
+    elif error := staged.get("final_error"):
+        comparison[variant]["held_out_error"] = error
 write_pretty_json(output / "continuation-comparison.json", comparison)
 PY
+}
+report_continuations
 
 mkdir -p "$out/team"
 study team > "$out/team/launch.log" 2>&1
@@ -103,7 +114,11 @@ if [[ -n "$figure_data" ]]; then
         if [[ -n "$libraries" ]]; then
             figures+=(--libraries "$libraries")
         fi
-        "$python" -m merlin.oot paper-figures "${figures[@]}" >> "$out/team/frozen.log" 2>&1
+        "$python" -m merlin.oot paper-figures "${figures[@]}" >> "$out/team/frozen.log" 2>&1 || frozen_status=$?
     fi
 fi
+for variant in team-continuation forks-continuation; do
+    study "$variant" --evaluate-frozen > "$out/$variant/frozen.log" 2>&1 || frozen_status=$?
+done
+report_continuations
 exit "$frozen_status"
