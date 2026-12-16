@@ -216,7 +216,9 @@ def create(
             "Preserve the live operands and results when connecting the device routines to the host.\n"
             "\nThe compile context's `dispatches` lists the verified window geometry, projections and retained "
             "operands in entry order. The generated `_host_abi.connect(module, contracts, symbols)` builds the "
-            "typed calls and their evidence map. See `tools/compile.py` for the optional context-aware hook.\n"
+            "typed calls and their evidence map. Pass `program_schedule=context.get('program_schedule')` "
+            "to bind the compiler's host-materialized program schedule. See `tools/compile.py` for the "
+            "optional context-aware hook.\n"
         )
     if design is not None:
         files["global-opt/quantization/README.md"] = DERIVED_QUANTIZATION
@@ -544,7 +546,8 @@ With ``host_compilation: merlin``, the final conversion supplies
 ``host_graph(source, device_llvm)``, a standard MLIR graph with typed calls to device symbols.
 Alternatively implement ``host_graph_with_context(source, device_llvm, context)`` and
 return the graph text and dispatch bindings. The context lists the verified input
-dispatches. Use ``_host_abi.connect(module, context["dispatches"], symbols)`` to build
+dispatches. Use ``_host_abi.connect(module, context["dispatches"], symbols,
+program_schedule=context.get("program_schedule"))`` to build
 the host-side calls, where ``symbols`` maps dispatch indices to emitted routines.
 Conversion entry points can also use ``convert_with_context(text, context)``.
 The final LLVM IR defines the device routines called by the graph. An optional

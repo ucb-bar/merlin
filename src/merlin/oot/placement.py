@@ -7,6 +7,7 @@ from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
+from merlin.compiler.schedule import program
 from merlin.contracts import Design
 from merlin.runtime.device_calls import bind_dispatch
 
@@ -18,11 +19,14 @@ class PlacedProgram:
     Backend code owns routine emission and any ABI layout adapters.
     """
 
-    def __init__(self, source: str, design: Design | Sequence[Design], *, dialects=()):
+    def __init__(self, source: str, design: Design | Sequence[Design], *, dialects=(), schedule: str | None = None):
         self.module = ir.parse(source, dialects=dialects)
         designs = [design] if isinstance(design, Design) else design
         outlined.verify(self.module, designs)
-        self.dispatches = tuple(outlined.dispatches(self.module))
+        self.schedule = (program.build(self.module, verified=True) if schedule is None
+                         else program.read(schedule, self.module, verified=True))
+        dispatches = {row.function.sym_name.data: row for row in outlined.dispatches(self.module)}
+        self.dispatches = tuple(dispatches[symbol] for symbol in self.schedule.dispatch_symbols)
         self._bound: set[int] = set()
         self._bindings: dict[str, str] = {}
 

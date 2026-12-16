@@ -36,11 +36,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from merlin.compiler.frontend import ir
+
+if TYPE_CHECKING:
+    from merlin.compiler.schedule.program import ProgramSchedule
 
 SCHEMA = "merlin.plan"
 PHASES = ("intake", "normalize", "transform", "cleanup", "place", "materialize", "emit", "check")
@@ -165,6 +168,7 @@ class Lowered:
     record: dict[str, Any]
     stages: dict[str, str] = field(default_factory=dict)
     dispatch_search: dict[str, Any] | None = None
+    program_schedule: ProgramSchedule | None = None
 
 
 def _run(
@@ -508,10 +512,13 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                 placement.search["tile_reuse_search"] = study
         module.verify()
         lap("materialize")
+        schedule = None
         if outlined:
             from merlin.compiler.placement.outlined import verify as verify_outlined
+            from merlin.compiler.schedule import program as program_schedule
 
             census = verify_outlined(module, designs)
+            schedule = program_schedule.build(module, verified=True)
         else:
             census = verify_interface(module, designs)
         text = ir.print_generic(module)
@@ -530,8 +537,9 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                                 if name in captured}
         if structured:
             record["structured_dispatches"] = True
-        if outlined:
+        if schedule is not None:
             record["outlined_dispatches"] = True
+            record["program_schedule"] = {"ir": program_schedule.FILENAME, "sha256": schedule.sha256}
         if check_level != "none":
             report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound)
             record["check"] = {"transforms": checks, "final": report}
@@ -539,20 +547,26 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")
         lap("check")
         record["timing"] = timing
-        results.append(Lowered(prepared.name, text, placed, record, stages, placement.search))
+        results.append(Lowered(prepared.name, text, placed, record, stages, placement.search, schedule))
     if reuse_selection:
         raise PlacementError("tile reuse replay requires matching pinned programs with bound tiles")
     return results
 
 
 def write(lowered: list[Lowered], out: str | Path, plan: dict[str, Any] | str | Path | None = None) -> Path:
-    """Write the interface, placement, lowering receipt and any retained IR to each program directory."""
+    """Write placed source, schedule, lowering receipt and retained IR for each program."""
+    from merlin.compiler.schedule.program import FILENAME
+
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     for result in lowered:
         directory = out / result.name
         directory.mkdir(exist_ok=True)
         (directory / "interface.mlir").write_text(result.text)
+        if result.program_schedule is not None:
+            (directory / FILENAME).write_text(result.program_schedule.text)
+        else:
+            (directory / FILENAME).unlink(missing_ok=True)
         (directory / "placement.json").write_text(json.dumps(result.placement, indent=1) + "\n")
         (directory / "lowering.json").write_text(json.dumps(result.record, indent=1) + "\n")
         if result.dispatch_search is not None:

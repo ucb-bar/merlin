@@ -42,6 +42,10 @@ OPS = [
     "block_contraction",
     "loop_transform",
     "panel_pipeline",
+    "program",
+    "host",
+    "dispatch",
+    "return",
 ]
 TYPES = ["handle", "plan", "policy"]
 
@@ -75,8 +79,9 @@ if HAS_XDSL:
         result_def,
         traits_def,
         var_operand_def,
+        var_result_def,
     )
-    from xdsl.traits import NoTerminator
+    from xdsl.traits import IsTerminator, NoTerminator
     from xdsl.utils.exceptions import VerifyException
     from xdsl.utils.str_enum import StrEnum
 
@@ -403,6 +408,43 @@ if HAS_XDSL:
                     "(known: %s)" % (self.interface.data, sorted(KNOWN_INTERFACES))
                 )
 
+    @irdl_op_definition
+    class ProgramOp(IRDLOperation):
+        """Bind an ordered schedule of host and device regions to one placed program."""
+
+        name = "schedule.program"
+        entry = prop_def(StringAttr)
+        source_sha256 = prop_def(StringAttr)
+        body = region_def("single_block")
+
+    @irdl_op_definition
+    class HostOp(IRDLOperation):
+        """Carry boundary values of an ordered, opaque region in the host payload."""
+
+        name = "schedule.host"
+        inputs = var_operand_def()
+        outputs = var_result_def()
+        operations = prop_def(DenseArrayBase)
+
+    @irdl_op_definition
+    class DispatchOp(IRDLOperation):
+        """Schedule one outlined call, returning its ordered results in host storage."""
+
+        name = "schedule.dispatch"
+        inputs = var_operand_def()
+        outputs = var_result_def()
+        operation = prop_def(IntegerAttr)
+        callee = prop_def(StringAttr)
+        unit = prop_def(StringAttr)
+        mapping = prop_def(StringAttr)
+        eligible_results = prop_def(DenseArrayBase)
+
+    @irdl_op_definition
+    class ScheduleReturnOp(IRDLOperation):
+        name = "schedule.return"
+        values = var_operand_def()
+        traits = traits_def(IsTerminator())
+
     _OP_CLASSES = [
         DenseScheduleOp,
         LoopTransformOp,
@@ -417,6 +459,10 @@ if HAS_XDSL:
         GroupDispatchOp,
         VectorStrategyOp,
         SelectInterfaceOp,
+        ProgramOp,
+        HostOp,
+        DispatchOp,
+        ScheduleReturnOp,
     ]
     _ATTR_CLASSES = [
         HandleType,
@@ -434,7 +480,7 @@ if HAS_XDSL:
         return SCHEDULE_DIALECT
 
     def build_example():
-        """A small, verifiable module exercising every schedule op."""
+        """A small, verifiable module demonstrating schedule choices."""
         from xdsl.dialects.builtin import ArrayAttr, FunctionType, ModuleOp, TensorType, i8
         from xdsl.dialects.func import FuncOp, ReturnOp
         from xdsl.ir import Block, Region

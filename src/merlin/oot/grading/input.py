@@ -62,7 +62,8 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             if refused := hooks.refused_dispatches(manifest, lowered.text, dialects=prepared.dialects):
                 raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
             host_only = lowered.placement["dispatches"] == 0
-            config = _context(controls, design, path, lowered.text, recipe, prepared.dialects)
+            config = _context(controls, design, path, lowered.text, recipe, prepared.dialects,
+                              schedule=lowered.program_schedule.text if lowered.program_schedule else None)
         except (OSError, ValueError, ParseError, VerifyException) as exc:
             return f"interface lowering: {exc}"
         text = lowered.text
@@ -128,16 +129,21 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         (out / "input.interface.mlir").write_text(lowered.text)
         (out / "input.lowering.json").write_text(json.dumps(lowered.record, indent=2) + "\n")
         (out / "input.placement.json").write_text(json.dumps(lowered.placement, indent=2) + "\n")
+        if lowered.program_schedule is not None:
+            from merlin.compiler.schedule.program import FILENAME
+
+            (out / f"input.{FILENAME}").write_text(lowered.program_schedule.text)
         if search_text is not None:
             (out / "input.dispatch-search.json").write_text(search_text)
     return error
 
 
-def _context(controls, design, path, text, recipe, dialects):
-    dispatches = None
+def _context(controls, design, path, text, recipe, dialects, *, schedule=None):
+    dispatches = program_schedule = None
     if controls.manifest.outlined_dispatches:
         from merlin.oot.placement import PlacedProgram
 
-        dispatches = PlacedProgram(text, design, dialects=dialects).contracts()
+        placed = PlacedProgram(text, design, dialects=dialects, schedule=schedule)
+        dispatches, program_schedule = placed.contracts(), placed.schedule.record()
     return hooks.context(controls, designs={design.name: str(path)}, recipe=recipe,
-                         dispatches=dispatches)
+                         dispatches=dispatches, program_schedule=program_schedule)

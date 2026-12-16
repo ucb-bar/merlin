@@ -1,7 +1,11 @@
 """Construct host-to-device calls using only standard xDSL operations."""
 
+from hashlib import sha256
+from io import StringIO
+
 from xdsl.dialects import bufferization, builtin, func, memref, tensor
 from xdsl.dialects.linalg.ops import TransposeOp
+from xdsl.printer import Printer
 from xdsl.rewriter import InsertPoint, Rewriter
 
 # Native output buffers and the host scratch arena use the same alignment.
@@ -73,7 +77,32 @@ def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, resu
     replace_with_call(module, entry, call, symbol, arguments=arguments, result_types=result_types, restore=restore)
 
 
-def connect(module, contracts, symbols):
+def _scheduled_calls(module, entry, calls, schedule):
+    source = StringIO()
+    Printer(stream=source, print_generic_format=True).print_op(module)
+    if (schedule.get("schema") != "merlin.program_schedule.v1"
+            or schedule.get("source_sha256") != sha256(source.getvalue().encode()).hexdigest()
+            or schedule.get("entry") != entry.sym_name.data):
+        raise ValueError("program schedule describes a different host payload")
+    operations = tuple(entry.body.block.ops)
+    scheduled = []
+    for step in schedule["steps"]:
+        if "callee" not in step:
+            continue
+        index = step.get("operation")
+        if type(index) is not int or not 0 <= index < len(operations):
+            raise ValueError("scheduled device call index is outside the host entry")
+        call = operations[index]
+        if (step.get("completion") != "host" or not isinstance(call, func.CallOp)
+                or step["callee"] != call.callee.root_reference.data):
+            raise ValueError("scheduled call does not match the host-materialized ABI")
+        scheduled.append(call)
+    if calls != scheduled:
+        raise ValueError("program schedule changed or omitted a placed call")
+    return scheduled
+
+
+def connect(module, contracts, symbols, *, program_schedule=None):
     """Build host calls in entry order from compiler-provided device symbols."""
     functions = [op for op in module.ops if isinstance(op, func.FuncOp) and op.body.blocks]
     entry, = [op for op in functions if PLACEMENT not in op.attributes]
@@ -82,6 +111,8 @@ def connect(module, contracts, symbols):
     definitions = {op.sym_name.data: op for op in functions if PLACEMENT in op.attributes}
     calls = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)
              and op.callee.root_reference.data in definitions]
+    if program_schedule is not None:
+        calls = _scheduled_calls(module, entry, calls, program_schedule)
     bindings = {}
     for call, row in zip(calls, contracts, strict=True):
         if call.callee.root_reference.data != row["function"]:
