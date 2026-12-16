@@ -24,7 +24,7 @@ from merlin.compiler.dialects.schedule import (
     PlanOp,
 )
 from merlin.compiler.schedule.kernel_ir.ir import (
-    DTYPE_BYTES, Call, Const, Kernel, Loop, Ptr, Sum, TensorArg, Var, add, as_expr, check_structure,
+    DTYPE_BYTES, Call, Const, Kernel, Loop, Ptr, Sum, TensorArg, Var, add, as_expr, check_integer_domain, check_structure,
 )
 from merlin.compiler.schedule.blocks import Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import (
@@ -47,7 +47,9 @@ from merlin.compiler.target.systolic.dense.plans import (
 )
 from merlin.compiler.target.common.library_sources import admission_point
 from merlin.compiler.target.systolic.panels.epochs import EPOCH_FLAGS, DensePanelEpochLaw
-from merlin.compiler.target.systolic.panels.pipeline import DRAIN, complete_dense_retained_reduction
+from merlin.compiler.target.systolic.panels.pipeline import (
+    DRAIN, DenseRetainedReductionAdmission, complete_dense_retained_reduction,
+)
 from merlin.compiler.target.systolic.shared_operands.shared_lhs import _callback, _same_callback
 from merlin.compiler.target.systolic.shared_operands.shared_lhs_checks import (
     _group_contract_record,
@@ -591,9 +593,18 @@ def _panel_body(body, project_member, local, full, offset, operations):
     return tuple(result)
 
 
+def _lift_panel_body(body, lift):
+    return tuple(
+        replace(op, body=_lift_panel_body(op.body, lift)) if type(op) is Loop
+        else op if op == Call(DRAIN, ()) else lift[id(op)]
+        for op in body
+    )
+
+
 def schedule_dense_shared_rhs_panels(
     problems, resources, storages, adapter, *, encode_member, project_member, source_identity, name, dtypes,
     static_budget, external_buffers_disjoint, retention_law, panel_tile_limit, verification_timeout_ms=5000,
+    epoch_admission=None, epoch_law=None,
 ):
     """Emit checked, synchronous full-K RHS N panels on the original strided tensor ABI.
 
@@ -626,6 +637,14 @@ def schedule_dense_shared_rhs_panels(
         return None
     if tuple(DTYPE_BYTES.get(dtype) for dtype in dtypes) != (first.lhs_bytes, first.rhs_bytes, first.accumulator_bytes):
         raise ValueError("shared RHS panel dtypes disagree with the original source widths")
+    if epoch_law is not None and type(epoch_law) is not DensePanelEpochLaw:
+        raise ValueError("shared RHS panel epochs require the original selected DensePanelEpochLaw")
+    if epoch_admission is not None and type(epoch_admission) is not DenseRetainedReductionAdmission:
+        raise ValueError("shared RHS panel epochs need selected retained reduction admission")
+    unknown = tuple(EPOCH_FLAGS) if epoch_law is None else epoch_law.unknown()
+    asynchronous = epoch_admission is not None and not unknown
+    if asynchronous:
+        epoch_law.validate_for(adapter, epoch_admission)
     callbacks = (encode_member, project_member, adapter.encode, adapter.project)
     callback_pins = tuple(map(_callback, callbacks))
     checked_sources = tuple(dict.fromkeys((Path(__file__).resolve(), *(pin[3] for pin in callback_pins))))
@@ -654,10 +673,18 @@ def schedule_dense_shared_rhs_panels(
             return encode_member(member, op)
 
         part = _emit(local, blocks, storages, encode, name, dtypes, readouts)
-        part = _complete(part, local, blocks, resources, storages, adapter, project_member, False)
         operations = {}
-        body = _panel_body(part.body, project_member, local[0], first, offset, operations)
-        proof = replace(part, body=body)
+        proof_body = _panel_body(part.body, project_member, local[0], first, offset, operations)
+        original_calls = dict(zip((id(op) for op in _static_calls(proof_body)), _static_calls(part.body), strict=True))
+
+        def project_proof(call):
+            return operations[id(call)]
+
+        # Derive completion groups on the panel-local proof, then restore
+        # every original full-ABI instruction operand before emission.
+        proof = _complete(replace(part, body=proof_body), local, blocks, resources, storages, adapter,
+                          project_proof, asynchronous)
+        part = replace(part, body=_lift_panel_body(proof.body, original_calls))
         sections.append(Loop("rhs_panel" if index == 0 else "rhs_tail", repeats, part.body))
         if sum(1 for _ in _static_calls(sections)) > static_budget:
             return None
@@ -666,6 +693,7 @@ def schedule_dense_shared_rhs_panels(
             project_member=lambda call: operations[id(call)],
             retention_law=retention_law, dtypes=dtypes, static_budget=static_budget,
             external_buffers_disjoint=external_buffers_disjoint, timeout_ms=verification_timeout_ms,
+            epoch_admission=epoch_admission, epoch_law=epoch_law,
         )
         receipts.append({"columns": columns, "iterations": repeats, "proof_sha256": proof.digest(), "proof": report})
         blocks_for_parts.append(blocks)
@@ -679,6 +707,7 @@ def schedule_dense_shared_rhs_panels(
     kernel = Kernel(name, args, tuple(sections))
     if check_structure(kernel):
         raise ValueError("shared RHS panel composition has invalid full-ABI kernel structure")
+    check_integer_domain(kernel, adapter.index_bits)
     expected_weights = first.k * first.n * first.rhs_bytes
     actual_weights = sum(row["iterations"] * row["proof"]["requested_rhs_bytes"] for row in receipts)
     if actual_weights != expected_weights:
@@ -689,7 +718,9 @@ def schedule_dense_shared_rhs_panels(
         "kernel_sha256": kernel.digest(),
         "implementation_sha256": source_hash,
         "target_execution": "not_established",
+        "unknown_epoch_premises": unknown,
         "requested_rhs_bytes": actual_weights,
+        "dynamic_epoch_drains": sum(row["iterations"] * row["proof"]["dynamic_epoch_drains"] for row in receipts),
         "column_cover": asdict(plan),
         "parts": receipts,
     }

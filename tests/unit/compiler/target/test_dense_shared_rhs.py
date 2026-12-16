@@ -297,6 +297,29 @@ def test_rhs_panels_emit_strided_calls_with_exact_full_graph_output_cover(tile, 
         )
 
 
+def test_rhs_panel_epochs_reduce_drains_with_independent_qualified_ordering():
+    model = fixture(2)
+    problems, resources, storages, adapter, law, encoder, projector, admission, epoch_law, _ = model
+    kwargs = dict(
+        encode_member=encoder, project_member=projector, source_identity="0" * 64, name="projection_group",
+        dtypes=("i8", "i8", "i32"), static_budget=256, external_buffers_disjoint=True, retention_law=law,
+        panel_tile_limit=1,
+    )
+    serial = schedule_dense_shared_rhs_panels(problems, resources, storages, adapter, **kwargs)
+    epoch = schedule_dense_shared_rhs_panels(
+        problems, resources, storages, adapter, epoch_admission=admission, epoch_law=epoch_law, **kwargs,
+    )
+    assert epoch.realization["requested_rhs_bytes"] == serial.realization["requested_rhs_bytes"]
+    assert epoch.realization["dynamic_epoch_drains"] < serial.realization["dynamic_epoch_drains"]
+    run(epoch, model)
+    missing = schedule_dense_shared_rhs_panels(
+        problems, resources, storages, adapter, epoch_admission=admission,
+        epoch_law=replace(epoch_law, ordered_accumulator_writes=False), **kwargs,
+    )
+    assert missing.kernel.digest() == serial.kernel.digest()
+    assert missing.realization["unknown_epoch_premises"] == ("ordered_accumulator_writes",)
+
+
 @pytest.mark.parametrize("tile,quantized", [(2, False), (3, False), (2, True)])
 def test_actual_rhs_lhs_reuse_tails_epoch_completion_and_readouts(tile, quantized):
     model = fixture(tile, quantized=quantized)
