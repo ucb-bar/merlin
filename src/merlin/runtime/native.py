@@ -90,6 +90,33 @@ def _phase_input(module, source: Path, *, placed_context=None, designs=(), diale
     return text, context_file
 
 
+
+def _session_timing(out, outcome, elf_sha256):
+    """Retain whole-session timing scope independently of numerical readback."""
+    from merlin.oot.grading.measurement import counter_scope
+
+    report = outcome.profile.get("report")
+    timing = {"scope": "whole session", "estimated_cycles": None, "target_commands": {}}
+    if not report:
+        return timing | {"status": "unavailable", "reason": outcome.profile.get("unresolved", ["no timing report"])}
+    report = Path(report).resolve(strict=True)
+    if not report.is_relative_to(out):
+        raise ValueError("session timing report must be inside the result directory")
+    record = json.loads(report.read_text())
+    scope = counter_scope(record)
+    if (scope.get("elf_sha256") != elf_sha256 or record.get("elf_sha256") != elf_sha256
+            or record.get("execution_completed") is not True or record.get("functional_status") != "PASS"):
+        raise ValueError("timing report does not attest the completed session ELF")
+    timing.update(report=report.relative_to(out).as_posix(), report_sha256=file_sha256(report), counter_window=scope,
+                  target_commands=outcome.profile.get("target_commands", {}))
+    if record.get("timing_complete") is True:
+        cycles = record.get("estimated_cycles")
+        if type(cycles) is not int or cycles <= 0 or outcome.cycles != cycles:
+            raise ValueError("session timing cycles differ from the bounded observer estimate")
+        return timing | {"status": "complete", "estimated_cycles": cycles}
+    return timing | {"status": "incomplete", "reason": outcome.profile.get("unresolved", ["timing incomplete"])}
+
+
 def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600):
     """Link a captured CPU session without an accelerator compiler."""
     return run_oot_session(None, bundle, out, design=design, repeats=repeats, inputs=inputs,
@@ -236,10 +263,12 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         raise RuntimeError(f"session execution: {outcome.detail}")
     arrays = read_outputs(out / f"{runner.name}.log", admitted.programs[-1])
     np.savez(out / "outputs.npz", **{f"result{i}": value for i, value in enumerate(arrays)})
+    elf_digest = file_sha256(elf)
+    timing = _session_timing(out, outcome, elf_digest) if runner.driver == "annotated-spike" else None
     (out / "session.json").write_text(json.dumps({
         "schema": "merlin.runtime.native_session.v1", "engine": runner.name, "fidelity": runner.fidelity,
-        "engine_build": choice.engine_build, "elf_sha256": file_sha256(elf), "cycles": outcome.cycles,
-        "phases": placements,
+        "engine_build": choice.engine_build, "elf_sha256": elf_digest, "cycles": outcome.cycles,
+        "phases": placements, "timing": timing,
         "bindings": admitted.bindings, "feedback_bindings": admitted.feedback_bindings, "outputs": "outputs.npz",
     }, indent=2) + "\n")
     return arrays

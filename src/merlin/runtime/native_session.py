@@ -128,9 +128,9 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
     if pending:
         raise ValueError(f"unknown or producer-bound session inputs: {list(pending)}")
     last = bundle.programs[-1]
-    calls.append("  unsigned long elapsed = cycle() - start;")
+    results = []
     for n, result in enumerate(last.results):
-        calls.append(f"  emit({n}, {output(last.name, n)}, {_tensor_bytes(result.tensor)});")
+        results.append(f"  emit({n}, {output(last.name, n)}, {_tensor_bytes(result.tensor)});")
     # Use fixed-size rows so a UART, emulator or remote console need not support unbounded lines.
     code = r"""
 #include <stddef.h>
@@ -158,7 +158,10 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
   }
 }
 """
-    code += "\n".join(declarations) + "\nint main(void) {\n  unsigned long start = cycle();\n" + "\n".join(calls)
+    code += "\n".join(declarations) + "\n__attribute__((noinline)) void forward(void) {\n"
+    code += "\n".join(calls) + "\n}\n"
+    code += "\nint main(void) {\n  unsigned long start = cycle();\n  forward();\n"
+    code += "  unsigned long elapsed = cycle() - start;\n" + "\n".join(results)
     code += f'\n  printf("{MARKER} cycles=%lu mismatches=0\\n", elapsed);\n  return 0;\n}}\n'
     harness, arguments = out / "session.c", out / "arguments.S"
     harness.write_text(code)

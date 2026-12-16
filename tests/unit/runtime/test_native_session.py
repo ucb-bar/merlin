@@ -7,7 +7,7 @@ from tests.assertions import raises
 from merlin.compiler.frontend import ir, open_bundle, prepare
 from merlin.compiler.frontend.bundle import Argument, Bundle, Program, Result, TensorRef
 from merlin.runtime.abi import signature
-from merlin.runtime.native import _phase_input
+from merlin.runtime.native import _phase_input, _session_timing
 from merlin.runtime.native_session import read_outputs, write_harness
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "session-int8"
@@ -26,6 +26,8 @@ def test_binding_ordinal_and_feedback(tmp_path):
     assert "memcpy(state_1_4, out_1_0, 64)" in text
     assert "merlin_phase_2(out_1_0, out_2_0)" in text
     assert "in_1_3:" not in assembly.read_text()
+    assert text.index("void forward(void)") < text.index("int main(void)")
+    assert "unsigned long start = cycle();\n  forward();\n  unsigned long elapsed = cycle() - start;" in text
     assert (tmp_path / "arguments.bin").read_bytes().endswith(state.tobytes())
 
 
@@ -134,3 +136,25 @@ def test_feedback_reuses_live_earlier_output_then_updates_from_last_invocation(t
     text = harness.read_text()
     assert "merlin_phase_1(in_1_0, in_1_1, in_1_2, (t ? state_1_3 : out_0_0)," in text
     assert "memcpy(state_1_3, out_1_0, 64)" in text
+
+
+
+def test_session_timing_binds_estimate_and_compute_to_completed_elf(tmp_path):
+    from types import SimpleNamespace
+
+    elf = "a" * 64
+    scope = {"elf_sha256": elf, "begin_pc": 100, "end_pc": 120}
+    report = tmp_path / "spike-timing.json"
+    outcome = SimpleNamespace(cycles=10, profile={"report": str(report), "target_commands": {"compute_ws": 2}})
+    data = {"elf_sha256": elf, "scope_binding": scope, "counter_windows": [scope], "execution_completed": True,
+            "functional_status": "PASS", "timing_complete": True, "estimated_cycles": 10}
+    report.write_text(json.dumps(data))
+    timing = _session_timing(tmp_path, outcome, elf)
+    assert timing["status"] == "complete" and timing["scope"] == "whole session"
+    assert timing["estimated_cycles"] == 10 and timing["target_commands"] == {"compute_ws": 2}
+    assert timing["report"] == report.name and timing["counter_window"] == scope
+    with raises(ValueError, contains="does not attest"):
+        _session_timing(tmp_path, outcome, "b" * 64)
+    outcome.cycles = 11
+    with raises(ValueError, contains="differ from"):
+        _session_timing(tmp_path, outcome, elf)
