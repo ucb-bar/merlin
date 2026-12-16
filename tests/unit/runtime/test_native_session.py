@@ -1,11 +1,13 @@
+import json
 from pathlib import Path
 
 import numpy as np
 from tests.assertions import raises
 
-from merlin.compiler.frontend import open_bundle, prepare
+from merlin.compiler.frontend import ir, open_bundle, prepare
 from merlin.compiler.frontend.bundle import Argument, Bundle, Program, Result, TensorRef
 from merlin.runtime.abi import signature
+from merlin.runtime.native import _phase_input
 from merlin.runtime.native_session import read_outputs, write_harness
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "session-int8"
@@ -68,3 +70,54 @@ def test_readback_validates_complete_live_bytes(tmp_path):
     log.write_text("merlin-output 0 3 1234\n")
     with raises(ValueError, contains="offset"):
         read_outputs(log, result)
+
+
+
+def test_phase_input_rebinds_schedule_when_renaming_an_outlined_entry(tmp_path):
+    from xdsl.dialects import builtin, func
+    from merlin.compiler.schedule import program
+    from merlin.contracts import load_design
+    from merlin.oot.placement import PlacedProgram
+    from merlin.oot.repository.forms import placed_program
+    from merlin.runtime.device_calls import connect
+
+    spec = FIXTURE.parents[3] / "examples/designs/gemmini/spec"
+    design = load_design(spec)
+    module = ir.parse(placed_program("dispatch_shared_scale", 4, 5, 4, design=design))
+    ir.entry_function(module).properties["sym_name"] = builtin.StringAttr("decode")
+    original = PlacedProgram(ir.print_generic(module), design)
+    original_context = {"dispatches": original.contracts(), "program_schedule": original.schedule.record(),
+                        "knobs": {"selection": 2}}
+    source = tmp_path / "source.mlir"
+    text, context_path = _phase_input(module, source, placed_context=original_context, designs=[design])
+    native = ir.parse(text)
+    assert ir.entry_function(native).sym_name.data == "forward"
+    assert ir.entry_function(module).sym_name.data == "decode"
+    context = json.loads(context_path.read_text())
+    assert context["knobs"] == original_context["knobs"]
+    assert context["dispatches"][0]["function"] == original_context["dispatches"][0]["function"]
+    assert context["program_schedule"]["source_sha256"] != original_context["program_schedule"]["source_sha256"]
+    checked = program.read((tmp_path / program.FILENAME).read_text(), native)
+    assert checked.sha256 == context["program_schedule"]["sha256"]
+    assert connect(native, context["dispatches"], {0: "accelerator"}, program_schedule=context["program_schedule"])
+    assert any(isinstance(op, func.CallOp) and op.callee.root_reference.data == "accelerator" for op in native.walk())
+    with raises(ValueError, contains="different host payload"):
+        connect(ir.parse(text), original_context["dispatches"], {0: "accelerator"},
+                program_schedule=original_context["program_schedule"])
+
+
+def test_phase_input_keeps_host_only_rename_and_rejects_existing_forward(tmp_path):
+    from xdsl.dialects import func
+
+    source = tmp_path / "source.mlir"
+    mod = ir.parse("""
+      module {
+        func.func @step(%value: i32) -> i32 { return %value : i32 }
+      }
+    """)
+    text, context = _phase_input(mod, source)
+    assert context is None and ir.entry_function(ir.parse(text)).sym_name.data == "forward"
+    assert ir.entry_function(mod).sym_name.data == "step"
+    mod.body.block.add_op(func.FuncOp.external("forward", [], []))
+    with raises(ValueError, contains="already owns"):
+        _phase_input(mod, source)

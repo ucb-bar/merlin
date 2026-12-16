@@ -9,7 +9,8 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
-from xdsl.dialects.builtin import StringAttr
+from xdsl.dialects import func
+from xdsl.dialects.builtin import StringAttr, SymbolRefAttr
 
 from merlin.common import cpu_pool
 from merlin.compiler.frontend import Bundle, ir, open_bundle, prepare
@@ -57,6 +58,36 @@ def _run_driver(command, repo, values, timeout, env):
     error = driver.run_command(command, repo, values, timeout, None, env=env)
     if error:
         raise RuntimeError(f"OOT compiler: {error}")
+
+
+
+def _phase_input(module, source: Path, *, placed_context=None, designs=(), dialects=()):
+    """Write the native ABI entry and bind its exact renamed placed program."""
+    module = module.clone()
+    entry = ir.entry_function(module)
+    original = entry.sym_name.data
+    if original != "forward":
+        if any(isinstance(op, func.FuncOp) and op.sym_name.data == "forward" for op in module.ops):
+            raise ValueError("another function already owns the native forward entry")
+        entry.properties["sym_name"] = StringAttr("forward")
+        for op in module.walk():
+            if isinstance(op, func.CallOp) and op.callee == SymbolRefAttr(original):
+                op.properties["callee"] = SymbolRefAttr("forward")
+    text = ir.print_generic(module)
+    context_file = None
+    if placed_context is not None:
+        from merlin.compiler.schedule import program
+        from merlin.oot.placement import PlacedProgram
+
+        context = dict(placed_context)
+        placed = PlacedProgram(text, designs, dialects=dialects)
+        context["dispatches"] = placed.contracts()
+        context["program_schedule"] = placed.schedule.record()
+        (source.parent / program.FILENAME).write_text(placed.schedule.text)
+        context_file = source.with_name("context.json")
+        context_file.write_text(json.dumps(context, indent=2) + "\n")
+    source.write_text(text)
+    return text, context_file
 
 
 def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600):
@@ -144,24 +175,33 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                          else phase_placement(program, contract, forms))
             placements.append({"name": program.name, "repeat": (repeats or {}).get(program.name, 1), **placement})
             host = placement["executor"] == "host"
-            if not host and manifest.input in PLACED_INPUTS:
+            context = None
+            placed_input = not host and manifest.input in PLACED_INPUTS
+            if placed_input:
                 directory = lowered / program.name
                 module = ir.parse((directory / "interface.mlir").read_text(), dialects=dialects)
                 record = json.loads((directory / "lowering.json").read_text())
                 layouts = {row["argument"]: row for row in record["normalized"]["weight_layouts"]}
-                values["context"] = str(directory / "context.json")
+                context = json.loads((directory / "context.json").read_text())
+                if not manifest.outlined_dispatches:
+                    values["context"] = str(directory / "context.json")
             else:
-                module = program.module.clone()
-            ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
-            source.write_text(ir.print_generic(module))
-            params = signature(source.read_text(), dialects=dialects)
+                module = program.module
+            text, context_file = _phase_input(
+                module, source, placed_context=context if placed_input and manifest.outlined_dispatches else None,
+                designs=[contract], dialects=dialects,
+            )
+            if context_file is not None:
+                values["context"] = str(context_file)
+            params = signature(text, dialects=dialects)
             if host:
                 stack_limit = HOST_STACK_BUFFER_LIMIT if manifest is None else None
                 artifact = compile_host(source, compiled, len(params), timeout_s, profile=host_profile,
                                         stack_limit=stack_limit)
             else:
                 _run_driver(manifest.compile, repo, values, timeout_s, env)
-                if error := driver.check_compile_record(plan, compiled):
+                if error := driver.check_compile_record(plan, compiled, interface_text=text if placed_input else None,
+                                                        interface_dialects=dialects, timeout_s=timeout_s):
                     raise ValueError(f"{program.name}: {error}")
                 outcome = Outcome(program.name, "whole_phase", {}, True)
                 forbidden.fail_outcome(outcome, compiled, policy, plan)
@@ -169,7 +209,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                     raise ValueError(outcome.detail)
                 record = json.loads((compiled / "compile.json").read_text())
                 if manifest.host_compilation == "merlin":
-                    finish_host_graph(compiled, record, tools, source_text=source.read_text(), timeout=timeout_s)
+                    finish_host_graph(compiled, record, tools, source_text=text, timeout=timeout_s)
                     (compiled / "compile.json").write_text(json.dumps(record, indent=2) + "\n")
                 artifact = link_input(compiled, record, parameter_count=len(params), target_triple=host_profile.target_triple,
                                       object_flags=host_profile.object_flags,
