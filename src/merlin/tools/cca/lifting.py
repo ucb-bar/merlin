@@ -40,6 +40,7 @@ from pathlib import Path
 from string import ascii_letters
 
 from merlin.common.text import identifier
+from merlin.tools.cca.command_effects import CommandEffect, command_effects
 from merlin.tools.cca.effects import (
     EffectError,
     Expr,
@@ -196,6 +197,8 @@ class Target:
     hardware_loops: dict = field(default_factory=dict)  # command name -> HardwareLoop
     banks: dict = field(default_factory=dict)  # "<command>.<form>" -> the field whose value keys its latest values
     object_base: int = 0  # origin for relocatable ELF sections in the platform's address map
+    effects: dict[str, CommandEffect] = field(default_factory=dict)
+    effect_identity: dict = field(default_factory=dict)
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -371,6 +374,7 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
         reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
         local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
+        effects = command_effects(doc.get("command_effects", {}), local, layouts, common, reads)
     except (EffectError, KeyError) as error:
         raise LiftError(f"{description}: {error}") from None
     if local is not None:
@@ -390,10 +394,12 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         port = fact.value["source"].rpartition(":")[2]
         slices.setdefault(port, []).append({"id": fact.id, "low": fact.value["low"], "width": fact.value["width"],
                                             "names": fact.value["names"]})
+    effect_identity = ({"binding_sha256": _sha256(json.dumps(doc, sort_keys=True).encode()),
+                        "facts_sha256": _sha256(json.dumps(facts.to_json(), sort_keys=True).encode())} if effects else {})
     return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
-                  writes, local, constants(design), reads, loops, banks, object_base)
+                  writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity)
 
 
 # ---- programs ---------------------------------------------------------------------------------
@@ -845,6 +851,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     operations = []  # hardware loop launches, as loop operations
     outside: dict[tuple[int, str], dict] = {}  # (pc, field) -> a local row outside its memory
     written = {"commands": 0, "bytes": 0, "unbounded": 0}
+    host_writes = []
     while stop is None:
         if pc == RETURN_SENTINEL:
             stop = {"reason": "returned from the entry", "pc": pc}
@@ -859,6 +866,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 stop = {"reason": why, "pc": pc}
                 break
             external_calls[name] = external_calls.get(name, 0) + 1
+            if target.effects:
+                host_writes = [{"pc": pc, "unknown": f"summarized call to {name}"}]
             steps += 1
             pc = state.regs[1]
             continue
@@ -888,6 +897,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 break
             event, values, fields, relative = _record(state, target, program, pc, word, pattern, asm, inst is not None,
                                                       sites, events, max_events)
+            if event is not None and target.effects:
+                event["host_writes_since_previous"] = host_writes
+                host_writes = []
+                if inst is not None:
+                    event["effects"] = {"local_reads": [], "local_writes": [], "host_writes": {"ranges": []}}
             if inst is None and pattern is not None:
                 name = pattern.name
                 env = {**target.constants, **latest, **{r: v[0] for r, v in values.items()}, **fields}
@@ -934,6 +948,10 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     read.pop("absolute", None)
                     if event is not None:
                         event["reads"] = read
+                if event is not None and target.effects:
+                    declared = target.effects.get(name)
+                    event["effects"] = (declared.evaluate(env, relative, read, effect) if declared is not None
+                                        else {"unknown": f"{name} has no declared effects"})
                 if hl is not None:
                     if len(operations) < max_events:
                         if event is not None:
@@ -972,12 +990,23 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     regs, fregs = clobbers.setdefault(callee, _clobbers(program, state, callee))
                     state.forget(pc, f"skipped call to {skip[callee]}", regs, fregs)
                     skipped[skip[callee]] = skipped.get(skip[callee], 0) + 1
+                    if target.effects:
+                        host_writes = [{"pc": pc, "unknown": f"skipped call to {skip[callee]}"}]
                     edges[(pc, nxt)] += 1
                     pc = nxt
                     continue
             visit = decisions.visit(pc) if inst.kind in ("branch", "jalr") else 0
             base = state.reg_ids[inst.rs1]  # before a jalr links over it
             result = execute(state, pc, inst)
+            if target.effects and len(events) < max_events and result.memory_write is not None:
+                address, size = result.memory_write
+                if address is None or address + size > m.mask + 1:
+                    host_writes = [{"pc": pc, "unknown": "unresolved scalar store range"}]
+                elif not host_writes or "unknown" not in host_writes[0]:
+                    if len(host_writes) == 4096:
+                        host_writes = [{"pc": pc, "unknown": "too many scalar stores between commands"}]
+                    else:
+                        host_writes.append({"pc": pc, "range": [address, address + size]})
             if result.unknown_jump:
                 jump_to = decisions.decide("jump target", pc, visit)
                 if jump_to is not None:
@@ -1050,6 +1079,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                         "externals": sorted(program.externals.values())} if program.kind == "object" else {})},
         "target": {"design": target.design, "description": target.description, "facts": target.facts_dir,
                    "spec": target.spec,
+                   **({"effect_identity": target.effect_identity} if target.effect_identity else {}),
                    "machine": {"xlen": m.xlen, "pc_unit": m.pc_unit, "delay_slots": m.delay_slots,
                                "extensions": m.extensions, "reset_zero": m.reset_zero,
                                "csr_storage": [f"0x{lo:x}-0x{hi:x}" for lo, hi in m.csr_storage]}},

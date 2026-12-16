@@ -358,7 +358,97 @@
  "config_banks": {
   "CONFIG_CMD.load": "state"
  },
+ "command_effects": {
+  "CONFIG_CMD": {},
+  "LOAD_CMD": {
+   "writes": ["destination"],
+   "requires": "CONFIG_CMD.load.state0.pixel_repeats <= 1 and destination_rows <= sw.mesh_dim",
+   "block_stride": "CONFIG_CMD.load.state0.block_stride",
+   "copy_when": "host_address > 0 and not destination_is_accumulator and not destination_accumulate",
+   "copy_fields": [
+    "CONFIG_CMD.load.state0.host_stride_bytes",
+    "CONFIG_CMD.load.state0.shrink",
+    "CONFIG_CMD.load.state0.scale_bits"
+   ]
+  },
+  "LOAD2_CMD": {
+   "writes": ["destination"],
+   "requires": "CONFIG_CMD.load.state1.pixel_repeats <= 1 and destination_rows <= sw.mesh_dim",
+   "block_stride": "CONFIG_CMD.load.state1.block_stride",
+   "copy_when": "host_address > 0 and not destination_is_accumulator and not destination_accumulate",
+   "copy_fields": [
+    "CONFIG_CMD.load.state1.host_stride_bytes",
+    "CONFIG_CMD.load.state1.shrink",
+    "CONFIG_CMD.load.state1.scale_bits"
+   ]
+  },
+  "LOAD3_CMD": {
+   "writes": ["destination"],
+   "requires": "CONFIG_CMD.load.state2.pixel_repeats <= 1 and destination_rows <= sw.mesh_dim",
+   "block_stride": "CONFIG_CMD.load.state2.block_stride",
+   "copy_when": "host_address > 0 and not destination_is_accumulator and not destination_accumulate",
+   "copy_fields": [
+    "CONFIG_CMD.load.state2.host_stride_bytes",
+    "CONFIG_CMD.load.state2.shrink",
+    "CONFIG_CMD.load.state2.scale_bits"
+   ]
+  },
+  "PRELOAD_CMD": {
+   "reads": ["preload"],
+   "requires": "CONFIG_CMD.execute.dataflow == 1 and CONFIG_CMD.execute.c_stride == 1 and destination_is_accumulator"
+  },
+  "COMPUTE_AND_FLIP_CMD": {
+   "reads": ["a", "b"],
+   "writes": ["PRELOAD_CMD.destination"],
+   "requires": "CONFIG_CMD.execute.dataflow == 1 and CONFIG_CMD.execute.a_stride == 1 and PRELOAD_CMD.destination_is_accumulator"
+  },
+  "COMPUTE_AND_STAY_CMD": {
+   "reads": ["a", "b"],
+   "writes": ["PRELOAD_CMD.destination"],
+   "requires": "CONFIG_CMD.execute.dataflow == 1 and CONFIG_CMD.execute.a_stride == 1 and PRELOAD_CMD.destination_is_accumulator"
+  },
+  "STORE_CMD": {
+   "reads": ["source"],
+   "requires": "CONFIG_CMD.store.pool_stride == 0 and CONFIG_CMD.store.pool_size == 0"
+  }
+ },
  "memory_reads": {
+  "LOAD_CMD": {
+   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state0.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state0.host_stride_bytes + destination_columns * bytes.operand <= 1 << config.DMA_ADDRESS_BITS",
+   "regions": [
+    {
+     "name": "operand tile",
+     "address": "host_address",
+     "rows": "destination_rows",
+     "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
+     "row_bytes": "destination_columns * bytes.operand"
+    }
+   ]
+  },
+  "LOAD2_CMD": {
+   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state1.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state1.host_stride_bytes + destination_columns * bytes.operand <= 1 << config.DMA_ADDRESS_BITS",
+   "regions": [
+    {
+     "name": "operand tile",
+     "address": "host_address",
+     "rows": "destination_rows",
+     "row_stride": "CONFIG_CMD.load.state1.host_stride_bytes",
+     "row_bytes": "destination_columns * bytes.operand"
+    }
+   ]
+  },
+  "LOAD3_CMD": {
+   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state2.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state2.host_stride_bytes + destination_columns * bytes.operand <= 1 << config.DMA_ADDRESS_BITS",
+   "regions": [
+    {
+     "name": "operand tile",
+     "address": "host_address",
+     "rows": "destination_rows",
+     "row_stride": "CONFIG_CMD.load.state2.host_stride_bytes",
+     "row_bytes": "destination_columns * bytes.operand"
+    }
+   ]
+  },
   "LOOP_WS": {
    "requires": "I > 0 and J > 0 and K > 0 and A < 1 << config.DMA_ADDRESS_BITS and B < 1 << config.DMA_ADDRESS_BITS and D < 1 << config.DMA_ADDRESS_BITS",
    "regions": [

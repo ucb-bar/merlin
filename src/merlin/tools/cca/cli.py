@@ -95,6 +95,12 @@ def register(commands) -> None:
     p.add_argument("--out", type=Path)
     p.set_defaults(func=_compare)
 
+    p = commands.add_parser("analyze", help="recover evidence of reusable optimizations from lifted effects")
+    p.add_argument("candidate", type=Path, help="directory with the candidate's lifted.json")
+    p.add_argument("--expert", type=Path, help="directory with the expert's lifted.json; give both lifts named buffers")
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=_analyze)
+
     p = commands.add_parser("oracle", help="check a lifted program against the commands of a real execution")
     p.add_argument("--elf", type=Path, required=True, help="linked RISC-V executable")
     p.add_argument("--target", type=Path, required=True, help="design description (cca.json)")
@@ -183,6 +189,20 @@ def _compare(args) -> int:
     for f in result.get("applicability", {}).get("fields", []):
         readers = ", ".join(f"{r['bits']} bits {'/'.join(r['names']) or r['slice']}" for r in f["rtl_readers"]) or "none"
         print(f"field       {f['command']}.{f['field']}: A {f['a'][:6]} B {f['b'][:6]}; RTL readers: {readers}")
+    return 0
+
+
+def _analyze(args) -> int:
+    result = api.analyze(args.candidate, args.out, expert=args.expert)
+    print(f"wrote {args.out / 'analysis.json'}")
+    for side in ("candidate", "expert"):
+        if record := result.get(side):
+            print(f"{side}: {len(record['observations'])} observations, {len(record['barriers'])} unresolved effects, "
+                  f"path complete: {record['path']['complete']}")
+            if record.get("reason"):
+                print(record["reason"])
+    for row in result.get("opportunities", []):
+        print(f"{row['kind']}: candidate loads {row['candidate_loads']}, expert loads {row['expert_loads']}")
     return 0
 
 

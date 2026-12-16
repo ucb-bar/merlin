@@ -44,6 +44,17 @@ TOOLS = (
                     Param("out", "out", "write the comparison as JSON here"),
                 ),
             ),
+            Action(
+                "cca_analyze",
+                "Analyze lifted accelerator effects for reusable optimization opportunities.",
+                ("analyze",),
+                (
+                    Param("candidate", "path", "directory with the candidate's lifted.json",
+                          required=True, positional=True),
+                    Param("expert", "path", "directory with the expert's lifted.json"),
+                    Param("out", "out", "directory for the structured optimization evidence", required=True),
+                ),
+            ),
         ),
     ),
 )

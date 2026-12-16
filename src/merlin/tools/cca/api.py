@@ -8,7 +8,7 @@ from pathlib import Path
 from merlin.infra.disassembly import instruction_line
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound, resolve
-from merlin.tools.cca import comparison, report
+from merlin.tools.cca import analysis, comparison, report
 from merlin.tools.cca.applicability import applicability
 from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
 from merlin.tools.cca.lifting import lift as lift_program
@@ -143,6 +143,17 @@ def compare(a: Path, b: Path, out: Path | None = None, *, html: bool = True) -> 
         (out / "compare.json").write_text(json.dumps(result, indent=1, default=list) + "\n")
         if html:
             (out / "compare.html").write_text(report.render_comparison(result))
+    return result
+
+
+def analyze(candidate: Path, out: Path, *, expert: Path | None = None):
+    """Write structured evidence for compiler transformations suggested by lifted commands."""
+    lifted = load(candidate)
+    result = (analysis.compare(lifted, load(expert)) if expert is not None
+              else {"schema": "merlin.cca_analysis", "candidate": analysis.analyze(lifted)})
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "analysis.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 
 

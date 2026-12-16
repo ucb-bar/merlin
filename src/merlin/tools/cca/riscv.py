@@ -512,6 +512,7 @@ class Step:
     unknown_jump: bool = False  # an indirect jump through an unknown register; ``halt`` says which
     call: bool = False
     ret: bool = False
+    memory_write: tuple[int | None, int] | None = None
 
 
 def _alu(name: str, a: int, b: int, xlen: int) -> int | None:
@@ -611,9 +612,11 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
         else:
             value, source = None, 0
             write(None, ids[inst.rs1], note="atomic memory operation")
-        if base is not None:  # memory keeps the provenance of the stored value
+        address = None if base is None else (base + (inst.imm if k != "amo" else 0)) & m.mask
+        if address is not None:  # memory keeps the provenance of the stored value
             wid = state.new_write(pc, (source,), value, "store") if source else state.new_write(pc, (), value, "store")
-            state.store((base + (inst.imm if k != "amo" else 0)) & m.mask, size, value, wid)
+            state.store(address, size, value, wid)
+        return Step(nxt, memory_write=(address, size))
     elif k == "csr":
         _execute_csr(state, pc, inst, write)
     elif k == "system":
