@@ -75,6 +75,7 @@ class ItemKind(str, Enum):
     TOOL_CALL = "tool_call"
     WEB_SEARCH = "web_search"
     COLLAB = "collab"  # a helper sub-agent call: spawn, wait, message
+    SUBAGENT_ACTIVITY = "subagent_activity"
     PLAN = "plan"
     OTHER = "other"
 
@@ -94,6 +95,8 @@ _ITEM_KINDS = {
     "webSearch": ItemKind.WEB_SEARCH,
     "collab_tool_call": ItemKind.COLLAB,
     "collabAgentToolCall": ItemKind.COLLAB,
+    "sub_agent_activity": ItemKind.SUBAGENT_ACTIVITY,
+    "tool_call": ItemKind.TOOL_CALL,
     "todo_list": ItemKind.PLAN,
     "plan": ItemKind.PLAN,
 }
@@ -130,6 +133,8 @@ def normalize_item(data: Mapping[str, Any]) -> Item:
         # The invocation, so the audit sees arguments too: MCP servers run outside the sandbox.
         if data.get("arguments") is not None:
             command = command or f"{text} {json.dumps(data['arguments'], sort_keys=True, default=str)}"
+    if kind is ItemKind.SUBAGENT_ACTIVITY:
+        text = text or str(data.get("kind") or "")
     exit_code = data.get("exit_code", data.get("exitCode"))
     output = data.get("aggregated_output", data.get("aggregatedOutput"))
     changes = data.get("changes")
@@ -159,6 +164,7 @@ class EventKind(str, Enum):
     TURN_COMPLETED = "turn_completed"
     TURN_FAILED = "turn_failed"
     ERROR = "error"
+    WARNING = "warning"
 
 
 @dataclass(frozen=True)
@@ -213,6 +219,8 @@ def from_exec_json(event: Mapping[str, Any]) -> AgentEvent | None:
         item = event.get("item")
         if not isinstance(item, Mapping):
             return None
+        if item.get("type") == "error" and item.get("severity") == "warning":
+            return AgentEvent(EventKind.WARNING, error=error_text(item))
         kind = EventKind.ITEM_STARTED if etype == "item.started" else EventKind.ITEM_COMPLETED
         return AgentEvent(kind, item=normalize_item(item))
     if etype == "turn.completed":
@@ -241,9 +249,11 @@ def tool_name(item: Item) -> str | None:
 
     MCP calls count as ``<server>.<tool>`` (Merlin's broker tools as ``merlin.<action>``).
     Of the helper calls only spawns count, as ``spawn_agent``: waiting and messaging are
-    coordination, and ``codex exec --json`` reports waits but not spawns or messages.
+    coordination. Newer CLI releases also emit separate subagent activity items.
     """
     if item.kind is ItemKind.TOOL_CALL:
+        if item.raw_type == "tool_call" and item.text == "exec":
+            return None  # the underlying command or MCP call has its own item
         return item.text or "mcp"
     if item.kind is ItemKind.COLLAB:
         return "spawn_agent" if item.text in _SPAWNS else None

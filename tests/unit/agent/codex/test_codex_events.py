@@ -41,6 +41,10 @@ def test_exec_events():
     failed = from_exec_json({"type": "turn.failed", "error": {"message": "boom"}})
     assert failed.kind is EventKind.TURN_FAILED and failed.error == "boom"
     assert from_exec_json({"type": "something.new"}) is None
+    warning = from_exec_json({"type": "item.completed", "item": {"type": "error", "severity": "warning", "message": "warn"}})
+    assert warning.kind is EventKind.WARNING and warning.error == "warn"
+    child = from_exec_json({"type": "item.completed", "item": {"type": "sub_agent_activity", "kind": "completed"}})
+    assert child.item.kind is ItemKind.SUBAGENT_ACTIVITY and child.item.text == "completed"
 
 
 def _work():

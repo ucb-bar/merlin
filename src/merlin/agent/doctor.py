@@ -60,6 +60,10 @@ def _cli_version(settings: CodexSettings) -> Check:
         return Check("codex CLI version", "info", f"{found or 'not runnable'}; not pinned (codex.cli_version)")
     if version.number(found) != version.number(settings.cli_version):
         return Check("codex CLI version", "fail", f"pinned {settings.cli_version}, {command[0]} is {found}")
+    try:
+        version.check(settings)
+    except version.ConfigError as exc:
+        return Check("codex CLI version", "fail", str(exc))
     return Check("codex CLI version", "ok", f"{found} matches the pin")
 
 
@@ -367,11 +371,11 @@ for module in sys.argv[1:]:
 
 def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
     from merlin.agent.architect import resolve_grant
-    from merlin.agent.config import ConfigError, load_config
+    from merlin.agent.config import ConfigError, load_config, read_settings
 
     try:
         study = None
-        if "arms" in json.loads(path.read_text()):
+        if "arms" in read_settings(path):
             from merlin.agent.study import load_study
 
             study = load_study(path)

@@ -7,7 +7,10 @@ returned by :func:`detect` is what provenance records as the CLI version.
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+from pathlib import Path
 
 from merlin.agent.codex.settings import CodexSettings, ConfigError
 
@@ -53,4 +56,16 @@ def check(settings: CodexSettings) -> str | None:
             f"codex.cli_version is {settings.cli_version}, but {' '.join(binary(settings))} "
             f"is {found or 'not runnable'}"
         )
+    if settings.runner == "exec" and settings.cli_version == "0.178.0":
+        check_exec_host(binary(settings))
     return found
+
+
+def check_exec_host(command: tuple[str, ...]) -> None:
+    """The 0.178.0 release ships its command tool's host as a separate GitHub asset."""
+    executable = shutil.which(command[0])
+    if not executable:
+        return
+    location = Path(executable).resolve().with_name("codex-code-mode-host")
+    if not location.is_file() or not os.access(location, os.X_OK):
+        raise ConfigError(f"Codex 0.178.0 needs its executable codex-code-mode-host beside {executable}")
