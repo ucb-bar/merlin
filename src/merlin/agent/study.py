@@ -102,6 +102,7 @@ class Study:
     balance_arms: bool = False
     authoring_seconds: int | None = None
     grading_drain_seconds: int | None = None
+    qualify_seed_before_authoring: bool = False
     arm_configs: dict[int, Path] = dataclasses.field(default_factory=dict)
 
     def config_for(self, experiment: Experiment) -> Path:
@@ -211,6 +212,9 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     drain = raw.get("grading_drain_seconds")
     if drain is not None and (type(drain) is not int or drain < 1 or seconds is None or not defer_final):
         raise ConfigError("study.grading_drain_seconds needs a positive integer, authoring_seconds and defer_final")
+    qualify_seed = raw.get("qualify_seed_before_authoring", False)
+    if type(qualify_seed) is not bool or (qualify_seed and seconds is None):
+        raise ConfigError("study.qualify_seed_before_authoring needs a boolean and authoring_seconds")
     return Study(
         name,
         path,
@@ -226,6 +230,7 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
         balance_arms=balance_arms,
         authoring_seconds=seconds,
         grading_drain_seconds=drain,
+        qualify_seed_before_authoring=qualify_seed,
         arm_configs=arm_configs,
     )
 
@@ -440,7 +445,8 @@ def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], ar
         driver = _stage_driver(config, others, architect=architect, continuation=continuation)
         if driver.run(resume=resume, defer_final=study.defer_final,
                       authoring_seconds=study.authoring_seconds,
-                      grading_drain_seconds=study.grading_drain_seconds) == "interrupted" or driver.record.get("final_error"):
+                      grading_drain_seconds=study.grading_drain_seconds,
+                      qualify_seed_before_authoring=study.qualify_seed_before_authoring) == "interrupted" or driver.record.get("final_error"):
             raise RunError("staged run interrupted or its final grader failed")
         return
     architect(config, extra_deny=others).run(resume=resume)
@@ -538,9 +544,10 @@ def _coordination(record: dict, state: RunState, run_dir: Path) -> dict | None:
     cohorts = [gen["team"] for gen in stage.get("generations", ()) if "team" in gen]
     first = next((team["first_verified_improvement_seconds"] for team in cohorts
                   if "first_verified_improvement_seconds" in team), None)
+    started = stage.get("authoring_started_at", stage.get("started_at"))
     if not cohorts and stage.get("outcome") == "winner" and stage.get("seed") and stage.get("incumbent"):
-        if stage["seed"]["commit"] != stage["incumbent"]["commit"] and stage.get("promoted_at") and stage.get("started_at"):
-            first = stage["promoted_at"] - stage["started_at"]
+        if stage["seed"]["commit"] != stage["incumbent"]["commit"] and stage.get("promoted_at") and started:
+            first = stage["promoted_at"] - started
     queues = [r.queued_s for r in state.rounds if r.queued_s is not None]
     discarded = {candidate["commit"] for gen in stage.get("generations", ())
                  for label, candidate in gen.get("candidates", {}).items()
@@ -548,6 +555,8 @@ def _coordination(record: dict, state: RunState, run_dir: Path) -> dict | None:
     grade_dir = run_dir / "stages" / "performance" / "grades"
     return {
         "time_to_first_verified_improvement_s": first,
+        "seed_qualification_seconds": (started - stage["seed_qualification_started_at"]
+                                       if started and "seed_qualification_started_at" in stage else None),
         "median_round_grade_queue_s": statistics.median(queues) if queues else None,
         "integrations_accepted": sum(team.get("accepted", 0) for team in cohorts),
         "unretained_integration_grade_seconds": sum(team.get("unretained_grade_seconds", 0) for team in cohorts),

@@ -585,21 +585,28 @@ class StageDriver:
         self.history = self.top / "oot.git"
         self.path = self.top / STAGES_FILE
         self.record: dict[str, Any] = {}
+        self._budget_after_seed: tuple[int, int | None] | None = None
 
     # ---- the run ----------------------------------------------------------------------------------
 
     def run(self, *, resume: bool = False, only: str | None = None, defer_final: bool = False,
-            authoring_seconds: int | None = None, grading_drain_seconds: int | None = None) -> str:
+            authoring_seconds: int | None = None, grading_drain_seconds: int | None = None,
+            qualify_seed_before_authoring: bool = False) -> str:
         """Run (or resume) every stage, or only stage ``only``; return ``done``, ``failed`` or ``interrupted``."""
         names = [s.name for s in self.plan.stages]
         if only is not None and only not in names:
             raise RunError(f"no stage {only!r}; the config's stages are {', '.join(names)}")
+        if qualify_seed_before_authoring and (authoring_seconds is None or not self.continuation
+                                              or self.plan.base.seed is None or self.plan.stages[0].team
+                                              or not self.plan.stages[0].grade_seed):
+            raise RunError("seed qualification before authoring requires a graded compiler continuation")
         self._open(resume, only)
+        self._budget_after_seed = None
         if authoring_seconds is not None:
-            deadline = self.record.setdefault("authoring_deadline", time.time() + authoring_seconds)
-            if grading_drain_seconds is not None:
-                self.record.setdefault("grading_deadline", deadline + grading_drain_seconds)
-            self._save()
+            if qualify_seed_before_authoring and "authoring_deadline" not in self.record:
+                self._budget_after_seed = (authoring_seconds, grading_drain_seconds)
+            else:
+                self._start_clock(authoring_seconds, grading_drain_seconds)
         base = self.plan.base
         with experiment_record.recording(self.top, base.source) as outcome:
             status = self._stages(only)
@@ -615,6 +622,12 @@ class StageDriver:
                            detail=f"stages {status}")  # fmt: skip
         log.info("stages %s; see %s", status, self.path)
         return status
+
+    def _start_clock(self, authoring_seconds: int, grading_drain_seconds: int | None) -> None:
+        deadline = self.record.setdefault("authoring_deadline", time.time() + authoring_seconds)
+        if grading_drain_seconds is not None:
+            self.record.setdefault("grading_deadline", deadline + grading_drain_seconds)
+        self._save()
 
     def _open(self, resume: bool, only: str | None) -> None:
         try:
@@ -785,11 +798,22 @@ class StageDriver:
         st.setdefault("select_seed", seed_number if seed_number is not None else _select_seed(base.name, stage.name))
         if stage.team and seed is None:
             raise RunError(f"stage {stage.name!r} needs a functional compiler from an earlier stage or a pinned seed")
+        qualifying = self._budget_after_seed is not None
+        if qualifying:
+            st.setdefault("seed_qualification_started_at", time.time())
+            self._save()
         if seed is not None and not stage.team:
             if _baseline_receipts(self.plan, stage) is not None:
                 self._baseline(stage, seed)
             if stage.grade_seed:
-                self._grades(stage, st, [seed.relabel("seed")])  # the brief's incumbent scores; selection reuses it
+                grades = self._grades(stage, st, [seed.relabel("seed")])
+                if qualifying and self._grader_error(stage, grades):
+                    st["status"] = "interrupted"
+                    return "interrupted"
+        if self._budget_after_seed is not None:
+            st["authoring_started_at"] = time.time()
+            self._start_clock(*self._budget_after_seed)
+            self._budget_after_seed = None
         current = seed
         generations = st.setdefault("generations", [])
         for g in range(stage.generations):

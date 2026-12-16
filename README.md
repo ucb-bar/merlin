@@ -39,6 +39,7 @@ export PATH="$MERLIN_MLIR_INSTALL/bin:$PATH"
 | Describe an accelerator and compare its spec with RTL | [Design format](docs/design-format.md) |
 | Generate dialects, numerical tests, and proof capsules | [Artifact derivation](docs/design-derivation.md) · [Proof capsules](docs/derivation-capsules.md) |
 | Choose shared transformations, fusion, and dispatches | [Transformation library](docs/library.md) · [Dispatch selection](docs/dispatch-selection.md) |
+| Review optimization evidence and run matched pilots | [Compiler optimization](docs/compiler-optimization.md) |
 | Build a target compiler and run its graders | [OOT format](docs/oot-repository-format.md) · [Gemmini study](examples/designs/gemmini/experiments/) |
 | Inspect where artifacts are written | [Output layout](docs/out-layout.md) |
 

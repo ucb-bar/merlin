@@ -34,6 +34,8 @@ The [optimization pilot](../examples/designs/gemmini/experiments/compiler/study-
 
 Prepare each study with `merlin agent prepare STUDY --out PREPARATION` and its declared inputs. Use the same captured tests, qualified timing baselines, pinned engine and CPU limit in all arms.
 
+For a staged continuation, set `qualify_seed_before_authoring` in the study config to measure the supplied compiler on the selection tiers before starting each arm's authoring clock. The seed grades serve the brief, case assignment and candidate selection. The run reports seed qualification time separately. Resume keeps the recorded deadline, and a simulator error during qualification leaves the authoring budget unopened.
+
 ```sh
 merlin agent study "$study" --out "$results" --prepared-inputs "$prep" \
     --continue-from "$functional_run" functional --plan

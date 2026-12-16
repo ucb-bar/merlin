@@ -176,6 +176,38 @@ def test_continuation_pins_the_functional_commit_and_runs_only_performance(tmp_p
     assert [stage["name"] for stage in saved["stages"]] == ["performance"]
 
 
+def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from merlin.agent.study import _stage_driver
+
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT, RIGHT],
+                      "performance/gen-0/arm-0": [scored(1.2), scored(1.4)]})
+    assert driver(p).run(only="functional") == "done"
+    commit = record(p)["stages"][0]["commit"]
+    run_dir = tmp_path / "continuation"
+    config = replace(p.base, run_dir=run_dir, workspace=run_dir / "workspace", eval_seed=11)
+    d = _stage_driver(config, (), architect=Scripted, continuation=stages.Seed(p.run_dir, commit))
+    options = {"defer_final": True, "authoring_seconds": 30, "grading_drain_seconds": 5,
+               "qualify_seed_before_authoring": True}
+    grade = d._grades
+
+    def unavailable(stage, record, candidates):
+        assert "authoring_deadline" not in d.record
+        return {"seed": Verdict(False, error="simulator unavailable")}
+
+    monkeypatch.setattr(d, "_grades", unavailable)
+    assert d.run(**options) == "interrupted"
+    assert "authoring_deadline" not in d.record
+    monkeypatch.setattr(d, "_grades", grade)
+    assert d.run(resume=True, **options) == "done"
+    stage = d.record["stages"][0]
+    assert stage["seed_qualification_started_at"] < stage["authoring_started_at"]
+    assert d.record["authoring_deadline"] == pytest.approx(stage["authoring_started_at"] + 30, abs=0.1)
+    assert d.record["grading_deadline"] == d.record["authoring_deadline"] + 5
+
+
 def test_integration_merges_disjoint_edits_and_reports_conflicts(tmp_path):
     path = tmp_path / "history.git"
     tree = tmp_path / "tree"
