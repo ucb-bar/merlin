@@ -136,9 +136,11 @@ def test_paper_firesim_replays_both_exact_elfs_and_reuses_receipts(tmp_path, mon
 
     monkeypatch.setattr(Tools, "find", lambda: None)
     monkeypatch.setattr(elf, "replay_elf", replay)
+    assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"], plan=True) == {}
+    assert not calls and (output / "plan.json").is_file()
     assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
     assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
-    assert calls == [(str(candidate), candidate_row["elf_sha256"]), (control, control_row["elf_sha256"])]
+    assert calls == [(candidate, candidate_row["elf_sha256"]), (control, control_row["elf_sha256"])]
     control.write_bytes(b"changed")
     with raises(ValueError, contains="exact passing frozen ELF is unavailable"):
         paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"])

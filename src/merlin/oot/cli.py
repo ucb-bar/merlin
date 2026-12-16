@@ -444,11 +444,11 @@ def _paper_firesim(args) -> int:
     from merlin.oot.grading.paper_figures import replay_firesim
 
     try:
-        failures = replay_firesim(args.coverage, args.libraries, args.out, cases=args.case)
+        failures = replay_firesim(args.coverage, args.libraries, args.out, cases=args.case, plan=args.plan)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    print(args.out / "status.json")
+    print(args.out / ("plan.json" if args.plan else "status.json"))
     return 1 if failures else 0
 
 
@@ -1176,6 +1176,7 @@ def register(commands) -> None:
     hardware.add_argument("--coverage", type=Path, required=True, help="paper-coverage.json from frozen grading")
     hardware.add_argument("--libraries", type=Path, required=True, help="libraries.json with the stock FSM ELF hashes")
     hardware.add_argument("--case", action="append", required=True, help="paper case ID, repeatable")
+    hardware.add_argument("--plan", action="store_true", help="verify ELF hashes and write the plan without FPGA execution")
     hardware.add_argument("--out", type=Path, required=True)
     hardware.set_defaults(func=_paper_firesim)
     images = commands.add_parser("grade-images", help="compile and check device images on a private oracle panel")

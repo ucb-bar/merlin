@@ -77,12 +77,7 @@ def _firesim_result(path, source):
             "detail": result.get("detail")}
 
 
-def replay_firesim(coverage, libraries, out, *, cases):
-    """Replay the exact frozen compiler and stock-FSM binaries on the pinned paper image."""
-    from merlin.oot.engines import ToolsMissing
-    from merlin.runtime.elf import replay_elf
-    from merlin.runtime.toolchain import Tools
-
+def _firesim_inputs(coverage, libraries, cases):
     report, controls = _read(coverage), _read(libraries)
     manifest = _read(coverage.with_name(INDEX))
     if (report.get("schema") != "merlin.paper_replay.v1" or report.get("catalog_sha256") != CATALOG_SHA256
@@ -105,25 +100,41 @@ def replay_firesim(coverage, libraries, out, *, cases):
             digest = row.get("elf_sha256")
             if not row.get("passed") or not elf or not is_sha256(digest) or sha256_file(elf) != digest:
                 raise ValueError(f"{case} {side}: exact passing frozen ELF is unavailable")
-            tasks.append((case, side, elf, digest))
+            tasks.append((case, side, Path(elf), digest))
+    return tasks
 
+
+def replay_firesim(coverage, libraries, out, *, cases, plan=False):
+    """Replay the exact frozen compiler and stock-FSM binaries on the pinned paper image."""
+    from merlin.oot.engines import ToolsMissing
+    from merlin.oot.grading.measurement import claim, write
+    from merlin.runtime.elf import replay_elf
+    from merlin.runtime.toolchain import Tools
+
+    tasks = _firesim_inputs(coverage, libraries, cases)
+    if plan:
+        write(out / "plan.json", {"requested": list(cases), "elfs": [
+            {"case": case, "side": side, "elf_sha256": digest} for case, side, _, digest in tasks
+        ]})
+        return {}
     tools = Tools.find()
     failures = {}
-    for case, side, elf, digest in tasks:
-        target = out / side / case
-        receipt = target / "elf-replay.json"
-        try:
-            if not receipt.is_file():
-                if target.exists():
-                    archive = Path(mkdtemp(dir=target.parent, prefix=f".{case}.incomplete-"))
-                    target.rename(archive / "replay")
-                replay_elf(elf, "gemmini", ("firesim",), target, sha256=digest, tools=tools)
-            measured = _firesim_result(receipt, {"elf_sha256": digest})
-            if measured["status"] != "timed":
-                failures[f"{side}/{case}"] = measured["detail"] or measured["status"]
-        except (OSError, ValueError, ToolsMissing) as exc:
-            failures[f"{side}/{case}"] = str(exc)
-    write_pretty_json(out / "status.json", {"requested": list(cases), "failures": failures}, mkdir=True)
+    with claim(out):
+        for case, side, elf, digest in tasks:
+            target = out / side / case
+            receipt = target / "elf-replay.json"
+            try:
+                if not receipt.is_file():
+                    if target.exists():
+                        archive = Path(mkdtemp(dir=target.parent, prefix=f".{case}.incomplete-"))
+                        target.rename(archive / "replay")
+                    replay_elf(elf, "gemmini", ("firesim",), target, sha256=digest, tools=tools)
+                measured = _firesim_result(receipt, {"elf_sha256": digest})
+                if measured["status"] != "timed":
+                    failures[f"{side}/{case}"] = measured["detail"] or measured["status"]
+            except (OSError, ValueError, ToolsMissing) as exc:
+                failures[f"{side}/{case}"] = str(exc)
+        write(out / "status.json", {"requested": list(cases), "failures": failures})
     return failures
 
 
