@@ -21,9 +21,10 @@ from pathlib import Path
 
 from merlin.agent.nodes.steps.base import RoundContext, StepResult
 from merlin.common import cache
+from merlin.oot.repository.versions import AUTHOR_SCRATCH
 
 # What a snapshot never holds, and the top-level directories that hold build output (as in oot.git).
-UNCOPIED = (".git", "__pycache__", ".pytest_cache")
+UNCOPIED = (".git", "__pycache__", ".pytest_cache", AUTHOR_SCRATCH)
 IGNORE = shutil.ignore_patterns(*UNCOPIED)
 OUTPUTS = ("build", "out")
 

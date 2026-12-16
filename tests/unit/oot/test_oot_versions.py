@@ -53,6 +53,23 @@ def test_a_seeded_history_continues_the_source(tmp_path):
     assert versions.versions(target) == ["version-1"] and versions.next_version(target) == "version-2"
 
 
+def test_author_scratch_stays_out_of_new_versions_and_grades(tmp_path):
+    history = tmp_path / "oot.git"
+    versions.init(history)
+    tree = _tree(tmp_path, "seed")
+    scratch = tree / ".tmp"
+    scratch.mkdir()
+    (scratch / "replay.bin").write_bytes(b"diagnostic")
+    versions.git(history, "add", "--force", "--", ".tmp", work_tree=tree)
+    versions.git(history, "commit", "--quiet", "-m", "old snapshot", work_tree=tree)
+
+    current = versions.commit(history, tree, "new snapshot")
+    assert versions.git(history, "ls-tree", "-r", "--name-only", current) == "a.txt"
+    recorded = versions.snapshot_into(tree, tmp_path / "snapshot")
+    assert not (recorded / ".tmp").exists()
+    assert (scratch / "replay.bin").read_bytes() == b"diagnostic"
+
+
 def test_repo_info_and_record(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()

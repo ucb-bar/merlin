@@ -24,6 +24,7 @@ from pathlib import Path
 from merlin.common import cache
 
 AUTHOR = ("merlin-architect", "merlin-architect@localhost")
+AUTHOR_SCRATCH = ".tmp"
 _SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
          "-c", "tag.gpgsign=false", "-c", "core.autocrlf=false", "-c", "filter.lfs.required=false"]  # fmt: skip
 
@@ -71,7 +72,10 @@ def init(git_dir: Path, *, seed: Path | None = None) -> None:
 def commit(git_dir: Path, tree: Path, message: str) -> str:
     """Commit ``tree`` as the next state of ``main`` (even if nothing changed) and return the commit id."""
     # Everything that was graded, including files the author's .gitignore names, but not build output.
-    git(git_dir, "add", "--all", "--force", "--", ".", ":!build", ":!out", ":(exclude,glob)**/__pycache__/**", work_tree=tree)
+    git(git_dir, "rm", "--cached", "--quiet", "-r", "--ignore-unmatch", "--", AUTHOR_SCRATCH,
+        work_tree=tree)
+    git(git_dir, "add", "--all", "--force", "--", ".", ":!build", ":!out", f":!{AUTHOR_SCRATCH}",
+        ":(exclude,glob)**/__pycache__/**", work_tree=tree)
     git(git_dir, "commit", "--allow-empty", "--quiet", "-m", message, work_tree=tree)
     return head(git_dir)
 
@@ -162,7 +166,7 @@ def export(git_dir: Path, dest: Path) -> None:
     subprocess.run(["git", *_SAFE, "clone", "--quiet", str(git_dir), str(dest)], check=True, capture_output=True)
 
 
-SNAPSHOT_IGNORE = shutil.ignore_patterns(".git", "build", "out", "__pycache__")
+SNAPSHOT_IGNORE = shutil.ignore_patterns(".git", "build", "out", "__pycache__", AUTHOR_SCRATCH)
 
 
 def snapshot_into(workspace: Path, dest: Path) -> Path:
