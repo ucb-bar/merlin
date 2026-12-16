@@ -202,3 +202,17 @@ def test_command_replay_attributes_tail_calls_to_the_dispatch_that_owns_them():
     (arguments, events), = calls["wrapper"]
     assert arguments == [0x2000, 0, 0, 0, 0, 0, 0, 0, 0x3000]
     assert events == [(0x300, 0x5007b, 0x2000, 0), (0x304, None, 0, 0)]
+
+
+def test_functional_precheck_ignores_compute_outside_the_measured_call():
+    from merlin.oot.grading.dispatch_trace import _executed_compute
+
+    def retired(pc, word):
+        return f"core 0: 3 0x{pc:x} (0x{word:x})"
+
+    scope = {"begin_pc": 0x100, "end_pc": 0x108}
+    compute = [(0xFE00007F, 0x0800007B)]
+    trace = [retired(0xf0, 0x0800007b), retired(0x100, 0x13), retired(0x104, 0x13), retired(0x108, 0x13)]
+    assert not _executed_compute(trace, scope, compute)
+    trace[2] = retired(0x104, 0x0800007b)
+    assert _executed_compute(trace, scope, compute)

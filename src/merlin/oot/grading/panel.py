@@ -303,7 +303,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
           fidelity, timeout_s, jobs, design=None, reuse_baseline=False, paired=False, strict_timing=False, family=None,
           require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False,
           baseline_receipt=None, qualify_baseline=False, require_dispatch=None, min_case_speedup=None,
-          witness=False, paper_reference=None, runtime_evidence=False):
+          witness=False, paper_reference=None, runtime_evidence=False, precheck=False):
     """Compile all cases through the candidate's shared plan and native backend."""
     panel = panel.resolve(strict=True)
     out = out.resolve()
@@ -323,6 +323,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     primary = run.select(target, fidelity=fidelity, tools=tools, design=design)
     if runtime_evidence and (primary.engine.driver != "annotated-spike" or not primary.engine_build.get("pinned")):
         raise ValueError("runtime evidence requires pinned Annotated Spike")
+    if precheck and primary.engine.driver != "annotated-spike":
+        raise ValueError("pre-timing checks require Annotated Spike's counter window")
     performance = kind == "performance"
     if witness and (not performance or not record.get("development") or not names or len(names) != 1
                     or baseline is not None or baseline_receipt is not None or qualify_baseline):
@@ -357,7 +359,6 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         raise ValueError("baseline timing domain requires a paired performance family")
     if performance and primary.engine.driver != "annotated-spike":
         raise ValueError("performance grading requires Annotated Spike")
-    functional = run.select(target, fidelity="functional", tools=tools, design=design) if witness and not require_dispatch else None
     if performance and record["design_sha256"] != load_design(design_path(target, design)).sha256:
         raise ValueError("performance panel was generated for a different design spec")
     strict_timing = strict_timing or performance or qualified
@@ -490,7 +491,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     with primary.engine.hold(label=f"paper {name}"):
                         session.update(side, index, name, "simulating")
                         primary.engine.execute(selected_tools, [job], timeout_s)
-            elif candidate == repo and (require_dispatch or witness):
+            elif candidate == repo and (require_dispatch or witness or precheck):
                 result, job = run._build(*compile_args, **options)
                 if job is not None:
                     compiled = dest / "compile"
@@ -502,11 +503,11 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                                 proof = _require_dispatch(result, compiled, rows, tools=selected_tools, spec=spec,
                                                           design=design, timeout=timeout_s, scope=scope)
                                 measurement.write(compiled / "dispatch-functional.json", proof)
-                        elif witness:
-                            with functional.engine.hold(label=f"functional witness {name}"):
-                                functional.engine.execute(selected_tools, [job], timeout_s)
-                            if not result.passed:
-                                raise ValueError(result.detail)
+                        elif (precheck or witness) and name in required_dispatch:
+                            from merlin.oot.grading.dispatch_trace import check_compute
+
+                            scope = primary.engine.bind(selected_tools, job)
+                            check_compute(result, scope, selected_tools, target, design, timeout=timeout_s)
                     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                         result.passed, result.detail = False, f"before timing: {exc}"
                     else:

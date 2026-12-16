@@ -92,6 +92,51 @@ def replay(outcome, scope, rows, tools, target, design, *, timeout):
             entries[int(address, 16)] = symbol
     if set(entries.values()) != names.keys():
         raise ValueError("the executed ELF must define every checked device symbol at its own address")
+    calls = _run_trace(outcome, scope, tools, target, design, timeout,
+                       lambda lines: _calls(lines, scope["begin_pc"], scope["end_pc"], entries, names))
+    if any(len(calls.get(symbol, ())) != 1 for symbol in names):
+        raise ValueError("each checked dispatch must execute exactly once in the measured invocation")
+    return {name: invocations[0] for name, invocations in calls.items()}
+
+
+def _executed_compute(lines, scope, encodings):
+    inside, observed = False, False
+    for line in lines:
+        body = record_body(line)
+        if inside and body.startswith(("trap", "exception")):
+            raise ValueError("functional command replay trapped inside the measured invocation")
+        if (record := commit_body(body)) is None:
+            continue
+        _, pc, word, _ = record
+        if pc == scope["begin_pc"]:
+            inside = True
+        if inside:
+            if pc == scope["end_pc"]:
+                return observed
+            observed |= any(word & mask == value for mask, value in encodings)
+    raise ValueError("the measured counter window did not complete in the functional replay")
+
+
+def check_compute(outcome, scope, tools, target, design, *, timeout):
+    """Verify numerical output and compute in the intended counter window before running timing."""
+    from merlin.contracts import load_design
+    from merlin.oot.grading.input import design_path
+
+    spec = load_design(design_path(target, design))
+    encodings = [(command["mask"], command["match"]) for command in spec.isa["instructions"]
+                 if any(payload["name"] in ("compute", "compute_accumulate", "loop_ws", "loop_conv_ws")
+                        for payload in command["payloads"])]
+    if not encodings:
+        raise ValueError("the design does not declare a compute command for functional replay")
+    if not _run_trace(outcome, scope, tools, target, design, timeout,
+                      lambda lines: _executed_compute(lines, scope, encodings)):
+        raise ValueError("the functional invocation did not execute accelerator compute")
+
+
+def _run_trace(outcome, scope, tools, target, design, timeout, read):
+    elf = Path(outcome.elf).resolve(strict=True)
+    if sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256:
+        raise ValueError("command replay requires a counter window bound to the linked ELF")
     choice = run.select(target, engine="spike", tools=tools, design=design)
     engine = choice.engine
     command = engine.command(tools, elf)
@@ -104,7 +149,7 @@ def replay(outcome, scope, rows, tools, target, design, *, timeout):
             watchdog = Timer(timeout, proc.kill)
             watchdog.start()
             try:
-                calls = _calls(proc.stderr, scope["begin_pc"], scope["end_pc"], entries, names)
+                result = read(proc.stderr)
                 tail = "".join(deque((line for line in proc.stderr if not line.startswith("core")), maxlen=12))
                 status = proc.wait()
                 output.seek(0)
@@ -116,6 +161,4 @@ def replay(outcome, scope, rows, tools, target, design, *, timeout):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
-    if any(len(calls.get(symbol, ())) != 1 for symbol in names):
-        raise ValueError("each checked dispatch must execute exactly once in the measured invocation")
-    return {name: invocations[0] for name, invocations in calls.items()}
+    return result

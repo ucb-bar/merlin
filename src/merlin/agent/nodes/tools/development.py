@@ -254,7 +254,8 @@ def _replay(args):
             common = {"names": [args.case], "fidelity": "cycle-approx", "timeout_s": 240, "jobs": 1,
                       "strict_timing": True}
             if timing is None:
-                result = panel.grade(args.repo, args.panel, "dense", Path(tmp), dense=args.bundle, **common)
+                result = panel.grade(args.repo, args.panel, "dense", Path(tmp), dense=args.bundle,
+                                     precheck=True, runtime_evidence=True, **common)
             else:
                 result = panel.grade(args.repo, args.timing.parent, "performance", Path(tmp), witness=True,
                                      require_reusable_plan=True, **timing, **common)

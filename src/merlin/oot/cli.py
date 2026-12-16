@@ -405,7 +405,7 @@ def _grade_panel(args) -> int:
                              require_dispatch=args.require_dispatch, min_case_speedup=args.min_case_speedup,
                              baseline_timing_domain=args.baseline_timing_domain, baseline_receipt=receipt,
                              qualify_baseline=args.qualify_baseline, witness=args.witness,
-                             runtime_evidence=args.runtime_evidence,
+                             runtime_evidence=args.runtime_evidence, precheck=args.precheck,
                              paper_reference=Path(historical) if historical else None)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1121,6 +1121,7 @@ def register(commands) -> None:
     fixed.add_argument("--main-only", action="store_true", help="use the 16 main paper workloads")
     fixed.add_argument("--case", action="append", help="restrict to selected case IDs for a smoke run")
     fixed.add_argument("--witness", action="store_true", help="qualify one public timing witness before measuring cycles")
+    fixed.add_argument("--precheck", action="store_true", help="execute candidate outputs on functional Spike before timing")
     fixed.add_argument("--design", type=Path)
     fixed.add_argument("--fidelity", choices=("functional", "cycle-approx"))
     fixed.add_argument("--timeout", type=float, default=300)
