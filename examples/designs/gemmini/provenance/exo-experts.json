@@ -5,6 +5,12 @@
   "source_directory": "apps/gemmini/src/exo",
   "license": "MIT",
   "license_sha256": "1d182f2d26230d4369b8062d97eb961920b418a96fff45570f662b304f9afe26",
+  "trace_build": {
+    "src/libgemmini_lib.a": "bc801daac81f13d4c3e95326530f7fd162731d801e9f8ecf2897edb0af7945b2",
+    "test/libexo-gemmini_rt.a": "2d3b9bcd0152e48805f145e2673f532f55abd22fba35333907c7fe3e3d959fe2",
+    "src/platform/libexo-gemmini_platform.a": "36a42f130d07c9295fe1aac50e91bf8781746891fff410b858e91a7ea3dde86a"
+  },
+  "trace_linker_script_sha256": "77ff20ffb473836e779809ff47b34fbcc391152025d19de4d6fd7380948658f4",
   "variants": {
     "matmul": {
       "source": "matmul.py",

@@ -45,4 +45,6 @@ merlin cca analyze "$CANDIDATE_LIFT" --expert out/experts/gemmini/exo/lifts/matm
 
 Both lifts must name the corresponding buffer ranges for a paired optimization proposal. The preparation index records each expert's arithmetic and ABI scope. The two Exo variants use scaled INT8 output, and the convolution uses valid padding. Their lift evidence records a path through the declared entry. Numerical equivalence, emitted schedules, and speed still need execution evidence. The `sources/` directory can be granted separately from `lifts/` for matched agentic studies. [Source and binary pins](provenance/exo-experts.json)
 
+Run `trace_cca_expert.py --help` for the functional oracle. It verifies the hash of the upstream ELF and compiled archive, runs the original numerical harness, and verifies the trace of the same archive in a smaller ABI harness. The trace records functional execution, while performance uses the separately qualified cycle model. [Expert oracle reproducer](provenance/trace_cca_expert.py)
+
 [Simulator configuration](sims/) · [Compiler study](experiments/) · [Source provenance](provenance/)
