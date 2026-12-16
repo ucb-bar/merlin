@@ -29,6 +29,17 @@
 
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 
+## Relationship to other scheduling systems
+
+| System | Useful abstraction | Role in a Merlin compiler |
+| --- | --- | --- |
+| MLIR Affine | Affine bounds, integer sets, memory access maps, and tagged DMA completion. | Use affine reasoning for loop and storage accesses inside a region, such as deriving the input-row frontier of a strided convolution. [Affine reference](https://mlir.llvm.org/docs/Dialects/Affine/) |
+| MLIR Transform | Handles to payload operations and composable transformations. | An OOT can use it to implement passes on the payload. Merlin's program schedule binds the resulting placement to the host and device ABI. [Transform reference](https://mlir.llvm.org/docs/Dialects/Transform/) |
+| Exo 2 | Schedule libraries that locate, inspect, and transform a procedure through cursors and checked primitives. | Reuse the idea of small, composable transformations with documented obligations. An Exo binary can supply a CCA witness for a lowering strategy. [Exo 2 paper](https://arxiv.org/abs/2411.07211) |
+| Merlin | Typed placement of a complete entry with host effects, every live result, and the device completion boundary. | Route each region to a normal lowering. Use counted schedules and resource checks to implement eligible device regions. Check the bound host graph and the linked executable. |
+
+For a rolling convolution, the affine window gives each output row's required input rows. The schedule computes the difference between two adjacent live row sets, stages only the new rows, and checks an overwrite against outstanding reads. A target supplies the physical row layout, access stride, and completion semantics. Changing the stride, padding, row capacity or numerical contract can select a different family or the materialized fallback. A timing result can then distinguish fewer loads from faster execution.
+
 ## Run a focused comparison
 
 The optimization pilot compares the scheduling and transformation tools with the existing dispatch workflow and withholds expert inputs. The CCA pilot keeps compiler tools and licensed expert sources fixed and varies the broker's lifting and analysis grant. The focused CCA smoke reduces the timed cases to ragged and accumulator-capacity shared projections. All use the same functional seed for each comparison. Each single-repeat pilot diagnoses tool integration. Repeat the experiment before estimating an average effect. [Optimization study](../examples/designs/gemmini/experiments/compiler/study-optimization-pilot.json) · [CCA study](../examples/designs/gemmini/experiments/compiler/study-cca-pilot.json) · [CCA smoke](../examples/designs/gemmini/experiments/compiler/study-cca-smoke.json)
