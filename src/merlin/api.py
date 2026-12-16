@@ -68,11 +68,14 @@ def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, 
 
 
 def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3,
-           native: bool = False, workdir: str | Path | None = None) -> dict[str, Any]:
+           native: bool = False, workdir: str | Path | None = None,
+           require_unanchored: bool = False) -> dict[str, Any]:
     """Prepare and run the independent numerical checks of every program and binding.
 
     With ``native``, each program is also compiled for the host CPU with upstream MLIR/LLVM
     (into ``workdir``, default ``out/models/<workload>/<format>/native``), executed, timed and checked.
+    With ``require_unanchored``, the natural outputs must meet the capture tolerance as well as
+    the isolated conversion checks. Use this when admitting a capture to full-program grading.
     """
     from merlin.verification.numerical import FloatPolicy, binding_consistency, verify_program
 
@@ -90,6 +93,12 @@ def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l
                                                       policy=policy)
             programs[p.name]["ok"] = programs[p.name]["ok"] and programs[p.name]["native"]["ok"]
     session = binding_consistency(bundle.path)
+    if require_unanchored:
+        for report in programs.values():
+            report["unanchored_ok"] = all(row["ok"] for row in report["capture"]) and (
+                "native" not in report or all(row["ok"] for row in report["native"]["outputs"])
+            )
+            report["ok"] &= report["unanchored_ok"]
     return {"ok": all(r["ok"] for r in programs.values()) and all(r["ok"] for r in session),
             "programs": programs, "session": session}
 

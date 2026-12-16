@@ -35,6 +35,8 @@ The optimization pilot compares the scheduling and transformation tools with the
 
 Prepare each study with `merlin agent prepare STUDY --out PREPARATION` and its declared inputs. Use the same captured tests, qualified timing baselines, pinned engine and CPU limit in all arms.
 
+For captures that grade a whole program against saved PyTorch outputs, run `merlin verify "$bundle" --require-unanchored --json "$receipt"` before timing. An anchored check can isolate a rounding difference near an INT8 threshold. The unanchored result checks whether that difference changes the complete program output beyond the published tolerance.
+
 For a staged continuation, set `qualify_seed_before_authoring` in the study config to measure the supplied compiler on the selection tiers before starting each arm's authoring clock. The seed grades serve the brief, case assignment and candidate selection. The run reports seed qualification time separately. Resume keeps the recorded deadline, and a simulator error during qualification leaves the authoring budget unopened.
 
 ```sh
