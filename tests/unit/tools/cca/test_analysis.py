@@ -113,3 +113,28 @@ def test_command_grouping_respects_exact_host_ranges_and_local_destinations(gap,
     if proposals:
         assert proposals[0]["requested_bytes"] == 32
         assert proposals[0]["logical_ranges"] == tuple(("weight", lo, lo + 8) for lo in (0, 16, 32, 48))
+
+
+def test_sliding_reload_has_exact_overlapping_rows_and_refuses_opaque_writer():
+    candidate = _lift([_strided_load(0, 128, 16), _event(1, read=True),
+                       _event(2), _strided_load(3, 144, 16), _event(4, read=True)])
+    candidate["program"]["buffers"]["weight"]["bytes"] = 80
+    before = {row["kind"]: row for row in analyze(candidate)["observations"]}
+    report = before["sliding_window_reload"]
+    assert report["shared_host_ranges"] == [[144, 148], [160, 164], [176, 180]]
+    candidate["events"][2]["effects"] = {"unknown": "unmodeled store"}
+    assert not analyze(candidate)["observations"]
+
+
+def test_staging_stays_a_hypothesis_until_compiler_proves_matching_consumers():
+    candidate = _lift([_strided_load(0, 128, 16), _event(1, read=True),
+                       _strided_load(2, 144, 16), _event(3, read=True)])
+    candidate["program"]["buffers"]["weight"]["bytes"] = 96
+    expert = _lift([_strided_load(0, 1024, 40), _event(1, read=True, row=40),
+                    _strided_load(2, 1040, 64), _event(3, read=True, row=64),
+                    _strided_load(4, 1056, 88), _event(5, read=True, row=88)], address=1024)
+    expert["program"]["buffers"]["weight"]["bytes"] = 96
+    result = compare(candidate, expert)
+    [hypothesis] = result["opportunities"]
+    assert hypothesis["kind"] == "inspect_rolling_window"
+    assert hypothesis["status"] == "hypothesis"

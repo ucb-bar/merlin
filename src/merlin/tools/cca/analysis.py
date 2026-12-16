@@ -1,5 +1,6 @@
 """Recover candidate compiler optimizations from declared effects on lifted paths."""
 
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -25,8 +26,12 @@ class Copy:
                    for write in self.regions)
 
     def same_copy(self, other):
+        def layout(views):
+            return tuple((v["address"], v["rows"], v["row_stride"], v["row_bytes"],
+                          tuple(map(tuple, v.get("repeat", ())))) for v in views)
+
         return (self.regions == other.regions and self.host_ranges == other.host_ranges
-                and self.configuration == other.configuration)
+                and self.configuration == other.configuration and layout(self.host_views) == layout(other.host_views))
 
 
 def _sum_lengths(ranges):
@@ -49,6 +54,20 @@ def _adjacent(left, right):
             and a["rows"] == b["rows"] and a["row_stride"] == b["row_stride"]
             and a["row_stride"] >= a["row_bytes"] + b["row_bytes"]
             and a["address"] + a["row_bytes"] == b["address"])
+
+
+def _sliding_rows(older, current):
+    if (older.configuration != current.configuration or len(older.host_views) != 1
+            or len(current.host_views) != 1 or older.host_ranges == current.host_ranges):
+        return None
+    a, b = older.host_views[0], current.host_views[0]
+    shift, stride = b["address"] - a["address"], a["row_stride"]
+    if (a.get("repeat") or b.get("repeat") or stride <= 0 or stride < a["row_bytes"]
+            or b["row_stride"] != stride or b["row_bytes"] != a["row_bytes"]
+            or shift <= 0 or shift % stride or shift // stride >= a["rows"]):
+        return None
+    shared = min(a["rows"] - shift // stride, b["rows"])
+    return [[b["address"] + i * stride, b["address"] + i * stride + b["row_bytes"]] for i in range(shared)]
 
 
 def _relative_blocks(regions):
@@ -83,7 +102,9 @@ def _observation(kind, copies, buffers):
             "consumer_count": len({event for copy in copies for event in copy.consumers}),
             "consumers": [event for copy in copies for event in copy.consumers],
             "local": first.regions, "host_ranges": first.host_ranges,
-            "logical_ranges": _named_ranges(first.host_ranges, buffers), "configuration": first.configuration}
+            "logical_ranges": _named_ranges(first.host_ranges, buffers), "configuration": first.configuration,
+            "host_layout": [[v["rows"], v["row_stride"], v["row_bytes"], list(v.get("repeat", ()))]
+                            for v in first.host_views]}
 
 
 def _grouped_copy_sections(copy, buffers):
@@ -113,6 +134,45 @@ def _grouped_copy_sections(copy, buffers):
         first += size * column
 
 
+def _sliding_frontiers(copies, buffers, loops):
+    """Identify a stable sequence of spatial input staging within recovered loops."""
+    streams = defaultdict(dict)
+    for copy in copies:
+        if len(copy.host_views) != 1 or not copy.consumers:
+            continue
+        view, = copy.host_views
+        named = _named_ranges(copy.host_ranges, buffers)
+        if not named or not all(row[0] == named[0][0] for row in named):
+            continue
+        scope = loops[copy.event]
+        if not scope:
+            continue
+        key = (named[0][0], scope[0], copy.regions[0]["memory"], view["row_stride"], view["row_bytes"],
+               tuple(sorted(copy.configuration.items())))
+        streams[key].setdefault(named[0][1], copy)
+    for (name, loop, _, _, _, _), stream in streams.items():
+        ordered = [stream[start] for start in sorted(stream)]
+        if len(ordered) < 3:
+            continue
+        by_distance = defaultdict(list)
+        for a, b in zip(ordered, ordered[1:]):
+            if a.event < b.event:
+                by_distance[b.host_views[0]["address"] - a.host_views[0]["address"]].append((a, b))
+        for distance, examples in sorted(by_distance.items()):
+            if len(examples) < 2:
+                continue
+            a, b = examples[0]
+            overlap = _sliding_rows(a, b)
+            yield _observation("spatial_staging", [a, b], buffers) | {
+                "host_views": a.host_views + b.host_views, "buffer": name, "scope_loop": loop,
+                "window_step_bytes": distance,
+                "shared_host_ranges": overlap or [], "shared_logical_ranges": _named_ranges(overlap or [], buffers),
+                "supporting_pairs": len(examples), "status": "pattern",
+                "requires": ["match source tensor indexing and recover which distinct consumers use the staged data",
+                             "prove ring capacity, transfer completion and each consumer lifetime before choosing reuse"],
+            }
+
+
 def analyze(lifted):
     """Find retained tiles and repeated copies on this path, with unresolved effects visible."""
     events = lifted["events"]
@@ -128,7 +188,9 @@ def analyze(lifted):
         result["reason"] = "lift has no declared command effects"
         return result
     live, observed, repeats, barriers = {}, [], [], result["barriers"]
-    adjacent = []
+    adjacent, sliding = [], []
+    sites = {site["pc"]: site for site in lifted["sites"]}
+    loops = {event["seq"]: tuple(sites[event["pc"]].get("loops", ())) for event in events}
     row_owners = defaultdict(set)
 
     def row_keys(regions):
@@ -178,6 +240,9 @@ def analyze(lifted):
                     and _adjacent(observed[-1], copy)):
                 adjacent.append((observed[-1], copy))
             repeats.extend((old, copy) for old in overwritten if old.same_copy(copy))
+            for old in overwritten:
+                if overlap := _sliding_rows(old, copy):
+                    sliding.append((old, copy, overlap))
             live[seq] = copy
             for key in row_keys(copy.regions):
                 row_owners[key].add(seq)
@@ -187,6 +252,7 @@ def analyze(lifted):
     observations.extend(_observation("repeated_copy", pair, buffers) for pair in repeats
                         if all(copy.consumers for copy in pair))
     observations.extend(section for copy in observed for section in _grouped_copy_sections(copy, buffers))
+    observations.extend(_sliding_frontiers(observed, buffers, loops))
     for a, b in adjacent:
         if a.consumers and b.consumers:
             ranges = _merge(a.host_ranges + b.host_ranges)
@@ -197,8 +263,17 @@ def analyze(lifted):
                 "requires": ["one supported grouped request covers the same local destinations and host byte ranges",
                              "compatible alignment and transfer limits", "legal issue and completion order"],
             })
+    for a, b, overlap in sliding:
+        if a.consumers and b.consumers:
+            observations.append(_observation("sliding_window_reload", [a, b], buffers) | {
+                "shared_host_ranges": overlap, "shared_logical_ranges": _named_ranges(overlap, buffers),
+                "host_views": a.host_views + b.host_views,
+                "status": "opportunity",
+                "requires": ["prove mapping from copy windows back to the source tensor indexing",
+                             "prove immutability, non-overlapping private storage and all consumer lifetimes",
+                             "preserve padding, copy completion and observable arithmetic"],
+            })
     # Keep source references independently of layout and toolchain addresses.
-    sites = {site["pc"]: site for site in lifted["sites"]}
     event_map = {event["seq"]: event for event in events}
     for observation in observations:
         observation["evidence"] = []
@@ -213,6 +288,17 @@ def analyze(lifted):
                                             "operand_writes": {name: operand["write"]
                                                                for name, operand in event["operands"].items()}})
     return result
+
+
+def _spatial_matches(reload, staging):
+    left, right = reload["host_views"]
+    expert, _ = staging["host_views"]
+    addresses = reload["shared_logical_ranges"]
+    groups = {span[0] for span in addresses} if addresses else set()
+    return (groups == {staging["buffer"]} and reload["configuration"] == staging["configuration"]
+            and left["row_bytes"] == expert["row_bytes"] and right["row_bytes"] == expert["row_bytes"]
+            and left["row_stride"] == expert["row_stride"] and right["row_stride"] == expert["row_stride"]
+            and left["rows"] == expert["rows"] and right["rows"] == expert["rows"])
 
 
 def compare(candidate, expert):
@@ -231,6 +317,7 @@ def compare_observations(a, b):
             expert_copies[relation, key].append(observed)
     same_target = bool(a["target"]["spec_sha256"] and a["target"].get("facts_sha256")
                        and a["target"].get("binding_sha256") and a["target"] == b["target"])
+    spatial_patterns = [row for row in b["observations"] if row["kind"] == "spatial_staging"]
     for proposed in a["observations"]:
         relation = {"repeated_copy": "retained_copy", "adjacent_transfers": "multi_block_transfer"}.get(proposed["kind"])
         if not same_target or relation is None or not proposed["logical_ranges"]:
@@ -240,7 +327,8 @@ def compare_observations(a, b):
                 continue
             group = relation == "multi_block_transfer"
             matches = _group_matches(proposed, observed) if group else (
-                [r["columns"] for r in proposed["local"]] == [r["columns"] for r in observed["local"]]
+                proposed.get("host_layout") == observed.get("host_layout")
+                and [r["columns"] for r in proposed["local"]] == [r["columns"] for r in observed["local"]]
                 and observed["consumer_count"] >= proposed["consumer_count"])
             if matches:
                 obligations = (proposed["requires"] if group else [
@@ -253,6 +341,20 @@ def compare_observations(a, b):
                     "requested_bytes": _sum_lengths(proposed["host_ranges"]),
                     "status": "proposal" if a["path"]["complete"] and b["path"]["complete"] else "partial_observation",
                     "requires": ["same computation and numerical policy", *obligations, "tests and paired timing"],
+                })
+                break
+    for proposed in a["observations"]:
+        if not same_target or proposed["kind"] != "sliding_window_reload":
+            continue
+        for observed in spatial_patterns:
+            if _spatial_matches(proposed, observed):
+                opportunities.append({
+                    "kind": "inspect_rolling_window", "candidate_loads": proposed["loads"],
+                    "expert_loads": observed["loads"], "logical_ranges": proposed["shared_logical_ranges"],
+                    "status": "hypothesis",
+                    "requires": ["same logical computation and numerical contract", *proposed["requires"],
+                                 "confirm the expert and candidate windows have matching consumers",
+                                 "tests and paired timing"],
                 })
                 break
     return {"schema": "merlin.cca_analysis", "candidate": a, "expert": b,
