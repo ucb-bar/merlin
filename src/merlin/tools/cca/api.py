@@ -148,9 +148,20 @@ def compare(a: Path, b: Path, out: Path | None = None, *, html: bool = True) -> 
 
 def analyze(candidate: Path, out: Path, *, expert: Path | None = None):
     """Write structured evidence for compiler transformations suggested by lifted commands."""
-    lifted = load(candidate)
-    result = (analysis.compare(lifted, load(expert)) if expert is not None
-              else {"schema": "merlin.cca_analysis", "candidate": analysis.analyze(lifted)})
+    left = analysis.analyze(load(candidate))
+    if expert is None:
+        result = {"schema": "merlin.cca_analysis", "candidate": left}
+    else:
+        expert = Path(expert)
+        if expert.is_dir():
+            right = analysis.analyze(load(expert))
+        else:
+            record = json.loads(expert.read_text())
+            if (record.get("schema") != "merlin.cca_analysis" or "expert" in record
+                    or not isinstance(record.get("candidate"), dict)):
+                raise ValueError(f"{expert.name}: expected a single-path CCA analysis")
+            right = record["candidate"]
+        result = analysis.compare_observations(left, right)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "analysis.json").write_text(json.dumps(result, indent=2) + "\n")

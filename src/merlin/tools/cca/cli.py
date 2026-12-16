@@ -97,7 +97,7 @@ def register(commands) -> None:
 
     p = commands.add_parser("analyze", help="recover evidence of reusable optimizations from lifted effects")
     p.add_argument("candidate", type=Path, help="directory with the candidate's lifted.json")
-    p.add_argument("--expert", type=Path, help="directory with the expert's lifted.json; give both lifts named buffers")
+    p.add_argument("--expert", type=Path, help="expert lift directory or prepared analysis.json; give both lifts named buffers")
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_analyze)
 

@@ -1,7 +1,10 @@
 """Optimization evidence must follow declared memory effects and complete path scope."""
 
+import json
+
 import pytest
 
+from merlin.tools.cca import api
 from merlin.tools.cca.analysis import analyze, compare
 
 
@@ -68,6 +71,20 @@ def test_proposal_requires_named_buffer_identity():
     result = compare(_candidate(), expert)
     assert result["expert"]["observations"]
     assert not result["opportunities"]
+
+
+def test_reads_precomputed_analysis_as_expert(tmp_path):
+    expert = _lift([_event(0, load=True), _event(1, read=True), _event(2, read=True)])
+    candidate_dir, expert_dir = tmp_path / "candidate", tmp_path / "expert"
+    candidate_dir.mkdir()
+    expert_dir.mkdir()
+    (candidate_dir / "lifted.json").write_text(json.dumps(_candidate()))
+    (expert_dir / "lifted.json").write_text(json.dumps(expert))
+    api.analyze(expert_dir, expert_dir)
+    raw = api.analyze(candidate_dir, tmp_path / "raw", expert=expert_dir)
+    prepared = api.analyze(candidate_dir, tmp_path / "cached", expert=expert_dir / "analysis.json")
+    assert prepared["opportunities"] == raw["opportunities"]
+    assert len(prepared["opportunities"]) == 1
 
 
 def _strided_load(seq, address, row, *, blocks=1, stride=16):

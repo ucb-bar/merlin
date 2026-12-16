@@ -217,20 +217,25 @@ def analyze(lifted):
 
 def compare(candidate, expert):
     """Align optimization evidence by named logical buffer ranges and transfer configuration."""
-    a, b = analyze(candidate), analyze(expert)
+    return compare_observations(analyze(candidate), analyze(expert))
+
+
+def compare_observations(a, b):
+    """Compare computed observations, including those prepared for a pinned expert."""
     opportunities = []
     expert_copies = defaultdict(list)
     for observed in b["observations"]:
         if observed["kind"] in ("retained_copy", "multi_block_transfer", "multi_block_subsection") and observed["logical_ranges"]:
             relation = "multi_block_transfer" if observed["kind"] == "multi_block_subsection" else observed["kind"]
-            expert_copies[relation, observed["logical_ranges"]].append(observed)
+            key = tuple(tuple(span) for span in observed["logical_ranges"])
+            expert_copies[relation, key].append(observed)
     same_target = bool(a["target"]["spec_sha256"] and a["target"].get("facts_sha256")
                        and a["target"].get("binding_sha256") and a["target"] == b["target"])
     for proposed in a["observations"]:
         relation = {"repeated_copy": "retained_copy", "adjacent_transfers": "multi_block_transfer"}.get(proposed["kind"])
         if not same_target or relation is None or not proposed["logical_ranges"]:
             continue
-        for observed in expert_copies[relation, proposed["logical_ranges"]]:
+        for observed in expert_copies[relation, tuple(tuple(span) for span in proposed["logical_ranges"])]:
             if proposed["configuration"] != observed["configuration"]:
                 continue
             group = relation == "multi_block_transfer"
