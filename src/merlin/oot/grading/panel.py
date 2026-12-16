@@ -174,8 +174,19 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
     from merlin.oot.grading import dispatch_commands, dispatch_trace, rtlchecks
     from merlin.oot.repository.dispatch_checks import requirements
 
+    from merlin.compiler.schedule import program as program_schedule
+
+    interface = compiled / "input.interface.mlir"
+    source = interface.read_text()
     contracts = {}
-    requirements((compiled / "input.interface.mlir").read_text(), contracts=contracts)
+    requirements(source, contracts=contracts)
+    schedule_path = compiled / f"input.{program_schedule.FILENAME}"
+    schedule = None
+    if schedule_path.is_file():
+        schedule = program_schedule.read(schedule_path.read_text(), ir.parse(source)).record()
+        dispatches = [step for step in schedule["steps"] if "callee" in step]
+        if any(index >= len(dispatches) for index in contracts):
+            raise ValueError("command proof is outside the checked program schedule")
     protocol = rtlchecks.protocol_for(spec.name, design)
     if scope is None:
         calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout)
@@ -189,9 +200,12 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
             raise ValueError(f"{row['symbol']}: {exc}") from exc
         observed.append({"index": row["index"], "symbol": row["symbol"], **summary})
     evidence = {"schema": "merlin.oot.dispatch_commands.v1", "elf_sha256": outcome.sha256,
-                "interface_sha256": sha256_file(compiled / "input.interface.mlir"),
+                "interface_sha256": sha256_file(interface),
                 "lowering_sha256": sha256_file(compiled / "dispatch-lowering.json"),
                 "calls": observed}
+    if schedule is not None:
+        evidence["program_schedule_sha256"] = schedule["sha256"]
+        evidence["observed_steps"] = [dispatches[row["index"]]["operation"] for row in observed]
     if scope is None:
         evidence["timing_sha256"] = sha256_file(outcome.profile["report"])
     else:

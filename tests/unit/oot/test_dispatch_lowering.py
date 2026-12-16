@@ -198,10 +198,20 @@ def test_command_replay_attributes_tail_calls_to_the_dispatch_that_owns_them():
         retired(0x110, 0x13),
     ]
     calls = _calls(trace, 0x100, 0x110, {0x200: "wrapper", 0x300: "worker"}, {"wrapper": 9, "worker": 2})
-    assert list(calls) == ["wrapper"]
-    (arguments, events), = calls["wrapper"]
+    (symbol, arguments, events), = calls
+    assert symbol == "wrapper"
     assert arguments == [0x2000, 0, 0, 0, 0, 0, 0, 0, 0x3000]
     assert events == [(0x300, 0x5007b, 0x2000, 0), (0x304, None, 0, 0)]
+
+
+def test_runtime_command_evidence_refuses_reordered_and_repeated_symbols():
+    from merlin.oot.grading.dispatch_trace import _bind_invocations
+
+    a, b = ("a", [], []), ("b", [], [])
+    assert list(_bind_invocations([a, b], ["a", "b"])) == ["a", "b"]
+    for calls in ([b, a], [a, b, a], [a], [a, a]):
+        with raises(ValueError, contains="order or multiplicity"):
+            _bind_invocations(calls, ["a", "b"])
 
 
 def test_functional_precheck_ignores_compute_outside_the_measured_call():

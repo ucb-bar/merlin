@@ -21,7 +21,7 @@ The phases always run, in this order. A plan cannot add a phase, skip one, or re
 | cleanup | unread values and duplicate work the transforms left behind | Merlin | `compiler/normalize` |
 | place | legal alternatives for each contraction site, on each unit | Merlin decides legality; **the plan** chooses among the legal alternatives | `compiler/placement` |
 | materialize | each placed region becomes a `dispatch`; residency intent is recorded | Merlin | `compiler/interface/materialize.py` |
-| emit | the interface rules | Merlin | `compiler/interface.verify` |
+| emit | verify placed MLIR and derive the host/device program schedule | Merlin | `compiler/placement/outlined.py`, `compiler/schedule/program.py` |
 | check | the independent interpreter must match the prepared program bit for bit | Merlin | `compiler/pipeline.check`, `verification/interface.py` |
 
 The split follows one rule. **Anything that decides what the program computes, or what a unit can run exactly, is fixed. Choices that only trade cost among exact alternatives are open to a plan.**
@@ -95,6 +95,10 @@ Outlining is refused, before anything changes, if an intermediate value of the r
   to its snapshot. A declined transform records its reason.
 
 `DIR/plan.json` holds the resolved plan and `DIR/lowering.json` the summary.
+
+## Program schedule
+
+Each placed program has a `program-schedule.mlir` alongside its `interface.mlir`. A `schedule.program` binds the entry symbol and the digest of the placed payload. It keeps host operations in their original order as opaque regions and names each device call's checked unit and mapping. Its arguments, individual results and returns retain their SSA identity, including multiple outputs with the same type. Device calls complete with their results in host storage. A result eligible to stay on a device is recorded separately for a backend that can establish physical residency. The OOT compiler receives a checked view of the same schedule in its compile context.
 
 ## Check
 

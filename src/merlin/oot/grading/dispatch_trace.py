@@ -3,7 +3,7 @@
 import json
 import subprocess
 import tempfile
-from collections import defaultdict, deque
+from collections import deque
 from pathlib import Path
 from threading import Timer
 
@@ -20,7 +20,7 @@ def _calls(lines, begin, end, entries, arities):
     stack_window = max(arities.values()) * 8
     active = None
     scoped = False
-    calls = defaultdict(list)
+    calls = []
     for line in lines:
         body = record_body(line)
         if scoped and body.startswith(("trap", "exception")):
@@ -48,7 +48,7 @@ def _calls(lines, begin, end, entries, arities):
                 if None in arguments or not regs[1]:
                     raise ValueError(f"{name}: could not recover all native call arguments")
                 events = []
-                calls[name].append((arguments, events))
+                calls.append((name, arguments, events))
                 active = (regs[1], events)
             if active is not None:
                 if word & 3 == 3 and word & 0x7f in CUSTOM:
@@ -94,9 +94,14 @@ def replay(outcome, scope, rows, tools, target, design, *, timeout):
         raise ValueError("the executed ELF must define every checked device symbol at its own address")
     calls = _run_trace(outcome, scope, tools, target, design, timeout,
                        lambda lines: _calls(lines, scope["begin_pc"], scope["end_pc"], entries, names))
-    if any(len(calls.get(symbol, ())) != 1 for symbol in names):
-        raise ValueError("each checked dispatch must execute exactly once in the measured invocation")
-    return {name: invocations[0] for name, invocations in calls.items()}
+    return _bind_invocations(calls, names)
+
+
+def _bind_invocations(calls, ordered_symbols):
+    """A complete replay executes each selected call once, in checked order."""
+    if tuple(name for name, _, _ in calls) != tuple(ordered_symbols):
+        raise ValueError("executed device calls differ from the checked dispatch order or multiplicity")
+    return {name: (arguments, events) for name, arguments, events in calls}
 
 
 def _executed_compute(lines, scope, encodings):

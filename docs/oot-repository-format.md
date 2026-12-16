@@ -112,11 +112,13 @@ def host_graph_with_context(source, device_llvm, context):
     module = parse_standard_mlir(source)
     contracts = context["dispatches"]
     symbols = device_symbols_for(module, device_llvm)
-    bindings = _host_abi.connect(module, contracts, symbols)
-    return print_standard_mlir(module), bindings
+    bindings = _host_abi.connect(
+        module, contracts, symbols, program_schedule=context["program_schedule"]
+    )
+    return print_standard_mlir(module), bindings, symbols
 ```
 
-`parse_standard_mlir`, `device_symbols_for`, and `print_standard_mlir` are backend entry points in this example. The helper creates the synchronous buffer ABI and applies the verified input and output layout adapters. The backend defines the device routines, pass pipeline, and scheduling policy. [Placed program API](../src/merlin/oot/placement.py) · [Host ABI helper](../src/merlin/runtime/device_calls.py) · [Executable check](../tests/unit/oot/test_dispatch_lowering.py)
+`parse_standard_mlir`, `device_symbols_for`, and `print_standard_mlir` are backend entry points in this example. The helper creates the synchronous buffer ABI and applies the verified input and output layout adapters. The third return value requests full-program binding verification. Merlin rebuilds the host graph from placed MLIR and those symbols, compares the ordered SSA edges, and writes `program-schedule-lowering.json`. Backends with custom host ABI adapters can return the host graph and specialized bindings. The backend defines the device routines, pass pipeline, and scheduling policy. [Placed program API](../src/merlin/oot/placement.py) · [Host ABI helper](../src/merlin/runtime/device_calls.py) · [Executable check](../tests/unit/oot/test_dispatch_lowering.py)
 
 Recipe admission accepts whole contracts keyed by design and recipe digest, or the supported fields of `merlin.oot.quantization`. A recipe controls numerical behavior before placement. The [TorchAO notebook](../examples/tutorials/01a-nums-to-torchao.ipynb) shows how the authored rules reach the framework quantizer. [Manifest parser](../src/merlin/oot/repository/manifest.py) · [Hook validation](../src/merlin/oot/repository/hooks.py)
 

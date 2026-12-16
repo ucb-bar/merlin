@@ -12,6 +12,7 @@ from merlin.compiler.pipeline import lower, write
 from merlin.compiler.schedule import program
 from merlin.contracts import load_design
 from merlin.oot.placement import PlacedProgram
+from merlin.oot.repository.dispatch_checks import verify_program
 from merlin.oot.repository.forms import placed_program
 from merlin.runtime.device_calls import connect
 
@@ -70,6 +71,16 @@ def test_same_typed_results_keep_ssa_identity_through_host_uses_and_repeated_ret
                             if isinstance(op, func.CallOp) and op.callee.root_reference.data == "opaque_host")
     args = tuple(transformed_host.arguments)
     assert args[0] is args[2] and args[0] is not args[1]
+    host_text = ir.print_generic(host_module)
+    binding = {"0": "device"}
+    proof = verify_program(original, host_text, binding, device_symbols={"device"})
+    assert proof["program_schedule_sha256"] == checked.schedule.sha256
+    assert proof["bindings"] == [{"index": 0, "symbol": "device"}]
+    transformed_host.operands = (args[1], args[0], args[1])
+    with pytest.raises(ValueError, match="SSA ports"):
+        verify_program(original, ir.print_generic(host_module), binding, device_symbols={"device"})
+    with pytest.raises(ValueError, match="distinct defined device symbol"):
+        verify_program(original, host_text, binding, device_symbols={"unlinked"})
 
 
 @pytest.mark.parametrize(("design", "mapping"), [
@@ -87,7 +98,6 @@ def test_program_schedule_binds_declared_targets_and_refuses_stale_payload(desig
     module.attributes["test.revision"] = builtin.StringAttr("different payload")
     with pytest.raises(ValueError, match="placed source"):
         program.read(schedule.text, module)
-
 
 
 def test_host_control_flow_is_opaque_and_retains_region_captures():

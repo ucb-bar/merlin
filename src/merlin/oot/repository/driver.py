@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from xdsl.utils.exceptions import ParseError
+from xdsl.utils.exceptions import ParseError, VerifyException
 
 from merlin.common import cpu_pool
 from merlin.compiler.frontend import ir
@@ -218,16 +218,31 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
             return "the host graph must be inside the compile directory"
         if interface_text is not None:
             from merlin.common.digest import sha256_text
-            from merlin.oot.repository.dispatch_checks import requirements, verify
+            from merlin.oot.repository.dispatch_checks import requirements, verify, verify_program
 
             receipt = out / "dispatch-lowering.json"
-            receipt.unlink(missing_ok=True)
+            program_receipt = out / "program-schedule-lowering.json"
+            for report in (receipt, program_receipt):
+                report.unlink(missing_ok=True)
             try:
                 needed = requirements(interface_text, dialects=interface_dialects)
+                host = path.read_text()
                 if needed:
-                    evidence = verify(needed, path.read_text(), record, module, device_sha256=sha256_text(final))
+                    evidence = verify(needed, host, record, module, device_sha256=sha256_text(final))
+                if "program_bindings" in record:
+                    from xdsl.dialects.llvm import FuncOp
+
+                    defined = {op.sym_name.data for op in module.ops if isinstance(op, FuncOp) and op.body.blocks}
+                    bindings = record["program_bindings"]
+                    proof = verify_program(interface_text, host, bindings, device_symbols=defined,
+                                           dialects=interface_dialects)
+                    if record.get("dispatch_lowerings", {}) != {str(i): bindings[str(i)] for i in needed}:
+                        raise ValueError("specialized dispatch bindings disagree with the program schedule")
+                    proof["device_ir_sha256"] = sha256_text(final)
+                    program_receipt.write_text(json.dumps(proof, indent=2) + "\n")
+                if needed:
                     receipt.write_text(json.dumps(evidence, indent=2) + "\n")
-            except (OSError, ValueError, ParseError) as exc:
+            except (OSError, ValueError, ParseError, VerifyException) as exc:
                 return f"dispatch lowering: {exc}"
     elif "host_graph" in record:
         return "declare host_compilation: merlin to return a host graph"

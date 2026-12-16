@@ -545,8 +545,10 @@ evidence to the completed stage chain before the compile record is written.
 With ``host_compilation: merlin``, the final conversion supplies
 ``host_graph(source, device_llvm)``, a standard MLIR graph with typed calls to device symbols.
 Alternatively implement ``host_graph_with_context(source, device_llvm, context)`` and
-return the graph text and dispatch bindings. The context lists the verified input
-dispatches. Use ``_host_abi.connect(module, context["dispatches"], symbols,
+return the graph text and specialized dispatch bindings. To certify the whole
+host schedule, return ``(host_text, specialized_bindings, program_bindings)``
+where ``program_bindings`` maps every placed dispatch index to its device symbol.
+The context lists the verified input dispatches. Use ``_host_abi.connect(module, context["dispatches"], symbols,
 program_schedule=context.get("program_schedule"))`` to build
 the host-side calls, where ``symbols`` maps dispatch indices to emitted routines.
 Conversion entry points can also use ``convert_with_context(text, context)``.
@@ -643,8 +645,10 @@ def main() -> int:
             source = args.input.read_text()
             host = module.host_graph(source, text) if with_context is None else with_context(source, text, context)
             if isinstance(host, tuple):
-                host, bindings = host
+                host, bindings, *program_bindings = host
                 record["dispatch_lowerings"] = bindings
+                if program_bindings:
+                    record["program_bindings"], = program_bindings
             (args.out / graph).write_text(host)
             record["host_graph"] = graph
         finalize = getattr(module, "finalize", None)

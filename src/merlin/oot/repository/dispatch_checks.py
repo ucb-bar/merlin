@@ -127,6 +127,11 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
             raise ValueError("a parsed device module needs its source digest")
     definitions = {op.sym_name.data: op for op in device.ops if isinstance(op, llvm.FuncOp) and op.body.blocks}
     calls = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)]
+    selected = set(evidence.values())
+    if [op.callee.root_reference.data for op in calls if op.callee.root_reference.data in selected] != [
+        evidence[str(index)] for index in needed
+    ]:
+        raise ValueError("checked device calls differ from the scheduled host graph order")
     hashes = {"host_graph_sha256": sha256_text(host_graph), "device_ir_sha256": device_sha256}
     verified = []
     for index, (inputs, outputs, schedule, scaled, retained) in needed.items():
@@ -163,6 +168,38 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
                          "inputs": [_buffer(value) for value in call.operands[:len(inputs)]],
                          "outputs": [_buffer(value) for value in call.operands[len(inputs):]], **hashes})
     return verified
+
+
+
+def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
+    """Reconstruct the checked host materialization and verify all region edges.
+
+    Use this capability when the backend follows Merlin's canonical host ABI.
+    A backend with custom host adapters can still use the per-dispatch proof.
+    """
+    from merlin.compiler.schedule import program
+    from merlin.oot.placement import PlacedProgram
+    from merlin.runtime.device_calls import connect
+
+    placed = ir.parse(source, dialects=dialects)
+    schedule = program.build(placed)
+    dispatches = outlined.dispatches(placed)
+    indices = {str(index) for index in range(len(dispatches))}
+    if (not isinstance(symbols, dict) or set(symbols) != indices
+            or any(not isinstance(name, str) or name not in device_symbols for name in symbols.values())
+            or len(set(symbols.values())) != len(symbols)):
+        raise ValueError("program bindings require one distinct defined device symbol per placed call")
+    bindings = {index: symbols[str(index)] for index in range(len(dispatches))}
+    contracts = [PlacedProgram._contract(index, row) for index, row in enumerate(dispatches)]
+    plan = schedule.record()
+    connect(placed, contracts, bindings, program_schedule=plan)
+    actual = ir.parse(host_graph, dialects=(bufferization.Bufferization, memref.MemRef, *dialects))
+    actual.verify()
+    if not actual.is_structurally_equivalent(placed):
+        raise ValueError("host graph disagrees with the scheduled placement, SSA ports, or effects")
+    return {"schema": "merlin.oot.program_schedule_lowering.v1", "program_schedule_sha256": schedule.sha256,
+            "host_graph_sha256": sha256_text(host_graph),
+            "bindings": [{"index": index, "symbol": symbol} for index, symbol in bindings.items()]}
 
 
 def _buffer(value):
