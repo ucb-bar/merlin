@@ -2,9 +2,11 @@
 
 import csv
 import json
+from pathlib import Path
+from tempfile import mkdtemp
 
-from merlin.common.digest import sha256_file, write_pretty_json
-from merlin.oot.grading.measurement import WARM_PROTOCOL, genuine_cycles
+from merlin.common.digest import is_sha256, sha256_file, write_pretty_json
+from merlin.oot.grading.measurement import INDEX, WARM_PROTOCOL, genuine_cycles
 from merlin.oot.grading.paper import CATALOG_SHA256
 from merlin.oot.grading.run import geomean
 
@@ -50,24 +52,79 @@ def _firesim_receipts(replays, candidates):
         return measurements, digests
     for path in sorted(replays.glob("*/elf-replay.json")):
         case = path.parent.name
-        record = _read(path)
-        digest = record["elf_sha256"]
-        if case not in candidates or not digest or candidates[case].get("elf_sha256") != digest:
-            raise ValueError(f"{case}: FireSim replay differs from the frozen candidate ELF")
-        entries = [row for row in record["runs"] if row["fidelity"] == "fpga-sim"]
-        if len(entries) != 1:
-            raise ValueError(f"{case}: expected one FireSim result")
-        (result,) = entries
-        profile = result["profile"]
-        if (profile.get("pinned") is not True or profile.get("agfi") != PAPER_AGFI
-                or profile.get("hw_config") != PAPER_HW_CONFIG):
-            raise ValueError(f"{case}: FireSim replay did not identify the paper hardware")
-        cycles = result.get("timed_cycles")
-        status = "failed" if not result["passed"] else "timed" if genuine_cycles(cycles) else "untimed"
-        measurements[case] = {"passed": result["passed"], "cycles": cycles, "status": status, "elf_sha256": digest,
-                              "detail": result.get("detail")}
+        measurements[case] = _firesim_result(path, candidates.get(case, {}))
         digests[case] = sha256_file(path)
     return measurements, digests
+
+
+def _firesim_result(path, source):
+    case = path.parent.name
+    record = _read(path)
+    digest = record["elf_sha256"]
+    if not digest or source.get("elf_sha256") != digest:
+        raise ValueError(f"{case}: FireSim replay differs from the frozen candidate ELF")
+    entries = [row for row in record["runs"] if row["fidelity"] == "fpga-sim"]
+    if len(entries) != 1:
+        raise ValueError(f"{case}: expected one FireSim result")
+    (result,) = entries
+    profile = result["profile"]
+    if (profile.get("pinned") is not True or profile.get("agfi") != PAPER_AGFI
+            or profile.get("hw_config") != PAPER_HW_CONFIG):
+        raise ValueError(f"{case}: FireSim replay did not identify the paper hardware")
+    cycles = result.get("timed_cycles")
+    status = "failed" if not result["passed"] else "timed" if genuine_cycles(cycles) else "untimed"
+    return {"passed": result["passed"], "cycles": cycles, "status": status, "elf_sha256": digest,
+            "detail": result.get("detail")}
+
+
+def replay_firesim(coverage, libraries, out, *, cases):
+    """Replay the exact frozen compiler and stock-FSM binaries on the pinned paper image."""
+    from merlin.oot.engines import ToolsMissing
+    from merlin.runtime.elf import replay_elf
+    from merlin.runtime.toolchain import Tools
+
+    report, controls = _read(coverage), _read(libraries)
+    manifest = _read(coverage.with_name(INDEX))
+    if (report.get("schema") != "merlin.paper_replay.v1" or report.get("catalog_sha256") != CATALOG_SHA256
+            or report.get("measurement_sha256") != manifest["sha256"]
+            or manifest["identity"]["protocol"] != WARM_PROTOCOL
+            or controls.get("schema") != "merlin.paper_library_replay.v1"
+            or controls.get("catalog_sha256") != CATALOG_SHA256 or controls.get("protocol") != WARM_PROTOCOL):
+        raise ValueError("FireSim replay needs the frozen paper measurement and matching stock FSM ELF receipts")
+    candidates = {row["case"]: row["candidate"] for row in report["cases"]}
+    fsm = controls["systems"]["gemmini-fsm"]
+    if (not cases or len(set(cases)) != len(cases) or set(cases) - (candidates.keys() & fsm.keys())
+            or any(Path(case).name != case or case == ".." for case in cases)):
+        raise ValueError("choose distinct cases available in both frozen paper reports")
+    paths = {row["case"]: row["outcome"]["elf"] for ref in coverage.parent.glob("receipts/candidate/*.json")
+             if (row := _read(ref))["measurement_sha256"] == manifest["sha256"] and row.get("outcome")}
+    tasks = []
+    for case in cases:
+        for side, row, elf in (("candidate", candidates[case], paths.get(case)),
+                               ("gemmini-fsm", fsm[case], libraries.parent / "gemmini-fsm" / case / "forward.elf")):
+            digest = row.get("elf_sha256")
+            if not row.get("passed") or not elf or not is_sha256(digest) or sha256_file(elf) != digest:
+                raise ValueError(f"{case} {side}: exact passing frozen ELF is unavailable")
+            tasks.append((case, side, elf, digest))
+
+    tools = Tools.find()
+    failures = {}
+    for case, side, elf, digest in tasks:
+        target = out / side / case
+        receipt = target / "elf-replay.json"
+        try:
+            if not receipt.is_file():
+                if target.exists():
+                    archive = Path(mkdtemp(dir=target.parent, prefix=f".{case}.incomplete-"))
+                    target.rename(archive / "replay")
+                replay_elf(elf, "gemmini", ("firesim",), target, sha256=digest, tools=tools)
+            measured = _firesim_result(receipt, {"elf_sha256": digest})
+            if measured["status"] != "timed":
+                failures[f"{side}/{case}"] = measured["detail"] or measured["status"]
+        except (OSError, ValueError, ToolsMissing) as exc:
+            failures[f"{side}/{case}"] = str(exc)
+    write_pretty_json(out / "status.json", {"requested": list(cases), "failures": failures}, mkdir=True)
+    return failures
 
 
 def _archived(case, series, utilization, mark=""):
@@ -76,7 +133,7 @@ def _archived(case, series, utilization, mark=""):
     return {"case": case, "series": series, "source": source, "status": status, "utilization_pct": utilization}
 
 
-def compare(catalog, figure_data, out, *, coverage=None, firesim=None, libraries=None):
+def compare(catalog, figure_data, out, *, coverage=None, firesim=None, libraries=None, firesim_libraries=None):
     """Write plot-ready CSVs. A missing or failed candidate stays visible as a blank point."""
     if sha256_file(catalog) != CATALOG_SHA256:
         raise ValueError("the case catalog differs from the frozen paper catalog")
@@ -96,12 +153,18 @@ def compare(catalog, figure_data, out, *, coverage=None, firesim=None, libraries
         if (manifest["sha256"] != replay.get("measurement_sha256") or manifest["identity"]["protocol"] != WARM_PROTOCOL
                 or manifest["identity"]["engine"] != controls.get("engine")):
             raise ValueError("candidate and library measurements use different pinned engines")
+    if firesim_libraries is not None and (libraries is None or firesim is None):
+        raise ValueError("stock FSM FireSim results require both the library manifest and candidate FireSim directory")
+    fsm, fsm_digests = _firesim_receipts(firesim_libraries, controls.get("systems", {}).get("gemmini-fsm", {}))
 
     def candidate_points(case):
         macs = cases[case]["useful_macs"]
         yield _candidate_point(case, macs, candidates.get(case, {}), series=SPIKE_SERIES, source="pinned Annotated Spike")
         if firesim is not None:
             yield _candidate_point(case, macs, hardware.get(case, {}), series=FIRESIM_SERIES, source="paper FireSim image")
+        if firesim_libraries is not None:
+            yield _candidate_point(case, macs, fsm.get(case, {}), series="gemmini-fsm (FireSim)",
+                                   source="paper FireSim image")
         for system, results in controls.get("systems", {}).items():
             saved = results.get(case)
             if saved is None:
@@ -149,19 +212,23 @@ def compare(catalog, figure_data, out, *, coverage=None, firesim=None, libraries
                 if cycles is not None and reference.get("passed") and genuine_cycles(reference.get("cycles")):
                     speedups[case] = reference["cycles"] / cycles
             pairs[system] = {"paired": len(speedups), "speedup": geomean(speedups.values())}
+        fsm_pairs = {case: fsm[case]["cycles"] / hardware[case]["cycles"] for case in {row["case"] for row in new}
+                     if all(side.get(case, {}).get("status") == "timed" for side in (fsm, hardware))}
         receipts[figure] = {"file": path.name, "sha256": sha256_file(path),
                             "cases": len({row["case"] for row in new}),
                             "main16_cases": len(main),
                             "spike_timed": len({row["case"] for row in new if row["cycles"] is not None}),
                             "firesim_timed": len({row["case"] for row in rows
                                                   if row["series"] == FIRESIM_SERIES and row["cycles"] is not None}),
-                            "paired_library_spike": pairs}
+                            "paired_library_spike": pairs,
+                            "paired_fsm_firesim": {"paired": len(fsm_pairs), "speedup": geomean(fsm_pairs.values())}}
     write_pretty_json(out / "comparison.json", {
         "catalog_sha256": CATALOG_SHA256, "paper_inputs": {fig: digest for fig, (_, digest) in FIGURE_INPUTS.items()},
         "peak_macs_per_cycle": PEAK_MACS,
         "coverage_sha256": sha256_file(coverage) if coverage else None,
         "libraries_sha256": sha256_file(libraries) if libraries else None,
         "firesim_receipts": hardware_digests,
+        "fsm_firesim_receipts": fsm_digests,
         "timing": {"spike": "one warm-up, one timed complete call (estimated)",
                    "candidate_firesim": "one warm-up, one timed complete call on the paper image",
                    "archived_firesim": "median of five warmed calls in the original paper"},

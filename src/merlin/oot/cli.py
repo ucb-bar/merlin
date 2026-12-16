@@ -419,7 +419,7 @@ def _paper_figures(args) -> int:
 
     try:
         paper_figures.compare(args.catalog, args.figure_data, args.out, coverage=args.coverage, firesim=args.firesim,
-                              libraries=args.libraries)
+                              libraries=args.libraries, firesim_libraries=args.firesim_libraries)
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -438,6 +438,18 @@ def _paper_libraries(args) -> int:
         return 2
     print(args.out / "libraries.json")
     return 0
+
+
+def _paper_firesim(args) -> int:
+    from merlin.oot.grading.paper_figures import replay_firesim
+
+    try:
+        failures = replay_firesim(args.coverage, args.libraries, args.out, cases=args.case)
+    except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(args.out / "status.json")
+    return 1 if failures else 0
 
 
 def _grade_images(args) -> int:
@@ -1147,6 +1159,7 @@ def register(commands) -> None:
     figures.add_argument("--figure-data", type=Path, required=True, help="the archived paper figure notes directory")
     figures.add_argument("--coverage", type=Path, help="paper-coverage.json from the frozen compiler")
     figures.add_argument("--firesim", type=Path, help="case directories with optional FireSim elf-replay.json receipts")
+    figures.add_argument("--firesim-libraries", type=Path, help="case directories with stock FSM FireSim receipts")
     figures.add_argument("--libraries", type=Path, help="pinned same-engine libraries.json from paper-libraries")
     figures.add_argument("--out", type=Path, required=True)
     figures.set_defaults(func=_paper_figures)
@@ -1159,6 +1172,12 @@ def register(commands) -> None:
     libraries.add_argument("--timeout", type=float, default=900)
     libraries.add_argument("--out", type=Path, required=True)
     libraries.set_defaults(func=_paper_libraries)
+    hardware = commands.add_parser("paper-firesim", help="replay matched frozen compiler and stock FSM ELFs on FireSim")
+    hardware.add_argument("--coverage", type=Path, required=True, help="paper-coverage.json from frozen grading")
+    hardware.add_argument("--libraries", type=Path, required=True, help="libraries.json with the stock FSM ELF hashes")
+    hardware.add_argument("--case", action="append", required=True, help="paper case ID, repeatable")
+    hardware.add_argument("--out", type=Path, required=True)
+    hardware.set_defaults(func=_paper_firesim)
     images = commands.add_parser("grade-images", help="compile and check device images on a private oracle panel")
     images.add_argument("repo", type=Path, nargs="?")
     images.add_argument("--design", type=Path, required=True)

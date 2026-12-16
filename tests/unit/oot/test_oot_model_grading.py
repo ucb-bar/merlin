@@ -101,6 +101,49 @@ def test_paper_figures_bind_hardware_results_to_the_frozen_elf(tmp_path):
         paper_figures._firesim_receipts(tmp_path, candidates)
 
 
+def test_paper_firesim_replays_both_exact_elfs_and_reuses_receipts(tmp_path, monkeypatch):
+    from merlin.runtime import elf
+    from merlin.runtime.toolchain import Tools
+
+    candidate = tmp_path / "frozen.elf"
+    candidate.write_bytes(b"candidate")
+    control = tmp_path / "gemmini-fsm" / "G01" / "forward.elf"
+    control.parent.mkdir(parents=True)
+    control.write_bytes(b"control")
+    candidate_row = {"passed": True, "elf_sha256": sha256_file(candidate)}
+    control_row = {"passed": True, "elf_sha256": sha256_file(control)}
+    catalog = {"catalog_sha256": paper.CATALOG_SHA256}
+    protocol = {"protocol": measurement.WARM_PROTOCOL}
+    coverage, libraries, output = (tmp_path / name for name in ("paper-coverage.json", "libraries.json", "hardware"))
+    measurement.write(coverage, catalog | {"schema": "merlin.paper_replay.v1", "measurement_sha256": "paper",
+                                           "cases": [{"case": "G01", "candidate": candidate_row}]})
+    measurement.write(tmp_path / measurement.INDEX, {"sha256": "paper", "identity": protocol})
+    measurement.write(libraries, catalog | protocol | {"schema": "merlin.paper_library_replay.v1",
+                                                        "systems": {"gemmini-fsm": {"G01": control_row}}})
+    measurement.write(tmp_path / "receipts" / "candidate" / "0000.json", {
+        "measurement_sha256": "paper", "case": "G01", "outcome": {"elf": str(candidate)},
+    })
+
+    calls = []
+
+    def replay(path, target, engines, out, *, sha256, tools):
+        assert target == "gemmini" and engines == ("firesim",)
+        calls.append((path, sha256))
+        measurement.write(out / "elf-replay.json", {"elf_sha256": sha256, "runs": [{
+            "fidelity": "fpga-sim", "passed": True, "timed_cycles": 200,
+            "profile": {"pinned": True, "agfi": paper_figures.PAPER_AGFI, "hw_config": paper_figures.PAPER_HW_CONFIG},
+        }]})
+
+    monkeypatch.setattr(Tools, "find", lambda: None)
+    monkeypatch.setattr(elf, "replay_elf", replay)
+    assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
+    assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
+    assert calls == [(str(candidate), candidate_row["elf_sha256"]), (control, control_row["elf_sha256"])]
+    control.write_bytes(b"changed")
+    with raises(ValueError, contains="exact passing frozen ELF is unavailable"):
+        paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"])
+
+
 def test_paper_library_adapter_preserves_the_archived_argument_order():
     source = _adapter(["A", "W", "Y"], ["W", "A", "Y"])
     assert "kernel_entry((int64_t)(uintptr_t)p1, (int64_t)(uintptr_t)p0, (int64_t)(uintptr_t)p2);" in source
