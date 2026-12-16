@@ -17,6 +17,7 @@ GROUPS = {
     "cca": "merlin.tools.cca.cli",
     "verify": "merlin.compiler.frontend.verify_command",
     "lower": "merlin.compiler.pipeline.cli",
+    "schedule": "merlin.compiler.schedule.cli",
     "lib": "merlin.library",
     "oot": "merlin.oot.cli",
     "runtime": "merlin.runtime.cli",
