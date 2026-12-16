@@ -24,7 +24,7 @@ class LocalAccess:
         if garbage == 1:
             return []
         row, rows, columns, index = (expr(env) for expr in (self.row, self.rows, self.columns, self.select))
-        if (garbage is None or index is None or not 0 <= index < len(memories)
+        if (garbage != 0 or index is None or not 0 <= index < len(memories)
                 or row is None or rows is None or columns is None):
             raise EffectError(f"unknown storage operand {self.field}")
         memory = memories[index]
@@ -33,7 +33,8 @@ class LocalAccess:
         if blocks > 1 and (block_stride is None or block_stride < rows):
             raise EffectError(f"{self.field} has unknown or overlapping move-in blocks")
         stride = block_stride or 0
-        if not 0 < rows <= memory.rows or not 0 < columns or not 0 <= row < row + (blocks - 1) * stride + rows <= memory.rows:
+        if (not 0 < rows <= memory.rows or not 0 < columns
+                or not 0 <= row < row + (blocks - 1) * stride + rows <= memory.rows):
             raise EffectError(f"{self.field} exceeds {memory.name}")
         return [{"field": self.field, "memory": memory.name,
                  "rows": [row + i * stride, row + i * stride + rows],
@@ -63,9 +64,10 @@ class CommandEffect:
             return {"unknown": str(error)}
         result = {"local_reads": reads, "local_writes": writes,
                   "host_writes": host_writes if host_writes is not None else {"ranges": []}}
-        if self.copy_fields and (self.copy_when is None or self.copy_when(env) != 0):
+        copies = 1 if self.copy_when is None else self.copy_when(env)
+        if self.copy_fields and copies != 0:
             configuration = {expr.text: expr(env) for expr in self.copy_fields}
-            if (not writes or not host_reads or not host_reads.get("ranges")
+            if (copies is None or not writes or not host_reads or not host_reads.get("ranges")
                     or host_reads.get("relative_to") or any(v is None for v in configuration.values())
                     or relative & configuration.keys()):
                 result["copy_unknown"] = (host_reads or {}).get("unbounded", "unknown or unsupported copy operands")

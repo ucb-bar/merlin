@@ -230,7 +230,9 @@ def analyze(lifted):
             if any(copy.supplies(read) for read in effects["local_reads"]):
                 copy.consumers.append(seq)
         if ranges := host_writes.get("ranges"):
-            invalidate([copy.event for copy in live.values() if copy.overlaps_host(ranges)])
+            # A relative host write cannot establish disjointness from an absolute saved source.
+            invalidate(list(live) if host_writes.get("relative_to")
+                       else [copy.event for copy in live.values() if copy.overlaps_host(ranges)])
         overwritten = [live[i] for i in sorted(owners(effects["local_writes"]))]
         invalidate([copy.event for copy in overwritten])
         if transfer := effects.get("copy"):

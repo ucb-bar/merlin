@@ -47,13 +47,16 @@ def test_identifies_expert_reuse_with_different_host_and_local_addresses():
     assert compare(_candidate(), expert)["opportunities"][0]["status"] == "partial_observation"
 
 
-@pytest.mark.parametrize("intervening", ["host_write", "scalar_store", "unknown_effect", "local_overwrite", "scale_change"])
+@pytest.mark.parametrize("intervening", ["host_write", "relative_host_write", "scalar_store", "unknown_effect",
+                                         "local_overwrite", "scale_change"])
 def test_refuses_redundancy_when_value_or_storage_history_changes(intervening):
     candidate = _candidate()
     events = candidate["events"]
     hit = events[2]
     if intervening == "host_write":
         hit["effects"]["host_writes"] = {"ranges": [[140, 148]]}
+    elif intervening == "relative_host_write":
+        hit["effects"]["host_writes"] = {"ranges": [[-32, -16]], "relative_to": "the initial stack pointer"}
     elif intervening == "scalar_store":
         hit["host_writes_since_previous"] = [{"pc": 6, "range": [129, 131]}]
     elif intervening == "unknown_effect":
