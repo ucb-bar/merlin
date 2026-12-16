@@ -81,18 +81,50 @@ def head(git_dir: Path, ref: str = "HEAD") -> str:
 
 
 def combine(git_dir: Path, base: str, incumbent: str, candidate: str) -> tuple[str | None, str]:
-    """Combine compatible whole-file changes in a private index without checking out candidate files."""
+    """Combine snapshots using a private index and Git's built-in text merge."""
     with tempfile.TemporaryDirectory(prefix="merlin-integration-") as tmp:
-        index = Path(tmp) / "index"
+        directory = Path(tmp)
+        index = directory / "index"
         git(git_dir, "read-tree", "-i", "-m", base, incumbent, candidate, index=index)
-        if conflicts := git(git_dir, "ls-files", "--unmerged", index=index):
-            paths = sorted({line.partition("\t")[2] for line in conflicts.splitlines()})
+        conflicts = {}
+        for entry in git(git_dir, "ls-files", "--unmerged", "-z", index=index).split("\0"):
+            if not entry:
+                continue
+            metadata, _, path = entry.partition("\t")
+            mode, blob, stage = metadata.split()
+            conflicts.setdefault(path, {})[stage] = (mode, blob)
+        paths = [path for path, entries in sorted(conflicts.items())
+                 if not _merge_file(git_dir, directory, index, path, entries)]
+        if paths:
             return None, "overlapping edits in " + ", ".join(paths)
         tree = git(git_dir, "write-tree", index=index)
     if tree == head(git_dir, f"{incumbent}^{{tree}}"):
         return None, "no compiler changes"
     return git(git_dir, "commit-tree", tree, "-p", incumbent, "-p", candidate,
                "-m", f"Integrate compiler candidate {candidate[:12]}"), ""
+
+
+def _merge_file(git_dir: Path, directory: Path, index: Path, path: str, entries: dict) -> bool:
+    modes = {mode for mode, _ in entries.values()}
+    if set(entries) != {"1", "2", "3"} or modes not in ({"100644"}, {"100755"}):
+        return False
+    files = []
+    for stage in ("2", "1", "3"):
+        blob = entries[stage][1]
+        file = directory / stage
+        with file.open("wb") as data:
+            subprocess.run(["git", *_SAFE, f"--git-dir={git_dir}", "cat-file", "blob", blob],
+                           stdout=data, check=True)
+        files.append(file)
+    # merge-file's nonzero status indicates overlapping changes. No repository configuration or merge driver runs.
+    merged = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, cwd=directory, check=False)
+    if merged.returncode:
+        return False
+    result = directory / "merged"
+    result.write_bytes(merged.stdout)
+    blob = git(git_dir, "hash-object", "-w", "--no-filters", str(result))
+    git(git_dir, "update-index", "--add", "--cacheinfo", next(iter(modes)), blob, path, index=index)
+    return True
 
 
 def tag(git_dir: Path, name: str, message: str, ref: str = "HEAD") -> None:

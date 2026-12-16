@@ -176,6 +176,29 @@ def test_continuation_pins_the_functional_commit_and_runs_only_performance(tmp_p
     assert [stage["name"] for stage in saved["stages"]] == ["performance"]
 
 
+def test_integration_merges_disjoint_edits_and_reports_conflicts(tmp_path):
+    path = tmp_path / "history.git"
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    versions.init(path)
+    source = tree / "pipeline.py"
+    lines = [f"operation_{n}()\n" for n in range(12)]
+    source.write_text("".join(lines))
+    base = versions.commit(path, tree, "seed")
+    source.write_text("".join(["new_lead()\n", *lines[1:]]))
+    lead = versions.commit(path, tree, "lead")
+    source.write_text("".join([*lines[:-1], "new_specialist()\n"]))
+    specialist = versions.commit(path, tree, "specialist")
+    combined, reason = versions.combine(path, base, lead, specialist)
+    assert not reason
+    assert versions.git(path, "show", f"{combined}:pipeline.py").splitlines() == [
+        "new_lead()", *(line.strip() for line in lines[1:-1]), "new_specialist()",
+    ]
+    source.write_text("".join(["different_lead()\n", *lines[1:]]))
+    conflict = versions.commit(path, tree, "alternative")
+    assert versions.combine(path, base, lead, conflict) == (None, "overlapping edits in pipeline.py")
+
+
 def test_overlay_pins_base_and_preserves_tier_order(tmp_path):
     from merlin.agent.config import read_settings, settings_digest
 
