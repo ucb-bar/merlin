@@ -317,7 +317,8 @@ def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: set[
     """
     if doc and design is None:
         raise EffectError("footprints need a spec: element formats and fields come from it")
-    others = {f"{name}.{f['name']}" for name, layout in layouts.items() for f in layout.fields}
+    others = ({f"{name}.{f['name']}" for name, layout in layouts.items() for f in layout.fields}
+              | {f"{name}.{register}" for name, layout in layouts.items() for register in layout.registers})
     common = others | set(constants(design)) | set(names)
     formats = design.numerics["formats"] if design else {}
     out = {}

@@ -40,7 +40,7 @@ from pathlib import Path
 from string import ascii_letters
 
 from merlin.common.text import identifier
-from merlin.tools.cca.command_effects import CommandEffect, command_effects
+from merlin.tools.cca.command_effects import CommandEffect, command_effects, effect_memories
 from merlin.tools.cca.effects import (
     EffectError,
     Expr,
@@ -199,6 +199,8 @@ class Target:
     object_base: int = 0  # origin for relocatable ELF sections in the platform's address map
     effects: dict[str, CommandEffect] = field(default_factory=dict)
     effect_identity: dict = field(default_factory=dict)
+    host_address_bits: int | None = None
+    effect_sources: tuple[str, ...] = ()
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -368,13 +370,15 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         banks = doc.get("config_banks", {})
         banked = _bank_names(banks, layouts)
         common = ({f"{n}.{f['name']}" for n, layout in layouts.items() for f in layout.fields}
+                  | {f"{n}.{register}" for n, layout in layouts.items() for register in layout.registers}
                   | set(constants(design)) | banked)
         loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
         values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
         writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
         reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
         local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
-        effects = command_effects(doc.get("command_effects", {}), local, layouts, common, reads)
+        named_memories = effect_memories(doc.get("effect_memories", {}), design, facts)
+        effects = command_effects(doc.get("command_effects", {}), local, layouts, common, reads, writes, named_memories)
     except (EffectError, KeyError) as error:
         raise LiftError(f"{description}: {error}") from None
     if local is not None:
@@ -386,6 +390,9 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         raise LiftError(f"{description}: scalar lifting supports zero or one branch delay slot")
     machine = Machine(xlen, m.get("pc_unit", "byte"), slots, m.get("extensions", ""),
                       m.get("reset_zero", False), csrs)
+    host_address_bits = doc.get("host_address_bits", xlen)
+    if type(host_address_bits) is not int or not xlen <= host_address_bits <= 64:
+        raise LiftError(f"{description}: host_address_bits must be between XLEN and 64")
     object_base = m.get("object_base", 0)
     if type(object_base) is not int or not 0 <= object_base < (1 << xlen):
         raise LiftError(f"{description}: machine.object_base must be an unsigned {xlen}-bit byte address")
@@ -396,10 +403,14 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
                                             "names": fact.value["names"]})
     effect_identity = ({"binding_sha256": _sha256(json.dumps(doc, sort_keys=True).encode()),
                         "facts_sha256": _sha256(json.dumps(facts.to_json(), sort_keys=True).encode())} if effects else {})
+    effect_sources = doc.get("effect_sources", ())
+    if not isinstance(effect_sources, (list, tuple)) or any(not isinstance(source, str) for source in effect_sources):
+        raise LiftError(f"{description}: effect_sources must list source references")
     return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
-                  writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity)
+                  writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity,
+                  host_address_bits, tuple(effect_sources))
 
 
 # ---- programs ---------------------------------------------------------------------------------
@@ -926,7 +937,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 footprint = target.memory_writes.get(name)
                 effect = read = None
                 if footprint is not None:
-                    effect = footprint.evaluate(env, m.mask)
+                    effect = footprint.evaluate(env, (1 << (target.host_address_bits or m.xlen)) - 1)
                     keep = _kept(program, state, stack_top) if "unbounded" in effect else []
                     effect = _shown(effect, relative & footprint.names, stack_top)
                     if "unbounded" in effect or effect["ranges"]:
@@ -944,7 +955,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                         event["memory"] = effect
                 if name in target.memory_reads:
                     footprint = target.memory_reads[name]
-                    read = _shown(footprint.evaluate(env, m.mask), relative & footprint.names, stack_top)
+                    read = _shown(footprint.evaluate(env, (1 << (target.host_address_bits or m.xlen)) - 1),
+                                  relative & footprint.names, stack_top)
                     read.pop("absolute", None)
                     if event is not None:
                         event["reads"] = read
@@ -974,7 +986,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     bank["relative"] = {k for k in bank["relative"] if not k.startswith(name + ".")}
                     bank["relative"] |= {f"{name}.{k}" for k in fields if k in relative}
                     bank["pcs"][name] = pc
-                _remember(target, latest, latest_relative, name, fields, relative)
+                _remember(target, latest, latest_relative, name,
+                          {r: value[0] for r, value in values.items()} | fields, relative)
                 for low, width, enable in target.layouts[name].writes:
                     if enable is None or (word >> enable) & 1:
                         state.set_reg(field_of(word, low, width), None, state.new_write(pc, (), None, "accelerator response"))
@@ -1080,6 +1093,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         "target": {"design": target.design, "description": target.description, "facts": target.facts_dir,
                    "spec": target.spec,
                    **({"effect_identity": target.effect_identity} if target.effect_identity else {}),
+                   **({"effect_sources": target.effect_sources} if target.effect_sources else {}),
                    "machine": {"xlen": m.xlen, "pc_unit": m.pc_unit, "delay_slots": m.delay_slots,
                                "extensions": m.extensions, "reset_zero": m.reset_zero,
                                "csr_storage": [f"0x{lo:x}-0x{hi:x}" for lo, hi in m.csr_storage]}},

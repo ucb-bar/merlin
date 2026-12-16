@@ -27,6 +27,104 @@
  "sources": {
   "word": "io_instr"
  },
+ "host_address_bits": 64,
+ "effect_sources": [
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:497",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:528",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/lsu/LSU.scala:164",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/diplomatic/top/AtlasCore.scala:172",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/diplomatic/memory/DMA.scala:165"
+ ],
+ "effect_memories": {
+  "vmem": {
+   "rtl": "storage.Vmem.banks",
+   "rows": "sw.vmem_banks * sw.vmem_bank_bytes // sw.vmem_line_bytes",
+   "row_bytes": "sw.vmem_line_bytes"
+  },
+  "mreg": {
+   "rtl": "storage.MregFile.banks",
+   "rows": "config.MREGS * sw.tile",
+   "row_bytes": "config.MREG_ROW_BYTES"
+  }
+ },
+ "command_effects": {
+  "DMA_CONFIG_ANY": {},
+  "DMA_WAIT_ANY": {"completes": "channel"},
+  "DELAY": {},
+  "SELI": {},
+  "FENCE": {},
+  "DMA_LOAD_ANY": {
+   "host_write": false,
+   "issues": "channel",
+   "writes": [
+    {"memory": "vmem", "row": "bits(local_address_register, 3, 16)",
+     "rows": "bits(size_register, 0, 13) // sw.system_bytes", "columns": "sw.vmem_line_bytes"}
+   ],
+   "copy_fields": ["sw.vmem_line_bytes"],
+   "requires": "bits(size_register, 0, 13) % sw.system_bytes == 0 and host_address_register % sw.system_bytes == 0"
+  },
+  "DMA_STORE_ANY": {
+   "reads": [
+    {"memory": "vmem", "row": "bits(local_address_register, 3, 16)",
+     "rows": "bits(size_register, 0, 13) // sw.system_bytes", "columns": "sw.vmem_line_bytes"}
+   ],
+   "requires": "bits(size_register, 0, 13) % sw.system_bytes == 0 and host_address_register % sw.system_bytes == 0"
+  },
+  "VLOAD": {
+   "reads": [
+    {"memory": "vmem", "row": "bits(rs1 + sext(immediate, 12) * 32, 3, 16)",
+     "rows": "sw.tile", "columns": "sw.vmem_line_bytes"}
+   ],
+   "writes": [
+    {"memory": "mreg", "row": "destination * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}
+   ],
+   "requires": "bits(rs1 + sext(immediate, 12) * 32, 3, 16) % (sw.vmem_bank_bytes // sw.vmem_line_bytes) + sw.tile <= sw.vmem_bank_bytes // sw.vmem_line_bytes"
+  },
+  "VSTORE": {
+   "host_write": false,
+   "reads": [
+    {"memory": "mreg", "row": "source * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}
+   ],
+   "writes": [
+    {"memory": "vmem", "row": "bits(rs1 + sext(immediate, 12) * 32, 3, 16)",
+     "rows": "sw.tile", "columns": "sw.vmem_line_bytes"}
+   ],
+   "requires": "bits(rs1 + sext(immediate, 12) * 32, 3, 16) % (sw.vmem_bank_bytes // sw.vmem_line_bytes) + sw.tile <= sw.vmem_bank_bytes // sw.vmem_line_bytes"
+  },
+  "VMATPUSH_W_MXU0": {
+   "scope": "operand_only",
+   "reads": [{"memory": "mreg", "row": "source * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+  },
+  "VMATPUSH_W_MXU1": {
+   "scope": "operand_only",
+   "reads": [{"memory": "mreg", "row": "source * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+  },
+  "VMATMUL_MXU0": {
+   "scope": "operand_only",
+   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+  },
+  "VMATMUL_MXU1": {
+   "scope": "operand_only",
+   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+  },
+  "VMATMUL_ACC_MXU0": {
+   "scope": "operand_only",
+   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+  },
+  "VMATMUL_ACC_MXU1": {
+   "scope": "operand_only",
+   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+  }
+ },
+ "memory_reads": {
+  "DMA_LOAD_ANY": {
+   "requires": "bits(size_register, 0, 13) > 0 and bits(size_register, 0, 13) % sw.system_bytes == 0 and host_address_register % sw.system_bytes == 0 and (latest(DMA_CONFIG_ANY.host_base_register, 0) * (1 << 32) + host_address_register + bits(size_register, 0, 13)) <= 1 << 64",
+   "regions": [
+    {"name": "aligned DMA host data", "address": "latest(DMA_CONFIG_ANY.host_base_register, 0) * (1 << 32) + host_address_register",
+     "row_bytes": "bits(size_register, 0, 13)"}
+   ]
+  }
+ },
  "roles": {
   "load": [
    "DMA_LOAD_ANY"
@@ -98,6 +196,13 @@
   ]
  },
  "memory_writes": {
+  "DMA_STORE_ANY": {
+   "requires": "bits(size_register, 0, 13) > 0 and bits(size_register, 0, 13) % sw.system_bytes == 0 and host_address_register % sw.system_bytes == 0 and (latest(DMA_CONFIG_ANY.host_base_register, 0) * (1 << 32) + host_address_register + bits(size_register, 0, 13)) <= 1 << 64",
+   "regions": [
+    {"name": "aligned DMA host data", "address": "latest(DMA_CONFIG_ANY.host_base_register, 0) * (1 << 32) + host_address_register",
+     "row_bytes": "bits(size_register, 0, 13)"}
+   ]
+  },
   "DMA_LOAD_ANY": {
    "regions": [
     {

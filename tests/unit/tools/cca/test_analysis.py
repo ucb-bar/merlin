@@ -141,3 +141,19 @@ def test_staging_stays_a_hypothesis_until_compiler_proves_matching_consumers():
     [hypothesis] = result["opportunities"]
     assert hypothesis["kind"] == "inspect_rolling_window"
     assert hypothesis["status"] == "hypothesis"
+
+
+@pytest.mark.parametrize("wait_channel", [2, 3])
+def test_async_copy_needs_its_own_wait_before_a_consumer(wait_channel):
+    issued = _event(0, load=True)
+    issued["effects"]["issues"] = 2
+    waited = _event(2)
+    waited["effects"]["completes"] = wait_channel
+    candidate = _lift([issued, _event(1, read=True), waited, _event(3, read=True)])
+    observations = analyze(candidate)["observations"]
+    if wait_channel == 2:
+        report, = observations
+        assert report["kind"] == "completed_transfer"
+        assert report["loads"] == [0] and report["completion_events"] == [2] and report["consumers"] == [3]
+    else:
+        assert not observations

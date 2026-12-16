@@ -1,8 +1,19 @@
 from tests.assertions import raises
 
 from merlin.tools.cca.effects import EffectError, Expr, Footprint, LocalAddresses, LocalMemory, Region
+from merlin.tools.cca.command_effects import RegionAccess
 
 NAMES = {"a", "b", "CFG.store.stride", "sw.line"}
+
+
+def test_explicit_register_region_cites_checked_storage_and_rejects_out_of_range():
+    storage = LocalMemory("mreg", 128, 4, 32, 32, 8, "storage.test.mreg")
+    access = RegionAccess(storage, Expr("a * 8", NAMES), Expr("8", NAMES), Expr("sw.line", NAMES))
+    assert access.evaluate({"a": 15, "sw.line": 32}, ()) == [
+        {"field": "a * 8", "memory": "mreg", "rows": [120, 128], "columns": 32, "storage_fact": "storage.test.mreg"},
+    ]
+    with raises(EffectError, contains="out-of-range"):
+        access.evaluate({"a": 16, "sw.line": 32}, ())
 
 
 def test_expressions_compute_exactly_and_unknown_inputs_make_them_unknown():

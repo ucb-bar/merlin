@@ -16,6 +16,8 @@ class Copy:
     configuration: dict
     host_views: tuple = ()
     consumers: list = field(default_factory=list)
+    channel: int | None = None
+    completion: int | None = None
 
     def overlaps_host(self, ranges):
         return any(_overlaps(a, b) for a in self.host_ranges for b in ranges)
@@ -101,6 +103,7 @@ def _observation(kind, copies, buffers):
     return {"kind": kind, "loads": [copy.event for copy in copies],
             "consumer_count": len({event for copy in copies for event in copy.consumers}),
             "consumers": [event for copy in copies for event in copy.consumers],
+            "completion_events": [copy.completion for copy in copies],
             "local": first.regions, "host_ranges": first.host_ranges,
             "logical_ranges": _named_ranges(first.host_ranges, buffers), "configuration": first.configuration,
             "host_layout": [[v["rows"], v["row_stride"], v["row_bytes"], list(v.get("repeat", ()))]
@@ -184,11 +187,14 @@ def analyze(lifted):
     result = {"program_sha256": lifted["program"]["sha256"], "target": {
         "spec_sha256": (target.get("spec") or {}).get("sha256"), **target.get("effect_identity", {}),
     }, "path": status, "observations": [], "barriers": []}
+    if sources := target.get("effect_sources"):
+        result["effect_sources"] = sources
     if not any("effects" in event for event in events):
         result["reason"] = "lift has no declared command effects"
         return result
     live, observed, repeats, barriers = {}, [], [], result["barriers"]
     adjacent, sliding = [], []
+    channels = defaultdict(set)
     sites = {site["pc"]: site for site in lifted["sites"]}
     loops = {event["seq"]: tuple(sites[event["pc"]].get("loops", ())) for event in events}
     row_owners = defaultdict(set)
@@ -198,7 +204,10 @@ def analyze(lifted):
 
     def invalidate(seqs):
         for seq in seqs:
-            for key in set(row_keys(live.pop(seq).regions)):
+            old = live.pop(seq)
+            if old.channel is not None:
+                channels[old.channel].discard(seq)
+            for key in set(row_keys(old.regions)):
                 owners = row_owners[key]
                 owners.remove(seq)
                 if not owners:
@@ -213,6 +222,7 @@ def analyze(lifted):
             if (reason := write.get("unknown")) is not None:
                 live.clear()
                 row_owners.clear()
+                channels.clear()
                 barriers.append({"event": seq, "pc": write["pc"], "reason": reason})
             else:
                 invalidate([copy.event for copy in live.values() if copy.overlaps_host([write["range"]])])
@@ -221,13 +231,24 @@ def analyze(lifted):
         if (reason := effects.get("unknown") or host_writes.get("unbounded")) is not None:
             live.clear()
             row_owners.clear()
+            channels.clear()
             barriers.append({"event": seq, "pc": event["pc"], "reason": reason})
             continue
         if (reason := effects.get("copy_unknown")) is not None:
             barriers.append({"event": seq, "pc": event["pc"], "reason": reason})
+        if effects.get("scope") == "operand_only":
+            live.clear()
+            row_owners.clear()
+            channels.clear()
+            barriers.append({"event": seq, "pc": event["pc"], "reason": "operand-only effect lacks a complete effect model"})
+            continue
+        if (channel := effects.get("completes")) is not None:
+            for producer in channels.pop(channel, ()):
+                live[producer].completion = seq
         for producer in sorted(owners(effects["local_reads"])):
             copy = live[producer]
-            if any(copy.supplies(read) for read in effects["local_reads"]):
+            if (copy.channel is None or copy.completion is not None) and any(
+                    copy.supplies(read) for read in effects["local_reads"]):
                 copy.consumers.append(seq)
         if ranges := host_writes.get("ranges"):
             # A relative host write cannot establish disjointness from an absolute saved source.
@@ -237,7 +258,8 @@ def analyze(lifted):
         invalidate([copy.event for copy in overwritten])
         if transfer := effects.get("copy"):
             copy = Copy(seq, tuple(effects["local_writes"]), tuple(tuple(r) for r in transfer["host_ranges"]),
-                        transfer["configuration"], tuple(event.get("reads", {}).get("regions", ())))
+                        transfer["configuration"], tuple(event.get("reads", {}).get("regions", ())),
+                        channel=effects.get("issues"))
             if (observed and observed[-1].event == seq - 1 and not event.get("host_writes_since_previous")
                     and _adjacent(observed[-1], copy)):
                 adjacent.append((observed[-1], copy))
@@ -246,11 +268,15 @@ def analyze(lifted):
                 if overlap := _sliding_rows(old, copy):
                     sliding.append((old, copy, overlap))
             live[seq] = copy
+            if copy.channel is not None:
+                channels[copy.channel].add(seq)
             for key in row_keys(copy.regions):
                 row_owners[key].add(seq)
             observed.append(copy)
     observations = result["observations"]
     observations.extend(_observation("retained_copy", [copy], buffers) for copy in observed if len(copy.consumers) > 1)
+    observations.extend(_observation("completed_transfer", [copy], buffers) for copy in observed
+                        if copy.completion is not None and copy.consumers)
     observations.extend(_observation("repeated_copy", pair, buffers) for pair in repeats
                         if all(copy.consumers for copy in pair))
     observations.extend(section for copy in observed for section in _grouped_copy_sections(copy, buffers))
@@ -282,7 +308,8 @@ def analyze(lifted):
         consumers = observation["consumers"]
         observation["evidence_is_excerpt"] = len(consumers) > 4
         sample = consumers if len(consumers) <= 4 else consumers[:2] + consumers[-2:]
-        for seq in sorted(set(observation["loads"] + sample)):
+        completions = [e for e in observation["completion_events"] if e is not None]
+        for seq in sorted(set(observation["loads"] + sample + completions)):
             event = event_map[seq]
             site = sites[event["pc"]]
             observation["evidence"].append({"event": seq, "pc": event["pc"], "command": event["name"],

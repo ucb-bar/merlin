@@ -28,8 +28,11 @@ merlin circt extract --design examples/designs/atlas --fir "$ATLAS_FIR" \
 merlin cca lift --words "$ATLAS_WORDS" --target examples/designs/atlas/cca.json \
   --facts out/tools/circt/atlas --out out/tools/cca/atlas
 merlin cca show out/tools/cca/atlas
+merlin cca analyze out/tools/cca/atlas --out out/tools/cca/atlas
 ```
 
 CIRCT extraction identifies decoder masks, operand fields, memories and compute geometry. CCA follows scalar control flow, including the branch delay slot, and uses the ISA and RTL facts to decode commands and operand indices. A device write may make later scalar values unknown. The [CCA notebook](../../tutorials/07-cca.ipynb) assembles and lifts pinned upstream kernels and shows where each run stops.
+
+For aligned DMA and vector moves, the analysis reports exact VMEM and matrix-register row ranges. A DMA command reaches a consumer only after the wait for its channel. The modeled MXU commands expose their matrix-register operands while marking weight and accumulator slots unresolved, so the analysis stops any retention claim at those instructions. [Atlas effect bindings and RTL provenance](cca.json)
 
 [Simulator configuration](sims/) · [Source provenance](provenance/)
