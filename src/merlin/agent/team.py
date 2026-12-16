@@ -48,6 +48,9 @@ class Team:
         ])
         self.directories = [Path(arm["run_dir"]) for arm in self.arms]
         self.proposals = self.team["proposals"]
+        for proposal in self.proposals.values():
+            if proposal["status"] == "incomplete":
+                proposal["status"] = "queued"
         self.started_at = self.team.setdefault("started_at", time.time())
 
     def run(self) -> str:
@@ -111,6 +114,7 @@ class Team:
         return job
 
     def collect(self) -> None:
+        changed = False
         for index, directory in enumerate(self.directories):
             if not (directory / STATE_FILE).is_file():
                 continue
@@ -135,6 +139,9 @@ class Team:
                 })
                 if proposal["status"] == "queued":
                     self.pending.append(proposal)
+                    changed = True
+        if changed:
+            self.driver._save()
 
     def schedule(self, grader: ThreadPoolExecutor) -> Future | None:
         driver, stage = self.driver, self.stage
