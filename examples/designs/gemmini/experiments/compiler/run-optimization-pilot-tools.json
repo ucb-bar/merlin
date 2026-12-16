@@ -1,0 +1,10 @@
+{
+  "extends": "run-optimization-pilot.json",
+  "name": "gemmini-optimization-pilot-tools",
+  "compiler_profile": "optimized",
+  "task": {
+    "paths": {"TRANSFORMATIONS": "../../../../../lib/transformations"},
+    "tools": ["oot", "development", "circt", "schedule", "lower"],
+    "tool_inputs": {"lower": {"bundle": "$MERLIN_PUBLIC_FRONTEND_BUNDLE"}}
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "extends": "run-el3-forks.json",
+  "name": "gemmini-optimization-pilot",
+  "codex": {"helpers": 0},
+  "task": {"prompt_file": "task-optimization-pilot.md"},
+  "stages": [
+    {
+      "name": "performance",
+      "arms": 1,
+      "tiers": ["functional-panel", "offload", "rtl-checks", "convolution-speed", "shared-projection-speed"],
+      "objective": {"tier": "shared-projection-speed", "minimums": {"convolution-speed": 0.99}},
+      "budget": {"max_rounds": 5, "round_timeout_s": 420},
+      "repair": false,
+      "focus": ["Optimize reusable compilation rules for direct convolution and shared-RHS projections."]
+    }
+  ]
+}

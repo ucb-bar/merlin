@@ -1,0 +1,11 @@
+{
+  "extends": "study-development-el3.json",
+  "name": "gemmini-optimization-pilot",
+  "run": "run-optimization-pilot.json",
+  "authoring_seconds": 1500,
+  "grading_drain_seconds": 600,
+  "arms": [
+    {"level": 3, "without": ["cca"]},
+    {"level": 4, "without": ["cca"], "run": "run-optimization-pilot-tools.json"}
+  ]
+}
