@@ -1,14 +1,19 @@
 import json
 from pathlib import Path
+import subprocess
 
 import numpy as np
+import pytest
 from tests.assertions import raises
 
 from merlin.compiler.frontend import ir, open_bundle, prepare
 from merlin.compiler.frontend.bundle import Argument, Bundle, Program, Result, TensorRef
+from merlin.oot.engines.base import ToolsMissing
 from merlin.runtime.abi import signature
 from merlin.runtime.native import _phase_input, _session_timing
+from merlin.runtime import native_session
 from merlin.runtime.native_session import read_outputs, write_harness
+from merlin.runtime.toolchain import Tools, host_link_inputs
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "session-int8"
 
@@ -20,12 +25,12 @@ def _phases(bundle):
 def test_binding_ordinal_and_feedback(tmp_path):
     bundle = open_bundle(FIXTURE)
     state = np.full((2, 8), 3, dtype=np.float32)
-    harness, assembly = write_harness(tmp_path, bundle, {"step": 2}, {("step", 1): state}, _phases(bundle))
-    text = harness.read_text()
+    harness = write_harness(tmp_path, bundle, {"step": 2}, {("step", 1): state}, _phases(bundle))
+    text = harness.source.read_text()
     assert "merlin_phase_1(in_1_0, in_1_1, in_1_2, out_0_0, (t ? state_1_4 : in_1_4), out_1_0)" in text
     assert "memcpy(state_1_4, out_1_0, 64)" in text
     assert "merlin_phase_2(out_1_0, out_2_0)" in text
-    assert "in_1_3:" not in assembly.read_text()
+    assert "in_1_3:" not in harness.arguments.read_text()
     assert text.index("void forward(void)") < text.index("int main(void)")
     assert "unsigned long start = cycle();\n  forward();\n  unsigned long elapsed = cycle() - start;" in text
     assert (tmp_path / "arguments.bin").read_bytes().endswith(state.tobytes())
@@ -55,9 +60,9 @@ def test_harness_uses_authored_storage_mapping(tmp_path):
     args = tmp_path, bundle, {}, {}, phases
     with raises(ValueError, contains="compiled signature differs from binding"):
         write_harness(*args)
-    harness, _ = write_harness(*args, storage_type=lambda binding: "i8")
+    harness = write_harness(*args, storage_type=lambda binding: "i8")
     assert (tmp_path / "arguments.bin").read_bytes() == values.tobytes()
-    assert "emit(0, out_0_0, 2);" in harness.read_text()
+    assert "emit(0, out_0_0, 2);" in harness.source.read_text()
 
 
 def test_session_embeds_read_only_parameters_once_after_layout_conversion(tmp_path):
@@ -78,11 +83,78 @@ def test_session_embeds_read_only_parameters_once_after_layout_conversion(tmp_pa
        }
     """)
     transpose = {0: {"bound_shape": (3, 2), "permutation": (1, 0)}}
-    harness, assembly = write_harness(tmp_path, bundle, {}, {}, [(physical, transpose), (physical, {}), (physical, {})])
-    assert "merlin_phase_1(in_0_0, in_1_1, out_1_0)" in harness.read_text()
-    assert "in_1_0:" not in assembly.read_text()
-    assert "in_2_0:" in assembly.read_text()
+    phases = [(physical, transpose), (physical, {}), (physical, {})]
+    harness = write_harness(tmp_path, bundle, {}, {}, phases)
+    assert not harness.far_arguments
+    assert "merlin_phase_1(in_0_0, in_1_1, out_1_0)" in harness.source.read_text()
+    assert "in_1_0:" not in harness.arguments.read_text()
+    assert "in_2_0:" in harness.arguments.read_text()
     assert (tmp_path / "arguments.bin").stat().st_size == 5 * weight.nbytes
+
+
+def test_auto_layout_preserves_small_images_and_can_enable_pointer_table(tmp_path, monkeypatch):
+    bundle = open_bundle(FIXTURE)
+    phases = _phases(bundle)
+    assert not write_harness(tmp_path, bundle, {}, {}, phases, argument_layout="auto").far_arguments
+    monkeypatch.setattr(native_session, "RV64_NEAR_IMAGE_BUDGET", 1)
+    harness = write_harness(tmp_path, bundle, {}, {}, phases, argument_layout="auto")
+    assert harness.far_arguments
+    assert "extern const unsigned char *const in_0_0;" in harness.source.read_text()
+    assert "in_0_0: .quad .Lbytes_in_0_0" in harness.arguments.read_text()
+
+
+def test_far_arguments_link_into_separate_read_only_load_segment(tmp_path):
+    try:
+        tools = Tools.find()
+    except ToolsMissing as error:
+        pytest.skip(str(error))
+    spike, readelf, nm = (tools.bin / name for name in ("spike", "riscv64-unknown-elf-readelf", "riscv64-unknown-elf-nm"))
+    if not all(tool.is_file() for tool in (spike, readelf, nm)):
+        pytest.skip("Spike and GNU binutils are required for the RV64 executable check")
+
+    values = np.array([177, 123], dtype=np.uint8)
+    np.savez(tmp_path / "inputs.npz", x=values)
+    argument = Argument(0, "x", "input", TensorRef("ui8", (2,), "inputs.npz", "x"))
+    result = Result(0, TensorRef("ui8", (2,), "outputs.npz", "out0"))
+    entry = Program("forward", tmp_path, "forward", (argument,), (result,), {"files": {"inputs.npz": {}}})
+    bundle = Bundle(tmp_path, {}, (entry,))
+    abi = signature("""
+        func.func @forward(%x: tensor<2xi8>) -> tensor<2xi8> { func.return %x : tensor<2xi8> }
+    """)
+    harness = write_harness(tmp_path, bundle, {}, {}, [(abi, {})], storage_type=lambda _: "i8",
+                            argument_layout="far")
+    phase = tmp_path / "phase.c"
+    phase.write_text("""
+        void merlin_phase_0(const void *input, void *output) {
+            volatile unsigned char stack[] = {10, 17};
+            const unsigned char *x = input;
+            unsigned char *y = output;
+            y[0] = x[1] + stack[0]; y[1] = x[0] + stack[1];
+        }
+    """)
+    elf = tmp_path / "session.elf"
+    assert not tools.link([harness.source, harness.arguments, phase], elf, far_session=harness.far_arguments,
+                          link_inputs=host_link_inputs(tools.profile))
+
+    def inspect(binary, *flags):
+        return subprocess.run([binary, *flags, elf], check=True, capture_output=True, text=True).stdout
+
+    symbols = {name: int(address, 16) for address, _, name in map(str.split, inspect(nm, "-n").splitlines())}
+    segments = [line.split() for line in inspect(readelf, "-lW").splitlines() if line.strip().startswith("LOAD ")]
+    payload, = [row for row in segments if row[6:-1] == ["R"]]
+    address, size = int(payload[2], 16), int(payload[4], 16)
+    assert symbols["_start"] < symbols["in_0_0"] < symbols["_end"]
+    assert symbols["_end"] + (128 << 10) <= address
+    assert size == values.nbytes
+    pointer = symbols["in_0_0"]
+    table, = [row for row in segments if int(row[2], 16) <= pointer < int(row[2], 16) + int(row[4], 16)]
+    offset = int(table[1], 16) + pointer - int(table[2], 16)
+    with elf.open("rb") as stream:
+        stream.seek(offset)
+        assert int.from_bytes(stream.read(8), "little") == address
+    log = tmp_path / "spike.log"
+    log.write_text(inspect(spike))
+    np.testing.assert_array_equal(read_outputs(log, entry)[0], np.array([133, 194], dtype=np.uint8))
 
 
 def test_readback_validates_complete_live_bytes(tmp_path):
@@ -157,8 +229,8 @@ def test_feedback_reuses_live_earlier_output_then_updates_from_last_invocation(t
     bundle = open_bundle(FIXTURE)
     feedback = {"from": {"program": "step", "result": 0}, "to": {"program": "step", "input": 0}}
     bundle = replace(bundle, manifest={**bundle.manifest, "feedback_bindings": [feedback]})
-    harness, _ = write_harness(tmp_path, bundle, {"step": 2}, {}, _phases(bundle))
-    text = harness.read_text()
+    harness = write_harness(tmp_path, bundle, {"step": 2}, {}, _phases(bundle))
+    text = harness.source.read_text()
     assert "merlin_phase_1(in_1_0, in_1_1, in_1_2, (t ? state_1_3 : out_0_0)," in text
     assert "memcpy(state_1_3, out_1_0, 64)" in text
 

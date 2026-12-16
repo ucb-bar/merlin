@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from math import prod
@@ -13,6 +14,21 @@ from merlin.common.text import hexadecimal
 from merlin.oot.engines import MARKER
 from merlin.verification.numerical import read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
+
+
+# RV64 medany uses signed PC-relative offsets. Leave headroom for host code,
+# compiled temporary arenas and platform objects that are outside the harness.
+RV64_NEAR_IMAGE_BUDGET = (1 << 31) - (1 << 28)
+_PAYLOAD_SECTION = '.section .merlin_session_payload,"a",@progbits'
+_POINTER_SECTION = '.section .rodata.merlin_session_table,"a",@progbits'
+_TENSOR_ALIGNMENT = 64
+
+
+@dataclass(frozen=True)
+class SessionHarness:
+    source: Path
+    arguments: Path
+    far_arguments: bool
 
 
 def session_bindings(bundle):
@@ -49,7 +65,7 @@ def _argument(program, arg, supplied, files):
     return value
 
 
-def _embed_argument(stream, binary, assembly, weights, symbol, value, *, reusable):
+def _embed_argument(stream, arguments, weights, symbol, value, *, reusable):
     # Weight layout conversion has already run. Hash exactly the bytes the phase ABI reads.
     key = None
     if reusable:
@@ -59,20 +75,39 @@ def _embed_argument(stream, binary, assembly, weights, symbol, value, *, reusabl
             return existing
     offset = stream.tell()
     value.tofile(stream)
-    assembly.extend([".section .rodata", ".balign 64", f".globl {symbol}", f"{symbol}:",
-                     f".incbin {json.dumps(str(binary.resolve()))}, {offset}, {value.nbytes}" if value.nbytes
-                     else ".byte 0"])
+    arguments.append((symbol, offset, value.nbytes))
     if key is not None:
         weights[key] = symbol
     return symbol
 
 
-def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None):
+def _assembly(binary, arguments, far):
+    path = json.dumps(str(binary.resolve()))
+    assembly = []
+    for symbol, offset, size in arguments:
+        assembly.extend([_PAYLOAD_SECTION if far else ".section .rodata", f".balign {_TENSOR_ALIGNMENT}"])
+        if far:
+            assembly.append(f".Lbytes_{symbol}:")
+        else:
+            assembly.extend([f".globl {symbol}", f"{symbol}:"])
+        assembly.append(f".incbin {path}, {offset}, {size}" if size else ".byte 0")
+    if far:
+        assembly.extend([_POINTER_SECTION, ".balign 8"])
+        for symbol, _, _ in arguments:
+            assembly.extend([f".globl {symbol}", f".hidden {symbol}", f"{symbol}: .quad .Lbytes_{symbol}"])
+    return "\n".join(assembly) + "\n"
+
+
+def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None,
+                  argument_layout="near") -> SessionHarness:
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
         type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
     ):
         raise ValueError("repeat counts require declared phase names and positive int32 values")
+    if argument_layout not in {"near", "far", "auto"}:
+        raise ValueError("argument layout must be near, far or auto")
+
     def matches_storage(param, binding):
         stored = binding.tensor.dtype
         authored = storage_type(binding) if storage_type is not None else stored
@@ -85,8 +120,9 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
     def output(phase, idx):
         return f"out_{phase_indexes[phase]}_{idx}"
 
-    declarations, calls, asm = [], [], []
-    weights, declared = {}, set()
+    declarations, calls, embedded = [], [], []
+    weights = {}
+    mutable_bytes = 0
     binary = out / "arguments.bin"
     with binary.open("wb") as stream:
         for i, (p, phase) in enumerate(zip(bundle.programs, phases, strict=True)):
@@ -116,17 +152,16 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                         if value.shape != param.shape:
                             raise ValueError(f"{p.name} argument {j}: invalid physical weight layout")
                     value = np.ascontiguousarray(value)
-                    first_value = _embed_argument(stream, binary, asm, weights, f"in_{i}_{j}", value,
+                    first_value = _embed_argument(stream, embedded, weights, f"in_{i}_{j}", value,
                                                   reusable=arg.kind in {"parameter", "constant"} and not param.output)
-                    if first_value not in declared:
-                        declarations.append(f"extern const unsigned char {first_value}[];")
-                        declared.add(first_value)
                 if next_source is not None and repeats.get(p.name, 1) > 1:
                     if j in layouts:
                         raise ValueError(f"{p.name} argument {j}: recurrent state cannot use a file layout adapter")
                     state = f"state_{i}_{j}"
                     size = _tensor_bytes(arg.tensor)
-                    declarations.append(f"static unsigned char {state}[{max(size, 1)}] __attribute__((aligned(64)));")
+                    mutable_bytes += max(size, 1) + _TENSOR_ALIGNMENT - 1
+                    declarations.append(f"static unsigned char {state}[{max(size, 1)}] "
+                                        f"__attribute__((aligned({_TENSOR_ALIGNMENT})));")
                     arguments.append(f"(t ? {state} : {first_value})")
                     feedback.append(f"    memcpy({state}, {output(*next_source)}, {size});")
                 else:
@@ -135,8 +170,10 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                 if not matches_storage(param, res) or param.shape != res.tensor.shape:
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")
                 symbol = output(p.name, j)
+                size = max(_tensor_bytes(res.tensor), 1)
+                mutable_bytes += size + _TENSOR_ALIGNMENT - 1
                 declarations.append(
-                    f"static unsigned char {symbol}[{max(_tensor_bytes(res.tensor), 1)}] __attribute__((aligned(64)));"
+                    f"static unsigned char {symbol}[{size}] __attribute__((aligned({_TENSOR_ALIGNMENT})));"
                 )
                 arguments.append(symbol)
             calls.append(f"  for (int t = 0; t < {repeats.get(p.name, 1)}; ++t) {{")
@@ -146,6 +183,11 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
             files.clear()
     if pending:
         raise ValueError(f"unknown or producer-bound session inputs: {list(pending)}")
+    image_bytes = mutable_bytes + sum(max(size, 1) + _TENSOR_ALIGNMENT - 1 for _, _, size in embedded)
+    far = bool(embedded) and (argument_layout == "far" or
+                              (argument_layout == "auto" and image_bytes >= RV64_NEAR_IMAGE_BUDGET))
+    extern = "extern const unsigned char *const {};" if far else "extern const unsigned char {}[];"
+    declarations[:0] = [extern.format(symbol) for symbol, _, _ in embedded]
     last = bundle.programs[-1]
     results = []
     for n, result in enumerate(last.results):
@@ -184,8 +226,8 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
     code += f'\n  printf("{MARKER} cycles=%lu mismatches=0\\n", elapsed);\n  return 0;\n}}\n'
     harness, arguments = out / "session.c", out / "arguments.S"
     harness.write_text(code)
-    arguments.write_text("\n".join(asm) + "\n")
-    return harness, arguments
+    arguments.write_text(_assembly(binary, embedded, far))
+    return SessionHarness(harness, arguments, far)
 
 
 def read_outputs(log: Path, program):

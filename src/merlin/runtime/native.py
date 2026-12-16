@@ -117,14 +117,16 @@ def _session_timing(out, outcome, elf_sha256):
     return timing | {"status": "incomplete", "reason": outcome.profile.get("unresolved", ["timing incomplete"])}
 
 
-def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600):
+def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600,
+                     argument_layout="auto"):
     """Link a captured CPU session without an accelerator compiler."""
     return run_oot_session(None, bundle, out, design=design, repeats=repeats, inputs=inputs,
-                           engine=engine, fidelity=fidelity, timeout_s=timeout_s)
+                           engine=engine, fidelity=fidelity, timeout_s=timeout_s, argument_layout=argument_layout)
 
 
 def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None, engine=None, fidelity=None,
-                    timeout_s=600.0, authored_elements=frozenset(), dialects=(), storage_type=None):
+                    timeout_s=600.0, authored_elements=frozenset(), dialects=(), storage_type=None,
+                    argument_layout="auto"):
     """Compile, link and run one session on its declared engine; return the last phase's output arrays.
 
     `inputs[(phase_name, input_ordinal)]` supplies new external inputs, including initial recurrent
@@ -132,6 +134,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     phase. Every downstream bound input uses the last live producer output. The supplied output
     directory must be fresh and retains the IR, compile records, ELF, engine output and result NPZ.
     `authored_elements`, `dialects` and `storage_type` carry the provider's authored IR contract.
+    The built-in RV64 runtime can place large immutable arguments outside the code's direct address range.
     """
     repo = Path(repo).resolve() if repo is not None else None
     out = Path(out).resolve()
@@ -164,6 +167,12 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             raise hooks.HookRefusal(problems)
     tools = Tools.find(repo=repo)
     host_profile = tools.profile
+    if argument_layout not in {"auto", "near", "far"}:
+        raise ValueError("argument layout must be near, far or auto")
+    if tools.native is not None:
+        if argument_layout == "far":
+            raise ValueError("far session arguments require the built-in RV64 linker and startup")
+        argument_layout = "near"
     target = manifest.target if manifest is not None else contract.name
     choice = select(target, engine=engine, fidelity=fidelity, tools=tools,
                     design=design.parent if design is not None else None)
@@ -243,8 +252,9 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                                       compatible_triples=host_profile.compatible_triples)
             objects.append(_phase_object(tools, artifact, phase, i))
             phases.append((params, layouts))
-        harness, arguments = write_harness(out, admitted, repeats or {}, inputs or {}, phases,
-                                           cycle_reader=host_profile.cycle_reader, storage_type=storage_type)
+        harness = write_harness(out, admitted, repeats or {}, inputs or {}, phases,
+                                cycle_reader=host_profile.cycle_reader, storage_type=storage_type,
+                                argument_layout=argument_layout)
         elf = out / "session.elf"
         host = any(p["executor"] == "host" for p in placements)
         shared_host = manifest is not None and manifest.host_compilation == "merlin"
@@ -253,8 +263,9 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             link_inputs = host_link_inputs(host_profile, include_device=shared_host)
         else:
             link_inputs = host_profile.link_inputs if host else host_profile.device_link_inputs
-        if error := tools.link([harness, arguments, *objects], elf, host=host and not use_merlin_runtime,
-                               link_inputs=link_inputs):
+        if error := tools.link([harness.source, harness.arguments, *objects], elf,
+                               host=host and not use_merlin_runtime, link_inputs=link_inputs,
+                               far_session=harness.far_arguments):
             raise RuntimeError(f"session link: {error}")
     outcome = Outcome("session", "session", {}, False)
     with runner.hold(label="execute OOT graph"):
@@ -268,6 +279,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     (out / "session.json").write_text(json.dumps({
         "schema": "merlin.runtime.native_session.v1", "engine": runner.name, "fidelity": runner.fidelity,
         "engine_build": choice.engine_build, "elf_sha256": elf_digest, "cycles": outcome.cycles,
+        "argument_layout": "far" if harness.far_arguments else "near",
         "phases": placements, "timing": timing,
         "bindings": admitted.bindings, "feedback_bindings": admitted.feedback_bindings, "outputs": "outputs.npz",
     }, indent=2) + "\n")

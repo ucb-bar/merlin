@@ -170,10 +170,15 @@ class Tools:
             return _RUNTIME[memo_key]
 
     def link(self, sources: list[Path], elf: Path, *, host: bool = False,
-             link_inputs: tuple[str | Path, ...] | None = None) -> str:
+             link_inputs: tuple[str | Path, ...] | None = None, far_session: bool = False) -> str:
         """Link the harness with shared host support and any supplied runtime inputs in order."""
         script = (self.tests / self.native.linker_script if self.native is not None
                   else self.tests / "benchmarks" / "common" / "test.ld")
+        scripts = ["-T", str(script)]
+        if far_session:
+            if self.native is not None:
+                raise ValueError("far session arguments require the built-in RV64 linker and startup")
+            scripts[:0] = ["-T", str(Path(__file__).with_name("rv64_session.ld"))]
         support = [Path(__file__).with_name("memref_copy.c")] if host else []
         if link_inputs is None:
             link_inputs = ("-lgcc",) if self.native is None else ()
@@ -202,7 +207,7 @@ class Tools:
                                            check=True, capture_output=True, text=True, env=env)
                             inputs[i] = obj
                 stage = "link"
-                subprocess.run([*driver, "-T", str(script), *map(str, sources), *map(str, inputs), "-o", str(output)],
+                subprocess.run([*driver, *scripts, *map(str, sources), *map(str, inputs), "-o", str(output)],
                                check=True, capture_output=True, text=True, env=env)
                 if work is not None:
                     output.replace(elf)
