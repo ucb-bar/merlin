@@ -75,6 +75,11 @@ def test_proposal_requires_named_buffer_identity():
     result = compare(_candidate(), expert)
     assert result["expert"]["observations"]
     assert not result["opportunities"]
+    hint, = result["compiler_hints"]
+    assert hint["family"] == "resident_operand" and hint["expert_loads"] == [0]
+    assert hint["candidate_kind"] == "repeated_copy"
+    expert["target"]["effect_identity"]["facts_sha256"] = "different"
+    assert compare(_candidate(), expert)["compiler_hints"] == []
 
 
 def test_reads_precomputed_analysis_as_expert(tmp_path):

@@ -207,6 +207,8 @@ def _analyze(args) -> int:
                 print(record["reason"])
     for row in result.get("opportunities", []):
         print(f"{row['kind']}: candidate loads {row['candidate_loads']}, expert loads {row['expert_loads']}")
+    for row in result.get("compiler_hints", []):
+        print(f"Inspect {row['family']} using expert loads {row['expert_loads']}. Check applicability in placed MLIR.")
     return 0
 
 

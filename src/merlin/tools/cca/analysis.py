@@ -342,6 +342,7 @@ def compare(candidate, expert):
 def compare_observations(a, b):
     """Compare computed observations, including those prepared for a pinned expert."""
     opportunities = []
+    hints = []
     expert_copies = defaultdict(list)
     for observed in b["observations"]:
         if observed["kind"] in ("retained_copy", "multi_block_transfer", "multi_block_subsection") and observed["logical_ranges"]:
@@ -390,5 +391,21 @@ def compare_observations(a, b):
                                  "tests and paired timing"],
                 })
                 break
+    if same_target:
+        for observed_kind, family, candidate_kinds in (
+            ("retained_copy", "resident_operand", {"repeated_copy", "retained_copy"}),
+            ("multi_block_transfer", "grouped_transfer", {"adjacent_transfers", "multi_block_transfer"}),
+            ("spatial_staging", "rolling_window", {"sliding_window_reload", "spatial_staging"}),
+        ):
+            expert = next((row for row in b["observations"] if row["kind"] == observed_kind), None)
+            if expert is None:
+                continue
+            candidate = next((row for row in a["observations"] if row["kind"] in candidate_kinds), None)
+            hints.append({"family": family, "expert_kind": observed_kind, "expert_loads": expert["loads"],
+                          "candidate_kind": candidate["kind"] if candidate else None,
+                          "candidate_loads": candidate["loads"] if candidate else [],
+                          "requires": ["identify the candidate's producer and consumers in placed MLIR",
+                                       "recheck types, access geometry, storage, and completion on the candidate",
+                                       "verify a legal implementation with independent outputs and paired timing"]})
     return {"schema": "merlin.cca_analysis", "candidate": a, "expert": b,
-            "same_target": same_target, "opportunities": opportunities}
+            "same_target": same_target, "opportunities": opportunities, "compiler_hints": hints}
