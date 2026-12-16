@@ -70,6 +70,8 @@ object.
 
 The generated `session.elf` contains the phase implementations, initial arguments, state buffers, and ordered calls. `phase-*/` holds the compiler inputs and returned code. `session.json` records placements, bindings, repeat counts, engine identity and ELF digest. `outputs.npz` contains the tensors read from the final invocation. Timing claims depend on the selected engine’s fidelity. Annotated Spike measures the complete ordered session inside one digest-bound entry, including repeated phases and recurrent state copies. Reports expose whole-session estimated cycles and observed target command classes. They do not assign time or commands to individual phases. Compare session outputs independently of the timing receipt.
 
+The built-in RV64 toolchain shares byte-identical read-only parameters after layout conversion. For large images, `--argument-layout auto` moves immutable arguments to a separate read-only segment and references them through a nearby 64-bit pointer table. Select `near` or `far` to reproduce either layout explicitly. Use an engine whose declared memory range contains the linked segments. A custom native toolchain uses its provider's layout. [RV64 session linker supplement](../src/merlin/runtime/rv64_session.ld)
+
 ## Running mixed host/device regions
 
 An interface-input OOT can hand a standard MLIR host graph to Merlin. The
