@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 from math import prod
 from pathlib import Path
@@ -48,6 +49,24 @@ def _argument(program, arg, supplied, files):
     return value
 
 
+def _embed_argument(stream, binary, assembly, weights, symbol, value, *, reusable):
+    # Weight layout conversion has already run. Hash exactly the bytes the phase ABI reads.
+    key = None
+    if reusable:
+        data = memoryview(value).cast("B") if value.nbytes else b""
+        key = value.shape, value.dtype, sha256(data).digest()
+        if (existing := weights.get(key)) is not None:
+            return existing
+    offset = stream.tell()
+    value.tofile(stream)
+    assembly.extend([".section .rodata", ".balign 64", f".globl {symbol}", f"{symbol}:",
+                     f".incbin {json.dumps(str(binary.resolve()))}, {offset}, {value.nbytes}" if value.nbytes
+                     else ".byte 0"])
+    if key is not None:
+        weights[key] = symbol
+    return symbol
+
+
 def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None):
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
@@ -67,6 +86,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
         return f"out_{phase_indexes[phase]}_{idx}"
 
     declarations, calls, asm = [], [], []
+    weights, declared = {}, set()
     binary = out / "arguments.bin"
     with binary.open("wb") as stream:
         for i, (p, phase) in enumerate(zip(bundle.programs, phases, strict=True)):
@@ -96,12 +116,11 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                         if value.shape != param.shape:
                             raise ValueError(f"{p.name} argument {j}: invalid physical weight layout")
                     value = np.ascontiguousarray(value)
-                    first_value, offset = f"in_{i}_{j}", stream.tell()
-                    value.tofile(stream)
-                    asm.extend([".section .rodata", ".balign 64", f".globl {first_value}", f"{first_value}:",
-                                f".incbin {json.dumps(str(binary.resolve()))}, {offset}, {value.nbytes}" if value.nbytes
-                                else ".byte 0"])
-                    declarations.append(f"extern const unsigned char {first_value}[];")
+                    first_value = _embed_argument(stream, binary, asm, weights, f"in_{i}_{j}", value,
+                                                  reusable=arg.kind in {"parameter", "constant"} and not param.output)
+                    if first_value not in declared:
+                        declarations.append(f"extern const unsigned char {first_value}[];")
+                        declared.add(first_value)
                 if next_source is not None and repeats.get(p.name, 1) > 1:
                     if j in layouts:
                         raise ValueError(f"{p.name} argument {j}: recurrent state cannot use a file layout adapter")

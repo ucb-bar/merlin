@@ -60,6 +60,31 @@ def test_harness_uses_authored_storage_mapping(tmp_path):
     assert "emit(0, out_0_0, 2);" in harness.read_text()
 
 
+def test_session_embeds_read_only_parameters_once_after_layout_conversion(tmp_path):
+    weight = np.arange(6, dtype=np.int8).reshape(2, 3)
+    np.savez(tmp_path / "tensors.npz", logical=weight, physical=weight.T, other=weight.T + 1)
+    result = Result(0, TensorRef("i8", (3, 2), "outputs.npz", "out0"))
+
+    def phase(name, key, shape):
+        parameter = Argument(0, "weight", "parameter", TensorRef("i8", shape, "tensors.npz", key))
+        activation = Argument(1, "activation", "input", TensorRef("i8", (3, 2), "tensors.npz", "physical"))
+        return Program(name, tmp_path, name, (parameter, activation), (result,), {"files": {"tensors.npz": {}}})
+
+    bundle = Bundle(tmp_path, {}, (phase("a", "logical", (2, 3)), phase("b", "physical", (3, 2)),
+                                  phase("c", "other", (3, 2))))
+    physical = signature("""
+       func.func @forward(%w: tensor<3x2xi8>, %x: tensor<3x2xi8>) -> tensor<3x2xi8> {
+         func.return %w : tensor<3x2xi8>
+       }
+    """)
+    transpose = {0: {"bound_shape": (3, 2), "permutation": (1, 0)}}
+    harness, assembly = write_harness(tmp_path, bundle, {}, {}, [(physical, transpose), (physical, {}), (physical, {})])
+    assert "merlin_phase_1(in_0_0, in_1_1, out_1_0)" in harness.read_text()
+    assert "in_1_0:" not in assembly.read_text()
+    assert "in_2_0:" in assembly.read_text()
+    assert (tmp_path / "arguments.bin").stat().st_size == 5 * weight.nbytes
+
+
 def test_readback_validates_complete_live_bytes(tmp_path):
     result = open_bundle(FIXTURE).program("head")
     value = np.arange(8, dtype=np.float32).reshape(2, 4)
