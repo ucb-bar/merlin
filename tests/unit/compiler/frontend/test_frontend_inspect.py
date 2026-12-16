@@ -77,4 +77,5 @@ def test_cli_prepare_and_verify(tmp_path, capsys):
     assert main(["frontend", "prepare", str(FIXTURES / "int8"), "-o", str(tmp_path)]) == 0
     assert (tmp_path / "forward.mlir").is_file()
     assert main(["frontend", "verify", str(FIXTURES / "int8")]) == 0
+    assert main(["frontend", "verify", str(FIXTURES / "int8"), "--require-unanchored"]) == 0
     assert '"ok": true' in capsys.readouterr().out

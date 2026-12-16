@@ -43,13 +43,6 @@ def _prepare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _verify(args: argparse.Namespace) -> int:
-    from merlin.compiler.frontend.verify_command import _run
-
-    args.json, args.native, args.workdir = None, False, None
-    return _run(args)
-
-
 def register(subparsers: argparse._SubParsersAction) -> None:
     inspect = subparsers.add_parser("inspect", help="write received/validated/prepared artifacts and REPORT.md")
     inspect.add_argument("bundle", type=Path)
@@ -67,8 +60,6 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     prepare.add_argument("-o", "--out", type=Path, required=True)
     prepare.set_defaults(func=_prepare)
 
-    verify = subparsers.add_parser("verify", help="same as `merlin verify`")
-    verify.add_argument("bundle", type=Path)
-    verify.add_argument("--min-cosine", type=float, default=0.9999)
-    verify.add_argument("--max-rel-l2", type=float, default=1e-3)
-    verify.set_defaults(func=_verify)
+    from merlin.compiler.frontend.verify_command import configure
+
+    configure(subparsers.add_parser("verify", help="same as `merlin verify`"))
