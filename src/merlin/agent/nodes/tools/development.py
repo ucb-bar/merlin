@@ -266,7 +266,8 @@ def _replay(args):
     print(json.dumps({
         "case": args.case, "passed": result["passed"],
         "checks": [{"name": check["name"], "passed": check["passed"],
-                    **({"detail": check["detail"].replace(tmp, "<build>")[-1200:]} if timing is not None else {})}
+                    **({"detail": check["detail"].replace(tmp, "<build>")[-1200:]}
+                       if timing is not None or check["detail"].startswith("before timing:") else {})}
                    for check in result["checks"]],
         "engine": metrics["engine"], "engine_build": metrics["engine_build"],
         "estimated_cycles": metrics["cycles_by_program"].get(args.case),
