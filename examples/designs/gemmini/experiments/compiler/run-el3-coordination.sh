@@ -60,6 +60,24 @@ for variant in team-continuation forks-continuation; do
     [[ $status == done ]]
 done
 
+"$python" - "$out" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from merlin.common.digest import write_pretty_json
+
+output = Path(sys.argv[1])
+comparison = {}
+for variant in ("team-continuation", "forks-continuation"):
+    results = json.loads((output / variant / "results.json").read_text())
+    (arm,) = results["arms"]
+    (run,) = arm["runs"]
+    comparison[variant] = {"selected_commit": run["selected_commit"], "stages": run["stages"],
+                           **run["coordination"]}
+write_pretty_json(output / "continuation-comparison.json", comparison)
+PY
+
 mkdir -p "$out/team"
 study_args=("$config/study-el3-team.json" --prepared-inputs "$receipt/team/prep.json" --out "$out/team" --only EL3-cca)
 "$python" -u -m merlin.agent study "${study_args[@]}" > "$out/team/launch.log" 2>&1

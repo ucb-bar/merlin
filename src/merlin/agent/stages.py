@@ -1116,7 +1116,13 @@ class StageDriver:
 
             def grade(candidate):
                 peers = tuple(out / "trees" / peer.commit[:12] for peer in todo if peer != candidate)
-                return self._grade(ladder, candidate, out, deny=peers)
+                started = time.monotonic()
+                verdict = self._grade(ladder, candidate, out, deny=peers)
+                write_json(out / f"{candidate.commit}.timing.json", {
+                    "wall_seconds": round(time.monotonic() - started, 3),
+                    "completed_at": time.time(),
+                })
+                return verdict
 
             with ThreadPoolExecutor(max_workers=len(todo)) as pool:
                 graded = list(pool.map(grade, todo))

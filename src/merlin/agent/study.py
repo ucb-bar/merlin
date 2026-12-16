@@ -532,7 +532,7 @@ def _staged_state(run: PlannedRun) -> tuple[RunState, dict]:
     return state, record
 
 
-def _coordination(record: dict, state: RunState) -> dict | None:
+def _coordination(record: dict, state: RunState, run_dir: Path) -> dict | None:
     stage = next((item for item in record["stages"] if item["name"] == "performance"), None)
     if stage is None:
         return None
@@ -543,11 +543,17 @@ def _coordination(record: dict, state: RunState) -> dict | None:
         if stage["seed"]["commit"] != stage["incumbent"]["commit"] and stage.get("promoted_at") and stage.get("started_at"):
             first = stage["promoted_at"] - stage["started_at"]
     queues = [r.queued_s for r in state.rounds if r.queued_s is not None]
+    discarded = {candidate["commit"] for gen in stage.get("generations", ())
+                 for label, candidate in gen.get("candidates", {}).items()
+                 if label != "incumbent" and candidate["commit"] != stage.get("commit")}
+    grade_dir = run_dir / "stages" / "performance" / "grades"
     return {
         "time_to_first_verified_improvement_s": first,
         "median_round_grade_queue_s": statistics.median(queues) if queues else None,
         "integrations_accepted": sum(team.get("accepted", 0) for team in cohorts),
         "unretained_integration_grade_seconds": sum(team.get("unretained_grade_seconds", 0) for team in cohorts),
+        "unretained_fork_grade_seconds": sum(_read(grade_dir / f"{commit}.timing.json").get("wall_seconds", 0)
+                                             for commit in discarded),
         "performance_snapshot": stage.get("commit"),
     }
 
@@ -576,7 +582,7 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
                 report["stages"] = [{k: stage[k] for k in ("name", "status", "commit", "score", "measured") if k in stage}
                                     for stage in record["stages"]]
                 report["selected_commit"] = (record.get("incumbent") or {}).get("commit")
-                if coordination := _coordination(record, state):
+                if coordination := _coordination(record, state, run.run_dir):
                     report["coordination"] = coordination
                 if cutoff := record.get("cutoff"):
                     report["cutoff"] = cutoff
