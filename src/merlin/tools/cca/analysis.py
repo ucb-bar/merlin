@@ -186,7 +186,11 @@ def analyze(lifted):
     target = lifted["target"]
     result = {"program_sha256": lifted["program"]["sha256"], "target": {
         "spec_sha256": (target.get("spec") or {}).get("sha256"), **target.get("effect_identity", {}),
-    }, "path": status, "observations": [], "barriers": []}
+    }, "path": status, "observations": [], "barriers": [],
+        "hardware_loop_launches": [{key: loop[key] for key in (
+            "event", "pc", "command", "slot", "configured_by", "shape", "flags", "unknown", "unrolls_to", "derived_from",
+        )} | {"internal_effect_scope": "derived from the binding; not observed as hardware command retirement"}
+                                   for loop in lifted.get("hardware_loops", ())]}
     if sources := target.get("effect_sources"):
         result["effect_sources"] = sources
     if not any("effects" in event for event in events):

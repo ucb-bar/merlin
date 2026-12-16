@@ -188,3 +188,17 @@ def test_async_copy_needs_its_own_wait_before_a_consumer(wait_channel):
         assert report["loads"] == [0] and report["completion_events"] == [2] and report["consumers"] == [3]
     else:
         assert not observations
+
+
+def test_lifted_hardware_loop_is_reported_without_inventing_internal_retirement():
+    lifted = _lift([])
+    lifted["hardware_loops"] = [{
+        "event": 3, "pc": 16, "command": "LOOP", "slot": 1, "configured_by": {"CONFIG": 8}, "shape": {"K": 4},
+        "flags": {"reuse": 1}, "unknown": {"A": "not configured"}, "unrolls_to": {"MOVE": None, "COMPUTE": 4},
+        "derived_from": "example-hardware.scala",
+    }]
+    result = analyze(lifted)
+    assert not result["observations"]
+    operation, = result["hardware_loop_launches"]
+    assert operation["unknown"] == {"A": "not configured"}
+    assert operation["unrolls_to"] == {"MOVE": None, "COMPUTE": 4}
