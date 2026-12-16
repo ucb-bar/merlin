@@ -1,0 +1,34 @@
+{
+  "extends": "run-optimization-pilot-tools.json",
+  "name": "gemmini-cca-smoke",
+  "task": {
+    "prompt_file": "task-cca-smoke.md",
+    "paths": {"EXPERT_SOURCES": "$MERLIN_EXPERT_SOURCES"},
+    "tool_inputs": {
+      "cca": {"expert_catalog": "$MERLIN_EXPERT_CATALOG", "target": "../../cca.json", "facts": "$MERLIN_RTL_FACTS"}
+    }
+  },
+  "stages": {
+    "performance": {
+      "assign_cases": true,
+      "case_tiers": [["shared-projection-speed"]],
+      "tiers": ["offload", "rtl-checks", "shared-projection-speed"],
+      "objective": {"tier": "shared-projection-speed", "minimums": {"shared-projection-speed": 0.99}},
+      "budget": {"max_rounds": 2, "round_timeout_s": 480},
+      "focus": ["Find checked weight reuse on the ragged and accumulator-capacity projection cases."]
+    }
+  },
+  "grader": {
+    "tiers": {
+      "shared-projection-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "shared-projection",
+          "--case", "shared_matmul_15x15x15", "--case", "shared_matmul_16x16x16_capacity_tail",
+          "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_SHARED_PROJECTION_TIMING_BASELINE",
+          "--require-reusable-plan", "--require-dispatch", "shared_scaled", "--min-case-speedup", "0.99",
+          "--require-weight-reuse", "--timeout", "120", "--verdict"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,3 @@
+Improve the supplied Gemmini compiler's rule for shared-weight projections. Inspect the expert sources at $EXPERT_SOURCES and the assigned development recipes. Both arms receive identical source and licenses. If `cca_analyze` is available, lift a public case or compiled candidate and request expert ID `matmul` before editing the compiler. Record which operand, storage, and completion evidence applies and where the arithmetic or topology differs.
+
+Make a reusable rule that preserves each result, the readout, and storage bounds as shapes change. Verify the outputs and device commands. Record the selected compiler revision, any refused evidence or missing timing, and the paired Annotated Spike measurements. Keep the release callable by the normal compiler entry point.

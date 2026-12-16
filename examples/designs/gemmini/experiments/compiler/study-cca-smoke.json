@@ -1,0 +1,10 @@
+{
+  "extends": "study-optimization-pilot.json",
+  "name": "gemmini-cca-smoke",
+  "run": "run-cca-smoke.json",
+  "authoring_seconds": 600,
+  "grading_drain_seconds": 180,
+  "qualify_seed_before_authoring": true,
+  "arms": [{"level": 4, "without": ["cca"]}, {"level": 4}],
+  "preparation": {"files": {"MERLIN_EXPERT_SOURCES": null, "MERLIN_EXPERT_CATALOG": null}}
+}
