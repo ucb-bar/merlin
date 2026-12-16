@@ -807,10 +807,16 @@ class StageDriver:
                 self._baseline(stage, seed)
             if stage.grade_seed:
                 grades = self._grades(stage, st, [seed.relabel("seed")])
-                if qualifying and self._grader_error(stage, grades):
+                if qualifying and (self._grader_error(stage, grades) or not grades["seed"].passed):
+                    grade = grades["seed"]
+                    st["seed_qualification_error"] = clip(grade.error or grade.summary, 1000)
+                    log.error("stage %s: the shared seed did not pass its correctness gates", stage.name)
                     st["status"] = "interrupted"
+                    # A host or engine failure can surface as an ordinary gating check.
+                    (self._dir(stage) / "grades" / f"{seed.commit}.json").unlink(missing_ok=True)
                     return "interrupted"
         if self._budget_after_seed is not None:
+            st.pop("seed_qualification_error", None)
             st["authoring_started_at"] = time.time()
             self._start_clock(*self._budget_after_seed)
             self._budget_after_seed = None

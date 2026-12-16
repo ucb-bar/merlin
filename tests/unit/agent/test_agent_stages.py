@@ -195,14 +195,16 @@ def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monke
 
     def unavailable(stage, record, candidates):
         assert "authoring_deadline" not in d.record
-        return {"seed": Verdict(False, error="simulator unavailable")}
+        return {"seed": Verdict(False, summary="simulator unavailable")}
 
     monkeypatch.setattr(d, "_grades", unavailable)
     assert d.run(**options) == "interrupted"
     assert "authoring_deadline" not in d.record
+    assert d.record["stages"][0]["seed_qualification_error"] == "simulator unavailable"
     monkeypatch.setattr(d, "_grades", grade)
     assert d.run(resume=True, **options) == "done"
     stage = d.record["stages"][0]
+    assert "seed_qualification_error" not in stage
     assert stage["seed_qualification_started_at"] < stage["authoring_started_at"]
     assert d.record["authoring_deadline"] == pytest.approx(stage["authoring_started_at"] + 30, abs=0.1)
     assert d.record["grading_deadline"] == d.record["authoring_deadline"] + 5
