@@ -68,3 +68,31 @@ def test_proposal_requires_named_buffer_identity():
     result = compare(_candidate(), expert)
     assert result["expert"]["observations"]
     assert not result["opportunities"]
+
+
+def _strided_load(seq, address, row, *, blocks=1, stride=16):
+    result = _event(seq, load=True, address=address, row=row)
+    effects = result["effects"]
+    region = effects["local_writes"][0]
+    effects["local_writes"] = [region | {"rows": [row + 8 * i, row + 8 * i + 4]} for i in range(blocks)]
+    effects["copy"]["host_ranges"] = [[address + stride * i, address + stride * i + 4 * blocks] for i in range(4)]
+    result["reads"] = {"regions": [{"address": address, "rows": 4, "row_stride": stride, "row_bytes": 4 * blocks}]}
+    return result
+
+
+@pytest.mark.parametrize(("gap", "stride", "local_row", "should_match"), [
+    (4, 16, 24, True), (5, 16, 24, False), (4, 12, 24, False), (4, 16, 25, False),
+])
+def test_command_grouping_respects_exact_host_ranges_and_local_destinations(gap, stride, local_row, should_match):
+    candidate = _lift([_strided_load(0, 128, 16),
+                       _strided_load(1, 128 + gap, local_row, stride=stride),
+                       _event(2, read=True, row=16), _event(3, read=True, row=local_row)])
+    expert = _lift([_strided_load(0, 1024, 40, blocks=4),
+                    _event(1, read=True, row=40), _event(2, read=True, row=48)], address=1024)
+    for lifted in (candidate, expert):
+        lifted["program"]["buffers"]["weight"]["bytes"] = 64
+    proposals = [row for row in compare(candidate, expert)["opportunities"] if row["kind"] == "group_transfers"]
+    assert bool(proposals) == should_match
+    if proposals:
+        assert proposals[0]["requested_bytes"] == 32
+        assert proposals[0]["logical_ranges"] == tuple(("weight", lo, lo + 8) for lo in (0, 16, 32, 48))
