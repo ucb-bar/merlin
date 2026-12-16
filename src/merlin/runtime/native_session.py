@@ -15,15 +15,16 @@ from merlin.verification.reference import storage_dtype
 
 
 def session_bindings(bundle):
-    """Map (consumer, runtime-input ordinal) to (producer, result ordinal)."""
-    sources = {}
-    for edge in bundle.bindings:
+    """Separate first-invocation producers from same-phase feedback."""
+    initial, feedback = {}, {}
+    for edge in [*bundle.bindings, *bundle.feedback_bindings]:
         sink = edge["to"]["program"], edge["to"]["input"]
         source = edge["from"]["program"], edge["from"]["result"]
-        if sink in sources:
+        ports = feedback if source[0] == sink[0] else initial
+        if sink in ports:
             raise ValueError(f"ambiguous producers for {sink}")
-        sources[sink] = source
-    return sources
+        ports[sink] = source
+    return initial, feedback
 
 
 def _tensor_bytes(ref):
@@ -59,7 +60,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
         return (param.element == authored and (authored == stored
                 or np.dtype(storage_dtype(authored)).itemsize == np.dtype(storage_dtype(stored)).itemsize))
 
-    sources = session_bindings(bundle)
+    initial, recurrent = session_bindings(bundle)
     pending = dict(inputs)
     phase_indexes = {p.name: i for i, p in enumerate(bundle.programs)}
     def output(phase, idx):
@@ -78,33 +79,39 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
             input_index = 0
             for j, (arg, param) in enumerate(zip(p.arguments, params[:len(p.arguments)], strict=True)):
                 key = (p.name, input_index)
-                source = None
+                source = next_source = None
                 if arg.kind == "input":
-                    source = sources.get(key)
+                    source, next_source = initial.get(key), recurrent.get(key)
                     input_index += 1
                 if not matches_storage(param, arg) or param.shape != tuple(layouts.get(j, {}).get("bound_shape", arg.tensor.shape)):
                     raise ValueError(f"{p.name} argument {j}: compiled signature differs from binding")
-                if source is not None and source[0] != p.name:
-                    arguments.append(output(*source))
-                    continue
-                value = _argument(p, arg, pending.pop(key, None) if arg.kind == "input" else None, files)
-                if j in layouts:
-                    value = value.transpose(layouts[j]["permutation"])
-                    if value.shape != param.shape:
-                        raise ValueError(f"{p.name} argument {j}: invalid physical weight layout")
-                value = np.ascontiguousarray(value)
-                symbol, offset = f"in_{i}_{j}", stream.tell()
-                value.tofile(stream)
-                asm.extend([".section .rodata", ".balign 64", f".globl {symbol}", f"{symbol}:",
-                            f".incbin {json.dumps(str(binary.resolve()))}, {offset}, {value.nbytes}" if value.nbytes else ".byte 0"])
-                declarations.append(f"extern const unsigned char {symbol}[];")
-                if source is not None and repeats.get(p.name, 1) > 1:
-                    state = f"state_{i}_{j}"
-                    declarations.append(f"static unsigned char {state}[{max(value.nbytes, 1)}] __attribute__((aligned(64)));")
-                    arguments.append(f"(t ? {state} : {symbol})")
-                    feedback.append(f"    memcpy({state}, {output(*source)}, {value.nbytes});")
+                if source is not None:
+                    if j in layouts:
+                        raise ValueError(f"{p.name} argument {j}: a live result cannot use a file layout adapter")
+                    first_value = output(*source)
                 else:
-                    arguments.append(symbol)
+                    value = _argument(p, arg, pending.pop(key, None) if arg.kind == "input" else None, files)
+                    if j in layouts:
+                        value = value.transpose(layouts[j]["permutation"])
+                        if value.shape != param.shape:
+                            raise ValueError(f"{p.name} argument {j}: invalid physical weight layout")
+                    value = np.ascontiguousarray(value)
+                    first_value, offset = f"in_{i}_{j}", stream.tell()
+                    value.tofile(stream)
+                    asm.extend([".section .rodata", ".balign 64", f".globl {first_value}", f"{first_value}:",
+                                f".incbin {json.dumps(str(binary.resolve()))}, {offset}, {value.nbytes}" if value.nbytes
+                                else ".byte 0"])
+                    declarations.append(f"extern const unsigned char {first_value}[];")
+                if next_source is not None and repeats.get(p.name, 1) > 1:
+                    if j in layouts:
+                        raise ValueError(f"{p.name} argument {j}: recurrent state cannot use a file layout adapter")
+                    state = f"state_{i}_{j}"
+                    size = _tensor_bytes(arg.tensor)
+                    declarations.append(f"static unsigned char {state}[{max(size, 1)}] __attribute__((aligned(64)));")
+                    arguments.append(f"(t ? {state} : {first_value})")
+                    feedback.append(f"    memcpy({state}, {output(*next_source)}, {size});")
+                else:
+                    arguments.append(first_value)
             for j, (res, param) in enumerate(zip(p.results, params[len(p.arguments):], strict=True)):
                 if not matches_storage(param, res) or param.shape != res.tensor.shape:
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")

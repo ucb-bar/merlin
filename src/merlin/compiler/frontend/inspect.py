@@ -211,6 +211,12 @@ def _report(bundle: Bundle, programs: dict[str, Any], session: list[dict[str, An
                          checked.get((json.dumps(b["from"], sort_keys=True), json.dumps(b["to"], sort_keys=True)),
                                      "not checked"))
                         for b in bundle.bindings], ("from", "to", "recorded values agree")), ""]
+    if bundle.feedback_bindings:
+        out += ["## Feedback", "",
+                "Feedback inputs read the preceding invocation's result after the initial call.", "",
+                _table([(f"{b['from']['program']} result {b['from']['result']}",
+                         f"{b['to']['program']} input {b['to']['input']}") for b in bundle.feedback_bindings],
+                       ("from", "to")), ""]
     for name, entry in programs.items():
         if "refused" in entry:
             out += [f"## Program `{name}`", "", f"**Refused:** {entry['refused']}", "",
@@ -320,7 +326,8 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
             session = binding_consistency(bundle.path)
         write_json(staging / "inspect.json", {"schema": "merlin.frontend-inspect", "bundle": str(bundle.path),
                                               "workload": bundle.workload, "format": bundle.format,
-                                              "bindings": bundle.bindings, "session": session,
+                                              "bindings": bundle.bindings,
+                                              "feedback_bindings": bundle.feedback_bindings, "session": session,
                                               "programs": {name: {k: v for k, v in entry.items() if k != "performance"}
                                                            for name, entry in programs.items()}})
         (staging / "REPORT.md").write_text(_report(bundle, programs, session) + "\n")

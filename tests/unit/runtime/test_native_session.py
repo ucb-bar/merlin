@@ -121,3 +121,16 @@ def test_phase_input_keeps_host_only_rename_and_rejects_existing_forward(tmp_pat
     mod.body.block.add_op(func.FuncOp.external("forward", [], []))
     with raises(ValueError, contains="already owns"):
         _phase_input(mod, source)
+
+
+
+def test_feedback_reuses_live_earlier_output_then_updates_from_last_invocation(tmp_path):
+    from dataclasses import replace
+
+    bundle = open_bundle(FIXTURE)
+    feedback = {"from": {"program": "step", "result": 0}, "to": {"program": "step", "input": 0}}
+    bundle = replace(bundle, manifest={**bundle.manifest, "feedback_bindings": [feedback]})
+    harness, _ = write_harness(tmp_path, bundle, {"step": 2}, {}, _phases(bundle))
+    text = harness.read_text()
+    assert "merlin_phase_1(in_1_0, in_1_1, in_1_2, (t ? state_1_3 : out_0_0)," in text
+    assert "memcpy(state_1_3, out_1_0, 64)" in text

@@ -62,3 +62,26 @@ def test_session_report_lists_bindings(tmp_path):
     report = (root / "REPORT.md").read_text()
     assert "## Session" in report and "| step result 0 | head input 0 | True |" in report
     assert json.loads((root / "inspect.json").read_text())["programs"]["head"]["capture"]["integer_contractions"] == 0
+
+
+
+def test_feedback_can_share_a_sink_with_an_initial_edge(tmp_path):
+    from shutil import copytree
+
+    path = tmp_path / "session"
+    copytree(SESSION, path)
+    file = path / "bundle.json"
+    manifest = json.loads(file.read_text())
+    manifest["feedback_bindings"] = [
+        {"from": {"program": "step", "result": 0}, "to": {"program": "step", "input": 0}},
+    ]
+    file.write_text(json.dumps(manifest))
+    assert open_bundle(path).feedback_bindings == manifest["feedback_bindings"]
+    manifest["feedback_bindings"].append(manifest["bindings"][1])
+    file.write_text(json.dumps(manifest))
+    with raises(BundleError, contains="duplicates a feedback source"):
+        open_bundle(path)
+    manifest["feedback_bindings"] = [manifest["bindings"][0]]
+    file.write_text(json.dumps(manifest))
+    with raises(BundleError, contains="must stay in one phase"):
+        open_bundle(path)

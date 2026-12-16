@@ -102,6 +102,11 @@ class Bundle:
         """Data flow between programs: ``{"from": {program, result}, "to": {program, input}}``."""
         return list(self.manifest.get("bindings", []))
 
+    @property
+    def feedback_bindings(self) -> list[dict[str, Any]]:
+        """Same-phase recurrence edges used only after the first invocation."""
+        return list(self.manifest.get("feedback_bindings", []))
+
     def program(self, name: str) -> Program:
         for program in self.programs:
             if program.name == name:
@@ -286,8 +291,9 @@ def _open_bundle(path: str | Path, dialects: tuple[Dialect, ...]) -> Bundle:
         raise BundleError(f"bundle schema {manifest.get('schema')!r} is not {SCHEMA!r}")
     problems: list[str] = []
     programs = []
-    if "bindings" in manifest:
-        _fields(manifest, "bundle manifest", bindings=list)
+    for field in ("bindings", "feedback_bindings"):
+        if field in manifest:
+            _fields(manifest, "bundle manifest", **{field: list})
     names = [record["name"] for record in manifest["programs"]]
     if not names or len(set(names)) != len(names):
         problems.append(f"programs must be non-empty and uniquely named, got {names}")
@@ -296,25 +302,37 @@ def _open_bundle(path: str | Path, dialects: tuple[Dialect, ...]) -> Bundle:
         if program is not None:
             programs.append(program)
     by_name = {program.name: program for program in programs}
-    for binding in manifest.get("bindings", []):
-        source, target = binding["from"], binding["to"]
-        _fields(source, "binding source", program=str, result=int)
-        _fields(target, "binding target", program=str, input=int)
-        producer, consumer = by_name.get(source["program"]), by_name.get(target["program"])
-        if producer is None or consumer is None:
-            problems.append(f"binding {binding} names an unknown program")
-            continue
-        if names.index(source["program"]) > names.index(target["program"]):
-            problems.append(f"binding {binding} reads a later program")
-            continue
-        inputs = [a for a in consumer.arguments if a.kind == "input"]
-        if not (0 <= source["result"] < len(producer.results) and 0 <= target["input"] < len(inputs)):
-            problems.append(f"binding {binding} names a missing result or input")
-            continue
-        result, argument = producer.results[source["result"]].tensor, inputs[target["input"]].tensor
-        if (result.dtype, result.shape) != (argument.dtype, argument.shape):
-            problems.append(f"binding {binding}: result {result.dtype}{list(result.shape)} feeds input "
-                            f"{argument.dtype}{list(argument.shape)}")
+    positions = {name: index for index, name in enumerate(names)}
+    initial, feedback = set(), set()
+    for field in ("bindings", "feedback_bindings"):
+        for binding in manifest.get(field, []):
+            source, target = binding["from"], binding["to"]
+            _fields(source, "binding source", program=str, result=int)
+            _fields(target, "binding target", program=str, input=int)
+            producer, consumer = by_name.get(source["program"]), by_name.get(target["program"])
+            if producer is None or consumer is None:
+                problems.append(f"binding {binding} names an unknown program")
+                continue
+            recurrent = source["program"] == target["program"]
+            if field == "feedback_bindings" and not recurrent:
+                problems.append(f"feedback binding {binding} must stay in one phase")
+                continue
+            if positions[source["program"]] > positions[target["program"]]:
+                problems.append(f"binding {binding} reads a later program")
+                continue
+            inputs = [a for a in consumer.arguments if a.kind == "input"]
+            if not (0 <= source["result"] < len(producer.results) and 0 <= target["input"] < len(inputs)):
+                problems.append(f"binding {binding} names a missing result or input")
+                continue
+            destinations = feedback if recurrent else initial
+            sink = target["program"], target["input"]
+            if sink in destinations:
+                problems.append(f"binding {binding} duplicates a {'feedback' if recurrent else 'initial'} source")
+            destinations.add(sink)
+            result, argument = producer.results[source["result"]].tensor, inputs[target["input"]].tensor
+            if (result.dtype, result.shape) != (argument.dtype, argument.shape):
+                problems.append(f"binding {binding}: result {result.dtype}{list(result.shape)} feeds input "
+                                f"{argument.dtype}{list(argument.shape)}")
     if problems:
         raise BundleError("; ".join(problems))
     return Bundle(path, manifest, tuple(programs), dialects)

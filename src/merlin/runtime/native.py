@@ -240,6 +240,6 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         "schema": "merlin.runtime.native_session.v1", "engine": runner.name, "fidelity": runner.fidelity,
         "engine_build": choice.engine_build, "elf_sha256": file_sha256(elf), "cycles": outcome.cycles,
         "phases": placements,
-        "bindings": admitted.bindings, "outputs": "outputs.npz",
+        "bindings": admitted.bindings, "feedback_bindings": admitted.feedback_bindings, "outputs": "outputs.npz",
     }, indent=2) + "\n")
     return arrays
