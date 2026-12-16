@@ -74,6 +74,23 @@ def compile_source(model, module, operation, **kwargs):
     )
 
 
+def test_source_policy_binds_reduction_search_to_checked_contracts(tmp_path):
+    shape = (5, 14, 13)
+    model = inputs(tmp_path, tile=(2, 3, 4), shape=shape)
+    selected, problem, storage, adapter = model
+    module, op = source(shape, selected.dense.dtypes)
+    default = compile_source(model, module, op)
+    candidate = compile_source(model, module, op, k_choices=(1,))
+    assert candidate.compiled.choice.block.k == 1 < default.compiled.choice.block.k
+    assert candidate.compiled.realization["k_choices"] == [1]
+    assert candidate.source_stamp.context.resources != default.source_stamp.context.resources
+    controls = DenseResources(1 << 20, 1 << 20, 3, 3, 2, partial_output_tiles=True, partial_output_blocks=True)
+    native_dense_pair(
+        tmp_path, problem, controls, storage, candidate.compiled, adapter,
+        dtypes=selected.dense.dtypes, selected_contracts=selected, whole_graph=True,
+    )
+
+
 @pytest.mark.parametrize(
     "tile,widths,shape,shared",
     [

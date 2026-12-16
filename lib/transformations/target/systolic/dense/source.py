@@ -246,6 +246,7 @@ def schedule_source_dense(
     output_operations=(),
     readout_qualification_identity=None,
     schedule_plan=None,
+    k_choices: tuple[int, ...] | None = None,
 ):
     """Compile one current source operation; missing capability keeps fallback explicit.
 
@@ -258,6 +259,7 @@ def schedule_source_dense(
     compact scheduler's independent prerequisite and realization checks.
     An optional typed ``schedule_plan`` is bound to this unchanged source module's
     digest automatically; it cannot supply a different scalar recurrence.
+    Alternatively, ``k_choices`` supplies a bounded policy's preferred K domain.
     """
     if (
         type(module) is not builtin.ModuleOp
@@ -332,6 +334,7 @@ def schedule_source_dense(
                 verification_timeout_ms,
                 max_repairs,
                 schedule_pass_order,
+                k_choices,
                 None if output_readout is None else asdict(output_readout),
                 readout_qualification_identity,
             )
@@ -381,6 +384,7 @@ def schedule_source_dense(
             output_readout=output_readout,
             readout_qualification_identity=readout_qualification_identity,
             schedule_plan=schedule_plan,
+            k_choices=k_choices,
             source_identity=None if schedule_plan is None else session.stamp().source_sha256,
         )
         fresh()
