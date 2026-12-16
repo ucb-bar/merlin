@@ -103,7 +103,7 @@ STAGES_FILE = "stages.json"
 # A stage that reached one of these is not run again.
 FINISHED = ("done", "fallback", "failed")
 FIELDS = ("name", "tiers", "objective", "confirm", "arms", "generations", "focus", "grader", "experiment", "budget",
-          "repair", "integration", "goal", "assign_cases", "case_tiers", "guides", "team")  # fmt: skip
+          "repair", "integration", "goal", "assign_cases", "case_tiers", "guides", "team", "grade_seed")  # fmt: skip
 GRADER_FIELDS = ("background", "lanes", "ahead", "snapshot")
 EXPERIMENT_FIELDS = ("level", "with", "without", "feedback", "feedback_level")
 DEFAULT_REPAIR = {"max_rounds": 2}
@@ -134,6 +134,7 @@ class Stage:
     guides: tuple[tuple[str, ...], ...] = ()
     # Arm zero leads, the remaining arms own distinct performance measures. Integrate during authoring.
     team: bool = False
+    grade_seed: bool = True
 
 
 @dataclass(frozen=True)
@@ -227,6 +228,9 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
     if len(set(named)) != len(named) or set(named) - {t.name for t in base.tiers if t.measure and t.name in tiers}:
         raise ConfigError(f"{where}: case_tiers must name distinct measure tiers in this stage")
     team = data.get("team", False)
+    grade_seed = data.get("grade_seed", True)
+    if type(grade_seed) is not bool or (not grade_seed and assign_cases and not team):
+        raise ConfigError(f"{where}: grade_seed must be a boolean and incumbent case ranking needs a seed grade")
     if type(team) is not bool or (team and (not case_tiers or any(not row for row in case_tiers))):
         raise ConfigError(f"{where}: team needs a nonempty measure assignment for the lead and each specialist")
     guides = data.get("guides", [])
@@ -276,6 +280,7 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         case_tiers=case_tiers,
         guides=guide_ids,
         team=team,
+        grade_seed=grade_seed,
     )  # fmt: skip
 
 
@@ -365,6 +370,7 @@ def stage_config(
         objective=stage.objective if objective else None,
         stage=None,
         stage_brief=brief,
+        grade_seed=stage.grade_seed,
         baseline_receipts=receipts,
         comparison_baseline=receipts.with_name("baseline") if receipts is not None and seed is not None else None,
     )
@@ -664,6 +670,8 @@ class StageDriver:
             details["guides"] = stage.guides
         if stage.team:
             details["team"] = True
+        if not stage.grade_seed:
+            details["grade_seed"] = False
         return details
 
     def _stages(self, only: str | None) -> str:
@@ -780,7 +788,8 @@ class StageDriver:
         if seed is not None and not stage.team:
             if _baseline_receipts(self.plan, stage) is not None:
                 self._baseline(stage, seed)
-            self._grades(stage, st, [seed.relabel("seed")])  # the brief's incumbent scores; selection reuses it
+            if stage.grade_seed:
+                self._grades(stage, st, [seed.relabel("seed")])  # the brief's incumbent scores; selection reuses it
         current = seed
         generations = st.setdefault("generations", [])
         for g in range(stage.generations):

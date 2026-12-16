@@ -19,6 +19,7 @@
       ]
     },
     "full-model": {
+      "grade_seed": false,
       "focus": [
         "Integrate the component optimizations into reusable decisions for connected blocks and full models. Preserve calibrated arithmetic and all live results."
       ],
