@@ -156,11 +156,14 @@ class Team:
             history = driver.history
             incumbent = self.incumbent.commit
             focused = proposal["focused_scores"]
-            if all(name in self.peak and value <= self.peak[name] for name, value in focused.items()):
+            resolving_overlap = proposal["arm"] == 0 and any(p["status"] == "overlap" for p in self.proposals.values())
+            if not resolving_overlap and all(name in self.peak and value <= self.peak[name]
+                                              for name, value in focused.items()):
                 self.finish(proposal, "discarded", "assigned measures do not improve")
                 continue
             versions.git(history, "fetch", "--quiet", "--no-tags",
                          str(self.directories[proposal["arm"]] / "oot.git"), commit)
+            versions.git(history, "update-ref", f"refs/merlin/proposals/{commit}", commit)
             if proposal.get("against") == incumbent and proposal.get("combined"):
                 combined, reason = proposal["combined"], ""
             else:
@@ -171,7 +174,7 @@ class Team:
                 self.finish(proposal, status, reason)
                 continue
             versions.git(history, "update-ref", f"refs/merlin/candidates/{commit}", combined)
-            proposal.update(against=incumbent, combined=combined)
+            proposal.update(against=incumbent, combined=combined, resolves_overlap=resolving_overlap)
             candidate = stages.Candidate(f"{self.stage.name}-arm-{proposal['arm']}-round-{proposal['round']}",
                                          str(driver.top), combined)
             return self.submit(grader, proposal, candidate)
@@ -212,7 +215,8 @@ class Team:
         elif any(scores[name] is None or scores[name] < best * 0.99 for name, best in self.peak.items()):
             self.finish(proposal, "rejected", "regressed a previously verified performance measure by over 1%")
         elif not any(value is not None and stages.improves(value, self.peak.get(name), objective.min_gain)
-                     for name, value in scores.items() if name in proposal["focused_scores"]):
+                     for name, value in scores.items()
+                     if proposal.get("resolves_overlap") or name in proposal["focused_scores"]):
             self.finish(proposal, "discarded", "combined compiler did not improve an assigned measure")
         else:
             self.driver._adopt(candidate)
@@ -246,14 +250,24 @@ class Team:
         recent = sorted((p for p in self.proposals.values() if p["status"] in ("accepted", "overlap")),
                         key=lambda p: p["decided_at"])[-5:]
         lines = [f"Current integrated compiler commit is `{self.incumbent.commit[:12]}`."]
-        lines.extend(f"- {p['focus']} (`{p['commit'][:12]}`) · {p['reason']}" for p in recent)
-        lead_base = self.bases.get("0", self.seed.commit)
-        patch = versions.git(self.driver.history, "diff", "--binary", "--no-ext-diff", "--no-textconv",
-                             lead_base, self.incumbent.commit, preserve_whitespace=True)
         lead_dir = self.directories[0]
+        for proposal in recent:
+            commit = proposal["commit"]
+            detail = f"- {proposal['focus']} (`{commit[:12]}`) · {proposal['reason']}"
+            if proposal["status"] == "overlap":
+                filename = f"overlap-{commit[:12]}.patch"
+                patch = self.diff(proposal["base"], commit)
+                write_artifact(lead_dir / filename, patch.encode())
+                detail += f". See `../{filename}` to reconcile the conflicting changes."
+            lines.append(detail)
+        patch = self.diff(self.bases.get("0", self.seed.commit), self.incumbent.commit)
         if patch:
             filename = f"team-{self.incumbent.commit[:12]}.patch"
             write_artifact(lead_dir / filename, patch.encode())
             lines.append(f"- Review accepted changes from the other authors in `../{filename}`. "
                          "Check the patch before applying it to your current workspace.")
         write_artifact(lead_dir / TEAM_FEEDBACK, ("\n".join(lines) + "\n").encode())
+
+    def diff(self, base, commit) -> str:
+        return versions.git(self.driver.history, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                            base, commit, preserve_whitespace=True)
