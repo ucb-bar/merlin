@@ -16,9 +16,11 @@ config=examples/designs/gemmini/experiments/compiler
 python=${MERLIN_EXPERIMENT_PYTHON:-python}
 export MERLIN_CPUS=20
 export MERLIN_CPU_POOL="$out/cpu-pool"
+base_deny=${MERLIN_AGENT_DENY:+$MERLIN_AGENT_DENY:}$receipt
+variants=(team-continuation forks-continuation team)
 
 commit=$(git --git-dir="$seed/oot.git" rev-parse 'functional^{commit}')
-for variant in team-continuation forks-continuation team; do
+for variant in "${variants[@]}"; do
     extra=()
     if [[ $variant != team ]]; then
         extra=(--continue-from "$seed" "$commit")
@@ -51,11 +53,21 @@ if len(record["cpu_affinity"]) != record["cpu_budget"]:
 path.write_text(json.dumps(record, indent=2) + "\n")
 PY
 
+study() {
+    local variant=$1
+    shift
+    local deny=$base_deny
+    local other
+    for other in "${variants[@]}"; do
+        if [[ $other != "$variant" ]]; then deny="$deny:$out/$other"; fi
+    done
+    MERLIN_AGENT_DENY="$deny" "$python" -u -m merlin.agent study "$config/study-el3-$variant.json" \
+        --prepared-inputs "$receipt/$variant/prep.json" --out "$out/$variant" --only EL3-cca "$@"
+}
+
 for variant in team-continuation forks-continuation; do
     mkdir -p "$out/$variant"
-    "$python" -u -m merlin.agent study "$config/study-el3-$variant.json" \
-        --prepared-inputs "$receipt/$variant/prep.json" --out "$out/$variant" --only EL3-cca \
-        --continue-from "$seed" "$commit" > "$out/$variant/launch.log" 2>&1
+    study "$variant" --continue-from "$seed" "$commit" > "$out/$variant/launch.log" 2>&1
     status=$(jq -r '.status' "$out/$variant/EL3-cca/rep-0/stages.json")
     [[ $status == done ]]
 done
@@ -79,10 +91,9 @@ write_pretty_json(output / "continuation-comparison.json", comparison)
 PY
 
 mkdir -p "$out/team"
-study_args=("$config/study-el3-team.json" --prepared-inputs "$receipt/team/prep.json" --out "$out/team" --only EL3-cca)
-"$python" -u -m merlin.agent study "${study_args[@]}" > "$out/team/launch.log" 2>&1
+study team > "$out/team/launch.log" 2>&1
 frozen_status=0
-"$python" -u -m merlin.agent study "${study_args[@]}" --evaluate-frozen > "$out/team/frozen.log" 2>&1 || frozen_status=$?
+study team --evaluate-frozen > "$out/team/frozen.log" 2>&1 || frozen_status=$?
 if [[ -n "$figure_data" ]]; then
     mapfile -t coverage < <(find "$out/team/EL3-cca/rep-0/final" -name paper-coverage.json)
     if (( ${#coverage[@]} == 1 )); then
