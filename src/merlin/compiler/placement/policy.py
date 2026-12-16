@@ -68,3 +68,27 @@ def choose(rows, baseline, policy):
         covered.update(sites)
     chosen = [row["id"] for row in sorted(selected, key=lambda row: row["ops"][0])]
     return baseline if set(chosen) == set(baseline) else chosen
+
+
+
+def validate_residency(policy):
+    from merlin.compiler.interface.tiles import REUSE_KINDS
+
+    from . import PlacementError
+
+    if (not isinstance(policy, list) or any(kind not in REUSE_KINDS for kind in policy)
+            or len(set(policy)) != len(policy)):
+        raise PlacementError(f"residency preferences must be a list of distinct kinds from {REUSE_KINDS}")
+
+
+def choose_residency(options, preferred):
+    """Choose a portable residency request from the legal set for each call pair."""
+    priority = {kind: rank for rank, kind in enumerate(preferred)}
+    selected = {}
+    for row in options:
+        kind = row["kind"]
+        if kind in priority:
+            key = row["producer"], row["consumer"]
+            if key not in selected or priority[kind] < priority[selected[key]["kind"]]:
+                selected[key] = row
+    return [row["id"] for row in selected.values()]

@@ -415,6 +415,7 @@ if HAS_XDSL:
         name = "schedule.program"
         entry = prop_def(StringAttr)
         source_sha256 = prop_def(StringAttr)
+        residency_requests = prop_def(ArrayAttr)
         body = region_def("single_block")
 
     @irdl_op_definition
@@ -438,6 +439,7 @@ if HAS_XDSL:
         unit = prop_def(StringAttr)
         mapping = prop_def(StringAttr)
         eligible_results = prop_def(DenseArrayBase)
+        bound_tile = prop_def(BoolAttr)
 
     @irdl_op_definition
     class ScheduleReturnOp(IRDLOperation):

@@ -501,6 +501,11 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
                 _, study = compare_residency(options, None, 0, 3)
                 if explicit:
                     study["status"] = "replayed"
+                elif auto.get("residency"):
+                    from merlin.compiler.placement.policy import choose_residency
+
+                    requested = choose_residency(options, auto["residency"])
+                    study.update(status="residency_policy", requested=requested)
             selected_reuse = select_reuse(module, options, requested, **({"attribute": REUSE} if outlined else {}))
             placed["bound_tiles"] = tiles
             placed["tile_reuse_candidates"] = options

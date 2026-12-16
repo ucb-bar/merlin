@@ -17,6 +17,7 @@ PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
 REUSE = "merlin_iface.tile_reuse"
 REUSE_FIELDS = ("id", "kind", "producer", "consumer", "unit", "mapping")
 REUSE_INDICES = ("producer", "consumer")
+REUSE_KINDS = ("retain_weight", "retain_rounded_partial")
 
 
 def contract_digest(design, mapping):
@@ -135,14 +136,15 @@ def reuse_candidates(function, designs, *, placed=None):
     """Dataflow eligibility only. A physical backend still checks resource allocation and timing."""
     units = {d.name: d for d in designs}
     candidates = []
-    last_weight, partials = {}, {}
+    last_weight, partials = None, {}
+    prior_group = None
     site = 0
     if placed is None:
         placed = {op: op.attributes for op in function.body.block.ops if ir.op_name(op) == TILE}
     for op in function.body.block.ops:
         if op not in placed:
             # An unknown host operation or a different dispatch can clobber device state.
-            last_weight.clear()
+            prior_group = last_weight = None
             partials.clear()
             continue
         attrs = placed[op]
@@ -150,8 +152,12 @@ def reuse_candidates(function, designs, *, placed=None):
         row = units[unit].software["mappings"][mapping]
         roles = {s["role"] for s in row["stages"]}
         group = (unit, mapping)
+        if group != prior_group:
+            prior_group = group
+            last_weight = None
+            partials.clear()
         weight = op.operands[1]
-        previous = last_weight.get(group)
+        previous = last_weight
         resident = (row["weight_slots"] and "load_weights" in roles) or "rhs" in row.get("retained_inputs", ())
         if (previous and previous[0] is weight and resident
                 and all(use.operation in placed and use.index == 1 for use in weight.uses)):
@@ -162,7 +168,7 @@ def reuse_candidates(function, designs, *, placed=None):
             if seed in partials and partials[seed][0] == group and seed.has_one_use():
                 candidates.append({"kind": "retain_rounded_partial", "producer": partials[seed][1],
                                    "consumer": site, "unit": unit, "mapping": mapping})
-        last_weight[group] = (weight, site)
+        last_weight = (weight, site)
         partials[op.results[0]] = (group, site)
         site += 1
     return candidates
@@ -217,7 +223,7 @@ def verify_reuse(module, designs, *, placed=None, attribute=REUSE):
                 record[key] = field.data
             else:
                 raise InterfaceError("malformed tile reuse request")
-        if (record["kind"] not in {"retain_weight", "retain_rounded_partial"}
+        if (record["kind"] not in REUSE_KINDS
                 or not 0 <= record["producer"] < record["consumer"] < len(tiles)):
             raise InterfaceError("invalid tile reuse kind or tile indices")
         for index in REUSE_INDICES:

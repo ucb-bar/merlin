@@ -41,7 +41,7 @@ class ProgramSchedule:
         program = self.module.body.block.first_op
         body = program.body.block
         indices = {value: index for index, value in enumerate(body.args)}
-        steps = []
+        steps, tiles = [], []
         for step in tuple(body.ops)[:-1]:
             reads = [indices[value] for value in step.operands]
             first = len(indices)
@@ -51,12 +51,25 @@ class ProgramSchedule:
                 placement = {"operation": step.operation.value.data, "callee": step.callee.data,
                              "unit": step.unit.data, "mapping": step.mapping.data,
                              "eligible_results": list(step.eligible_results.get_values()), "completion": "host"}
+                if step.bound_tile.value.data:
+                    tiles.append(len(steps))
             else:
                 placement = {"operations": list(step.operations.get_values())}
             steps.append({"inputs": reads, "outputs": writes, **placement})
         returns = [indices[value] for value in body.last_op.operands]
+        requests = [
+            {key: value.value.data if isinstance(value, builtin.IntegerAttr) else value.data
+             for key, value in request.data.items()}
+            for request in program.residency_requests
+        ]
+        for request in requests:
+            producer, consumer = (steps[tiles[request[port]]] for port in ("producer", "consumer"))
+            request.update(
+                producer_operation=producer["operation"], consumer_operation=consumer["operation"],
+                fallback="host",
+            )
         return {"schema": "merlin.program_schedule.v1", "entry": program.entry.data,
-                "source_sha256": program.source_sha256.data, "sha256": self.sha256,
+                "residency_requests": requests, "source_sha256": program.source_sha256.data, "sha256": self.sha256,
                 "input_count": len(body.args), "steps": steps, "returns": returns}
 
 
@@ -105,7 +118,8 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
                 properties={"operation": builtin.IntegerAttr(index, builtin.i64),
                             "callee": dispatch.function.sym_name,
                             "unit": dispatch.attributes["unit"], "mapping": dispatch.attributes["mapping"],
-                            "eligible_results": dispatch.attributes["resident_results"]},
+                            "eligible_results": dispatch.attributes["resident_results"],
+                            "bound_tile": builtin.BoolAttr.from_bool(dispatch.is_tile)},
             )
         else:
             reads, writes = row["inputs"], row["outputs"]
@@ -118,7 +132,9 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
         scheduled.update(zip(writes, step.results, strict=True))
     body.add_op(ScheduleReturnOp.create(operands=[scheduled[slot] for slot in returns]))
     program = ProgramOp.create(
-        properties={"entry": entry.sym_name, "source_sha256": builtin.StringAttr(sha256_text(ir.print_generic(placed)))},
+        properties={"entry": entry.sym_name,
+                    "source_sha256": builtin.StringAttr(sha256_text(ir.print_generic(placed))),
+                    "residency_requests": placed.attributes.get(outlined.REUSE, builtin.ArrayAttr([]))},
         regions=[Region(body)],
     )
     result = builtin.ModuleOp([program])

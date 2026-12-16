@@ -95,6 +95,36 @@ def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
     assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight"]
 
 
+
+def test_reusable_residency_policy_uses_legal_choices_and_exposes_host_fallback():
+    from xdsl.dialects import func
+
+    from merlin.compiler.interface.tiles import tile_op
+    from merlin.oot.repository.hooks import production_plan_problem
+
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
+    mapping = "mxu1_matmul"
+    module = ir.parse(tile_program(design, mapping))
+    block = ir.entry_function(module).body.block
+    first, ret = block.ops
+    second = tile_op(design, mapping, [*block.args, first.results[0]])
+    block.insert_op_before(second, ret)
+    block.erase_op(ret)
+    block.add_op(func.ReturnOp(second.results[0]))
+    plan = {"schema": "merlin.plan", "placement": {
+        "automatic": {"residency": ["retain_rounded_partial", "retain_weight"]},
+    }}
+    assert production_plan_problem(plan) == ""
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping))
+    request, = lowered.program_schedule.record()["residency_requests"]
+    assert request["kind"] == "retain_rounded_partial"
+    assert request["producer_operation"] == 0 and request["consumer_operation"] == 1
+    assert request["fallback"] == "host"
+    assert lowered.dispatch_search["tile_reuse_search"]["status"] == "residency_policy"
+    assert request["id"] in {row["id"] for row in lowered.dispatch_search["tile_reuse_candidates"]}
+
+
 def test_selected_residency_is_verified_against_the_actual_ssa():
     from xdsl.dialects import func
 

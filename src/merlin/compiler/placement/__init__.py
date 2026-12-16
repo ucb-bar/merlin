@@ -107,11 +107,13 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
     auto = plan.get("automatic")
     if auto is not None:
         if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "covers", "cost_models", "priority",
-                                                     "tile_reuse", "unmatched", "fusion"}:
-            raise PlacementError("automatic accepts limit, selections, covers, cost_models, priority, tile_reuse, unmatched and fusion")
-        from .policy import validate
+                                                     "tile_reuse", "unmatched", "fusion", "residency"}:
+            raise PlacementError("automatic accepts limit, selections, covers, cost_models, priority, tile_reuse, "
+                                 "unmatched, fusion and residency")
+        from .policy import validate, validate_residency
 
         validate(auto.get("fusion", {}))
+        validate_residency(auto.get("residency", []))
         if "covers" in auto and ("selections" in auto or not isinstance(auto["covers"], dict)):
             raise PlacementError("automatic covers must map program keys to component choices and replace selections")
         if auto.get("unmatched", "refuse") not in ("refuse", "default"):
