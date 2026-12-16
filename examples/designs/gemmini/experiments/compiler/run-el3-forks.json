@@ -1,0 +1,8 @@
+{
+  "extends": "run-development-el3.json",
+  "name": "gemmini-el3-forks",
+  "codex": {
+    "cli_version": "0.178.0",
+    "ignore_user_config": true
+  }
+}

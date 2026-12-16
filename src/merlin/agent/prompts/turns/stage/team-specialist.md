@@ -1,0 +1,1 @@
+You own the compiler rules for the assigned performance families. Put new family-specific logic in its own module, keep shared edits narrow, and record dependencies or assumptions in `NOTES.md`. Run focused public witnesses before submitting. Merlin independently grades your snapshots and checks proposed integrations against the broader suite.

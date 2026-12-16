@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from merlin.common import cache
@@ -31,7 +32,8 @@ class VersionError(RuntimeError):
     pass
 
 
-def git(git_dir: Path, *args: str, work_tree: Path | None = None, check: bool = True) -> str:
+def git(git_dir: Path, *args: str, work_tree: Path | None = None, check: bool = True,
+        index: Path | None = None, preserve_whitespace: bool = False) -> str:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -42,13 +44,15 @@ def git(git_dir: Path, *args: str, work_tree: Path | None = None, check: bool = 
         "GIT_COMMITTER_EMAIL": AUTHOR[1],
         "GIT_TERMINAL_PROMPT": "0",
     }
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
     command = ["git", *_SAFE, f"--git-dir={git_dir}"]
     if work_tree is not None:
         command.append(f"--work-tree={work_tree}")
     proc = subprocess.run([*command, *args], capture_output=True, text=True, env=env)
     if check and proc.returncode != 0:
         raise VersionError(f"git {' '.join(args)}: {proc.stderr.strip()}")
-    return proc.stdout.strip()
+    return proc.stdout if preserve_whitespace else proc.stdout.strip()
 
 
 def init(git_dir: Path, *, seed: Path | None = None) -> None:
@@ -74,6 +78,21 @@ def commit(git_dir: Path, tree: Path, message: str) -> str:
 
 def head(git_dir: Path, ref: str = "HEAD") -> str:
     return git(git_dir, "rev-parse", ref)
+
+
+def combine(git_dir: Path, base: str, incumbent: str, candidate: str) -> tuple[str | None, str]:
+    """Combine compatible whole-file changes in a private index without checking out candidate files."""
+    with tempfile.TemporaryDirectory(prefix="merlin-integration-") as tmp:
+        index = Path(tmp) / "index"
+        git(git_dir, "read-tree", "-i", "-m", base, incumbent, candidate, index=index)
+        if conflicts := git(git_dir, "ls-files", "--unmerged", index=index):
+            paths = sorted({line.partition("\t")[2] for line in conflicts.splitlines()})
+            return None, "overlapping edits in " + ", ".join(paths)
+        tree = git(git_dir, "write-tree", index=index)
+    if tree == head(git_dir, f"{incumbent}^{{tree}}"):
+        return None, "no compiler changes"
+    return git(git_dir, "commit-tree", tree, "-p", incumbent, "-p", candidate,
+               "-m", f"Integrate compiler candidate {candidate[:12]}"), ""
 
 
 def tag(git_dir: Path, name: str, message: str, ref: str = "HEAD") -> None:

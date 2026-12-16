@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 3 || $# > 5 )); then
+    echo "usage: $0 RECEIPTS OUT FUNCTIONAL_RUN [FIGURE_DATA [LIBRARY_RESULTS]]" >&2
+    exit 2
+fi
+
+receipt=$(realpath "$1")
+mkdir -p "$2"
+out=$(realpath "$2")
+seed=$(realpath "$3")
+figure_data=${4:-}
+libraries=${5:-}
+config=examples/designs/gemmini/experiments/compiler
+python=${MERLIN_EXPERIMENT_PYTHON:-python}
+export MERLIN_CPUS=20
+export MERLIN_CPU_POOL="$out/cpu-pool"
+
+commit=$(git --git-dir="$seed/oot.git" rev-parse 'functional^{commit}')
+for variant in team-continuation forks-continuation team; do
+    extra=()
+    if [[ $variant != team ]]; then
+        extra=(--continue-from "$seed" "$commit")
+    fi
+    "$python" -m merlin.agent study "$config/study-el3-$variant.json" \
+        --prepared-inputs "$receipt/$variant/prep.json" --out "$out/$variant" --only EL3-cca --plan "${extra[@]}"
+done
+"$python" - "$out/launch.json" "$commit" "$receipt" <<'PY'
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from merlin.common.digest import sha256_file
+
+path, seed, receipts = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+record = {
+    "merlin_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+    "codex_cli": subprocess.check_output(["codex", "--version"], text=True).strip(),
+    "cpu_affinity": sorted(os.sched_getaffinity(0)),
+    "cpu_budget": int(os.environ["MERLIN_CPUS"]),
+    "continuation_seed": seed,
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "preflight_sha256": {item.parent.name: sha256_file(item) for item in receipts.glob("*/prep.json")},
+}
+if len(record["cpu_affinity"]) != record["cpu_budget"]:
+    raise SystemExit("Run the sequence under taskset with exactly 20 CPUs")
+path.write_text(json.dumps(record, indent=2) + "\n")
+PY
+
+for variant in team-continuation forks-continuation; do
+    mkdir -p "$out/$variant"
+    "$python" -u -m merlin.agent study "$config/study-el3-$variant.json" \
+        --prepared-inputs "$receipt/$variant/prep.json" --out "$out/$variant" --only EL3-cca \
+        --continue-from "$seed" "$commit" > "$out/$variant/launch.log" 2>&1
+    status=$(jq -r '.status' "$out/$variant/EL3-cca/rep-0/stages.json")
+    [[ $status == done ]]
+done
+
+mkdir -p "$out/team"
+study_args=("$config/study-el3-team.json" --prepared-inputs "$receipt/team/prep.json" --out "$out/team" --only EL3-cca)
+"$python" -u -m merlin.agent study "${study_args[@]}" > "$out/team/launch.log" 2>&1
+frozen_status=0
+"$python" -u -m merlin.agent study "${study_args[@]}" --evaluate-frozen > "$out/team/frozen.log" 2>&1 || frozen_status=$?
+if [[ -n "$figure_data" ]]; then
+    mapfile -t coverage < <(find "$out/team/EL3-cca/rep-0/final" -name paper-coverage.json)
+    if (( ${#coverage[@]} == 1 )); then
+        fixtures=$(jq -r '.environment.MERLIN_PAPER_FIXTURES' "$receipt/team/prep.json")
+        figures=(--catalog "$fixtures/cases.json" --figure-data "$figure_data" --coverage "${coverage[0]}"
+                 --out "$out/team/paper-figures")
+        if [[ -n "$libraries" ]]; then
+            figures+=(--libraries "$libraries")
+        fi
+        "$python" -m merlin.oot paper-figures "${figures[@]}" >> "$out/team/frozen.log" 2>&1
+    fi
+fi
+exit "$frozen_status"

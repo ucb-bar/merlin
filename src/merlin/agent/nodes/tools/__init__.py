@@ -95,6 +95,7 @@ class BrokerLaunch:
     jobs: int = 2
     author_lowering: bool = False
     compiler_profile: str | None = None
+    prioritize_checks: bool = False
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
@@ -105,8 +106,9 @@ class BrokerLaunch:
             for param, path in sorted(self.bindings.get(tool.name, {}).items()):
                 command += ["--bind", f"{tool.name}.{param}={path}"]
         src = Path(importlib.import_module("merlin").__file__).resolve().parents[1]
-        # The agent's own runs (its helpers' too) take the CPU allowance behind graders.
-        env = {**cache.env(), "PYTHONPATH": str(src), **cpu.env(cpu_pool.CHECK)}
+        env = {**cache.env(), "PYTHONPATH": str(src), **cpu.env(
+            cpu_pool.AGENT if self.prioritize_checks else cpu_pool.CHECK,
+        )}
         if self.design is not None:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         if self.author_lowering:

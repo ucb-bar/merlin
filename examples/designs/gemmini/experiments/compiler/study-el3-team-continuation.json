@@ -1,0 +1,5 @@
+{
+  "extends": "study-el3-team.json",
+  "name": "gemmini-el3-team-continuation",
+  "authoring_seconds": 2400
+}

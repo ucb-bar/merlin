@@ -1,0 +1,31 @@
+{
+  "extends": "run-el3-forks.json",
+  "name": "gemmini-el3-team",
+  "codex": {
+    "helpers": 0
+  },
+  "stages": {
+    "performance": {
+      "team": true,
+      "budget": {
+        "max_rounds": 5,
+        "max_wall_s": 7800,
+        "round_timeout_s": 720
+      },
+      "focus": [
+        "Lead integration and keep the shared compiler working on connected models. Own dense matmul tiling and transfer scheduling.",
+        "Own convolution lowering, including direct and strided schedules and the associated data movement.",
+        "Own INT8 readout, shared-weight fusion and residency, including narrow and multi-result projections."
+      ]
+    },
+    "full-model": {
+      "focus": [
+        "Integrate the component optimizations into reusable decisions for connected blocks and full models. Preserve calibrated arithmetic and all live results."
+      ],
+      "budget": {
+        "max_rounds": 6,
+        "round_timeout_s": 720
+      }
+    }
+  }
+}

@@ -38,7 +38,7 @@ PREPARATION_SCHEMA = "merlin.study_preflight.v2"
 
 def declared_inputs(study):
     """Input roles from a study's preparation section, independent of its target."""
-    roles = json.loads(study.read_text()).get("preparation")
+    roles = read_settings(study).get("preparation")
     if roles is None:
         return None
     if not isinstance(roles, dict) or set(roles) != {"development", "qualification", "files"}:
@@ -120,7 +120,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
             if len(configs) == 1 else
             {"run_configs": {config.name: {"sha256": settings_digest(config), "prompts": _prompt_digests(config)}
                              for config in configs}})
-    return {"schema": PREPARATION_SCHEMA, "study_sha256": sha256_file(study), **pins,
+    return {"schema": PREPARATION_SCHEMA, "study_sha256": settings_digest(study), **pins,
             "bundle_sha256s": bundle_digests, "phase_input_sha256s": phase_inputs, "file_sha256s": files,
             "environment": environment, "distinct_development_and_held_out_captures": distinct,
             "doctor_exit": doctor_exit, "disk": {"free_bytes": free_bytes, "minimum_bytes": minimum},
@@ -248,7 +248,7 @@ def check_study_inputs(study, requested, fact_path, qualification_source, doctor
     _check_timing_baseline(requested)
     readiness = {
         "schema": "merlin.study_preflight.v1",
-        "study_sha256": sha256_file(study),
+        "study_sha256": settings_digest(study),
         "run_config_sha256": settings_digest(run_config),
         "prompt_sha256s": _prompt_digests(run_config),
         "facts_sha256": sha256_file(fact_path / "facts.json"),
@@ -358,7 +358,7 @@ def _prepared_environment(study, receipt):
     ):
         raise ValueError("expected a passing compiler preflight")
     run_config = load_study(study).run_config
-    if record["study_sha256"] != sha256_file(study) or record["run_config_sha256"] != settings_digest(run_config):
+    if record["study_sha256"] != settings_digest(study) or record["run_config_sha256"] != settings_digest(run_config):
         raise ValueError("study or run configuration changed after preparation")
     if record["bundle_sha256s"].keys() != set(BUNDLE_VARIABLES):
         raise ValueError("expected development and qualification bundles")

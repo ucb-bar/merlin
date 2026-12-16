@@ -23,6 +23,7 @@ arm, added to its brief), ``grader`` (``background``, ``lanes``, ``ahead``, ``sn
 default ``{"max_rounds": 2}``; ``false``: no repair), ``integration`` (default true when ``arms > 1``: a short run of at most 2 rounds;
 an object instead overrides the integration run's budget) and ``goal`` (a sentence for the brief).
 ``assign_cases`` partitions incumbent timing cases across workers with distinct focus.
+``team`` gives those workers separate measures and checks integrations during authoring.
 
 A stage's gating tiers must include every earlier stage's gating tiers: what an earlier stage
 achieved becomes a regression gate. A tier marked ``"exclusive"`` (an FPGA) may only be a
@@ -102,12 +103,13 @@ STAGES_FILE = "stages.json"
 # A stage that reached one of these is not run again.
 FINISHED = ("done", "fallback", "failed")
 FIELDS = ("name", "tiers", "objective", "confirm", "arms", "generations", "focus", "grader", "experiment", "budget",
-          "repair", "integration", "goal", "assign_cases", "case_tiers", "guides")  # fmt: skip
+          "repair", "integration", "goal", "assign_cases", "case_tiers", "guides", "team")  # fmt: skip
 GRADER_FIELDS = ("background", "lanes", "ahead", "snapshot")
 EXPERIMENT_FIELDS = ("level", "with", "without", "feedback", "feedback_level")
 DEFAULT_REPAIR = {"max_rounds": 2}
 MAX_REGRESSED = 12
 MAX_PROGRAMS = 12
+TEAM_CPU_RESERVE = 4
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,8 @@ class Stage:
     assign_cases: bool = False
     case_tiers: tuple[tuple[str, ...], ...] = ()
     guides: tuple[tuple[str, ...], ...] = ()
+    # Arm zero leads, the remaining arms own distinct performance measures. Integrate during authoring.
+    team: bool = False
 
 
 @dataclass(frozen=True)
@@ -222,6 +226,9 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
     named = [name for row in case_tiers for name in row]
     if len(set(named)) != len(named) or set(named) - {t.name for t in base.tiers if t.measure and t.name in tiers}:
         raise ConfigError(f"{where}: case_tiers must name distinct measure tiers in this stage")
+    team = data.get("team", False)
+    if type(team) is not bool or (team and (not case_tiers or any(not row for row in case_tiers))):
+        raise ConfigError(f"{where}: team needs a nonempty measure assignment for the lead and each specialist")
     guides = data.get("guides", [])
     if not isinstance(guides, list) or (guides and len(guides) != arms):
         raise ConfigError(f"{where}: guides needs one list of IDs per arm")
@@ -242,18 +249,22 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
             raise ConfigError(f"{where}: {key} must be an object with fields among {', '.join(allowed)}")
         overrides[key] = dict(value)
     repair = data.get("repair", DEFAULT_REPAIR)
-    integration = data.get("integration", arms > 1)
+    integration = data.get("integration", arms > 1 and not team)
     for key, value in (("repair", repair), ("integration", integration)):
         if not isinstance(value, (bool, dict)) or (isinstance(value, dict) and set(value) - set(Budget.__dataclass_fields__)):
             raise ConfigError(f"{where}: {key} must be true, false or an object of budget fields")
     if integration is not False and arms == 1:
         raise ConfigError(f"{where}: integration combines the arms of a generation; it needs arms > 1")
+    if team and (integration is not False or confirm or repair is not False):
+        raise ConfigError(f"{where}: team integrates through its own grading gates; disable integration and repair, and omit confirm")
     try:
         objective = _objective(data.get("objective"))
     except ConfigError as exc:
         raise ConfigError(f"{where}: {exc}") from None
     if assign_cases and objective is None:
         raise ConfigError(f"{where}: assign_cases needs a performance objective")
+    if team and objective is not None and set(named) != {objective.tier, *objective.minimums}:
+        raise ConfigError(f"{where}: team assignments must cover the objective and all required measures")
     return Stage(
         name=name, tiers=tiers, objective=objective, confirm=confirm, arms=arms, generations=generations,
         focus=tuple(focus), grader=overrides["grader"], experiment=overrides["experiment"],
@@ -264,6 +275,7 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         assign_cases=assign_cases,
         case_tiers=case_tiers,
         guides=guide_ids,
+        team=team,
     )  # fmt: skip
 
 
@@ -558,10 +570,12 @@ class StageDriver:
     generation's arms).
     """
 
-    def __init__(self, plan: Plan, *, architect=None, parallel: int | None = None, extra_deny=()):
+    def __init__(self, plan: Plan, *, architect=None, parallel: int | None = None, extra_deny=(),
+                 continuation=False):
         self.plan, self.architect, self.parallel = plan, architect or Architect, parallel
         self.top = plan.run_dir
         self.extra_deny = tuple(extra_deny)
+        self.continuation = continuation
         self.history = self.top / "oot.git"
         self.path = self.top / STAGES_FILE
         self.record: dict[str, Any] = {}
@@ -615,6 +629,10 @@ class StageDriver:
                 raise RunError(f"the config's stages ({', '.join(names)}) differ from the run's ({', '.join(recorded)})")
             if self.record.get("config_sha256") not in (None, digest):
                 raise RunError("the staged run configuration changed; resume with the original config")
+            seed = self.plan.base.seed
+            requested = {"source": str(seed.source), "ref": seed.ref} if seed else None
+            if "requested_seed" in self.record and self.record["requested_seed"] != requested:
+                raise RunError("the continuation seed changed; use the original commit")
             return
         if resume and only is None:
             raise RunError(f"nothing to resume in {self.top}")
@@ -622,6 +640,8 @@ class StageDriver:
         base = self.plan.base
         self.record = {"name": base.name, "config": str(base.source) if base.source else None,
                        "config_sha256": digest,
+                       "continuation": self.continuation,
+                       "requested_seed": {"source": str(base.seed.source), "ref": base.seed.ref} if base.seed else None,
                        "run_dir": str(self.top), "status": "running",
                        "stages": [{"name": s.name, "status": "pending", "plan": self._described(s)}
                                   for s in self.plan.stages]}  # fmt: skip
@@ -642,6 +662,8 @@ class StageDriver:
             details["case_tiers"] = stage.case_tiers
         if stage.guides:
             details["guides"] = stage.guides
+        if stage.team:
+            details["team"] = True
         return details
 
     def _stages(self, only: str | None) -> str:
@@ -745,6 +767,7 @@ class StageDriver:
 
     def _stage(self, stage: Stage, st: dict, seed: Candidate | None) -> str:
         st.update(status="running")
+        st.setdefault("started_at", time.time())
         st.setdefault("seed", seed.to_dict() if seed else None)
         st.setdefault("gates", self.plan.gates(stage))
         st.setdefault("regression_gates", self.plan.regression_gates(stage))
@@ -752,7 +775,9 @@ class StageDriver:
         base = self.plan.base
         seed_number = base.eval_seed if base.compiler_profile else None
         st.setdefault("select_seed", seed_number if seed_number is not None else _select_seed(base.name, stage.name))
-        if seed is not None:
+        if stage.team and seed is None:
+            raise RunError(f"stage {stage.name!r} needs a functional compiler from an earlier stage or a pinned seed")
+        if seed is not None and not stage.team:
             if _baseline_receipts(self.plan, stage) is not None:
                 self._baseline(stage, seed)
             self._grades(stage, st, [seed.relabel("seed")])  # the brief's incumbent scores; selection reuses it
@@ -765,12 +790,17 @@ class StageDriver:
                 generations.append({"index": g, "seed": current.to_dict() if current else None})
             gen = generations[g]
             if "result" not in gen:
-                status = self._generation(stage, st, gen, current)
+                if stage.team:
+                    from merlin.agent.team import run_generation
+
+                    status = run_generation(self, stage, st, gen, current)
+                else:
+                    status = self._generation(stage, st, gen, current)
                 self._save()
                 if status == "interrupted":
                     st["status"] = "interrupted"
                     return status
-            current = Candidate.from_dict(gen["result"]) or current
+            current = Candidate.from_dict((gen.get("team") or {}).get("incumbent") or gen["result"]) or current
         winner = next((Candidate.from_dict(gen["result"]) for gen in reversed(generations) if gen.get("result")), None)
         status = self._finish(stage, st, seed, winner)
         if status == "interrupted":
@@ -863,6 +893,8 @@ class StageDriver:
 
             dense = json.loads(inputs["panel"].read_text())["selected_cases"]
             cases = [row["case"] for row in assignment if row["case"] in dense]
+            if stage.team and any("dense" in self.plan.tier(name).argv for name in stage.case_tiers[arm]):
+                cases = cases or list(dense)
             timing = {}
             if stage.case_tiers and "timing" in inputs:
                 record = json.loads(inputs["timing"].read_text())
@@ -975,6 +1007,8 @@ class StageDriver:
             if lost:
                 st["fallbacks"][-1]["failed_gates"] = lost
                 final = None
+            elif stage.team:
+                st["fallbacks"][-1]["performance_qualified"] = False
         if final is None:
             st.update(status="failed", incumbent=None, outcome=None)
             log.error("stage %s failed: no eligible version to promote", stage.name)
@@ -987,6 +1021,7 @@ class StageDriver:
         st.update(status="done" if outcome in ("winner", "repair") else "fallback", incumbent=final.to_dict(),
                   tag=stage.name, commit=commit, score=metric(grade, stage.objective) if grade else None,
                   measured=measured)  # fmt: skip
+        st.setdefault("promoted_at", time.time())
         self.record["incumbent"] = final.to_dict()
         log.info("stage %s: %s (%s), tagged %s at %s", stage.name, st["status"], outcome, stage.name, commit[:12])
         return st["status"]
@@ -1122,7 +1157,11 @@ class StageDriver:
             versions.extract(Path(candidate.source) / "oot.git", candidate.commit, tree)
             log.info("grading %s (%s)", candidate.label, candidate.commit[:12])
             (out / candidate.commit[:12]).mkdir(parents=True, exist_ok=True)
-            return ladder.grade(tree, 0, out / candidate.commit[:12])
+            from merlin.agent.nodes.steps.background import Grades
+
+            run_dir = out / candidate.commit[:12]
+            with Grades(ladder, run_dir) as grades:
+                return grades.now(ladder, tree, 0)
         finally:
             shutil.rmtree(tree, ignore_errors=True)
 
@@ -1168,7 +1207,8 @@ class StageDriver:
                 complete: bool = False, held_out: bool = False) -> Ladder:
         """A ladder of ``tiers`` with the environment the architect gives tiers, for versions outside any run."""
         base = self.plan.base
-        ladder = ladder_from_tiers(tiers, complete=complete, parallel_measures=base.grading.parallel_measures)
+        ladder = ladder_from_tiers(tiers, complete=complete,
+                                   parallel_measures=1 if stage.team and not held_out else base.grading.parallel_measures)
         config = dataclasses.replace(base, run_dir=self.top, workspace=directory / "trees")
         deny = hidden_paths(config, self.extra_deny)
         env = {**cpu.env(cpu_pool.GRADE), "MERLIN_LOOP_DENY": os.pathsep.join(str(p) for p in deny),
@@ -1190,6 +1230,8 @@ class StageDriver:
             env["MERLIN_NATIVE_TARGET"] = base.native_target
         for grader in (*ladder.graders, *ladder.measure, *ladder.advisory):
             grader.env.update(env)
+            if stage.team and not held_out:
+                grader.env[cpu_pool.BACKGROUND_RESERVE_ENV] = str(TEAM_CPU_RESERVE)
             if grader.tier.final:  # a held-out tier: the run's evaluation seed, as the architect's final grade
                 grader.env["MERLIN_FINAL"] = "1"
                 if base.eval_seed is not None:
@@ -1304,8 +1346,11 @@ class StageDriver:
             position = prompts.render("turns/stage/integration", generation=generation + 1,
                                       generations=stage.generations, losers=listed)  # fmt: skip
         else:
-            position = prompts.render("turns/stage/arm", generation=generation + 1, generations=stage.generations,
-                                      arm=arm + 1, arms=stage.arms)  # fmt: skip
+            if stage.team:
+                position = prompts.text("turns/stage/team-lead" if arm == 0 else "turns/stage/team-specialist")
+            else:
+                position = prompts.render("turns/stage/arm", generation=generation + 1, generations=stage.generations,
+                                          arm=arm + 1, arms=stage.arms)  # fmt: skip
             if stage.focus:
                 position += "\n\n" + prompts.render("turns/stage/focus", focus=stage.focus[arm])
             if assignment and _at_least(level, "performance"):
@@ -1479,6 +1524,10 @@ def describe(record: Mapping[str, Any]) -> list[str]:
             integration = gen.get("integration") or {}
             if "kept" in integration:
                 parts.append(f"integration {'kept' if integration['kept'] else 'discarded'}")
+            if team := gen.get("team"):
+                proposals = team.get("proposals", {}).values()
+                queued = sum(row["status"] == "queued" for row in proposals)
+                parts.append(f"team {team.get('accepted', 0)} accepted, {queued} pending")
         confirm = st.get("confirm") or {}
         if confirm:
             last = list(confirm.values())[-1]

@@ -73,7 +73,7 @@ from merlin.agent.nodes.tools import (
 from merlin.agent.prices import cost
 from merlin.agent.state import STATE_FILE, RoundRecord, RunState
 from merlin.agent.subagents import ROLES, Session
-from merlin.common import cache, disk
+from merlin.common import cache, cpu_pool, disk
 from merlin.common import experiment as experiment_record
 from merlin.common.digest import sha256_file
 from merlin.oot.repository import layout, provenance, scaffold, versions
@@ -305,6 +305,8 @@ class Architect:
                    *getattr(self.grader, "advisory", ()))  # fmt: skip
         for tier in in_loop:
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
+            if config.grading_cpu_reserve:
+                tier.env[cpu_pool.BACKGROUND_RESERVE_ENV] = str(config.grading_cpu_reserve)
             if config.grading_deadline is not None:
                 tier.deadline = config.grading_deadline
             if config.compiler_profile and config.eval_seed is not None:
@@ -502,7 +504,8 @@ class Architect:
             subagent = ROLES[role]
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
                                   design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs,
-                                  author_lowering=author_lowering, compiler_profile=cfg.compiler_profile)
+                                  author_lowering=author_lowering, compiler_profile=cfg.compiler_profile,
+                                  prioritize_checks=cfg.prioritize_checks)
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
@@ -559,7 +562,7 @@ class Architect:
         schedule = self.config.grading
         with _sigterm_raises(), Grades(self.grader, self.run_dir, background=schedule.background,
                                        lanes=schedule.lanes) as grades:  # fmt: skip
-            if state.seed is not None and "verdict" not in state.seed:
+            if self.config.grade_seed and state.seed is not None and "verdict" not in state.seed:
                 self._grade_seed(state, grades)
             sessions = self._sessions(state)
             log.info("%s: loop %s, %s, roles %s, %s grading", self.config.name, self.loop.name, self.grant.id,

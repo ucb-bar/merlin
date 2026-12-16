@@ -57,6 +57,7 @@ import statistics
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,7 +65,7 @@ from xml.sax.saxutils import escape
 
 from merlin.agent.architect import Architect, RunError, resolve_grant, tool_input_problems
 from merlin.agent.codex.events import Usage
-from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, ConfigError, Experiment, RunConfig, load_config
+from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, ConfigError, Experiment, RunConfig, Seed, load_config, read_settings
 from merlin.agent.nodes.steps.decide import StopReason
 from merlin.agent.nodes.steps.grade import Verdict
 from merlin.agent.nodes.tools import unavailable
@@ -161,10 +162,7 @@ def default_study_dir(path: Path, name: str, *, design: str | None = None, lates
 def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> Study:
     """Read a study file. ``out`` overrides the file's ``"out"``; without either, :func:`default_study_dir`."""
     path = path.resolve()
-    try:
-        raw = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    raw = read_settings(path)
     name = str(raw.get("name") or path.stem)
     arms = tuple(
         Experiment(
@@ -306,7 +304,7 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
 
 def run_study(
     study: Study, *, only: str | None = None, repeat: int | None = None, architect=Architect,
-    parallel: int | None = None
+    parallel: int | None = None, continuation: Seed | None = None,
 ) -> list[dict[str, Any]]:
     """Run what is new, resume what was interrupted, up to ``parallel`` (default ``study.parallel``) at once.
 
@@ -329,7 +327,7 @@ def run_study(
     # A study in out/experiments/<design>/<name>/runs/ records itself there. Its arms compress their own
     # logs; the study never does, since another process may be running other arms of it (--only).
     with experiment_record.recording(study.out, study.path) as outcome:
-        failed = run(study, runs, todo, architect, width)
+        failed = run(study, runs, todo, architect, width, continuation)
         for planned, why in failed:
             log.error("run %s rep %d failed: %s", planned.grant, planned.repeat, why)
         if failed:
@@ -346,21 +344,21 @@ def _others(runs: list[PlannedRun], planned: PlannedRun) -> list[Path]:
     return [r.run_dir for r in runs if r.run_dir != planned.run_dir]
 
 
-def _in_turn(study, runs, todo, architect, width) -> list[tuple[PlannedRun, str]]:
+def _in_turn(study, runs, todo, architect, width, continuation=None) -> list[tuple[PlannedRun, str]]:
     failed = []
     for planned, status in todo:
         try:
-            _arm(study, planned, status == "resume", _others(runs, planned), architect)
+            _arm(study, planned, status == "resume", _others(runs, planned), architect, continuation)
         except Exception as exc:  # noqa: BLE001 - one run's failure must not stop the others
             failed.append((planned, f"{type(exc).__name__}: {exc}"))
     return failed
 
 
-def _in_processes(study, runs, todo, architect, width) -> list[tuple[PlannedRun, str]]:
+def _in_processes(study, runs, todo, architect, width, continuation=None) -> list[tuple[PlannedRun, str]]:
     """Up to ``width`` runs at once, each in a spawned process, started in plan order."""
     jobs = [
         Job(f"{planned.grant} rep {planned.repeat}", planned.run_dir, status,
-            _arm, (study, planned, status == "resume", _others(runs, planned), architect))
+            _arm, (study, planned, status == "resume", _others(runs, planned), architect, continuation))
         for planned, status in todo
     ]  # fmt: skip
     by_dir = {planned.run_dir: planned for planned, _ in todo}
@@ -382,7 +380,7 @@ class Job:
     args: tuple = ()
 
 
-def in_processes(jobs: list[Job], width: int) -> list[tuple[Job, str]]:
+def in_processes(jobs: list[Job], width: int, *, progress: Callable[[], None] | None = None) -> list[tuple[Job, str]]:
     """Up to ``width`` jobs at once, each in a spawned process, started in order; returns the failed ones.
 
     Each process's stdout, stderr and log go to ``<run dir>/console.txt``. A job that fails is reported
@@ -399,7 +397,9 @@ def in_processes(jobs: list[Job], width: int) -> list[tuple[Job, str]]:
                 proc.start()
                 live[proc.sentinel] = (proc, job, time.monotonic())
                 log.info("started %s (%s); console: %s", job.name, job.status, job.run_dir / CONSOLE)
-            for sentinel in multiprocessing.connection.wait(list(live)):
+            if progress is not None:
+                progress()
+            for sentinel in multiprocessing.connection.wait(list(live), timeout=1 if progress is not None else None):
                 proc, job, started = live.pop(sentinel)
                 proc.join()
                 took = f"{(time.monotonic() - started) / 60:.1f} min"
@@ -432,13 +432,12 @@ def _in_console(run_dir: Path, target, args: tuple) -> None:
     target(*args)
 
 
-def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], architect) -> None:
+def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], architect,
+         continuation: Seed | None = None) -> None:
     """One run of a study, in its own process (:func:`in_processes`)."""
     config = arm_config(study, planned.experiment, planned.run_dir)
     if planned.full_stages:
-        from merlin.agent import stages
-
-        driver = stages.StageDriver(stages.load(config.source, config), architect=architect, extra_deny=others)
+        driver = _stage_driver(config, others, architect=architect, continuation=continuation)
         if driver.run(resume=resume, defer_final=study.defer_final,
                       authoring_seconds=study.authoring_seconds,
                       grading_drain_seconds=study.grading_drain_seconds) == "interrupted" or driver.record.get("final_error"):
@@ -466,12 +465,26 @@ def evaluate_frozen(study: Study, runs: list[PlannedRun], *, only=None, repeat=N
 
 
 def _frozen_arm(study: Study, planned: PlannedRun, others: list[Path]) -> None:
-    from merlin.agent import stages
-
     config = arm_config(study, planned.experiment, planned.run_dir)
-    driver = stages.StageDriver(stages.load(config.source, config), extra_deny=others)
+    record = _read(planned.run_dir / "stages.json")
+    seed = record.get("requested_seed") if record.get("continuation") else None
+    continuation = Seed(Path(seed["source"]), seed["ref"]) if seed else None
+    driver = _stage_driver(config, others, continuation=continuation)
     if not driver.evaluate_frozen():
         raise RunError("frozen evaluation is incomplete")
+
+
+def _stage_driver(config, others, *, architect=Architect, continuation=None):
+    from merlin.agent import stages
+
+    plan = stages.load(config.source, config)
+    if continuation is not None:
+        performance = next((stage for stage in plan.stages if stage.name == "performance"), None)
+        if performance is None:
+            raise RunError("a continuation requires a performance stage")
+        plan = dataclasses.replace(plan, base=dataclasses.replace(config, seed=continuation), stages=(performance,))
+        others = [*others, continuation.source]
+    return stages.StageDriver(plan, architect=architect, extra_deny=others, continuation=continuation is not None)
 
 
 def _stopped(run_dir: Path) -> str:
@@ -518,6 +531,26 @@ def _staged_state(run: PlannedRun) -> tuple[RunState, dict]:
             state.rounds.append(dataclasses.replace(round_record, index=len(state.rounds)))
     return state, record
 
+
+def _coordination(record: dict, state: RunState) -> dict | None:
+    stage = next((item for item in record["stages"] if item["name"] == "performance"), None)
+    if stage is None:
+        return None
+    cohorts = [gen["team"] for gen in stage.get("generations", ()) if "team" in gen]
+    first = next((team["first_verified_improvement_seconds"] for team in cohorts
+                  if "first_verified_improvement_seconds" in team), None)
+    if not cohorts and stage.get("outcome") == "winner" and stage.get("seed") and stage.get("incumbent"):
+        if stage["seed"]["commit"] != stage["incumbent"]["commit"] and stage.get("promoted_at") and stage.get("started_at"):
+            first = stage["promoted_at"] - stage["started_at"]
+    queues = [r.queued_s for r in state.rounds if r.queued_s is not None]
+    return {
+        "time_to_first_verified_improvement_s": first,
+        "median_round_grade_queue_s": statistics.median(queues) if queues else None,
+        "integrations_accepted": sum(team.get("accepted", 0) for team in cohorts),
+        "unretained_integration_grade_seconds": sum(team.get("unretained_grade_seconds", 0) for team in cohorts),
+        "performance_snapshot": stage.get("commit"),
+    }
+
 def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
     """Aggregate the finished runs into results.json, results.md, results.csv and progress.svg."""
     finished, staged = [], {}
@@ -543,6 +576,8 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
                 report["stages"] = [{k: stage[k] for k in ("name", "status", "commit", "score", "measured") if k in stage}
                                     for stage in record["stages"]]
                 report["selected_commit"] = (record.get("incumbent") or {}).get("commit")
+                if coordination := _coordination(record, state):
+                    report["coordination"] = coordination
                 if cutoff := record.get("cutoff"):
                     report["cutoff"] = cutoff
                 settings = arm_config(study, run.experiment, run.run_dir).codex

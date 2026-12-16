@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 MAX_FAILURES = 12
 DETAIL_CAP = 1200
 NOTICE = "notice.md"
+TEAM_FEEDBACK = "team-feedback.md"
 MAX_CYCLE_COLUMNS = 3
 MAX_PROGRAMS = 8
 MAX_PROFILE_PROGRAMS = 6
@@ -85,7 +86,7 @@ def _at_least(level: str, floor: str) -> bool:
 def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failures: bool = False) -> str | None:
     """The feedback brief from the recorded rounds (or the seed's grade before round 0)."""
     if not state.rounds:
-        return seed_brief(state.seed, level, group_failures=group_failures) if state.seed else None
+        return seed_brief(state.seed, level, group_failures=group_failures) if (state.seed or {}).get("verdict") else None
     names = _at_least(level, "checks")
     graded = [r for r in state.rounds if not r.pending]
     columns = _cycle_columns(graded) if _at_least(level, "performance") else []
@@ -566,6 +567,9 @@ class Brief:
                        group_failures=ctx.config.grading.group_failures)]
         parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
         parts.append(ctx.config.stage_brief)
+        feedback = ctx.run_dir / TEAM_FEEDBACK
+        if ctx.config.prioritize_checks and feedback.is_file():
+            parts.append("## Team integration\n\n" + feedback.read_text().strip())
         if "unused-tools" in ctx.config.experiment.feedback:
             parts.append(unused_tools(ctx.state, ctx.merlin_tools))
         parts.append(take_notice(ctx.run_dir, ctx.round_dir))

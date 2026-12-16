@@ -1,0 +1,5 @@
+{
+  "extends": "study-development-el3.json",
+  "name": "gemmini-el3-team",
+  "run": "run-el3-team.json"
+}

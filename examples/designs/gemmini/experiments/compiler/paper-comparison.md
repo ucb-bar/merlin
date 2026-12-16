@@ -45,6 +45,10 @@ EL1 and EL2 use the same single-author loop and receive the same evaluator feedb
 
 Use [study-development-el3.json](study-development-el3.json). It gives one fresh run the EL3 harness, plus RTL facts and public fusion, dispatch and residency witnesses. The author writes the target lowering and its own scheduling policy. The tool grant is `EL3-cca` in both plans. The development study adds tools through its [run configuration](run-development-el3.json).
 
+Use [study-el3-team.json](study-el3-team.json) for rolling integration. Its persistent performance lead owns dense scheduling and shared compiler contracts. Two independent authors handle convolution and shared projection/readout. Every arm starts from the accepted functional compiler and receives its public witness cases. Focused replays receive priority and leave four CPU slots available under the common allowance. A separate worker tests proposed integrations against the broader panel while authors continue. The team record includes the source commits, witness IDs, grade times, and accepted changes. If edits overlap at a file, they need a follow-up authored change before integration.
+
+For a short comparison, prepare [study-el3-forks-continuation.json](study-el3-forks-continuation.json) and [study-el3-team-continuation.json](study-el3-team-continuation.json) with the same inputs, then run each with `--continue-from "$FUNCTIONAL_RUN" functional`. The receipt records the resolved seed commit. Run sequentially with the same 20 CPUs and Codex version. The only stage in each continuation is performance. The four-hour team study starts from the generated scaffold and runs its own functional stage.
+
 From the repository root, export public tests from the visible development bundle and prepare a receipt with the named inputs in the study's `preparation` section. The other inputs are the captures, fact files, and timing panels described by the [grader](grader/README.md).
 
 ```sh

@@ -59,6 +59,7 @@ AGENT, GRADE, PREPARE, CHECK = 0, 1, 2, 3
 NAMES = {"agent": AGENT, "grade": GRADE, "prepare": PREPARE, "check": CHECK}
 CPUS_ENV, POOL_ENV, PRIORITY_ENV, HELD_ENV = "MERLIN_CPUS", "MERLIN_CPU_POOL", "MERLIN_CPU_PRIORITY", "MERLIN_CPU_HELD"
 PRIORITY_FILE_ENV = "MERLIN_CPU_PRIORITY_FILE"
+BACKGROUND_RESERVE_ENV = "MERLIN_CPU_BACKGROUND_RESERVE"
 #: How often a waiter re-checks for slots other processes freed: at the front of the queue, and deeper in it.
 POLL_S, DEEP_POLL_S = 0.05, 0.25
 
@@ -289,13 +290,23 @@ def slot(cpus: int = 1, *, priority: int | None = None, label: str = "",
         yield
         return
     cpus, level = max(1, min(int(cpus), gate.size)), _priority() if priority is None else priority
-    fds = gate.acquire(cpus, level, _note(level, label), timeout)
-    token = _HELD.set(cpus)
+    reserve = int(os.environ.get(BACKGROUND_RESERVE_ENV, 0)) if level != AGENT else 0
+    # Broad grades take a shared cap first, leaving slots available to interactive checks.
+    background = _gate("background-cpus", size=max(1, gate.size - reserve)) if reserve > 0 and gate.size > 1 else None
+    if background is not None:
+        cpus = min(cpus, background.size)
+        background_fds = background.acquire(cpus, level, _note(level, label), timeout)
     try:
-        yield
+        fds = gate.acquire(cpus, level, _note(level, label), timeout)
+        token = _HELD.set(cpus)
+        try:
+            yield
+        finally:
+            _HELD.reset(token)
+            gate.release(fds)
     finally:
-        _HELD.reset(token)
-        gate.release(fds)
+        if background is not None:
+            background.release(background_fds)
 
 
 @contextmanager

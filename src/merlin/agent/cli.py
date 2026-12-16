@@ -189,8 +189,23 @@ def _run_study(args: argparse.Namespace) -> int:
                 and (args.repeat is None or run.repeat == args.repeat)]
     if args.only and not selected:
         raise RunError(f"no arm has grant {args.only}; see --plan")
+    continuation = None
+    if args.continue_from:
+        from merlin.agent.config import Seed
+        from merlin.oot.repository import versions
+
+        if not study.full_stages or not study.defer_final or study.authoring_seconds is None:
+            raise ConfigError("a performance continuation needs a timed staged study with deferred final grades")
+        root = args.continue_from[0].resolve(strict=True)
+        history = root / "oot.git"
+        if not history.is_dir():
+            raise ConfigError("the continuation source must be a staged run with oot.git")
+        commit = versions.head(history, f"{args.continue_from[1]}^{{commit}}")
+        continuation = Seed(root, commit)
     if args.plan:
         scope = " (all stages)" if study.full_stages else ""
+        if continuation is not None:
+            scope = f" (performance from {continuation.ref})"
         print(f"{study.name}: {len(selected)} runs in {study.out}, {args.parallel or study.parallel} at once{scope}")
         for run in selected:
             print(f"  {run.status:<6} {run.grant:<28} rep {run.repeat}  {run.run_dir}")
@@ -210,7 +225,7 @@ def _run_study(args: argparse.Namespace) -> int:
         failures = evaluate_frozen(study, runs, only=args.only, repeat=args.repeat, parallel=args.parallel)
         write_results(study, runs)
         return 3 if failures else 0
-    run_study(study, only=args.only, repeat=args.repeat, parallel=args.parallel)
+    run_study(study, only=args.only, repeat=args.repeat, parallel=args.parallel, continuation=continuation)
     print((study.out / "results.md").read_text())
     return 0 if all(run.status == "done" for run in selected) else 3
 
@@ -368,6 +383,8 @@ def register(commands) -> None:
     study = commands.add_parser("study", help="run every arm of a study, resuming where it stopped")
     study.add_argument("study", type=Path)
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
+    study.add_argument("--continue-from", nargs=2, metavar=("RUN", "REF"),
+                       help="run only the performance stage from a pinned functional compiler")
     study.add_argument("--prepared-inputs", type=Path, help="use the pinned environment from a passing prep.json")
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--evaluate-frozen", action="store_true", help="evaluate promoted tags after authoring has stopped")

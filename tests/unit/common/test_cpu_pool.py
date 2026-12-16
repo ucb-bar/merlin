@@ -77,6 +77,19 @@ def test_processes_together_never_hold_more_than_the_capacity(tmp_path, monkeypa
     assert cpu_pool.status()["held_cpus"] == 0 and cpu_pool.status()["queued"] == 0
 
 
+def test_background_work_leaves_reserved_cpu_for_an_interactive_check(monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "3")
+    monkeypatch.setenv(cpu_pool.BACKGROUND_RESERVE_ENV, "1")
+    code = "with cpu_pool.slot(3):\n    print(cpu_pool.held(), flush=True)\n    sys.stdin.readline()\n"
+    grader = _spawn(code, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert grader.stdout.readline().strip() == "2"
+        with cpu_pool.slot(priority=cpu_pool.AGENT, timeout=1):
+            assert cpu_pool.status()["held_cpus"] == 3
+    finally:
+        grader.communicate("done\n", timeout=5)
+
+
 def test_waiters_in_other_processes_are_served_by_priority_then_arrival(tmp_path, monkeypatch):
     monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
     log = tmp_path / "order"

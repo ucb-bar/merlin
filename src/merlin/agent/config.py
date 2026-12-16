@@ -294,6 +294,12 @@ class RunConfig:
     optimization_guides: tuple[str, ...] = ()
     # Stage selection already graded this original seed under the stage's common evaluation seed.
     seed_grade: tuple[str, int, Path] | None = None
+    # Team members can start from a known functional snapshot while its broader timing is running.
+    grade_seed: bool = True
+    # Interactive public replays in team stages share the CPU pool with broader grades.
+    prioritize_checks: bool = False
+    # This stage's authoring rounds leave CPU headroom for interactive checks.
+    grading_cpu_reserve: int = 0
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""

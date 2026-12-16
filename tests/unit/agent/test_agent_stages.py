@@ -102,6 +102,80 @@ def test_assignments_are_disjoint_and_prioritize_missing_and_regressed_cases():
     assert assignments[0][1]["busy_resource"] == "mesh"
 
 
+class TeamAuthor:
+    """Write small compiler changes, then let the real architect grade and checkpoint them."""
+
+    def __init__(self, config, extra_deny=()):
+        self.config, self.extra_deny = config, extra_deny
+
+    def run(self, resume=False):
+        config = self.config
+
+        class Author(ScriptedRunner):
+            def run_turn(self, request):
+                index = len(self.requests)
+                if config.run_dir.parts[-3] == "functional":
+                    (self.workspace / "kernel.py").write_text(RIGHT)
+                elif config.run_dir.name == "arm-0":
+                    (self.workspace / "kernel.py").write_text(scored(1.2))
+                else:
+                    (self.workspace / "residency.txt").write_text("1.3\n" if not index else "1.4\n")
+                    if index:
+                        (self.workspace / "kernel.py").write_text(WRONG)
+                return super().run_turn(request)
+
+        completed = (None, TurnStatus.COMPLETED, report())
+        runner = Author(config.workspace, [completed, completed])
+        return Architect(config, runners={"author": runner}, extra_deny=self.extra_deny).run(resume=resume)
+
+
+def test_team_integrates_complementary_graded_snapshots(tmp_path):
+    team_stage = PERFORMANCE | {
+        "tiers": [*PERFORMANCE["tiers"], "estimate"], "arms": 2, "assign_cases": True,
+        "case_tiers": [["perf"], ["estimate"]], "focus": ["dense", "residency"],
+        "objective": PERF | {"minimums": {"estimate": 1.0}},
+        "repair": False, "team": True,
+    }
+    path = write_config(tmp_path, [FUNCTIONAL, team_stage])
+    (tmp_path / "graders" / "mark.py").write_text(MARK.replace(
+        'metrics = {"estimate_s": 12.5, "layers": 7} if name == "estimate" else {}',
+        'from pathlib import Path\n'
+        'candidate = Path(os.environ["MERLIN_LOOP_WORKSPACE"]) / "residency.txt"\n'
+        'metrics = {"speedup": float(candidate.read_text()) if candidate.exists() else 1.0} '
+        'if name == "estimate" else {}',
+    ))
+    p = stages.load(path, load_config(path, run_dir=tmp_path / "run"))
+    d = stages.StageDriver(p, architect=TeamAuthor)
+    assert d.run() == "done"
+    team = record(p)["stages"][1]["generations"][0]["team"]
+    assert team["accepted"] == 2
+    assert sorted(team["best_speedups"].values()) == [1.2, 1.3]
+    assert tree(p, "performance") == scored(1.2)
+    assert tree(p, "performance", "residency.txt") == "1.3\n"
+    specialist = RunState.load(p.run_dir / "stages/performance/gen-0/arm-1")
+    assert not specialist.rounds[1].verdict_obj.passed
+    assert all(p["round"] == 0 for p in team["proposals"].values() if p["status"] == "accepted")
+
+
+def test_continuation_pins_the_functional_commit_and_runs_only_performance(tmp_path):
+    from dataclasses import replace
+
+    from merlin.agent.study import _stage_driver
+
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT, RIGHT],
+                      "performance/gen-0/arm-0": [scored(1.2), scored(1.4)]})
+    assert driver(p).run(only="functional") == "done"
+    commit = record(p)["stages"][0]["commit"]
+    run_dir = tmp_path / "continuation"
+    config = replace(p.base, run_dir=run_dir, workspace=run_dir / "workspace", eval_seed=11)
+    d = _stage_driver(config, (), architect=Scripted, continuation=stages.Seed(p.run_dir, commit))
+    assert d.run(defer_final=True, authoring_seconds=30, grading_drain_seconds=5) == "done"
+    saved = json.loads((run_dir / "stages.json").read_text())
+    assert saved["continuation"] and saved["requested_seed"]["ref"] == commit
+    assert [stage["name"] for stage in saved["stages"]] == ["performance"]
+
+
 def test_overlay_pins_base_and_preserves_tier_order(tmp_path):
     from merlin.agent.config import read_settings, settings_digest
 
