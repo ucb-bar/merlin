@@ -1,0 +1,30 @@
+{
+  "schema": "merlin.cca_exo_references",
+  "repository": "https://github.com/exo-lang/exo",
+  "revision": "defe17283d15553ca9d6ad70b2e9f4c22ff36ce2",
+  "source_directory": "apps/gemmini/src/exo",
+  "license": "MIT",
+  "license_sha256": "1d182f2d26230d4369b8062d97eb961920b418a96fff45570f662b304f9afe26",
+  "variants": {
+    "matmul": {
+      "source": "matmul.py",
+      "source_sha256": "76e5f8163916ff6c411f402e99fcd37f150d6ff838c7b92ab1329d19de558347",
+      "elf": "matmul_512x512x512.elf",
+      "elf_sha256": "92f44d811042a49b51616e864609be17251aa0a418facd1cabe2a57a7ae76771",
+      "entry": "matmul_512x512x512",
+      "scope": "M512 K512 N512, signed INT8 operands, INT32 accumulation and scaled saturated INT8 readout, scale 2, no ReLU",
+      "registers": {"a1": 2147556808, "a2": 0},
+      "buffers": {"a3": ["LHS", 262144], "a4": ["RHS", 262144], "a5": ["output", 262144]}
+    },
+    "convolution": {
+      "source": "conv.py",
+      "source_sha256": "11fb72594bcc3a4c5f06e03b024e1e943e8b7be75f97b1f709d0f2ee79814c71",
+      "elf": "conv_3_input58_valid.elf",
+      "elf_sha256": "bbd0f851063a1e09446fbfc7770a1095d1dcfc6e21e946c776d101963040efad",
+      "entry": "conv_3",
+      "scope": "B4, NHWC input 58×58 with 64 channels, 3×3 valid convolution, 64 output channels, INT32 bias, scale 1 INT8 readout, no ReLU",
+      "registers": {"a5": 0, "a6": 2147557024},
+      "buffers": {"a1": ["output", 802816], "a2": ["bias", 256], "a3": ["input", 861184], "a4": ["weights", 36864]}
+    }
+  }
+}

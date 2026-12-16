@@ -34,4 +34,15 @@ merlin cca show out/tools/cca/gemmini
 
 CCA follows scalar execution and recovers accelerator commands, operands, dataflow and loops. Accelerator responses and writes may make later scalar values unknown. A comparison against a simulator trace reports how far the lift agrees with execution. [CCA walkthrough](../../tutorials/07-cca.ipynb)
 
+To inspect an expert, prepare the pinned Exo cross-build bundle, including its original MIT notice, with the following command. Pass the directory containing `public-reference` and `licenses` as `EXO_BUNDLE`.
+
+```sh
+python examples/designs/gemmini/provenance/prepare_cca_experts.py \
+  --bundle "$EXO_BUNDLE" --facts out/tools/circt/gemmini --out out/experts/gemmini/exo
+merlin cca analyze "$CANDIDATE_LIFT" --expert out/experts/gemmini/exo/lifts/matmul \
+  --out out/experts/gemmini/comparison
+```
+
+Both lifts must name the corresponding buffer ranges for a paired optimization proposal. The preparation index records each expert's arithmetic and ABI scope. The two Exo variants use scaled INT8 output, and the convolution uses valid padding. Their lift evidence records a path through the declared entry. Numerical equivalence, emitted schedules, and speed still need execution evidence. The `sources/` directory can be granted separately from `lifts/` for matched agentic studies. [Source and binary pins](provenance/exo-experts.json)
+
 [Simulator configuration](sims/) · [Compiler study](experiments/) · [Source provenance](provenance/)
