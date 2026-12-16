@@ -144,6 +144,31 @@ def _check_host_bindings(source, design):
     ir.parse(host, dialects=(bufferization.Bufferization, memref.MemRef)).verify()
 
 
+def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+
+    from merlin.compiler.schedule import program as schedule
+    from merlin.oot.grading import dispatch_commands, dispatch_trace, panel, rtlchecks
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    source = placed_program("dispatch_shared_scale", 3, 4, 5, design=design)
+    lowered = schedule.build(ir.parse(source))
+    (tmp_path / "input.interface.mlir").write_text(source)
+    (tmp_path / f"input.{schedule.FILENAME}").write_text(lowered.text)
+    rows = [{"index": 0, "symbol": "device"}]
+    (tmp_path / "dispatch-lowering.json").write_text(json.dumps(rows))
+    monkeypatch.setattr(rtlchecks, "protocol_for", lambda *args: object())
+    monkeypatch.setattr(dispatch_trace, "replay", lambda *args, **kwargs: {"device": ((), ())})
+    monkeypatch.setattr(dispatch_commands, "verify", lambda *args: {"commands": 5})
+    outcome = SimpleNamespace(sha256="a" * 64)
+    evidence = panel._require_dispatch(outcome, tmp_path, rows, tools=None, spec=design, design=None,
+                                       timeout=1, scope={})
+    step, = (step for step in lowered.record()["steps"] if "callee" in step)
+    assert evidence["program_schedule_sha256"] == lowered.sha256
+    assert evidence["observed_steps"] == [step["operation"]]
+
+
 def test_checked_dispatch_abi_refuses_packed_input_dead_output_and_missing_command():
     needed = requirements(program("dispatch_scale", 3, 5, 7, unit="gemmini"))
     host = """module {

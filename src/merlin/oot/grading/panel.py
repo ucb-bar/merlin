@@ -171,10 +171,10 @@ def _dispatch_rows(compiled, requirement, expected_groups):
 
 
 def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, scope=None):
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.schedule import program as program_schedule
     from merlin.oot.grading import dispatch_commands, dispatch_trace, rtlchecks
     from merlin.oot.repository.dispatch_checks import requirements
-
-    from merlin.compiler.schedule import program as program_schedule
 
     interface = compiled / "input.interface.mlir"
     source = interface.read_text()
