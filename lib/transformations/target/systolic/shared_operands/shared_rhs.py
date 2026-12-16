@@ -23,8 +23,10 @@ from merlin.compiler.dialects.schedule import (
     HandleType,
     PlanOp,
 )
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, TensorArg, Var, check_structure
-from merlin.compiler.schedule.blocks import Load, Preload
+from merlin.compiler.schedule.kernel_ir.ir import (
+    DTYPE_BYTES, Call, Const, Kernel, Loop, Ptr, Sum, TensorArg, Var, add, as_expr, check_structure,
+)
+from merlin.compiler.schedule.blocks import Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import (
     DenseLoopStorage,
     _digest,
@@ -33,9 +35,11 @@ from merlin.compiler.target.systolic.dense.compact import (
     _emit_lhs_panel,
     _Group,
     _groups,
+    _static_calls,
 )
 from merlin.compiler.target.systolic.dense.plans import (
     _binding,
+    _block,
     dense_schedule_text,
     make_dense_schedule_plan,
     parse_dense_schedule_plan,
@@ -530,6 +534,183 @@ class DenseSharedRHSResult:
         )
         self.revalidate()
         return {**receipt, "checked_kernel_sha256": self.kernel.digest()}
+
+
+def _panel_transfer(member, operation, problem):
+    if type(operation) is Load and operation.role == "weight":
+        return "rhs", problem.rhs_bytes
+    if type(operation) is Store and operation.readout is None:
+        return f"output{member}", problem.accumulator_bytes
+    return None
+
+
+def _panel_call(call, projected, local, full, offset):
+    """Validate the emitted full-stride pointer and derive the panel proof view."""
+    member, operation = projected
+    transfer = _panel_transfer(member, operation, full)
+    if transfer is None:
+        return call, operation
+    tensor, width = transfer
+    expected = Ptr(tensor, (as_expr(operation.dram_row) * full.n + operation.dram_col) * width)
+    pointers = [value for _, value in call.args if type(value) is Ptr]
+    if pointers != [expected]:
+        raise ValueError("shared RHS panel call does not address its full-stride host buffer")
+    column = as_expr(operation.dram_col)
+    if type(offset) is Const:
+        local_column = column + offset * -1
+    else:
+        terms = list(column.terms) if type(column) is Sum else [column]
+        if terms.count(offset) != 1:
+            raise ValueError("shared RHS panel call lost its original counted column offset")
+        terms.remove(offset)
+        local_column = add(*terms)
+    operation = replace(operation, dram_col=local_column)
+    local_ptr = Ptr(tensor, (as_expr(operation.dram_row) * local.n + operation.dram_col) * width)
+    args = []
+    for key, value in call.args:
+        if value == expected:
+            value = local_ptr
+        elif type(offset) is not Const and value == column:
+            value = local_column
+        args.append((key, value))
+    return replace(call, args=tuple(args)), operation
+
+
+def _panel_body(body, project_member, local, full, offset, operations):
+    result = []
+    for stmt in body:
+        if type(stmt) is Loop:
+            result.append(replace(stmt, body=_panel_body(stmt.body, project_member, local, full, offset, operations)))
+        elif stmt == Call(DRAIN, ()):
+            result.append(stmt)
+        else:
+            member, operation = project_member(stmt)
+            proof, operation = _panel_call(stmt, (member, operation), local, full, offset)
+            operations[id(proof)] = (member, operation)
+            result.append(proof)
+    return tuple(result)
+
+
+def schedule_dense_shared_rhs_panels(
+    problems, resources, storages, adapter, *, encode_member, project_member, source_identity, name, dtypes,
+    static_budget, external_buffers_disjoint, retention_law, panel_tile_limit, verification_timeout_ms=5000,
+):
+    """Emit checked, synchronous full-K RHS N panels on the original strided tensor ABI.
+
+    This path preserves raw complete integer outputs, and reloads an independent
+    member's LHS in each panel. Each panel uses the incumbent shared-RHS proof.
+    The normal target encoder owns full strided load and store semantics.
+    """
+    if (
+        type(source_identity) is not str
+        or len(source_identity) != 64
+        or any(c not in "0123456789abcdef" for c in source_identity)
+        or type(dtypes) is not tuple
+        or len(dtypes) != 3
+        or external_buffers_disjoint is not True
+        or type(static_budget) is not int
+        or static_budget <= 0
+        or type(verification_timeout_ms) is not int
+        or verification_timeout_ms <= 0
+    ):
+        raise ValueError("shared RHS panels require source, alias, dtype and budget premises")
+    plan = plan_dense_shared_rhs_panels(
+        problems, resources, storages, adapter, retention_law=retention_law, panel_tile_limit=panel_tile_limit,
+    )
+    if plan is None:
+        return None
+    first = problems[0]
+    if not first.tile_m == first.tile_k == first.tile_n:
+        return None
+    if not all(isinstance(dtype, str) and dtype.startswith("i") for dtype in dtypes):
+        return None
+    if tuple(DTYPE_BYTES.get(dtype) for dtype in dtypes) != (first.lhs_bytes, first.rhs_bytes, first.accumulator_bytes):
+        raise ValueError("shared RHS panel dtypes disagree with the original source widths")
+    callbacks = (encode_member, project_member, adapter.encode, adapter.project)
+    callback_pins = tuple(map(_callback, callbacks))
+    checked_sources = tuple(dict.fromkeys((Path(__file__).resolve(), *(pin[3] for pin in callback_pins))))
+    from merlin.compiler.target.common.library_sources import shared_library_sources
+
+    def source_stamp():
+        return _digest((shared_library_sources(), [sha256(path.read_bytes()).hexdigest() for path in checked_sources]))
+
+    source_hash = source_stamp()
+    full_count, tail = divmod(plan.n, plan.panel_columns)
+    # No iteration over the logical N size during construction or certification.
+    domains = ((plan.panel_columns, full_count, Var("rhs_panel") * plan.panel_columns),)
+    if tail:
+        domains += ((tail, 1, Const(full_count * plan.panel_columns)),)
+    readouts = (None,) * len(problems)
+    blocks_for_parts, proofs, receipts, sections = [], [], [], []
+    for index, (columns, repeats, offset) in enumerate(domains):
+        local = tuple(replace(problem, n=columns) for problem in problems)
+        blocks = tuple(_block(p, resources, s, (1, p.tiles[1], 1)) for p, s in zip(local, storages, strict=True))
+
+        def encode(member, op):
+            if _panel_transfer(member, op, first) is not None:
+                # The block identity is local to each panel. The original
+                # global column is expressed in the external pointer.
+                op = replace(op, dram_col=as_expr(op.dram_col) + offset)
+            return encode_member(member, op)
+
+        part = _emit(local, blocks, storages, encode, name, dtypes, readouts)
+        part = _complete(part, local, blocks, resources, storages, adapter, project_member, False)
+        operations = {}
+        body = _panel_body(part.body, project_member, local[0], first, offset, operations)
+        proof = replace(part, body=body)
+        sections.append(Loop("rhs_panel" if index == 0 else "rhs_tail", repeats, part.body))
+        if sum(1 for _ in _static_calls(sections)) > static_budget:
+            return None
+        report = verify_dense_shared_rhs(
+            proof, local, blocks, resources, storages, adapter,
+            project_member=lambda call: operations[id(call)],
+            retention_law=retention_law, dtypes=dtypes, static_budget=static_budget,
+            external_buffers_disjoint=external_buffers_disjoint, timeout_ms=verification_timeout_ms,
+        )
+        receipts.append({"columns": columns, "iterations": repeats, "proof_sha256": proof.digest(), "proof": report})
+        blocks_for_parts.append(blocks)
+        proofs.append(proof.digest())
+
+    args = (
+        TensorArg("rhs", (first.k, first.n), dtypes[1], "read"),
+        *(TensorArg(f"lhs{i}", (p.m, p.k), dtypes[0], "read") for i, p in enumerate(problems)),
+        *(TensorArg(f"output{i}", (p.m, p.n), dtypes[2], "write") for i, p in enumerate(problems)),
+    )
+    kernel = Kernel(name, args, tuple(sections))
+    if check_structure(kernel):
+        raise ValueError("shared RHS panel composition has invalid full-ABI kernel structure")
+    expected_weights = first.k * first.n * first.rhs_bytes
+    actual_weights = sum(row["iterations"] * row["proof"]["requested_rhs_bytes"] for row in receipts)
+    if actual_weights != expected_weights:
+        raise ValueError("shared RHS panel phases did not cover each weight exactly once")
+    realization = {
+        "scope": "full-K disjoint N panels",
+        "original_source_sha256": source_identity,
+        "kernel_sha256": kernel.digest(),
+        "implementation_sha256": source_hash,
+        "target_execution": "not_established",
+        "requested_rhs_bytes": actual_weights,
+        "column_cover": asdict(plan),
+        "parts": receipts,
+    }
+    saved_blocks = tuple(blocks_for_parts)
+    saved_proofs = tuple(proofs)
+    custody = _digest(realization)
+
+    def guard(result):
+        if (
+            result.kernel.digest() != kernel.digest()
+            or result.blocks != saved_blocks
+            or result.checked_emission != saved_proofs
+            or _digest(result.realization) != custody
+            or not all(_same_callback(fn, pin) for fn, pin in zip(callbacks, callback_pins, strict=True))
+            or source_stamp() != source_hash
+        ):
+            raise ValueError("checked RHS panel emission changed; replan")
+
+    result = DenseSharedRHSResult(kernel, saved_blocks, realization, "", saved_proofs, guard)
+    result.revalidate()
+    return result
 
 
 @admission_point(

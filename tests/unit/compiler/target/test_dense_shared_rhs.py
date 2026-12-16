@@ -18,6 +18,7 @@ from merlin.compiler.target.systolic.shared_operands.shared_rhs import (
     DenseRHSReuseLaw,
     plan_dense_shared_rhs_panels,
     schedule_dense_shared_rhs,
+    schedule_dense_shared_rhs_panels,
 )
 from merlin.compiler.target.systolic.shared_operands.shared_rhs_checks import verify_dense_shared_rhs
 from merlin.compiler.target.systolic.dense.plans import parse_dense_schedule_plan
@@ -170,6 +171,7 @@ def run(result, model):
             for i in range(op.rows):
                 for j in range(op.cols):
                     value = memory[key(s.accumulator, op.accumulator_row + i, j, 4)]
+                    assert output[member][op.dram_row + i][op.dram_col + j] is None
                     output[member][op.dram_row + i][op.dram_col + j] = (
                         max(-128, min(127, round(value / 128))) if readouts[member] else value
                     )
@@ -251,6 +253,48 @@ def test_rhs_panel_plan_preserves_original_n_pitches_and_complete_tail(tile):
         members, resources, storages, adapter,
         retention_law=replace(law, rhs_unchanged_by_member_operations=False), panel_tile_limit=first.tiles[2],
     ) is None
+
+
+@pytest.mark.parametrize("tile,panel_tile_limit", [(2, 2), (3, 1)])
+def test_rhs_panels_emit_strided_calls_with_exact_full_graph_output_cover(tile, panel_tile_limit):
+    model = fixture(tile)
+    problems, resources, storages, adapter, law, encoder, projector, *_ = model
+    first = problems[0]
+    rows_per_column_tile = first.tiles[1] * first.tile_k
+    storages = tuple(replace(s, rhs=replace(s.rhs, capacity=2 * rows_per_column_tile)) for s in storages)
+    kwargs = dict(
+        encode_member=encoder, project_member=projector, source_identity="a" * 64, name="projection_group",
+        dtypes=("i8", "i8", "i32"), static_budget=256, external_buffers_disjoint=True, retention_law=law,
+    )
+    assert schedule_dense_shared_rhs(problems, resources, storages, adapter, **kwargs) is None
+    compiled = schedule_dense_shared_rhs_panels(
+        problems, resources, storages, adapter, panel_tile_limit=panel_tile_limit, **kwargs,
+    )
+    assert compiled is not None
+    assert compiled.realization["requested_rhs_bytes"] == first.k * first.n
+    assert [arg.shape for arg in compiled.kernel.args if arg.access == "write"] == [(p.m, p.n) for p in problems]
+    run(compiled, (problems, resources, storages, *model[3:]))
+    compiled.revalidate()
+    with raises(ValueError, contains="changed"):
+        replace(compiled, realization=compiled.realization | {"requested_rhs_bytes": 0}).revalidate()
+    assert schedule_dense_shared_rhs_panels(
+        problems, resources, storages, adapter, panel_tile_limit=panel_tile_limit,
+        **(kwargs | {"static_budget": 1}),
+    ) is None
+
+    def wrong_host_pitch(member, op):
+        call = encoder(member, op)
+        if type(op) is not Store:
+            return call
+        return replace(call, args=tuple(
+            (name, replace(value, offset=value.offset + 4) if type(value) is Ptr else value) for name, value in call.args
+        ))
+
+    with raises(ValueError, contains="full-stride host buffer"):
+        schedule_dense_shared_rhs_panels(
+            problems, resources, storages, adapter, panel_tile_limit=panel_tile_limit,
+            **(kwargs | {"encode_member": wrong_host_pitch}),
+        )
 
 
 @pytest.mark.parametrize("tile,quantized", [(2, False), (3, False), (2, True)])
