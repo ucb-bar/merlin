@@ -8,8 +8,9 @@
       "cca": {"expert_catalog": "$MERLIN_EXPERT_CATALOG", "target": "../../cca.json", "facts": "$MERLIN_RTL_FACTS"}
     }
   },
-  "stages": {
-    "performance": {
+  "stages": [
+    {
+      "name": "performance",
       "assign_cases": true,
       "case_tiers": [["shared-projection-speed"]],
       "tiers": ["offload", "rtl-checks", "shared-projection-speed"],
@@ -17,7 +18,7 @@
       "budget": {"max_rounds": 2, "round_timeout_s": 480},
       "focus": ["Find checked weight reuse on the ragged and accumulator-capacity projection cases."]
     }
-  },
+  ],
   "grader": {
     "tiers": {
       "shared-projection-speed": {
