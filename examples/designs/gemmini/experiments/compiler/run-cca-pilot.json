@@ -1,0 +1,17 @@
+{
+  "extends": "run-optimization-pilot-tools.json",
+  "name": "gemmini-cca-pilot",
+  "task": {
+    "prompt_file": "task-cca-pilot.md",
+    "paths": {"EXPERT_SOURCES": "$MERLIN_EXPERT_SOURCES"},
+    "tool_inputs": {
+      "cca": {"expert": "$MERLIN_EXPERT_MATMUL_LIFT", "target": "../../cca.json", "facts": "$MERLIN_RTL_FACTS"}
+    }
+  },
+  "stages": {
+    "performance": {
+      "assign_cases": true,
+      "case_tiers": [["convolution-speed", "shared-projection-speed"]]
+    }
+  }
+}

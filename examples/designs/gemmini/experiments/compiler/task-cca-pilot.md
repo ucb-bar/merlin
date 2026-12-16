@@ -1,0 +1,3 @@
+Improve the functional Gemmini compiler using evidence from the expert sources at $EXPERT_SOURCES. Both conditions receive the same source and license. Use the available tools to inspect the source or lifted evidence and match the expert computation, operand formats, and command effects to the placed MLIR you are optimizing.
+
+Implement a reusable pass or scheduling rule for direct convolution or shared-weight projections. Keep every live result and the full numerical contract. Use legal target capacities, completion rules, and a correct fallback. Record which expert strategy informed the rule, the required assumptions, and the resulting commands and paired Annotated Spike cycles. Keep expert sources and emitted expert binaries out of the compiler output.

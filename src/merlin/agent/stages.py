@@ -216,8 +216,8 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
     if not isinstance(focus, list) or not all(isinstance(f, str) for f in focus) or len(focus) not in (0, arms):
         raise ConfigError(f"{where}: focus must be a list of {arms} line{'s' if arms > 1 else ''}, one per arm")
     assign_cases = data.get("assign_cases", False)
-    if type(assign_cases) is not bool or (assign_cases and (not focus or arms < 2)):
-        raise ConfigError(f"{where}: assign_cases needs at least two arms with distinct focus")
+    if type(assign_cases) is not bool or (assign_cases and not focus):
+        raise ConfigError(f"{where}: assign_cases needs a focus for each arm")
     if assign_cases and len(set(focus)) != arms:
         raise ConfigError(f"{where}: assign_cases needs distinct focus")
     case_tiers = data.get("case_tiers", [])

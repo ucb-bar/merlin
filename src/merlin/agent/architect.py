@@ -150,6 +150,8 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     if config.compiler_profile == "optimized":
         shared = {"__init__.py", "common", "compiler", "contracts", "infra", "runtime", "tools", "verification"}
         references.extend(path for path in source.iterdir() if path.name not in shared)
+        # CCA has its own treatment even when the compiler library is visible.
+        references.append(source / "tools" / "cca")
     else:
         references.append(source)
     if config.compiler_profile:

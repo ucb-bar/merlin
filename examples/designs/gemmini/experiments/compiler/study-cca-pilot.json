@@ -1,0 +1,7 @@
+{
+  "extends": "study-optimization-pilot.json",
+  "name": "gemmini-cca-pilot",
+  "run": "run-cca-pilot.json",
+  "arms": [{"level": 4, "without": ["cca"]}, {"level": 4}],
+  "preparation": {"files": {"MERLIN_EXPERT_SOURCES": null, "MERLIN_EXPERT_MATMUL_LIFT": "lifted.json"}}
+}

@@ -503,13 +503,16 @@ def _tool_inputs(data: dict, rel) -> tuple[BoundInput, ...]:
             raise ConfigError(f"task.tool_inputs.{tool} must map parameter names to paths")
         for param, spec in params.items():
             spec = str(spec)
-            path = rel(spec)
-            if spec.startswith("$"):
-                variable, _, rest = spec[1:].partition("/")
-                value = config_env(variable)
-                path = rel(str(Path(value) / rest) if rest else value) if value else None
-            bound.append(BoundInput(str(tool), str(param), spec, path))
+            bound.append(BoundInput(str(tool), str(param), spec, _input_path(spec, rel)))
     return tuple(bound)
+
+
+def _input_path(spec: str, rel) -> Path | None:
+    if not spec.startswith("$"):
+        return rel(spec)
+    variable, _, rest = spec[1:].partition("/")
+    value = config_env(variable)
+    return rel(str(Path(value) / rest)) if value else None
 
 
 def _tier(data: dict) -> dict:
@@ -637,8 +640,13 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
 
     name = str(raw.get("name") or path.stem)
     task = raw.get("task", {})
-    # Paths the task text names as $NAME, resolved against the config, so prompts never hold machine paths.
-    paths = {str(k): str(rel(v)) for k, v in task.get("paths", {}).items()}
+    paths = {}
+    for name, spec in task.get("paths", {}).items():
+        resolved = _input_path(str(spec), rel)
+        if resolved is None:
+            variable = str(spec).removeprefix("$").partition("/")[0]
+            raise ConfigError(f"task.paths.{name}: set {variable} to the public input path")
+        paths[str(name)] = str(resolved)
     experiment = raw.get("experiment", {})
     grader = raw.get("grader", {})
     budget = raw.get("budget", {})

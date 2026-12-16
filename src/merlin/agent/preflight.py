@@ -108,6 +108,10 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
             validate(path)
         if name in PANEL_VARIABLES and PANEL_VARIABLES[name] == filename:
             files[name] = _panel_digest(name, path, bundle_digests[training])
+        elif filename is None and path.is_dir():
+            from merlin.common.cache import tree_digest
+
+            files[name] = tree_digest(path)
         else:
             files[name] = sha256_file(member)
     _prepared_panels(environment, development=training, qualification=held)

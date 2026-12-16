@@ -215,7 +215,7 @@ def test_each_roles_instructions_are_kept_with_the_run(tmp_path):
     assert all(t["enforced_by"] for t in grant["tools"])
 
 
-def test_task_paths_fill_the_task_text(tmp_path):
+def test_task_paths_fill_the_task_text(tmp_path, monkeypatch):
     (tmp_path / "inputs").mkdir()
     (tmp_path / "task.md").write_text("Read $DESIGN.")
     raw = json.loads(EXAMPLE.read_text())
@@ -225,6 +225,12 @@ def test_task_paths_fill_the_task_text(tmp_path):
     for tier in raw["grader"]["tiers"]:
         tier["cwd"] = str(EXAMPLE.parent / "grader")
     (tmp_path / "run.json").write_text(json.dumps(raw))
+    assert load_config(tmp_path / "run.json").task == f"Read {tmp_path / 'inputs'}."
+    raw["task"]["paths"]["DESIGN"] = "$MERLIN_TEST_PUBLIC_ROOT/inputs"
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    with raises(ConfigError, contains="MERLIN_TEST_PUBLIC_ROOT"):
+        load_config(tmp_path / "run.json")
+    monkeypatch.setenv("MERLIN_TEST_PUBLIC_ROOT", str(tmp_path))
     assert load_config(tmp_path / "run.json").task == f"Read {tmp_path / 'inputs'}."
     (tmp_path / "task.md").write_text("Read $MISSING.")
     with raises(ConfigError, contains="MISSING"):
