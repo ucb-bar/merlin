@@ -567,6 +567,7 @@ def schedule_compact_dense(
     bias_source=None,
     schedule_plan=None,
     source_identity=None,
+    k_choices: tuple[int, ...] | None = None,
 ):
     """Ordinary scheduling entry: choose, emit and independently verify output.
 
@@ -581,6 +582,8 @@ def schedule_compact_dense(
     ``schedule_plan`` reads explicit typed schedule decisions against the original
     ``source_identity`` and bound context, then verifies their actual emission.
     An explicit decision never silently re-searches or repairs to another block.
+    Without an explicit plan, ``k_choices`` bounds the initial K-panel search. A
+    verification-budget repair still uses the checked one-tile route.
     """
     if type(external_buffers_disjoint) is not bool or not external_buffers_disjoint:
         raise ValueError("dense scheduling cannot reorder possibly aliased external buffers")
@@ -634,6 +637,8 @@ def schedule_compact_dense(
         raise ValueError("dense resource derivation and reservations require selected RTL/software contracts")
     decision = None
     if schedule_plan is not None:
+        if k_choices is not None:
+            raise ValueError("explicit dense schedule and K search choices are mutually exclusive")
         from merlin.compiler.target.systolic.dense.plans import read_dense_schedule_plan
 
         decision = read_dense_schedule_plan(
@@ -714,6 +719,7 @@ def schedule_compact_dense(
         "external_buffers_disjoint": external_buffers_disjoint,
         "kernel": None,
         "schedule_plan": None if decision is None else decision.plan_sha256,
+        **({} if k_choices is None else {"k_choices": k_choices}),
         "bias_source": None if bias_source is None else asdict(bias_source),
         **({} if output_readout is None else {"output_readout": asdict(output_readout)}),
     }
@@ -817,6 +823,7 @@ def schedule_compact_dense(
                 admits=lambda block: storage.admits(problem, block, resources),
                 require_reuse=False,
                 k_limit=lambda m, n: storage.k_limit(problem, resources, m, n),
+                k_choices=None if attempt else k_choices,
             )
             return {"choice": choice}
 
@@ -875,6 +882,8 @@ def schedule_compact_dense(
                     "loop_transforms": [asdict(request) for request in decision.loop_transforms],
                 }
             report["repairs"] = repairs
+            if k_choices is not None:
+                report["k_choices"] = list(k_choices)
             report["pipeline"] = {
                 "schema": "merlin.compact_dense_pipeline",
                 "context": asdict(context),

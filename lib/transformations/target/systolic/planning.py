@@ -160,17 +160,15 @@ def dense_blocks(
     *,
     k_limit: Callable[[int, int], int] | None = None,
     n_choices: tuple[int, ...] | None = None,
+    k_choices: tuple[int, ...] | None = None,
 ) -> tuple[DenseBlock, ...]:
-    """Enumerate bounded M/N choices without expanding tensors or dynamic loops.
+    """Enumerate bounded block choices without expanding tensors or dynamic loops.
 
-    One largest resource-legal K panel is considered for each M/N choice. An
-    optional physical ``k_limit(bm, bn)`` narrows the logical byte bound for
-    separate stores, row padding or reserved windows; zero declines that M/N.
-    The callback supplies a capacity limit, not a performance estimate. This
-    initial family preserves increasing K per output and holds the complete
-    output block in private accumulators. Other dataflows need other families.
-    Explicit ``n_choices`` narrows the original supported widths and the
-    candidate budget; it never extends the emitter's domain.
+    By default each M/N choice contributes its largest feasible K panel. Explicit
+    ``k_choices`` instead tests requested K tile counts within the original domain.
+    Both use ``k_limit(bm, bn)`` to cap K for separate stores, row padding or reserved
+    windows; zero declines that M/N. The family preserves increasing K per output
+    and holds the complete output block in private accumulators.
     """
     p, r = problem, resources
     mt, kt, nt = p.tiles
@@ -182,9 +180,17 @@ def dense_blocks(
         or len(set(n_choices)) != len(n_choices)
     ):
         raise ValueError("dense N choices must be distinct original supported tile extents")
+    if k_choices is not None and (
+        type(k_choices) is not tuple
+        or not k_choices
+        or len(k_choices) > r.candidate_budget
+        or any(type(k) is not int or not 1 <= k <= min(kt, r.max_k_blocks) for k in k_choices)
+        or len(set(k_choices)) != len(k_choices)
+    ):
+        raise ValueError("dense K choices must be bounded distinct original supported tile extents")
     if not r.partial_output_tiles and (p.m % p.tile_m or p.n % p.tile_n):
         return ()
-    if min(mt, r.max_m_blocks) * len(widths) > r.candidate_budget:
+    if min(mt, r.max_m_blocks) * len(widths) * len(k_choices or (1,)) > r.candidate_budget:
         raise ValueError("dense blocking search exceeds its candidate budget")
     choices = []
     for bm in range(1, min(mt, r.max_m_blocks) + 1):
@@ -193,28 +199,31 @@ def dense_blocks(
                 continue
             acc = bm * bn * p.tile_m * p.tile_n * p.accumulator_bytes
             per_k = bm * p.tile_m * p.tile_k * p.lhs_bytes + bn * p.tile_k * p.tile_n * p.rhs_bytes
-            bk = min(kt, r.max_k_blocks, r.operand_bytes // per_k)
+            max_k = min(kt, r.max_k_blocks, r.operand_bytes // per_k)
             if k_limit is not None:
                 physical = k_limit(bm, bn)
                 if type(physical) is not int or physical < 0:
                     raise ValueError("physical K limit must be a nonnegative integer")
-                bk = min(bk, physical)
-            if acc > r.accumulator_bytes or bk == 0:
+                max_k = min(max_k, physical)
+            if acc > r.accumulator_bytes or max_k == 0:
                 continue
-            choices.append(
-                DenseBlock(
-                    bm,
-                    bk,
-                    bn,
-                    per_k * bk,
-                    acc,
-                    mt * _ceil(nt, bn) * kt,
-                    nt * _ceil(mt, bm) * kt,
-                    mt * nt if p.bias else 0,
-                    mt * nt,
-                    p.m * p.k * p.lhs_bytes * _ceil(nt, bn) + p.k * p.n * p.rhs_bytes * _ceil(mt, bm),
-                )
-            )
+            for bk in (max_k,) if k_choices is None else k_choices:
+                if bk <= max_k:
+                    choices.append(
+                        DenseBlock(
+                            bm,
+                            bk,
+                            bn,
+                            per_k * bk,
+                            acc,
+                            mt * _ceil(nt, bn) * kt,
+                            nt * _ceil(mt, bm) * kt,
+                            mt * nt if p.bias else 0,
+                            mt * nt,
+                            p.m * p.k * p.lhs_bytes * _ceil(nt, bn)
+                            + p.k * p.n * p.rhs_bytes * _ceil(mt, bm),
+                        )
+                    )
     return tuple(choices)
 
 
@@ -227,6 +236,7 @@ def choose_dense_block(
     admits: Callable[[DenseBlock], bool] = lambda block: True,
     require_reuse: bool = True,
     k_limit: Callable[[int, int], int] | None = None,
+    k_choices: tuple[int, ...] | None = None,
 ) -> DenseChoice | None:
     """Choose a resource-legal candidate priced by its actual target emitter.
 
@@ -242,7 +252,7 @@ def choose_dense_block(
     baseline_loads = mt * nt * (2 * kt + int(problem.bias))
     best = None
     considered = 0
-    for block in dense_blocks(problem, resources, k_limit=k_limit):
+    for block in dense_blocks(problem, resources, k_limit=k_limit, k_choices=k_choices):
         considered += 1
         if require_reuse and block.loads >= baseline_loads:
             continue

@@ -135,7 +135,7 @@ def _assignment(problem, block, resources, storage, window_offsets=None):
     return lhs, rhs
 
 
-def dense_segmented_blocks(problem, resources, storage):
+def dense_segmented_blocks(problem, resources, storage, *, k_choices=None):
     """Bound K by the actual full-LHS/two-RHS placement before choosing blocks.
 
     ``dense_blocks`` proposes only the largest K per M/N. Filtering that proposal
@@ -144,8 +144,9 @@ def dense_segmented_blocks(problem, resources, storage):
     memory capacities, pending commands, or the independent execution admission.
     Returned choices use the default contiguous RHS slots and retained LHS base;
     explicit alternative placements still require their own actual assignment.
-    One largest physically fitting K is returned per bounded M/N, not a timing
-    preference or exhaustive K search. All ordinary source/tail checks remain.
+    By default each M/N contributes its largest physically fitting K. An explicit
+    bounded tuple of K choices searches smaller panels as well. Each choice must
+    still satisfy actual alignment and private storage checks.
     """
     if storage.accumulator is None:
         return ()
@@ -165,7 +166,7 @@ def dense_segmented_blocks(problem, resources, storage):
         return max(0, bound - bound % quantum)
 
     choices = []
-    for block in dense_blocks(problem, resources, k_limit=limit):
+    for block in dense_blocks(problem, resources, k_limit=limit, k_choices=k_choices):
         try:
             _assignment(problem, block, resources, storage)
         except ValueError:

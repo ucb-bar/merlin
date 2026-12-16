@@ -2,6 +2,7 @@
 """Actual counted-loop programs, independent arithmetic and corrupted effects."""
 
 from dataclasses import replace
+from hashlib import sha256
 
 import pytest
 
@@ -392,6 +393,58 @@ def test_existing_c_emitter_executes_actual_compact_program(tmp_path, dtypes, wi
     p, r, s = fixture(widths=widths, padded=True)
     result = schedule(p, r, s, dtypes=dtypes)
     native_dense_pair(tmp_path, p, r, s, result, ADAPTER, dtypes=dtypes)
+
+
+@pytest.mark.parametrize("tile", [(2, 3, 4), (3, 2, 5)])
+def test_shorter_k_candidate_reaches_actual_emission(tmp_path, tile):
+    from merlin.compiler.target.systolic.dense.plans import (
+        dense_schedule_text,
+        make_dense_schedule_plan,
+        parse_dense_schedule_plan,
+    )
+
+    p, r, s = fixture(tile=tile, padded=True)
+    dtypes = ("i8", "i8", "i32")
+    source_identity = sha256(repr(p).encode()).hexdigest()
+    baseline = next(b for b in dense_blocks(p, r) if (b.m, b.n) == (2, 2))
+    selected, = [b for b in dense_blocks(p, r, n_choices=(2,), k_choices=(1,)) if b.m == 2]
+    assert selected.k == 1 < baseline.k
+    assert selected.operand_bytes < baseline.operand_bytes
+    assert selected.requested_operand_bytes == baseline.requested_operand_bytes
+    results = []
+    for block in (baseline, selected):
+        plan = make_dense_schedule_plan(
+            p, r, s, ADAPTER, dtypes=dtypes, static_budget=80, source_identity=source_identity,
+            block_tiles=(block.m, block.k, block.n),
+        )
+        result = schedule(
+            p, r, s, dtypes=dtypes, source_identity=source_identity,
+            schedule_plan=parse_dense_schedule_plan(dense_schedule_text(plan)),
+        )
+        assert result.choice.block == block
+        assert "block_tiles" in result.realization["schedule_ir"]["decisions_consumed"]
+        results.append(result)
+    assert results[0].kernel.digest() != results[1].kernel.digest()
+    native_dense_pair(tmp_path, p, r, s, results[1], ADAPTER, dtypes=dtypes)
+    automatic = schedule(p, r, s, dtypes=dtypes, k_choices=(1,))
+    assert automatic.choice.block.k == 1
+    assert automatic.realization["k_choices"] == [1]
+    with raises(ValueError, contains="mutually exclusive"):
+        schedule(p, r, s, dtypes=dtypes, schedule_plan=plan, source_identity=source_identity, k_choices=(1,))
+
+
+@pytest.mark.parametrize("k_choices", [(), (True,), (0,), (3,), (1, 1), [1]])
+def test_explicit_reduction_choices_cannot_extend_emitter_domain(k_choices):
+    p, r, _ = fixture()
+    with raises(ValueError, contains="original supported tile extents"):
+        dense_blocks(p, r, k_choices=k_choices)
+
+
+def test_reduction_choices_count_against_bounded_search():
+    p, r, _ = fixture()
+    max_m = min(p.tiles[0], r.max_m_blocks)
+    with raises(ValueError, contains="candidate budget"):
+        dense_blocks(p, replace(r, candidate_budget=max_m), n_choices=(1,), k_choices=(1, 2))
 
 
 def native_dense_pair(

@@ -48,6 +48,15 @@ def test_byte_budget_alignment_and_lhs_custody_are_independent_limits():
     assert not dense_segmented_blocks(p, r, replace(s, accumulator=None))
 
 
+def test_explicit_k_choices_compose_with_two_slot_capacity():
+    p, r, s = geometry()
+    rows = dense_segmented_blocks(p, r, s, k_choices=(1, 2, 3))
+    assert [b.k for b in rows if b.n == 16] == [1, 2]
+    tight = replace(r, operand_bytes=128 + 2 * 64 * 4)
+    rows = dense_segmented_blocks(p, tight, s, k_choices=(1, 2, 3))
+    assert [b.k for b in rows if b.n == 16] == [1]
+
+
 def test_selected_physical_choice_runs_existing_full_source_and_epoch_owner():
     p, r, s, _, admission = inputs((5, 14, 13), 2)
     r = replace(r, max_k_blocks=8)
