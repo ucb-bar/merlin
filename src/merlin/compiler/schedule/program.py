@@ -42,11 +42,16 @@ class ProgramSchedule:
         body = program.body.block
         indices = {value: index for index, value in enumerate(body.args)}
         steps, tiles = [], []
+        lifetimes = [{"value": index, "type": str(value.type), "producer": None, "consumers": [], "return_ports": []}
+                     for index, value in enumerate(body.args)]
         for step in tuple(body.ops)[:-1]:
             reads = [indices[value] for value in step.operands]
             first = len(indices)
             writes = list(range(first, first + len(step.results)))
             indices.update(zip(step.results, writes, strict=True))
+            current = len(steps)
+            for port, value in enumerate(reads):
+                lifetimes[value]["consumers"].append([current, port])
             if isinstance(step, DispatchOp):
                 placement = {"operation": step.operation.value.data, "callee": step.callee.data,
                              "unit": step.unit.data, "mapping": step.mapping.data,
@@ -56,7 +61,12 @@ class ProgramSchedule:
             else:
                 placement = {"operations": list(step.operations.get_values())}
             steps.append({"inputs": reads, "outputs": writes, **placement})
+            for port, (index, result) in enumerate(zip(writes, step.results, strict=True)):
+                lifetimes.append({"value": index, "type": str(result.type), "producer": [current, port],
+                                  "consumers": [], "return_ports": []})
         returns = [indices[value] for value in body.last_op.operands]
+        for port, value in enumerate(returns):
+            lifetimes[value]["return_ports"].append(port)
         requests = [
             {key: value.value.data if isinstance(value, builtin.IntegerAttr) else value.data
              for key, value in request.data.items()}
@@ -64,13 +74,14 @@ class ProgramSchedule:
         ]
         for request in requests:
             producer, consumer = (steps[tiles[request[port]]] for port in ("producer", "consumer"))
+            value = producer["outputs"][0] if request["kind"] == "retain_rounded_partial" else producer["inputs"][1]
             request.update(
                 producer_operation=producer["operation"], consumer_operation=consumer["operation"],
-                fallback="host",
+                value=value, fallback="host",
             )
         return {"schema": "merlin.program_schedule.v1", "entry": program.entry.data,
                 "residency_requests": requests, "source_sha256": program.source_sha256.data, "sha256": self.sha256,
-                "input_count": len(body.args), "steps": steps, "returns": returns}
+                "input_count": len(body.args), "steps": steps, "returns": returns, "values": lifetimes}
 
 
 def _entry_graph(block, dispatches):

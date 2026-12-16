@@ -121,8 +121,55 @@ def test_reusable_residency_policy_uses_legal_choices_and_exposes_host_fallback(
     assert request["kind"] == "retain_rounded_partial"
     assert request["producer_operation"] == 0 and request["consumer_operation"] == 1
     assert request["fallback"] == "host"
+    lifetime = lowered.program_schedule.record()["values"][request["value"]]
+    assert lifetime["producer"] == [0, 0] and lifetime["consumers"] == [[1, 2]]
+    assert lifetime["return_ports"] == []
     assert lowered.dispatch_search["tile_reuse_search"]["status"] == "residency_policy"
     assert request["id"] in {row["id"] for row in lowered.dispatch_search["tile_reuse_candidates"]}
+
+
+
+def test_weight_retention_checks_visibility_and_intervening_storage_clobbers():
+    from dataclasses import replace
+
+    from xdsl.dialects import func
+
+    from merlin.compiler.interface.tiles import tile_op
+    from merlin.compiler.schedule.residency import StorageEffect, verify_retained_reads
+    from merlin.compiler.semantic.allocation_types import StorageBank
+
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
+    mapping = "mxu0_matmul"
+    module = ir.parse(tile_program(design, mapping))
+    block = ir.entry_function(module).body.block
+    first, ret = block.ops
+    second = tile_op(design, mapping, block.args)
+    block.insert_op_before(second, ret)
+    block.erase_op(ret)
+    block.add_op(func.ReturnOp(second.results[0]))
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {"residency": ["retain_weight"]}}}
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    schedule = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping)).program_schedule
+    request, = schedule.record()["residency_requests"]
+    capacity = design.software["mappings"][mapping]["weight_slots"]
+    window = StorageBank("weights", "weights", capacity, "slot")
+    value = request["value"]
+    write = StorageEffect(1, "write", 0, 1, value=value, completed_before=2)
+    read_first = StorageEffect(2, "read", 0, 1, operation=0, value=value)
+    other = StorageEffect(3, "write", 1, 1)
+    read_second = StorageEffect(4, "read", 0, 1, operation=1, value=value)
+    proof = verify_retained_reads(schedule, request["id"], window, (write, read_first, other, read_second))
+    assert proof["write"] == 1 and proof["reads"] == [2, 4]
+    for mutation, expected in (
+        (replace(other, start=0), "simultaneously live"),
+        (replace(other, start=capacity), "physical window"),
+        (replace(write, completed_before=3), "visible retained value"),
+    ):
+        effects = (mutation, read_first, other, read_second) if mutation.issue == write.issue else (
+            write, read_first, mutation, read_second,
+        )
+        with raises(ValueError, contains=expected):
+            verify_retained_reads(schedule, request["id"], window, effects)
 
 
 def test_selected_residency_is_verified_against_the_actual_ssa():

@@ -48,7 +48,12 @@ def test_same_typed_results_keep_ssa_identity_through_host_uses_and_repeated_ret
     schedule = program.build(module)
     dispatch_step, host_step = schedule.record()["steps"]
     assert host_step["inputs"] == list(reversed(dispatch_step["outputs"]))
-    assert schedule.record()["returns"] == [host_step["outputs"][0], *[dispatch_step["outputs"][1]] * 2]
+    second_slot = dispatch_step["outputs"][1]
+    assert schedule.record()["returns"] == [host_step["outputs"][0], second_slot, second_slot]
+    lifetime = schedule.record()["values"][second_slot]
+    assert lifetime["producer"] == [0, 1]
+    assert lifetime["consumers"] == [[1, 0]]
+    assert lifetime["return_ports"] == [1, 2]
     assert schedule.record()["steps"][0]["completion"] == "host"
 
     changed = schedule.module.clone()
