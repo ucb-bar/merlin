@@ -1,0 +1,57 @@
+# Compiler optimization and qualification
+
+```text
+   declared computation / PyTorch export      target spec + RTL facts
+          |                                           |
+          v                                           v
+   normalize -> global rewrite -> place standard MLIR calls
+                                      |
+                                      v
+                   program schedule: host and device SSA edges
+                          |                         |
+                  host lowering                target schedules
+                          |                         |
+                          +-- native link and run --+
+                                      |
+                     independent outputs + events + cycles
+
+   expert sources -> pinned binaries -> CCA -> observed effects
+                                                   |
+                      compiler rule and legality <-+
+```
+
+## Review the compiler
+
+1. Open the placed `interface.mlir` and `program-schedule.mlir` together. Find each outlined `func.call`, the originating SSA inputs, every result port, and its consumers. `merlin schedule program PLACED --schedule SCHEDULE --out DIR` rebuilds the graph from the original payload and verifies the recorded schedule. Reordering opaque host effects or substituting a same-shaped output is rejected by the checked host ABI.
+2. Inspect `lowering.json` for the pass order, options, implementation digests and before/after IR digests. For device schedules, inspect the family's checked realization and its limits. Optional residency is selected from current graph candidates by capability. The backend qualifies the physical realization and otherwise uses the host-materialized route.
+3. Follow a CCA finding to its load and consumer events and its memory/configuration evidence. Compare like computations and preserve numerical and completion obligations when turning a finding into a compiler policy. Confirm the change on the candidate's linked binary and independently generated outputs.
+
+[Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
+
+## Run a focused comparison
+
+The [optimization pilot](../examples/designs/gemmini/experiments/compiler/study-optimization-pilot.json) compares the scheduling and transformation tools with the existing dispatch workflow and withholds expert inputs. The [CCA pilot](../examples/designs/gemmini/experiments/compiler/study-cca-pilot.json) holds the compiler tools and licensed expert sources fixed and varies the broker's lifting and analysis grant. Both use the same functional seed for every arm. Each single-repeat pilot diagnoses tool integration. Repeat the experiment before estimating an average effect.
+
+Prepare each study with `merlin agent prepare STUDY --out PREPARATION` and its declared inputs. Use the same captured tests, qualified timing baselines, pinned engine and CPU limit in all arms.
+
+```sh
+merlin agent study "$study" --out "$results" --prepared-inputs "$prep" \
+    --continue-from "$functional_run" functional --plan
+merlin agent study "$study" --out "$results" --prepared-inputs "$prep" \
+    --continue-from "$functional_run" functional
+merlin agent study "$study" --out "$results" --prepared-inputs "$prep" --evaluate-frozen
+```
+
+Inspect `results.json`, each arm's `stages.json`, broker records and per-case grading receipts. Compare time to first verified improvement, accepted compiler revisions, complete timed coverage, and paired cycles. A frozen timeout remains visible beside the promoted development result.
+
+## Acceptance cases
+
+| Scope | What to verify |
+|---|---|
+| Expert lift | Provenance, command and operand agreement on a traced invocation, explicit path and effect gaps, and at least one actionable observation tied to a pass. |
+| Kernel and region | Independent exact outputs; legal schedules below, at and above storage and transfer boundaries; actual operand and completion evidence; paired cycles for convolution and shared projections. |
+| Connected block | All live results and host effects survive; selected policy generalizes to new shapes; exact outputs and measured transfers accompany the block timing. |
+| Full model | Compile one invocation or stateful phase with the same policy, measure it and attribute host/device work. Report recipe quality against the floating source separately from compiler execution against the selected recipe. |
+| Cross-target | Port topology and numeric checks through a target adapter. Show capacity and layout changes altering decisions without input-specific tuning, and record unavailable facts or unsupported mappings. |
+
+[Gemmini paper and full-model protocol](../examples/designs/gemmini/experiments/compiler/paper-comparison.md)
