@@ -702,8 +702,6 @@ def schedule_dense_shared_rhs(
         dict.fromkeys(
             (
                 Path(__file__).resolve(),
-                Path(__file__).with_name("dense_shared_rhs_check.py"),
-                Path(__file__).with_name("shared_rhs_schedule_ir.py"),
                 *(c[3] for c in callbacks),
                 *(Path(importlib.import_module(m).__file__).resolve() for m in library_modules()),
             )
