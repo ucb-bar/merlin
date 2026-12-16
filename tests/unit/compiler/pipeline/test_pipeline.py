@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 import subprocess
 from pathlib import Path
 
@@ -79,6 +80,17 @@ def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
     for record in result.record["transforms"]:
         path = tmp_path / result.name / record["stage"]
         assert path.read_text() == result.stages[path.stem]
+        assert record["output_sha256"] == sha256(path.read_bytes()).hexdigest()
+        implementation = record["implementation"]
+        assert implementation["origin"] == "merlin_library"
+        module = {"layout.propagate": "propagation", "layout.islands": "islands"}[record["pass"]]
+        path = ROOT / "lib" / "transformations" / "global-opt" / "layout" / f"{module}.py"
+        assert implementation["modules_sha256"][f"merlin.compiler.global_opt.layout.{module}"] == (
+            sha256(path.read_bytes()).hexdigest()
+        )
+    first, second = result.record["transforms"]
+    assert first["input_sha256"] == sha256(result.stages["normalized"].encode()).hexdigest()
+    assert first["output_sha256"] == second["input_sha256"]
 
 
 def test_budget_refusal_preserves_the_previous_module():
@@ -89,6 +101,7 @@ def test_budget_refusal_preserves_the_previous_module():
     (candidate,) = lower(FIXTURES / "fp32", [GEMMINI], plan, check_level="each", keep_stages=True)
     (applied,) = candidate.record["transforms"]
     assert applied["status"] == "declined"
+    assert applied["input_sha256"] == applied["output_sha256"]
     assert applied["net_operations"] == 0 and "budget" in applied["reason"]
     assert baseline.text == candidate.text
     assert candidate.stages["transform-01-layout.propagate"] == candidate.stages["normalized"]

@@ -34,6 +34,7 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,18 @@ class Transform:
     options: dict[str, Any]
     summary: str
     minimums: dict[str, int]
+    implementation: tuple[str, ...]
+
+    def source_record(self) -> dict[str, Any]:
+        """Identify the registry adapter and declared implementation module."""
+        modules = (__name__, *self.implementation)
+        return {
+            "origin": "merlin_library",
+            "modules_sha256": {
+                name: hashlib.sha256(Path(import_module(name).__file__).read_bytes()).hexdigest()
+                for name in modules
+            },
+        }
 
     def validate_options(self, name: str, options: object) -> None:
         if not isinstance(options, dict):
@@ -92,10 +105,13 @@ TRANSFORMS: dict[str, Transform] = {
     "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0,
                                               "maximum_added_operations": 8192},
                                   "carry demanded permutations through pointwise ops, slices and reductions",
-                                  {"reduction_channel_block": 0, "maximum_added_operations": 1}),
+                                  {"reduction_channel_block": 0, "maximum_added_operations": 1},
+                                  ("merlin.compiler.global_opt.layout.propagation",)),
     "layout.islands": Transform(_islands, {"connected": False, "maximum_added_operations": 1 << 20},
                                 "choose one permutation per same-rank region and realize it",
-                                {"maximum_added_operations": 1}),
+                                {"maximum_added_operations": 1},
+                                ("merlin.compiler.global_opt.layout.islands",
+                                 "merlin.compiler.global_opt.layout.propagation")),
 }
 
 
@@ -360,6 +376,9 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
 
     auto = plan["placement"].get("automatic") or {}
     reuse_selection = dict(auto.get("tile_reuse", {})) if isinstance(auto.get("tile_reuse", {}), dict) else {}
+    transform_sources = {
+        name: TRANSFORMS[name].source_record() for name in dict.fromkeys(row["pass"] for row in plan["transforms"])
+    }
     results = []
     for prepared in programs:
         evaluate_bound = None
@@ -382,36 +401,41 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
 
         applied, checks = [], []
         reference = None
+        input_sha256 = normalized.sha256
         for index, row in enumerate(plan["transforms"], 1):
-            options = {**TRANSFORMS[row["pass"]].options, **row.get("options", {})}
+            name = row["pass"]
+            transform = TRANSFORMS[name]
+            options = {**transform.options, **row.get("options", {})}
+            record = {"pass": name, "options": options, "implementation": transform_sources[name],
+                      "input_sha256": input_sha256}
             candidate = module.clone()
             before_count = sum(1 for _ in module.walk())
-            stage = f"transform-{index:02d}-{row['pass']}" if keep_stages else None
+            stage = f"transform-{index:02d}-{name}" if keep_stages else None
             try:
-                result = TRANSFORMS[row["pass"]].apply(candidate, **options)
+                result = transform.apply(candidate, **options)
             except (LayoutBudgetExceeded, GraphOptimizationUnavailable) as error:
-                applied.append({"pass": row["pass"], "options": options, "rewrites": 0,
-                                "status": "declined", "reason": str(error), "net_operations": 0})
+                record.update(status="declined", reason=str(error), rewrites=0, net_operations=0)
             else:
                 candidate.verify()
                 module = candidate
-                applied.append({"pass": row["pass"], "options": options, **result,
-                                "status": "applied" if result["rewrites"] else "unchanged",
-                                "net_operations": sum(1 for _ in module.walk()) - before_count})
-            stage_text = ir.print_generic(module) if stage or check_level == "each" else None
+                record.update(result, status="applied" if result["rewrites"] else "unchanged",
+                              net_operations=sum(1 for _ in module.walk()) - before_count)
+            stage_text = ir.print_generic(module)
+            record["output_sha256"] = input_sha256 = hashlib.sha256(stage_text.encode()).hexdigest()
+            applied.append(record)
             if stage:
                 stages[stage] = stage_text
-                applied[-1]["stage"] = f"{stage}.mlir"
-            if check_level == "each" and applied[-1]["status"] != "declined":
+                record["stage"] = f"{stage}.mlir"
+            if check_level == "each" and record["status"] != "declined":
                 from merlin.compiler.normalize.check import _arguments
 
                 reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
                                               dialects=dialects, evaluate_bound=evaluate_bound)
                 report = check(bundle.path, prepared, normalized, stage_text, before=reference,
                                evaluate_bound=evaluate_bound)
-                checks.append({"after": row["pass"], **report})
+                checks.append({"after": name, **report})
                 if not report["ok"]:
-                    raise ValueError(f"{prepared.name}: {row['pass']} changed a value: {report}")
+                    raise ValueError(f"{prepared.name}: {name} changed a value: {report}")
         lap("transform")
         function = ir.entry_function(module)
         cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
