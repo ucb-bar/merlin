@@ -196,7 +196,7 @@ def _run_study(args: argparse.Namespace) -> int:
 
         if not study.full_stages or not study.defer_final or study.authoring_seconds is None:
             raise ConfigError("a performance continuation needs a timed staged study with deferred final grades")
-        root = args.continue_from[0].resolve(strict=True)
+        root = Path(args.continue_from[0]).resolve(strict=True)
         history = root / "oot.git"
         if not history.is_dir():
             raise ConfigError("the continuation source must be a staged run with oot.git")
