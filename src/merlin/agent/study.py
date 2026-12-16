@@ -517,8 +517,7 @@ def _compress_console(run_dir: Path) -> None:
 # ---- results ------------------------------------------------------------------------------
 
 
-def _staged_state(run: PlannedRun) -> tuple[RunState, dict]:
-    record = _read(run.run_dir / "stages.json")
+def _staged_state(run: PlannedRun, record: dict) -> RunState:
     stop = (StopReason.WALL_BUDGET.value if record.get("cutoff") else
             StopReason.SOLVED.value if record["status"] == "done" else "stage_failed")
     state = RunState(record["name"], stop_reason=stop, final=record.get("final"))
@@ -529,7 +528,7 @@ def _staged_state(run: PlannedRun) -> tuple[RunState, dict]:
         state.usage_complete &= child.usage_complete
         for round_record in (*child.rounds, *child.overrun):
             state.rounds.append(dataclasses.replace(round_record, index=len(state.rounds)))
-    return state, record
+    return state
 
 
 def _coordination(record: dict, state: RunState, run_dir: Path) -> dict | None:
@@ -561,12 +560,15 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
     """Aggregate the finished runs into results.json, results.md, results.csv and progress.svg."""
     finished, staged = [], {}
     for run in runs:
-        if run.status != "done":
-            continue
         if run.full_stages:
-            state, record = _staged_state(run)
+            record = _read(run.run_dir / "stages.json")
+            if record.get("status") not in {"done", "failed"}:
+                continue
+            state = _staged_state(run, record)
             staged[run.run_dir] = record
         else:
+            if run.status != "done":
+                continue
             state = RunState.load(run.run_dir)
         finished.append((run, state))
     rows, progress = [], {}
@@ -582,6 +584,8 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
                 report["stages"] = [{k: stage[k] for k in ("name", "status", "commit", "score", "measured") if k in stage}
                                     for stage in record["stages"]]
                 report["selected_commit"] = (record.get("incumbent") or {}).get("commit")
+                if final_error := record.get("final_error"):
+                    report["final_error"] = final_error
                 if coordination := _coordination(record, state, run.run_dir):
                     report["coordination"] = coordination
                 if cutoff := record.get("cutoff"):
@@ -842,6 +846,12 @@ def _table(
                 for stage in run["stages"]:
                     lines.append(f'| {row["grant"]} | {run["repeat"]} | {stage["name"]} | {stage["status"]} | '
                                  f'{stage.get("commit", "")[:12]} | {stage.get("score") or "—"} |')
+        pending = [(row["grant"], run) for row in rows for run in row["runs"] if "final_error" in run]
+        if pending:
+            lines += ["", "### Incomplete held-out evaluation", ""]
+            for grant, run in pending:
+                error = " ".join(run["final_error"].split())
+                lines.append(f"- {grant} repeat {run['repeat']} — {error}")
     if any(r["cycles"] for r in rows):
         lines += ["", "| grant | cycles: median [IQR] per grade, tier, fidelity and engine |", "|---|---|"]
         for r in rows:

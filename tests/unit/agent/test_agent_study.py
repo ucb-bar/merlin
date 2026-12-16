@@ -63,6 +63,34 @@ def test_plan_can_select_the_first_repeat_of_one_arm(tmp_path, capsys):
     assert "EL2/" not in result and "rep-1" not in result
 
 
+def test_report_retains_promoted_stage_when_held_out_grader_times_out(tmp_path):
+    from dataclasses import replace
+
+    study = _study(tmp_path, [{"level": 1}])
+    (run,) = plan(study)[0]
+    config = json.loads(study.run_config.read_text())
+    config["stages"] = [{"name": "functional", "tiers": ["public"]}]
+    study.run_config.write_text(json.dumps(config))
+    study = replace(study, full_stages=True, defer_final=True)
+    run = replace(run, full_stages=True)
+    run.run_dir.mkdir(parents=True)
+    (run.run_dir / "stages.json").write_text(json.dumps({
+        "name": "s", "status": "done", "incumbent": {"commit": "promoted"},
+        "stages": [{"name": "performance", "status": "done", "commit": "promoted", "score": 1.25}],
+        "final_error": "tier model-heldout timed out",
+    }))
+
+    assert run.status == "resume"
+    (row,) = write_results(study, [run])
+    (result,) = row["runs"]
+    assert result["selected_commit"] == "promoted"
+    assert result["stages"][0]["score"] == 1.25
+    assert result["final_passed"] is None
+    assert result["final_error"] == "tier model-heldout timed out"
+    assert row["final"]["n"] == 0
+    assert "tier model-heldout timed out" in (study.out / "results.md").read_text()
+
+
 def test_prepared_study_rejects_stale_inputs(tmp_path):
     study = _study(tmp_path, [{"level": 1}])
     fixture = repo_root() / "tests/fixtures/frontend/int8"
