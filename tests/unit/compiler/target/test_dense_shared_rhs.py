@@ -14,7 +14,11 @@ from merlin.compiler.target.systolic.dense.contracts import DenseIntegerReadout
 from merlin.compiler.target.systolic.panels.epochs import EPOCH_FLAGS, DensePanelEpochLaw
 from merlin.compiler.target.systolic.panels.construction import DRAIN
 from merlin.compiler.target.systolic.panels.retained import DenseRetainedReductionAdmission
-from merlin.compiler.target.systolic.shared_operands.shared_rhs import DenseRHSReuseLaw, schedule_dense_shared_rhs
+from merlin.compiler.target.systolic.shared_operands.shared_rhs import (
+    DenseRHSReuseLaw,
+    plan_dense_shared_rhs_panels,
+    schedule_dense_shared_rhs,
+)
 from merlin.compiler.target.systolic.shared_operands.shared_rhs_checks import verify_dense_shared_rhs
 from merlin.compiler.target.systolic.dense.plans import parse_dense_schedule_plan
 from merlin.compiler.lower.quant.readout import emit_exact_scalar_ir
@@ -212,6 +216,41 @@ def run(result, model):
                 if readouts[member]:
                     value = max(-128, min(127, round(value / 128)))
                 assert output[member][i][j] == value
+
+
+@pytest.mark.parametrize("tile", [2, 3])
+def test_rhs_panel_plan_preserves_original_n_pitches_and_complete_tail(tile):
+    members, resources, storages, adapter, law, *_ = fixture(tile)
+    first = members[0]
+    rhs_rows_per_column_tile = first.tiles[1] * first.tile_k
+    assert first.tiles[2] == 4
+    storages = tuple(replace(s, rhs=replace(s.rhs, capacity=2 * rhs_rows_per_column_tile)) for s in storages)
+    panels = plan_dense_shared_rhs_panels(
+        members, resources, storages, adapter, retention_law=law, panel_tile_limit=first.tiles[2],
+    )
+    assert panels.panel_columns == 2 * first.tile_n
+    assert panels.rhs_local_rows == 2 * rhs_rows_per_column_tile
+    assert tuple(panels.intervals()) == ((0, 2 * first.tile_n), (2 * first.tile_n, first.n))
+    assert panels.rhs_source_row_bytes == first.n * first.rhs_bytes
+    assert panels.output_source_row_bytes == first.n * first.accumulator_bytes
+
+    # Both assigned backing rows and peak simultaneous byte occupancy constrain
+    # the legal width, independently of the logical N shape.
+    tight = replace(resources, operand_bytes=rhs_rows_per_column_tile * (storages[0].lhs.unit_bytes * 2))
+    one = plan_dense_shared_rhs_panels(
+        members, tight, storages, adapter, retention_law=law, panel_tile_limit=first.tiles[2],
+    )
+    assert one.panel_columns == first.tile_n
+    assert [j for start, stop in one.intervals() for j in range(start, stop)] == list(range(first.n))
+
+    too_small = replace(tight, operand_bytes=tight.operand_bytes - 1)
+    assert plan_dense_shared_rhs_panels(
+        members, too_small, storages, adapter, retention_law=law, panel_tile_limit=first.tiles[2],
+    ) is None
+    assert plan_dense_shared_rhs_panels(
+        members, resources, storages, adapter,
+        retention_law=replace(law, rhs_unchanged_by_member_operations=False), panel_tile_limit=first.tiles[2],
+    ) is None
 
 
 @pytest.mark.parametrize("tile,quantized", [(2, False), (3, False), (2, True)])

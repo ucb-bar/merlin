@@ -7,6 +7,7 @@ This plan supplies no synchronization, instruction semantics or overlap claim.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -25,6 +26,7 @@ from merlin.compiler.dialects.schedule import (
 from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, TensorArg, Var, check_structure
 from merlin.compiler.schedule.blocks import Load, Preload
 from merlin.compiler.target.systolic.dense.compact import (
+    DenseLoopStorage,
     _digest,
     _edge,
     _emit_dense_tile_group,
@@ -98,6 +100,89 @@ def plan_dense_rhs_residency(m, k, n, *, block, operand_rows, accumulator_rows, 
     ):
         return None
     return DenseRhsResidency(m, k, n, block, rhs_base, kt, nt, operand_rows)
+
+
+@dataclass(frozen=True)
+class DenseRhsPanelPlan:
+    """Full-K RHS residency with a counted N-panel loop over the original ABI."""
+
+    k: int
+    n: int
+    panel_columns: int
+    rhs_local_rows: int
+    rhs_source_row_bytes: int
+    output_source_row_bytes: int
+
+    def __post_init__(self):
+        values = (self.k, self.n, self.panel_columns, self.rhs_local_rows,
+                  self.rhs_source_row_bytes, self.output_source_row_bytes)
+        if any(type(value) is not int or value <= 0 for value in values) or self.panel_columns > self.n:
+            raise ValueError("shared RHS panels require valid positive geometry and original row pitches")
+
+    def intervals(self) -> Iterator[tuple[int, int]]:
+        """Each logical output column belongs to exactly one half-open interval."""
+        for start in range(0, self.n, self.panel_columns):
+            yield start, min(start + self.panel_columns, self.n)
+
+
+def _same_rhs(problems):
+    first = problems[0]
+    fields = ("k", "n", "tile_m", "tile_k", "tile_n", "lhs_bytes", "rhs_bytes", "accumulator_bytes")
+    signature = tuple(getattr(first, name) for name in fields)
+    return not any(p.bias or tuple(getattr(p, name) for name in fields) != signature for p in problems)
+
+
+def plan_dense_shared_rhs_panels(problems, resources, storages, adapter, *, retention_law, panel_tile_limit):
+    """Propose full-K residency for bounded contiguous N panels.
+
+    Peak occupancy covers the shared weight panel plus the largest simultaneous
+    private LHS block. Each member finishes that panel before the weights may be
+    replaced. The proposal keeps the full original host RHS and raw
+    accumulator-width output pitches. A consumer checks actual address and
+    completion effects, including each member's complete output cover.
+    """
+    if (
+        type(resources) is not DenseResources
+        or type(problems) is not tuple
+        or not 2 <= len(problems) <= resources.candidate_budget
+        or any(type(p) is not DenseProblem for p in problems)
+        or type(storages) is not tuple
+        or len(storages) != len(problems)
+        or any(type(s) is not DenseLoopStorage for s in storages)
+        or type(panel_tile_limit) is not int
+        or panel_tile_limit <= 0
+    ):
+        raise ValueError("shared RHS panel planning requires bounded typed member and panel choices")
+    if not _same_rhs(problems) or type(retention_law) is not DenseRHSReuseLaw or not retention_law.admits(adapter):
+        return None
+    if not adapter.synchronous_completion or not adapter.exact_accumulator_continuation:
+        return None
+    if any(storage.accumulator is None for storage in storages):
+        return None
+    maximum = shared_rhs_views(problems, storages, adapter)
+    first = problems[0]
+    _, kt, nt = first.tiles
+    if kt > resources.max_k_blocks or any(
+        max(p.m * p.k * p.lhs_bytes, p.k * p.n * p.rhs_bytes, p.m * p.n * p.accumulator_bytes) > maximum
+        for p in problems
+    ):
+        return None
+    rhs = storages[0].rhs
+    rows_per_tile_column = kt * first.tile_k
+    panel_tiles = min(nt, panel_tile_limit, rhs.capacity // rows_per_tile_column)
+    minimum = replace(resources, max_m_blocks=1, max_n_blocks=1)
+    for problem, storage in zip(problems, storages, strict=True):
+        blocks = dense_blocks(problem, minimum, k_choices=(kt,))
+        if not blocks or not storage.admits(problem, blocks[0], resources):
+            return None
+        lhs_bytes = kt * problem.tile_m * storage.lhs.unit_bytes
+        panel_tiles = min(panel_tiles, (resources.operand_bytes - lhs_bytes) // (rows_per_tile_column * rhs.unit_bytes))
+    if panel_tiles < 1:
+        return None
+    return DenseRhsPanelPlan(
+        first.k, first.n, min(first.n, panel_tiles * first.tile_n), panel_tiles * rows_per_tile_column,
+        first.n * first.rhs_bytes, first.n * first.accumulator_bytes,
+    )
 
 
 # ---- shared_rhs_schedule_ir --------------------------------------------------------------------
@@ -500,21 +585,7 @@ def schedule_dense_shared_rhs(
         return None
     first = problems[0]
     if (
-        any(
-            p.bias
-            or (p.k, p.n, p.tile_m, p.tile_k, p.tile_n, p.lhs_bytes, p.rhs_bytes, p.accumulator_bytes)
-            != (
-                first.k,
-                first.n,
-                first.tile_m,
-                first.tile_k,
-                first.tile_n,
-                first.lhs_bytes,
-                first.rhs_bytes,
-                first.accumulator_bytes,
-            )
-            for p in problems
-        )
+        not _same_rhs(problems)
         or not first.tile_m == first.tile_k == first.tile_n
     ):
         return None
