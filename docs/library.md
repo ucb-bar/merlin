@@ -11,7 +11,7 @@
 | `lib/transformations/target/<class>/` | `merlin.compiler.target.<class>` | Schedule families for one architecture class, each stating the traits it requires |
 | [Agent run prompts](../src/merlin/agent/prompts/) | `merlin.agent.prompts` | Harness rules, roles, review, tool guides and turn templates |
 | [Optimization guidance](../lib/prompts/) | `merlin.library` | General compiler methods plus guidance on compute, memory, communication and numerics selected by design traits |
-| `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | Kernel IR, primitives with their obligations, checks, cost, codegen, the machine model and block schedule |
+| `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | SSA program schedules, partitioned host and device regions, storage lifetimes, and the resource model and checked primitives for target realizations |
 | `src/merlin/compiler/dialects/` | `merlin.compiler.dialects` | The `schedule` and `contract` dialects that record selected decisions and established facts |
 | `src/merlin/contracts/hardware/traits.py` | `merlin.contracts.hardware.traits` | The trait vocabulary and its derivation from a design description |
 | `src/merlin/contracts/hardware/facts.py` | `merlin.contracts.hardware.facts` | The hardware facts document scheduling contracts resolve `{"fact": [...]}` references in, built from a design description and its `merlin circt` facts, with each value's source |
@@ -62,7 +62,9 @@ schedule decisions ──► schedule dialect ──► kernel IR checks and cos
 
 ## Scheduling and pass selection
 
-The scheduling dialect records the operations, resource constraints and lifetimes required by a target schedule. Merlin derives a machine description from the design and any available RTL facts. A schedule family declares which traits and facts it needs. The backend verifies the schedule before emitting commands.
+The `schedule.program` operation binds a complete placed MLIR entry to an ordered sequence of host regions and device calls. Each step preserves its SSA inputs and results, including live fan-out and multiple results. Host regions preserve their internal control flow and effects. Device calls materialize results at the host boundary. A backend may retain storage only with a checked realization. See the [program schedule verifier](../src/merlin/compiler/schedule/program.py) and the [native graph binder](../src/merlin/runtime/device_calls.py).
+
+The same dialect also expresses resource constraints, tiles and lifetimes inside a selected device step. Merlin derives the machine description from the design and available RTL facts. Each family declares which traits and facts it needs. The backend checks the realization against those facts before it emits commands. See [compiler optimization and qualification](compiler-optimization.md) for checks at the binary and session levels.
 
 Mandatory normalization removes equivalent work and binds stored weights to their expected layout. Optional global passes run in the order selected in the shared plan. Target passes run after conversion to their declared dialect level. Pass records name the scheduled transformations and their options. Keep checks for semantic equivalence separate from profitability measurements.
 
