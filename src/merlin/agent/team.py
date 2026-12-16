@@ -81,7 +81,9 @@ class Team:
         for job, error in errors:
             next(arm for arm in self.arms if arm["run_dir"] == str(job.run_dir))["error"] = error
         grade = self.driver._stored(self.stage, self.incumbent.commit)
-        if not self.driver._grading_expired() and (grade is None or any(arm["status"] != "done" for arm in self.arms)):
+        active_authoring = self.driver._remaining_authoring() != 0
+        interrupted = any(arm["status"] != "done" for arm in self.arms)
+        if not self.driver._grading_expired() and (grade is None or (active_authoring and interrupted)):
             self.driver._save()
             return "interrupted"
         self.generation["result"] = self.team.get("qualified")
