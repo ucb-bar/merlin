@@ -25,7 +25,7 @@ def prepare(bundle, facts, out, variants):
     write_json(source / "provenance.json", {
         key: pins[key] for key in ("repository", "revision", "source_directory", "license")
     } | {"source_sha256": {path.name: sha for path, sha in files.items()}})
-    receipts = {}
+    receipts, catalog = {}, {}
     for variant in variants:
         row = pins["variants"][variant]
         elf = bundle / "public-reference/elf" / row["elf"]
@@ -39,7 +39,7 @@ def prepare(bundle, facts, out, variants):
         status = lift["status"]
         evidence = analysis.analyze(lift)
         del lift
-        write_json(directory / "analysis.json", {"schema": "merlin.cca_analysis", "candidate": evidence})
+        analysis_path = write_json(directory / "analysis.json", {"schema": "merlin.cca_analysis", "candidate": evidence})
         receipts[variant] = {
             "entry": row["entry"], "scope": row["scope"], "elf_sha256": row["elf_sha256"],
             "lift": (directory / "lifted.json").relative_to(out).as_posix(),
@@ -48,6 +48,10 @@ def prepare(bundle, facts, out, variants):
             "unresolved_effects": len(evidence["barriers"]), "observations": len(evidence["observations"]),
             "scope_of_evidence": "static scalar lift with declared ABI inputs",
         }
+        catalog[variant] = {"analysis": analysis_path.relative_to(out).as_posix(),
+                            "analysis_sha256": file_sha256(analysis_path), "program_sha256": row["elf_sha256"],
+                            "scope": row["scope"]}
+    write_json(out / "experts.json", {"schema": "merlin.cca_expert_catalog", "experts": catalog})
     return write_json(out / "index.json", {"sources": "sources/provenance.json", "kernels": receipts})
 
 

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from merlin.infra.disassembly import instruction_line
+from merlin.infra.artifacts import file_sha256
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound, resolve
 from merlin.tools.cca import analysis, comparison, report
@@ -146,21 +147,55 @@ def compare(a: Path, b: Path, out: Path | None = None, *, html: bool = True) -> 
     return result
 
 
-def analyze(candidate: Path, out: Path, *, expert: Path | None = None):
+def _expert_record(path: Path) -> dict:
+    record = json.loads(path.read_text())
+    if (record.get("schema") != "merlin.cca_analysis" or "expert" in record
+            or not isinstance(record.get("candidate"), dict)):
+        raise ValueError(f"{path.name}: expected a single-path CCA analysis")
+    return record["candidate"]
+
+
+def _catalog_expert(catalog: Path, expert_id: str):
+    doc = json.loads(catalog.read_text())
+    if doc.get("schema") != "merlin.cca_expert_catalog" or not isinstance(doc.get("experts"), dict):
+        raise ValueError(f"{catalog.name}: expected a CCA expert catalog")
+    row = doc["experts"].get(expert_id)
+    if not isinstance(row, dict) or set(row) != {"analysis", "analysis_sha256", "program_sha256", "scope"}:
+        raise ValueError(f"unknown or malformed CCA expert {expert_id!r}")
+    if any(not isinstance(value, str) or not value for value in row.values()):
+        raise ValueError(f"invalid CCA expert fields for {expert_id!r}")
+    base = catalog.parent.resolve()
+    relative = Path(row["analysis"])
+    path = (base / relative).resolve()
+    if relative.is_absolute() or any(part == ".." for part in relative.parts) or not path.is_relative_to(base):
+        raise ValueError(f"{expert_id}: catalog evidence must be relative to its catalog")
+    if file_sha256(path) != row["analysis_sha256"]:
+        raise ValueError(f"{expert_id}: expert analysis digest differs from the catalog")
+    record = _expert_record(path)
+    if record.get("program_sha256") != row["program_sha256"]:
+        raise ValueError(f"{expert_id}: expert binary digest differs from the catalog")
+    return record, {"id": expert_id, **row}
+
+
+def analyze(candidate: Path, out: Path, *, expert: Path | None = None,
+            expert_catalog: Path | None = None, expert_id: str | None = None):
     """Write structured evidence for compiler transformations suggested by lifted commands."""
+    if (expert_catalog is None) != (expert_id is None):
+        raise ValueError("provide both expert catalog and expert ID")
+    if expert_catalog is not None and expert is not None:
+        raise ValueError("choose either a direct expert path or an expert catalog")
     left = analysis.analyze(load(candidate))
-    if expert is None:
+    if expert_catalog is not None:
+        right, selected = _catalog_expert(Path(expert_catalog), expert_id)
+        result = analysis.compare_observations(left, right) | {"selected_expert": selected}
+    elif expert is None:
         result = {"schema": "merlin.cca_analysis", "candidate": left}
     else:
         expert = Path(expert)
         if expert.is_dir():
             right = analysis.analyze(load(expert))
         else:
-            record = json.loads(expert.read_text())
-            if (record.get("schema") != "merlin.cca_analysis" or "expert" in record
-                    or not isinstance(record.get("candidate"), dict)):
-                raise ValueError(f"{expert.name}: expected a single-path CCA analysis")
-            right = record["candidate"]
+            right = _expert_record(expert)
         result = analysis.compare_observations(left, right)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)

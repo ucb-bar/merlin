@@ -97,7 +97,10 @@ def register(commands) -> None:
 
     p = commands.add_parser("analyze", help="recover evidence of reusable optimizations from lifted effects")
     p.add_argument("candidate", type=Path, help="directory with the candidate's lifted.json")
-    p.add_argument("--expert", type=Path, help="expert lift directory or prepared analysis.json; give both lifts named buffers")
+    expert = p.add_mutually_exclusive_group()
+    expert.add_argument("--expert", type=Path, help="expert lift directory or prepared analysis.json; give both lifts named buffers")
+    expert.add_argument("--expert-catalog", type=Path, help="operator-prepared expert catalog")
+    p.add_argument("--expert-id", help="expert to select from the catalog")
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_analyze)
 
@@ -193,7 +196,8 @@ def _compare(args) -> int:
 
 
 def _analyze(args) -> int:
-    result = api.analyze(args.candidate, args.out, expert=args.expert)
+    result = api.analyze(args.candidate, args.out, expert=args.expert,
+                         expert_catalog=args.expert_catalog, expert_id=args.expert_id)
     print(f"wrote {args.out / 'analysis.json'}")
     for side in ("candidate", "expert"):
         if record := result.get(side):

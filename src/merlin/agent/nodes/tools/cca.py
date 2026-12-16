@@ -52,6 +52,8 @@ TOOLS = (
                     Param("candidate", "path", "directory with the candidate's lifted.json",
                           required=True, positional=True),
                     Param("expert", "path", "expert lift directory or prepared analysis.json"),
+                    Param("expert_catalog", "path", "operator-prepared expert catalog"),
+                    Param("expert_id", "str", "expert ID from the catalog"),
                     Param("out", "out", "directory for the structured optimization evidence", required=True),
                 ),
             ),

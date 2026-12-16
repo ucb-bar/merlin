@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from merlin.infra.artifacts import file_sha256
 from merlin.tools.cca import api
 from merlin.tools.cca.analysis import analyze, compare
 
@@ -88,6 +89,36 @@ def test_reads_precomputed_analysis_as_expert(tmp_path):
     prepared = api.analyze(candidate_dir, tmp_path / "cached", expert=expert_dir / "analysis.json")
     assert prepared["opportunities"] == raw["opportunities"]
     assert len(prepared["opportunities"]) == 1
+
+
+def test_catalog_resolves_only_the_bound_digest_and_refuses_escape(tmp_path):
+    expert = _lift([_event(0, load=True), _event(1, read=True), _event(2, read=True)])
+    candidate_dir, expert_dir = tmp_path / "candidate", tmp_path / "expert"
+    candidate_dir.mkdir()
+    expert_dir.mkdir()
+    (candidate_dir / "lifted.json").write_text(json.dumps(_candidate()))
+    (expert_dir / "lifted.json").write_text(json.dumps(expert))
+    api.analyze(expert_dir, expert_dir)
+    prepared = expert_dir / "analysis.json"
+    catalog = tmp_path / "experts.json"
+    row = {"analysis": "expert/analysis.json", "analysis_sha256": file_sha256(prepared),
+           "program_sha256": "example", "scope": "sample"}
+    doc = {"schema": "merlin.cca_expert_catalog", "experts": {"known": row}}
+    catalog.write_text(json.dumps(doc))
+    result = api.analyze(candidate_dir, tmp_path / "checked", expert_catalog=catalog, expert_id="known")
+    assert result["selected_expert"] == {"id": "known", **row}
+    assert result["opportunities"]
+    with pytest.raises(ValueError, match="unknown or malformed CCA expert"):
+        api.analyze(candidate_dir, tmp_path / "unknown", expert_catalog=catalog, expert_id="../known")
+    row["analysis"] = "expert/../expert/analysis.json"
+    catalog.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="relative to its catalog"):
+        api.analyze(candidate_dir, tmp_path / "outside", expert_catalog=catalog, expert_id="known")
+    row["analysis"] = "expert/analysis.json"
+    row["analysis_sha256"] = "bad"
+    catalog.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="digest differs"):
+        api.analyze(candidate_dir, tmp_path / "bad", expert_catalog=catalog, expert_id="known")
 
 
 def _strided_load(seq, address, row, *, blocks=1, stride=16):
