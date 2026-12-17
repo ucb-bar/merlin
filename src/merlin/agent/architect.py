@@ -59,7 +59,7 @@ from merlin.agent.nodes.steps import snapshot as snapshots
 from merlin.agent.nodes.steps.background import Grades, Result, fill
 from merlin.agent.nodes.steps.base import RETRY, RoundContext, log
 from merlin.agent.nodes.steps.decide import StopReason, before_round
-from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
+from merlin.agent.nodes.steps.grade import Ladder, Verdict, check_kernel_fixtures, ladder_from_tiers
 from merlin.agent.nodes.steps.snapshot import IGNORE
 from merlin.agent.nodes.tools import (
     TOOLS,
@@ -380,6 +380,13 @@ class Architect:
         self._extract_baseline(state)
         if not cfg.workspace.is_dir():
             raise RunError(f"workspace {cfg.workspace} does not exist")
+        if cfg.oot and not resume:
+            from merlin.oot.repository.prepared_kernels import fingerprint
+
+            try:
+                state.kernels_sha256 = fingerprint(cfg.workspace)
+            except (OSError, ValueError) as exc:
+                raise RunError(str(exc)) from exc
         if state.grant and state.grant != self.grant.id:
             log.info("experiment changed from %s to %s; sessions start fresh threads", state.grant, self.grant.id)
         state.grant = self.grant.id
@@ -759,9 +766,12 @@ class Architect:
 
                 return max(functional, key=rank)
         if self.config.grading_deadline is not None and time.time() >= self.config.grading_deadline:
-            return next((row for row in reversed(state.rounds) if not row.pending and not row.verdict_obj.error
-                         and row.audit.get("clean", True)), None)
-        return state.last
+            choices = (row for row in reversed(state.rounds) if not row.pending and not row.verdict_obj.error
+                       and row.audit.get("clean", True))
+        else:
+            choices = reversed(state.rounds)
+        return next((row for row in choices if not any(
+            check.name == "lifted-kernel-fixtures" for check in row.verdict_obj.failing())), None)
 
     def _final(self, state: RunState, grades: Grades | None = None, *, again: bool = False) -> None:
         """Grade the final tiers once on the best round (:meth:`_best`), into ``state.final``.
@@ -881,7 +891,13 @@ class Architect:
         experiment/reproduce.json in it; with ``stage``, also tag the best round's commit with the stage name."""
         version = versions.next_version(self.history)
         best = self._best(state)
+        if state.kernels_sha256 is not None and best is None:
+            log.info("no eligible compiler snapshot to release")
+            return
         tree = self._released_tree(best, self.run_dir / "versions" / version)
+        if refusal := check_kernel_fixtures(tree, state.kernels_sha256):
+            log.info("compiler release refused: %s", refusal.checks[0].detail)
+            return
         record = self._experiment_record(state, reason, version)
         checks = {"merlin.oot layout": "not a compiler run"}
         if self.config.oot is not None:

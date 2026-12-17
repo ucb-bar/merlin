@@ -452,6 +452,9 @@ class Grade:
 
     def run(self, ctx: RoundContext) -> None:
         target = ctx.graded_path or ctx.config.workspace
+        if refusal := check_kernel_fixtures(target, ctx.state.kernels_sha256):
+            ctx.verdict = refusal
+            return
         grades = ctx.grades
         if grades is not None and grades.background:
             grades.submit(ctx.index, target, ctx.digest, ctx.state)
@@ -463,3 +466,16 @@ class Grade:
             ctx.verdict = grades.now(ctx.grader, target, ctx.index)
         ctx.grade_s = round(time.monotonic() - started, 3)
         ctx.state.grade_wait_s += ctx.grade_s
+
+
+def check_kernel_fixtures(repository: Path, prepared_digest: str | None) -> Verdict | None:
+    if prepared_digest is None:
+        return None
+    from merlin.oot.repository.prepared_kernels import fingerprint
+
+    try:
+        if fingerprint(repository) != prepared_digest:
+            raise ValueError("kernels/ was changed after preparation")
+    except (OSError, ValueError) as exc:
+        return Verdict(False, checks=(Check("lifted-kernel-fixtures", False, str(exc)),))
+    return None

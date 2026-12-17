@@ -63,6 +63,8 @@ class RunState:
     # One entry per subagent role: thread_id, thread_usage and the settings fingerprint of that thread.
     sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     grant: str | None = None
+    # Content and permissions of the CCA fixtures provisioned before any author turn.
+    kernels_sha256: str | None = None
     # Where a seeded run started: source, ref, commit, and the grade of the seed before round 0.
     seed: dict[str, Any] | None = None
     # The base an SoC compiler extends: source, ref, commit, target.

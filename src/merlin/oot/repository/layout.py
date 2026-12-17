@@ -169,6 +169,12 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
         _library_smells(repo, None, report, [t for t in forbid if t])
         return report
     report.manifest = manifest
+    from merlin.oot.repository.prepared_kernels import inventory
+
+    try:
+        inventory(repo)
+    except (OSError, ValueError) as exc:
+        report.error("kernels", str(exc))
     if not manifest.staged_pipeline and not (repo / "global-opt/passes").is_dir():
         report.error("global-opt", "global-opt/passes/ is missing")
     _composition(repo, report)

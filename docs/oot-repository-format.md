@@ -90,7 +90,7 @@ merlin oot validate-translation "$INTERFACE" --design "$SPEC" --facts "$FACTS" \
 | ATen lineage and checked operator witnesses | `experiment/dispatch/aten-admission.json`, `tests/aten/`. Runnable PyTorch declarations are under `tests/aten/cases/`. |
 | Functional test suite | `tests/index.json` indexes `aten/`, `op/`, `kernel/`, `layer/` and `model/`. Exports, CPU goldens and checked interfaces are linked from the preparation run. |
 | Study inputs and configuration | `experiment/study/README.md` |
-| Lifted kernels | `kernels/`, populated from pinned lift fixtures when CCA evidence is supplied |
+| Lifted kernels | `kernels/`, populated from pinned lift fixtures when CCA evidence is supplied. The compiler run checks the inventory against its starting bytes. Put author measurements and IR excerpts under `experiment/`. |
 
 Within `op/`, `kernel/`, `layer/` and `model/`, `functional.json` indexes numerical witnesses and `perf.json` indexes recorded measurement evidence. Python numerical cases use the `functional_` prefix. `aten/` keeps a single source-operator index.
 

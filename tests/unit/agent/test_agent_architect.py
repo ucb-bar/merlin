@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,9 +16,12 @@ from merlin.agent import Architect, ConfigError, Experiment, RunError, StopReaso
 from merlin.agent.codex import TurnStatus, Usage
 from merlin.agent.codex.tools import SKILLS_DIR
 from merlin.agent.config import Objective
+from merlin.agent.nodes.steps.grade import Grade
 from merlin.agent.prices import Price
 from merlin.agent.state import RoundRecord, RunState
 from merlin.agent.subagents import REPORT_SCHEMA, REVIEW_SCHEMA
+from merlin.common.digest import sha256_file
+from merlin.oot.repository.prepared_kernels import fingerprint
 
 
 @pytest.fixture(autouse=True)
@@ -64,6 +68,29 @@ def test_release_preserves_best_fully_timed_round_below_promotion_floor(tmp_path
             }}}}, {"clean": i != 2}, None, None, 1.0))
     assert arch._best(state).index == 1
     assert state.best_round is None
+
+
+def test_grade_checks_original_kernel_fixture_bytes_even_if_the_index_is_rewritten(tmp_path):
+    folder = tmp_path / "kernels/example"
+    folder.mkdir(parents=True)
+    (folder.parent / "README.md").write_text("Prepared fixtures")
+    files = {}
+    for part in ("source", "input", "lift"):
+        path = folder / part
+        path.write_text(part)
+        files[part] = {"path": f"example/{part}", "sha256": sha256_file(path)}
+    index = folder.parent / "index.json"
+    record = {"target": "demo", "kernels": {"example": {"files": files}}}
+    index.write_text(json.dumps(record))
+    original = fingerprint(tmp_path)
+    (folder / "source").write_text("changed")
+    files["source"]["sha256"] = sha256_file(folder / "source")
+    index.write_text(json.dumps(record))
+    assert fingerprint(tmp_path) != original
+    state = RunState("compiler", kernels_sha256=original)
+    context = SimpleNamespace(graded_path=tmp_path, state=state, config=SimpleNamespace(workspace=tmp_path))
+    Grade().run(context)
+    assert not context.verdict.passed and context.verdict.checks[0].name == "lifted-kernel-fixtures"
 
 
 def test_solves_after_feedback_and_continues_the_thread(tmp_path):

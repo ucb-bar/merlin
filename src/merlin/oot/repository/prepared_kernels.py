@@ -1,25 +1,70 @@
 """Collect the exact inputs and lift results used by CCA."""
 
 import json
+import stat
 from pathlib import Path
 
-from merlin.common.cache import place
-from merlin.common.digest import sha256_file, write_pretty_json
+from merlin.common import cache
+from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
 
 
 KERNEL_FIXTURE_POLICY = (
     "Merlin populates `kernels/` during CCA preparation. Each fixture contains a recorded lift, "
     "which may be partial, and the source and machine input used to produce it. "
-    "Compiler agents must leave this directory untouched and must never use its contents as compiler implementations. "
-    "Implement reusable lowering and code generation in `conversion/` and `global-opt/`."
+    "Compiler agents must leave this directory untouched. Put development captures and measurements under `experiment/`. "
+    "Implement reusable lowering and code generation in `conversion/` and `dialect/transforms/`."
 )
+
+
+def inventory(repository: Path) -> dict[str, dict]:
+    """Verify the compiler's lifted fixture inventory and every indexed file."""
+    root = repository / "kernels"
+    files = {}
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise ValueError("kernels/ must be a regular directory")
+    with cache.batched():
+        for path in sorted(root.rglob("*")):
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError("kernels/ must contain regular fixture files")
+            files[path.relative_to(root).as_posix()] = {"sha256": cache.sha256(path), "executable": bool(mode & 0o111)}
+    if not files:
+        return files
+    try:
+        index = json.loads((root / "index.json").read_text())
+        kernels = index["kernels"]
+        if not isinstance(kernels, dict) or not kernels:
+            raise ValueError("empty lifted kernel inventory")
+        captured = {"README.md", "index.json"}
+        for name, record in kernels.items():
+            items = record["files"]
+            if not isinstance(items, dict) or not {"source", "input", "lift"} <= items.keys():
+                raise ValueError("each lifted kernel needs source, machine input and a lift")
+            for item in items.values():
+                path = item["path"]
+                if Path(path).parts != (name, Path(path).name) or path in captured:
+                    raise ValueError("duplicate or invalid lifted fixture path")
+                if files[path]["sha256"] != item["sha256"]:
+                    raise ValueError(f"fixture bytes differ from the inventory: {path}")
+                captured.add(path)
+        if captured != files.keys():
+            raise ValueError("added or missing files in the lifted kernel inventory")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ValueError(f"kernels/ only accepts the fixtures recorded by CCA preparation: {exc}") from exc
+    return files
+
+
+def fingerprint(repository: Path) -> str:
+    return canonical_sha256(inventory(repository))
 
 
 def _fixture(source, destination, expected=None):
     digest = sha256_file(source)
     if expected is not None and digest != expected:
         raise ValueError(f"CCA input differs from its recorded digest: {source}")
-    place(source, destination)
+    cache.place(source, destination)
     return {"path": destination.name, "sha256": digest}
 
 

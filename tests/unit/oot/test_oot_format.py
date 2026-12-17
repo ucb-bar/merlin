@@ -71,6 +71,16 @@ def test_bad_candidate_manifest_is_a_grading_failure(tmp_path, capsys, monkeypat
     assert "dispatch_scaled" in verdict["checks"][0]["detail"]
 
 
+def test_compiler_kernels_directory_requires_a_published_inventory(tmp_path):
+    repo = tmp_path / "compiler"
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"])
+    fixtures = repo / "kernels"
+    fixtures.mkdir(exist_ok=True)
+    (fixtures / "capture.mlir").write_text("module {}")
+    report = layout.check(repo)
+    assert any(f.code == "kernels" and f.severity == "error" for f in report.findings)
+
+
 def test_a_fresh_scaffold_fails_until_ops_exist(tmp_path):
     scaffold.create(tmp_path / "r", target="gemmini", flavor="xdsl", levels=["tile", "isa"])
     report = layout.check(tmp_path / "r")
