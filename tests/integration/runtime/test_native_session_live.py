@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from merlin.cli import main
 from merlin.compiler.frontend import open_bundle, prepare
 from merlin.oot.engines import Job, Outcome, select
 from merlin.runtime.abi import signature
@@ -17,7 +18,7 @@ from merlin.verification.numerical import load_program
 from merlin.verification.reference import evaluate
 
 
-@pytest.mark.parametrize("mode", ["host", "oot", "compiled", "rotated"])
+@pytest.mark.parametrize("mode", ["host", "host-cli", "oot", "compiled", "rotated"])
 @pytest.mark.parametrize("sequenced", [False, True])
 def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     repository = os.environ.get("MERLIN_RUNTIME_SESSION_OOT")
@@ -43,9 +44,23 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
         args = load_program(bundle, "encode", io_only=True).arguments
         args[-1] = changed
         context, = evaluate(encode.module, args)
-    if mode == "host":
+    if mode in ("host", "host-cli"):
         design = bundle.parents[3] / "examples/designs/gemmini/spec"
-        (got,) = run_host_session(bundle, output, design=design, **options)
+        if mode == "host-cli":
+            initial = tmp_path / "initial.npy"
+            np.save(initial, seed)
+            arguments = ["runtime", "run-host", str(bundle), "--out", str(output), "--design", str(design),
+                         "--engine", options["engine"], "--repeat", f"step={step_count}",
+                         "--input", f"step:1={initial}"]
+            if sequenced:
+                sequence = tmp_path / "sequence.npy"
+                np.save(sequence, options["input_sequences"]["encode", 0])
+                arguments.extend(["--repeat", "encode=2", "--input-sequence", f"encode:0={sequence}"])
+            assert main(arguments) == 0
+            with np.load(output / "outputs.npz", allow_pickle=False) as saved:
+                got = saved["result0"]
+        else:
+            (got,) = run_host_session(bundle, output, design=design, **options)
     elif mode in ("compiled", "rotated"):
         tools = Tools.find()
         phases = []
@@ -86,7 +101,8 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     np.testing.assert_array_equal(np.load(output / "outputs.npz")["result0"], got)
     receipt = json.loads((output / "session.json").read_text())
     assert receipt["elf_sha256"]
+    executor = "host" if mode == "host-cli" else mode
     assert [(p["executor"], p["repeat"]) for p in receipt["phases"]] == [
-        (mode, 2 if sequenced else 1), (mode, 2), ("host", 1),
+        (executor, 2 if sequenced else 1), (executor, 2), ("host", 1),
     ]
     assert "memrefCopy" in (output / "phase-2" / "compile" / "host.llvm.mlir").read_text()

@@ -60,7 +60,15 @@ The bundle defines three edges. The output of `encode` becomes the first input o
 
 A bundle can initialize recurrent state from an earlier phase with a `bindings` edge, then update that state from its previous invocation with a `feedback_bindings` edge. Both use `from` with a program and result ordinal and `to` with a program and input ordinal. Feedback stays within one phase. Connected ports must agree in shape and dtype. With no earlier producer, the first invocation uses its captured input or explicit override. Existing same-phase entries in `bindings` still represent feedback.
 
-For teacher forcing, pass `input_sequences={('decode', 0): tokens}` to `run_host_session` or `run_oot_session`. The leading dimension of `tokens` must match the declared decode repeat count. Each invocation reads its own input tensor, while the cache and position follow their feedback edges. The session receipt records the sequence digest. External inputs with no sequence keep their initial value across repeats.
+For teacher forcing, save the prompt and decode tokens as NumPy `.npy` files. Input ordinals start at zero and count external input arguments in bundle order. The decode file's leading dimension is the repeat count. Each invocation reads its own tensor while the cache and position follow their feedback edges. The session receipt records the sequence digest.
+
+```sh
+merlin runtime run-oot "$OOT" "$BUNDLE" --engine spike --out "$RUN" \
+    --input "prefill:0=$PROMPT_NPY" --repeat decode=32 \
+    --input-sequence "decode:0=$DECODE_NPY"
+```
+
+The same options work with `run-host`. In Python, pass `inputs={('prefill', 0): prompt}` and `input_sequences={('decode', 0): tokens}` to `run_host_session` or `run_oot_session`. An external input without an override or sequence uses its captured value.
 
 Use `--rotate-feedback` or `rotate_feedback=True` to alternate two separate,
 aligned buffers for a recurrent result and its matching input. The first

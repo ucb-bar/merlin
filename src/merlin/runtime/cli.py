@@ -1,6 +1,8 @@
 """CLI for native sessions and self-checking ELF replay."""
 from pathlib import Path
 
+import numpy as np
+
 from .elf import replay_elf, trace_grouped_elf
 from .host_phase import HostProfile, compile_host
 from .native import run_host_session, run_oot_session
@@ -16,12 +18,33 @@ def _run(args):
         repeats[name] = int(count)
     options = {"repeats": repeats, "design": args.design, "engine": args.engine,
                "fidelity": args.fidelity, "timeout_s": args.timeout, "argument_layout": args.argument_layout,
-               "rotate_feedback": args.rotate_feedback}
+               "rotate_feedback": args.rotate_feedback, "inputs": _session_arrays(args.input),
+               "input_sequences": _session_arrays(args.input_sequence)}
     if hasattr(args, "repo"):
         run_oot_session(args.repo, args.bundle, args.out, **options)
     else:
         run_host_session(args.bundle, args.out, **options)
     print(args.out / "session.json")
+
+
+def _session_arrays(items):
+    """Read constant or per-invocation inputs without allowing object arrays."""
+    arrays = {}
+    for item in items:
+        port, sep, filename = item.partition("=")
+        phase, colon, ordinal = port.rpartition(":")
+        if not sep or not filename or not colon or not phase or not ordinal.isascii() or not ordinal.isdecimal():
+            raise ValueError(f"expected PHASE:ORDINAL=FILE.npy, got {item!r}")
+        key = phase, int(ordinal)
+        if key in arrays:
+            raise ValueError(f"repeated external session input {port!r}")
+        with Path(filename).open("rb") as stream:
+            value = np.load(stream, allow_pickle=False)
+            if not isinstance(value, np.ndarray):
+                value.close()
+                raise ValueError(f"{filename}: expected one tensor in NumPy .npy format")
+        arrays[key] = value
+    return arrays
 
 
 def register(commands):
@@ -74,6 +97,10 @@ def _session_options(parser, *, design_required):
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--repeat", action="append", default=[], metavar="PHASE=COUNT")
+    parser.add_argument("--input", action="append", default=[], metavar="PHASE:ORDINAL=FILE.npy",
+                        help="replace an external input with one tensor")
+    parser.add_argument("--input-sequence", action="append", default=[], metavar="PHASE:ORDINAL=FILE.npy",
+                        help="supply one external input tensor per invocation along the leading axis")
     parser.add_argument("--design", type=Path, required=design_required)
     select = parser.add_mutually_exclusive_group()
     select.add_argument("--engine")
