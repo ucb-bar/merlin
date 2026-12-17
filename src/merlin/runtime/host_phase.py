@@ -37,6 +37,7 @@ class HostProfile:
     toolchain: NativeToolchain | None = None
     cycle_reader: Path | None = None
     device_link_inputs: tuple[str | Path, ...] | None = None
+    optimize_host_ir: bool = False
 
     @classmethod
     def load(cls, repo: Path) -> "HostProfile":
@@ -51,9 +52,11 @@ class HostProfile:
         triple = record.get("target_triple")
         flags = record.get("object_flags", [])
         compatible = record.get("compatible_triples", [])
+        optimize_host_ir = record.get("optimize_host_ir", False)
         if (type(expand) is not bool or (triple is not None and (not isinstance(triple, str) or not triple))
                 or not _string_list(flags)
-                or not _string_list(compatible) or (compatible and triple is None)):
+                or not _string_list(compatible) or (compatible and triple is None)
+                or type(optimize_host_ir) is not bool):
             raise ValueError(f"{path}: invalid host profile options")
 
         def source(name):
@@ -103,7 +106,7 @@ class HostProfile:
         cycle = source(record["cycle_reader"]) if "cycle_reader" in record else None
         return cls(expand_bf16=expand, target_triple=triple, object_flags=tuple(flags), link_inputs=links("link_inputs"),
                    compatible_triples=tuple(compatible), toolchain=runtime, cycle_reader=cycle,
-                   device_link_inputs=links("device_link_inputs"))
+                   device_link_inputs=links("device_link_inputs"), optimize_host_ir=optimize_host_ir)
 
 
 def _string_list(values):
@@ -136,10 +139,13 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     destination = destination or directory.parent / (directory.name + ".merlin.o")
     artifact = assemble_llvm(llvm, destination, parameter_count=count, entry=entry,
                              target_triple=profile.target_triple, object_flags=profile.object_flags,
-                             compatible_triples=profile.compatible_triples, timeout=timeout)
+                             compatible_triples=profile.compatible_triples, timeout=timeout,
+                             optimize_host_ir=profile.optimize_host_ir)
     record = {"schema": "merlin.runtime.host-phase.v1", "abi": "merlin.c" if count is not None else "target.c",
               "entry": entry,
               "pipeline": pipeline, "stages": [{"level": "llvm", "ir": llvm.name}]}
+    if profile.optimize_host_ir:
+        record["llvm_opt_pipeline"] = "default<O2>"
     if artifact.is_relative_to(directory):
         record["artifact"] = artifact.relative_to(directory).as_posix()
     (directory / "compile.json").write_text(json.dumps(record, indent=2) + "\n")

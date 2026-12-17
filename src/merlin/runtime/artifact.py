@@ -138,7 +138,8 @@ def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: 
 
 def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | None, entry: str | None = "forward",
                   target_triple: str | None = None, object_flags: tuple[str, ...] = (),
-                  compatible_triples: tuple[str, ...] = (), timeout: float | None = None) -> Path:
+                  compatible_triples: tuple[str, ...] = (), timeout: float | None = None,
+                  optimize_host_ir: bool = False) -> Path:
     """Assemble LLVM-dialect MLIR after checking the entry and any declared buffer ABI."""
     with tempfile.TemporaryDirectory(prefix=".assemble-", dir=destination.parent) as work:
         ir, obj = Path(work) / "forward.ll", Path(work) / "forward.o"
@@ -159,6 +160,11 @@ def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | Non
                 target_description = str((target_triple, *compatible_triples))
             if triple and triple not in (target_triple, *compatible_triples):
                 raise ValueError(f"target triple {triple} is incompatible with {target_description}")
+            if optimize_host_ir:
+                optimized = ir.with_suffix(".bc")
+                run([llvm_tool("opt"), f"-mtriple={target_triple}", "-passes=default<O2>", ir, "-o", optimized],
+                    timeout=timeout, log=source.parent / "llvm-optimize.log")
+                ir = optimized
             run([llvm_tool("llc"), "-O2", f"-mtriple={target_triple}", *object_flags,
                  "-filetype=obj", ir, "-o", obj], timeout=timeout)
         except (ToolNotFound, ToolError) as error:

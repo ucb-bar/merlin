@@ -122,7 +122,8 @@ def compile_host_graph(module, directory: Path, tools, *, timeout=300):
     name = "forward_with_scratch" if scratch else "forward"
     host = assemble_llvm(final, directory / "host.o", parameter_count=count + bool(scratch), entry=name,
                          target_triple=profile.target_triple, object_flags=profile.object_flags,
-                         compatible_triples=profile.compatible_triples, timeout=timeout)
+                         compatible_triples=profile.compatible_triples, timeout=timeout,
+                         optimize_host_ir=profile.optimize_host_ir)
     if not scratch:
         return host, scratch
 
@@ -185,4 +186,6 @@ def finish_host_graph(directory: Path, record, tools, *, source_text: str, timeo
     record["artifact"] = artifact.relative_to(directory).as_posix()
     record["host_compilation"] = {"source": record["host_graph"], "temporary_bytes": scratch,
                                   "device_artifact": device.relative_to(directory).as_posix()}
+    if tools.profile and tools.profile.optimize_host_ir:
+        record["host_compilation"]["llvm_opt_pipeline"] = "default<O2>"
     return record

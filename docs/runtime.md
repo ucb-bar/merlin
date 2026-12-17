@@ -56,7 +56,9 @@ For an interface-input compiler Merlin uses the selected dispatch forms. For a p
 A compiler repository may supply `runtime/host.json` for the native session.
 Its `target_triple`, `compatible_triples` and `object_flags` apply to LLVM
 emission for both host and OOT phases. `expand_bf16` enables the MLIR cast
-expansion for host phases. The optional `toolchain` selects the assembler and
+expansion for host phases. Set `optimize_host_ir` to opt into upstream LLVM's
+`default<O2>` pipeline before host object generation. It preserves the selected
+target and IR arithmetic flags. The optional `toolchain` selects the assembler and
 link driver (`cc`), the symbol tool (`objcopy`), and their bin directory
 (`bin_dir`). Both tools must be executable. The toolchain paths are relative
 to the compiler repository by default. `checkout_env` can name a configuration

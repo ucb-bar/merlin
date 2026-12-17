@@ -62,13 +62,16 @@ int main(void) {{
 
 
 @pytest.mark.parametrize("device_format", ["object", "llvm"])
-def test_mixed_host_entry_preserves_loop_values_and_i1_signed_casts(tmp_path, device_format):
+@pytest.mark.parametrize("optimize_host_ir", [False, True])
+def test_mixed_host_entry_preserves_loop_values_and_i1_signed_casts(tmp_path, device_format, optimize_host_ir):
     cc = shutil.which("cc")
     if not cc:
         pytest.skip("C compiler unavailable")
     try:
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
+        if optimize_host_ir:
+            llvm_tool("opt")
     except ToolNotFound as error:
         pytest.skip(str(error))
     source_text = """
@@ -94,7 +97,8 @@ def test_mixed_host_entry_preserves_loop_values_and_i1_signed_casts(tmp_path, de
     op = next(op for op in module.walk() if ir.op_name(op) == "test.device")
     replace_with_call(module, op, "device")
     triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
-    tools = SimpleNamespace(cc=cc, cflags=(), profile=HostProfile(target_triple=triple))
+    tools = SimpleNamespace(cc=cc, cflags=(),
+                            profile=HostProfile(target_triple=triple, optimize_host_ir=optimize_host_ir))
     (tmp_path / "graph.mlir").write_text(ir.print_generic(module))
     record = {"abi": "merlin.c", "host_graph": "graph.mlir", "stages": [{"level": "llvm"}]}
     if device_format == "object":
@@ -130,6 +134,8 @@ module {
     finish_host_graph(tmp_path, record, tools, source_text=source_text, timeout=30)
     assert record["host_compilation"]["temporary_bytes"] > 0
     assert record["artifact"] == "host/linked.o"
+    assert (tmp_path / "host/llvm-optimize.log").exists() is optimize_host_ir
+    assert record["host_compilation"].get("llvm_opt_pipeline") == ("default<O2>" if optimize_host_ir else None)
     source = tmp_path / "test.c"
     source.write_text("""
 #include <stdint.h>

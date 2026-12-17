@@ -42,6 +42,8 @@ def toolchain_identity(tools):
     binaries = [tools.cc, tools.objcopy, tools.bin / "riscv64-unknown-elf-objdump"]
     for name in ("clang", "mlir-opt", "mlir-translate", "llc"):
         binaries.append(llvm_tool(name))
+    if tools.profile and tools.profile.optimize_host_ir:
+        binaries.append(llvm_tool("opt"))
     paths = ("env", "benchmarks/common") if tools.native is None else (*tools.native.startup, tools.native.linker_script)
     with cache.batched():
         return {"tools": {str(path): cache.sha256(path) for path in binaries},
