@@ -66,6 +66,8 @@ def freeze(identity, training, *, margin=0.01):
         axes = [_coordinates(profile) for profile, _, _ in rows]
         if len(rows) < 2 or len(winners) != 1 or None in winners or any(a.keys() != axes[0].keys() for a in axes):
             continue
+        if len({canonical_sha256(axis) for axis in axes}) < 2:
+            continue  # repeated inputs on one geometry cannot qualify a shape preference
         selected, = winners
         if len({row["baseline"] for _, _, row in rows}) != 1:
             continue

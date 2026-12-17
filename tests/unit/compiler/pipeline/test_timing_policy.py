@@ -42,3 +42,5 @@ def test_frozen_policy_refuses_inconsistent_or_unconfirmed_training():
         freeze("target", [_training(8), _training(8)])
     with pytest.raises(ValueError, match="training"):
         freeze("target", [_training(8), _training(16) | {"split": "heldout"}])
+    repeated_shape = _training(16) | {"profile": _training(8)["profile"]}
+    assert not freeze("target", [_training(8), repeated_shape])["rules"]
