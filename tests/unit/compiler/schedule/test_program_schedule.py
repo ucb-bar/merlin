@@ -132,6 +132,21 @@ def test_host_control_flow_is_opaque_and_retains_region_captures():
     assert program.read(schedule.text, ir.parse(ir.print_generic(placed))).sha256 == schedule.sha256
 
 
+def test_schedule_refuses_retyping_an_unused_dispatch_result():
+    module = ir.parse(placed_program("dispatch_shared_scale", 4, 5, 4, design=GEMMINI))
+    entry = ir.entry_function(module)
+    call, ret = entry.body.block.ops
+    Rewriter.replace_op(ret, func.ReturnOp(call.results[0]))
+    entry.update_function_type()
+    schedule = program.build(module)
+    tampered = schedule.module.clone()
+    dispatch = tampered.body.block.first_op.body.block.first_op
+    Rewriter.replace_value_with_new_type(dispatch.results[1], builtin.TensorType(builtin.i32, [4, 4]))
+    tampered.verify()
+    with pytest.raises(ValueError, match="SSA ports"):
+        program.read(ir.print_generic(tampered), module)
+
+
 def test_conditional_device_call_binds_branch_captures_and_results():
     module = ir.parse(placed_program("dispatch_shared_scale", 4, 5, 4, design=GEMMINI))
     entry = ir.entry_function(module)

@@ -207,7 +207,7 @@ def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
     connect(placed, contracts, bindings, program_schedule=plan)
     actual = ir.parse(host_graph, dialects=(bufferization.Bufferization, memref.MemRef, *dialects))
     actual.verify()
-    if not actual.is_structurally_equivalent(placed):
+    if not ir.same_typed_graph(actual, placed):
         raise ValueError("host graph disagrees with the scheduled placement, SSA ports, or effects")
     return {"schema": "merlin.oot.program_schedule_lowering.v1", "program_schedule_sha256": schedule.sha256,
             "host_graph_sha256": sha256_text(host_graph),
@@ -267,7 +267,7 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
     host_dialects = (bufferization.Bufferization, memref.MemRef, *dialects)
     actual = ir.parse(host_graph, dialects=host_dialects)
     actual.verify()
-    if not actual.is_structurally_equivalent(ir.parse(canonical, dialects=host_dialects)):
+    if not ir.same_typed_graph(actual, ir.parse(canonical, dialects=host_dialects)):
         raise ValueError("host graph disagrees with the grouped schedule, SSA ports, or effects")
     return {"schema": "merlin.oot.grouped_program_lowering.v1", "scope": "host_routing_and_device_abi",
             "program_schedule_sha256": expected.schedule.sha256, "host_graph_sha256": sha256_text(host_graph),

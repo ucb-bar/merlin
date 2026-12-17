@@ -72,6 +72,14 @@ def print_generic(module: ModuleOp) -> str:
     return stream.getvalue()
 
 
+def same_typed_graph(actual, expected) -> bool:
+    """Compare SSA edges and types, including results unused by later operations."""
+    return actual.is_structurally_equivalent(expected) and all(
+        left.result_types == right.result_types
+        for left, right in zip(actual.walk(), expected.walk(), strict=True)
+    )
+
+
 def print_custom(op: Any) -> str:
     stream = io.StringIO()
     Printer(stream=stream).print_op(op)

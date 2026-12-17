@@ -218,8 +218,7 @@ def window(dispatch, *, block=None, attributes=None):
     value = _window(expected, conv)
     terminator = block.last_op.clone({block.last_op.operands[0]: value})
     expected.add_op(terminator)
-    if (not expected.is_structurally_equivalent(block)
-            or any(a.result_types != b.result_types for a, b in zip(expected.walk(), block.walk(), strict=True))):
+    if not ir.same_typed_graph(expected, block):
         raise ValueError("structured window body disagrees with its geometry, operand layout or yield")
     return conv
 

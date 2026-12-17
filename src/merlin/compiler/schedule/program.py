@@ -268,6 +268,6 @@ def read(text: str, placed: builtin.ModuleOp, *, verified=False) -> ProgramSched
     except VerifyException as exc:
         raise ValueError("invalid program schedule IR") from exc
     expected = build(placed, verified=verified)
-    if not module.is_structurally_equivalent(expected.module):
+    if not ir.same_typed_graph(module, expected.module):
         raise ValueError("program schedule disagrees with placed source, ordered steps or SSA ports")
     return expected

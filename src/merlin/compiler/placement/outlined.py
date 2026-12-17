@@ -289,9 +289,7 @@ def _verify_dispatch(dispatch, design):
         if design is not None:
             verify_tile(dispatch.call, design, attributes=attrs)
             expected = tile_region(design, mapping, dispatch.block.arg_types).block
-            if (not expected.is_structurally_equivalent(dispatch.block)
-                    or any(a.result_types != b.result_types
-                           for a, b in zip(expected.walk(), dispatch.block.walk(), strict=True))):
+            if not ir.same_typed_graph(expected, dispatch.block):
                 raise InterfaceError("placed tile body disagrees with the bound numerical contract")
         return 1
     if attrs.get("schedule") is not None:
