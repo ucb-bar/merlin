@@ -571,8 +571,9 @@ def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None,
 
 @contextlib.contextmanager
 def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | None = None,
-                 candidates: str | None = None, design: str | Path | None = None, source: Path | None = None) -> Iterator[Path]:
-    with tempfile.TemporaryDirectory(prefix="merlin-oot-context-") as temporary:
+                 candidates: str | None = None, design: str | Path | None = None, source: Path | None = None,
+                 directory: Path | None = None) -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(prefix="merlin-oot-context-", dir=directory) as temporary:
         path = Path(temporary) / "context.json"
         from merlin.contracts import load_design
 

@@ -61,8 +61,15 @@ def test_sandboxed_grading_keeps_code_under_test_away_from_hidden_files(tmp_path
 
 
 @needs_codex
-def test_a_real_compiler_passes_inside_the_sandbox(tmp_path):
-    assert probe.probe(make_compiler(tmp_path / "repo"), count=2, seed=4, sandbox=True).passed
+def test_a_real_compiler_passes_inside_the_sandbox(tmp_path, monkeypatch):
+    import tempfile
+
+    scratch = tmp_path / "private"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setenv("MERLIN_LOOP_DENY", str(scratch))
+    report = probe.probe(make_compiler(tmp_path / "repo"), count=2, seed=4, sandbox=True)
+    assert report.passed, report.to_dict()
 
 
 @needs_mlir

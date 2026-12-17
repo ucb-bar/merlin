@@ -43,7 +43,7 @@ class CompileSandbox:
 
 
 @contextlib.contextmanager
-def _compile_env(repo, values, env):
+def _compile_env(repo, values, env, *, temporary_parent=None):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
     if environment.get("MERLIN_COMPILER_PROFILE") == "native":
@@ -87,7 +87,7 @@ def _compile_env(repo, values, env):
     candidates["dispatch_search"] = place(text, [unit], {"automatic": {"priority": "device_first"}},
                                           tile_recipe=recipe["recipe"] if recipe else None).search
     candidates["input_sha256"] = hashlib.sha256(source).hexdigest()
-    with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="merlin-dispatch-", dir=temporary_parent) as temporary:
         path = Path(temporary) / "candidates.json"
         path.write_text(json.dumps(candidates))
         environment["MERLIN_DISPATCH_CANDIDATES"] = str(path)
@@ -95,7 +95,7 @@ def _compile_env(repo, values, env):
 
 
 @contextlib.contextmanager
-def _context(argv, repo: Path, values: dict, environment: dict):
+def _context(argv, repo: Path, values: dict, environment: dict, *, temporary_parent=None):
     """``values`` plus ``context``: the ``merlin.oot.context`` file, when the command asks for ``{context}``.
 
     A caller compiling part of a model passes ``bundle`` in ``values`` so the context carries its recipe."""
@@ -113,7 +113,7 @@ def _context(argv, repo: Path, values: dict, environment: dict):
 
         design = root() / manifest.target / "spec"
     with context_file(repo, manifest, recipe=recipe, design=design, source=source,
-                      candidates=environment.get("MERLIN_DISPATCH_CANDIDATES")) as path:
+                      candidates=environment.get("MERLIN_DISPATCH_CANDIDATES"), directory=temporary_parent) as path:
         yield {**values, "context": str(path)}
 
 
@@ -123,10 +123,12 @@ def run_command(
 ) -> str:
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
+    temporary_parent = jail.writable[-1] if jail is not None and jail.writable else None
     try:
-        with _compile_env(repo, values, env) as environment, _context(argv, repo, values, environment) as values:
+        with (_compile_env(repo, values, env, temporary_parent=temporary_parent) as environment,
+              _context(argv, repo, values, environment, temporary_parent=temporary_parent) as invocation):
             command = [*(jail.argv() if jail is not None else []),
-                       *(a.format(**values) if "{" in a else a for a in argv)]
+                       *(a.format(**invocation) if "{" in a else a for a in argv)]
             with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, env=environment, start_new_session=True) as proc:
                 try:
