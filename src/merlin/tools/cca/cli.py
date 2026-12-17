@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from merlin.tools.cca import api, oracle, sources
+from merlin.tools.cca import api, citations, oracle, sources
 
 
 def _register(text: str) -> tuple[str, int]:
@@ -104,6 +104,12 @@ def register(commands) -> None:
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_analyze)
 
+    p = commands.add_parser("verify-citation", help="resolve a cited optimization hint against an evaluator broker log")
+    p.add_argument("analysis", type=Path, help="analysis.json produced by the cited call")
+    p.add_argument("--broker-log", type=Path, required=True, help="evaluator-owned author.jsonl")
+    p.add_argument("--citation", required=True, help="SHA-256 printed for the hint")
+    p.set_defaults(func=_verify_citation)
+
     p = commands.add_parser("oracle", help="check a lifted program against the commands of a real execution")
     p.add_argument("--elf", type=Path, required=True, help="linked RISC-V executable")
     p.add_argument("--target", type=Path, required=True, help="design description (cca.json)")
@@ -196,9 +202,14 @@ def _compare(args) -> int:
 
 
 def _analyze(args) -> int:
-    result = api.analyze(args.candidate, args.out, expert=args.expert,
-                         expert_catalog=args.expert_catalog, expert_id=args.expert_id)
+    result, receipts = api.analyze_with_citations(
+        args.candidate, args.out, expert=args.expert, expert_catalog=args.expert_catalog, expert_id=args.expert_id,
+    )
+    if receipts["citations"] and (sink := getattr(args, "broker_evidence", None)) is not None:
+        sink.update(receipts)
     print(f"wrote {args.out / 'analysis.json'}")
+    for citation, record in receipts["citations"].items():
+        print(f"CCA citation {record['family']} {citation}")
     for side in ("candidate", "expert"):
         if record := result.get(side):
             print(f"{side}: {len(record['observations'])} observations, {len(record['barriers'])} unresolved effects, "
@@ -223,6 +234,11 @@ def _analyze(args) -> int:
                 print("  Candidate overlap is unestablished in the lift.")
             print("  Derive each iteration's required rows from candidate indexing. Retain completed rows still in use "
                   "and load only entering rows. Check padding and tails against the reference and time the linked binary.")
+    return 0
+
+
+def _verify_citation(args) -> int:
+    print(json.dumps(citations.verify(args.analysis, args.broker_log, args.citation), indent=2))
     return 0
 
 

@@ -25,6 +25,14 @@
 1. Open the placed `interface.mlir` and `program-schedule.mlir` together. Find each outlined `func.call`, the originating SSA inputs, every result port, and its consumers. `merlin schedule program PLACED --schedule SCHEDULE --out DIR` rebuilds the graph from the original payload and verifies the recorded schedule. Reordering opaque host effects or substituting a same-shaped output is rejected by the checked host ABI.
 2. Inspect `lowering.json` for the pass order, options, implementation digests and before/after IR digests. For device schedules, inspect the family's checked realization and its limits. Optional residency is selected from current graph candidates by capability. The backend qualifies the physical realization and otherwise uses the host-materialized route.
 3. Follow a CCA finding to its load and consumer events and its memory/configuration evidence. Compare like computations and preserve numerical and completion obligations when turning a finding into a compiler policy. Confirm the change on the candidate's linked binary and independently generated outputs.
+
+A successful broker `cca_analyze` call prints a citation for each suggested compiler family. Keep the citation with the compiler policy's source location and the pass or executed-command receipt. An evaluator can verify what the author received against the retained `analysis.json` and the evaluator-owned `broker/author.jsonl`:
+
+```sh
+merlin cca verify-citation "$ANALYSIS_JSON" --broker-log "$AUTHOR_LOG" --citation "$CITATION"
+```
+
+The citation identifies the input lift, expert evidence and exact hint row. It records whether the expert catalog came from the run's bindings. It establishes the observation shown to the author. Candidate legality, changed-shape coverage and paired performance still come from the compiler and grading checks.
 4. Inspect `program-schedule-lowering.json` where the backend uses Merlin's canonical call ABI. Merlin reconstructs the host graph from the original payload, checks each ordered call, and binds the verified graph to the device code identity. Backends that rewrite host arithmetic must establish the rewritten payload before issuing this proof. Native sessions record each phase and distinguish initial bindings from feedback. Annotated Spike measures the linked session as one counter window and reports aggregate commands.
 
 An adjacent connected dispatch group can return an intermediate to the host

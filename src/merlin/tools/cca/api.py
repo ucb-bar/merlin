@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from merlin.common.digest import sha256_bytes, sha256_text
 from merlin.infra.disassembly import instruction_line
-from merlin.infra.artifacts import file_sha256
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound, resolve
-from merlin.tools.cca import analysis, comparison, report
+from merlin.tools.cca import analysis, citations, comparison, report
 from merlin.tools.cca.applicability import applicability
 from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
 from merlin.tools.cca.lifting import lift as lift_program
@@ -147,8 +147,8 @@ def compare(a: Path, b: Path, out: Path | None = None, *, html: bool = True) -> 
     return result
 
 
-def _expert_record(path: Path) -> dict:
-    record = json.loads(path.read_text())
+def _expert_record(path: Path, data: bytes) -> dict:
+    record = json.loads(data)
     if (record.get("schema") != "merlin.cca_analysis" or "expert" in record
             or not isinstance(record.get("candidate"), dict)):
         raise ValueError(f"{path.name}: expected a single-path CCA analysis")
@@ -156,7 +156,8 @@ def _expert_record(path: Path) -> dict:
 
 
 def _catalog_expert(catalog: Path, expert_id: str):
-    doc = json.loads(catalog.read_text())
+    contents = catalog.read_bytes()
+    doc = json.loads(contents)
     if doc.get("schema") != "merlin.cca_expert_catalog" or not isinstance(doc.get("experts"), dict):
         raise ValueError(f"{catalog.name}: expected a CCA expert catalog")
     row = doc["experts"].get(expert_id)
@@ -169,38 +170,58 @@ def _catalog_expert(catalog: Path, expert_id: str):
     path = (base / relative).resolve()
     if relative.is_absolute() or any(part == ".." for part in relative.parts) or not path.is_relative_to(base):
         raise ValueError(f"{expert_id}: catalog evidence must be relative to its catalog")
-    if file_sha256(path) != row["analysis_sha256"]:
+    data = path.read_bytes()
+    if sha256_bytes(data) != row["analysis_sha256"]:
         raise ValueError(f"{expert_id}: expert analysis digest differs from the catalog")
-    record = _expert_record(path)
+    record = _expert_record(path, data)
     if record.get("program_sha256") != row["program_sha256"]:
         raise ValueError(f"{expert_id}: expert binary digest differs from the catalog")
-    return record, {"id": expert_id, **row}
+    return record, {"id": expert_id, **row}, sha256_bytes(contents)
 
 
 def analyze(candidate: Path, out: Path, *, expert: Path | None = None,
             expert_catalog: Path | None = None, expert_id: str | None = None):
     """Write structured evidence for compiler transformations suggested by lifted commands."""
+    result, _ = analyze_with_citations(candidate, out, expert=expert, expert_catalog=expert_catalog,
+                                        expert_id=expert_id)
+    return result
+
+
+def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = None,
+                           expert_catalog: Path | None = None, expert_id: str | None = None):
+    """Analyze the same bytes the receipts identify, with no authority from artifact filenames."""
     if (expert_catalog is None) != (expert_id is None):
         raise ValueError("provide both expert catalog and expert ID")
     if expert_catalog is not None and expert is not None:
         raise ValueError("choose either a direct expert path or an expert catalog")
-    left = analysis.analyze(load(candidate))
+    candidate_data = (Path(candidate) / "lifted.json").read_bytes()
+    inputs = {"candidate_lift_sha256": sha256_bytes(candidate_data)}
+    left = analysis.analyze(json.loads(candidate_data))
     if expert_catalog is not None:
-        right, selected = _catalog_expert(Path(expert_catalog), expert_id)
+        right, selected, catalog_sha256 = _catalog_expert(Path(expert_catalog), expert_id)
+        inputs.update(expert={"kind": "catalog", "id": expert_id, "catalog_sha256": catalog_sha256,
+                              "analysis_sha256": selected["analysis_sha256"]})
         result = analysis.compare_observations(left, right) | {"selected_expert": selected}
     elif expert is None:
         result = {"schema": "merlin.cca_analysis", "candidate": left}
     else:
         expert = Path(expert)
         if expert.is_dir():
-            right = analysis.analyze(load(expert))
+            data = (expert / "lifted.json").read_bytes()
+            right = analysis.analyze(json.loads(data))
+            kind = "lift"
         else:
-            right = _expert_record(expert)
+            data = expert.read_bytes()
+            right = _expert_record(expert, data)
+            kind = "analysis"
+        inputs.update(expert={"kind": kind, "sha256": sha256_bytes(data)})
         result = analysis.compare_observations(left, right)
+    result["inputs"] = inputs
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "analysis.json").write_text(json.dumps(result, indent=2) + "\n")
-    return result
+    data = json.dumps(result, indent=2) + "\n"
+    (out / "analysis.json").write_text(data, encoding="utf-8")
+    return result, citations.issue(result, sha256_text(data))
 
 
 def show(out: Path, event: int | None = None) -> str:

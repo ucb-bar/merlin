@@ -56,6 +56,7 @@ TOOLS = (
                     Param("expert_id", "str", "expert ID from the catalog"),
                     Param("out", "out", "directory for the structured optimization evidence", required=True),
                 ),
+                records_evidence=True,
             ),
         ),
     ),

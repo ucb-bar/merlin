@@ -324,9 +324,71 @@ def test_cca_analysis_stdout_stays_bounded_when_evidence_is_large(monkeypatch, c
 
     opportunities = [{"kind": "reuse_operand", "status": "proposal", "candidate_loads": [1, 2], "expert_loads": [3]}] * 4000
     def analyze(*args, **kwargs):
-        return {"opportunities": opportunities}
-    monkeypatch.setattr(api, "analyze", analyze)
+        return {"opportunities": opportunities}, {"citations": {}}
+    monkeypatch.setattr(api, "analyze_with_citations", analyze)
     assert _analyze(Namespace(candidate=tmp_path, out=tmp_path, expert=None, expert_catalog=None, expert_id=None)) == 0
     output = capsys.readouterr().out
     assert output.count("reuse_operand") == 5
     assert "3995 more opportunities recorded in analysis.json" in output and len(output) < 1000
+
+
+def test_broker_citation_binds_the_observation_to_exact_consumed_bytes(tmp_path):
+    from merlin.agent.nodes.tools import TOOLS
+    from merlin.agent.nodes.tools.broker import Broker
+    from merlin.tools.cca.citations import verify
+
+    candidate = tmp_path / "workspace/candidate"
+    candidate.mkdir(parents=True)
+    given = candidate / "lifted.json"
+    given.write_text(json.dumps(_candidate()))
+    catalog_path = tmp_path / "private-catalog/catalog.json"
+    catalog_path.parent.mkdir()
+    lift = catalog_path.parent / "lift"
+    lift.mkdir()
+    expert = _lift([_event(0, load=True), _event(1, read=True), _event(2, read=True)])
+    (lift / "lifted.json").write_text(json.dumps(expert))
+    api.analyze(lift, lift)
+    expert_analysis = lift / "analysis.json"
+    catalog_path.write_text(json.dumps({
+        "schema": "merlin.cca_expert_catalog",
+        "experts": {"source": {"analysis": "lift/analysis.json", "analysis_sha256": file_sha256(expert_analysis),
+                               "program_sha256": "example", "scope": "test scope"}},
+    }))
+    log = tmp_path / "trusted-log.jsonl"
+    broker = Broker([TOOLS["cca"]], candidate.parent, [catalog_path.parent], log,
+                    {"cca": {"expert_catalog": catalog_path}})
+    parameters = {"candidate": "candidate", "out": "output", "expert_id": "source"}
+    text, error = broker.call("cca_analyze", parameters)
+    assert not error and str(catalog_path) not in text
+    citation, = [line.split()[-1] for line in text.splitlines() if line.startswith("CCA citation resident_operand")]
+    report = candidate.parent / "output/analysis.json"
+    receipt = verify(report, log, citation)
+    assert receipt["expert_catalog_bound"] is True
+    assert receipt["family"] == "resident_operand"
+    assert receipt["observation"]["expert_loads"] == [0]
+    assert receipt["analysis_sha256"] == file_sha256(report)
+    assert receipt["inputs"] == {
+        "candidate_lift_sha256": file_sha256(given),
+        "expert": {"kind": "catalog", "id": "source", "catalog_sha256": file_sha256(catalog_path),
+                   "analysis_sha256": file_sha256(expert_analysis)},
+    }
+    assert broker.call("cca_analyze", {**parameters, "expert_id": "unavailable"})[1] is True
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls[0]["evidence"]["citations"][citation]["analysis_sha256"] == file_sha256(report)
+    assert "evidence" not in calls[-1]
+
+    with pytest.raises(ValueError, match="does not match"):
+        verify(report, log, "0" * 64)
+    given.write_text(given.read_text() + "\n")
+    changed, error = broker.call("cca_analyze", {**parameters, "out": "reformatted"})
+    assert not error
+    assert citation not in changed
+    with pytest.raises(ValueError, match="does not match"):
+        verify(candidate.parent / "reformatted/analysis.json", log, citation)
+
+    log.write_text(json.dumps({**calls[0], "error": True}) + "\n")
+    with pytest.raises(ValueError, match="absent"):
+        verify(report, log, citation)
+    report.write_text(report.read_text() + "\n")
+    with pytest.raises(ValueError, match="does not match"):
+        verify(report, log, citation)

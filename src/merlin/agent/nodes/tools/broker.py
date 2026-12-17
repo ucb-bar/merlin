@@ -164,7 +164,13 @@ class Broker:
             record["bound"] = sorted(bound)
         if wait is not None and not wait:
             return self._submit(record, start, tool, action, checked, bound)
-        code, output = _run(tool, argv)
+        evidence: dict[str, Any] = {}
+        if action.records_evidence:
+            code, output = _run(tool, argv, evidence=evidence)
+        else:
+            code, output = _run(tool, argv)
+        if code == 0 and evidence:
+            record["evidence"] = evidence
         output = self._redacted(output, bound)
         return self._log(record, start, output or f"(exit {code}, no output)", code != 0, exit_code=code)
 
@@ -257,7 +263,7 @@ class Broker:
                 stdout.flush()
 
 
-def _run(tool: ToolSpec, argv: list[str]) -> tuple[int, str]:
+def _run(tool: ToolSpec, argv: list[str], *, evidence: dict | None = None) -> tuple[int, str]:
     """Run ``merlin <group> argv`` in-process with stdout and stderr captured."""
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
@@ -269,6 +275,7 @@ def _run(tool: ToolSpec, argv: list[str]) -> tuple[int, str]:
             else:
                 module.register(parser.add_subparsers(dest="command", required=True))
             args = parser.parse_args(argv)
+            args.broker_evidence = evidence
             code = int(args.func(args) or 0)
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1

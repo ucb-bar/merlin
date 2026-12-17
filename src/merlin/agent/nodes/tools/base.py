@@ -111,6 +111,8 @@ class Action:
     requires_bound: tuple[str, ...] = ()
     # A caller may submit only its own checkout, including for background snapshots.
     workspace_repo: bool = False
+    # A synchronous action can attach trusted structured evidence to its broker log entry.
+    records_evidence: bool = False
 
     def input_schema(self, bound: Collection[str] = ()) -> dict[str, Any]:
         """The JSON schema the agent sees; ``bound`` parameters are supplied by the run and left out."""
