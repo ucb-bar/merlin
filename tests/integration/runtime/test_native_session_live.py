@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from merlin.cli import main
-from merlin.compiler.frontend import open_bundle, prepare
+from merlin.common.digest import canonical_sha256, sha256_file
+from merlin.compiler.frontend import ir, open_bundle, prepare
+from merlin.compiler.schedule import program as schedule
 from merlin.oot.engines import Job, Outcome, select
 from merlin.runtime.abi import signature
 from merlin.runtime.host_phase import compile_host
@@ -105,4 +107,50 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     assert [(p["executor"], p["repeat"]) for p in receipt["phases"]] == [
         (executor, 2 if sequenced else 1), (executor, 2), ("host", 1),
     ]
+    assert receipt["engine_build"]["pinned"]
+
+    def checked_path(artifact):
+        path = Path(artifact["path"])
+        assert not path.is_absolute() and ".." not in path.parts
+        assert sha256_file(output / path) == artifact["sha256"]
+        return output / path
+
+    assembly = json.loads(checked_path(receipt["assembly"]).read_text())
+    assert assembly["schema"] == "merlin.runtime.native_session_assembly.v1"
+    assert checked_path(assembly["elf"]) == output / "session.elf"
+    assert assembly["elf"]["sha256"] == receipt["elf_sha256"]
+    for key in ("harness", "argument_data", "argument_assembly"):
+        checked_path(assembly[key])
+    capture = open_bundle(bundle)
+    assert assembly["bundle_manifest_sha256"] == canonical_sha256(capture.manifest)
+    assert assembly["initial_bindings"] == [capture.bindings[0], capture.bindings[2]]
+    assert assembly["feedback_bindings"] == capture.bindings[1:2]
+    assert assembly["input_overrides"] == [{"program": "step", "input": 1}]
+    assert len(assembly["input_sequences"]) == int(sequenced)
+    assert assembly["readback"] == {"phase": "head", "invocation": 0, "result_ports": [0]}
+    assert [(row["name"], row["placement"], row["repeat"]) for row in assembly["phases"]] == [
+        (row["name"], row["executor"], row["repeat"]) for row in receipt["phases"]
+    ]
+    for i, (row, program) in enumerate(zip(assembly["phases"], capture.programs, strict=True)):
+        source = checked_path(row["native_input"]).read_text()
+        assert row["symbol"] == f"merlin_phase_{i}"
+        assert row["argument_kinds"] == [arg.kind for arg in program.arguments]
+        assert [(port["element"], tuple(port["shape"]), port["output"]) for port in row["parameters"]] == [
+            (port.element, port.shape, port.output) for port in signature(source)
+        ]
+        for field in ("compile_record", "link_input", "linked_object"):
+            checked_path(row[field])
+        assert row["linked_object"]["path"] == f"phase-{i}/phase.o"
+        if "program_schedule" in row:
+            bound = schedule.read(checked_path(row["program_schedule"]).read_text(), ir.parse(source))
+            assert bool(bound.dispatch_symbols) == (row["placement"] == "oot")
+        if row["placement"] == "oot":
+            checked_path(row["pass_provenance"])
+    if mode == "oot" and (output / "phase-0/context.json").is_file():
+        assert "program_schedule" in assembly["phases"][0]
+    if receipt["timing"] is not None:
+        timing = receipt["timing"]
+        assert timing["scope"] == "whole session"
+        assert timing["counter_window"]["elf_sha256"] == assembly["elf"]["sha256"]
+        assert (timing["target_commands"].get("compute_ws", 0) > 0) == (mode == "oot")
     assert "memrefCopy" in (output / "phase-2" / "compile" / "host.llvm.mlir").read_text()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
@@ -12,9 +13,10 @@ from xdsl.dialects import func
 from xdsl.dialects.builtin import StringAttr, SymbolRefAttr
 
 from merlin.common import cpu_pool
-from merlin.common.digest import sha256_text
+from merlin.common.digest import canonical_sha256, sha256_text, write_pretty_json
 from merlin.compiler.frontend import Bundle, ir, open_bundle, prepare
 from merlin.compiler.interface.tiles import verified_tile_values
+from merlin.compiler.schedule import program as program_schedule
 from merlin.contracts import load_design
 from merlin.infra.artifacts import file_sha256
 from merlin.oot import designs
@@ -29,11 +31,12 @@ from .abi import signature
 from .artifact import link_input
 from .host_calls import finish_host_graph
 from .host_phase import compile_host, phase_placement
-from .native_session import CompiledPhase, link_compiled_session, read_outputs, rename_phase as rename_phase
+from .native_session import CompiledPhase, link_compiled_session, read_outputs, rename_phase as rename_phase, session_bindings
 
 
 # Each core in the default bare-metal startup has a 128 KiB stack shared with TLS.
 HOST_STACK_BUFFER_LIMIT = 1024
+ASSEMBLY = "assembly.json"
 
 
 def _run_driver(command, repo, values, timeout, env):
@@ -58,14 +61,13 @@ def _phase_input(module, source: Path, *, placed_context=None, designs=(), diale
     text = ir.print_generic(module)
     context_file = None
     if placed_context is not None:
-        from merlin.compiler.schedule import program
         from merlin.oot.placement import PlacedProgram
 
         context = dict(placed_context)
         placed = PlacedProgram(text, designs, dialects=dialects)
         context["dispatches"] = placed.contracts()
         context["program_schedule"] = placed.schedule.record()
-        (source.parent / program.FILENAME).write_text(placed.schedule.text)
+        (source.parent / program_schedule.FILENAME).write_text(placed.schedule.text)
         context_file = source.with_name("context.json")
         context_file.write_text(json.dumps(context, indent=2) + "\n")
     source.write_text(text)
@@ -79,6 +81,59 @@ def _phase_provenance(input_text, native_text, *, source):
     if before == after:
         return None
     return {"kind": "native_phase_entry", "source": source, "placed_sha256": before, "native_sha256": after}
+
+
+def _artifact(out, path, *, sha256=None):
+    path = path.resolve(strict=True)
+    if not path.is_relative_to(out):
+        raise ValueError("assembly evidence must be inside the session directory")
+    observed = file_sha256(path)
+    if sha256 is not None and observed != sha256:
+        raise ValueError(f"{path.name} changed after phase preparation")
+    return {"path": path.relative_to(out).as_posix(), "sha256": observed}
+
+
+def _assembly(out, bundle, session, phases, placements, compilation, inputs):
+    entries = []
+    for i, (captured, phase, placement, compile_inputs, obj, link_input_sha256) in enumerate(zip(
+        bundle.programs, phases, placements, compilation, session.phase_objects, session.link_input_sha256, strict=True,
+    )):
+        source, native_sha256, schedule_sha256 = compile_inputs
+        work = source.parent / "compile"
+        generated = {"placement": placement["executor"], "native_input": _artifact(out, source, sha256=native_sha256),
+                     "compile_record": _artifact(out, work / "compile.json")}
+        if schedule_sha256 is not None:
+            generated["program_schedule"] = _artifact(out, source.with_name(program_schedule.FILENAME),
+                                                       sha256=schedule_sha256)
+        for key, name in (("pass_provenance", hooks.PASS_PROVENANCE), ("dispatch_lowering", "dispatch-lowering.json"),
+                          ("program_schedule_lowering", "program-schedule-lowering.json")):
+            if (path := work / name).is_file():
+                generated[key] = _artifact(out, path)
+        if (inputs_object := obj.with_name("phase-input.o")).is_file():
+            generated["assembled_input_object"] = _artifact(out, inputs_object)
+        entries.append({"name": phase.name, "symbol": f"merlin_phase_{i}", "repeat": placement["repeat"],
+                        "abi": "merlin.c", "parameters": [asdict(param) for param in phase.parameters],
+                        "argument_kinds": [argument.kind for argument in captured.arguments],
+                        "input_layouts": list(phase.layouts.values()), **generated,
+                        "link_input": _artifact(out, phase.artifact, sha256=link_input_sha256),
+                        "linked_object": _artifact(out, obj)})
+
+    def edges(producers):
+        return [{"from": {"program": source[0], "result": source[1]},
+                 "to": {"program": sink[0], "input": sink[1]}} for sink, source in producers.items()]
+
+    initial, feedback = session_bindings(bundle)
+    harness = session.harness
+    return {"schema": "merlin.runtime.native_session_assembly.v1", "elf": _artifact(out, session.elf),
+            "bundle_manifest_sha256": canonical_sha256(bundle.manifest), "phases": entries,
+            "initial_bindings": edges(initial), "feedback_bindings": edges(feedback),
+            "input_overrides": [{"program": phase, "input": port} for phase, port in sorted(inputs or {})],
+            "input_sequences": harness.input_sequences, "feedback_rotations": harness.feedback_rotations,
+            "argument_layout": "far" if harness.far_arguments else "near",
+            "harness": _artifact(out, harness.source), "argument_assembly": _artifact(out, harness.arguments),
+            "argument_data": _artifact(out, out / "arguments.bin"),
+            "readback": {"phase": phases[-1].name, "invocation": placements[-1]["repeat"] - 1,
+                         "result_ports": [result.index for result in bundle.programs[-1].results]}}
 
 
 def _session_timing(out, outcome, elf_sha256):
@@ -174,7 +229,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     lowered = out / "lowered"
     design_env = {"MERLIN_OOT_DESIGN": str(design)} if design is not None else {}
     env = tools.compile_env() | design_env
-    phases, placements = [], []
+    phases, placements, compilation = [], [], []
     with cpu_pool.slot(label="assemble OOT graph"):
         report = None
         verify_tiles = None
@@ -221,11 +276,14 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             else:
                 module = program.module
             text, context_file = _phase_input(
-                module, source, placed_context=context if placed_input and manifest.outlined_dispatches else None,
+                module, source,
+                placed_context=context if report is not None and manifest.outlined_dispatches else None,
                 designs=[contract], dialects=dialects,
             )
+            schedule_sha256 = None
             if context_file is not None:
                 values["context"] = str(context_file)
+                schedule_sha256 = file_sha256(source.with_name(program_schedule.FILENAME))
             if lowering is not None:
                 input_adapter = _phase_provenance(placed_text, text, source=placed_source.relative_to(out).as_posix())
             params = signature(text, dialects=dialects)
@@ -259,6 +317,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                                       object_flags=host_profile.object_flags,
                                       compatible_triples=host_profile.compatible_triples)
             phases.append(CompiledPhase(program.name, artifact, params, layouts))
+            compilation.append((source, sha256_text(text), schedule_sha256))
         host = any(p["executor"] == "host" for p in placements)
         shared_host = manifest is not None and manifest.host_compilation == "merlin"
         use_merlin_runtime = shared_host or manifest is None
@@ -272,19 +331,24 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                                         input_sequences=input_sequences, storage_type=storage_type,
                                         argument_layout=argument_layout, link_inputs=link_inputs,
                                         host=host and not use_merlin_runtime, rotate_feedback=rotate_feedback)
+        assembly = _assembly(out, admitted, session, phases, placements, compilation, inputs)
+        write_pretty_json(out / ASSEMBLY, assembly)
     elf, harness = session.elf, session.harness
     outcome = Outcome("session", "session", {}, False)
     with runner.hold(label="execute OOT graph"):
         runner.execute(tools, [Job(elf, out, target, outcome)], timeout_s)
     if not outcome.passed:
         raise RuntimeError(f"session execution: {outcome.detail}")
+    elf_digest = file_sha256(elf)
+    if elf_digest != assembly["elf"]["sha256"]:
+        raise ValueError("session ELF changed after linking")
     arrays = read_outputs(out / f"{runner.name}.log", admitted.programs[-1])
     np.savez(out / "outputs.npz", **{f"result{i}": value for i, value in enumerate(arrays)})
-    elf_digest = file_sha256(elf)
     timing = _session_timing(out, outcome, elf_digest) if runner.driver == "annotated-spike" else None
     (out / "session.json").write_text(json.dumps({
         "schema": "merlin.runtime.native_session.v1", "engine": runner.name, "fidelity": runner.fidelity,
         "engine_build": choice.engine_build, "elf_sha256": elf_digest, "cycles": outcome.cycles,
+        "assembly": _artifact(out, out / ASSEMBLY),
         "argument_layout": "far" if harness.far_arguments else "near",
         "phases": placements, "timing": timing,
         "bindings": admitted.bindings, "feedback_bindings": admitted.feedback_bindings, "outputs": "outputs.npz",

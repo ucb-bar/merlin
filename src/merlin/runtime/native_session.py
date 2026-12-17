@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from merlin.common import cpu_pool
+from merlin.common.digest import sha256_file
 from merlin.common.text import hexadecimal
 from merlin.oot.engines import MARKER
 from merlin.verification.numerical import read_npz, read_safetensors
@@ -59,6 +60,8 @@ class CompiledPhase:
 class LinkedSession:
     elf: Path
     harness: SessionHarness
+    phase_objects: tuple[Path, ...]
+    link_input_sha256: tuple[str, ...]
 
 
 def rename_phase(obj, directory, entry, objcopy, *, env=None):
@@ -115,9 +118,10 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
                                 argument_layout=argument_layout, input_sequences=input_sequences,
                                 rotate_feedback=rotate_feedback)
         env = tools.child_env()
-        linked = []
+        linked, selected_digests = [], []
         for index, (obj, directory) in enumerate(zip(objects, phase_dirs, strict=True)):
             directory.mkdir(exist_ok=True)
+            selected_digests.append(sha256_file(obj))
             if obj.suffix != ".o":
                 assembled = directory / "phase-input.o"
                 subprocess.run([tools.cc, *tools.cflags, "-c", obj, "-o", assembled], check=True, env=env)
@@ -127,7 +131,7 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
                                link_inputs=host_link_inputs(profile) if link_inputs is None else link_inputs,
                                far_session=harness.far_arguments):
             raise RuntimeError(f"session link: {error}")
-    return LinkedSession(elf, harness)
+    return LinkedSession(elf, harness, tuple(linked), tuple(selected_digests))
 
 
 def session_bindings(bundle):

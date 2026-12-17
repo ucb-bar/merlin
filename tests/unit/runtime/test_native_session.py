@@ -11,7 +11,7 @@ from merlin.compiler.frontend import ir, open_bundle, prepare
 from merlin.compiler.frontend.bundle import Argument, Bundle, Program, Result, TensorRef
 from merlin.oot.engines.base import ToolsMissing
 from merlin.runtime.abi import signature
-from merlin.runtime.native import _phase_input, _session_timing
+from merlin.runtime.native import _artifact, _phase_input, _session_timing
 from merlin.runtime import native_session
 from merlin.runtime.native_session import CompiledPhase, link_compiled_session, read_outputs, write_harness
 from merlin.runtime.toolchain import Tools, host_link_inputs
@@ -99,6 +99,15 @@ def test_compiled_session_refuses_reordered_phases_and_wrong_abi(tmp_path):
     with raises(ValueError, contains="compiled signature differs from binding"):
         link_compiled_session(bundle, phases, tmp_path / "out", tools=tools)
     assert not (tmp_path / "out/session.elf").exists()
+
+
+def test_assembly_evidence_refuses_changed_phase_input(tmp_path):
+    from merlin.common.digest import sha256_text
+
+    source = tmp_path / "source.mlir"
+    source.write_text("changed")
+    with raises(ValueError, contains="changed after phase preparation"):
+        _artifact(tmp_path, source, sha256=sha256_text("prepared"))
 
 
 def test_only_external_inputs_can_be_overridden(tmp_path):
