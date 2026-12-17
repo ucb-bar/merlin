@@ -19,10 +19,15 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.oot.grading import rtlchecks, run
 from merlin.oot.grading.input import design_path
+from merlin.oot.grading.phase import harness
 from merlin.oot.grading.probe import Program, _run
 from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.forms import forms_of
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
 from merlin.oot.repository.versions import SNAPSHOT_IGNORE
+from merlin.runtime.artifact import llvm_tool
+from merlin.runtime.host_phase import compile_host
+from merlin.runtime.toolchain import host_link_inputs
 from merlin.verification.numerical import load_program
 
 
@@ -68,6 +73,37 @@ def count_weight_commands(tools, artifact, directory, params, arrays, instructio
     }
 
 
+def _run_host_trial(tools, choice, manifest, target_design, text, directory, arrays, goldens, timeout):
+    """Compile a verified placed host phase and use the same grading harness as a device trial."""
+    from merlin.compiler.interface import verify as verify_legacy
+    from merlin.compiler.placement.outlined import verify as verify_outlined
+
+    module = ir.parse(text)
+    verify = verify_outlined if manifest.outlined_dispatches else verify_legacy
+    if verify(module, [target_design])["dispatches"]:
+        raise ValueError("host trial still contains a device dispatch")
+    module.verify()
+    compiled = directory / "compile"
+    compiled.mkdir(parents=True)
+    source = directory / "source.mlir"
+    source.write_text(text)
+    params = run.signature(text)
+    elf = directory / "forward.elf"
+    with run.cpu_pool.slot(label="compile dispatch trial on host"):
+        artifact = compile_host(source, compiled, len(params), timeout, profile=tools.profile)
+        sources = harness(directory, params, arrays, goldens, exact_float=True,
+                          warmup=choice.engine.fidelity == "cycle-approx")
+        if error := tools.link([*sources, artifact], elf, link_inputs=host_link_inputs(tools.profile)):
+            raise ValueError(error)
+    result = run.Outcome("forward", "dispatch_trial", {}, False, elf=str(elf), sha256=sha256_file(elf))
+    with choice.engine.hold(label="execute dispatch trial on host"):
+        choice.engine.execute(tools, [run.Job(elf, directory, manifest.target, result)], timeout)
+    commands = result.profile.get("target_commands", {})
+    if any(count for name, count in commands.items() if name != "fence"):
+        raise ValueError("host trial executed accelerator commands")
+    return result
+
+
 def measure(request):
     repo = Path(os.environ["MERLIN_DISPATCH_OOT"]).resolve()
     manifest = load(repo)
@@ -92,84 +128,43 @@ def measure(request):
     module = ir.parse(source.read_text())
     ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
     text = str(module)
+    host = manifest.input in PLACED_INPUTS and not forms_of(text)
+    timeout = float(os.environ.get("MERLIN_DISPATCH_ENGINE_TIMEOUT", "300"))
     with tempfile.TemporaryDirectory(prefix="merlin-oot-dispatch-") as temp:
         dest = Path(temp)
-        # The compiler receives the source and selected regions. The independent harness owns the outputs.
-        selection = dest / "selection.json"
-        selection.write_text(
-            json.dumps(
-                {
-                    "trial_sha256": request["trial_sha256"],
-                    "regions": request["regions"],
-                    "input_sha256": sha256_text(text),
-                    **({"tile_reuse": request["tile_reuse"]} if "tile_reuse" in request else {}),
-                }
-            )
-        )
-        env = {**tools.compile_env(), "MERLIN_DISPATCH_SELECTION": str(selection)}
-        timeout = float(os.environ.get("MERLIN_DISPATCH_ENGINE_TIMEOUT", "300"))
-        if manifest.build:
-            error = _run(manifest.build, repo, {}, timeout, None, env)
-            if error:
-                raise ValueError(error)
-        result = run._one(
-            repo,
-            manifest.compile,
-            resolve(repo),
-            Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input in PLACED_INPUTS,
-                    exact_float=True, warmup=choice.engine.fidelity == "cycle-approx"),
-            0,
-            0,
-            dest / "trial",
-            tools=tools,
-            engine=choice.engine,
-            target=manifest.target,
-            timeout_s=timeout,
-            jail=None,
-            env=env,
-            isa=None,
-            inputs=arrays,
-            goldens=captured.goldens,
-        )
-        if not result.passed or not result.cycles:
-            raise ValueError(result.detail)
-        requested_modes = {mode for row in request["regions"] for mode in row["region"].get("parameters", {})
-                           if mode in {"retain", "direct_convolution", "scale"}}
-        record = json.loads((dest / "trial/compile/compile.json").read_text())
-        checked_path = dest / "trial/compile/dispatch-lowering.json"
-        checked_rows = json.loads(checked_path.read_text()) if checked_path.is_file() else []
-        checked_modes = set()
-        for row in checked_rows:
-            if row["schedule"]:
-                checked_modes.add(row["schedule"])
-            if row["retained"]:
-                checked_modes.add("retain")
-            if row["scaled"]:
-                checked_modes.add("scale")
-        if ((manifest.input not in PLACED_INPUTS or request.get("tile_reuse") or not requested_modes <= checked_modes)
-                and record.get("dispatch_trial_sha256") != request["trial_sha256"]):
-            raise ValueError("driver did not acknowledge the requested selection in compile.json")
-        trace = {}
-        if request.get("trace_weights"):
+        if host:
             from merlin.contracts import load_design
 
-            if manifest.target != "gemmini" or manifest.input not in PLACED_INPUTS:
-                raise ValueError("weight-load tracing requires a placed Gemmini interface")
+            if request["regions"] or request.get("tile_reuse"):
+                raise ValueError("host trial cannot acknowledge device regions or residency")
             design = load_design(design_path(manifest.target))
-            units = module.attributes.get(UNITS, module.attributes.get("merlin_iface.units"))
-            if design.sha256 != units.data[manifest.target].data:
-                raise ValueError("trace ISA differs from the placed design")
-            instruction = next(row for row in design.isa["instructions"] if row["id"] == "MVIN2")
-            params = run.signature(text)
-            artifact, libraries = run._grading_artifact(dest / "trial/compile", record, len(params), tools, repo)
-            trace = count_weight_commands(tools, artifact, dest, params, arrays, instruction,
-                                          libraries=libraries, timeout=timeout)
+            if request["designs"][manifest.target] != design.sha256:
+                raise ValueError("host trial differs from the pinned design")
+            result = _run_host_trial(tools, choice, manifest, design, text, dest / "trial", arrays,
+                                     captured.goldens, timeout)
+            trace = {}
+        else:
+            result, trace = _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arrays,
+                                              captured.goldens, request, dest, timeout)
+        if not result.passed or not result.cycles:
+            raise ValueError(result.detail)
+    tools_digest = {}
+    if manifest.input in PLACED_INPUTS:
+        from merlin.infra.toolchains import ToolNotFound
+
+        with cache.batched():
+            for name in ("mlir-opt", "mlir-translate", "llc"):
+                try:
+                    tools_digest[name] = cache.sha256(llvm_tool(name))
+                except ToolNotFound:
+                    tools_digest[name] = None
     context = {
         "repo": cache.tree_digest(repo, ignore=SNAPSHOT_IGNORE),
         "engine": choice.engine.name,
         "fidelity": choice.engine.fidelity,
         "build": choice.engine_build,
         "compiler_sha256": sha256_file(tools.cc),
+        "host_tools": tools_digest,
     }
     return {
         "schema": "merlin.dispatch_measurement.v1",
@@ -179,10 +174,87 @@ def measure(request):
         "context_sha256": canonical_sha256(context),
         "engine": choice.engine.name,
         "fidelity": choice.engine.fidelity,
+        "scope": "whole_program",
+        "protocol": "warm_once_complete_measure_once" if choice.engine.fidelity == "cycle-approx" else "single_invocation",
+        "engine_build": choice.engine_build,
         "elf_sha256": result.sha256,
+        "executor": "host" if host else "oot",
         "target_commands": result.profile.get("target_commands", {}),
         **({"command_trace": trace} if trace else {}),
     }
+
+
+def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arrays, goldens, request, dest, timeout):
+    # The compiler receives the source and selected regions. The independent harness owns the outputs.
+    selection = dest / "selection.json"
+    selection.write_text(
+        json.dumps(
+            {
+                "trial_sha256": request["trial_sha256"],
+                "regions": request["regions"],
+                "input_sha256": sha256_text(text),
+                **({"tile_reuse": request["tile_reuse"]} if "tile_reuse" in request else {}),
+            }
+        )
+    )
+    env = {**tools.compile_env(), "MERLIN_DISPATCH_SELECTION": str(selection)}
+    if manifest.build:
+        error = _run(manifest.build, repo, {}, timeout, None, env)
+        if error:
+            raise ValueError(error)
+    result = run._one(
+        repo,
+        manifest.compile,
+        resolve(repo),
+        Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input in PLACED_INPUTS,
+                exact_float=True, warmup=choice.engine.fidelity == "cycle-approx"),
+        0,
+        0,
+        dest / "trial",
+        tools=tools,
+        engine=choice.engine,
+        target=manifest.target,
+        timeout_s=timeout,
+        jail=None,
+        env=env,
+        isa=None,
+        inputs=arrays,
+        goldens=goldens,
+    )
+    if not result.passed or not result.cycles:
+        raise ValueError(result.detail)
+    requested_modes = {mode for row in request["regions"] for mode in row["region"].get("parameters", {})
+                       if mode in {"retain", "direct_convolution", "scale"}}
+    record = json.loads((dest / "trial/compile/compile.json").read_text())
+    checked_path = dest / "trial/compile/dispatch-lowering.json"
+    checked_rows = json.loads(checked_path.read_text()) if checked_path.is_file() else []
+    checked_modes = set()
+    for row in checked_rows:
+        if row["schedule"]:
+            checked_modes.add(row["schedule"])
+        if row["retained"]:
+            checked_modes.add("retain")
+        if row["scaled"]:
+            checked_modes.add("scale")
+    if ((manifest.input not in PLACED_INPUTS or request.get("tile_reuse") or not requested_modes <= checked_modes)
+            and record.get("dispatch_trial_sha256") != request["trial_sha256"]):
+        raise ValueError("driver did not acknowledge the requested selection in compile.json")
+    trace = {}
+    if request.get("trace_weights"):
+        from merlin.contracts import load_design
+
+        if manifest.target != "gemmini" or manifest.input not in PLACED_INPUTS:
+            raise ValueError("weight-load tracing requires a placed Gemmini interface")
+        design = load_design(design_path(manifest.target))
+        units = module.attributes.get(UNITS, module.attributes.get("merlin_iface.units"))
+        if design.sha256 != units.data[manifest.target].data:
+            raise ValueError("trace ISA differs from the placed design")
+        instruction = next(row for row in design.isa["instructions"] if row["id"] == "MVIN2")
+        params = run.signature(text)
+        artifact, libraries = run._grading_artifact(dest / "trial/compile", record, len(params), tools, repo)
+        trace = count_weight_commands(tools, artifact, dest, params, arrays, instruction,
+                                      libraries=libraries, timeout=timeout)
+    return result, trace
 
 
 def main():

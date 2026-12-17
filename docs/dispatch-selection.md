@@ -15,7 +15,7 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
 
 Open `forward/dispatch-search.json`. Each **alternative** records the covered operations, site names, boundary tensor IDs, types, implementation parameters and design identity. Each **component** contains a baseline and compatible covers of the same sites. Each **representative** identifies a class and one occurrence to measure. `complete_for_candidates` says whether the local search exhausted that component's menu. The selected plan pins the input bundle, transformed IR, design, baseline and alternatives. Replay rechecks legality. A manually edited selection is a requested experiment.
 
-A recipe-bound tile is a placement site with one verified route. Its candidate carries the numerical contract digest. Additional routes require a verified implementation of the same typed arithmetic, including its operand encodings and rounding rules.
+A recipe-bound tile can use its pinned device or a verified host body when one is available. Both routes carry the same numerical contract digest, operand encodings, and rounding rules. A catalog offers the route opposite its incumbent as an exact site substitution, even when the cover queue is full. `placement.bound_tiles` sets the reusable preference.
 
 `selected_edges` records direct SSA connections between selected alternatives. A value ID such as `op:12:1` identifies operation 12's second result. The edge also records the consuming operation and operand index. This records dataflow for backend composition. Physical residency and single-image execution require separate backend checks.
 
@@ -67,7 +67,7 @@ merlin lower BUNDLE --design SPEC --dispatch-rv64 --dispatch-oot OOT --dispatch-
   --dispatch-budget 16 --dispatch-repeats 3 --out out/dispatch-study
 ```
 
-The budget counts representative comparisons **per program**. Each comparison runs both arms for each repeat, alternating their order. The runner measures a complete forward, including host, packing, device, transfer and synchronization work. The provided adapter uses the existing OOT compile, link, simulator and whole-phase byte-comparison harness. It binds normalized weight layouts and times the emitted RV64 program. A receipt names the ELF, engine fidelity and execution context. The simulator's fidelity determines what its cycle counter establishes.
+The budget counts representative comparisons **per program**. Each comparison runs both arms for each repeat, alternating their order. The runner measures a complete forward, including host, packing, device, transfer and synchronization work. It compiles a host-only placed phase with the shared host LLVM pipeline and sends device phases through the OOT compiler. Both paths bind the same normalized inputs and use the whole-phase byte-comparison harness. A receipt names the executor, ELF, engine fidelity and execution context. The simulator's fidelity determines what its cycle counter establishes.
 
 Use `merlin oot check-interfaces OOT BUNDLE --program PROGRAM --variant NAME FILE --mode rv64 --engine verilator --out DIR` to validate saved candidate interfaces on one captured case. Repeat `--variant` for additional candidates. `--mode tile --design SPEC` checks the generated virtual tile. `--mode image --design SPEC` validates the binary and its typed MLIR call, then invokes the OOT's independent device-image checker. Timing selection and numerical checks have separate receipts.
 

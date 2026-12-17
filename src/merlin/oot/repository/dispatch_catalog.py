@@ -177,10 +177,13 @@ def choices(directory, record, program):
     alternatives = search.get("alternatives", ())
     incumbent = set(search.get("baseline", ()))
     baseline = [row for row in alternatives if row["id"] in incumbent]
+    route_ids = {row["id"] for row in alternatives if "contract_sha256" in row["signature"]}
     regions = [{"kind": "region", "choice": canonical_sha256([search["program_key"], "region", row["id"]]),
                 "region": row["id"], "sites": row["sites"], "unit": row["unit"],
+                **({"mapping": row["signature"]["mapping"],
+                    "contract_sha256": row["signature"]["contract_sha256"]} if row["id"] in route_ids else {}),
                 "parameters": row["signature"].get("parameters", {}), "replaces": replaced}
-               for row in alternatives if row["id"] not in incumbent and row["unit"] != "host"
+               for row in alternatives if row["id"] not in incumbent and (row["unit"] != "host" or row["id"] in route_ids)
                if (replaced := _region_substitution(row, baseline))]
     return cover + residency + regions, search
 
@@ -338,8 +341,10 @@ def qualify_policy(repository, catalog, design, destination, runner, plan, *, bu
     if problem := hooks.production_plan_problem(policy):
         raise ValueError(problem)
     automatic = policy["placement"].get("automatic") or {}
-    if not isinstance(automatic, dict) or not isinstance(automatic.get("fusion"), dict) or not automatic["fusion"].get("prefer"):
-        raise ValueError("the production plan must declare a fusion policy")
+    fusion = automatic.get("fusion")
+    if not ((isinstance(fusion, dict) and fusion.get("prefer")) or "bound_tiles" in policy["placement"]):
+        raise ValueError("the production plan must declare a fusion or bound tile placement policy")
+    policy["placement"]["automatic"] = automatic
     if not isfinite(min_speedup) or min_speedup <= 0:
         raise ValueError("policy minimum speedup must be positive and finite")
     options = _import_options(repository, source, record)

@@ -112,6 +112,21 @@ def test_catalog_lists_a_repeated_component_as_an_explicit_choice(tmp_path):
     assert occurrence["sites"] == ["b"] and occurrence["choice"] != representative["choice"]
 
 
+def test_catalog_offers_bound_tile_route_outside_the_cover_limit(tmp_path):
+    contract = "a" * 64
+    alternatives = [{"id": unit, "unit": unit, "sites": ["tile"], "ops": [0],
+                     "signature": {"mapping": "matmul", "contract_sha256": contract}}
+                    for unit in ("host", "gemmini")]
+    catalog = {"programs": {"forward": {"program_key": "capture", "search": "search.json"}}}
+    for incumbent, other in (("gemmini", "host"), ("host", "gemmini")):
+        search = {"program_key": "capture", "components": [], "trial_queue": [],
+                  "baseline": [incumbent], "alternatives": alternatives}
+        (tmp_path / "search.json").write_text(json.dumps(search))
+        (option,), _ = choices(tmp_path, catalog, "forward")
+        assert option["kind"] == "region" and option["unit"] == other
+        assert option["contract_sha256"] == contract and option["replaces"] == [incumbent]
+
+
 def test_region_choice_is_replayable_outside_the_bounded_cover_queue(tmp_path):
     from merlin.contracts import load_design
     from merlin.oot.repository.dispatch_catalog import publish, replay
