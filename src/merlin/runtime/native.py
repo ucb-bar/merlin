@@ -12,6 +12,7 @@ from xdsl.dialects import func
 from xdsl.dialects.builtin import StringAttr, SymbolRefAttr
 
 from merlin.common import cpu_pool
+from merlin.common.digest import sha256_text
 from merlin.compiler.frontend import Bundle, ir, open_bundle, prepare
 from merlin.compiler.interface.tiles import verified_tile_values
 from merlin.contracts import load_design
@@ -70,6 +71,14 @@ def _phase_input(module, source: Path, *, placed_context=None, designs=(), diale
     source.write_text(text)
     return text, context_file
 
+
+
+def _phase_provenance(input_text, native_text, *, source):
+    """Bind the native ABI entry to the placed payload and its upstream passes."""
+    before, after = sha256_text(input_text), sha256_text(native_text)
+    if before == after:
+        return None
+    return {"kind": "native_phase_entry", "source": source, "placed_sha256": before, "native_sha256": after}
 
 
 def _session_timing(out, outcome, elf_sha256):
@@ -194,12 +203,17 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             placements.append({"name": program.name, "repeat": (repeats or {}).get(program.name, 1), **placement})
             host = placement["executor"] == "host"
             context = None
+            lowering, lowering_source, input_adapter = None, None, None
             placed_input = not host and manifest.input in PLACED_INPUTS
             if placed_input:
                 directory = lowered / program.name
-                module = ir.parse((directory / "interface.mlir").read_text(), dialects=dialects)
-                record = json.loads((directory / "lowering.json").read_text())
-                layouts = {row["argument"]: row for row in record["normalized"]["weight_layouts"]}
+                placed_source = directory / "interface.mlir"
+                placed_text = placed_source.read_text()
+                module = ir.parse(placed_text, dialects=dialects)
+                lowering_file = directory / "lowering.json"
+                lowering = json.loads(lowering_file.read_text())
+                lowering_source = lowering_file.relative_to(out).as_posix()
+                layouts = {row["argument"]: row for row in lowering["normalized"]["weight_layouts"]}
                 context = json.loads((directory / "context.json").read_text())
                 if not manifest.outlined_dispatches:
                     values["context"] = str(directory / "context.json")
@@ -211,6 +225,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             )
             if context_file is not None:
                 values["context"] = str(context_file)
+            if lowering is not None:
+                input_adapter = _phase_provenance(placed_text, text, source=placed_source.relative_to(out).as_posix())
             params = signature(text, dialects=dialects)
             if host:
                 stack_limit = HOST_STACK_BUFFER_LIMIT if manifest is None else None
@@ -219,7 +235,9 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             else:
                 _run_driver(manifest.compile, repo, values, timeout_s, env)
                 if error := driver.check_compile_record(plan, compiled, interface_text=text if placed_input else None,
-                                                        interface_dialects=dialects, design=design, timeout_s=timeout_s):
+                                                        interface_dialects=dialects, design=design, timeout_s=timeout_s,
+                                                        input_sha256=sha256_text(text), lowering=lowering,
+                                                        lowering_source=lowering_source, input_adapter=input_adapter):
                     raise ValueError(f"{program.name}: {error}")
                 outcome = Outcome(program.name, "whole_phase", {}, True)
                 forbidden.fail_outcome(outcome, compiled, policy, plan)

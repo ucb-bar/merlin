@@ -593,13 +593,18 @@ def _owners(hooks: Hooks, composition: Any) -> Iterator[Hooks]:
 
 
 def pass_provenance(hooks: Hooks, record: dict[str, Any], composition: Any, input_sha256: str | None,
-                    *, lowering: dict[str, Any] | None = None, lowering_source: str | None = None) -> dict[str, Any]:
+                    *, lowering: dict[str, Any] | None = None, lowering_source: str | None = None,
+                    input_adapter: dict[str, str] | None = None) -> dict[str, Any]:
     """Join global transform evidence to validated target pass declarations for the same input."""
     global_passes = {"status": "unavailable", "passes": []}
     if lowering is not None:
         interface = lowering.get("interface")
-        if (not input_sha256 or lowering.get("schema") != "merlin.lowering"
-                or not isinstance(interface, dict) or interface.get("sha256") != input_sha256):
+        source_sha256 = input_sha256
+        if input_adapter is not None:
+            source_sha256 = (input_adapter.get("placed_sha256")
+                             if input_adapter.get("native_sha256") == input_sha256 else None)
+        if (not is_sha256(source_sha256) or lowering.get("schema") != "merlin.lowering"
+                or not isinstance(interface, dict) or interface.get("sha256") != source_sha256):
             global_passes["status"] = "input_mismatch"
         else:
             keys = ("pass", "options", "implementation", "input_sha256", "output_sha256", "status", "rewrites")
@@ -611,6 +616,8 @@ def pass_provenance(hooks: Hooks, record: dict[str, Any], composition: Any, inpu
                 global_passes = {"status": "matched", "source": lowering_source,
                                  "plan_sha256": lowering["plan_sha256"],
                                  "passes": [{key: row[key] for key in keys} for row in passes]}
+                if input_adapter is not None:
+                    global_passes["input_adapter"] = input_adapter
     reported = record.get("passes") or []
     passes = []
     for owner in _owners(hooks, composition):

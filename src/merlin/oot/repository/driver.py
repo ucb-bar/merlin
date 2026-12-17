@@ -176,7 +176,7 @@ def _kill_child(fd: int) -> None:
 def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False,
                          interface_text: str | None = None, interface_dialects=(), design=None, timeout_s=120,
                          input_sha256: str | None = None, lowering: dict | None = None,
-                         lowering_source: str | None = None) -> str:
+                         lowering_source: str | None = None, input_adapter: dict | None = None) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
     from merlin.oot.repository.hooks import PASS_PROVENANCE, check_record, pass_provenance, staged_pass_names
     from merlin.oot.repository.hooks import load as load_hooks
@@ -233,7 +233,8 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         if problem := check_record(hooks, record, plan):
             return problem
         write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
-                                                 lowering=lowering, lowering_source=lowering_source))
+                                                 lowering=lowering, lowering_source=lowering_source,
+                                                 input_adapter=input_adapter))
         return ""
     leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in names.values()))
                 if any(op.startswith(p) for op in operations)]
@@ -301,7 +302,8 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     if problem := check_record(hooks, record, plan) or check_artifact(record, out):
         return problem
     write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
-                                             lowering=lowering, lowering_source=lowering_source))
+                                             lowering=lowering, lowering_source=lowering_source,
+                                             input_adapter=input_adapter))
     return ""
 
 

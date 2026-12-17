@@ -253,12 +253,16 @@ def test_readback_validates_complete_live_bytes(tmp_path):
 
 
 def test_phase_input_rebinds_schedule_when_renaming_an_outlined_entry(tmp_path):
+    from types import SimpleNamespace
     from xdsl.dialects import builtin, func
+    from merlin.common.digest import sha256_text
     from merlin.compiler.schedule import program
     from merlin.contracts import load_design
     from merlin.oot.placement import PlacedProgram
     from merlin.oot.repository.forms import placed_program
+    from merlin.oot.repository.hooks import pass_provenance
     from merlin.runtime.device_calls import connect
+    from merlin.runtime.native import _phase_provenance
 
     spec = FIXTURE.parents[3] / "examples/designs/gemmini/spec"
     design = load_design(spec)
@@ -278,6 +282,18 @@ def test_phase_input_rebinds_schedule_when_renaming_an_outlined_entry(tmp_path):
     assert context["program_schedule"]["source_sha256"] != original_context["program_schedule"]["source_sha256"]
     checked = program.read((tmp_path / program.FILENAME).read_text(), native)
     assert checked.sha256 == context["program_schedule"]["sha256"]
+    placed_source = ir.print_generic(module)
+    adapter = _phase_provenance(placed_source, text, source="lowered/decode/interface.mlir")
+    lowering = {"schema": "merlin.lowering", "interface": {"sha256": sha256_text(placed_source)},
+                "plan_sha256": "1" * 64, "transforms": []}
+    hooks = SimpleNamespace(manifest=SimpleNamespace(target=design.name), passes=[])
+    receipt = pass_provenance(hooks, {}, object(), sha256_text(text), lowering=lowering,
+                              lowering_source="lowered/decode/lowering.json", input_adapter=adapter)
+    assert receipt["global"]["status"] == "matched"
+    assert receipt["global"]["input_adapter"]["placed_sha256"] == sha256_text(placed_source)
+    failed = pass_provenance(hooks, {}, object(), sha256_text(text + "\n"), lowering=lowering,
+                             input_adapter=adapter)
+    assert failed["global"]["status"] == "input_mismatch"
     assert connect(native, context["dispatches"], {0: "accelerator"}, program_schedule=context["program_schedule"])
     assert any(isinstance(op, func.CallOp) and op.callee.root_reference.data == "accelerator" for op in native.walk())
     with raises(ValueError, contains="different host payload"):
