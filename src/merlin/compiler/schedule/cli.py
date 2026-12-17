@@ -15,6 +15,7 @@ def register(commands):
     placed.add_argument("--group", action="append", type=int, default=[],
                         metavar="INDEX", help="a lexical dispatch index in one checked group (repeat for each member)")
     placed.add_argument("--group-ports", action="store_true", help="explain ownership of each selected group port")
+    placed.add_argument("--group-candidates", action="store_true", help="list structurally legal connected groups")
     placed.add_argument("--out", type=Path)
     placed.set_defaults(func=_program)
 
@@ -55,6 +56,9 @@ def _program(args):
             record["group_ports"] = program.group_ports(checked, group)
     elif args.group_ports:
         raise ValueError("--group-ports requires a checked --group")
+    if args.group_candidates:
+        candidates = program.group_candidates(checked)
+        record["group_candidates"] = candidates | {"groups": [asdict(group) for group in candidates["groups"]]}
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / program.FILENAME).write_text(checked.text)

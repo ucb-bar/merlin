@@ -134,27 +134,69 @@ class DispatchGroup:
     path: tuple[int, ...] = ()
 
 
+def group_candidates(schedule: ProgramSchedule, *, max_members=8, limit=64) -> dict:
+    """Enumerate bounded contiguous groups for a backend's physical admission check."""
+    if (type(max_members) is not int or not 2 <= max_members <= 32
+            or type(limit) is not int or not 1 <= limit <= 4096):
+        raise ValueError("group candidate bounds require 2..32 members and 1..4096 candidates")
+    record = schedule.record()
+    steps = tuple(dispatch_steps(record))
+    scopes = {}
+    candidates = []
+    for first in range(len(steps) - 1):
+        unit = steps[first]["unit"]
+        path = tuple(steps[first].get("path", ())[:-1])
+        if path not in scopes:
+            try:
+                scopes[path] = _branch_scope(record, path)
+            except ValueError:
+                scopes[path] = None  # Repeated lexical blocks cannot form a group.
+        if scopes[path] is None:
+            continue
+        for end in range(first + 2, min(first + max_members, len(steps)) + 1):
+            tail = steps[end - 1]
+            if tail["unit"] != unit or tuple(tail.get("path", ())[:-1]) != path:
+                break
+            try:
+                checked = _group(record, steps, range(first, end), graph=scopes[path])
+            except ValueError:
+                # Disconnected prefixes can meet at a later member. Continue
+                # the bounded scan so independent quantizers can feed one dot.
+                continue
+            if len(candidates) == limit:
+                return {"groups": candidates, "limit_reached": True, "max_members": max_members}
+            candidates.append(checked)
+    return {"groups": candidates, "limit_reached": False, "max_members": max_members}
+
+
 def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
     """Derive the ABI of a contiguous, connected same-target group.
 
     Keep every externally observed result in producer/port order. Unused
     results retain their ABI slots so grouping does not erase a declared result.
     """
+    plan = schedule.record()
+    return _group(plan, tuple(dispatch_steps(plan)), indices)
+
+
+def _group(plan, dispatches, indices, *, graph=None):
     indices = tuple(indices)
     if (len(indices) < 2 or any(type(i) is not int for i in indices)
             or indices != tuple(range(indices[0], indices[0] + len(indices)))):
         raise ValueError("a dispatch group requires consecutive dispatch indices")
-    plan = schedule.record()
-    dispatches = list(dispatch_steps(plan))
     if indices[0] < 0 or indices[-1] >= len(dispatches):
         raise ValueError("dispatch group index is outside the program")
     members = [dispatches[index] for index in indices]
     path = tuple(members[0].get("path", ())[:-1])
     if any(tuple(step.get("path", ())[:-1]) != path for step in members):
         raise ValueError("a dispatch group cannot cross a lexical block")
-    graph = _branch_scope(plan, path)
+    if graph is None:
+        graph = _branch_scope(plan, path)
     operations = {step["operation"] for step in members}
-    selected = tuple(i for i, step in enumerate(graph["steps"]) if step.get("operation") in operations)
+    selected = tuple(graph["values"][step["outputs"][0]]["producer"][0]
+                     for step in members if step["outputs"])
+    if len(selected) != len(indices):
+        raise ValueError("each grouped dispatch must produce a tensor result")
     if selected != tuple(range(selected[0], selected[0] + len(indices))):
         raise ValueError("a dispatch group cannot cross a host operation")
     unit = members[0]["unit"]
@@ -163,8 +205,6 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
     if not path and any(operations & {request["producer_operation"], request["consumer_operation"]}
            for request in plan["residency_requests"]):
         raise ValueError("a dispatch group cannot overlap a separately requested residency edge")
-    if any(not step["outputs"] for step in members):
-        raise ValueError("each grouped dispatch must produce a tensor result")
     producers = {value: index for index, step in enumerate(members) for value in step["outputs"]}
     adjacent = [set() for _ in members]
     for consumer, step in enumerate(members):

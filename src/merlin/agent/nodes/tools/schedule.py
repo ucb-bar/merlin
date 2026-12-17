@@ -13,6 +13,7 @@ TOOLS = (
                    Param("schedule", "path", "Saved program-schedule.mlir to verify against the source"),
                    Param("group", "list", "Consecutive lexical dispatch indices as decimal strings"),
                    Param("group_ports", "bool", "report checked group inputs, exports and private values"),
+                   Param("group_candidates", "bool", "list structurally legal connected groups"),
                    Param("out", "out", "Directory for the checked program schedule and record"),
                )),
     )),

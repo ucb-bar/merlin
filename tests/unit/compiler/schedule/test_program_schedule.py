@@ -427,5 +427,9 @@ def test_group_connects_parallel_multi_result_producers_at_their_common_consumer
     assert ports["host_outputs"][0]["return_ports"] == [1]
     assert [row["value"] for row in ports["private_values"]] == [2, 4, 5]
     assert ports["completion"] == "host_outputs_visible_at_call_return"
+    candidates = program.group_candidates(schedule, limit=1)
+    assert candidates["groups"] == [group]
+    assert candidates["limit_reached"]  # The second producer can also group with the consumer alone.
+    assert [row.indices for row in program.group_candidates(schedule, max_members=2)["groups"]] == [(1, 2)]
     with pytest.raises(ValueError, match="connected SSA"):
         program.group(build(False), [0, 1, 2])

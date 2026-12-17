@@ -109,7 +109,10 @@ including an empty sequence for a branch with no group.
 
 Run `merlin schedule program PLACED --group 0 --group 1 --group-ports` to inspect
 the selected group's input, exported and private value ports and their
-completion boundary. Dispatch indices are lexical
+completion boundary. Add `--group-candidates` to list bounded, structurally
+legal groups, including parallel producers connected by a later consumer.
+The backend still checks its physical storage and completion rules before
+using a group. Dispatch indices are lexical
 across the program. The group path identifies the block that owns those ports.
 
 Set `placement.loops` to `true` to consider a raw rank-two contraction in a
