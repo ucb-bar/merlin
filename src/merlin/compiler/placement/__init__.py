@@ -7,13 +7,15 @@ unit's regions rooted at the site (a bare contraction, or with its bias preload,
 and scaled exit absorbed). Pairs of products that share a retained operand are offered
 separately.
 
-Explicitly bound tiles enter placement with the route verified by their capture recipe.
+Explicitly bound tiles enter placement with their capture's verified numerical recipe.
+Their pinned device is preferred, and an executable standard MLIR body can run on the host.
 
 The choice among legal alternatives is the plan's (``merlin.plan``, ``placement``):
 
     {"units": ["unit_a"],            # preference order; default: every unit, in the order given
      "prefer": "largest",             # or "smallest": how many operations a dispatch absorbs
      "shared_operands": false,        # merge two bare products that retain one operand
+     "bound_tiles": "device",        # select "host" to use verified host bodies by default
      "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
@@ -30,7 +32,7 @@ from merlin.compiler.frontend import ir
 HOST = "host"
 PREFERENCES = ("largest", "smallest")
 TRIAL_PRIORITIES = ("round_robin", "device_first")
-PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic"}
+PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "bound_tiles"}
 
 
 class PlacementError(ValueError):
@@ -67,11 +69,17 @@ class Placement:
         for site in self.sites:
             placed[site.unit] = placed.get(site.unit, 0) + 1
         return {"schema": "merlin.placement", "units": self.units, "sites_by_placement": placed,
-                "dispatches": len(self.regions) + sum(s.kind == "bound_tile" for s in self.sites),
+                "dispatches": len(self.regions) + sum(s.kind == "bound_tile" and s.unit != HOST for s in self.sites),
                 "shared_operand_dispatches": sum(bool(r.keys() & {"retain", "row_stack", "column_stack", "row_batches"})
                                                  for r in self.shared),
                 **({"grouped_dispatches": self.shared} if self.shared else {}),
                 "sites": [s.record() for s in self.sites]}
+
+    @property
+    def host_tiles(self) -> tuple[int, ...]:
+        """Bound tile occurrences to materialize on the host in source order."""
+        bound = (site for site in self.sites if site.kind == "bound_tile")
+        return tuple(i for i, site in enumerate(bound) if site.unit == HOST)
 
 
 def _site_names(ops: list[Any], indices: list[int]) -> dict[int, str]:
@@ -104,6 +112,9 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError("shared_operands is true or false")
     if not isinstance(plan.get("sites", {}), dict):
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
+    bound_tiles = plan.get("bound_tiles", "device")
+    if bound_tiles not in ("device", HOST):
+        raise PlacementError("bound_tiles must be device or host")
     auto = plan.get("automatic")
     if auto is not None:
         if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "covers", "cost_models", "priority",
@@ -128,7 +139,8 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         if type(limit) is not int or not 1 <= limit <= 4096 or not isinstance(auto.get("selections", {}), dict):
             raise PlacementError("automatic requires a limit in [1,4096] and a selections mapping")
     return {"automatic": auto, "units": order, "prefer": plan.get("prefer", "largest"),
-            "shared_operands": plan.get("shared_operands", False), "sites": plan.get("sites", {})}
+            "shared_operands": plan.get("shared_operands", False), "sites": plan.get("sites", {}),
+            "bound_tiles": bound_tiles}
 
 
 def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None,
@@ -136,6 +148,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     """Place contractions, bound tiles and admitted scalar regions in a normalized program."""
     from merlin.compiler.discovery import discover
     from merlin.compiler.interface.tiles import source_tiles
+    from merlin.compiler.lower.quant.tile_body import supports_host
 
     names = [d.name for d in designs]
     if len(set(names)) != len(names) or HOST in names:
@@ -145,13 +158,14 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     ops = list(ir.entry_function(module).body.block.ops)
     integer = {i for i, op in enumerate(ops) if ir.integer_contraction(op)}
     positions = {op: i for i, op in enumerate(ops)}
-    bound = {}
+    bound, host_tiles = {}, set()
     for op, design, attrs in source_tiles(module, designs, tile_recipe):
         if op not in positions:
             raise PlacementError("a bound tile must be in the entry block")
-        if design.name not in plan["units"]:
-            raise PlacementError(f"the bound tile requires placement unit {design.name!r}")
-        bound[positions[op]] = attrs
+        position = positions[op]
+        bound[position] = attrs
+        if supports_host(design, attrs["mapping"]):
+            host_tiles.add(position)
     discovered = [(design, discover(design, module, regions_only=True)) for design in designs]
     scalar_regions = ({row["ops"][-1] for _, report in discovered for row in report.get("elementwise", ())}
                       if elementwise else set())
@@ -159,6 +173,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                if i in bound or i in integer or i in scalar_regions or ir.float_contraction(op)]
     site_name = _site_names(ops, indices)
     sites = {}
+    refusals = []
     menus: dict[int, dict[str, list[dict[str, Any]]]] = {i: {} for i in indices}
     for i in indices:
         op = ops[i]
@@ -170,13 +185,17 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             sites[i] = Site(site_name[i], i, kind, [d for v in inputs for d in v.type.get_shape()])
         if i in bound:
             attrs = bound[i]
-            menus[i][attrs["unit"]] = [{
+            region = {
                 "ops": [i], "mapping": attrs["mapping"], "exit": None, "parameters": {},
-                "contract_sha256": attrs["contract_sha256"],
-            }]
+                "contract_sha256": attrs["contract_sha256"], "kind": "bound_tile",
+            }
+            if attrs["unit"] in plan["units"] and (supports_region is None or supports_region(region)):
+                menus[i][attrs["unit"]] = [region]
+            elif attrs["unit"] in plan["units"]:
+                refusals.append({"code": "backend_capability", "unit": attrs["unit"], "ops": [i],
+                                 "sites": [site_name[i]], "mapping": attrs["mapping"], "parameters": {}})
     pairs: list[tuple[str, dict[str, Any]]] = []
     stacks = []
-    refusals = []
     for design, found in discovered:
         refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
 
@@ -205,8 +224,11 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     for index, site in sites.items():
         site.alternatives = [
             _summary(region, k, unit) for unit in names for k, region in enumerate(menus[index].get(unit, []))]
-        if index not in bound:
-            site.alternatives.insert(0, {"unit": HOST, "variant": None})
+        if index not in bound or index in host_tiles:
+            host = {"unit": HOST, "variant": None}
+            if index in bound:
+                host.update({key: bound[index][key] for key in ("mapping", "design_sha256", "contract_sha256")})
+            site.alternatives.insert(0, host)
 
     unknown = set(plan["sites"]) - {s.site for s in sites.values()}
     if unknown:
@@ -215,11 +237,16 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     for index, site in sites.items():
         choice = plan["sites"].get(site.site)
         if index in bound:
-            unit = bound[index]["unit"]
-            if choice is not None and (choice != {"unit": unit, "variant": 0}
-                                       or type(choice["variant"]) is not int):
-                raise PlacementError(f"{site.site}: the bound tile only has its verified route on {unit!r}")
-            site.unit, site.variant, site.why = unit, 0, "bound numerical recipe"
+            device = bound[index]["unit"]
+            if choice == HOST or choice is None and (plan["bound_tiles"] == HOST or not menus[index]):
+                if index not in host_tiles:
+                    raise PlacementError(f"{site.site}: the bound numerical recipe has no verified host body")
+                site.why = "bound numerical recipe: host"
+            else:
+                if not menus[index] or (choice is not None and (choice != {"unit": device, "variant": 0}
+                                                               or type(choice["variant"]) is not int)):
+                    raise PlacementError(f"{site.site}: the bound tile has no verified route for {choice!r}")
+                site.unit, site.variant, site.why = device, 0, "bound numerical recipe"
             continue
         if choice == HOST:
             site.why = "plan: host"

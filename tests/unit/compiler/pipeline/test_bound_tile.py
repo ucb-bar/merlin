@@ -42,7 +42,7 @@ def test_seeding_requires_an_instruction_for_loading_the_partial():
 @pytest.mark.parametrize(("target", "mapping"), [
     ("gemmini", "matmul"), ("atlas", "mxu1_matmul"), ("mx_gemmini", "projection"),
 ])
-def test_bound_tile_is_a_placement_site_with_only_its_verified_route(target, mapping):
+def test_bound_tile_defaults_to_device_and_can_replay_verified_host(target, mapping):
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs" / target / "spec")
     text = tile_program(design, mapping).replace(TILE, SOURCE)
     prepared = FrontendProgram.from_prepared_ir("forward", text)
@@ -51,19 +51,35 @@ def test_bound_tile_is_a_placement_site_with_only_its_verified_route(target, map
     lowered = lower_prepared(prepared, [design], plan, tile_recipe=recipe)
     site, = lowered.placement["sites"]
     assert (site["kind"], site["placed"], site["why"]) == ("bound_tile", design.name, "bound numerical recipe")
-    assert [row["unit"] for row in site["alternatives"]] == [design.name]
+    assert [row["unit"] for row in site["alternatives"]] == ["host", design.name]
     assert lowered.placement["sites_by_placement"] == {design.name: 1}
     assert lowered.placement["dispatches"] == 1
     search = lowered.dispatch_search
-    alternative, = search["alternatives"]
-    assert alternative["signature"]["contract_sha256"] == recipe["contract_sha256"]
-    assert search["selected"] == search["baseline"] == [alternative["id"]]
+    host, device = search["alternatives"]
+    assert host["signature"]["contract_sha256"] == device["signature"]["contract_sha256"] == recipe["contract_sha256"]
+    assert search["selected"] == search["baseline"] == [device["id"]]
     plan["placement"]["automatic"]["selections"] = {search["program_key"]: search["selected"]}
     assert lower_prepared(prepared, [design], plan, tile_recipe=recipe).text == lowered.text
-    assert search["trial_queue"] == []
+    plan["placement"]["automatic"]["selections"] = {search["program_key"]: [host["id"]]}
+    selected = lower_prepared(prepared, [design], plan, tile_recipe=recipe)
+    assert selected.dispatch_search["status"] == "replayed"
+    assert selected.placement["sites_by_placement"] == {"host": 1}
+    assert selected.placement["dispatches"] == 0
+    assert selected.placement["bound_tiles"][0]["placement"] == "host"
+    assert not selected.program_schedule.dispatch_symbols
+    assert not forms_of(selected.text)
+    with raises(PlacementError, contains="matching pinned program"):
+        lower_prepared(FrontendProgram.from_prepared_ir("forward", text + "\n"), [design], plan, tile_recipe=recipe)
+    del plan["placement"]["automatic"]["selections"]
     plan["placement"]["sites"] = {site["site"]: "host"}
-    with raises(PlacementError, contains="only has its verified route"):
+    assert lower_prepared(prepared, [design], plan, tile_recipe=recipe).text == selected.text
+    plan["placement"]["sites"] = {site["site"]: {"unit": "different_device", "variant": 0}}
+    with raises(PlacementError, contains="no verified route"):
         lower_prepared(prepared, [design], plan, tile_recipe=recipe)
+    host_plan = {"schema": "merlin.plan", "placement": {"bound_tiles": "host", "units": []}}
+    assert lower_prepared(prepared, [design], host_plan, tile_recipe=recipe).text == selected.text
+    assert (lower_prepared(prepared, [design], tile_recipe=recipe, supports_region=lambda _: False).text
+            == selected.text)
 
 
 def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
@@ -127,6 +143,40 @@ def test_reusable_residency_policy_uses_legal_choices_and_exposes_host_fallback(
     assert lowered.dispatch_search["tile_reuse_search"]["status"] == "residency_policy"
     assert request["id"] in {row["id"] for row in lowered.dispatch_search["tile_reuse_candidates"]}
 
+
+
+def test_mixed_bound_tile_routes_use_the_same_live_partial():
+    import numpy as np
+    from xdsl.dialects import func
+
+    from merlin.compiler.interface.tiles import tile_op
+    from merlin.verification import reference
+    from merlin.verification.tile import evaluator, exact_words
+
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
+    mapping = "mxu1_matmul"
+    module = ir.parse(tile_program(design, mapping))
+    block = ir.entry_function(module).body.block
+    first, ret = block.ops
+    second = tile_op(design, mapping, [*block.args, first.results[0]])
+    block.insert_op_before(second, ret)
+    block.erase_op(ret)
+    returns = func.ReturnOp(first.results[0], second.results[0])
+    block.add_op(returns)
+    ir.entry_function(module).update_function_type()
+    source = ir.print_generic(module).replace(TILE, SOURCE)
+    prepared = FrontendProgram.from_prepared_ir("forward", source)
+    plan = {"schema": "merlin.plan", "placement": {"sites": {"op1": "host"},
+                                                   "automatic": {"residency": ["retain_rounded_partial"]}}}
+    lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping))
+    assert lowered.placement["sites_by_placement"] == {"atlas": 1, "host": 1}
+    assert lowered.placement["selected_tile_reuse"] == []
+    assert len(lowered.program_schedule.dispatch_symbols) == 1
+    dtype = reference.storage_dtype("f8E4M3FN")
+    inputs = [np.eye(32, dtype=np.float32).astype(dtype), np.full((32, 32), -0.5, dtype=dtype)]
+    expected = reference.evaluate(reference.parse(source), inputs, evaluate_bound=evaluator([design]))
+    actual = reference.evaluate(reference.parse(lowered.text), inputs)
+    assert all(exact_words(got, want) for got, want in zip(actual, expected, strict=True))
 
 
 def test_weight_retention_checks_visibility_and_intervening_storage_clobbers():

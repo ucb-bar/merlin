@@ -264,10 +264,29 @@ def verified_tile_values(module, designs, recipe, mappings=None):
                      for value in (*op.operands, *op.results))
 
 
-def materialize_tiles(module, designs, recipe):
-    bound = []
-    for op, design, attrs in list(source_tiles(module, designs, recipe)):
-        replacement = tile_op(design, attrs["mapping"], op.operands)
-        Rewriter.replace_op(op, replacement)
-        bound.append(attrs)
-    return bound
+def materialize_tiles(module, designs, recipe, *, host=(), device=None):
+    """Materialize verified recipe-bound computations in source occurrence order."""
+    from merlin.compiler.interface import _check_tensor_body
+    from merlin.compiler.placement.outlined import tile_region
+
+    bound = list(source_tiles(module, designs, recipe))
+    host = set(host)
+    if not host <= set(range(len(bound))):
+        raise InterfaceError("a host tile placement does not refer to a verified source tile")
+    placed = []
+    for ordinal, (op, design, attrs) in enumerate(bound):
+        mapping = attrs["mapping"]
+        if ordinal in host:
+            region = tile_region(design, mapping, list(op.operand_types), host=True)
+            block = region.block
+            _check_tensor_body(block, allow_scalar_loops=True)
+            values = dict(zip(block.args, op.operands, strict=True))
+            replacement = [child.clone(value_mapper=values) for child in block.ops if child is not block.last_op]
+            Rewriter.replace_op(op, replacement, [values[block.last_op.operands[0]]])
+        elif device is None:
+            Rewriter.replace_op(op, tile_op(design, mapping, op.operands))
+        else:
+            Rewriter.replace_op(op, device(module, design, mapping, op.operands, op.results[0].type,
+                                           {key: builtin.StringAttr(value) for key, value in attrs.items()}))
+        placed.append({**attrs, "placement": "host" if ordinal in host else attrs["unit"]})
+    return placed

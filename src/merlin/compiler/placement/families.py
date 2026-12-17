@@ -148,8 +148,12 @@ def build_alternatives(ops, sites, menus, pairs, units):
         )
 
     for i in sites:
-        if sites[i].kind != "bound_tile":
-            add((i,), "host", None, None)
+        host = next((row for row in sites[i].alternatives if row["unit"] == "host"), None)
+        if host is not None:
+            proof = (None if sites[i].kind != "bound_tile" else
+                     {"ops": [i], "mapping": host["mapping"], "contract_sha256": host["contract_sha256"],
+                      "parameters": {}})
+            add((i,), "host", None, proof)
         for unit, options in menus[i].items():
             for variant, region in enumerate(options):
                 add((i,), unit, variant, region)

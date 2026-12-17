@@ -186,8 +186,9 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             if not report["ok"]:
                 raise ValueError("OOT compiler does not accept all selected dispatches")
             verify_tiles = partial(verified_tile_values, designs=[contract],
-                                   recipe=recipe["recipe"] if recipe else None, mappings=manifest.tile_mappings)
-        if manifest is not None and manifest.build:
+                                   recipe=recipe["recipe"] if recipe else None)
+        if manifest is not None and manifest.build and (report is None or any(
+                row["forms"] for row in report["programs"].values())):
             _run_driver(manifest.build, repo, {}, timeout_s, env)
         prepared = prepare(admitted, elements=authored_elements, verify_tiles=verify_tiles, storage_type=storage_type)
         for i, program in enumerate(prepared):
@@ -204,8 +205,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             host = placement["executor"] == "host"
             context = None
             lowering, lowering_source, input_adapter = None, None, None
-            placed_input = not host and manifest.input in PLACED_INPUTS
-            if placed_input:
+            placed_input = not host and report is not None
+            if report is not None:
                 directory = lowered / program.name
                 placed_source = directory / "interface.mlir"
                 placed_text = placed_source.read_text()
@@ -215,7 +216,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 lowering_source = lowering_file.relative_to(out).as_posix()
                 layouts = {row["argument"]: row for row in lowering["normalized"]["weight_layouts"]}
                 context = json.loads((directory / "context.json").read_text())
-                if not manifest.outlined_dispatches:
+                if placed_input and not manifest.outlined_dispatches:
                     values["context"] = str(directory / "context.json")
             else:
                 module = program.module
@@ -232,6 +233,13 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 stack_limit = HOST_STACK_BUFFER_LIMIT if manifest is None else None
                 artifact = compile_host(source, compiled, len(params), timeout_s, profile=host_profile,
                                         stack_limit=stack_limit)
+                if lowering is not None:
+                    record_file = compiled / "compile.json"
+                    record = json.loads(record_file.read_text())
+                    record["placed_input"] = {"source": placed_source.relative_to(out).as_posix(),
+                                              "sha256": sha256_text(placed_text), "lowering": lowering_source,
+                                              "native_input_sha256": sha256_text(text)}
+                    record_file.write_text(json.dumps(record, indent=2) + "\n")
             else:
                 _run_driver(manifest.compile, repo, values, timeout_s, env)
                 if error := driver.check_compile_record(plan, compiled, interface_text=text if placed_input else None,

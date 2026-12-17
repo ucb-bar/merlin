@@ -83,11 +83,11 @@ def insert(module, operands, result_types, region, attributes):
     return func.CallOp(name, operands, result_types)
 
 
-def tile_region(design, mapping, types):
+def tile_region(design, mapping, types, *, host=False):
     from merlin.compiler.lower.quant.tile_body import emit
 
     body = Block(arg_types=types)
-    body.add_op(func.ReturnOp(emit(body, design, mapping)))
+    body.add_op(func.ReturnOp(emit(body, design, mapping, host=host)))
     return Region(body)
 
 
@@ -99,18 +99,10 @@ def insert_tile(module, design, mapping, operands, output, pins):
     return insert(module, operands, [output], region, attrs)
 
 
-def materialize_tiles(module, designs, recipe):
-    from xdsl.rewriter import Rewriter
+def materialize_tiles(module, designs, recipe, *, host=()):
+    from merlin.compiler.interface.tiles import materialize_tiles
 
-    from merlin.compiler.interface.tiles import source_tiles
-
-    bound = []
-    for op, design, pins in list(source_tiles(module, designs, recipe)):
-        call = insert_tile(module, design, pins["mapping"], op.operands, op.results[0].type,
-                           {key: builtin.StringAttr(value) for key, value in pins.items()})
-        Rewriter.replace_op(op, call)
-        bound.append(pins)
-    return bound
+    return materialize_tiles(module, designs, recipe, host=host, device=insert_tile)
 
 
 def stamp(module, units, tiles=()):

@@ -34,7 +34,8 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     baseline = [
         r["id"]
         for r in rows
-        if (id(r["region"]) in selected_regions or r["sites"][0] in bound
+        if (id(r["region"]) in selected_regions
+            or (r["unit"] != HOST and r["sites"][0] in bound - on_host)
             or (r["unit"] == HOST and r["sites"][0] in on_host))
     ]
     components = comparisons(names, rows, baseline, auto.get("limit", 64))
@@ -65,7 +66,8 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
                 s,
                 unit=covered_sites[s.site]["unit"],
                 variant=covered_sites[s.site]["variant"],
-                why=s.why if s.site in bound else "automatic dispatch selection",
+                why=("bound numerical recipe: host" if covered_sites[s.site]["unit"] == HOST
+                     else "bound numerical recipe") if s.site in bound else "automatic dispatch selection",
             )
             for s in result.sites
         ]

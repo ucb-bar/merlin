@@ -268,13 +268,13 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles, stamp as stamp_outlined
 
-            tiles = materialize_tiles(trial, designs, tile_recipe)
+            tiles = materialize_tiles(trial, designs, tile_recipe, host=candidate.host_tiles)
             stamp_outlined(trial, candidate.units, tiles)
         else:
             if evaluate_bound is not None:
                 from merlin.compiler.interface.tiles import materialize_tiles
 
-                materialize_tiles(trial, designs, tile_recipe)
+                materialize_tiles(trial, designs, tile_recipe, host=candidate.host_tiles)
             stamp(trial, prepared.name, candidate.units)
         trial.verify()
         if outlined:
@@ -363,13 +363,18 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         tile_recipe = recipe_of(bundle.path)["recipe"]
     dialects = dialects or bundle.dialects
     start = time.perf_counter()
-    allowed_units = plan["placement"].get("units")
-    tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
-    verify_tiles = partial(verified_tile_values, designs=tile_designs, recipe=tile_recipe, mappings=tile_mappings)
+    verify_tiles = partial(verified_tile_values, designs=designs, recipe=tile_recipe)
     programs = prepare(bundle, elements=elements, verify_tiles=verify_tiles,
                        dialects=dialects, storage_type=storage_type)
     intake_s = time.perf_counter() - start
-    return _lower_programs(programs, bundle, designs, tile_designs, plan, intake_s=intake_s,
+    if tile_mappings is not None:
+        admit_region = supports_region
+
+        def supports_region(region):
+            return (region.get("kind") != "bound_tile" or region["mapping"] in tile_mappings) and (
+                admit_region is None or admit_region(region))
+
+    return _lower_programs(programs, bundle, designs, plan, intake_s=intake_s,
                            check_level=check_level, keep_stages=keep_stages, dispatch_runner=dispatch_runner,
                            tile_recipe=tile_recipe, dialects=dialects, supports_region=supports_region,
                            structured=structured, outlined=outlined)
@@ -379,15 +384,13 @@ def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=Non
                    structured=False, outlined=None) -> Lowered:
     """Apply the compiler pipeline to verified prepared IR whose oracle is checked by the caller."""
     plan = load_plan(plan)
-    allowed_units = plan["placement"].get("units")
-    tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
-    return _lower_programs([prepared], bundle, designs, tile_designs, plan, intake_s=0,
+    return _lower_programs([prepared], bundle, designs, plan, intake_s=0,
                            check_level="none", keep_stages=False, dispatch_runner=None, tile_recipe=tile_recipe,
                            dialects=prepared.dialects, supports_region=supports_region, structured=structured,
                            outlined=not structured if outlined is None else outlined)[0]
 
 
-def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, check_level, keep_stages,
+def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, keep_stages,
                     dispatch_runner, tile_recipe, dialects, outlined, supports_region=None,
                     structured=False) -> list[Lowered]:
     from merlin.compiler.interface import verify as verify_interface
@@ -411,7 +414,7 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         ):
             from merlin.verification.tile import evaluator
 
-            evaluate_bound = evaluator(tile_designs)
+            evaluate_bound = evaluator(designs)
         clock = _Clock({"intake_s": round(intake_s, 3)})
         lap, timing = clock.lap, clock.timing
         stages: dict[str, str] = {}
@@ -478,7 +481,7 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         benchmark = None
         if dispatch_runner is not None:
             benchmark = _dispatch_benchmark(dispatch_runner, bundle, prepared, normalized, text, kinds, reference,
-                                            evaluate_bound=evaluate_bound, designs=tile_designs, tile_recipe=tile_recipe,
+                                            evaluate_bound=evaluate_bound, designs=designs, tile_recipe=tile_recipe,
                                             structured=structured, outlined=outlined)
         identity = None
         if plan["placement"].get("automatic") is not None:
@@ -494,10 +497,10 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
 
-            tiles = place_tiles(module, tile_designs, tile_recipe)
+            tiles = place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp_outlined(module, placement.units, tiles)
         else:
-            tiles = materialize_tiles(module, tile_designs, tile_recipe)
+            tiles = materialize_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp(module, prepared.name, placement.units)
         placed = placement.record()
         if tiles:
@@ -508,9 +511,9 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             if outlined:
                 from merlin.compiler.placement.outlined import REUSE, dispatches, tile_calls
 
-                options = reuse_options(function, tile_designs, key, placed=tile_calls(dispatches(module)))
+                options = reuse_options(function, designs, key, placed=tile_calls(dispatches(module)))
             else:
-                options = reuse_options(function, tile_designs, key)
+                options = reuse_options(function, designs, key)
             explicit = key in reuse_selection
             requested = reuse_selection.pop(key, [])
             if explicit and dispatch_runner is not None:
@@ -519,7 +522,7 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             if options and dispatch_runner is not None:
                 requested, study = _measure_tile_reuse(
                     dispatch_runner, bundle, prepared, normalized, text, module, placement,
-                    options, tile_designs, evaluate_bound, outlined=outlined,
+                    options, designs, evaluate_bound, outlined=outlined,
                 )
             elif options:
                 _, study = compare_residency(options, None, 0, 3)

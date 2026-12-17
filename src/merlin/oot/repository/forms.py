@@ -75,6 +75,8 @@ def region_form(region: dict[str, Any]) -> str:
 
 
 def supports_region(manifest, region):
+    if region.get("kind") == "bound_tile":
+        return "dispatch_tile" in manifest.accepts and region["mapping"] in manifest.tile_mappings
     params = region["parameters"]
     return region_form(region) in manifest.accepts and (
         DIRECT_CONVOLUTION not in params or DIRECT_CONVOLUTION in manifest.dispatch_schedules
