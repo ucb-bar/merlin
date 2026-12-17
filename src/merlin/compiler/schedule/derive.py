@@ -151,7 +151,7 @@ def _named_instructions(design) -> set[str]:
     return set(instruction_uses(design))
 
 
-def _decoded(design, facts: FactSet, commands) -> tuple[dict[str, str | None], dict]:
+def _decoded(design, facts: FactSet, commands):
     """Each instruction of ``design`` -> the RTL command decoding its encoding, or None."""
     from merlin.tools.cca.lifting import Target, load_target
 
@@ -179,7 +179,7 @@ def _decoded(design, facts: FactSet, commands) -> tuple[dict[str, str | None], d
                                   f"rtl:{catalog} via {target.description}"}
     if target.spec["decoded_not_described"]:
         provenance["instructions.rtl_only"] = ",".join(target.spec["decoded_not_described"])
-    return decoded, provenance
+    return decoded, provenance, target
 
 
 def from_design(design, facts=None, commands=None) -> Machine:
@@ -234,8 +234,8 @@ def from_design(design, facts=None, commands=None) -> Machine:
     if "explicit_dma" in traits.present:
         units.append(Unit("transfer", "dma", "issue"))
 
-    syncs = tuple(Sync(instr, "completion", source="software.programming.wait_instructions")
-                  for instr in programming.get("wait_instructions") or ())
+    waits = tuple(programming.get("wait_instructions") or ())
+    syncs = []
     decoded: dict[str, str | None] = {}
     if facts is not None:
         provenance["facts"] = f"{facts.design}:{facts.top}"
@@ -243,14 +243,28 @@ def from_design(design, facts=None, commands=None) -> Machine:
             unknowns.append(Unknown("instructions.decoded", "RTL facts came without a command binding (a merlin cca "
                                     "target description), so instruction encodings were not joined with RTL commands"))
         else:
-            decoded, decode_provenance = _decoded(design, facts, commands)
+            decoded, decode_provenance, target = _decoded(design, facts, commands)
             provenance.update(decode_provenance)
+            issuing = sorted({layout.spec for command, layout in target.layouts.items()
+                              if layout.spec and (effect := target.effects.get(command)) is not None
+                              and effect.issues is not None})
+            for instr in waits:
+                effect = target.effects.get(decoded[instr])
+                if effect is not None and effect.completes is not None and effect.completes.text.isidentifier():
+                    producers = tuple(name for name in issuing
+                                      if target.effects[decoded[name]].issues.text == effect.completes.text)
+                    syncs.append(Sync(instr, "completion", scope=effect.completes.text,
+                                      source="command effects", producers=producers))
+                else:
+                    unknowns.append(Unknown("sync.completion", "no qualified completion scope", instr))
+    if commands is None:
+        unknowns.extend(Unknown("sync.completion", "no RTL command effects binding", instr) for instr in waits)
     try:
         provenance.update(storage_resource_provenance(design, facts))
     except FactDisagreement as error:
         raise GeometryDisagreement(str(error)) from error
     return Machine(target=design.name, hazard_resolution=hazard, units=tuple(units), memories=tuple(memories),
-                   syncs=syncs, array_edge=edge, decoded=decoded,
+                   syncs=tuple(syncs), array_edge=edge, decoded=decoded,
                    forbidden={instruction: rule.why() for instruction, rule in policy.items()},
                    unknowns=tuple(unknowns), provenance=provenance)
 

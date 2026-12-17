@@ -322,6 +322,7 @@ class Sync:
     #: For a PARTIAL drain: the outstanding depth it drains to. ``None`` on a primitive that is not one.
     depth: int | None = None
     source: str = ""
+    producers: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.instr:
@@ -535,7 +536,8 @@ class Machine:
             "memories": [asdict(m) for m in self.memories],
             "hierarchy": [asdict(l) for l in self.hierarchy.levels],
             "latencies": [asdict(l) for l in self.latencies],
-            "syncs": [asdict(s) for s in self.syncs],
+            "syncs": [{key: value for key, value in asdict(sync).items()
+                       if key != "producers" or value is not None} for sync in self.syncs],
             "delay_instruction": self.delay_instruction,
             "array_edge": self.array_edge,
             "decoded": dict(self.decoded),

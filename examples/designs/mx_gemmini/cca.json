@@ -393,6 +393,39 @@
    ]
   ]
  },
+ "effect_sources": [
+  "spec/isa_encoding.py: VPU_OPS selectors 3 and 4",
+  "spec/sw.py: scalar_vpu_binding",
+  "CIRCT: storage.ScratchpadBank.mem"
+ ],
+ "effect_memories": {
+  "vpu_scratchpad": {
+   "rtl": "storage.ScratchpadBank.mem",
+   "rows": "config.SCRATCHPAD_ROWS",
+   "row_bytes": "config.VECTOR_LANES * bytes.bf16"
+  }
+ },
+ "command_effects": {
+  "VPU_EXEC": {
+   "requires": "not broadcast and (op == 3 or op == 4)",
+   "reads": [
+    {
+     "memory": "vpu_scratchpad",
+     "row": "src1",
+     "rows": "rows",
+     "columns": "config.VECTOR_LANES * bytes.bf16"
+    }
+   ],
+   "writes": [
+    {
+     "memory": "vpu_scratchpad",
+     "row": "dst",
+     "rows": "rows",
+     "columns": "config.VECTOR_LANES * bytes.bf16"
+    }
+   ]
+  }
+ },
  "config_banks": {
   "CONFIG_CMD.load": "stream",
   "CONFIG_CMD.execute": "strides_only"

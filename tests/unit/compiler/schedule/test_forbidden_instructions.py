@@ -66,7 +66,9 @@ def test_a_wait_naming_a_forbidden_instruction_is_refused_on_gemmini_only():
 
     with raises(ForbiddenInstruction, contains="LOOP_CONV_WS at software.programming.wait_instructions is forbidden by isa.LOOP_CONV_WS.compiler_use"):
         from_design(with_software(gemmini(), wait))
-    assert from_design(with_software(mx_gemmini(), wait)).syncs[0].instr == "LOOP_CONV_WS"
+    machine = from_design(with_software(mx_gemmini(), wait))
+    assert not machine.syncs
+    assert any(u.quantity == "sync.completion" and u.where == "LOOP_CONV_WS" for u in machine.unknowns)
 
 
 def test_a_readout_binding_naming_a_forbidden_instruction_is_refused():

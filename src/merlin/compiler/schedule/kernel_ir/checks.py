@@ -13,8 +13,11 @@ from typing import Any, Callable, Mapping
 
 import numpy as np
 
+from merlin.contracts.isa.access import LocalTiles
+
 from merlin.compiler.schedule.kernel_ir.ir import (
     NULL,
+    Const,
     Expr,
     InstructionSet,
     Kernel,
@@ -440,12 +443,15 @@ def check_placement(kernel: Kernel, machine) -> PlacementReport:
             if stage.depth < 1:
                 problems.append(f"{call.instr}: stage in {memory.name} declares {stage.depth} copies")
                 continue
-            if memory.rows is not None and stage.row + _occupied(stage) > memory.rows:
-                copies = f" x{stage.depth} copies" if stage.depth != 1 else ""
-                problems.append(
-                    f"{call.instr}: stage {memory.name}[{stage.row}:{stage.row + stage.rows}]{copies} "
-                    f"runs past the {memory.rows} rows that store has"
-                )
+            if memory.rows is not None:
+                try:
+                    LocalTiles(stage.row, _occupied(stage), 1, memory.rows, 1)
+                except ValueError:
+                    copies = f" x{stage.depth} copies" if stage.depth != 1 else ""
+                    problems.append(
+                        f"{call.instr}: stage {memory.name}[{stage.row}:{stage.row + stage.rows}]{copies} "
+                        f"runs past the {memory.rows} rows that store has"
+                    )
             if stage.bank is not None:
                 if memory.banks is None:
                     problems.append(
@@ -567,29 +573,33 @@ def _wrong_kind_of_wait(calls, machine) -> tuple[list[str], tuple[str, ...]]:
     dependencies still cannot know that the compiler intended a backpressure poll to mean completion.
     """
     syncs = {s.instr: s for s in getattr(machine, "syncs", ())}
-    if not syncs:
-        # Measured 2026-09-18: NO target populates `Machine.syncs` -- `mach.derive` never sets the
-        # field -- so this check returns immediately on every one of them. Returning an empty problem
-        # list says "nothing wrong with the waits" when the truth is "no target declared what its waits
-        # order, so the question was never asked". The caller is told which.
+    unresolved = {unknown.where for unknown in getattr(machine, "unknowns", ())
+                  if unknown.quantity == "sync.completion"}
+    if not syncs and not unresolved:
         return [], (
             f"{getattr(machine, 'target', '?')} declares no synchronisation instructions "
-            "(Machine.syncs is empty), so whether a wait orders completion or only issue was not "
-            "checked. A wait that orders issue runs the consumer against data that does not exist yet, "
-            "which is precisely what this class of check exists to catch",
+            "(Machine.syncs is empty), so whether a wait orders completion or only issue was not checked.",
         )
-    problems: list[str] = []
+    producers = {}
+    problems = []
     for call in calls:
         declared = syncs.get(call.instr)
-        if declared is None or declared.discharges_dependence:
-            continue
-        if call.awaits:
-            problems.append(
-                f"{call.instr}: awaits {list(call.awaits)}, but {machine.target} declares it orders "
-                f"{declared.orders!r}, not completion. A wait that does not establish that the producer "
-                "FINISHED cannot discharge a dependence on its result -- the consumer runs against data "
-                "that does not exist yet, at full speed and with nothing reported."
-            )
+        if call.awaits and call.instr in unresolved:
+            problems.append(f"{call.instr}: no qualified completion scope for {list(call.awaits)}")
+        elif call.awaits and declared is not None:
+            if not declared.discharges_dependence:
+                problems.append(f"{call.instr}: awaits {list(call.awaits)}, but {machine.target} declares "
+                                f"it orders {declared.orders!r}, not completion.")
+            elif declared.producers is not None and declared.scope is not None:
+                channel = dict(call.args).get(declared.scope)
+                for token in call.awaits:
+                    producer = producers.get(token)
+                    if (not isinstance(channel, Const) or producer is None or producer.instr not in declared.producers
+                            or dict(producer.args).get(declared.scope) != channel):
+                        problems.append(f"{call.instr}: {token!r} does not name a producer on the same "
+                                        f"qualified {declared.scope}")
+        if call.produces is not None:
+            producers[call.produces] = call
     return problems, ()
 
 

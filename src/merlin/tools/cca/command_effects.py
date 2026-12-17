@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from merlin.contracts.isa.access import LocalTiles
 from merlin.tools.cca.effects import EffectError, Expr, LocalAddresses, LocalMemory, constants
 
 
@@ -29,17 +30,13 @@ class LocalAccess:
             raise EffectError(f"unknown storage operand {self.field}")
         memory = memories[index]
         width = memory.row_bytes * 8 // memory.element_bits
-        blocks = (columns + width - 1) // width
-        if blocks > 1 and (block_stride is None or block_stride < rows):
-            raise EffectError(f"{self.field} has unknown or overlapping move-in blocks")
-        stride = block_stride or 0
-        if (not 0 < rows <= memory.rows or not 0 < columns
-                or not 0 <= row < row + (blocks - 1) * stride + rows <= memory.rows):
-            raise EffectError(f"{self.field} exceeds {memory.name}")
-        return [{"field": self.field, "memory": memory.name,
-                 "rows": [row + i * stride, row + i * stride + rows],
-                 "columns": min(width, columns - i * width), "storage_fact": memory.storage}
-                for i in range(blocks)]
+        try:
+            tiles = LocalTiles(row, rows, columns, memory.rows, width, block_stride)
+        except ValueError as error:
+            raise EffectError(f"{self.field} in {memory.name}: {error}") from error
+        return [{"field": self.field, "memory": memory.name, "rows": [first, end],
+                 "columns": used, "storage_fact": memory.storage}
+                for first, end, used in tiles.intervals()]
 
 
 @dataclass(frozen=True)
@@ -54,11 +51,15 @@ class RegionAccess:
     def evaluate(self, env, memories, *, block_stride=None):
         first, count, width = (term(env) for term in (self.row, self.rows, self.columns))
         mem = self.memory
-        if (None in (first, count, width) or not 0 <= first < first + count <= mem.rows
-                or not 0 < width <= mem.row_bytes * 8 // mem.element_bits):
+        if None in (first, count, width):
             raise EffectError(f"unresolved or out-of-range {mem.name} region")
-        return [{"field": self.row.text, "memory": mem.name, "rows": [first, first + count],
-                 "columns": width, **_storage_evidence(mem)}]
+        try:
+            tile = LocalTiles(first, count, width, mem.rows, mem.row_bytes * 8 // mem.element_bits)
+        except ValueError as error:
+            raise EffectError(f"unresolved or out-of-range {mem.name} region: {error}") from error
+        return [{"field": self.row.text, "memory": mem.name, "rows": [lo, hi],
+                 "columns": columns, **_storage_evidence(mem)}
+                for lo, hi, columns in tile.intervals()]
 
 
 @dataclass(frozen=True)
@@ -78,11 +79,14 @@ class RegisterAccess:
         index = env.get(self.field)
         if index is None or not self.lower <= index <= self.upper or index % self.step:
             raise EffectError(f"{self.field}: unresolved or illegal {self.memory.name} register group")
-        if (index + self.span) * self.rows > self.memory.rows:
-            raise EffectError(f"{self.field}: {self.memory.name} register group crosses the storage boundary")
-        return [{"field": self.field, "memory": self.memory.name,
-                 "rows": [index * self.rows, (index + self.span) * self.rows],
-                 "columns": self.memory.row_bytes, "operand_fact": self.operand_fact, **_storage_evidence(self.memory)}]
+        try:
+            tile = LocalTiles(index * self.rows, self.span * self.rows, self.memory.row_bytes,
+                              self.memory.rows, self.memory.row_bytes)
+        except ValueError as error:
+            raise EffectError(f"{self.field}: {self.memory.name} register group crosses the storage boundary") from error
+        lo, hi, columns = next(tile.intervals())
+        return [{"field": self.field, "memory": self.memory.name, "rows": [lo, hi],
+                 "columns": columns, "operand_fact": self.operand_fact, **_storage_evidence(self.memory)}]
 
 
 def _storage_evidence(memory):

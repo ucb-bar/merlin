@@ -29,6 +29,8 @@ import math
 import operator
 from dataclasses import dataclass
 
+from merlin.contracts.isa.access import StridedBytes
+
 FUNCTIONS = {"bits": lambda v, low, width: (v >> low) & ((1 << width) - 1),
              "sext": lambda v, width: (v & ((1 << width) - 1)) - ((v >> (width - 1) & 1) << width),
              "min": min, "max": max}
@@ -226,6 +228,8 @@ class Region:
             return {**out, "spans": []}
         if total > MAX_BYTES:
             return {"unbounded": f"{at}{total} bytes exceed {MAX_BYTES} bytes"}
+        if not repeat and abs(stride) <= row_bytes:
+            return {**out, "spans": [StridedBytes(0, rows, stride, row_bytes).bounds]}
         spans = _spans(0, row_bytes, [*repeat, (rows, stride)])
         if spans is None:
             return {"unbounded": f"{at}more than {MAX_RANGES} separate byte ranges"}

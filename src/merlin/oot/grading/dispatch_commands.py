@@ -6,6 +6,7 @@ from math import prod
 
 import numpy as np
 
+from merlin.contracts.isa.access import LocalTiles, StridedBytes
 from merlin.contracts.isa.encoding import decode, decode_payload
 from merlin.contracts.isa.policy import forbidden
 from merlin.contracts.numerics.readout import SCALED
@@ -136,11 +137,13 @@ def verify(design, protocol, row, contract, arguments, events):
             if min(width, rows) < 1 or move["destination_garbage"]:
                 raise ValueError(f"{name} has an empty or invalid move-in tile at 0x{pc:x}")
             storage = result if to_accumulator else operand
-            if move["destination_columns"] > storage["row_elements"] or local + rows > storage["rows"]:
-                raise ValueError(f"{name} move-in tile exceeds a local storage row or depth at 0x{pc:x}")
+            try:
+                LocalTiles(local, rows, move["destination_columns"], storage["rows"], storage["row_elements"])
+            except ValueError as error:
+                raise ValueError(f"{name} move-in tile exceeds a local storage row or depth at 0x{pc:x}") from error
             if address:
-                end = address + (rows - 1) * pitch + width
-                ports = [i for i, (lo, hi) in enumerate(ranges[:len(inputs)]) if lo <= address < end <= hi]
+                footprint = StridedBytes(address, rows, pitch, width)
+                ports = [i for i, (lo, hi) in enumerate(ranges[:len(inputs)]) if footprint.within(lo, hi)]
                 if not ports:
                     raise ValueError(f"{name} reads outside the admitted input buffers at 0x{pc:x}")
                 if retained in ports:
@@ -245,15 +248,17 @@ def verify(design, protocol, row, contract, arguments, events):
                     stored_results[load].add(output)
             offset = address - ranges[len(inputs) + output][0]
             covered = result_coverage[output]
-            if min(width, rows) < 1 or offset + (rows - 1) * pitch + width > len(covered):
+            if min(width, rows) < 1:
                 raise ValueError(f"{name} stores outside its output buffer at 0x{pc:x}")
-            for y in range(rows):
-                start = offset + y * pitch
+            footprint = StridedBytes(offset, rows, pitch, width)
+            if not footprint.within(0, len(covered)):
+                raise ValueError(f"{name} stores outside its output buffer at 0x{pc:x}")
+            for y, (start, end) in enumerate(footprint.intervals()):
                 if result_lhs is not None:
                     _, source_row = _row_source(len(inputs) + output, address, pitch, y, width, buffers, ranges)
                     if accumulator_rows.get(first + y) != (result_lhs[output], source_row):
                         raise ValueError(f"{name} writes a raw projection from the wrong accumulator row at 0x{pc:x}")
-                covered[start:start + width] = True
+                covered[start:end] = True
             counts["stores"] += 1
         elif payload == "execute":
             execute_config = fields["rs1"]

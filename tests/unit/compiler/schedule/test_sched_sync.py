@@ -308,3 +308,16 @@ def test_the_sync_vocabulary_is_closed_and_the_discharging_set_is_one():
     assert set(SYNC_ORDERS) >= {"completion", "issue", "visibility", "arrival"}
     with pytest.raises(Exception):
         Sync(instr="x", orders="fence")
+
+
+def test_command_effect_wait_checks_channel_and_issuing_instruction():
+    from merlin.compiler.schedule.kernel_ir.checks import _wrong_kind_of_wait
+
+    wait = Sync("wait", "completion", scope="channel", source="command effects", producers=("load",))
+    machine = Machine("device", "explicit", syncs=(wait,), unknowns=(Unknown("sync.completion", "unknown", "delay"),))
+    issued = call("load", channel=2, produces="ready")
+    assert not _wrong_kind_of_wait([issued, call("wait", channel=2, awaits=("ready",))], machine)[0]
+    assert _wrong_kind_of_wait([issued, call("wait", channel=3, awaits=("ready",))], machine)[0]
+    assert _wrong_kind_of_wait([issued, call("delay", channel=2, awaits=("ready",))], machine)[0]
+    other = call("compute", channel=2, produces="ready")
+    assert _wrong_kind_of_wait([other, call("wait", channel=2, awaits=("ready",))], machine)[0]
