@@ -18,6 +18,7 @@ def _run(args):
         repeats[name] = int(count)
     options = {"repeats": repeats, "design": args.design, "engine": args.engine,
                "fidelity": args.fidelity, "timeout_s": args.timeout, "argument_layout": args.argument_layout,
+               "authored_elements": frozenset(args.element),
                "rotate_feedback": args.rotate_feedback, "inputs": _session_arrays(args.input),
                "input_sequences": _session_arrays(args.input_sequence)}
     if hasattr(args, "repo"):
@@ -97,6 +98,8 @@ def register(commands):
 def _session_options(parser, *, design_required):
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--element", action="append", default=[], metavar="MLIR_TYPE",
+                        help="permit this extension element type in an as-authored bundle")
     parser.add_argument("--repeat", action="append", default=[], metavar="PHASE=COUNT")
     parser.add_argument("--input", action="append", default=[], metavar="PHASE:ORDINAL=FILE.npy",
                         help="replace an external input with one tensor")

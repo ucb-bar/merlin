@@ -163,11 +163,13 @@ def _session_timing(out, outcome, elf_sha256):
 
 
 def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600,
-                     argument_layout="auto", input_sequences=None, rotate_feedback=False):
+                     argument_layout="auto", input_sequences=None, rotate_feedback=False,
+                     authored_elements=frozenset()):
     """Link a captured CPU session without an accelerator compiler."""
     return run_oot_session(None, bundle, out, design=design, repeats=repeats, inputs=inputs,
                            engine=engine, fidelity=fidelity, timeout_s=timeout_s, argument_layout=argument_layout,
-                           input_sequences=input_sequences, rotate_feedback=rotate_feedback)
+                           input_sequences=input_sequences, rotate_feedback=rotate_feedback,
+                           authored_elements=authored_elements)
 
 
 def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None, engine=None, fidelity=None,

@@ -23,6 +23,26 @@ def _phases(bundle):
     return [(signature(phase.prepared_text), {}) for phase in prepare(bundle)]
 
 
+@pytest.mark.parametrize("command", ["run-host", "run-oot"])
+def test_session_cli_passes_authored_element_types(command, monkeypatch, tmp_path):
+    from merlin.cli import main
+    from merlin.runtime import cli
+
+    seen = []
+
+    def run(*paths, authored_elements, **options):
+        seen.append(authored_elements)
+
+    monkeypatch.setattr(cli, "run_host_session" if command == "run-host" else "run_oot_session", run)
+    paths = [str(FIXTURE)]
+    if command == "run-oot":
+        paths.insert(0, str(tmp_path / "compiler"))
+    args = ["runtime", command, *paths, "--design", str(tmp_path / "design"), "--out", str(tmp_path / "results")]
+    assert main(args) == 0
+    assert main([*args, "--element", "bf16", "--element", "f8E4M3FN"]) == 0
+    assert seen == [frozenset(), frozenset({"bf16", "f8E4M3FN"})]
+
+
 def test_binding_ordinal_and_feedback(tmp_path):
     bundle = open_bundle(FIXTURE)
     state = np.full((2, 8), 3, dtype=np.float32)
