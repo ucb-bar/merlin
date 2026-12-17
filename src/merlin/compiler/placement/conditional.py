@@ -1,13 +1,15 @@
-"""Place single-execution SCF branch computations through ordinary compiler discovery."""
+"""Place supported SCF computations through ordinary compiler discovery."""
 
 from collections import defaultdict
 
-from xdsl.dialects.scf import IfOp
+from xdsl.dialects.scf import ForOp, IfOp
+from xdsl.rewriter import Rewriter
 
 from merlin.compiler.discovery.contraction import dispatch_candidates
 from merlin.compiler.discovery.elementwise import regions as elementwise_regions
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.materialize import outline
+from merlin.compiler.interface.materialize import _computation, outline
+from merlin.compiler.placement.outlined import removable_loop_setup, scalar_loop, supports_device_scope
 from merlin.contracts.isa.policy import forbidden, instruction_uses
 
 
@@ -19,28 +21,37 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
     largest = plan.get("prefer", "largest") == "largest"
     placed = []
 
-    def walk(block, path):
+    def walk(block, path, *, in_loop=False):
         for index, op in enumerate(tuple(block.ops)):
-            if not isinstance(op, IfOp):
+            loop = isinstance(op, ForOp) and not in_loop and plan.get("loops", False) and scalar_loop(op)
+            if not isinstance(op, IfOp) and not loop:
                 continue
             for branch, region in enumerate(op.regions):
                 if len(region.blocks) == 1:
                     child = region.block
                     scope = (*path, index, branch)
-                    walk(child, scope)
-                    admit(child, scope)
+                    walk(child, scope, in_loop=in_loop or loop)
+                    if in_loop or loop or plan.get("conditional", False):
+                        admit(child, scope, in_loop=in_loop or loop)
 
-    def admit(block, path):
+    def admit(block, path, *, in_loop):
         ops = tuple(block.ops)
         menus = defaultdict(list)
         for design in order:
             products = dispatch_candidates(design, ops, limit=256, regions_only=True)["regions"]
-            scalar = elementwise_regions(design, ops)
+            scalar = () if in_loop else elementwise_regions(design, ops)
             prohibited = forbidden(design)
             options = [row for row in (*products, *scalar) if ("retain" not in row["parameters"]
                        and prohibited.keys().isdisjoint(instruction_uses(design, row["mapping"], row["exit"]))
                        and (supports_region is None or supports_region(row)))]
             for row in sorted(options, key=lambda row: len(row["ops"]), reverse=largest):
+                if in_loop:
+                    if row["parameters"] or len(row["ops"]) != 1:
+                        continue
+                    products, outputs, members = _computation(ops, row)
+                    inputs = [value for product in products for value in product[:3] if value is not None]
+                    if not supports_device_scope(members[0], entry.body.block, inputs=inputs, results=outputs):
+                        continue
                 root = row["ops"][-1] if "elementwise" in row["parameters"] else row["ops"][0]
                 menus[root].append((design.name, row))
         selected, used = [], set()
@@ -57,6 +68,10 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                 break
         if selected:
             outline(entry, selected, kinds, module=module, block=block)
+            if in_loop:
+                for operation in reversed(tuple(block.ops)):
+                    if removable_loop_setup(operation, ()):
+                        Rewriter.erase_op(operation)
 
     walk(entry.body.block, ())
     return placed

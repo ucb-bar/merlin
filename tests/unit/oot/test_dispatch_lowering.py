@@ -159,7 +159,7 @@ def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, mon
     rows = [{"index": 0, "symbol": "device"}]
     (tmp_path / "dispatch-lowering.json").write_text(json.dumps(rows))
     monkeypatch.setattr(rtlchecks, "protocol_for", lambda *args: object())
-    monkeypatch.setattr(dispatch_trace, "replay", lambda *args, **kwargs: {"device": ((), ())})
+    monkeypatch.setattr(dispatch_trace, "replay", lambda *args, **kwargs: (("device", (), ()),))
     monkeypatch.setattr(dispatch_commands, "verify", lambda *args: {"commands": 5})
     outcome = SimpleNamespace(sha256="a" * 64)
     evidence = panel._require_dispatch(outcome, tmp_path, rows, tools=None, spec=design, design=None,
@@ -303,6 +303,16 @@ def test_raw_projection_command_proof_checks_the_source_of_each_stored_row():
                        source_read_full=1, source_is_accumulator=1)
     with raises(ValueError, contains="wrong accumulator row"):
         dispatch_commands.verify(design, protocol, row, contracts[0], arguments, events)
+
+
+def test_runtime_command_evidence_preserves_loop_occurrences():
+    from merlin.oot.grading.dispatch_trace import _bind_invocations
+
+    first, other, last = ("a", [1], []), ("b", [2], []), ("a", [3], [])
+    actual = _bind_invocations([first, other, last], ["a", "b"], expected=["a", "b", "a"], ordered=True)
+    assert actual == (first, other, last)
+    with raises(ValueError, contains="order or multiplicity"):
+        _bind_invocations([first, last, other], ["a", "b"], expected=["a", "b", "a"], ordered=True)
 
 
 def test_functional_precheck_ignores_compute_outside_the_measured_call():

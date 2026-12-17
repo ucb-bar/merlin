@@ -45,6 +45,7 @@ OPS = [
     "program",
     "host",
     "dispatch",
+    "for",
     "if",
     "return",
 ]
@@ -66,10 +67,11 @@ KNOWN_INTERFACES = {
 }
 
 if HAS_XDSL:
-    from xdsl.dialects.builtin import ArrayAttr, BoolAttr, DenseArrayBase, IntegerAttr, StringAttr, i64
+    from xdsl.dialects.builtin import ArrayAttr, BoolAttr, DenseArrayBase, IndexType, IntegerAttr, StringAttr, i64
     from xdsl.ir import Dialect, EnumAttribute, ParametrizedAttribute, SpacedOpaqueSyntaxAttribute, TypeAttribute
     from xdsl.irdl import (
         IRDLOperation,
+        AttrSizedOperandSegments,
         irdl_attr_definition,
         irdl_op_definition,
         operand_def,
@@ -463,6 +465,29 @@ if HAS_XDSL:
                     raise VerifyException("schedule branch results must match in type and order")
 
     @irdl_op_definition
+    class ScheduleForOp(IRDLOperation):
+        """Bind a payload loop's bounds, captures and ordered recurrence."""
+
+        name = "schedule.for"
+        lower = operand_def(IndexType)
+        upper = operand_def(IndexType)
+        step = operand_def(IndexType)
+        initial = var_operand_def()
+        captures = var_operand_def()
+        outputs = var_result_def()
+        operation = prop_def(IntegerAttr)
+        body = region_def("single_block")
+        irdl_options = (AttrSizedOperandSegments(as_property=True),)
+
+        def verify_(self) -> None:
+            carried = tuple(value.type for value in self.initial)
+            arguments = (IndexType(), *carried, *(value.type for value in self.captures))
+            tail = self.body.block.last_op
+            if (tuple(self.body.block.arg_types) != arguments or tuple(self.result_types) != carried
+                    or not isinstance(tail, ScheduleReturnOp) or tuple(tail.operand_types) != carried):
+                raise VerifyException("schedule loop arguments and yields must match its ordered recurrence")
+
+    @irdl_op_definition
     class ScheduleReturnOp(IRDLOperation):
         name = "schedule.return"
         values = var_operand_def()
@@ -485,6 +510,7 @@ if HAS_XDSL:
         ProgramOp,
         HostOp,
         DispatchOp,
+        ScheduleForOp,
         ScheduleIfOp,
         ScheduleReturnOp,
     ]

@@ -866,7 +866,7 @@ def _ordered_reduce(op, env, dims) -> list[np.ndarray]:
     ]
 
 
-def _scf_for(op, env, *, index_of=None) -> list[Any]:
+def _scf_for(op, env, *, index_of=None, evaluate=None) -> list[Any]:
     operands = list(op.operands)
     bounds = [np.asarray(env[id(o)]) for o in operands[:3]]
     if any(bound.ndim for bound in bounds):
@@ -884,7 +884,7 @@ def _scf_for(op, env, *, index_of=None) -> list[Any]:
         for arg, value in zip(block.args[1:], carried, strict=True):
             local[id(arg)] = value
         if index_of is None:
-            carried = _region(block, local)
+            carried = _region(block, local, evaluate)
         else:
             for body in block.ops:
                 if body.name == "scf.yield":
@@ -945,7 +945,7 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
         element = _elem(init.type)
         return [_contiguous(_store(np.full(_shape(init.type), value), element))]
     if name == "scf.for":
-        return _scf_for(op, env)
+        return _scf_for(op, env, evaluate=evaluate_branch)
     if name == "scf.if":
         taken = op.regions[0] if bool(env[id(op.operands[0])]) else op.regions[1]
         if not taken.blocks:

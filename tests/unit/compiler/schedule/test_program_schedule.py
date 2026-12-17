@@ -243,6 +243,108 @@ def test_conditional_placement_uses_ordinary_lowering_and_supports_host_fallback
         np.testing.assert_array_equal(actual, host)
 
 
+LOOP = """module {
+  func.func @forward(%left: tensor<16x16xi8>, %right: tensor<16x16xi8>,
+                     %count: tensor<1xi32>, %seed: tensor<1xi32>) -> tensor<1xi32> {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %bound = tensor.extract %count[%zero] : tensor<1xi32>
+    %upper = arith.index_cast %bound : i32 to index
+    %initial = tensor.extract %seed[%zero] : tensor<1xi32>
+    %acc = scf.for %i = %zero to %upper step %one iter_args(%sum = %initial) -> (i32) {
+      %parity = arith.remui %i, %two : index
+      %even = arith.cmpi eq, %parity, %zero : index
+      %next = scf.if %even -> (i32) {
+        %empty = tensor.empty() : tensor<16x16xi32>
+        %z = arith.constant 0 : i32
+        %init = linalg.fill ins(%z : i32) outs(%empty : tensor<16x16xi32>) -> tensor<16x16xi32>
+        %dot = linalg.generic {
+            indexing_maps = [affine_map<(m,n,k) -> (m,k)>, affine_map<(m,n,k) -> (k,n)>,
+                             affine_map<(m,n,k) -> (m,n)>], iterator_types = ["parallel", "parallel", "reduction"]
+          } ins(%left, %right : tensor<16x16xi8>, tensor<16x16xi8>) outs(%init : tensor<16x16xi32>) {
+        ^bb0(%a: i8, %b: i8, %c: i32):
+          %aa = arith.extsi %a : i8 to i32
+          %bb = arith.extsi %b : i8 to i32
+          %p = arith.muli %aa, %bb : i32
+          %s = arith.addi %p, %c : i32
+          linalg.yield %s : i32
+        } -> tensor<16x16xi32>
+        %x = tensor.extract %dot[%i, %zero] : tensor<16x16xi32>
+        %added = arith.addi %sum, %x : i32
+        scf.yield %added : i32
+      } else {
+        scf.yield %sum : i32
+      }
+      scf.yield %next : i32
+    }
+    %result = tensor.from_elements %acc : tensor<1xi32>
+    return %result : tensor<1xi32>
+  }
+}"""
+
+
+def test_loop_placement_binds_actual_recurrence_and_checks_each_call():
+    source = FrontendProgram.from_prepared_ir("forward", LOOP)
+    plan = {"schema": "merlin.plan", "placement": {"loops": True}}
+    lowered = lower_prepared(source, [GEMMINI], plan)
+    fallback = lower_prepared(source, [GEMMINI], supports_region=lambda row: False)
+    assert lowered.placement["dispatches"] == 1 and fallback.placement["dispatches"] == 0
+    placed = PlacedProgram(lowered.text, GEMMINI)
+    schedule = placed.schedule.record()
+    loop, = (step for step in schedule["steps"] if "loop" in step)
+    step, = program.dispatch_steps(schedule)
+    assert loop["initial_count"] == 1
+    assert [entry["type"] for entry in loop["loop"]["values"][:2]] == ["index", "i32"]
+    assert step["path"][1::2] == [0, 0]
+    assert step["completion"] == "host"
+    assert program.read(placed.schedule.text, ir.parse(lowered.text)).sha256 == schedule["sha256"]
+    edited = placed.schedule.module.clone()
+    loop_op = next(op for op in edited.walk() if op.name == "schedule.for")
+    loop_op.operands = (loop_op.upper, loop_op.lower, *loop_op.operands[2:])
+    with pytest.raises(ValueError, match="SSA ports"):
+        program.read(ir.print_generic(edited), ir.parse(lowered.text))
+
+    placed.bind(0, "native_dot")
+    host, _ = placed.host_graph()
+    assert verify_program(lowered.text, host, {"0": "native_dot"}, device_symbols={"native_dot"})[
+        "program_schedule_sha256"] == schedule["sha256"]
+    rng = np.random.default_rng(205)
+    lhs, rhs = [rng.integers(-7, 8, (16, 16), dtype=np.int8) for _ in range(2)]
+    ref = lhs.astype(np.int32) @ rhs.astype(np.int32)
+    for count in (0, 1, 5):
+        arguments = [lhs, rhs, np.array([count], dtype=np.int32), np.array([37], dtype=np.int32)]
+        observed = []
+        (actual,) = evaluate(ir.parse(lowered.text), arguments, observe_placed=observed.append)
+        (uncut,) = evaluate(ir.parse(fallback.text), arguments)
+        assert len(observed) == (count + 1) // 2
+        np.testing.assert_array_equal(actual, [37 + ref[:count:2, 0].sum()])
+        np.testing.assert_array_equal(actual, uncut)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("%x = tensor.extract %dot[%i, %zero] : tensor<16x16xi32>",
+     "%view = tensor.cast %dot : tensor<16x16xi32> to tensor<?x16xi32>\n"
+     "        %x = tensor.extract %view[%i, %zero] : tensor<?x16xi32>"),
+    ("%added = arith.addi %sum, %x : i32",
+     "%t = tensor.splat %x : tensor<2xi32>\n"
+     "        %s = tensor.extract %t[%zero] : tensor<2xi32>\n"
+     "        %added = arith.addi %sum, %s : i32"),
+    ("iter_args(%sum = %initial) -> (i32)",
+     "iter_args(%sum = %initial, %carried = %left) -> (i32, tensor<16x16xi8>)"),
+])
+def test_loop_placement_declines_tensor_paths(old, new):
+    text = LOOP.replace(old, new)
+    if "%carried" in new:
+        text = text.replace("%acc = scf.for", "%acc:2 = scf.for").replace(
+            "scf.yield %next : i32", "scf.yield %next, %carried : i32, tensor<16x16xi8>").replace(
+            "tensor.from_elements %acc :", "tensor.from_elements %acc#0 :")
+    source = FrontendProgram.from_prepared_ir("forward", text)
+    plan = {"schema": "merlin.plan", "placement": {"loops": True}}
+    lowered = lower_prepared(source, [GEMMINI], plan)
+    assert lowered.placement["dispatches"] == 0
+
+
 @pytest.mark.parametrize("reference", ["nested call", "duplicate conditional", "function value"])
 def test_placed_functions_cannot_escape_the_scheduled_entry_call(reference):
     source = tile_program(GEMMINI, "matmul", outlined=True)

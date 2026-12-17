@@ -189,7 +189,7 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
     schedule = None
     expected = None
     if placement.get("conditional") and not schedule_path.is_file():
-        raise ValueError("conditional command proof requires the checked input schedule")
+        raise ValueError("structured command proof requires the checked input schedule")
     if schedule_path.is_file():
         placed = ir.parse(source)
         schedule = program_schedule.read(schedule_path.read_text(), placed).record()
@@ -200,7 +200,7 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
             from merlin.verification.reference import evaluate
 
             if load_io is None:
-                raise ValueError("conditional command proof requires the same inputs as the linked invocation")
+                raise ValueError("structured command proof requires the same inputs as the linked invocation")
             bindings = {dispatches[row["index"]]["callee"]: row["symbol"] for row in rows}
             arguments, _ = load_io()
             expected = []
@@ -212,18 +212,20 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
             evaluate(placed, arguments, observe_placed=observe)
     protocol = rtlchecks.protocol_for(spec.name, design)
     if scope is None:
-        calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout, expected=expected)
+        calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout,
+                                       expected=expected, ordered=True)
     else:
-        calls = dispatch_trace.replay(outcome, scope, rows, tools, spec.name, design, timeout=timeout, expected=expected)
+        calls = dispatch_trace.replay(outcome, scope, rows, tools, spec.name, design, timeout=timeout,
+                                      expected=expected, ordered=True)
     observed = []
-    for row in rows:
-        if row["symbol"] not in calls:
-            continue  # The independently evaluated branch did not reach this monitored site.
+    by_symbol = {row["symbol"]: row for row in rows}
+    for occurrence, (symbol, arguments, events) in enumerate(calls):
+        row = by_symbol[symbol]
         try:
-            summary = dispatch_commands.verify(spec, protocol, row, contracts[row["index"]], *calls[row["symbol"]])
+            summary = dispatch_commands.verify(spec, protocol, row, contracts[row["index"]], arguments, events)
         except ValueError as exc:
-            raise ValueError(f"{row['symbol']}: {exc}") from exc
-        observed.append({"index": row["index"], "symbol": row["symbol"], **summary})
+            raise ValueError(f"{symbol}: {exc}") from exc
+        observed.append({"index": row["index"], "symbol": symbol, "occurrence": occurrence, **summary})
     evidence = {"schema": "merlin.oot.dispatch_commands.v1", "elf_sha256": outcome.sha256,
                 "interface_sha256": sha256_file(interface),
                 "lowering_sha256": sha256_file(compiled / "dispatch-lowering.json"),

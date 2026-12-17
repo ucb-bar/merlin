@@ -14,10 +14,10 @@ HOST_TEMPORARY_ALIGNMENT = 64
 
 def replace_with_call(module, entry, operation, symbol, *, arguments=None, result_types=None, restore=None):
     """Replace a tensor operation with a bare-pointer output-parameter call."""
-    from merlin.compiler.placement.outlined import in_conditional_scope
+    from merlin.compiler.placement.outlined import supports_device_scope
 
-    if not in_conditional_scope(operation, entry.body.block):
-        raise ValueError("native device calls require an entry operation or an scf.if branch")
+    if not supports_device_scope(operation, entry.body.block, inputs=arguments):
+        raise ValueError("native device calls require an entry operation or a checked SCF scope")
     arguments = operation.operands if arguments is None else arguments
     expected = [value.type for value in operation.results]
     result_types = expected if result_types is None else result_types
@@ -26,8 +26,8 @@ def replace_with_call(module, entry, operation, symbol, *, arguments=None, resul
     if [value.type for value in results] != expected:
         raise ValueError("native call results must preserve the operation's logical types")
     if operation.parent is not entry.body.block:
-        # Each call site has its own output slot. Hoist allocation only, so
-        # input reads, the call, and any tensor adapters remain conditional.
+        # Each lexical site has one output slot. Hoist allocation only so
+        # reads, calls and adapters remain under the owning SCF operation.
         ancestor = operation.parent_op()
         while ancestor.parent is not entry.body.block:
             ancestor = ancestor.parent_op()
@@ -130,9 +130,9 @@ def _scheduled_calls(module, entry, calls, schedule):
             raise ValueError("invalid scheduled device call path")
         for index, branch in zip(path[:-1:2], path[1::2], strict=True):
             operations = tuple(block.ops)
-            if (index >= len(operations) or not isinstance(conditional := operations[index], scf.IfOp)
+            if (index >= len(operations) or not isinstance(conditional := operations[index], (scf.IfOp, scf.ForOp))
                     or branch >= len(conditional.regions) or not conditional.regions[branch].blocks):
-                raise ValueError("scheduled device call path is outside a host branch")
+                raise ValueError("scheduled device call path is outside its SCF region")
             block = conditional.regions[branch].block
         operations = tuple(block.ops)
         if path[-1] >= len(operations):

@@ -500,13 +500,13 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
 
             tiles = place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp_outlined(module, placement.units, tiles)
-            if plan["placement"].get("conditional"):
+            if plan["placement"].get("conditional") or plan["placement"].get("loops"):
                 from merlin.compiler.placement.conditional import place_branches
 
                 conditional = place_branches(module, designs, plan["placement"], kinds, supports_region=supports_region)
         else:
-            if plan["placement"].get("conditional"):
-                raise PlanError("conditional placement requires standard outlined MLIR")
+            if plan["placement"].get("conditional") or plan["placement"].get("loops"):
+                raise PlanError("structured placement requires standard outlined MLIR")
             tiles = materialize_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp(module, prepared.name, placement.units)
         placed = placement.record()

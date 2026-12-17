@@ -13,7 +13,9 @@ from xdsl.ir import Block, Region
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.digest import sha256_text
-from merlin.compiler.dialects.schedule import DispatchOp, HostOp, ProgramOp, ScheduleIfOp, ScheduleReturnOp, get_dialect
+from merlin.compiler.dialects.schedule import (
+    DispatchOp, HostOp, ProgramOp, ScheduleForOp, ScheduleIfOp, ScheduleReturnOp, get_dialect,
+)
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
 from merlin.runtime.graph import assemble_regions
@@ -83,6 +85,10 @@ class ProgramSchedule:
                 operation = step.operation.value.data
                 placement = {"operation": operation, "branches": [ProgramSchedule._graph_record(
                     branch.block, (*path, operation, index))[0] for index, branch in enumerate(step.regions)]}
+            elif isinstance(step, ScheduleForOp):
+                operation = step.operation.value.data
+                placement = {"operation": operation, "loop": ProgramSchedule._graph_record(
+                    step.body.block, (*path, operation, 0))[0], "initial_count": len(step.initial)}
             else:
                 placement = {"operations": list(step.operations.get_values())}
             steps.append({"inputs": reads, "outputs": writes, **placement})
@@ -102,6 +108,8 @@ def dispatch_steps(graph):
             yield step
         for branch in step.get("branches", ()):
             yield from dispatch_steps(branch)
+        if "loop" in step:
+            yield from dispatch_steps(step["loop"])
 
 
 @dataclass(frozen=True)
@@ -125,7 +133,7 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
         raise ValueError("a dispatch group requires consecutive dispatch indices")
     plan = schedule.record()
     steps = plan["steps"]
-    if any("branches" in step for step in steps):
+    if any("branches" in step or "loop" in step for step in steps):
         raise ValueError("dispatch grouping requires an unconditional program schedule")
     dispatches = [i for i, step in enumerate(steps) if "callee" in step]
     if indices[0] < 0 or indices[-1] >= len(dispatches):
@@ -188,7 +196,7 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
     conditionals = set()
     for call in dispatches:
         parent = call.parent_op()
-        while isinstance(parent, scf.IfOp):
+        while isinstance(parent, (scf.IfOp, scf.ForOp)):
             conditionals.add(parent)
             parent = parent.parent_op()
     requests = placed.attributes.get(outlined.REUSE, builtin.ArrayAttr([]))
@@ -231,6 +239,23 @@ def _schedule_block(block, captures, dispatches, conditionals):
                             "unit": dispatch.attributes["unit"], "mapping": dispatch.attributes["mapping"],
                             "eligible_results": dispatch.attributes["resident_results"],
                             "bound_tile": builtin.BoolAttr.from_bool(dispatch.is_tile)},
+            )
+        elif (len(keys) == 1 and isinstance(loop := operations[keys[0]], scf.ForOp)
+              and loop in conditionals):
+            loop_captures = tuple(dict.fromkeys(
+                value for op in loop.body.walk() for value in op.operands if value in slots and value not in loop.results
+            ))
+            initial = tuple(loop.iter_args)
+            bounds = (loop.lb, loop.ub, loop.step)
+            writes = [slots[value] for value in loop.results]
+            step = ScheduleForOp.build(
+                operands=[*(scheduled[slots[value]] for value in bounds),
+                          [scheduled[slots[value]] for value in initial],
+                          [scheduled[slots[value]] for value in loop_captures]],
+                result_types=[[values[slot].type for slot in writes]],
+                properties={"operation": builtin.IntegerAttr(keys[0], builtin.i64)},
+                regions=[Region(_schedule_block(loop.body.block, (*loop.body.block.args, *loop_captures),
+                                                dispatches, conditionals))],
             )
         elif len(keys) == 1 and (conditional := operations[keys[0]]) in conditionals:
             condition = conditional.operands[0]

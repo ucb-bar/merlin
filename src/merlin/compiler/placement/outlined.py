@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from math import prod
 
-from xdsl.dialects import builtin, func, scf
-from xdsl.ir import Block, ParametrizedAttribute, Region
+from xdsl.dialects import arith, builtin, func, math, scf, tensor
+from xdsl.dialects.linalg.ops import FillOp
+from xdsl.ir import Block, BlockArgument, ParametrizedAttribute, Region
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.placed_ir import PLACEMENT, REUSE, UNITS
@@ -57,7 +58,7 @@ class Dispatch:
     @property
     def requires_command_proof(self) -> bool:
         return self.is_elementwise or (not self.is_tile and bool(
-            isinstance(self.call.parent_op(), scf.IfOp) or self.schedule or self.retained_operand
+            isinstance(self.call.parent_op(), (scf.IfOp, scf.ForOp)) or self.schedule or self.retained_operand
             or any(product.scale is not None for product in self.projections())))
 
     def elementwise(self):
@@ -143,9 +144,9 @@ def dispatches(module):
                 name = ref.root_reference.data
                 if name not in definitions:
                     continue
-                if (not isinstance(op, func.CallOp) or not in_conditional_scope(op, block)
+                if (not isinstance(op, func.CallOp) or not supports_device_scope(op, block)
                         or attr is not op.callee or ref.nested_references or name in bound):
-                    raise InterfaceError("a placed computation requires one direct entry-block call site or scf.if branch")
+                    raise InterfaceError("a placed computation requires one direct entry-block call site or checked SCF scope")
                 calls.append(Dispatch(op, definitions[name]))
                 bound.add(name)
     if bound != definitions.keys():
@@ -161,6 +162,85 @@ def in_conditional_scope(op, entry):
             return False
         op = op.parent_op()
     return True
+
+
+def scalar_loop(loop):
+    """The repeatable scope supported by the native synchronous ABI."""
+    step = loop.step.owner
+    return (isinstance(loop.lb.type, builtin.IndexType) and not loop.attributes
+            and isinstance(step, arith.ConstantOp) and isinstance(step.value, builtin.IntegerAttr)
+            and step.value.value.data > 0
+            and all(isinstance(value.type, (builtin.IndexType, builtin.IntegerType)) for value in loop.iter_args))
+
+
+def _dense_matrix(value):
+    typ = value.type
+    return (isinstance(typ, builtin.TensorType) and typ.get_num_dims() == 2
+            and all(size > 0 for size in typ.get_shape()) and isinstance(typ.encoding, builtin.NoneAttr))
+
+
+def _scalar(value):
+    return isinstance(value.type, (builtin.IndexType, builtin.IntegerType, builtin.AnyFloat))
+
+
+def removable_loop_setup(operation, omitted):
+    """The pure tensor constructors which become dead after replacing a raw dot."""
+    return (isinstance(operation, (tensor.EmptyOp, tensor.SplatOp, FillOp))
+            and all(all(use.operation in omitted for use in value.uses) for value in operation.results))
+
+
+def _scalar_loop_body(loop, candidate, entry, outputs):
+    """For a repeatable device site, leave only host scalar work and borrowed reads."""
+    def check(block):
+        omitted = {candidate}
+        for op in reversed(tuple(block.ops)):
+            if op is candidate:
+                continue
+            if removable_loop_setup(op, omitted):
+                omitted.add(op)
+                continue
+            if isinstance(op, scf.IfOp):
+                if (any(not _scalar(value) for value in op.results)
+                        or not all(check(region.block) for region in op.regions if region.blocks)):
+                    return False
+                continue
+            if isinstance(op, tensor.ExtractOp):
+                source = op.operands[0]
+                if source not in outputs and not (isinstance(source, BlockArgument) and source.block is entry):
+                    return False
+                continue
+            if (not (isinstance(op, scf.YieldOp) or type(op).__module__ in (arith.__name__, math.__name__))
+                    or any(not _scalar(value) for value in (*op.operands, *op.results))):
+                return False
+        return True
+
+    return check(loop.body.block)
+
+
+def supports_device_scope(op, entry, *, inputs=None, results=None):
+    """Admit loop calls only with stable input buffers and scalar result uses."""
+    owner, loop = op, None
+    while owner.parent is not entry:
+        block, parent = owner.parent, owner.parent_op()
+        if block is None or len(block.parent.blocks) != 1:
+            return False
+        if isinstance(parent, scf.ForOp) and loop is None and scalar_loop(parent):
+            loop = parent
+        elif not isinstance(parent, scf.IfOp):
+            return False
+        owner = parent
+    if loop is None:
+        return True
+    operands = op.operands if inputs is None else inputs
+    outputs = op.results if results is None else results
+    return (len(operands) == 2 and operands[0] is not operands[1] and len(outputs) == 1
+            and all(isinstance(value, BlockArgument) and value.block is entry and _dense_matrix(value)
+                    for value in operands)
+            and _dense_matrix(outputs[0]) and bool(outputs[0].uses)
+            and all(isinstance(use.operation, tensor.ExtractOp) and use.index == 0
+                    and use.operation.parent is op.parent and op.is_before_in_block(use.operation)
+                    for use in outputs[0].uses)
+            and _scalar_loop_body(loop, op, entry, outputs))
 
 
 def adapt_tile_panel(module, design):
@@ -211,6 +291,9 @@ def verify(module, designs=None):
     by_call = {dispatch.call: dispatch for dispatch in calls}
     counts, contractions = {}, {}
     for dispatch in calls:
+        owner = dispatch.call.parent_op()
+        while not isinstance(owner, (func.FuncOp, scf.ForOp)):
+            owner = owner.parent_op()
         function = dispatch.function
         placement = function.attributes[PLACEMENT]
         if (not isinstance(placement, builtin.DictionaryAttr) or function.sym_visibility != builtin.StringAttr("private")
@@ -238,6 +321,11 @@ def verify(module, designs=None):
             if (not isinstance(ids, builtin.DenseArrayBase) or ids.elt_type != builtin.i64
                     or not set(ids.get_values()) <= set(range(arity))):
                 raise InterfaceError(f"invalid placed {key} indices")
+        if isinstance(owner, scf.ForOp) and (
+                attrs.keys() & {"kind", "schedule", "retain"}
+                or attrs["resident_results"].get_values()
+                or dispatch.projections() != [structured.Product((0, 1), None, False)]):
+            raise InterfaceError("checked loops require a single materialized raw contraction")
         for index in attrs["resident_results"].get_values():
             result = dispatch.call.results[index]
             if not result.uses or any(use.operation not in by_call or use.operation.parent is not dispatch.call.parent

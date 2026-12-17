@@ -87,9 +87,19 @@ to `true` to consider contraction and elementwise mappings inside `scf.if`.
 `schedule.if` carries the original predicate, typed captures and ordered yields.
 The host compiler reserves separate static output storage and keeps each call in
 its owning branch. The command replay monitors every declared symbol and checks
-the path against the reference interpreter on the invocation's input. Loop bodies
-stay on the host. Grouping, automatic timing search and tile residency use the
-unconditional schedule.
+the path against the reference interpreter on the invocation's input.
+
+Set `placement.loops` to `true` to consider a raw rank-two contraction in a
+host-driven `scf.for`. `schedule.for` binds the original index bounds and
+step, scalar initial values and yields, and typed captures. The call takes
+invariant matrices borrowed from the entry and writes one static scratch
+buffer. Every reader extracts a scalar after the call in the same block, so
+subsequent iterations can reuse the buffer. Data-dependent `scf.if` decisions
+inside the loop stay with the host. Replay compares the full ordered symbol
+sequence, including repeated calls, and checks every observed call's commands
+and completion. Tensor carries, live loop-local tensor allocations and
+nested loops stay on the host. Grouping, automatic timing search and tile
+residency use the unconditional schedule.
 
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 
