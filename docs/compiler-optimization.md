@@ -59,6 +59,8 @@ regions require path-specific buffer and execution proofs.
 
 For a rolling convolution, the affine window gives each output row's required input rows. The schedule computes the difference between two adjacent live row sets, stages only the new rows, and checks an overwrite against outstanding reads. A target supplies the physical row layout, access stride, and completion semantics. Changing the stride, padding, row capacity or numerical contract can select a different family or the materialized fallback. A timing result can then distinguish fewer loads from faster execution.
 
+Run `merlin schedule rolling PLACED ROLLING_MLIR --compile-record MIXED_JSON --dispatch INDEX` to repeat the symbolic row, storage, and ordering checks on emitted rolling MLIR. The verifier checks the source digest, selected call and geometry. Its result lists the storage and completion premises that the backend and the binary replay must establish.
+
 Gemmini's opt-in convolution tuning compiles admissible choices for the current placed program and compares them against the same independent inputs and goldens. It checks executed commands and the counter window, pairs the timing runs, and confirms the proposed choice in fresh runs. The selection receipt pins the input, engine and selected object. Apply the same procedure to a new program before using a measured preference for its schedule. [Paired choice API](../src/merlin/compiler/placement/experiment.py) · [Transform walkthrough](../examples/tutorials/06-transformations-lib.ipynb)
 
 ## Run a focused comparison

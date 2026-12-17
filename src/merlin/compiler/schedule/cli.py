@@ -15,6 +15,13 @@ def register(commands):
     placed.add_argument("--out", type=Path)
     placed.set_defaults(func=_program)
 
+    rolling = commands.add_parser("rolling", help="Check rolling-window MLIR against its placed dispatch and plan")
+    rolling.add_argument("source", type=Path, help="the placed MLIR fed to the backend")
+    rolling.add_argument("schedule", type=Path, help="the emitted rolling-window MLIR")
+    rolling.add_argument("--compile-record", required=True, type=Path, help="the backend record with the original plan")
+    rolling.add_argument("--dispatch", type=int, default=0, help="position of the dispatch in the placed program")
+    rolling.set_defaults(func=_rolling)
+
 
 def _verify(args):
     from merlin.compiler.dialects.schedule import PlanOp
@@ -41,3 +48,49 @@ def _program(args):
         (args.out / program.FILENAME).write_text(checked.text)
         write_pretty_json(args.out / "program-schedule.json", record)
     print(json.dumps(record, indent=2))
+
+
+def _rolling(args):
+    from dataclasses import fields
+
+    from merlin.common.digest import sha256_bytes, sha256_text
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
+    from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
+    from merlin.compiler.target.systolic.spatial.rolling_window import (
+        RollingWindowPlan, read_and_verify_rolling_window,
+    )
+
+    source = args.source.read_bytes()
+    record = json.loads(args.compile_record.read_text())
+    if not isinstance(record, dict) or record.get("input_sha256") != sha256_bytes(source):
+        raise ValueError("rolling compile record does not bind the placed MLIR")
+    placed = ir.parse_stage(source.decode("utf-8"))
+    outlined.verify(placed)
+    calls = outlined.dispatches(placed)
+    if not 0 <= args.dispatch < len(calls):
+        raise ValueError("rolling dispatch index is outside the placed program")
+    dispatch = calls[args.dispatch]
+    emitted = record.get("dispatches", [])
+    if not isinstance(emitted, list) or len(emitted) != len(calls):
+        raise ValueError("rolling compile record does not cover the placed dispatches")
+    emitted = emitted[args.dispatch]
+    if (dispatch.schedule != "direct_convolution" or not isinstance(emitted, dict)
+            or emitted.get("sites") != list(dispatch.sites)):
+        raise ValueError("rolling compile record does not bind the selected convolution")
+    receipt = emitted.get("rolling_window")
+    if not isinstance(receipt, dict) or any(not isinstance(receipt.get(key), dict) for key in ("plan", "proof")):
+        raise ValueError("selected dispatch does not have a recorded rolling plan and proof")
+    plan = dict(receipt["plan"])
+    cache = AddressWindow(**plan.pop("cache"))
+    window = dispatch.window().window
+    geometry = {field.name: list(getattr(window, field.name)) for field in fields(window)}
+    identity = sha256_text(ir.print_custom(dispatch.function))
+    if plan.pop("window", None) != geometry or plan.pop("source_identity", None) != identity:
+        raise ValueError("rolling plan differs from the placed convolution geometry or source identity")
+    original = RollingWindowPlan(window, identity, cache=cache, **plan)
+    proof = read_and_verify_rolling_window(args.schedule.read_text(), original,
+                                           output_rows=receipt["proof"].get("output_rows_per_group"))
+    if any(receipt["proof"].get(key) != value for key, value in proof.items()):
+        raise ValueError("rolling schedule proof differs from the recorded plan and IR")
+    print(json.dumps(proof, indent=2))

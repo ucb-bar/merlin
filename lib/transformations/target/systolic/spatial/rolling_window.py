@@ -196,12 +196,17 @@ def rolling_window_text(module):
 
 def read_rolling_window(text, plan):
     """Parse editable typed SCF transport, then check its original source plan."""
-    return _read_rolling_window(text, plan, None)
+    return _read_rolling_window(text, plan, None)[0]
 
 
 def read_grouped_rolling_window(text, plan, *, output_rows):
     """Parse and independently check actual grouped transport and consumers."""
-    return _read_rolling_window(text, plan, output_rows)
+    return _read_rolling_window(text, plan, output_rows)[0]
+
+
+def read_and_verify_rolling_window(text, plan, *, output_rows=None):
+    """Report the legality of the supplied MLIR relative to its original plan."""
+    return _read_rolling_window(text, plan, output_rows)[1]
 
 
 def _read_rolling_window(text, plan, output_rows):
@@ -214,8 +219,7 @@ def _read_rolling_window(text, plan, output_rows):
     for dialect in (builtin.Builtin, arith.Arith, func.Func, scf.Scf, RollingWindow):
         context.load_dialect(dialect)
     module = Parser(context, text).parse_module()
-    _verify_rolling_window(module, plan, output_rows)
-    return module
+    return module, _verify_rolling_window(module, plan, output_rows)
 
 
 def _constant(out, value):
