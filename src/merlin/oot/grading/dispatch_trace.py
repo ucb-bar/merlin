@@ -31,12 +31,12 @@ def _calls(lines, begin, end, entries, arities):
         if pc == begin:
             scoped = True
         if scoped:
+            if active is not None and pc == active[0]:
+                active = None
             if pc == end:
                 if active is not None:
                     raise ValueError("a specialized routine did not return inside the measured invocation")
                 return calls
-            if active is not None and pc == active[0]:
-                active = None
             # A tail wrapper may jump to another named implementation on the same return address.
             if pc in entries and active is not None and regs[1] != active[0]:
                 raise ValueError("specialized dispatch routines must have distinct call boundaries")

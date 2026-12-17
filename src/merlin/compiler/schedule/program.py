@@ -193,7 +193,6 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
     return DispatchGroup(indices, unit, inputs, tuple(exported), tuple(private), path)
 
 
-
 def group_ports(schedule: ProgramSchedule, selection: DispatchGroup) -> dict:
     """Inspect group edge ownership and the required visibility of its SSA values."""
     if group(schedule, selection.indices) != selection:
@@ -210,6 +209,7 @@ def group_ports(schedule: ProgramSchedule, selection: DispatchGroup) -> dict:
         "private_values": describe(selection.omitted, "device"),
         "completion": "host_outputs_visible_at_call_return",
     }
+
 
 def _block_graph(block, captures, dispatches, conditionals):
     operations = tuple(block.ops)

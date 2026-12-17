@@ -227,6 +227,7 @@ def test_command_replay_attributes_tail_calls_to_the_dispatch_that_owns_them():
     assert symbol == "wrapper"
     assert arguments == [0x2000, 0, 0, 0, 0, 0, 0, 0, 0x3000]
     assert events == [(0x300, 0x5007b, 0x2000, 0), (0x304, None, 0, 0)]
+    assert _calls(trace, 0x104, 0x108, {0x200: "wrapper"}, {"wrapper": 9}) == calls
 
 
 def test_runtime_command_evidence_refuses_reordered_and_repeated_symbols():
