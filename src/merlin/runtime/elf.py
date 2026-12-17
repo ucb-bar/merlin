@@ -1,9 +1,10 @@
 """Replay a self-checking RV64 harness on the selected runtime engines."""
 
+import json
 from pathlib import Path
 from shutil import copy2
 
-from merlin.common.digest import sha256_file, write_pretty_json
+from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
 from merlin.oot.engines import Job, Outcome, select
 
 
@@ -43,3 +44,65 @@ def replay_elf(elf, target, engines, out, *, sha256=None, design=None, tools=Non
     report = {"elf_sha256": digest, "runs": results}
     write_pretty_json(out / "elf-replay.json", report)
     return report
+
+
+def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=None, isa=None, sims=None, timeout_s=120):
+    """Observe the checked groups in a pinned self-checking ELF's first counter window.
+
+    The result identifies executed words, register operands and fences. A target
+    verifier must compare them to the source-bound lowering and storage rules.
+    """
+    import subprocess
+
+    from merlin.contracts import load_design
+    from merlin.oot.engines.drivers.annotated_spike import OBJDUMP, counter_window
+    from merlin.oot.grading.dispatch_trace import replay
+    from merlin.oot.repository.driver import COMPILE_SCHEMA, check_grouped_record
+
+    elf = Path(elf).resolve(strict=True)
+    root = Path(compiled).resolve(strict=True)
+    if sha256_file(elf) != sha256:
+        raise ValueError("ELF hash differs from the expected artifact")
+
+    def read_stage(name):
+        if not isinstance(name, str) or not name or Path(name).is_absolute():
+            raise ValueError("a grouped compile stage must be inside its build directory")
+        path = (root / name).resolve(strict=True)
+        if not path.is_relative_to(root):
+            raise ValueError("a grouped compile stage must be inside its build directory")
+        return path.read_text()
+
+    record = json.loads(read_stage("compile.json"))
+    receipt = read_stage("program-schedule-lowering.json")
+    proof = json.loads(receipt)
+    if (record.get("schema") != COMPILE_SCHEMA or record.get("abi") != "merlin.c"
+            or proof.get("schema") != "merlin.oot.grouped_program_lowering.v1"):
+        raise ValueError("expected a checked grouped compile record and its canonical ABI receipt")
+    spec = load_design(design)
+    final, = [stage["ir"] for stage in record["stages"] if stage["level"] == "llvm"]
+    source_text = Path(source).read_text()
+    checked, _ = check_grouped_record(record, spec, source_text,
+                                      read_stage(record["host_graph"]), read_stage(final))
+    if json.loads(json.dumps(checked)) != proof:
+        raise ValueError("grouped ABI receipt differs from the current source and compile stages")
+
+    choice = select(spec.name, engine=engine, tools=tools, sims=sims)
+    result = subprocess.run([tools.bin / OBJDUMP, "-d", "--no-show-raw-insn", elf], check=True,
+                            capture_output=True, text=True, timeout=timeout_s)
+    scope = counter_window(result.stdout) | {"elf_sha256": sha256, "occurrence": 0}
+    outcome = Outcome(elf.stem, "grouped", {}, False, elf=str(elf), sha256=sha256)
+    calls = replay(outcome, scope, checked["groups"], tools, spec.name, design,
+                   timeout=timeout_s, choice=choice, isa=isa)
+    if any(not any(word is not None for _, word, _, _ in events) for _, events in calls.values()):
+        raise ValueError("a grouped call executed no accelerator instruction")
+    return {"schema": "merlin.runtime.grouped_command_trace.v1", "scope": scope,
+            "observation": "pinned_functional_spike_commit_log", "source_sha256": sha256_text(source_text),
+            "program_schedule_lowering_sha256": sha256_text(receipt), "engine": choice.engine.name,
+            "engine_build": choice.engine_build, "isa": isa,
+            "calls": [
+                {"symbol": symbol, "arguments": arguments, "commands": [
+                    {"pc": pc, "word": word, "rs1": rs1, "rs2": rs2} if word is not None else {"pc": pc, "fence": True}
+                    for pc, word, rs1, rs2 in events
+                ]}
+                for symbol, (arguments, events) in calls.items()
+            ]}

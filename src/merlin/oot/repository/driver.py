@@ -236,8 +236,12 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                         raise ValueError("grouped lowering must assemble the verified LLVM stage")
                     if not plan.manifest.outlined_dispatches:
                         raise ValueError("grouped bindings require outlined placed input")
-                    proof, covered = _check_grouped_record(
-                        record, plan.manifest.target, design, interface_text, host, final, interface_dialects
+                    from merlin.contracts import load_design
+                    from merlin.oot.grading.input import design_path
+
+                    spec = load_design(design_path(plan.manifest.target, design))
+                    proof, covered = check_grouped_record(
+                        record, spec, interface_text, host, final, interface_dialects
                     )
                     needed = {index: row for index, row in needed.items() if index not in covered}
                 elif "program_bindings" in record:
@@ -265,10 +269,8 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     return check_record(hooks, record, plan) or check_artifact(record, out)
 
 
-def _check_grouped_record(record, target, design, source, host, device, dialects):
+def check_grouped_record(record, design, source, host, device, dialects=()):
     """Decode JSON group membership before reconstructing the canonical host ABI."""
-    from merlin.contracts import load_design
-    from merlin.oot.grading.input import design_path
     from merlin.oot.repository.dispatch_checks import verify_grouped_program
 
     rows = record["dispatch_groups"]
@@ -289,6 +291,5 @@ def _check_grouped_record(record, target, design, source, host, device, dialects
         covered.update(indices)
         groups[indices] = row["symbol"]
     symbols = {int(index): symbol for index, symbol in singletons.items()}
-    spec = load_design(design_path(target, design))
-    proof = verify_grouped_program(source, host, groups, symbols, design=spec, device_ir=device, dialects=dialects)
+    proof = verify_grouped_program(source, host, groups, symbols, design=design, device_ir=device, dialects=dialects)
     return proof, covered

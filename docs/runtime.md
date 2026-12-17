@@ -10,6 +10,15 @@ A compiler that implements the native `merlin.c` ABI writes a `compile.json` con
 
 Merlin validates the returned stages, translates LLVM-dialect MLIR, checks the entry signature, emits an object for the selected toolchain and links the executable. An OOT that emits a relocatable object or assembly can return its path in the same record. In that case the compiler is responsible for the binary calling convention. A device with its own instruction format supplies an adapter that binds its compiled image and ABI to an executable graph region. [Artifact handling](../src/merlin/runtime/artifact.py) · [Native linker](../src/merlin/runtime/toolchain.py)
 
+For a self-checking RV64 ELF, `merlin runtime trace-grouped-elf ELF PLACED BUILD
+--design DESIGN --sha256 DIGEST --out commands.json` rechecks the grouped compile
+receipt and streams the first counter window around `forward` in `main` on pinned
+functional Spike. The result records each grouped symbol, its native pointer
+arguments, executed custom instruction words and register operands, and full
+fences. Target verification compares these observations against the
+source-bound command and storage plan. The trace adds no cycle estimate or
+grading verdict.
+
 ## Compiling scalar host code
 
 `compile-host` accepts standard MLIR with scalar arguments and results. The

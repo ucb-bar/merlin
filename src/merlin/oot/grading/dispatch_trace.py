@@ -76,7 +76,7 @@ def capture(outcome, rows, tools, target, design, *, timeout):
     return replay(outcome, scope, rows, tools, target, design, timeout=timeout)
 
 
-def replay(outcome, scope, rows, tools, target, design, *, timeout):
+def replay(outcome, scope, rows, tools, target, design, *, timeout, choice=None, isa=None):
     """Execute the numerical harness and trace the digest-bound counter window."""
     elf = Path(outcome.elf).resolve(strict=True)
     if sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256:
@@ -93,7 +93,8 @@ def replay(outcome, scope, rows, tools, target, design, *, timeout):
     if set(entries.values()) != names.keys():
         raise ValueError("the executed ELF must define every checked device symbol at its own address")
     calls = _run_trace(outcome, scope, tools, target, design, timeout,
-                       lambda lines: _calls(lines, scope["begin_pc"], scope["end_pc"], entries, names))
+                       lambda lines: _calls(lines, scope["begin_pc"], scope["end_pc"], entries, names),
+                       choice=choice, isa=isa)
     return _bind_invocations(calls, names)
 
 
@@ -138,16 +139,17 @@ def check_compute(outcome, scope, tools, target, design, *, timeout):
         raise ValueError("the functional invocation did not execute accelerator compute")
 
 
-def _run_trace(outcome, scope, tools, target, design, timeout, read):
+def _run_trace(outcome, scope, tools, target, design, timeout, read, *, choice=None, isa=None):
     elf = Path(outcome.elf).resolve(strict=True)
     if sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256:
         raise ValueError("command replay requires a counter window bound to the linked ELF")
-    choice = run.select(target, engine="spike", tools=tools, design=design)
+    choice = choice or run.select(target, fidelity="functional", tools=tools, design=design)
     engine = choice.engine
-    command = engine.command(tools, elf)
-    if not choice.engine_build.get("pinned") or not any(arg.startswith("--extension=") for arg in command):
+    command = engine.command(tools, elf, isa=isa)
+    if (engine.driver != "spike" or engine.fidelity != "functional" or not choice.engine_build.get("pinned")
+            or not any(arg.startswith("--extension=") for arg in command)):
         raise ValueError("command replay requires pinned functional Spike with its accelerator extension")
-    job = run.Job(elf, elf.parent, target, outcome, None)
+    job = run.Job(elf, elf.parent, target, outcome, isa)
     with engine.hold(label="dispatch command replay"), tempfile.TemporaryFile(mode="w+t", dir=elf.parent) as output:
         with subprocess.Popen([command[0], "-l", "--log-commits", *command[1:]], cwd=elf.parent,
                               stdout=output, stderr=subprocess.PIPE, text=True, env=engine.env(job)) as proc:

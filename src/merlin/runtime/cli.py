@@ -1,7 +1,7 @@
 """CLI for native sessions and self-checking ELF replay."""
 from pathlib import Path
 
-from .elf import replay_elf
+from .elf import replay_elf, trace_grouped_elf
 from .host_phase import HostProfile, compile_host
 from .native import run_host_session, run_oot_session
 from .toolchain import Tools, host_link_inputs
@@ -55,6 +55,19 @@ def register(commands):
     parser.add_argument("--timeout", type=float, default=120)
     parser.set_defaults(func=_replay)
 
+    parser = commands.add_parser("trace-grouped-elf", help="observe checked grouped calls on pinned functional Spike")
+    parser.add_argument("elf", type=Path)
+    parser.add_argument("source", type=Path, help="placed MLIR verified by the OOT compile")
+    parser.add_argument("compiled", type=Path, help="OOT compile directory containing the grouped ABI receipt")
+    parser.add_argument("--design", type=Path, required=True)
+    parser.add_argument("--sha256", required=True, help="expected digest of the linked self-checking ELF")
+    parser.add_argument("--engine", help="functional Spike option declared by the selected target")
+    parser.add_argument("--sims", type=Path, help="simulator declaration directory (defaults to the target's registry)")
+    parser.add_argument("--isa", help="RV64 ISA required by the linked harness")
+    parser.add_argument("--out", type=Path, required=True, help="output JSON command trace")
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.set_defaults(func=_trace_grouped)
+
 
 def _session_options(parser, *, design_required):
     parser.add_argument("bundle", type=Path)
@@ -96,3 +109,22 @@ def _replay(args):
                         tools=Tools.find(), timeout_s=args.timeout)
     print(args.out / "elf-replay.json")
     return 0 if all(result["passed"] for result in report["runs"]) else 1
+
+
+def _trace_grouped(args):
+    import subprocess
+    import sys
+
+    from merlin.common.digest import write_pretty_json
+    from merlin.oot.engines import ToolsMissing
+
+    try:
+        report = trace_grouped_elf(args.elf, args.source, args.compiled, sha256=args.sha256, design=args.design,
+                                   engine=args.engine, isa=args.isa, sims=args.sims, tools=Tools.find(),
+                                   timeout_s=args.timeout)
+        write_pretty_json(args.out, report, mkdir=True)
+    except (OSError, KeyError, TypeError, ValueError, ToolsMissing, subprocess.SubprocessError) as error:
+        print(f"grouped command trace failed ({error})", file=sys.stderr)
+        return 1
+    print(args.out)
+    return 0

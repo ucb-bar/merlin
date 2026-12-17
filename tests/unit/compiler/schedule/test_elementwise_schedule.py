@@ -82,7 +82,7 @@ def test_elementwise_schedule_preserves_rounding_and_host_boundary(spec):
     assert [row["form"] for row in forms.forms_of(source)] == ["dispatch_elementwise"] * 2
 
 
-def test_grouped_elementwise_call_has_exact_external_abi(spec):
+def test_grouped_elementwise_call_has_exact_external_abi(spec, tmp_path, monkeypatch):
     from merlin.compiler.schedule import program
 
     source = ir.print_generic(placed_chain(spec))
@@ -121,6 +121,26 @@ def test_grouped_elementwise_call_has_exact_external_abi(spec):
     unrelated, _ = ordinary.host_graph()
     with pytest.raises(ValueError, match="host graph disagrees"):
         dispatch_checks.verify_grouped_program(source, unrelated, groups, {}, design=spec, device_ir=device)
+
+    import json
+    from merlin.common.digest import sha256_file
+    from merlin.runtime.elf import trace_grouped_elf
+
+    monkeypatch.setattr("merlin.contracts.load_design", lambda _: spec)
+    payload = tmp_path / "placed.mlir"
+    payload.write_text(source)
+    (tmp_path / "host.mlir").write_text(host)
+    (tmp_path / "device.mlir").write_text(device)
+    (tmp_path / "compile.json").write_text(json.dumps({
+        "schema": "merlin.oot.compile", "abi": "merlin.c", "program_bindings": {},
+        "dispatch_groups": [{"indices": [0, 1], "symbol": "vpu_chain"}],
+        "host_graph": "host.mlir", "stages": [{"level": "llvm", "ir": "device.mlir"}],
+    }))
+    (tmp_path / "program-schedule-lowering.json").write_text(json.dumps(receipt | {"groups": []}))
+    executable = tmp_path / "frozen.elf"
+    executable.write_bytes(b"expected ELF")
+    with pytest.raises(ValueError, match="receipt differs from the current source and compile stages"):
+        trace_grouped_elf(executable, payload, tmp_path, sha256=sha256_file(executable), design=MX, tools=None)
 
 
 def test_grouped_device_abi_accepts_upstream_llvm_properties(spec):
