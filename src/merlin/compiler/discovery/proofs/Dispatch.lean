@@ -117,6 +117,26 @@ theorem quantizedPorts (quant : A → C × S) (codes : A → C) (scales : A → 
       (contract (quant input).1 (quant input).2, (quant input).1, (quant input).2) := by
   rw [codeEq, scaleEq, contractEq]
 
+/-- Reading a group-major scale buffer into a row-major tensor preserves every
+    scale coordinate. Each index stays inside the same dense allocation. -/
+theorem transposeScaleIndex (rows groups row group : Nat)
+    (r : row < rows) (g : group < groups) :
+    group * rows + row < rows * groups ∧
+    row * groups + group < rows * groups ∧
+    ((row * groups + group) % groups) * rows + (row * groups + group) / groups =
+      group * rows + row := by
+  constructor
+  · have h := Nat.mul_le_mul_right rows (show group + 1 ≤ groups from g)
+    rw [Nat.add_mul, Nat.one_mul] at h
+    rw [Nat.mul_comm rows groups]
+    omega
+  constructor
+  · have h := Nat.mul_le_mul_right groups (show row + 1 ≤ rows from r)
+    rw [Nat.add_mul, Nat.one_mul] at h
+    omega
+  rw [Nat.add_comm (row * groups) group, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt g,
+      Nat.add_mul_div_right _ _ (Nat.zero_lt_of_lt g), Nat.div_eq_of_lt g, Nat.zero_add]
+
 abbrev Row (k w : Nat) := Fin k → BitVec w
 abbrev Weights (k n w : Nat) := Fin n → Row k w
 
