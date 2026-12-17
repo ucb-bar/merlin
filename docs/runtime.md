@@ -19,6 +19,12 @@ fences. Target verification compares these observations against the
 source-bound command and storage plan. The trace adds no cycle estimate or
 grading verdict.
 
+For a conditional group, pass the invocation's exact inputs with
+`--inputs ARGUMENTS.npz`, using the placed entry's argument order. The
+reference interpreter determines the expected call sequence. The engine
+monitors every declared grouped symbol, even when the expected sequence is
+empty. Keep the input archive and ELF digest with the trace.
+
 ## Compiling scalar host code
 
 `compile-host` accepts standard MLIR with scalar arguments and results. The
