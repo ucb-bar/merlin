@@ -28,8 +28,22 @@ static void copy_run(unsigned char *target, const unsigned char *source,
   }
 
   /* Preserve the original forward copy order for aliasing descriptors. */
-  for (size_t i = 0; i < elements; ++i)
-    memmove(target + i * bytes, source + i * bytes, bytes);
+  if ((dst > src ? dst - src : src - dst) >= bytes) {
+    for (size_t i = 0; i < elements; ++i)
+      memcpy(target + i * bytes, source + i * bytes, bytes);
+    return;
+  }
+  for (size_t i = 0; i < elements; ++i) {
+    unsigned char *to = target + i * bytes;
+    const unsigned char *from = source + i * bytes;
+    if (dst > src) {
+      for (size_t j = bytes; j > 0; --j)
+        to[j - 1] = from[j - 1];
+    } else {
+      for (size_t j = 0; j < bytes; ++j)
+        to[j] = from[j];
+    }
+  }
 }
 
 void memrefCopy(int64_t bytes, UnrankedMemRef *source, UnrankedMemRef *target) {
