@@ -94,8 +94,9 @@ name the branch path and use its local SSA ports. Supply the exact harness
 inputs to trace a conditional group and check the taken call sequence,
 including an empty sequence for a branch with no group.
 
-Run `merlin schedule program PLACED --group 0 --group 1` to inspect the selected
-group's input, exported and private value ports. Dispatch indices are lexical
+Run `merlin schedule program PLACED --group 0 --group 1 --group-ports` to inspect
+the selected group's input, exported and private value ports and their
+completion boundary. Dispatch indices are lexical
 across the program. The group path identifies the block that owns those ports.
 
 Set `placement.loops` to `true` to consider a raw rank-two contraction in a
