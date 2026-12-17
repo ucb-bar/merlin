@@ -38,6 +38,14 @@ def requirements(text, *, dialects=(), contracts=None):
             continue
         if definition is not None and not definition.requires_command_proof:
             continue
+        if definition is not None and definition.is_elementwise:
+            inputs = [(value.type, None, value.index if isinstance(value, BlockArgument) else None)
+                      for value in dispatch.operands]
+            outputs = [(value.type, None, None) for value in dispatch.results]
+            found[index] = (inputs, outputs, None, False, False)
+            if contracts is not None:
+                contracts[index] = {"mapping": definition.mapping, "elementwise": asdict(definition.elementwise())}
+            continue
         standard = definition is not None or "body" in attrs
         commits = [op for op in body.ops if op_name(op) == COMMIT]
         retained = "retain" in attrs

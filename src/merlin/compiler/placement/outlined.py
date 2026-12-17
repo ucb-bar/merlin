@@ -51,9 +51,18 @@ class Dispatch:
         return self.attributes.get("kind") == builtin.StringAttr("tile")
 
     @property
+    def is_elementwise(self) -> bool:
+        return self.attributes.get("kind") == builtin.StringAttr("elementwise")
+
+    @property
     def requires_command_proof(self) -> bool:
-        return not self.is_tile and bool(self.schedule or self.retained_operand
-                                         or any(product.scale is not None for product in self.projections()))
+        return self.is_elementwise or (not self.is_tile and bool(
+            self.schedule or self.retained_operand or any(product.scale is not None for product in self.projections())))
+
+    def elementwise(self):
+        from merlin.compiler.interface.elementwise import scalar
+
+        return scalar(self.block)
 
     def window(self) -> Convolution:
         return structured.window(self.call, block=self.block, attributes=self.attributes)
@@ -180,6 +189,8 @@ def verify(module, designs=None):
                 or len(function.body.blocks) != 1 or not isinstance(dispatch.block.last_op, func.ReturnOp)):
             raise InterfaceError("placed calls require a private, single-block tensor function")
         attrs = dispatch.attributes
+        if "kind" in attrs and not (dispatch.is_tile or dispatch.is_elementwise):
+            raise InterfaceError("unrecognized placed computation kind")
         unit, mapping = (attrs.get(key) for key in ("unit", "mapping"))
         if (not isinstance(unit, builtin.StringAttr) or unit.data not in units.data
                 or not isinstance(mapping, builtin.StringAttr)):
@@ -230,6 +241,16 @@ def _verify_dispatch(dispatch, design):
 
     attrs = dispatch.attributes
     mapping = attrs["mapping"].data
+    if dispatch.is_elementwise:
+        from merlin.compiler.interface.elementwise import mapping as require_mapping
+
+        if (attrs.keys() - {"unit", "mapping", "sites", "kind", "resident", "resident_results"}
+                or any(attrs[key].get_values() for key in ("resident", "resident_results"))):
+            raise InterfaceError("elementwise dispatch requires a materialized host boundary and no extra schedule metadata")
+        observed = dispatch.elementwise()
+        if design is not None:
+            require_mapping(design, mapping, observed)
+        return 0
     if attrs.get("kind") == builtin.StringAttr("tile"):
         from merlin.common.digest import is_sha256
         from merlin.compiler.interface.tiles import verify_tile

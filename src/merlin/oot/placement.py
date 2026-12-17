@@ -66,6 +66,8 @@ class PlacedProgram:
                 "image_permutation": conv.image_permutation, "weight_permutation": conv.weight_permutation,
                 "transpose_output": conv.transpose_output,
             }
+        elif dispatch.is_elementwise:
+            row["elementwise"] = asdict(dispatch.elementwise())
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
         return row

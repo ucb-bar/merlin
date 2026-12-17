@@ -209,6 +209,15 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         selected = load_design(path)
         if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
             raise ValueError("tile probe targets a mapping outside the selected design")
+    elementwise = []
+    if "dispatch_elementwise" in kinds:
+        if selected is None:
+            raise ValueError("elementwise probes require an outlined target design")
+        for name, row in selected.software.get("elementwise_mappings", {}).items():
+            semantics = selected.numerics["elementwise"][row["semantics"]]
+            elementwise.extend((name, row, operation) for operation in semantics["operations"])
+        if not elementwise:
+            raise ValueError("elementwise probes require a declared target mapping")
     if set(kinds) & families.FAMILIES.keys():
         from merlin.common.digest import canonical_sha256
         from merlin.testgen.workload.families import grading_profile
@@ -218,6 +227,15 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         sampling_sha = canonical_sha256(profile) if profile else None
     for i in range(count):
         kind = kinds[i % len(kinds)]
+        if kind == "dispatch_elementwise":
+            from merlin.compiler.interface.elementwise import witness
+
+            name, row, operation = elementwise[(i // len(kinds)) % len(elementwise)]
+            rows = rng.randint(1, min(max_dim, row["max_rows"]))
+            shape = {"rows": rows, "columns": row["columns"]}
+            programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
+                                    shape, kind, design=design, interface=True))
+            continue
         if kind == "dispatch_tile":
             from merlin.compiler.interface.tiles import tile_program
 
