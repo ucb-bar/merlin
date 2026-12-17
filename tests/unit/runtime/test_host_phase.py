@@ -12,6 +12,7 @@ from xdsl.ir import Block
 
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
+from merlin.runtime.host_math import widen_strict_exp
 from merlin.runtime.host_phase import HostProfile, compile_host, outline_host
 from merlin.runtime.toolchain import NativeToolchain, Tools
 
@@ -24,6 +25,78 @@ def cc():
     if compiler is None:
         pytest.skip("a native C compiler is required")
     return compiler
+
+
+def test_strict_host_exp_uses_wider_math_only_for_scalar_f32():
+    from merlin.compiler.frontend import ir
+
+    module = ir.parse("""
+    builtin.module {
+      func.func @forward(%x: f32, %y: f64) -> (f32, f32, f64) {
+        %strict = "math.exp"(%x) {test.source = "strict"} : (f32) -> f32
+        %fast = math.exp %x fastmath<afn> : f32
+        %wide = math.exp %y : f64
+        return %strict, %fast, %wide : f32, f32, f64
+      }
+    }
+    """)
+    assert widen_strict_exp(module) == 1
+    module.verify()
+    assert widen_strict_exp(module) == 0
+    extend, strict, narrow, fast, wide, ret = ir.entry_function(module).body.block.ops
+    assert [op.name for op in (extend, strict, narrow)] == ["arith.extf", "math.exp", "arith.truncf"]
+    assert strict.attributes["test.source"].data == "strict"
+    assert strict.operands[0] is extend.results[0]
+    assert narrow.operands[0] is strict.results[0]
+    assert tuple(ret.operands) == (narrow.results[0], fast.results[0], wide.results[0])
+
+
+def test_compile_host_uses_wide_exponential_at_rounding_boundary(tmp_path, cc):
+    try:
+        for name in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    source = tmp_path / "source.mlir"
+    source.write_text("""
+    module {
+      func.func @forward(%x: f32) -> f32 {
+        %value = math.exp %x : f32
+        return %value : f32
+      }
+    }
+    """)
+    artifact = compile_host(source, tmp_path, None, 30, profile=HostProfile(target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text("""
+    #include <math.h>
+    #include <stdint.h>
+    #include <string.h>
+    extern float forward(float);
+    double __wrap_exp(double);
+    double __real_exp(double);
+    static int calls;
+    double __wrap_exp(double x) {
+        ++calls;
+        return __real_exp(x);
+    }
+    int main(void) {
+        const uint32_t bits = 0x3ec3ef42;
+        float input;
+        memcpy(&input, &bits, sizeof(bits));
+        const float output = forward(input);
+        uint32_t result;
+        memcpy(&result, &output, sizeof(result));
+        if (result != 0x3fbbacf5) return 1;
+        if (forward(-INFINITY) != 0.0f || forward(INFINITY) != INFINITY) return 2;
+        if (forward(-0.0f) != 1.0f || !isnan(forward(NAN))) return 3;
+        return calls != 5;
+    }
+    """)
+    exe = tmp_path / "run"
+    subprocess.run([cc, runner, artifact, "-Wl,--wrap=exp", "-lm", "-o", exe], check=True, capture_output=True)
+    subprocess.run([exe], check=True, capture_output=True, timeout=30)
 
 
 def test_outlined_host_phase_preserves_borrowed_destination(tmp_path, cc):

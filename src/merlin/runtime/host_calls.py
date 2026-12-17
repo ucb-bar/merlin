@@ -44,7 +44,9 @@ def bufferize(module, source, directory, *, expand_bf16=False, timeout=300):
     """Keep fixed host temporaries in a caller-owned arena and lower all remaining host IR."""
     from merlin.infra.mlir import tensor_to_llvm
     from merlin.infra.processes import run
+    from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
+    from merlin.runtime.host_math import widen_strict_exp
     from merlin.runtime.host_phase import place_host_temporaries
 
     function = ir.entry_function(module)
@@ -55,8 +57,9 @@ def bufferize(module, source, directory, *, expand_bf16=False, timeout=300):
         builtin.DictionaryAttr({**attributes.data, "bufferization.writable": readonly})
         for attributes in (function.arg_attrs or [builtin.DictionaryAttr({}) for _ in function.args])
     ])
+    widen_strict_exp(module)
     module.verify()
-    source.write_text(ir.print_generic(module))
+    source.write_text(ir_text(module))
 
     pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=expand_bf16, fuse_host=True)
     boundary = "buffer-deallocation-pipeline,"

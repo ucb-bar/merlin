@@ -16,11 +16,12 @@ from xdsl.rewriter import Rewriter
 
 from merlin.common.paths import env as config_env
 from merlin.compiler.discovery import discover
-from merlin.compiler.frontend.ir import print_generic
+from merlin.compiler.frontend.ir import parse_stage, print_generic
 from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.processes import run
 
 from .artifact import assemble_llvm, llvm_tool
+from .host_math import widen_strict_exp
 from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
@@ -132,6 +133,13 @@ def phase_placement(program, contract, forms):
 def compile_host(source, directory, count, timeout, *, profile=HostProfile(), stack_limit=None,
                  entry="forward", destination=None):
     """Compile standard MLIR, with the bare-pointer buffer ABI when count is given."""
+    from merlin.compiler.ir.certificates import ir_text
+
+    module = parse_stage(source.read_text(), timeout=timeout)
+    if widen_strict_exp(module):
+        lowered_math = directory / ("widened-math.mlir" if source.name != "widened-math.mlir" else "host-math.mlir")
+        lowered_math.write_text(ir_text(module))
+        source = lowered_math
     llvm = directory / "host.llvm.mlir"
     pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16, stack_limit=stack_limit)
     run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
