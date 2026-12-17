@@ -161,12 +161,14 @@ def test_strategy_catalog_reports_checked_family_entry_points_and_fallbacks(monk
         library.transformations(spec, strategies="unregistered")
 
 
-def test_grouped_rolling_catalog_fallback_is_reported_by_real_refusal():
-    from merlin.compiler.target.common.library_sources import admission_records
+def test_grouped_rolling_catalog_fallback_is_reported_by_real_refusal(monkeypatch):
+    from merlin.compiler.target.common import library_sources
     from merlin.compiler.target.systolic.spatial.rolling_window import materialize_grouped_rolling_window
 
+    monkeypatch.setattr(library_sources, "_ADMISSIONS", {})
+    monkeypatch.setattr(library_sources, "_ADMISSION_STATE", {"dropped": 0, "exit_hook": True})
     with raises(ValueError, contains="requires its original rolling-window plan"):
         materialize_grouped_rolling_window(None, output_rows=2)
     event = materialize_grouped_rolling_window.admission_api
-    refused = [row for row in admission_records() if row["api"] == event and not row["admitted"]]
+    refused = [row for row in library_sources.admission_records() if row["api"] == event and not row["admitted"]]
     assert any(row["fallback_route"] == materialize_grouped_rolling_window.admission_fallback_route for row in refused)
