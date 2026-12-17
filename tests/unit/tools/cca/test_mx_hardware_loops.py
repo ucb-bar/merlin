@@ -19,7 +19,8 @@ import pytest
 from tests.assertions import raises
 
 from merlin.contracts.io import load_design
-from merlin.tools.cca.effects import constants, footprints
+from merlin.tools.cca.command_effects import command_effects
+from merlin.tools.cca.effects import LocalMemory, constants, footprints
 from merlin.tools.cca.lifting import _bank_names, _hardware_loops, _loop_env, _spec_layout
 
 MX = Path(__file__).resolve().parents[4] / "examples" / "designs" / "mx_gemmini"
@@ -28,6 +29,27 @@ RTL_NAMES = {0: "CONFIG_CMD", 1: "LOAD2_CMD", 2: "LOAD_CMD", 3: "STORE_CMD", 4: 
              23: "STORE_SPAD_CMD"}  # GemminiISA.scala; the rest share the spec's names
 DIM, MASK = 16, (1 << 64) - 1
 EX = "CONFIG_CMD.execute.strides_only0."
+
+
+def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(mx):
+    _, writes, _, declared = mx
+    design = load_design(MX / "spec")
+    payload = next(row for row in design.isa["instructions"] if row["id"] == "SPAD_REQUANT")
+    effects = json.loads((MX / "cca.json").read_text())["command_effects"]
+    scratch = LocalMemory("vpu_scratchpad", 16384, 4, 4096, 16, 8, "scratchpad")
+    commands = command_effects({"SPAD_REQUANT": effects["SPAD_REQUANT"]}, None,
+                               {"SPAD_REQUANT": _spec_layout(payload, "host_gpr")}, set(declared), {}, writes,
+                               {scratch.name: scratch}, operand_slices={}, spec_constants=declared)
+    command = commands["SPAD_REQUANT"]
+    env = {**declared, "m": 64, "n": 64, "src": 4096, "dst": 128, "fp4": 0, "lut": 0, "scale_dram": 0xa000}
+    scale = writes["SPAD_REQUANT"].evaluate(env, MASK)
+    result = command.evaluate(env, set(), None, scale)
+    assert result["scope"] == "operand_only"
+    assert result["local_reads"][0]["rows"] == [4096, 4608]  # 64*64 BF16 elements, 8 per row
+    assert result["local_writes"][0]["rows"] == [128, 384]  # 64*64 E4M3 elements, 16 per row
+    assert result["host_writes"]["ranges"] == [[0xa000, 0xa080]]
+    assert "exceeds storage depth" in command.evaluate(env | {"dst": 16383}, set(), None, scale)["unknown"]
+    assert "requires" in command.evaluate(env | {"lut": 1}, set(), None, scale)["unknown"]
 
 
 @pytest.fixture(scope="module")

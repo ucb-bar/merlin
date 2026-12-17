@@ -289,15 +289,12 @@ class Footprint:
 
 
 def constants(design) -> dict:
-    """Named integer parameters from the selected design and its operand formats."""
+    """Names every expression may use: ``sw.<parameter>``, ``config.<CONSTANT>`` and ``bytes.<format>``."""
     if design is None:
         return {}
     out = {f"sw.{k}": v for k, v in design.software["configuration"].items() if type(v) is int}
     out |= {f"config.{k}": v for k, v in ((design.configuration or {}).get("constants") or {}).items() if type(v) is int}
     out |= {f"bytes.{k}": -(-f["bits"] // 8) for k, f in design.numerics["formats"].items()}
-    for name, mapping in design.software.get("elementwise_mappings", {}).items():
-        for operation, selector in mapping["instruction"]["opcodes"].items():
-            out[f"elementwise.{name}.{operation}"] = selector
     return out
 
 
