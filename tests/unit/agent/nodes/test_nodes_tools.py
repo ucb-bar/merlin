@@ -165,9 +165,15 @@ def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     (program,) = reply["programs"]
     assert reply["passed"] and program["cycles"] == 50 and program["harness"].endswith("harness.c")
     assert "log" not in program and reply["summary"] == "1/1 programs correct on verilator (seed 0)"
+    text, error = broker.call("oot_run", {"engine": "verilator", "count": 1, "out": ".tmp/probe"})
+    assert not error, text
+    assert Path(json.loads(text)["programs"][0]["harness"]).is_file()
+    assert seen[-1]["out"].name == "probe" and seen[-1]["out"].parent.name == ".tmp"
+    _, error = broker.call("oot_run", {"engine": "verilator", "count": 1, "out": ".tmp/probe"})
+    assert error
     for too_big in ({"count": oot.MAX_COUNT + 1}, {"max_dim": oot.MAX_DIM + 1}, {"count": 0}):
         text, error = broker.call("oot_run", too_big)
         assert error and "count must be" in text
     text, error = broker.call("oot_run", {"baseline": str(tmp_path / "seed")})
     assert error and text.startswith("refused: unknown arguments")
-    assert len(seen) == 1
+    assert len(seen) == 2

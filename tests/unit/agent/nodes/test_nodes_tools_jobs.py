@@ -111,6 +111,25 @@ def test_a_job_past_its_time_is_killed(tmp_path):
         jobs.close()
 
 
+def test_background_reply_does_not_point_to_denied_scratch(tmp_path):
+    denied = tmp_path / "scratch"
+    job_files = denied / "jobs" / "oot-1"
+    broker = Broker([TOOLS["oot"]], _workspace(tmp_path), [denied], None, scratch=denied)
+
+    def command(_tool, _arguments):
+        return [sys.executable, "-c", f"print({str(job_files / 'compile')!r})"]
+
+    broker.jobs.command = command
+    try:
+        submitted, error = broker.call("oot_run", {"wait": False})
+        assert not error
+        text, error = broker.call("oot_result", {"job": json.loads(submitted)["job"], "wait_s": 20})
+        assert not error and str(denied) not in text
+        assert "<private>/jobs/oot-1/compile" in text
+    finally:
+        broker.close()
+
+
 def test_scratch_of_sessions_that_are_gone_is_swept(tmp_path, monkeypatch):
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     import tempfile

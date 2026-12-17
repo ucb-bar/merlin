@@ -126,9 +126,15 @@ class Broker:
         return out
 
     def _redacted(self, text: str, bound: Mapping[str, Path]) -> str:
-        """The agent never reads where bound inputs live (naming a hidden path fails the audit)."""
-        for name, path in sorted(bound.items(), key=lambda item: -len(str(item[1]))):
-            text = text.replace(str(path), f"<{name}>")
+        """Avoid suggesting inaccessible filesystem paths in tool replies."""
+        replacements = {str(path): "<private>" for path in self.deny}
+        replacements.update({str(path): f"<{name}>" for name, path in bound.items()})
+        for path in sorted(replacements, key=len, reverse=True):
+            text = text.replace(path + os.sep, replacements[path] + os.sep)
+            for end in ('"', "'", "\n", " ", ":", ",", ")", "]"):
+                text = text.replace(path + end, replacements[path] + end)
+            if text.endswith(path):
+                text = text[:-len(path)] + replacements[path]
         return text
 
     # ---- calls ----------------------------------------------------------------------------

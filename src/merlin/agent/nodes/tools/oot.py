@@ -86,11 +86,12 @@ TOOLS = (
                 "in milliseconds; its cycles are ESTIMATES, not measurements, with busy cycles per unit and "
                 "instruction classes in metrics.profile_by_program) or cycle-accurate (the RTL: exact cycles, slow). "
                 "Or name one engine (spike, spike-timing, verilator, gsim). The Spike-based levels execute each "
-                "accelerator command at once, so code that races the accelerator (such as returning before the "
-                "final fence) can pass there and fail on the RTL; the RTL decides correctness and graded cycles.Slow levels (cycle-accurate) can take minutes: pass wait=false to submit the run as "
+                "accelerator command at once, so check completion against RTL when qualifying a schedule. "
+                "Slow levels (cycle-accurate) can take minutes. Pass wait=false to submit the run as "
                 "a background job on a snapshot of the repository as it is now, keep working, and collect it with "
                 "oot_result (oot_status shows whether it is queued, with its place in the queue, or running). A few "
-                "jobs run at once; more wait their turn. Jobs end with your turn.",
+                "jobs run at once; more wait their turn. Jobs end with your turn. Pass an out directory inside "
+                "the workspace to inspect generated files. Omitting out keeps those files in broker scratch.",
                 ("run",),
                 (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),
@@ -102,6 +103,7 @@ TOOLS = (
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
                     Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16)"),
                     Param("isa", "str", "spike --isa, e.g. rv64gcv for vector code"),
+                    Param("out", "out", "new workspace directory for harness, compile artifacts and logs, such as .tmp/replay"),
                 ),
                 background=True,
             ),
@@ -184,7 +186,15 @@ def _run(args) -> int:
     if _fpga(args, _repo(args)):
         print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
         return 2
-    out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-", dir=os.environ.get(SCRATCH_ENV) or None))
+    out = args.out
+    if out is None:
+        out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-", dir=os.environ.get(SCRATCH_ENV) or None))
+    else:
+        try:
+            out.mkdir(parents=True, exist_ok=False)
+        except OSError as exc:
+            print(f"error: cannot create output directory: {exc}")
+            return 2
     jobs = execution.jobs_for(args.count)
     with _without(HIDDEN_ENV):
         try:
