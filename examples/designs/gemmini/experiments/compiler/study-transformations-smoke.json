@@ -1,0 +1,9 @@
+{
+  "extends": "study-schedule-smoke.json",
+  "name": "gemmini-transformations-smoke",
+  "run": "run-transformations-smoke.json",
+  "arms": [
+    {"level": 4, "without": ["cca"], "with": ["schedule", "lower"]},
+    {"level": 4, "without": ["cca"], "with": ["schedule", "lower", "transformations"]}
+  ]
+}
