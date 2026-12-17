@@ -493,6 +493,27 @@ def test_local_memories_must_agree_with_the_rtl_storage(setup):
         load_target(target, facts)
 
 
+def test_register_array_effects_use_rtl_geometry_and_refuse_drift():
+    from types import SimpleNamespace
+
+    from merlin.tools.cca.command_effects import effect_memories
+    from merlin.tools.cca.effects import EffectError
+    from merlin.tools.circt.facts import Fact, FactSet
+
+    design = SimpleNamespace(software={"configuration": {}}, configuration=None, numerics={"formats": {}})
+    stage = Fact("register_array.Top.weights", "register_array", "", {
+        "instance": "Top", "shape": [4, 8], "element_bits": 8,
+    })
+    declaration = {"weights": {"rtl": stage.id, "rows": "4", "row_bytes": "8", "allow_missing": True}}
+    assert effect_memories(declaration, design, FactSet("x", "Top", {}, []))["weights"] is None
+    facts = FactSet("x", "Top", {}, [stage])
+    memory = effect_memories(declaration, design, facts)["weights"]
+    assert (memory.rows, memory.row_bytes, memory.instance) == (4, 8, "Top")
+    stage.value["shape"] = [4, 16]
+    with raises(EffectError, contains="disagree with RTL registers"):
+        effect_memories(declaration, design, facts)
+
+
 LOOPS = {"STORE_CMD": {
     "configured_by": ["LOAD_CMD"], "slots": 2, "source": "the fixture",
     "values": {"n": "LOAD_CMD.rows", "at": "LOAD_CMD.local", "prev": "ODD.x"},

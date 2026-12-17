@@ -1,6 +1,7 @@
 """Declared command effects for optimization analysis of one lifted path."""
 
 from dataclasses import dataclass
+from math import prod
 
 from merlin.contracts.isa.access import LocalTiles
 from merlin.tools.cca.effects import EffectError, Expr, LocalAddresses, LocalMemory, constants
@@ -100,10 +101,12 @@ def _storage_evidence(memory):
 def effect_memories(doc, design, facts):
     """Bind named row spaces to a checked set of RTL memories and spec dimensions."""
     result = {}
+    available = {fact.id for fact in facts.facts}
     for name, row in doc.items():
-        if (design is None or not {"rtl", "rows", "row_bytes"} <= row.keys()
-                or row.keys() - {"rtl", "rows", "row_bytes", "instance"}):
-            raise EffectError(f"{name}: expected spec-derived rows and width plus RTL storage facts")
+        if (design is None or not {"rtl", "row_bytes"} <= row.keys()
+                or row.keys() - {"rtl", "rows", "row_bytes", "instance", "allow_missing"}
+                or type(row.get("allow_missing", False)) is not bool):
+            raise EffectError(f"{name}: expected a spec-derived width and checked RTL storage facts")
         identities = row["rtl"]
         if isinstance(identities, str):
             identities = [identities]
@@ -112,10 +115,27 @@ def effect_memories(doc, design, facts):
                 or len(set(identities)) != len(identities)):
             raise EffectError(f"{name}: expected distinct storage facts")
         env = constants(design)
-        rows = Expr(row["rows"], set(env))(env)
+        rows = Expr(row["rows"], set(env))(env) if "rows" in row else None
         width = Expr(row["row_bytes"], set(env))(env)
         instance = row.get("instance")
+        if row.get("allow_missing") and available.isdisjoint(identities):
+            result[name] = None
+            continue
         fact_rows = [facts.get(identity) for identity in identities]
+        if all(fact.kind == "register_array" for fact in fact_rows):
+            arrays = [fact.value for fact in fact_rows]
+            # A scalar register is one row. Nested arrays use their last index as the lane.
+            geometry = [(prod(shape[:-1]), shape[-1] * array["element_bits"]) if len(shape) > 1
+                        else (shape[0], array["element_bits"])
+                        for array in arrays if (shape := array["shape"])]
+            actual_rows = sum(count for count, _ in geometry)
+            if (instance is not None or not width
+                    or len({array["instance"] for array in arrays}) != 1
+                    or len(geometry) != len(arrays) or any(bits != width * 8 for _, bits in geometry)
+                    or ("rows" in row and rows != actual_rows)):
+                raise EffectError(f"{name}: spec-derived rows/width disagree with RTL registers")
+            result[name] = LocalMemory(name, actual_rows, 1, actual_rows, width, 8, tuple(identities), arrays[0]["instance"])
+            continue
         if any(fact.kind != "storage" for fact in fact_rows):
             raise EffectError(f"{name}: expected RTL storage facts")
         storages = [fact.value for fact in fact_rows]
@@ -147,6 +167,11 @@ def _spec_registers(name, layout, bindings, memories, constants, operand_slices,
             raise EffectError(f"{name}: register file {register_file} needs storage and rows per register")
         used.add(register_file)
         memory = memories[binding["memory"]]
+        if memory is None:
+            if scope != "operand_only":
+                raise EffectError(f"{name}: missing selected RTL storage for register file {register_file}")
+            missing.add(register_file)
+            continue
         rows = Expr(binding["rows"], set(constants))(constants)
         domain = operand["domain"]
         bits = operand["width"]
@@ -238,7 +263,10 @@ def command_effects(doc, local, layouts, common, host_reads, host_writes, named_
             if isinstance(field, str) and local is not None:
                 return LocalAccess.compile(field, local, names)
             if isinstance(field, dict) and set(field) == {"memory", "row", "rows", "columns"}:
-                return RegionAccess(named_memories[field["memory"]], *(Expr(field[key], names)
+                memory = named_memories[field["memory"]]
+                if memory is None:
+                    raise EffectError(f"{name}: missing selected RTL storage for {field['memory']}")
+                return RegionAccess(memory, *(Expr(field[key], names)
                                     for key in ("row", "rows", "columns")))
             raise EffectError(f"{name}: expected a local-address field or a named storage region")
 

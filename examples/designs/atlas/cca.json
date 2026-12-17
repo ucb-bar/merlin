@@ -33,6 +33,8 @@
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:174",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:294",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/AccumulationBuffers.scala:79",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/WeightBuffers.scala:55",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalingFactorRegFile.scala:24",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/sa/SystolicArraySequencer.scala:568",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/ipt/InnerProductTreesSequencer.scala:301",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/ipt/InnerProductTreesSequencer.scala:605",
@@ -65,13 +67,41 @@
    "instance": "AtlasCore/mxu1/accBuf",
    "rows": "config.ACCUMULATORS * sw.tile",
    "row_bytes": "sw.tile * bytes.accumulator"
+  },
+  "scale_registers": {
+   "rtl": "register_array.AtlasCore.scalar.scaleRF.reg",
+   "row_bytes": "1",
+   "allow_missing": true
+  },
+  "mxu0_weights": {
+   "rtl": ["register_array.AtlasCore.mxu0.wbuf.weightSlot0", "register_array.AtlasCore.mxu0.wbuf.weightSlot1"],
+   "rows": "config.WEIGHT_SLOTS * sw.tile",
+   "row_bytes": "sw.tile * bytes.operand",
+   "allow_missing": true
+  },
+  "mxu1_weights": {
+   "rtl": ["register_array.AtlasCore.mxu1.wbuf.weightSlot0", "register_array.AtlasCore.mxu1.wbuf.weightSlot1"],
+   "rows": "config.WEIGHT_SLOTS * sw.tile",
+   "row_bytes": "sw.tile * bytes.operand",
+   "allow_missing": true
   }
  },
  "command_effects": {
   "DMA_CONFIG_ANY": {},
   "DMA_WAIT_ANY": {"completes": "channel"},
   "DELAY": {},
-  "SELI": {},
+  "SELI": {
+   "scope": "operand_only",
+   "register_files": {"e8m0_scale_register": {"memory": "scale_registers", "rows": "1"}}
+  },
+  "SELD": {
+   "scope": "operand_only",
+   "reads": [
+    {"memory": "vmem", "row": "((rs1 + sext(immediate, 12)) & config.VMEM_BYTE_MASK) // sw.vmem_line_bytes",
+     "rows": "1", "columns": "sw.vmem_line_bytes"}
+   ],
+   "register_files": {"e8m0_scale_register": {"memory": "scale_registers", "rows": "1"}}
+  },
   "FENCE": {},
   "DMA_LOAD_ANY": {
    "host_write": false,
@@ -131,18 +161,21 @@
   },
   "VFP8PACK": {
    "scope": "operand_only",
-   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"},
+                      "e8m0_scale_register": {"memory": "scale_registers", "rows": "1"}}
   },
   "VFP8UNPACK": {
    "scope": "operand_only",
-   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"},
+                      "e8m0_scale_register": {"memory": "scale_registers", "rows": "1"}}
   },
   "VTRPOSE_XLU": {
    "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
   },
   "VMATPUSH_W_MXU0": {
    "scope": "operand_only",
-   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"},
+                      "mxu_weight_slot": {"memory": "mxu0_weights", "rows": "sw.tile"}}
   },
   "VMATPUSH_AFP8_MXU0": {
    "register_files": {
@@ -166,26 +199,30 @@
    "scope": "operand_only",
    "register_files": {
     "mreg": {"memory": "mreg", "rows": "sw.tile"},
-    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"},
+    "e8m0_scale_register": {"memory": "scale_registers", "rows": "1"}
    }
   },
   "VMATMUL_MXU0": {
    "scope": "operand_only",
    "register_files": {
     "mreg": {"memory": "mreg", "rows": "sw.tile"},
-    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"},
+    "mxu_weight_slot": {"memory": "mxu0_weights", "rows": "sw.tile"}
    }
   },
   "VMATMUL_ACC_MXU0": {
    "scope": "operand_only",
    "register_files": {
     "mreg": {"memory": "mreg", "rows": "sw.tile"},
-    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"},
+    "mxu_weight_slot": {"memory": "mxu0_weights", "rows": "sw.tile"}
    }
   },
   "VMATPUSH_W_MXU1": {
    "scope": "operand_only",
-   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"},
+                      "mxu_weight_slot": {"memory": "mxu1_weights", "rows": "sw.tile"}}
   },
   "VMATPUSH_AFP8_MXU1": {
    "register_files": {
@@ -209,21 +246,24 @@
    "scope": "operand_only",
    "register_files": {
     "mreg": {"memory": "mreg", "rows": "sw.tile"},
-    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"},
+    "e8m0_scale_register": {"memory": "scale_registers", "rows": "1"}
    }
   },
   "VMATMUL_MXU1": {
    "scope": "operand_only",
    "register_files": {
     "mreg": {"memory": "mreg", "rows": "sw.tile"},
-    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"},
+    "mxu_weight_slot": {"memory": "mxu1_weights", "rows": "sw.tile"}
    }
   },
   "VMATMUL_ACC_MXU1": {
    "scope": "operand_only",
    "register_files": {
     "mreg": {"memory": "mreg", "rows": "sw.tile"},
-    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"},
+    "mxu_weight_slot": {"memory": "mxu1_weights", "rows": "sw.tile"}
    }
   }
  },
