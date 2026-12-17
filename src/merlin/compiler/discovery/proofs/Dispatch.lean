@@ -106,6 +106,17 @@ theorem composition (steps : List (State → State)) (indices : List Nat)
       · rfl
   rw [hm]
 
+/-- With independent lowering stages, equality of each quantized port and the
+    consumer's arithmetic preserves the contracted output and both exports. -/
+theorem quantizedPorts (quant : A → C × S) (codes : A → C) (scales : A → S)
+    (contract lowered : C → S → R) (input : A)
+    (codeEq : codes input = (quant input).1)
+    (scaleEq : scales input = (quant input).2)
+    (contractEq : ∀ c s, lowered c s = contract c s) :
+    (lowered (codes input) (scales input), codes input, scales input) =
+      (contract (quant input).1 (quant input).2, (quant input).1, (quant input).2) := by
+  rw [codeEq, scaleEq, contractEq]
+
 abbrev Row (k w : Nat) := Fin k → BitVec w
 abbrev Weights (k n w : Nat) := Fin n → Row k w
 
