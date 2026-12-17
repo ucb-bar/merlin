@@ -97,9 +97,19 @@ buffer. Every reader extracts a scalar after the call in the same block, so
 subsequent iterations can reuse the buffer. Data-dependent `scf.if` decisions
 inside the loop stay with the host. Replay compares the full ordered symbol
 sequence, including repeated calls, and checks every observed call's commands
-and completion. Tensor carries, live loop-local tensor allocations and
-nested loops stay on the host. Grouping, automatic timing search and tile
-residency use the unconditional schedule.
+and completion.
+
+`placement.tensor_loops` enables one dense matrix carry whose initializer
+is borrowed from the entry. Merlin copies the initializer into an owned
+buffer. A pure elementwise transformation of the current carry fills
+private input staging and a raw contraction writes a separate output.
+The host copies that output to the carry after synchronous completion.
+An optional conditional chooses between the full update and the same
+unchanged carry. The schedule records the owned port and keeps the original
+SSA order. Other tensor recurrences, live loop-local allocations, and nested
+loops stay on the host. The maintained Gemmini mixed compiler qualifies the
+native form. Grouping, automatic timing search and tile residency use the
+unconditional schedule.
 
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 

@@ -67,7 +67,7 @@ KNOWN_INTERFACES = {
 }
 
 if HAS_XDSL:
-    from xdsl.dialects.builtin import ArrayAttr, BoolAttr, DenseArrayBase, IndexType, IntegerAttr, StringAttr, i64
+    from xdsl.dialects.builtin import ArrayAttr, BoolAttr, DenseArrayBase, IndexType, IntegerAttr, StringAttr, TensorType, i64
     from xdsl.ir import Dialect, EnumAttribute, ParametrizedAttribute, SpacedOpaqueSyntaxAttribute, TypeAttribute
     from xdsl.irdl import (
         IRDLOperation,
@@ -476,6 +476,7 @@ if HAS_XDSL:
         captures = var_operand_def()
         outputs = var_result_def()
         operation = prop_def(IntegerAttr)
+        owned_carry = opt_prop_def(IntegerAttr)
         body = region_def("single_block")
         irdl_options = (AttrSizedOperandSegments(as_property=True),)
 
@@ -486,6 +487,10 @@ if HAS_XDSL:
             if (tuple(self.body.block.arg_types) != arguments or tuple(self.result_types) != carried
                     or not isinstance(tail, ScheduleReturnOp) or tuple(tail.operand_types) != carried):
                 raise VerifyException("schedule loop arguments and yields must match its ordered recurrence")
+            tensors = [index for index, typ in enumerate(carried) if isinstance(typ, TensorType)]
+            ownership = [] if self.owned_carry is None else [self.owned_carry.value.data]
+            if len(tensors) > 1 or tensors != ownership:
+                raise VerifyException("schedule loop must identify its single owned tensor carry")
 
     @irdl_op_definition
     class ScheduleReturnOp(IRDLOperation):

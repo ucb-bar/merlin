@@ -4,7 +4,7 @@ from hashlib import sha256
 from io import StringIO
 
 from xdsl.dialects import bufferization, builtin, func, memref, scf, tensor
-from xdsl.dialects.linalg.ops import TransposeOp
+from xdsl.dialects.linalg.ops import GenericOp, TransposeOp
 from xdsl.printer import Printer
 from xdsl.rewriter import InsertPoint, Rewriter
 
@@ -14,11 +14,20 @@ HOST_TEMPORARY_ALIGNMENT = 64
 
 def replace_with_call(module, entry, operation, symbol, *, arguments=None, result_types=None, restore=None):
     """Replace a tensor operation with a bare-pointer output-parameter call."""
-    from merlin.compiler.placement.outlined import supports_device_scope
+    from merlin.compiler.placement import loop as loop_scope
+    from merlin.compiler.placement.outlined import scalar_loop, supports_device_scope
 
-    if not supports_device_scope(operation, entry.body.block, inputs=arguments):
+    block = entry.body.block
+    if not supports_device_scope(operation, block, inputs=arguments):
         raise ValueError("native device calls require an entry operation or a checked SCF scope")
     arguments = operation.operands if arguments is None else arguments
+    _, loop = loop_scope.enclosing_loop(operation, block)
+    if loop is not None and not scalar_loop(loop):
+        if result_types is not None or restore is not None:
+            raise ValueError("tensor recurrence requires a raw native call without layout adapters")
+        recurrence = loop_scope.recurrence(loop, operation, block, arguments, operation.results)
+        _bind_recurrence(module, entry, operation, symbol, arguments, recurrence)
+        return
     expected = [value.type for value in operation.results]
     result_types = expected if result_types is None else result_types
     declaration, ops, values = _native_call(module, symbol, arguments, result_types)
@@ -38,25 +47,82 @@ def replace_with_call(module, entry, operation, symbol, *, arguments=None, resul
     Rewriter.replace_op(operation, [*ops, *adapters], results)
 
 
-def _native_call(module, symbol, arguments, result_types):
+def _dense_buffer(typ):
+    if (not isinstance(typ, builtin.TensorType) or any(size < 0 for size in typ.get_shape())
+            or not isinstance(typ.encoding, builtin.NoneAttr)):
+        raise ValueError("native device calls require statically shaped dense tensors")
+    return memref.MemRefType(typ.element_type, typ.get_shape())
+
+
+def _alloc(typ):
+    return memref.AllocOp([], [], _dense_buffer(typ), alignment=builtin.IntegerAttr(HOST_TEMPORARY_ALIGNMENT, 64))
+
+
+def _borrow(value):
+    return bufferization.ToBufferOp.build(operands=[value], result_types=[_dense_buffer(value.type)],
+                                          properties={"read_only": builtin.UnitAttr()})
+
+
+def _bind_recurrence(module, entry, operation, symbol, arguments, recurrence):
+    """Retain SCF SSA while bufferizing the carried destination in place."""
+    loop, port, staging, branch = recurrence.loop, recurrence.port, recurrence.staging, recurrence.branch
+    staged, invariant = arguments
+    carry = loop.body.block.args[port + 1]
+    carry_type = carry.type
+    seed = _borrow(loop.iter_args[port])
+    state, packed, raw = (_alloc(t) for t in (carry_type, staged.type, operation.results[0].type))
+    rhs = _borrow(invariant)
+    declaration, call = _declare_call(module, symbol, [packed.results[0], rhs.results[0], raw.results[0]])
+    bound = loop
+    while bound.parent is not entry.body.block:
+        bound = bound.parent_op()
+    Rewriter.insert_op([seed, state, packed, raw, rhs, memref.CopyOp(seed, state)], InsertPoint.before(bound))
+    buffer = Rewriter.replace_value_with_new_type(carry, state.results[0].type)
+    loop_values = list(loop.operands)
+    loop_values[3 + port] = state.results[0]
+    loop.operands = loop_values
+    final = Rewriter.replace_value_with_new_type(loop.results[port], buffer.type)
+    result_view = bufferization.ToTensorOp(final, restrict=True, writable=True)
+    final.replace_uses_with_if(result_view.results[0], lambda use: use.operation is not result_view)
+    Rewriter.insert_op(result_view, InsertPoint.after(loop))
+
+    staged_init = staging.outputs[0].owner
+    transform = GenericOp([buffer], [packed.results[0]], staging.body.clone(),
+                          staging.indexing_maps, staging.iterator_types, doc=staging.doc)
+    Rewriter.insert_op(transform, InsertPoint.before(staging))
+    view = bufferization.ToTensorOp(raw, restrict=True, writable=True)
+    # Keep the raw output read in the host graph for native ABI proof. Explicit
+    # destination materialization becomes a full buffer copy after the call.
+    copy = bufferization.MaterializeInDestinationOp.create(
+        operands=[view.results[0], buffer],
+        properties={"restrict": builtin.UnitAttr(), "writable": builtin.UnitAttr()},
+    )
+    output = operation.results[0]
+    use, = output.uses
+    edge = list(use.operation.operands)
+    edge[use.index] = buffer
+    use.operation.operands = edge
+    if branch is not None:
+        Rewriter.replace_value_with_new_type(branch.results[use.index], buffer.type)
+    module.body.block.add_op(declaration)
+    Rewriter.replace_op(operation, [call, view, copy], [None])
+    Rewriter.erase_op(staging)
+    Rewriter.erase_op(staged_init)
+
+
+def _declare_call(module, symbol, parameters):
     if any(op.sym_name.data == symbol for op in module.ops if isinstance(op, func.FuncOp)):
         raise ValueError("native device calls require a fresh symbol")
+    return (func.FuncOp.external(symbol, [value.type for value in parameters], []),
+            func.CallOp(symbol, parameters, []))
 
-    def buffer_type(typ):
-        if (not isinstance(typ, builtin.TensorType) or any(size < 0 for size in typ.get_shape())
-                or not isinstance(typ.encoding, builtin.NoneAttr)):
-            raise ValueError("native device calls require statically shaped dense tensors")
-        return memref.MemRefType(typ.element_type, typ.get_shape())
 
-    inputs = [bufferization.ToBufferOp.build(operands=[value], result_types=[buffer_type(value.type)],
-                                            properties={"read_only": builtin.UnitAttr()})
-              for value in arguments]
-    outputs = [memref.AllocOp([], [], buffer_type(typ),
-                             alignment=builtin.IntegerAttr(HOST_TEMPORARY_ALIGNMENT, 64)) for typ in result_types]
+def _native_call(module, symbol, arguments, result_types):
+    inputs = [_borrow(value) for value in arguments]
+    outputs = [_alloc(typ) for typ in result_types]
     views = [bufferization.ToTensorOp(output, restrict=True, writable=True) for output in outputs]
     parameters = [op.results[0] for op in (*inputs, *outputs)]
-    call = func.CallOp(symbol, parameters, [])
-    declaration = func.FuncOp.external(symbol, [value.type for value in parameters], [])
+    declaration, call = _declare_call(module, symbol, parameters)
     return declaration, [*inputs, *outputs, call, *views], [op.results[0] for op in views]
 
 

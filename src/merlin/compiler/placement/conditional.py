@@ -9,7 +9,8 @@ from merlin.compiler.discovery.contraction import dispatch_candidates
 from merlin.compiler.discovery.elementwise import regions as elementwise_regions
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.materialize import _computation, outline
-from merlin.compiler.placement.outlined import removable_loop_setup, scalar_loop, supports_device_scope
+from merlin.compiler.placement.loop import eligible_loop, removable_loop_setup
+from merlin.compiler.placement.outlined import scalar_loop, supports_device_scope
 from merlin.contracts.isa.policy import forbidden, instruction_uses
 
 
@@ -23,7 +24,9 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
 
     def walk(block, path, *, in_loop=False):
         for index, op in enumerate(tuple(block.ops)):
-            loop = isinstance(op, ForOp) and not in_loop and plan.get("loops", False) and scalar_loop(op)
+            loop = (isinstance(op, ForOp) and not in_loop
+                    and ((plan.get("loops", False) and scalar_loop(op))
+                         or (plan.get("tensor_loops", False) and eligible_loop(op) and not scalar_loop(op))))
             if not isinstance(op, IfOp) and not loop:
                 continue
             for branch, region in enumerate(op.regions):
@@ -49,8 +52,11 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                     if row["parameters"] or len(row["ops"]) != 1:
                         continue
                     products, outputs, members = _computation(ops, row)
+                    if len(products) != 1:
+                        continue
                     inputs = [value for product in products for value in product[:3] if value is not None]
-                    if not supports_device_scope(members[0], entry.body.block, inputs=inputs, results=outputs):
+                    if not supports_device_scope(members[0], entry.body.block, inputs=inputs, results=outputs,
+                                                 tensor_loops=plan.get("tensor_loops", False)):
                         continue
                 root = row["ops"][-1] if "elementwise" in row["parameters"] else row["ops"][0]
                 menus[root].append((design.name, row))

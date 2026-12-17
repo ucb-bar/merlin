@@ -89,6 +89,8 @@ class ProgramSchedule:
                 operation = step.operation.value.data
                 placement = {"operation": operation, "loop": ProgramSchedule._graph_record(
                     step.body.block, (*path, operation, 0))[0], "initial_count": len(step.initial)}
+                if step.owned_carry is not None:
+                    placement["owned_carry"] = step.owned_carry.value.data
             else:
                 placement = {"operations": list(step.operations.get_values())}
             steps.append({"inputs": reads, "outputs": writes, **placement})
@@ -248,12 +250,16 @@ def _schedule_block(block, captures, dispatches, conditionals):
             initial = tuple(loop.iter_args)
             bounds = (loop.lb, loop.ub, loop.step)
             writes = [slots[value] for value in loop.results]
+            properties = {"operation": builtin.IntegerAttr(keys[0], builtin.i64)}
+            for index, value in enumerate(initial):
+                if isinstance(value.type, builtin.TensorType):
+                    properties["owned_carry"] = builtin.IntegerAttr(index, builtin.i64)
             step = ScheduleForOp.build(
                 operands=[*(scheduled[slots[value]] for value in bounds),
                           [scheduled[slots[value]] for value in initial],
                           [scheduled[slots[value]] for value in loop_captures]],
                 result_types=[[values[slot].type for slot in writes]],
-                properties={"operation": builtin.IntegerAttr(keys[0], builtin.i64)},
+                properties=properties,
                 regions=[Region(_schedule_block(loop.body.block, (*loop.body.block.args, *loop_captures),
                                                 dispatches, conditionals))],
             )

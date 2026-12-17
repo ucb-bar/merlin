@@ -3,3 +3,5 @@ Use `schedule_program` on placed MLIR to recover the complete host/device graph,
 For an eligible structured branch, the compiler plan can set `placement.conditional` to `true`. Check both predicate values and the `schedule.if` captures, branch results and observed call paths. Monitor the untaken symbols during replay as well. Keep automatic timing search and residency policies on unconditional graphs. This mode uses the backend's canonical synchronous host ABI.
 
 Set `placement.loops` to `true` to consider a raw matrix contraction in a host-driven `scf.for` with scalar carries, invariant matrix inputs, and scalar reads of the result. Review the `schedule.for` bounds, captures and ordered yields. Test zero, one and several iterations and inspect each executed command occurrence.
+
+`placement.tensor_loops` enables a single owned dense carry with private input and output staging. Check that the seed stays unchanged, the untaken path preserves the carry, and each taken path completes its device store before the host updates the carry.

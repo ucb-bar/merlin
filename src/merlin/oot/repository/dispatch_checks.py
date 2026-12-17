@@ -111,6 +111,13 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
                 "retained_port": retained_port,
                 "readouts": readouts,
             }
+            if definition is not None:
+                from merlin.compiler.placement.loop import enclosing_loop, recurrence
+
+                _, loop = enclosing_loop(dispatch, entry)
+                if loop is not None and not outlined.scalar_loop(loop):
+                    checked = recurrence(loop, dispatch, entry, dispatch.operands, dispatch.results)
+                    contracts[index]["owned_carry"] = checked.port
             if (definition is not None and held is not None and held.data == "rhs" and products
                     and all(product.scale is None and product.bias is None for product in products)
                     and all(len(typ.get_shape()) == 2 for typ, _, _ in (*inputs, *outputs))):

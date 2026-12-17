@@ -3,15 +3,15 @@
 from dataclasses import dataclass
 from math import prod
 
-from xdsl.dialects import arith, builtin, func, math, scf, tensor
-from xdsl.dialects.linalg.ops import FillOp
-from xdsl.ir import Block, BlockArgument, ParametrizedAttribute, Region
+from xdsl.dialects import builtin, func, scf, tensor
+from xdsl.ir import Block, ParametrizedAttribute, Region
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.placed_ir import PLACEMENT, REUSE, UNITS
 from merlin.compiler.discovery.convolution_window import Convolution
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, _check_tensor_body, structured
+from merlin.compiler.placement import loop as loop_scope
 
 
 @dataclass(frozen=True)
@@ -165,82 +165,31 @@ def in_conditional_scope(op, entry):
 
 
 def scalar_loop(loop):
-    """The repeatable scope supported by the native synchronous ABI."""
-    step = loop.step.owner
-    return (isinstance(loop.lb.type, builtin.IndexType) and not loop.attributes
-            and isinstance(step, arith.ConstantOp) and isinstance(step.value, builtin.IntegerAttr)
-            and step.value.value.data > 0
+    """Admit existing synchronous scalar recurrences."""
+    return (loop_scope.eligible_loop(loop)
             and all(isinstance(value.type, (builtin.IndexType, builtin.IntegerType)) for value in loop.iter_args))
 
 
-def _dense_matrix(value):
-    typ = value.type
-    return (isinstance(typ, builtin.TensorType) and typ.get_num_dims() == 2
-            and all(size > 0 for size in typ.get_shape()) and isinstance(typ.encoding, builtin.NoneAttr))
-
-
-def _scalar(value):
-    return isinstance(value.type, (builtin.IndexType, builtin.IntegerType, builtin.AnyFloat))
-
-
-def removable_loop_setup(operation, omitted):
-    """The pure tensor constructors which become dead after replacing a raw dot."""
-    return (isinstance(operation, (tensor.EmptyOp, tensor.SplatOp, FillOp))
-            and all(all(use.operation in omitted for use in value.uses) for value in operation.results))
-
-
-def _scalar_loop_body(loop, candidate, entry, outputs):
-    """For a repeatable device site, leave only host scalar work and borrowed reads."""
-    def check(block):
-        omitted = {candidate}
-        for op in reversed(tuple(block.ops)):
-            if op is candidate:
-                continue
-            if removable_loop_setup(op, omitted):
-                omitted.add(op)
-                continue
-            if isinstance(op, scf.IfOp):
-                if (any(not _scalar(value) for value in op.results)
-                        or not all(check(region.block) for region in op.regions if region.blocks)):
-                    return False
-                continue
-            if isinstance(op, tensor.ExtractOp):
-                source = op.operands[0]
-                if source not in outputs and not (isinstance(source, BlockArgument) and source.block is entry):
-                    return False
-                continue
-            if (not (isinstance(op, scf.YieldOp) or type(op).__module__ in (arith.__name__, math.__name__))
-                    or any(not _scalar(value) for value in (*op.operands, *op.results))):
-                return False
-        return True
-
-    return check(loop.body.block)
-
-
-def supports_device_scope(op, entry, *, inputs=None, results=None):
-    """Admit loop calls only with stable input buffers and scalar result uses."""
-    owner, loop = op, None
-    while owner.parent is not entry:
-        block, parent = owner.parent, owner.parent_op()
-        if block is None or len(block.parent.blocks) != 1:
-            return False
-        if isinstance(parent, scf.ForOp) and loop is None and scalar_loop(parent):
-            loop = parent
-        elif not isinstance(parent, scf.IfOp):
-            return False
-        owner = parent
+def supports_device_scope(op, entry, *, inputs=None, results=None, tensor_loops=True):
+    """Check a static call scope and prove every live value across a loop backedge."""
+    structured, loop = loop_scope.enclosing_loop(op, entry)
+    if not structured:
+        return False
     if loop is None:
         return True
+    if not loop_scope.eligible_loop(loop):
+        return False
     operands = op.operands if inputs is None else inputs
     outputs = op.results if results is None else results
+    if not scalar_loop(loop):
+        return tensor_loops and loop_scope.recurrence(loop, op, entry, operands, outputs) is not None
     return (len(operands) == 2 and operands[0] is not operands[1] and len(outputs) == 1
-            and all(isinstance(value, BlockArgument) and value.block is entry and _dense_matrix(value)
-                    for value in operands)
-            and _dense_matrix(outputs[0]) and bool(outputs[0].uses)
+            and all(loop_scope.borrowed(value, entry) and loop_scope.dense_matrix(value) for value in operands)
+            and loop_scope.dense_matrix(outputs[0]) and bool(outputs[0].uses)
             and all(isinstance(use.operation, tensor.ExtractOp) and use.index == 0
                     and use.operation.parent is op.parent and op.is_before_in_block(use.operation)
                     for use in outputs[0].uses)
-            and _scalar_loop_body(loop, op, entry, outputs))
+            and loop_scope.pure_host_loop(loop, candidate=op, entry=entry, outputs=outputs))
 
 
 def adapt_tile_panel(module, design):
