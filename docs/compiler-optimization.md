@@ -77,6 +77,8 @@ For captures that grade a whole program against saved PyTorch outputs, run `merl
 
 For a staged continuation, set `qualify_seed_before_authoring` in the study config to measure the supplied compiler on the selection tiers before starting each arm's authoring clock. The seed grades serve the brief, case assignment and candidate selection. The run reports seed qualification time separately. Resume keeps the recorded deadline, and a simulator error during qualification leaves the authoring budget unopened.
 
+For a new tool grant or machine, use each arm's configured Codex session to call `development_witness`, `development_replay`, and `development_result` on the same staged public case. Require the intended input and result ABI, exact outputs, the pinned engine in `match` state, a completed counter window, and the expected command trace. This exercises the broker's simulator environment as well as the grader's. Keep the preflight transcripts outside the author workspace.
+
 ```sh
 merlin agent study "$study" --out "$results" --prepared-inputs "$prep" \
     --continue-from "$functional_run" functional --plan
