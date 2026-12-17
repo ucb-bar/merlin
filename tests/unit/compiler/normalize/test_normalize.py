@@ -125,6 +125,33 @@ def test_pointwise_chains_fuse_except_a_contraction_exit():
     assert _same_values(prepared, normalized, [x])
 
 
+def test_pointwise_fusion_keeps_broadcast_producers_materialized():
+    body = """
+    %rows = tensor.empty() : tensor<4xf32>
+    %a = linalg.generic {indexing_maps = [affine_map<(i) -> (i)>, affine_map<(i) -> (i)>],
+        iterator_types = ["parallel"]}
+        ins(%x : tensor<4xf32>) outs(%rows : tensor<4xf32>) {
+    ^bb0(%input: f32, %out: f32):
+        %value = math.exp %input : f32
+        linalg.yield %value : f32
+    } -> tensor<4xf32>
+    %e = tensor.empty() : tensor<4x4xf32>
+    %b = linalg.generic {indexing_maps = [affine_map<(i, j) -> (i)>, affine_map<(i, j) -> (i, j)>],
+        iterator_types = ["parallel", "parallel"]}
+        ins(%a : tensor<4xf32>) outs(%e : tensor<4x4xf32>) {
+    ^bb0(%input: f32, %out: f32):
+        %value = arith.negf %input : f32
+        linalg.yield %value : f32
+    } -> tensor<4x4xf32>
+    return %b : tensor<4x4xf32>
+    """
+    prepared = _program(body, "%x: tensor<4xf32>", "tensor<4x4xf32>", ["input"])
+    normalized = normalize(prepared)
+    assert normalized.rewrites["fuse-pointwise"] == 0
+    assert len(_ops(normalized, "linalg.generic")) == 2
+    assert _same_values(prepared, normalized, [np.arange(4, dtype=np.float32)])
+
+
 @pytest.mark.parametrize("name", ["fp32", "attention-int8"])
 def test_fixture_programs_are_bit_exact(name):
     bundle = open_bundle(FIXTURES / name)

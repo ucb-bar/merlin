@@ -6,7 +6,10 @@ def tensor_to_llvm(*, bare_pointers=False, expand_bf16=False, stack_limit=None, 
     func = "convert-func-to-llvm{use-bare-ptr-memref-call-conv}" if bare_pointers else "convert-func-to-llvm"
     arith = ",arith-expand{include-bf16}" if expand_bf16 else ""
     promote = f"func.func(promote-buffers-to-stack{{max-alloc-size-in-bytes={stack_limit}}})," if stack_limit else ""
-    host = ("linalg-fold-into-elementwise,linalg-generalize-named-ops,linalg-fuse-elementwise-ops,canonicalize"
+    # The shared normalizer limits fusion to one-to-one elementwise uses.
+    # Upstream generic fusion can duplicate a nested reduction for every
+    # consumer element when its result is broadcast.
+    host = ("linalg-fold-into-elementwise,linalg-generalize-named-ops,canonicalize"
             if fuse_host else "linalg-generalize-named-ops")
     return (f"builtin.module(func.func({host}),"
             "one-shot-bufferize{bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map},"

@@ -12,6 +12,53 @@ from merlin.runtime.host_calls import bufferize, finish_host_graph, replace_with
 from merlin.runtime.host_phase import HostProfile
 
 
+def test_host_bufferization_preserves_a_broadcast_nested_reduction(tmp_path):
+    from xdsl.dialects import memref
+
+    try:
+        llvm_tool("mlir-opt")
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    source = """
+    module {
+      func.func @forward(%x: tensor<2x7xf32>, %y: tensor<2x5xf32>) -> tensor<2x5xf32> {
+        %e = tensor.empty() : tensor<2xf32>
+        %sum = linalg.generic {indexing_maps = [affine_map<(i) -> (i)>], iterator_types = ["parallel"]}
+            outs(%e : tensor<2xf32>) {
+        ^bb0(%out: f32):
+          %i = linalg.index 0 : index
+          %zero = arith.constant 0.0 : f32
+          %c0 = arith.constant 0 : index
+          %c1 = arith.constant 1 : index
+          %c7 = arith.constant 7 : index
+          %part = scf.for %j = %c0 to %c7 step %c1 iter_args(%acc = %zero) -> (f32) {
+            %value = tensor.extract %x[%i, %j] : tensor<2x7xf32>
+            %next = arith.addf %acc, %value : f32
+            scf.yield %next : f32
+          }
+          linalg.yield %part : f32
+        } -> tensor<2xf32>
+        %dst = tensor.empty() : tensor<2x5xf32>
+        %out = linalg.generic {indexing_maps = [affine_map<(i, j) -> (i)>,
+            affine_map<(i, j) -> (i, j)>, affine_map<(i, j) -> (i, j)>], iterator_types = ["parallel", "parallel"]}
+            ins(%sum, %y : tensor<2xf32>, tensor<2x5xf32>) outs(%dst : tensor<2x5xf32>) {
+        ^bb0(%row: f32, %element: f32, %out: f32):
+          %value = arith.mulf %row, %element : f32
+          linalg.yield %value : f32
+        } -> tensor<2x5xf32>
+        return %out : tensor<2x5xf32>
+      }
+    }
+    """
+    bufferize(ir.parse(source), tmp_path / "host.mlir", tmp_path)
+    buffered = ir.parse((tmp_path / "buffers.mlir").read_text(), dialects=(memref.MemRef,))
+    reduction, broadcast = [op for op in buffered.walk() if ir.op_name(op) == "linalg.generic"]
+    assert len(reduction.iterator_types) == 1
+    assert any(ir.op_name(op) == "scf.for" for op in reduction.walk())
+    assert len(broadcast.iterator_types) == 2
+    assert not any(ir.op_name(op) == "scf.for" for op in broadcast.walk())
+
+
 def test_native_host_calls_preserve_float_global_bits_and_ssa_edges(tmp_path):
     cc = shutil.which("cc")
     if not cc:

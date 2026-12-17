@@ -5,8 +5,8 @@ the producer's scalar body and then the consumer's, element by element, with the
 same operations in the same order: the rewrite is exact. A producer is fused only
 when
 
-* its single result has exactly one use, an input of the consumer, so nothing is
-  evaluated twice;
+* its single result has exactly one use, an input of the consumer indexed
+  one-to-one, so producer iterations are never duplicated by broadcasting;
 * its output indexing map is a permutation and every map involved is a projected
   permutation, so the composed maps index the same elements;
 * its body does not read its output (a pure map over its inputs);
@@ -79,10 +79,10 @@ def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> i
     positions = [i for i, v in enumerate(consumer.inputs) if v is result]
     if len(positions) != 1 or any(v is result for v in consumer.outputs):
         return None
-    out_map = _maps(producer)[-1]
-    if out_map.num_symbols or len(out_map.results) != out_map.num_dims or not out_map.is_projected_permutation():
+    p_maps, c_maps = _maps(producer), _maps(consumer)
+    if any(len(mapping.results) != mapping.num_dims for mapping in (p_maps[-1], c_maps[positions[0]])):
         return None
-    if not all(m.is_projected_permutation() and not m.num_symbols for m in (*_maps(producer), *_maps(consumer))):
+    if not all(m.is_projected_permutation() and not m.num_symbols for m in (*p_maps, *c_maps)):
         return None
     if producer.body.block.args[len(producer.inputs)].uses:
         return None
