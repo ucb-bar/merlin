@@ -421,5 +421,11 @@ def test_group_connects_parallel_multi_result_producers_at_their_common_consumer
     assert group.inputs == (0, 1)
     assert group.outputs == (3, 6)  # Escaping first exponent, then contraction result.
     assert group.omitted == (2, 4, 5)
+    ports = program.group_ports(schedule, group)
+    assert [row["value"] for row in ports["host_outputs"]] == [3, 6]
+    assert ports["host_outputs"][0]["consumers"] == [[2, 1]]
+    assert ports["host_outputs"][0]["return_ports"] == [1]
+    assert [row["value"] for row in ports["private_values"]] == [2, 4, 5]
+    assert ports["completion"] == "host_outputs_visible_at_call_return"
     with pytest.raises(ValueError, match="connected SSA"):
         program.group(build(False), [0, 1, 2])

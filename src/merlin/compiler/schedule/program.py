@@ -193,6 +193,24 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
     return DispatchGroup(indices, unit, inputs, tuple(exported), tuple(private), path)
 
 
+
+def group_ports(schedule: ProgramSchedule, selection: DispatchGroup) -> dict:
+    """Inspect group edge ownership and the required visibility of its SSA values."""
+    if group(schedule, selection.indices) != selection:
+        raise ValueError("group ports require a canonical selection")
+    graph = _branch_scope(schedule.record(), selection.path)
+    values = graph["values"]
+
+    def describe(indices, storage):
+        return [{**values[index], "storage": storage} for index in indices]
+
+    return {
+        "borrowed_inputs": describe(selection.inputs, "host"),
+        "host_outputs": describe(selection.outputs, "host"),
+        "private_values": describe(selection.omitted, "device"),
+        "completion": "host_outputs_visible_at_call_return",
+    }
+
 def _block_graph(block, captures, dispatches, conditionals):
     operations = tuple(block.ops)
     if not operations or not isinstance(operations[-1], (func.ReturnOp, scf.YieldOp)):
