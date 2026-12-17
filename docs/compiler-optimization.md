@@ -114,6 +114,12 @@ ISA and LLVM. It returns the standard host graph and distinct device symbols
 via the OOT compiler contract. Grouping, automatic timing search and tile
 residency use the unconditional schedule.
 
+When a target cannot implement the raw signed product, native host compilation
+can use the same ownership proof and lower the original contraction into the
+separate output buffer. The host rewrite retains its arithmetic and the
+loop's typed backedge. If ownership cannot be proven, stock host lowering
+receives the original recurrence unchanged.
+
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 
 ## Relationship to other scheduling systems

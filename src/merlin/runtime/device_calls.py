@@ -58,25 +58,35 @@ def _alloc(typ):
     return memref.AllocOp([], [], _dense_buffer(typ), alignment=builtin.IntegerAttr(HOST_TEMPORARY_ALIGNMENT, 64))
 
 
-def _borrow(value):
+def borrow_tensor(value):
+    """Use the input's dense tensor storage without writing through it."""
     return bufferization.ToBufferOp.build(operands=[value], result_types=[_dense_buffer(value.type)],
                                           properties={"read_only": builtin.UnitAttr()})
 
 
 def _bind_recurrence(module, entry, operation, symbol, arguments, recurrence):
     """Retain SCF SSA while bufferizing the carried destination in place."""
+    def lower_product(packed, raw):
+        rhs = borrow_tensor(arguments[1])
+        declaration, call = _declare_call(module, symbol, [packed.results[0], rhs.results[0], raw.results[0]])
+        module.body.block.add_op(declaration)
+        return [rhs, call]
+
+    materialize_recurrence(entry, operation, arguments[0], recurrence, lower_product)
+
+
+def materialize_recurrence(entry, operation, staged, recurrence, lower_product):
+    """Materialize a checked carry using a disjoint input and raw product buffer."""
     loop, port, staging, branch = recurrence.loop, recurrence.port, recurrence.staging, recurrence.branch
-    staged, invariant = arguments
     carry = loop.body.block.args[port + 1]
     carry_type = carry.type
-    seed = _borrow(loop.iter_args[port])
+    seed = borrow_tensor(loop.iter_args[port])
     state, packed, raw = (_alloc(t) for t in (carry_type, staged.type, operation.results[0].type))
-    rhs = _borrow(invariant)
-    declaration, call = _declare_call(module, symbol, [packed.results[0], rhs.results[0], raw.results[0]])
+    product = lower_product(packed, raw)
     bound = loop
     while bound.parent is not entry.body.block:
         bound = bound.parent_op()
-    Rewriter.insert_op([seed, state, packed, raw, rhs, memref.CopyOp(seed, state)], InsertPoint.before(bound))
+    Rewriter.insert_op([seed, state, packed, raw, memref.CopyOp(seed, state)], InsertPoint.before(bound))
     buffer = Rewriter.replace_value_with_new_type(carry, state.results[0].type)
     loop_values = list(loop.operands)
     loop_values[3 + port] = state.results[0]
@@ -104,8 +114,7 @@ def _bind_recurrence(module, entry, operation, symbol, arguments, recurrence):
     use.operation.operands = edge
     if branch is not None:
         Rewriter.replace_value_with_new_type(branch.results[use.index], buffer.type)
-    module.body.block.add_op(declaration)
-    Rewriter.replace_op(operation, [call, view, copy], [None])
+    Rewriter.replace_op(operation, [*product, view, copy], [None])
     Rewriter.erase_op(staging)
     Rewriter.erase_op(staged_init)
 
@@ -118,7 +127,7 @@ def _declare_call(module, symbol, parameters):
 
 
 def _native_call(module, symbol, arguments, result_types):
-    inputs = [_borrow(value) for value in arguments]
+    inputs = [borrow_tensor(value) for value in arguments]
     outputs = [_alloc(typ) for typ in result_types]
     views = [bufferization.ToTensorOp(output, restrict=True, writable=True) for output in outputs]
     parameters = [op.results[0] for op in (*inputs, *outputs)]

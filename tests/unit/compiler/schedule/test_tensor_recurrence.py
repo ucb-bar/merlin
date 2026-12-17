@@ -13,6 +13,7 @@ from merlin.compiler.schedule import program
 from merlin.contracts import load_design
 from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository.dispatch_checks import requirements, verify_program
+from merlin.runtime.host_recurrence import lower_tensor_recurrences
 from merlin.verification.reference import evaluate
 
 GEMMINI = load_design(Path(__file__).resolve().parents[4] / "examples/designs/gemmini/spec")
@@ -68,6 +69,15 @@ LOOP = """module {
 }"""
 
 
+def direct_loop(text):
+    """Use the same tensor and scalar updates in every iteration."""
+    start, _, tail = text.partition("      %parity =")
+    _, _, tail = tail.partition("        %staging =")
+    body, _, tail = tail.partition("        scf.yield %updated, %dot")
+    _, _, end = tail.partition("      scf.yield %next_calls, %next_state : i32, tensor<16x16xi32>")
+    return start + "        %staging =" + body + "      scf.yield %updated, %dot : i32, tensor<16x16xi32>" + end
+
+
 def inputs():
     rng = np.random.default_rng(552)
     rhs = rng.integers(-3, 4, (16, 16), dtype=np.int8)
@@ -75,11 +85,12 @@ def inputs():
     return rhs, seed
 
 
-def expected(rhs, seed, count):
+def expected(rhs, seed, count, *, direct=False):
     carry = seed.copy()
-    for iv in range(0, count, 2):
+    iterations = range(0, count, 1 if direct else 2)
+    for iv in iterations:
         carry = (carry + iv).astype(np.int8).astype(np.int32) @ rhs.astype(np.int32)
-    return carry, seed, np.array([(count + 1) // 2], dtype=np.int32)
+    return carry, seed, np.array([len(iterations)], dtype=np.int32)
 
 
 def compile_source(text=LOOP, plan=PLAN):
@@ -137,3 +148,26 @@ def test_tensor_recurrence_refuses_escaping_or_aliased_destinations(old, new):
 
 def test_tensor_recurrence_is_separate_from_scalar_opt_in():
     assert compile_source(plan={"schema": "merlin.plan", "placement": {"loops": True}}).placement["dispatches"] == 0
+
+
+@pytest.mark.parametrize("source", [LOOP, direct_loop(LOOP)], ids=["conditional", "direct"])
+def test_host_recurrence_preserves_the_contraction_without_an_accelerator_call(source):
+    module = ir.parse(source)
+    entry = ir.entry_function(module)
+    original = entry.function_type
+    original_dot = next(op for op in module.walk() if ir.integer_contraction(op)).body.block
+    assert lower_tensor_recurrences(module, entry_symbol="forward") == 1
+    module.verify()
+    assert lower_tensor_recurrences(module, entry_symbol="forward") == 0
+    assert entry.function_type == original
+    assert not any(op.name == "func.call" for op in module.walk())
+    generic = [op for op in module.walk() if op.name == "linalg.generic"]
+    assert ir.same_typed_graph(generic[-1].body.block, original_dot)
+    copies = [op for op in module.walk() if isinstance(op, bufferization.MaterializeInDestinationOp)]
+    copy, = copies
+    assert generic[-1].is_before_in_block(copy)
+
+    unsafe = ir.parse(source.replace("ins(%carry : tensor<16x16xi32>)", "ins(%initial : tensor<16x16xi32>)"))
+    source = ir.print_generic(unsafe)
+    assert lower_tensor_recurrences(unsafe, entry_symbol="forward") == 0
+    assert ir.print_generic(unsafe) == source

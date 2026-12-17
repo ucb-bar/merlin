@@ -141,14 +141,16 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     """Compile standard MLIR, with the bare-pointer buffer ABI when count is given."""
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
     from merlin.compiler.ir.certificates import ir_text
+    from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
     module = parse_stage(source.read_text(), timeout=timeout)
+    recurrences = lower_tensor_recurrences(module, entry_symbol=entry) if count is not None else 0
     widened = widen_strict_exp(module)
     blocked = sum(block_host_contractions(func, lanes=profile.contraction_lanes)
                   for func in module.ops if isinstance(func, FuncOp) and len(func.body.blocks) == 1)
-    if widened or blocked:
+    if widened or blocked or recurrences:
         module.verify()
-        rewritten = directory / ("host-rewritten.mlir" if blocked else "widened-math.mlir")
+        rewritten = directory / ("host-rewritten.mlir" if blocked or recurrences else "widened-math.mlir")
         if rewritten == source:
             rewritten = directory / "host-math.mlir"
         rewritten.write_text(ir_text(module))
@@ -169,6 +171,8 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
         record["llvm_opt_pipeline"] = "default<O2>"
     if profile.contraction_lanes > 1:
         record["contraction_lanes"] = profile.contraction_lanes
+    if recurrences:
+        record["owned_tensor_recurrences"] = recurrences
     if artifact.is_relative_to(directory):
         record["artifact"] = artifact.relative_to(directory).as_posix()
     (directory / "compile.json").write_text(json.dumps(record, indent=2) + "\n")

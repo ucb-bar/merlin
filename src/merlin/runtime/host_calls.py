@@ -50,10 +50,12 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     from merlin.runtime.artifact import llvm_tool
     from merlin.runtime.host_math import widen_strict_exp
     from merlin.runtime.host_phase import place_host_temporaries
+    from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
     function = ir.entry_function(module)
     if any(not isinstance(arg.type, builtin.TensorType) for arg in function.args):
         raise ValueError("native host assembly requires a tensor-only input ABI")
+    lower_tensor_recurrences(module, entry_symbol=function.sym_name.data)
     block_host_contractions(function, lanes=contraction_lanes)
     readonly = builtin.BoolAttr.from_bool(False)
     function.arg_attrs = builtin.ArrayAttr([
