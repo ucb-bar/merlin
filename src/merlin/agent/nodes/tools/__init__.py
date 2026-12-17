@@ -22,9 +22,22 @@ from pathlib import Path
 from merlin.agent.codex.tools import McpServer, Toolset, skill_name
 from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
-from merlin.common import cache, cpu_pool
+from merlin.common import cache, cpu_pool, paths
 
 BROKER_SERVER = "merlin"
+# Codex can start the stdio server with a reduced parent environment. Preserve
+# the selected build and simulator paths for broker-side compilation.
+_RUNTIME_TOOL_ENV = (
+    "RISCV",
+    "MERLIN_EXT_CHIPYARD",
+    "MERLIN_EXT_SPIKE_TIMING",
+    "MERLIN_MLIR_INSTALL",
+    "MERLIN_CLANG_INSTALL",
+    "MERLIN_MLIR_OPT",
+    "MERLIN_MLIR_TRANSLATE",
+    "MERLIN_CLANG",
+    "LLVM_BIN",
+)
 _NOT_TOOLS = {"base", "broker", "jobs"}
 
 
@@ -109,6 +122,8 @@ class BrokerLaunch:
         env = {**cache.env(), "PYTHONPATH": str(src), **cpu.env(
             cpu_pool.AGENT if self.prioritize_checks else cpu_pool.CHECK,
         )}
+        if any(tool.name in {"oot", "development", "lower", "schedule"} for tool in tools):
+            env.update({name: value for name in _RUNTIME_TOOL_ENV if (value := paths.env(name))})
         if self.design is not None:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         if self.author_lowering:

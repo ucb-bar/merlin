@@ -62,6 +62,20 @@ def test_toolset_puts_broker_tools_behind_one_mcp_server(tmp_path):
         toolset(tools, None)
 
 
+def test_compiler_broker_pins_runtime_tools_without_forwarding_unrelated_environment(tmp_path, monkeypatch):
+    launch = BrokerLaunch(tmp_path, (), tmp_path / "broker.jsonl")
+    monkeypatch.setenv("MERLIN_EXT_CHIPYARD", str(tmp_path / "chipyard"))
+    monkeypatch.setenv("MERLIN_EXT_SPIKE_TIMING", str(tmp_path / "spike"))
+    monkeypatch.setenv("MERLIN_MLIR_INSTALL", str(tmp_path / "llvm"))
+    monkeypatch.setenv("EXAMPLE_PRIVATE_ENV", "ignored")
+    server = launch.server((TOOLS["development"],))
+    for name in ("MERLIN_EXT_CHIPYARD", "MERLIN_EXT_SPIKE_TIMING", "MERLIN_MLIR_INSTALL"):
+        assert server.codex_table()["env"][name] == os.environ[name]
+    assert "EXAMPLE_PRIVATE_ENV" not in server.env
+    catalog = launch.server((TOOLS["transformations"],))
+    assert "MERLIN_EXT_CHIPYARD" not in catalog.env
+
+
 def _broker(tmp_path, *names, log="broker.jsonl"):
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
