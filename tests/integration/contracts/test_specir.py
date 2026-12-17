@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from copy import deepcopy
 
 import pytest
 
@@ -66,6 +67,48 @@ def test_generate_from_authored_catalog(target, tmp_path):
     catalog = json.loads((out / "dialect/isa/machine.json").read_text())
     assert catalog["design_sha256"] == native.sha256
     assert catalog["instructions"] == native.isa["instructions"]
+
+
+def test_mx_authored_scalar_vpu_profile(tmp_path):
+    from merlin.common.digest import sha256_file
+    from merlin.compiler.interface import InterfaceError
+    from merlin.compiler.interface.elementwise import witness
+    from merlin.contracts import load_design
+    from merlin.contracts.authored import load_for_generation
+    from merlin.contracts.cli import main
+
+    specir = os.environ.get("SPECIR_SOURCE")
+    profile = os.environ.get("MX_VPU_PROFILE")
+    if not specir or not profile:
+        pytest.skip("set SPECIR_SOURCE and MX_VPU_PROFILE for the authored MX compiler profile")
+    profile = Path(profile)
+    spec = ROOT / "examples/designs/mx_gemmini/spec"
+    base = load_for_generation(spec, specir)
+    selected = load_for_generation(spec, specir, mx_vpu_profile=profile)
+    assert "elementwise_mappings" not in load_design(spec).software
+    assert "elementwise_mappings" not in base.software
+    assert selected.software["mappings"] == base.software["mappings"]
+    assert selected.isa["instructions"] == base.isa["instructions"]
+    mapping = selected.software["elementwise_mappings"]["vpu_scalar"]
+    assert mapping["instruction"]["opcodes"] == {"add": 3, "multiply": 4}
+    assert mapping["columns"] == 8
+    assert mapping["max_rows"] == 8192
+    for rows in (mapping["max_rows"] - 1, mapping["max_rows"]):
+        witness(selected, "vpu_scalar", "multiply", rows)
+    with pytest.raises(InterfaceError, match="shape or numerical limits"):
+        witness(selected, "vpu_scalar", "multiply", mapping["max_rows"] + 1)
+    assert selected.source_hashes["vpu-profile.json"] == sha256_file(profile)
+    out = tmp_path / "contract"
+    assert main(["export", str(spec), "--specir-source", specir, "--mx-vpu-profile", str(profile),
+                 "--out", str(out)]) == 0
+    assert load_design(out).sha256 == selected.sha256
+
+    altered = deepcopy(json.loads(profile.read_text()))
+    altered["resources"]["scratchpad_banks"] //= 2
+    changed = tmp_path / "changed-profile.json"
+    changed.write_text(json.dumps(altered))
+    with pytest.raises(ValueError, match="disagree on storage"):
+        load_for_generation(spec, specir, mx_vpu_profile=changed)
 
 
 def test_mx_catalog_and_software_preserve_native_projection_packets(tmp_path):

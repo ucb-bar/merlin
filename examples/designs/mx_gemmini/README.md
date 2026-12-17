@@ -2,6 +2,27 @@
 
 The authored [MX-Gemmini ISA](spec/isa.py) uses SpecIR's `InstructionCatalog` and the mixed-precision layouts in [isa_encoding.py](spec/isa_encoding.py). Merlin uses the [portable compiler views](../../../docs/design-format.md) in `spec/public/`. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
+### Select the Rocket scalar VPU profile
+
+```sh
+merlin design export examples/designs/mx_gemmini/spec \
+  --specir-source "$SPECIR_SOURCE" --mx-vpu-profile "$MX_VPU_PROFILE" \
+  --out out/mx-vpu-design
+python -m mx_gemmini_support.prep_oot --design out/mx-vpu-design \
+  --vpu-profile "$MX_VPU_PROFILE" --resident-vpu --out out/mx-vpu-compiler
+```
+
+The optional view binds strict BF16 immediate add and multiply. The rounding
+comes from [nums.py](spec/nums.py), and [sw.py](spec/sw.py) uses the selector
+order in [isa_encoding.py](spec/isa_encoding.py). The current Rocket backend
+uses eight lanes per row and two disjoint DMA-aligned scratchpad spans, with a
+fence at completion. The loader checks the selected profile's VPU and storage
+geometry. The row limit comes from the encoded row count, source and result
+address widths, bank size, and the two physical spans. Profile and authored
+source digests are recorded next to the portable output. This adds scalar
+capability to the existing compiler views. Packed-operation availability and
+timing qualification remain profile-specific backend checks.
+
 The selected catalog shares all 27 Gemmini mnemonics and their RoCC word selectors. Some shared commands have MX-specific register payloads, including the operand-format fields in `CONFIG.execute`. The 15 additional selectors cover scale memory, codebooks, mixed-K loop controls, queue status, BF16 vector execution, and scratchpad requantization. The authored ISA lists each command by family and the encoding file defines its bit layout.
 
 ```sh

@@ -13,6 +13,8 @@
       "src/main/scala/gemmini/MxScaleFmt.scala",
       "src/main/scala/gemmini/ScaleFactorMem.scala",
       "src/main/scala/gemmini/Scratchpad.scala",
+      "src/main/scala/gemmini/vpu/Vpu.scala",
+      "src/main/scala/gemmini/vpu/VpuMath.scala",
       "src/main/scala/gemmini/QuantLut.scala"
     ],
     "submodules": {
@@ -209,17 +211,17 @@
     },
     {
       "path": "spec/nums.py",
-      "sha256": "5062a3ec7e7ac45ab2d986a408cca13d425eed6da2c8fc88b9d3f674f485396e",
+      "sha256": "66c74134c37b523453b530f30d08119d0f898fc3a3364f1781563824c9246bcc",
       "source_path": "examples/designs/mx_gemmini/spec/nums.py",
       "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
-      "adaptation": "Current SpecIR DSL and class layout. Product floor and saturation checked against the selected MxGen and libgemmini paths."
+      "adaptation": "Current SpecIR DSL and class layout. Product floor and saturation checked against MxGen and libgemmini. Scalar BF16 rounding from gemmini/vpu/VpuMath.scala."
     },
     {
       "path": "spec/sw.py",
-      "sha256": "5c12c71806e0ff16d54939471b4cae7c21e7cac65e2f85a1f0bababd81c49e4b",
+      "sha256": "7b21ff44696019bc8e8c6df1d1767f0158eaa652890bc94baa69b49d69ec96b6",
       "source_path": "examples/designs/mx_gemmini/spec/sw.py",
       "source_sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
-      "adaptation": "Current SpecIR DSL and class layout."
+      "adaptation": "Current SpecIR DSL and class layout. Scalar VPU binding uses the authored selector order and two disjoint scratchpad buffers."
     }
   ],
   "notices": [

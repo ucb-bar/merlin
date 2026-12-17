@@ -6,7 +6,7 @@ from lib.protocols.rocc import command
 from spec.dsl.intent.isa import InstructionSet
 from spec.dsl.intent.workloads import Matmul, TensorInput, TensorOperation
 
-from .isa_encoding import FULL_PRECISION, VectorRowLength
+from .isa_encoding import FULL_PRECISION, VPU_OPS, VectorRowLength
 from .config import MxGemminiConfig
 from .nums import SCALE_BLOCK, ProjectionFormat
 
@@ -150,6 +150,21 @@ class MxGemminiSoftware:
     def for_profile(cls, config, projection, catalog, application):
         return cls(NativeProjection(config, projection, catalog),
                    DecoderSchedule.derive(application.selected_decoder, config, projection))
+
+
+def scalar_vpu_binding():
+    """Bind one BF16 immediate operation per VPU_EXEC, with two live DMA buffers."""
+    return {
+        "command": "VPU_EXEC",
+        "payload": "vpu_exec",
+        "register": "rs2",
+        "selector": "op",
+        "immediate": "immediate",
+        "row_count": ("rs1", "rows"),
+        "addresses": ("src1", "dst"),
+        "opcodes": {"add": VPU_OPS.index("adds"), "multiply": VPU_OPS.index("muls")},
+        "live_buffers": 2,
+    }
 
 
 # endregion

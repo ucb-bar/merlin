@@ -58,8 +58,10 @@ def _load_gemmini(root):
     return _from_record(record, {key: hashlib.sha256(value).hexdigest() for key, value in sources.items()})
 
 
-def load_for_generation(directory, specir_source=None):
+def load_for_generation(directory, specir_source=None, *, mx_vpu_profile=None):
     """Load Gemmini or portable views directly. An explicit source enables SpecIR."""
+    if mx_vpu_profile is not None and (specir_source is None or bundled_gemmini(directory)):
+        raise ValueError("an MX VPU profile requires the authored MX design and an explicit SpecIR source")
     if specir_source is None or bundled_gemmini(directory):
         return load_design(directory)
     source = Path(specir_source).resolve()
@@ -69,7 +71,8 @@ def load_for_generation(directory, specir_source=None):
     pythonpath = os.pathsep.join(map(str, (Path(__file__).resolve().parents[2], source / "src", source)))
     process = subprocess.run(
         [sys.executable, "-B", "-P", "-c",
-         "from merlin.contracts.authored import main; main()", str(root)], cwd=source,
+         "from merlin.contracts.authored import main; main()", str(root),
+         *([str(Path(mx_vpu_profile).resolve())] if mx_vpu_profile is not None else [])], cwd=source,
         env={**os.environ, "PYTHONPATH": pythonpath}, capture_output=True, text=True, check=False,
     )
     if process.returncode:
@@ -125,7 +128,7 @@ def instruction_records(catalog):
     return json.loads(json.dumps(rows)), omitted
 
 
-def _export_record(root):
+def _export_record(root, mx_vpu_profile=None):
     # The worker imports only explicitly selected authored files. A flat public
     # snapshot passed to the ordinary reader never reaches this entry point.
     public = load_design(root / "public")
@@ -137,6 +140,8 @@ def _export_record(root):
     target = public.name
     if target not in ("atlas", "mx_gemmini"):
         raise ValueError(f"{target}: no Merlin binding for this authored design")
+    if mx_vpu_profile is not None and target != "mx_gemmini":
+        raise ValueError("an MX VPU profile requires the authored MX design")
     binding = importlib.import_module(f"merlin.contracts.specir.{target}")
     source = SimpleNamespace(**{
         name: importlib.import_module(f"{package.__name__}.{name}")
@@ -155,6 +160,10 @@ def _export_record(root):
     if bind_isa := getattr(binding, "bind_isa", None):
         bind_isa(authored, previous)
     record["isa"]["instructions"] = authored
+    if mx_vpu_profile is not None:
+        profile = mx_vpu_profile.read_bytes()
+        binding.bind_scalar_vpu(record, source, json.loads(profile))
+        hashes["vpu-profile.json"] = hashlib.sha256(profile).hexdigest()
     design = _from_record(record, hashes)
     if any(hashlib.sha256(path.read_bytes()).hexdigest() != hashes[name] for name, path in files.items()):
         raise ValueError("authored sources changed during export")
@@ -225,7 +234,7 @@ def matrix_case(application, kernel, name, *, operand, result, generate_inputs=F
 
 def main():
     try:
-        print(json.dumps(_export_record(Path(sys.argv[1])), allow_nan=False))
+        print(json.dumps(_export_record(Path(sys.argv[1]), *(Path(arg) for arg in sys.argv[2:])), allow_nan=False))
     except (OSError, ImportError, ValueError, TypeError) as exc:
         sys.exit(f"SpecIR export: {exc}")
 

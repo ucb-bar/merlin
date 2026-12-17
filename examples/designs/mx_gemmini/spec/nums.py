@@ -141,6 +141,14 @@ def quantize_lane(value: BF16, scale: E8M0, format_code: FormatSelector,
 # endregion
 
 # MX BF16 vector variants from SpecIR 6b3ad220.
+
+# VpuMath.scala implements ADDS as a*1+b and MULS as a*b with HardFloat
+# rounding once to BF16. These are strict operations, including subnormals.
+SCALAR_VPU_ARITHMETIC = {
+    "format": BF16,
+    "rounding": "nearest_even",
+    "operations": ("add", "multiply"),
+}
 RCP_TABLE = tuple(round(65536 / (1 + i / 128)) for i in range(128))
 lut_square_root = sqrt_q16(round(65536 * sqrt(1 + i / 128)) for i in range(128))
 
