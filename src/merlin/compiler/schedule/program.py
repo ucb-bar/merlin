@@ -165,10 +165,21 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
         raise ValueError("a dispatch group cannot overlap a separately requested residency edge")
     if any(not step["outputs"] for step in members):
         raise ValueError("each grouped dispatch must produce a tensor result")
-    produced = {value for step in members for value in step["outputs"]}
-    selected_set = set(selected)
-    if any(not produced.intersection(step["inputs"]) for step in members[1:]):
+    producers = {value: index for index, step in enumerate(members) for value in step["outputs"]}
+    adjacent = [set() for _ in members]
+    for consumer, step in enumerate(members):
+        for value in step["inputs"]:
+            if (producer := producers.get(value)) is not None:
+                adjacent[producer].add(consumer)
+                adjacent[consumer].add(producer)
+    reachable, pending = {0}, [0]
+    while pending:
+        new = adjacent[pending.pop()] - reachable
+        reachable.update(new)
+        pending.extend(new)
+    if len(reachable) != len(members):
         raise ValueError("a dispatch group must follow connected SSA dependencies")
+    selected_set = set(selected)
     private, exported = [], []
     for step in members:
         for value in step["outputs"]:
@@ -178,7 +189,7 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
                 private.append(value)
             else:
                 exported.append(value)
-    inputs = tuple(value for step in members for value in step["inputs"] if value not in produced)
+    inputs = tuple(value for step in members for value in step["inputs"] if value not in producers)
     return DispatchGroup(indices, unit, inputs, tuple(exported), tuple(private), path)
 
 

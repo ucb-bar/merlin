@@ -376,3 +376,50 @@ def test_placed_functions_cannot_escape_the_scheduled_entry_call(reference):
     with pytest.raises(ValueError, match="one direct entry-block call site"):
         connect(module, placed.contracts(), {0: "device"})
     assert ir.print_generic(module) == text
+
+
+def test_group_connects_parallel_multi_result_producers_at_their_common_consumer():
+    from merlin.compiler.dialects.schedule import DispatchOp, ProgramOp, ScheduleReturnOp
+
+    def build(consume_both):
+        codes = builtin.TensorType(builtin.i8, [4, 32])
+        scales = builtin.TensorType(builtin.i8, [4, 1])
+        result_type = builtin.TensorType(builtin.bf16, [4, 8])
+        block = Block(arg_types=[codes, codes])
+
+        def dispatch(site, operands, results):
+            result = DispatchOp.create(
+                operands=operands, result_types=results,
+                properties={
+                    "operation": builtin.IntegerAttr(site, builtin.i64),
+                    "callee": builtin.StringAttr(f"stage{site}"),
+                    "unit": builtin.StringAttr("accelerator"),
+                    "mapping": builtin.StringAttr("device"),
+                    "eligible_results": builtin.DenseArrayBase.from_list(builtin.i64, []),
+                    "bound_tile": builtin.BoolAttr.from_bool(False),
+                },
+            )
+            block.add_op(result)
+            return result
+
+        first = dispatch(0, [block.args[0]], [codes, scales])
+        second = dispatch(1, [block.args[1]], [codes, scales])
+        operands = [*first.results, *second.results] if consume_both else first.results
+        contraction = dispatch(2, operands, [result_type])
+        block.add_op(ScheduleReturnOp.create(operands=[contraction.results[0], first.results[1]]))
+        op = ProgramOp.create(
+            properties={"entry": builtin.StringAttr("forward"),
+                        "source_sha256": builtin.StringAttr("source"),
+                        "residency_requests": builtin.ArrayAttr([])},
+            regions=[Region(block)],
+        )
+        return program.ProgramSchedule(builtin.ModuleOp([op]))
+
+    schedule = build(True)
+    schedule.module.verify()
+    group = program.group(schedule, [0, 1, 2])
+    assert group.inputs == (0, 1)
+    assert group.outputs == (3, 6)  # Escaping first exponent, then contraction result.
+    assert group.omitted == (2, 4, 5)
+    with pytest.raises(ValueError, match="connected SSA"):
+        program.group(build(False), [0, 1, 2])
