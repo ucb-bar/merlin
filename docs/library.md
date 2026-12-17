@@ -83,4 +83,16 @@ at runtime. It describes which inputs to provide. An individual strategy
 retires storage, proves equivalence or selects a device command only after its
 own checks run on the actual program.
 
+For independent integer projections of the same RHS,
+`schedule_dense_shared_rhs_panels` checks storage for a full reduction
+over a bounded output-column panel. Its counted IR uses one verified body
+for all full panels and a separate tail. A target renderer such as
+`emit_c_function` preserves the loop, so increasing the number of panels
+increases the dynamic trip count while reusing the same emitted body.
+The panel path preserves the full tensor strides and raw accumulator
+outputs. It needs separate scaled-readout support to implement a fused
+narrowing. On refusal, Gemmini keeps its ordinary shared-RHS tile stream.
+
+[Panel schedule and checks](../lib/transformations/target/systolic/shared_operands/shared_rhs.py) · [Counted-loop renderer](../src/merlin/compiler/schedule/kernel_ir/codegen.py)
+
 [Scheduling notebook](../examples/tutorials/05-scheduling-dialect.ipynb) · [Transformation notebook](../examples/tutorials/06-transformations-lib.ipynb) · [Source provenance](library-sources.json)

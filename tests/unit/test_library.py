@@ -154,6 +154,10 @@ def test_strategy_catalog_reports_checked_family_entry_points_and_fallbacks(monk
         assert row["fallback"] == function.admission_fallback_route
         by_name[name] = row
     assert "consumer emits nothing on refusal" in by_name["schedule_dense_shared_rhs"]["fallback"]
+    panels = by_name["schedule_dense_shared_rhs_panels"]
+    assert "one verified loop body for all full panels" in panels["contract"]
+    assert "raw accumulator-width outputs" in panels["contract"]
+    assert "emits no segmented RHS schedule" in panels["fallback"]
     assert "original readout" in by_name["schedule_dense_ready_readout"]["fallback"]
     assert "materializer emits nothing on refusal" in by_name["materialize_grouped_rolling_window"]["fallback"]
     assert "issue/progress laws" in by_name["materialize_grouped_rolling_window"]["contract"]

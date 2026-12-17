@@ -601,16 +601,26 @@ def _lift_panel_body(body, lift):
     )
 
 
+@admission_point(
+    "merlin.compiler.target.systolic.shared_operands.shared_rhs.schedule_dense_shared_rhs_panels",
+    fallback_route="caller-selected original route; the consumer emits no segmented RHS schedule",
+    none_refuses="no full-K RHS panel or its checked counted emission fits the declared resources and budgets",
+)
 def schedule_dense_shared_rhs_panels(
     problems, resources, storages, adapter, *, encode_member, project_member, source_identity, name, dtypes,
     static_budget, external_buffers_disjoint, retention_law, panel_tile_limit, verification_timeout_ms=5000,
     epoch_admission=None, epoch_law=None,
 ):
-    """Emit checked, synchronous full-K RHS N panels on the original strided tensor ABI.
+    """Emit full-K shared RHS N panels with a counted loop and a separate tail.
 
-    This path preserves raw complete integer outputs, and reloads an independent
-    member's LHS in each panel. Each panel uses the incumbent shared-RHS proof.
-    The normal target encoder owns full strided load and store semantics.
+    Supply bounded integer products with the same RHS, disjoint strided ABI
+    buffers, declared storage, a retention law, and target encoder and
+    projection callbacks. This strategy preserves raw accumulator-width outputs.
+    Counted repetition uses one verified loop body for all full panels and one
+    body for a partial tail. The target renderer must preserve the counted loop.
+
+    The schedule restages each member's LHS in each panel. Completion is
+    synchronous unless an independently qualified epoch law is selected.
     """
     if (
         type(source_identity) is not str

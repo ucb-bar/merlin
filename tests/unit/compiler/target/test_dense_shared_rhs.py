@@ -9,7 +9,8 @@ from tests.assertions import raises
 from test_compact_dense import ADAPTER, encode, project
 
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
-from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, DenseMemoryView
+from merlin.compiler.target.common import library_sources
+from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, DenseMemoryView, _static_calls
 from merlin.compiler.target.systolic.dense.contracts import DenseIntegerReadout
 from merlin.compiler.target.systolic.panels.epochs import EPOCH_FLAGS, DensePanelEpochLaw
 from merlin.compiler.target.systolic.panels.construction import DRAIN
@@ -27,9 +28,10 @@ from merlin.compiler.schedule.kernel_ir.ir import Const, Loop, Ptr, as_expr, eva
 from merlin.compiler.target.systolic.planning import DenseProblem, DenseResources
 
 
-def fixture(tile=2, *, quantized=False):
+def fixture(tile=2, *, quantized=False, n=None):
+    n = 3 * tile + 1 if n is None else n
     problems = tuple(
-        DenseProblem(m, 2 * tile + 1, 3 * tile + 1, tile, tile, tile, 1, 1, 4) for m in (tile + 1, 2 * tile + 1)
+        DenseProblem(m, 2 * tile + 1, n, tile, tile, tile, 1, 1, 4) for m in (tile + 1, 2 * tile + 1)
     )
     kt, nt = problems[0].tiles[1:]
     rhs = DenseMemoryView("rhs", "operand", tile, 16 * tile, kt * nt * tile)
@@ -256,7 +258,9 @@ def test_rhs_panel_plan_preserves_original_n_pitches_and_complete_tail(tile):
 
 
 @pytest.mark.parametrize("tile,panel_tile_limit", [(2, 2), (3, 1)])
-def test_rhs_panels_emit_strided_calls_with_exact_full_graph_output_cover(tile, panel_tile_limit):
+def test_rhs_panels_emit_strided_calls_with_exact_full_graph_output_cover(tile, panel_tile_limit, monkeypatch):
+    monkeypatch.setattr(library_sources, "_ADMISSIONS", {})
+    monkeypatch.setattr(library_sources, "_ADMISSION_STATE", {"dropped": 0, "exit_hook": True})
     model = fixture(tile)
     problems, resources, storages, adapter, law, encoder, projector, *_ = model
     first = problems[0]
@@ -281,6 +285,11 @@ def test_rhs_panels_emit_strided_calls_with_exact_full_graph_output_cover(tile, 
         problems, resources, storages, adapter, panel_tile_limit=panel_tile_limit,
         **(kwargs | {"static_budget": 1}),
     ) is None
+    event = schedule_dense_shared_rhs_panels.admission_api
+    admitted, refused = [row for row in library_sources.admission_records() if row["api"] == event]
+    assert admitted["admitted"] and admitted["fallback_route"] is None
+    assert not refused["admitted"]
+    assert refused["fallback_route"] == schedule_dense_shared_rhs_panels.admission_fallback_route
 
     def wrong_host_pitch(member, op):
         call = encoder(member, op)
@@ -295,6 +304,26 @@ def test_rhs_panels_emit_strided_calls_with_exact_full_graph_output_cover(tile, 
             problems, resources, storages, adapter, panel_tile_limit=panel_tile_limit,
             **(kwargs | {"encode_member": wrong_host_pitch}),
         )
+
+
+def test_rhs_panel_loop_grows_iterations_without_growing_static_calls():
+    results = []
+    for n in (7, 67):
+        problems, resources, storages, adapter, law, encoder, projector, *_ = fixture(n=n)
+        first = problems[0]
+        panel_rows = first.tiles[1] * first.tile_k
+        storages = tuple(replace(s, rhs=replace(s.rhs, capacity=panel_rows)) for s in storages)
+        result = schedule_dense_shared_rhs_panels(
+            problems, resources, storages, adapter, encode_member=encoder, project_member=projector,
+            source_identity="a" * 64, name="projection_group", dtypes=("i8", "i8", "i32"), static_budget=256,
+            external_buffers_disjoint=True, retention_law=law, panel_tile_limit=1,
+        )
+        assert result is not None
+        full, tail = result.realization["parts"]
+        assert full["iterations"] == n // first.tile_n
+        assert tail["columns"] == n % first.tile_n and tail["iterations"] == 1
+        results.append(sum(1 for _ in _static_calls(result.kernel.body)))
+    assert results[0] == results[1]
 
 
 def test_rhs_panel_epochs_reduce_drains_with_independent_qualified_ordering():
