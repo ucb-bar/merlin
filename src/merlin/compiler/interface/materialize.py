@@ -263,13 +263,15 @@ def _elementwise_dispatch(module, unit, region, sites, members, positions):
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
-            *, structured=False, module=None) -> list[Operation]:
+            *, structured=False, module=None, block=None) -> list[Operation]:
     """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
 
     ``placed`` holds (unit, region, site names), with region op indices into the function's
     top-level operations as they are now; ``kinds`` maps an argument index to its bundle kind.
     """
-    ops = list(function.body.block.ops)
+    entry = function.body.block
+    block = entry if block is None else block
+    ops = list(block.ops)
     position = {op: i for i, op in enumerate(ops)}
 
     def computation(region):
@@ -288,10 +290,10 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         for member in members:
             for result in member.results:
                 readers = [use.operation for use in result.uses]
-                outside = [r for r in readers if _top(r, function) not in inside]
+                outside = [r for r in readers if _top(r, block) not in inside]
                 if outside and all(result is not o for o in outputs):
                     raise OutlineError(f"{sites}: {member.name} is read outside its region")
-                if any(position[_top(r, function)] < last for r in outside):
+                if any(position[_top(r, block)] < last for r in outside):
                     raise OutlineError(f"{sites}: a result is read before the region's last operation")
         plans.append((unit, region, sites))
     dispatches = []
@@ -342,7 +344,8 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         for member in sorted(members, key=position.__getitem__, reverse=True):
             Rewriter.erase_op(member)
         dispatches.append(dispatch)
-    eliminate_dead(function)
+    if block is entry:
+        eliminate_dead(function)
     attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
     definitions = {}
     if module is not None:
@@ -364,8 +367,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     return dispatches
 
 
-def _top(op: Any, function: Any) -> Any:
-    block = function.body.block
+def _top(op: Any, block: Block) -> Any:
     while op.parent_block() is not block:
         op = op.parent_op()
     return op

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import prod
 
-from xdsl.dialects import builtin, func
+from xdsl.dialects import builtin, func, scf
 from xdsl.ir import Block, ParametrizedAttribute, Region
 from xdsl.utils.exceptions import VerifyException
 
@@ -57,7 +57,8 @@ class Dispatch:
     @property
     def requires_command_proof(self) -> bool:
         return self.is_elementwise or (not self.is_tile and bool(
-            self.schedule or self.retained_operand or any(product.scale is not None for product in self.projections())))
+            isinstance(self.call.parent_op(), scf.IfOp) or self.schedule or self.retained_operand
+            or any(product.scale is not None for product in self.projections())))
 
     def elementwise(self):
         from merlin.compiler.interface.elementwise import scalar
@@ -125,7 +126,7 @@ def _symbol_references(attribute):
 
 
 def dispatches(module):
-    """Resolve placed functions whose only use is a direct entry-block call."""
+    """Resolve unique placed calls in the entry and its structured conditionals."""
     entry = ir.entry_function(module)
     if len(entry.body.blocks) != 1:
         raise InterfaceError("placed MLIR requires a single entry block")
@@ -142,14 +143,24 @@ def dispatches(module):
                 name = ref.root_reference.data
                 if name not in definitions:
                     continue
-                if (op.parent is not block or not isinstance(op, func.CallOp)
+                if (not isinstance(op, func.CallOp) or not in_conditional_scope(op, block)
                         or attr is not op.callee or ref.nested_references or name in bound):
-                    raise InterfaceError("a placed computation requires one direct entry-block call site")
+                    raise InterfaceError("a placed computation requires one direct entry-block call site or scf.if branch")
                 calls.append(Dispatch(op, definitions[name]))
                 bound.add(name)
     if bound != definitions.keys():
-        raise InterfaceError("placed computations must have a call in the entry block")
+        raise InterfaceError("placed computations must have a call in the entry or an scf.if branch")
     return calls
+
+
+def in_conditional_scope(op, entry):
+    """Only single-execution structured branch edges can contain placed calls."""
+    while op.parent is not entry:
+        block = op.parent
+        if block is None or len(block.parent.blocks) != 1 or not isinstance(op.parent_op(), scf.IfOp):
+            return False
+        op = op.parent_op()
+    return True
 
 
 def adapt_tile_panel(module, design):
@@ -229,7 +240,7 @@ def verify(module, designs=None):
                 raise InterfaceError(f"invalid placed {key} indices")
         for index in attrs["resident_results"].get_values():
             result = dispatch.call.results[index]
-            if not result.uses or any(use.operation not in by_call
+            if not result.uses or any(use.operation not in by_call or use.operation.parent is not dispatch.call.parent
                                      or by_call[use.operation].attributes.get("unit") != attrs["unit"]
                                      for use in result.uses):
                 raise InterfaceError("resident result must have only consumers on the same unit")
@@ -248,8 +259,9 @@ def verify(module, designs=None):
         module.verify()
     except VerifyException as exc:
         raise InterfaceError("invalid standard MLIR in placed program") from exc
+    entry = ir.entry_function(module).body.block
     return {"dispatches": counts, "contractions": contractions,
-            "host_ops": len(tuple(ir.entry_function(module).body.block.ops)) - len(calls) - 1}
+            "host_ops": sum(op not in by_call for op in entry.ops) - 1}
 
 
 def _verify_dispatch(dispatch, design):

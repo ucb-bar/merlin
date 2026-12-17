@@ -894,17 +894,17 @@ def _scf_for(op, env, *, index_of=None) -> list[Any]:
     return carried
 
 
-def _region(block, env) -> list[Any]:
+def _region(block, env, evaluate=None) -> list[Any]:
     """Run a region's ops over scalars/tensors; returns what its terminator yields."""
     for op in block.ops:
         if op.name in ("scf.yield", "linalg.yield", "tensor.yield"):
             return [env[id(o)] for o in op.operands]
-        for result, value in zip(op.results, evaluate_op(op, env), strict=True):
+        for result, value in zip(op.results, (evaluate or evaluate_op)(op, env), strict=True):
             env[id(result)] = value
     return []
 
 
-def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
+def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any]:
     """Every result of one top-level (or region) operation, from the values in ``env`` by ``id``."""
     name = op.name
     if name == "builtin.unregistered" and op.op_name.data == QUANTIZE:
@@ -950,7 +950,7 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
         taken = op.regions[0] if bool(env[id(op.operands[0])]) else op.regions[1]
         if not taken.blocks:
             return []
-        return _region(taken.blocks[0], ChainMap({}, env))
+        return _region(taken.blocks[0], ChainMap({}, env), evaluate_branch)
     if name == "tensor.splat":
         element = _elem(op.results[0].type)
         value = env[id(op.operands[0])]
@@ -1108,6 +1108,7 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
              observe: Callable[[Any, int, list[Any]], None] | None = None,
              substitute: Callable[[Any, int, list[Any], Mapping[int, Any]], list[Any] | None] | None = None,
              evaluate_bound: Callable[[Any, Mapping[int, Any]], list[Any] | None] | None = None,
+             observe_placed: Callable[[Any], None] | None = None,
              ) -> list[np.ndarray]:
     """Every result of the module's single function with a body, on ``arguments``.
 
@@ -1117,6 +1118,7 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     A value is released after its last reader, so intermediates do not accumulate.
     ``evaluate_bound`` can supply the semantics of a top-level operation bound to
     an explicit numerical contract. Returning ``None`` uses the standard interpreter.
+    ``observe_placed`` receives each reached placed call in execution order.
     """
     from merlin.common.placed_ir import PLACEMENT
 
@@ -1125,26 +1127,34 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     if len(entries) != 1:
         raise ReferenceError(f"expected one entry function with a body, found {len(entries)}")
     placed = {op.sym_name.data: op for op in functions if PLACEMENT in op.attributes}
-    return _evaluate_block(entries[0].body.block, arguments, observe, substitute, evaluate_bound, placed)
+    return _evaluate_block(entries[0].body.block, arguments, observe, substitute, evaluate_bound, placed, observe_placed)
 
 
-def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, placed):
+def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, placed, observe_placed=None):
     if len(arguments) != len(block.args):
         raise ReferenceError(f"the function takes {len(block.args)} arguments, {len(arguments)} were given")
     env: dict[int, Any] = {id(arg): value for arg, value in zip(block.args, arguments, strict=True)}
     released: dict[int, list[int]] = {}
     for key, index in last_uses(block).items():
         released.setdefault(index, []).append(key)
+
+    def run(op, local):
+        target = placed.get(op.callee.root_reference.data) if op.name == "func.call" else None
+        if target is not None and observe_placed is not None:
+            observe_placed(op)
+        values = evaluate_bound(op, local) if evaluate_bound is not None else None
+        if values is None and target is not None:
+            args = [local[id(value)] for value in op.operands]
+            values = _evaluate_block(target.body.block, args, observe, None, evaluate_bound, {})
+        if values is None:
+            values = evaluate_op(op, local, evaluate_branch=run if placed else None)
+        return values
+
     for index, op in enumerate(block.ops):
         if op.name == "func.return":
             return [np.asarray(env[id(o)]) for o in op.operands]
         try:
-            values = evaluate_bound(op, env) if evaluate_bound is not None else None
-            if values is None and op.name == "func.call" and (target := placed.get(op.callee.root_reference.data)):
-                args = [env[id(value)] for value in op.operands]
-                values = _evaluate_block(target.body.block, args, observe, None, evaluate_bound, {})
-            if values is None:
-                values = evaluate_op(op, env)
+            values = run(op, env)
         except ReferenceError as error:
             region = op.attributes.get("prov.region_id")
             raise ReferenceError(f"op {index} ({op.name}, {getattr(region, 'data', None)}): {error}") from error

@@ -32,7 +32,7 @@ from merlin.compiler.frontend import ir
 HOST = "host"
 PREFERENCES = ("largest", "smallest")
 TRIAL_PRIORITIES = ("round_robin", "device_first")
-PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "bound_tiles"}
+PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "bound_tiles", "conditional"}
 
 
 class PlacementError(ValueError):
@@ -110,6 +110,8 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError(f"prefer must be one of {PREFERENCES}")
     if type(plan.get("shared_operands", False)) is not bool:
         raise PlacementError("shared_operands is true or false")
+    if type(plan.get("conditional", False)) is not bool:
+        raise PlacementError("conditional is true or false")
     if not isinstance(plan.get("sites", {}), dict):
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
     bound_tiles = plan.get("bound_tiles", "device")
@@ -117,6 +119,8 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError("bound_tiles must be device or host")
     auto = plan.get("automatic")
     if auto is not None:
+        if plan.get("conditional", False):
+            raise PlacementError("conditional placement does not yet support automatic timing search")
         if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "covers", "cost_models", "priority",
                                                      "tile_reuse", "unmatched", "fusion", "residency"}:
             raise PlacementError("automatic accepts limit, selections, covers, cost_models, priority, tile_reuse, "

@@ -239,6 +239,17 @@ def test_runtime_command_evidence_refuses_reordered_and_repeated_symbols():
             _bind_invocations(calls, ["a", "b"])
 
 
+def test_runtime_command_evidence_monitors_untaken_calls():
+    from merlin.oot.grading.dispatch_trace import _bind_invocations
+
+    taken, other = ("a", [], []), ("b", [], [])
+    assert list(_bind_invocations([taken], ["a", "b"], expected=["a"])) == ["a"]
+    assert _bind_invocations([], ["a", "b"], expected=[]) == {}
+    for calls, expected in (([taken, other], ["a"]), ([other], []), ([], ["a"])):
+        with raises(ValueError, contains="order or multiplicity"):
+            _bind_invocations(calls, ["a", "b"], expected=expected)
+
+
 def test_functional_precheck_ignores_compute_outside_the_measured_call():
     from merlin.oot.grading.dispatch_trace import _executed_compute
 

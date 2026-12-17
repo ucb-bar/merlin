@@ -58,6 +58,33 @@ def test_opaque_or_nested_uses_keep_their_own_allocation(escape):
     assert _offsets(body) == (96, [0, 64])
 
 
+def test_conditional_allocations_pin_distinct_slots():
+    body = """
+      %condition = arith.constant true
+      scf.if %condition {
+        %a = memref.alloc() : memref<8xi32>
+        func.call @external(%a) : (memref<8xi32>) -> ()
+      } else {
+        %b = memref.alloc() : memref<8xi32>
+        func.call @external(%b) : (memref<8xi32>) -> ()
+      }
+    """
+    assert _offsets(body) == (96, [0, 64])
+
+
+def test_loop_allocations_still_require_an_iteration_lifetime_proof():
+    with pytest.raises(ValueError, match="static dense allocation"):
+        _offsets("""
+           %c0 = arith.constant 0 : index
+           %c2 = arith.constant 2 : index
+           %c1 = arith.constant 1 : index
+           scf.for %i = %c0 to %c2 step %c1 {
+             %a = memref.alloc() : memref<8xi32>
+             func.call @external(%a) : (memref<8xi32>) -> ()
+           }
+        """)
+
+
 def test_host_profile_requires_a_boolean_opt_in(tmp_path):
     runtime = tmp_path / "runtime"
     runtime.mkdir()

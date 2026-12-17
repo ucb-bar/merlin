@@ -199,7 +199,8 @@ def _accumulator_consumer(producer, block, *, bias):
         return None
     op = uses[0].operation
     if (
-        op.name != "linalg.generic"
+        op.parent is not block
+        or op.name != "linalg.generic"
         or len(op.inputs) != (2 if bias else 1)
         or len(op.results) != 1
         or len(op.outputs) != 1
@@ -321,6 +322,8 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                                                  "mapping": mapping, "code": code, "at": positions.get(at),
                                                  "operation": at.name,
                                                  "body": [o.name for o in at.body.block.ops] if at.name == "linalg.generic" else []})
+                                continue
+                            if any(consumer not in positions for consumer in consumers):
                                 continue
                             if relu is not None:
                                 if scale < 0:

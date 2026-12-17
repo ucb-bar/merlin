@@ -45,6 +45,7 @@ OPS = [
     "program",
     "host",
     "dispatch",
+    "if",
     "return",
 ]
 TYPES = ["handle", "plan", "policy"]
@@ -442,6 +443,26 @@ if HAS_XDSL:
         bound_tile = prop_def(BoolAttr)
 
     @irdl_op_definition
+    class ScheduleIfOp(IRDLOperation):
+        """Schedule the selected payload branch with explicit captures and ordered results."""
+
+        name = "schedule.if"
+        condition = operand_def(i1)
+        captures = var_operand_def()
+        outputs = var_result_def()
+        operation = prop_def(IntegerAttr)
+        true_region = region_def("single_block")
+        false_region = region_def("single_block")
+
+        def verify_(self) -> None:
+            for region in self.regions:
+                if tuple(region.block.arg_types) != tuple(value.type for value in self.captures):
+                    raise VerifyException("schedule branch arguments must match the captures")
+                tail = region.block.last_op
+                if not isinstance(tail, ScheduleReturnOp) or tuple(tail.operand_types) != tuple(self.result_types):
+                    raise VerifyException("schedule branch results must match in type and order")
+
+    @irdl_op_definition
     class ScheduleReturnOp(IRDLOperation):
         name = "schedule.return"
         values = var_operand_def()
@@ -464,6 +485,7 @@ if HAS_XDSL:
         ProgramOp,
         HostOp,
         DispatchOp,
+        ScheduleIfOp,
         ScheduleReturnOp,
     ]
     _ATTR_CLASSES = [

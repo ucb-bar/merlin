@@ -261,9 +261,13 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
             for report in (dispatch_receipt, program_receipt):
                 report.unlink(missing_ok=True)
             try:
-                needed = requirements(interface_text, dialects=interface_dialects)
                 host = path.read_text()
                 grouped = "dispatch_groups" in record
+                placement = {}
+                needed = requirements(interface_text, dialects=interface_dialects, placement=placement)
+                if (placement.get("conditional")
+                        and (grouped or "program_bindings" not in record or "artifact" in record)):
+                    raise ValueError("conditional placement requires canonical program bindings and the verified LLVM stage")
                 if grouped:
                     if "artifact" in record:
                         raise ValueError("grouped lowering must assemble the verified LLVM stage")

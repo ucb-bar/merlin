@@ -15,7 +15,7 @@ from merlin.runtime.device_calls import bind_dispatch, bind_group as bind_group_
 class PlacedProgram:
     """Read target-verified dispatches and bind the ones the backend lowers.
 
-    Indices always refer to the original entry block's dispatch sequence.
+    Indices always refer to the original entry's lexical dispatch sequence.
     Backend code owns routine emission and any ABI layout adapters.
     """
 

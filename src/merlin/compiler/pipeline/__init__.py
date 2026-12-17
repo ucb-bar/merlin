@@ -494,15 +494,25 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None)
+        conditional = []
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
 
             tiles = place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp_outlined(module, placement.units, tiles)
+            if plan["placement"].get("conditional"):
+                from merlin.compiler.placement.conditional import place_branches
+
+                conditional = place_branches(module, designs, plan["placement"], kinds, supports_region=supports_region)
         else:
+            if plan["placement"].get("conditional"):
+                raise PlanError("conditional placement requires standard outlined MLIR")
             tiles = materialize_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp(module, prepared.name, placement.units)
         placed = placement.record()
+        if conditional:
+            placed["conditional_dispatches"] = conditional
+            placed["dispatches"] += len(conditional)
         if tiles:
             from merlin.common.digest import sha256_text
             from merlin.compiler.placement.experiment import compare_residency

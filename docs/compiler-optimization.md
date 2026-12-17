@@ -45,10 +45,14 @@ An adjacent connected dispatch group can return an intermediate to the host
 while using the same value internally. Its ABI lists exported results in
 producer and result order. A result used exclusively within the group can
 remain local if the target lowering proves its storage and completion. A
-host operation between two dispatches closes the group. The current placement
-scope is the entry block. Host control flow retains its standard MLIR regions,
-and the schedule binds their captures and results. Device calls inside those
-regions require path-specific buffer and execution proofs.
+host operation between two dispatches closes the group. Set `placement.conditional`
+to `true` to consider contraction and elementwise mappings inside `scf.if`.
+`schedule.if` carries the original predicate, typed captures and ordered yields.
+The host compiler reserves separate static output storage and keeps each call in
+its owning branch. The command replay monitors every declared symbol and checks
+the path against the reference interpreter on the invocation's input. Loop bodies
+stay on the host. Grouping, automatic timing search and tile residency use the
+unconditional schedule.
 
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 

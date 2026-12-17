@@ -174,7 +174,7 @@ def _dispatch_rows(compiled, requirement, expected_groups):
     return rows
 
 
-def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, scope=None):
+def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, scope=None, load_io=None):
     from merlin.compiler.frontend import ir
     from merlin.compiler.schedule import program as program_schedule
     from merlin.oot.grading import dispatch_commands, dispatch_trace, rtlchecks
@@ -183,21 +183,42 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
     interface = compiled / "input.interface.mlir"
     source = interface.read_text()
     contracts = {}
-    requirements(source, contracts=contracts)
+    placement = {}
+    requirements(source, contracts=contracts, placement=placement)
     schedule_path = compiled / f"input.{program_schedule.FILENAME}"
     schedule = None
+    expected = None
+    if placement.get("conditional") and not schedule_path.is_file():
+        raise ValueError("conditional command proof requires the checked input schedule")
     if schedule_path.is_file():
-        schedule = program_schedule.read(schedule_path.read_text(), ir.parse(source)).record()
-        dispatches = [step for step in schedule["steps"] if "callee" in step]
+        placed = ir.parse(source)
+        schedule = program_schedule.read(schedule_path.read_text(), placed).record()
+        dispatches = list(program_schedule.dispatch_steps(schedule))
         if any(index >= len(dispatches) for index in contracts):
             raise ValueError("command proof is outside the checked program schedule")
+        if any("path" in step for step in dispatches):
+            from merlin.verification.reference import evaluate
+
+            if load_io is None:
+                raise ValueError("conditional command proof requires the same inputs as the linked invocation")
+            bindings = {dispatches[row["index"]]["callee"]: row["symbol"] for row in rows}
+            arguments, _ = load_io()
+            expected = []
+
+            def observe(call):
+                if (symbol := bindings.get(call.callee.root_reference.data)) is not None:
+                    expected.append(symbol)
+
+            evaluate(placed, arguments, observe_placed=observe)
     protocol = rtlchecks.protocol_for(spec.name, design)
     if scope is None:
-        calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout)
+        calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout, expected=expected)
     else:
-        calls = dispatch_trace.replay(outcome, scope, rows, tools, spec.name, design, timeout=timeout)
+        calls = dispatch_trace.replay(outcome, scope, rows, tools, spec.name, design, timeout=timeout, expected=expected)
     observed = []
     for row in rows:
+        if row["symbol"] not in calls:
+            continue  # The independently evaluated branch did not reach this monitored site.
         try:
             summary = dispatch_commands.verify(spec, protocol, row, contracts[row["index"]], *calls[row["symbol"]])
         except ValueError as exc:
@@ -209,7 +230,10 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
                 "calls": observed}
     if schedule is not None:
         evidence["program_schedule_sha256"] = schedule["sha256"]
-        evidence["observed_steps"] = [dispatches[row["index"]]["operation"] for row in observed]
+        evidence["observed_steps"] = [dispatches[row["index"]].get("path", dispatches[row["index"]]["operation"])
+                                      for row in observed]
+        if expected is not None:
+            evidence["expected_symbols"] = expected
     if scope is None:
         evidence["timing_sha256"] = sha256_file(outcome.profile["report"])
     else:
@@ -522,7 +546,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                             if witness:
                                 scope = primary.engine.bind(selected_tools, job)
                                 proof = _require_dispatch(result, compiled, rows, tools=selected_tools, spec=spec,
-                                                          design=design, timeout=timeout_s, scope=scope)
+                                                          design=design, timeout=timeout_s, scope=scope, load_io=load_io)
                                 measurement.write(compiled / "dispatch-functional.json", proof)
                         elif (precheck or witness) and name in required_dispatch:
                             from merlin.oot.grading.dispatch_trace import check_compute
@@ -558,7 +582,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     compiled = dest / "compile"
                     if proof is None:
                         proof = _require_dispatch(result, compiled, rows, tools=selected_tools, spec=spec,
-                                                  design=design, timeout=timeout_s)
+                                                  design=design, timeout=timeout_s, load_io=load_io)
                     else:
                         timing = Path(result.profile["report"])
                         timing_scope = measurement.counter_scope(json.loads(timing.read_text()))

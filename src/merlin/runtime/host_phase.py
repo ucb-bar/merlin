@@ -194,6 +194,8 @@ def outline_host(inputs, outputs, operations):
 
 def place_host_temporaries(function: FuncOp, *, reuse=False) -> int:
     """Replace fixed allocations in a bufferized phase with a caller-owned temporary arena."""
+    from merlin.compiler.placement.outlined import in_conditional_scope
+
     from .host_arena import allocate
 
     block = function.body.block
@@ -205,15 +207,25 @@ def place_host_temporaries(function: FuncOp, *, reuse=False) -> int:
         typ = op.memref.type
         required = op.alignment.value.data if op.alignment is not None else 1
         element = typ.element_type
-        if (op.parent is not block or op.operands or not isinstance(typ.layout, NoneAttr)
+        if (not in_conditional_scope(op, block) or op.operands or not isinstance(typ.layout, NoneAttr)
                 or not isinstance(typ.memory_space, NoneAttr) or any(n < 0 for n in typ.get_shape())
                 or not isinstance(element, CompileTimeFixedBitwidthType)
                 or required < 1 or alignment % required):
-            raise ValueError("host temporary requires a static dense entry-block allocation")
+            raise ValueError("host temporary requires a static dense allocation in the entry or an scf.if branch")
         allocations.append((op, max(1, prod(typ.get_shape()) * element.compile_time_size)))
     if not allocations:
         return 0
 
+    for op, _ in allocations:
+        if op.parent is block:
+            continue
+        ancestor = op.parent_op()
+        while ancestor.parent is not block:
+            ancestor = ancestor.parent_op()
+        # One allocation per lexical site lives for the whole invocation. The
+        # arena pins every slot whose address is used or forwarded in a region.
+        op.detach()
+        block.insert_op_before(op, ancestor)
     offsets, size = allocate(block, allocations, reuse=reuse)
     scratch = block.insert_arg(MemRefType(i8, (size,)), len(block.args))
     if function.arg_attrs is not None:

@@ -16,17 +16,19 @@ from merlin.compiler.interface.window import decode
 from merlin.compiler.placement import outlined
 
 
-def requirements(text, *, dialects=(), contracts=None):
-    """Index dispatches in entry-block order, including ordinary and bound dispatches."""
+def requirements(text, *, dialects=(), contracts=None, placement=None):
+    """Index dispatches in lexical order, including ordinary and bound dispatches."""
     module = ir.parse(text, dialects=dialects)
     placed = {}
+    entry = ir.entry_function(module).body.block
     if outlined.UNITS in module.attributes:
         outlined.verify(module)
         placed = {row.call: row for row in outlined.dispatches(module)}
+        if placement is not None:
+            placement["conditional"] = any(call.parent is not entry for call in placed)
         dispatches = list(placed)
     else:
-        dispatches = [op for op in ir.entry_function(module).body.block.ops
-                      if op_name(op) in (DISPATCH, "merlin_iface.tile")]
+        dispatches = [op for op in entry.ops if op_name(op) in (DISPATCH, "merlin_iface.tile")]
         if dispatches:
             verify_interface(module)
     found = {}
@@ -41,7 +43,7 @@ def requirements(text, *, dialects=(), contracts=None):
         if definition is not None and not definition.requires_command_proof:
             continue
         if definition is not None and definition.is_elementwise:
-            inputs = [(value.type, None, value.index if isinstance(value, BlockArgument) else None)
+            inputs = [(value.type, None, value.index if isinstance(value, BlockArgument) and value.block is entry else None)
                       for value in dispatch.operands]
             outputs = [(value.type, None, None) for value in dispatch.results]
             found[index] = (inputs, outputs, None, False, False)
@@ -58,7 +60,7 @@ def requirements(text, *, dialects=(), contracts=None):
         scaled_window = standard and schedule is not None and len(dispatch.operands) == 3
         scaled = (scaled_window or any(product.scale is not None for product in products)
                   or any("scale" in op.attributes for op in commits))
-        if not (schedule or scaled or retained):
+        if definition is None and not (schedule or scaled or retained):
             continue
         conv = None
         if schedule:
@@ -81,7 +83,7 @@ def requirements(text, *, dialects=(), contracts=None):
         layouts = (None,) * len(operands)
         if conv:
             layouts = (conv.image_permutation, conv.weight_permutation, *layouts[2:])
-        inputs = [(value.type, axes, value.index if isinstance(value, BlockArgument) else None)
+        inputs = [(value.type, axes, value.index if isinstance(value, BlockArgument) and value.block is entry else None)
                   for value, axes in zip(operands, layouts, strict=True)]
         result_axes = (1, 0) if conv and conv.transpose_output else None
         outputs = [(value.type, result_axes, None) for value in dispatch.results]
@@ -136,7 +138,7 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
         if device_sha256 is None:
             raise ValueError("a parsed device module needs its source digest")
     definitions = {op.sym_name.data: op for op in device.ops if isinstance(op, llvm.FuncOp) and op.body.blocks}
-    calls = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)]
+    calls = [op for op in entry.walk() if isinstance(op, func.CallOp)]
     selected = set(evidence.values())
     if [op.callee.root_reference.data for op in calls if op.callee.root_reference.data in selected] != [
         evidence[str(index)] for index in needed

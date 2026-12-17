@@ -2,20 +2,23 @@
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 from xdsl.dialects import builtin, func, scf
 from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface.tiles import tile_program
-from merlin.compiler.pipeline import lower, write
+from merlin.compiler.pipeline import lower, lower_prepared, write
 from merlin.compiler.schedule import program
 from merlin.contracts import load_design
 from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository.dispatch_checks import verify_program
 from merlin.oot.repository.forms import placed_program
 from merlin.runtime.device_calls import connect
+from merlin.verification.reference import evaluate
 
 ROOT = Path(__file__).resolve().parents[4]
 GEMMINI = load_design(ROOT / "examples/designs/gemmini/spec")
@@ -127,6 +130,102 @@ def test_host_control_flow_is_opaque_and_retains_region_captures():
     assert host == {"inputs": [0, 1, 2], "outputs": [3], "operations": [0]}
     assert schedule.record()["returns"] == [3]
     assert program.read(schedule.text, ir.parse(ir.print_generic(placed))).sha256 == schedule.sha256
+
+
+def test_conditional_device_call_binds_branch_captures_and_results():
+    module = ir.parse(placed_program("dispatch_shared_scale", 4, 5, 4, design=GEMMINI))
+    entry = ir.entry_function(module)
+    block = entry.body.block
+    call, _ = block.ops
+    result_types = tuple(call.result_types)
+    condition = block.insert_arg(builtin.i1, len(block.args))
+    entry.update_function_type()
+    taken = Block([call.clone()])
+    taken.add_op(scf.YieldOp(*taken.first_op.results))
+    fallback = next(
+        op for op in module.ops if isinstance(op, func.FuncOp) and op.sym_name == call.callee.root_reference)
+    mapper = dict(zip(fallback.body.block.args, call.arguments, strict=True))
+    alternate = Block(op.clone(mapper) for op in tuple(fallback.body.block.ops)[:-1])
+    alternate.add_op(scf.YieldOp(*(mapper[value] for value in fallback.body.block.last_op.operands)))
+    conditional = scf.IfOp(condition, result_types, Region(taken), Region(alternate))
+    Rewriter.replace_op(call, conditional)
+
+    source = ir.print_generic(module)
+    placed = PlacedProgram(source, GEMMINI)
+    step, = placed.schedule.record()["steps"]
+    device, = program.dispatch_steps(placed.schedule.record())
+    assert device["path"] == [0, 0, 0]
+    assert step["inputs"][0] == len(block.args) - 1
+    assert len(step["branches"][0]["returns"]) == len(result_types) == 2
+    assert not tuple(program.dispatch_steps(step["branches"][1]))
+    assert program.read(placed.schedule.text, module).sha256 == placed.schedule.sha256
+
+    args = [np.ones(value.type.get_shape(), dtype=np.int8) for value in block.args[:-1]]
+    observed = []
+    outputs = evaluate(module, [*args, np.array(True)], observe_placed=observed.append)
+    assert len(observed) == 1
+    observed.clear()
+    alternate_outputs = evaluate(module, [*args, np.array(False)], observe_placed=observed.append)
+    assert not observed
+    for left, right in zip(outputs, alternate_outputs, strict=True):
+        np.testing.assert_array_equal(left, right)
+
+    canonical = ir.parse(source)
+    connect(canonical, placed.contracts(), {0: "device"}, program_schedule=placed.schedule.record())
+    placed.bind(0, "device")
+    host_text, _ = placed.host_graph()
+    assert ir.print_generic(canonical) == host_text
+    assert verify_program(source, host_text, {"0": "device"}, device_symbols={"device"})["bindings"] == [
+        {"index": 0, "symbol": "device"}]
+    host_branch = next(op for op in canonical.walk() if isinstance(op, scf.IfOp))
+    yield_op = host_branch.true_region.block.last_op
+    yield_op.operands = tuple(reversed(yield_op.operands))
+    with pytest.raises(ValueError, match="SSA ports"):
+        verify_program(source, ir.print_generic(canonical), {"0": "device"}, device_symbols={"device"})
+
+
+def test_conditional_placement_uses_ordinary_lowering_and_supports_host_fallback():
+    text = """module {
+      func.func @forward(%take: i1, %left: tensor<2x3xi8>, %right: tensor<3x4xi8>,
+                         %otherwise: tensor<2x4xi32>) -> tensor<2x4xi32> {
+        %r = scf.if %take -> (tensor<2x4xi32>) {
+          %empty = tensor.empty() : tensor<2x4xi32>
+          %zero = arith.constant 0 : i32
+          %init = linalg.fill ins(%zero : i32) outs(%empty : tensor<2x4xi32>) -> tensor<2x4xi32>
+          %dot = linalg.generic {
+              indexing_maps = [affine_map<(m,n,k) -> (m,k)>, affine_map<(m,n,k) -> (k,n)>,
+                               affine_map<(m,n,k) -> (m,n)>], iterator_types = ["parallel", "parallel", "reduction"]
+            } ins(%left, %right : tensor<2x3xi8>, tensor<3x4xi8>) outs(%init : tensor<2x4xi32>) {
+          ^bb0(%a: i8, %b: i8, %acc: i32):
+            %aa = arith.extsi %a : i8 to i32
+            %bb = arith.extsi %b : i8 to i32
+            %p = arith.muli %aa, %bb : i32
+            %s = arith.addi %p, %acc : i32
+            linalg.yield %s : i32
+          } -> tensor<2x4xi32>
+          scf.yield %dot : tensor<2x4xi32>
+        } else {
+          scf.yield %otherwise : tensor<2x4xi32>
+        }
+        return %r : tensor<2x4xi32>
+      }
+    }"""
+    source = FrontendProgram.from_prepared_ir("forward", text)
+    plan = {"schema": "merlin.plan", "placement": {"conditional": True}}
+    lowered = lower_prepared(source, [GEMMINI], plan)
+    assert lowered.placement["dispatches"] == 1
+    assert lowered.placement["conditional_dispatches"][0]["unit"] == GEMMINI.name
+    placed = ir.parse(lowered.text)
+    assert len(tuple(program.dispatch_steps(program.build(placed).record()))) == 1
+
+    fallback = lower_prepared(source, [GEMMINI], plan, supports_region=lambda row: False)
+    assert fallback.placement["dispatches"] == 0
+    args = [np.ones((2, 3), dtype=np.int8), np.ones((3, 4), dtype=np.int8), np.zeros((2, 4), dtype=np.int32)]
+    for take in (True, False):
+        (actual,) = evaluate(placed, [np.array(take), *args])
+        (host,) = evaluate(ir.parse(fallback.text), [np.array(take), *args])
+        np.testing.assert_array_equal(actual, 3 if take else 0)
+        np.testing.assert_array_equal(actual, host)
 
 
 @pytest.mark.parametrize("reference", ["nested call", "function value"])

@@ -3,7 +3,7 @@
 from hashlib import sha256
 from io import StringIO
 
-from xdsl.dialects import bufferization, builtin, func, memref, tensor
+from xdsl.dialects import bufferization, builtin, func, memref, scf, tensor
 from xdsl.dialects.linalg.ops import TransposeOp
 from xdsl.printer import Printer
 from xdsl.rewriter import InsertPoint, Rewriter
@@ -14,8 +14,10 @@ HOST_TEMPORARY_ALIGNMENT = 64
 
 def replace_with_call(module, entry, operation, symbol, *, arguments=None, result_types=None, restore=None):
     """Replace a tensor operation with a bare-pointer output-parameter call."""
-    if operation.parent is not entry.body.block:
-        raise ValueError("native device calls require a top-level operation")
+    from merlin.compiler.placement.outlined import in_conditional_scope
+
+    if not in_conditional_scope(operation, entry.body.block):
+        raise ValueError("native device calls require an entry operation or an scf.if branch")
     arguments = operation.operands if arguments is None else arguments
     expected = [value.type for value in operation.results]
     result_types = expected if result_types is None else result_types
@@ -23,6 +25,15 @@ def replace_with_call(module, entry, operation, symbol, *, arguments=None, resul
     adapters, results = ([], values) if restore is None else restore(values)
     if [value.type for value in results] != expected:
         raise ValueError("native call results must preserve the operation's logical types")
+    if operation.parent is not entry.body.block:
+        # Each call site has its own output slot. Hoist allocation only, so
+        # input reads, the call, and any tensor adapters remain conditional.
+        ancestor = operation.parent_op()
+        while ancestor.parent is not entry.body.block:
+            ancestor = ancestor.parent_op()
+        allocs = [op for op in ops if isinstance(op, memref.AllocOp)]
+        Rewriter.insert_op(allocs, InsertPoint.before(ancestor))
+        ops = [op for op in ops if op not in allocs]
     module.body.block.add_op(declaration)
     Rewriter.replace_op(operation, [*ops, *adapters], results)
 
@@ -102,21 +113,31 @@ def bind_group(module, entry, calls, symbol):
 
 
 def _scheduled_calls(module, entry, calls, schedule):
+    from merlin.compiler.schedule.program import dispatch_steps
+
     source = StringIO()
     Printer(stream=source, print_generic_format=True).print_op(module)
     if (schedule.get("schema") != "merlin.program_schedule.v1"
             or schedule.get("source_sha256") != sha256(source.getvalue().encode()).hexdigest()
             or schedule.get("entry") != entry.sym_name.data):
         raise ValueError("program schedule describes a different host payload")
-    operations = tuple(entry.body.block.ops)
     scheduled = []
-    for step in schedule["steps"]:
-        if "callee" not in step:
-            continue
-        index = step.get("operation")
-        if type(index) is not int or not 0 <= index < len(operations):
-            raise ValueError("scheduled device call index is outside the host entry")
-        call = operations[index]
+    for step in dispatch_steps(schedule):
+        block = entry.body.block
+        path = step.get("path", [step.get("operation")])
+        if (not path or len(path) % 2 != 1 or any(type(index) is not int or index < 0 for index in path)
+                or path[-1] != step.get("operation")):
+            raise ValueError("invalid scheduled device call path")
+        for index, branch in zip(path[:-1:2], path[1::2], strict=True):
+            operations = tuple(block.ops)
+            if (index >= len(operations) or not isinstance(conditional := operations[index], scf.IfOp)
+                    or branch >= len(conditional.regions) or not conditional.regions[branch].blocks):
+                raise ValueError("scheduled device call path is outside a host branch")
+            block = conditional.regions[branch].block
+        operations = tuple(block.ops)
+        if path[-1] >= len(operations):
+            raise ValueError("scheduled device call index is outside its host block")
+        call = operations[path[-1]]
         if (step.get("completion") != "host" or not isinstance(call, func.CallOp)
                 or step["callee"] != call.callee.root_reference.data):
             raise ValueError("scheduled call does not match the host-materialized ABI")
@@ -127,7 +148,7 @@ def _scheduled_calls(module, entry, calls, schedule):
 
 
 def connect(module, contracts, symbols, *, program_schedule=None):
-    """Build host calls in entry order from compiler-provided device symbols."""
+    """Build host calls in lexical order from compiler-provided device symbols."""
     from merlin.compiler.frontend import ir
     from merlin.compiler.placement import outlined
 
@@ -141,7 +162,7 @@ def connect(module, contracts, symbols, *, program_schedule=None):
     bindings = {}
     for call, row in zip(calls, contracts, strict=True):
         if call.callee.root_reference.data != row["function"]:
-            raise ValueError("placed dispatch descriptors disagree with entry order")
+            raise ValueError("placed dispatch descriptors disagree with lexical order")
         bind_dispatch(module, entry, call, symbols[row["index"]], contract=row)
         if row["command_proof"]:
             bindings[str(row["index"])] = symbols[row["index"]]

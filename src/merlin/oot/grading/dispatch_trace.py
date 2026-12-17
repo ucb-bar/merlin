@@ -65,7 +65,7 @@ def _calls(lines, begin, end, entries, arities):
     raise ValueError("the measured counter window did not complete in the functional replay")
 
 
-def capture(outcome, rows, tools, target, design, *, timeout):
+def capture(outcome, rows, tools, target, design, *, timeout, expected=None):
     """Replay a completed timing window with the pinned functional accelerator."""
     timing = json.loads(Path(outcome.profile["report"]).read_text())
     scope = measurement.counter_scope(timing)
@@ -73,10 +73,10 @@ def capture(outcome, rows, tools, target, design, *, timeout):
             or not timing.get("execution_completed") or timing.get("estimated_cycles") != outcome.cycles
             or timing.get("functional_status") != "PASS"):
         raise ValueError("command replay requires a complete, digest-bound timing window")
-    return replay(outcome, scope, rows, tools, target, design, timeout=timeout)
+    return replay(outcome, scope, rows, tools, target, design, timeout=timeout, expected=expected)
 
 
-def replay(outcome, scope, rows, tools, target, design, *, timeout, choice=None, isa=None):
+def replay(outcome, scope, rows, tools, target, design, *, timeout, choice=None, isa=None, expected=None):
     """Execute the numerical harness and trace the digest-bound counter window."""
     elf = Path(outcome.elf).resolve(strict=True)
     if sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256:
@@ -95,12 +95,14 @@ def replay(outcome, scope, rows, tools, target, design, *, timeout, choice=None,
     calls = _run_trace(outcome, scope, tools, target, design, timeout,
                        lambda lines: _calls(lines, scope["begin_pc"], scope["end_pc"], entries, names),
                        choice=choice, isa=isa)
-    return _bind_invocations(calls, names)
+    return _bind_invocations(calls, names, expected=expected)
 
 
-def _bind_invocations(calls, ordered_symbols):
-    """A complete replay executes each selected call once, in checked order."""
-    if tuple(name for name, _, _ in calls) != tuple(ordered_symbols):
+def _bind_invocations(calls, ordered_symbols, *, expected=None):
+    """Check the input's path against every monitored symbol."""
+    expected = tuple(ordered_symbols) if expected is None else tuple(expected)
+    if (len(set(expected)) != len(expected) or any(name not in ordered_symbols for name in expected)
+            or tuple(name for name, _, _ in calls) != expected):
         raise ValueError("executed device calls differ from the checked dispatch order or multiplicity")
     return {name: (arguments, events) for name, arguments, events in calls}
 

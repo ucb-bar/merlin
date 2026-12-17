@@ -1,6 +1,6 @@
 """Schedule the standard MLIR host/device graph at its placed boundary.
 
-Host regions are opaque, execute in program order and preserve their effects.
+Host regions execute in program order and preserve their effects.
 A device call completes with all its results in host storage. The schedule
 only records residency eligibility until an OOT backend can prove realization.
 """
@@ -8,12 +8,12 @@ only records residency eligibility until an OOT backend can prove realization.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from xdsl.dialects import builtin, func
+from xdsl.dialects import builtin, func, scf
 from xdsl.ir import Block, Region
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.digest import sha256_text
-from merlin.compiler.dialects.schedule import DispatchOp, HostOp, ProgramOp, ScheduleReturnOp, get_dialect
+from merlin.compiler.dialects.schedule import DispatchOp, HostOp, ProgramOp, ScheduleIfOp, ScheduleReturnOp, get_dialect
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
 from merlin.runtime.graph import assemble_regions
@@ -36,11 +36,29 @@ class ProgramSchedule:
     @property
     def dispatch_symbols(self) -> tuple[str, ...]:
         program = self.module.body.block.first_op
-        return tuple(op.callee.data for op in program.body.block.ops if isinstance(op, DispatchOp))
+        return tuple(op.callee.data for op in program.walk() if isinstance(op, DispatchOp))
 
     def record(self) -> dict:
         program = self.module.body.block.first_op
-        body = program.body.block
+        graph, tiles = self._graph_record(program.body.block, ())
+        requests = [
+            {key: value.value.data if isinstance(value, builtin.IntegerAttr) else value.data
+             for key, value in request.data.items()}
+            for request in program.residency_requests
+        ]
+        for request in requests:
+            producer, consumer = (graph["steps"][tiles[request[port]]] for port in ("producer", "consumer"))
+            value = producer["outputs"][0] if request["kind"] == "retain_rounded_partial" else producer["inputs"][1]
+            request.update(
+                producer_operation=producer["operation"], consumer_operation=consumer["operation"],
+                value=value, fallback="host",
+            )
+        return {"schema": "merlin.program_schedule.v1", "entry": program.entry.data,
+                "residency_requests": requests, "source_sha256": program.source_sha256.data, "sha256": self.sha256,
+                **graph}
+
+    @staticmethod
+    def _graph_record(body, path):
         indices = {value: index for index, value in enumerate(body.args)}
         steps, tiles = [], []
         lifetimes = [{"value": index, "type": str(value.type), "producer": None, "consumers": [], "return_ports": []}
@@ -57,8 +75,14 @@ class ProgramSchedule:
                 placement = {"operation": step.operation.value.data, "callee": step.callee.data,
                              "unit": step.unit.data, "mapping": step.mapping.data,
                              "eligible_results": list(step.eligible_results.get_values()), "completion": "host"}
+                if path:
+                    placement["path"] = [*path, step.operation.value.data]
                 if step.bound_tile.value.data:
                     tiles.append(len(steps))
+            elif isinstance(step, ScheduleIfOp):
+                operation = step.operation.value.data
+                placement = {"operation": operation, "branches": [ProgramSchedule._graph_record(
+                    branch.block, (*path, operation, index))[0] for index, branch in enumerate(step.regions)]}
             else:
                 placement = {"operations": list(step.operations.get_values())}
             steps.append({"inputs": reads, "outputs": writes, **placement})
@@ -68,21 +92,16 @@ class ProgramSchedule:
         returns = [indices[value] for value in body.last_op.operands]
         for port, value in enumerate(returns):
             lifetimes[value]["return_ports"].append(port)
-        requests = [
-            {key: value.value.data if isinstance(value, builtin.IntegerAttr) else value.data
-             for key, value in request.data.items()}
-            for request in program.residency_requests
-        ]
-        for request in requests:
-            producer, consumer = (steps[tiles[request[port]]] for port in ("producer", "consumer"))
-            value = producer["outputs"][0] if request["kind"] == "retain_rounded_partial" else producer["inputs"][1]
-            request.update(
-                producer_operation=producer["operation"], consumer_operation=consumer["operation"],
-                value=value, fallback="host",
-            )
-        return {"schema": "merlin.program_schedule.v1", "entry": program.entry.data,
-                "residency_requests": requests, "source_sha256": program.source_sha256.data, "sha256": self.sha256,
-                "input_count": len(body.args), "steps": steps, "returns": returns, "values": lifetimes}
+        return {"input_count": len(body.args), "steps": steps, "returns": returns, "values": lifetimes}, tiles
+
+
+def dispatch_steps(graph):
+    """Enumerate lexical dispatch sites; execution chooses one branch dynamically."""
+    for step in graph["steps"]:
+        if "callee" in step:
+            yield step
+        for branch in step.get("branches", ()):
+            yield from dispatch_steps(branch)
 
 
 @dataclass(frozen=True)
@@ -106,6 +125,8 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
         raise ValueError("a dispatch group requires consecutive dispatch indices")
     plan = schedule.record()
     steps = plan["steps"]
+    if any("branches" in step for step in steps):
+        raise ValueError("dispatch grouping requires an unconditional program schedule")
     dispatches = [i for i, step in enumerate(steps) if "callee" in step]
     if indices[0] < 0 or indices[-1] >= len(dispatches):
         raise ValueError("dispatch group index is outside the program")
@@ -139,21 +160,20 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
     return DispatchGroup(indices, unit, inputs, tuple(exported), tuple(private))
 
 
-def _entry_graph(block, dispatches):
+def _block_graph(block, captures, dispatches, conditionals):
     operations = tuple(block.ops)
-    if not operations or not isinstance(operations[-1], func.ReturnOp):
-        raise ValueError("program schedule requires a standard entry return")
-    values = [*block.args, *(value for op in operations[:-1] for value in op.results)]
+    if not operations or not isinstance(operations[-1], (func.ReturnOp, scf.YieldOp)):
+        raise ValueError("program schedule requires a standard return or yield")
+    values = [*captures, *(value for op in operations[:-1] for value in op.results)]
     slots = {value: i for i, value in enumerate(values)}
     commands = []
     for index, op in enumerate(operations[:-1]):
-        # Host regions retain control flow. Its captures, but not its internal
-        # induction variables or intermediate SSA, belong to the entry graph.
-        reads = [slots[value] for nested in op.walk() for value in nested.operands if value in slots]
+        reads = [slots[value] for nested in op.walk() for value in nested.operands
+                 if value in slots and value not in op.results]
         commands.append({"key": index, "reads": reads, "writes": [slots[value] for value in op.results],
-                         "target": "device" if op in dispatches else "host"})
-    returns = tuple(slots[value] for value in operations[-1].arguments)
-    return operations, values, slots, returns, assemble_regions(commands, returns, inputs=range(len(block.args)))
+                         "target": "device" if op in dispatches else "host", "intrinsic": op in conditionals})
+    returns = tuple(slots[value] for value in operations[-1].operands)
+    return operations, values, slots, returns, assemble_regions(commands, returns, inputs=range(len(captures)))
 
 
 def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
@@ -165,8 +185,33 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
         raise ValueError("program schedule requires a single entry block")
     block = entry.body.block
     dispatches = {row.call: row for row in outlined.dispatches(placed)}
-    operations, values, slots, returns, regions = _entry_graph(block, dispatches)
-    body = Block(arg_types=block.arg_types)
+    conditionals = set()
+    for call in dispatches:
+        parent = call.parent_op()
+        while isinstance(parent, scf.IfOp):
+            conditionals.add(parent)
+            parent = parent.parent_op()
+    requests = placed.attributes.get(outlined.REUSE, builtin.ArrayAttr([]))
+    if conditionals and requests:
+        raise ValueError("residency requests require an unconditional program schedule")
+    body = _schedule_block(block, block.args, dispatches, conditionals)
+    program = ProgramOp.create(
+        properties={"entry": entry.sym_name,
+                    "source_sha256": builtin.StringAttr(sha256_text(ir.print_generic(placed))),
+                    "residency_requests": requests},
+        regions=[Region(body)],
+    )
+    result = builtin.ModuleOp([program])
+    result.verify()
+    return ProgramSchedule(result)
+
+
+def _schedule_block(block, captures, dispatches, conditionals):
+    body = Block(arg_types=[value.type for value in captures])
+    if block is None:
+        body.add_op(ScheduleReturnOp.create())
+        return body
+    operations, values, slots, returns, regions = _block_graph(block, captures, dispatches, conditionals)
     scheduled = dict(enumerate(body.args))
     for row in regions:
         keys = row["operations"]
@@ -187,6 +232,21 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
                             "eligible_results": dispatch.attributes["resident_results"],
                             "bound_tile": builtin.BoolAttr.from_bool(dispatch.is_tile)},
             )
+        elif len(keys) == 1 and (conditional := operations[keys[0]]) in conditionals:
+            condition = conditional.operands[0]
+            inputs = [values[slot] for slot in row["inputs"] if values[slot] is not condition]
+            # Include the condition as a capture too if its SSA value is read
+            # inside the branch independently of controlling the branch.
+            if any(condition in nested.operands for region in conditional.regions for nested in region.walk()):
+                inputs.insert(0, condition)
+            writes = [slots[value] for value in conditional.results]
+            step = ScheduleIfOp.create(
+                operands=[scheduled[slots[value]] for value in (condition, *inputs)],
+                result_types=[values[slot].type for slot in writes],
+                properties={"operation": builtin.IntegerAttr(keys[0], builtin.i64)},
+                regions=[Region(_schedule_block(region.blocks.first, inputs, dispatches, conditionals))
+                         for region in conditional.regions],
+            )
         else:
             reads, writes = row["inputs"], row["outputs"]
             step = HostOp.create(
@@ -197,15 +257,7 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
         body.add_op(step)
         scheduled.update(zip(writes, step.results, strict=True))
     body.add_op(ScheduleReturnOp.create(operands=[scheduled[slot] for slot in returns]))
-    program = ProgramOp.create(
-        properties={"entry": entry.sym_name,
-                    "source_sha256": builtin.StringAttr(sha256_text(ir.print_generic(placed))),
-                    "residency_requests": placed.attributes.get(outlined.REUSE, builtin.ArrayAttr([]))},
-        regions=[Region(body)],
-    )
-    result = builtin.ModuleOp([program])
-    result.verify()
-    return ProgramSchedule(result)
+    return body
 
 
 def read(text: str, placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
