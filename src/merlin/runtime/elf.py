@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from shutil import copy2
 
+from merlin.common import cache
 from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
 from merlin.oot.engines import Job, Outcome, select
 
@@ -24,13 +25,19 @@ def replay_elf(elf, target, engines, out, *, sha256=None, design=None, tools=Non
         raise ValueError("ELF hash differs from the expected artifact")
     choices = [select(target, engine=name, tools=tools, design=design) for name in names]
     out.mkdir(parents=True, exist_ok=False)
+    stored = cache.store(elf) if elf.stat().st_size >= cache.LINK_MIN else None
+    if stored is not None and stored.name != digest:
+        raise ValueError("ELF bytes changed while preparing the replay")
     results = []
     for choice in choices:
         engine = choice.engine
         destination = out / engine.name
         destination.mkdir()
         executable = destination / elf.name
-        copy2(elf, executable)
+        if stored is None:
+            copy2(elf, executable)
+        else:
+            cache.link(stored, executable)
         if sha256_file(executable) != digest:
             raise ValueError("ELF bytes changed while preparing the replay")
         outcome = Outcome(elf.stem, "", {}, False)
