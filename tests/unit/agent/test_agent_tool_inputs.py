@@ -328,6 +328,14 @@ def test_doctor_checks_inputs_per_arm_with_one_probe_per_tool(tmp_path, monkeypa
         [], 0, "".join(f"READABLE {p}\n" for p in paths), ""))  # fmt: skip
     leaked = doctor._sandbox_hides_inputs(config, ())
     assert leaked.status == "fail" and str(hidden / "facts") in leaked.detail
+    def masked_parent(deny, code, *paths):
+        rows = [f"{'FileNotFoundError' if Path(p).is_relative_to(hidden) else 'PermissionError'} {p}\n" for p in paths]
+        return subprocess.CompletedProcess([], 0, "".join(rows), "")
+
+    monkeypatch.setattr(doctor, "_in_sandbox", masked_parent)
+    assert doctor._sandbox_hides_inputs(config, (hidden,)).status == "ok"
+    absent = doctor._sandbox_hides_inputs(config, ())
+    assert absent.status == "fail" and f"FileNotFoundError: {hidden / 'facts'}" in absent.detail
 
 
 def test_doctor_reports_a_missing_binding_clearly(tmp_path, monkeypatch):

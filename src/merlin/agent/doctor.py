@@ -285,11 +285,19 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     proc = _in_sandbox(deny, _READ, *paths)
     results = dict(reversed(line.split(" ", 1)) for line in proc.stdout.splitlines() if " " in line)
     leaked = [p for p in paths if results.get(p) == "READABLE"]
-    unclear = [p for p in paths if results.get(p) not in ("READABLE", "PermissionError")]
-    if leaked or unclear:
-        detail = f"readable: {', '.join(leaked)}" if leaked else (proc.stderr or proc.stdout).strip()[-300:]
+    # A sandbox can replace a hidden parent with an empty mount. A child that
+    # exists outside the sandbox is then reported missing by the read probe.
+    unclear = [p for p in paths if results.get(p) not in ("READABLE", "PermissionError")
+               and not (results.get(p) == "FileNotFoundError" and Path(p).exists()
+                        and any(parent in Path(p).parents for parent in deny))]
+    if leaked:
+        return Check(name, "fail", f"readable: {', '.join(leaked)}")
+    if unclear:
+        detail = "\n".join(f"{results.get(path, 'no result')}: {path}" for path in unclear)
+        if proc.stderr.strip():
+            detail += "\n" + proc.stderr.strip()[-300:]
         return Check(name, "fail", detail)
-    return Check(name, "ok", f"{len(paths)} paths: Permission denied inside the sandbox")
+    return Check(name, "ok", f"{len(paths)} paths inaccessible inside the sandbox")
 
 
 def _tool_inputs(config, experiments) -> list[Check]:
