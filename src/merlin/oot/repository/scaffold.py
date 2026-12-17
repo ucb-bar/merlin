@@ -645,10 +645,14 @@ def main() -> int:
             source = args.input.read_text()
             host = module.host_graph(source, text) if with_context is None else with_context(source, text, context)
             if isinstance(host, tuple):
-                host, bindings, *program_bindings = host
+                host, bindings, *optional = host
+                if len(optional) > 2:
+                    raise ValueError("host graph hook returned too many binding fields")
                 record["dispatch_lowerings"] = bindings
-                if program_bindings:
-                    record["program_bindings"], = program_bindings
+                if optional:
+                    record["program_bindings"] = optional[0]
+                if len(optional) == 2:
+                    record["dispatch_groups"] = optional[1]
             (args.out / graph).write_text(host)
             record["host_graph"] = graph
         finalize = getattr(module, "finalize", None)

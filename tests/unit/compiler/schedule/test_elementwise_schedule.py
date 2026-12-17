@@ -355,3 +355,71 @@ def test_elementwise_mapping_rejects_unknown_isa_meanings(spec, field, value):
     edited = row | {"instruction": row["instruction"] | {field: value}}
     with pytest.raises(ValueError, match="selector or immediate disagrees"):
         replace(spec, software=spec.software | {"elementwise_mappings": {"vpu_scalar": edited}})
+
+
+def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
+    from dataclasses import asdict
+    import json
+
+    from merlin.contracts.io import write_design
+    from merlin.oot.repository import composition, driver, scaffold
+
+    path = write_design(spec, tmp_path / "spec")
+    repo = tmp_path / "compiler"
+    scaffold.create(repo, design=path, target=spec.name, flavor="xdsl", levels=None, input="merlin.placed",
+                    host_compilation="merlin", accepts=("dispatch_elementwise",))
+    plan = composition.resolve(repo)
+    source = ir.print_generic(placed_chain(spec))
+    bound = PlacedProgram(source, spec)
+    selected = bound.bind_group((0, 1), "scalar_region")
+    host, _ = bound.host_graph()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "host.mlir").write_text(host)
+    # The record checker reads final assembly and checks real ABI against placed source.
+    (out / "device.mlir").write_text("""
+      module {
+        llvm.func @scalar_region(%input: !llvm.ptr, %output: !llvm.ptr) {
+          llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()
+          llvm.return
+        }
+      }
+    """)
+    from merlin.oot.repository.hooks import load, staged_pass_names
+
+    stages = [{"level": level, "ir": "device.mlir" if level == "llvm" else "stub.mlir"} for level in plan.levels]
+    (out / "stub.mlir").write_text("module {}")
+    record = {"schema": driver.COMPILE_SCHEMA, "stages": stages, "host_graph": "host.mlir",
+              "abi": "merlin.c", "dispatch_lowerings": {}, "program_bindings": {},
+              "passes": staged_pass_names(load(repo, plan.manifest)),
+              "dispatch_groups": [{"indices": [0, 1], "symbol": "scalar_region"}]}
+    file = out / "compile.json"
+
+    def check(value):
+        file.write_text(json.dumps(value))
+        return driver.check_compile_record(plan, out, host_only=True, interface_text=source, design=path)
+
+    assert check(record) == ""
+    proof = json.loads((out / "program-schedule-lowering.json").read_text())
+    expected = json.loads(json.dumps(asdict(selected) | {"symbol": "scalar_region"}))
+    assert proof["groups"] == [expected]
+    assert "overlapping" in check(record | {"dispatch_groups": record["dispatch_groups"] * 2})
+    assert "requires consecutive" in check(record | {"dispatch_groups": [{"indices": [0, 0], "symbol": "scalar_region"}]})
+    assert "invalid group members" in check(record | {"dispatch_groups": [{"indices": [False, 1], "symbol": "scalar_region"}]})
+    assert "canonical singleton indices" in check(record | {"program_bindings": {"01": "scalar_region"}})
+    assert "assemble the verified LLVM" in check(record | {"artifact": "forward.o"})
+    assert not (out / "program-schedule-lowering.json").is_file()
+
+    incomplete = ir.parse(source)
+    entry = ir.entry_function(incomplete)
+    second = outlined.dispatches(incomplete)[1].function
+    extra = second.clone()
+    extra.sym_name = builtin.StringAttr("third")
+    incomplete.body.block.add_op(extra)
+    end = entry.body.block.last_op
+    tensor_type, = end.operand_types
+    call = func.CallOp("third", list(end.operands), [tensor_type])
+    entry.body.block.insert_op_before(call, end)
+    end.operands = list(call.results)
+    source = ir.print_generic(incomplete)
+    assert "every placed dispatch needs a device call" in check(record)

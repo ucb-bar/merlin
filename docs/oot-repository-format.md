@@ -37,6 +37,16 @@ The Gemmini study sets `oot.author_lowering` to generate these same empty conver
 
 Merlin applies the shared plan before invoking a `merlin.placed` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`; xDSL entries also name a Python module exposing `run(text)`. The driver records actual pass execution and the resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
 
+A shared-host placed compiler can return a grouped call in `compile.json`.
+Each entry in `dispatch_groups` names consecutive placed dispatch indices and
+one defined LLVM symbol. `program_bindings` maps remaining singleton indices to
+symbols, and `dispatch_lowerings` records the specialized singletons. Merlin
+reconstructs the host graph from the placed input and selected design, checks
+coverage and device ABI, and records the private SSA values in
+`program-schedule-lowering.json`. Grouped compilation assembles that verified
+LLVM stage. The receipt establishes routing and ABI. Target command effects
+and numerical correctness require execution evidence.
+
 ### Prepared artifacts
 
 [Notebook 02](../examples/tutorials/02-experiment-prep.ipynb) generates design-backed repositories for Gemmini, Atlas and MX-Gemmini. After preparation, `merlin oot index-preparation` writes `PREPARED.md` and `experiment/repository-tree.txt`. Keep the run directory together so its relative links resolve.

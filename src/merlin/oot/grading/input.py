@@ -112,7 +112,8 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     if plan is not None and not error:
         error = check_compile_record(plan, out, host_only=host_only,
                                      interface_text=text if manifest.input in PLACED_INPUTS else None,
-                                     interface_dialects=getattr(program.captured, "dialects", ()), timeout_s=timeout_s)
+                                     interface_dialects=getattr(program.captured, "dialects", ()),
+                                     design=design_path(manifest.target, program.design, env), timeout_s=timeout_s)
         if not error and manifest.host_compilation == "merlin":
             from merlin.infra.processes import ToolError
             from merlin.runtime.host_calls import finish_host_graph

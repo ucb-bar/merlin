@@ -239,7 +239,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             else:
                 _run_driver(manifest.compile, repo, values, timeout_s, env)
                 if error := driver.check_compile_record(plan, compiled, interface_text=text if placed_input else None,
-                                                        interface_dialects=dialects, timeout_s=timeout_s):
+                                                        interface_dialects=dialects, design=design, timeout_s=timeout_s):
                     raise ValueError(f"{program.name}: {error}")
                 outcome = Outcome(program.name, "whole_phase", {}, True)
                 forbidden.fail_outcome(outcome, compiled, policy, plan)

@@ -150,7 +150,7 @@ def _kill_child(fd: int) -> None:
 
 
 def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False,
-                         interface_text: str | None = None, interface_dialects=(), timeout_s=120) -> str:
+                         interface_text: str | None = None, interface_dialects=(), design=None, timeout_s=120) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
     if os.environ.get("MERLIN_COMPILER_PROFILE") == "native":
         record = {"schema": COMPILE_SCHEMA, "artifact": "forward.o", "abi": "merlin.c"}
@@ -168,7 +168,8 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return f"compile.json schema is not {COMPILE_SCHEMA}"
     if record.get("through") != through:
         return "compile.json reports a different stopping level than requested"
-    if through and (({"artifact", "abi"} & record.keys()) or record.get("physical_residency_claimed") is not False):
+    if through and (({"artifact", "abi", "dispatch_groups"} & record.keys())
+                    or record.get("physical_residency_claimed") is not False):
         return "a virtual tile receipt cannot report a physical artifact, ABI or residency"
     stages = record.get("stages") or []
     want = plan.levels[:plan.levels.index(through) + 1] if through else plan.levels
@@ -209,6 +210,8 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
+    if "dispatch_groups" in record and interface_text is None:
+        return "grouped lowering requires the placed source to verify its ABI"
     if plan.manifest.host_compilation == "merlin":
         graph = record.get("host_graph")
         if record.get("abi") != "merlin.c" or not isinstance(graph, str) or not graph:
@@ -227,23 +230,65 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
             try:
                 needed = requirements(interface_text, dialects=interface_dialects)
                 host = path.read_text()
-                if needed:
-                    evidence = verify(needed, host, record, module, device_sha256=sha256_text(final))
-                if "program_bindings" in record:
+                grouped = "dispatch_groups" in record
+                if grouped:
+                    if "artifact" in record:
+                        raise ValueError("grouped lowering must assemble the verified LLVM stage")
+                    if not plan.manifest.outlined_dispatches:
+                        raise ValueError("grouped bindings require outlined placed input")
+                    proof, covered = _check_grouped_record(
+                        record, plan.manifest.target, design, interface_text, host, final, interface_dialects
+                    )
+                    needed = {index: row for index, row in needed.items() if index not in covered}
+                elif "program_bindings" in record:
                     from xdsl.dialects.llvm import FuncOp
 
                     defined = {op.sym_name.data for op in module.ops if isinstance(op, FuncOp) and op.body.blocks}
-                    bindings = record["program_bindings"]
-                    proof = verify_program(interface_text, host, bindings, device_symbols=defined,
+                    proof = verify_program(interface_text, host, record["program_bindings"], device_symbols=defined,
                                            dialects=interface_dialects)
+                    proof["device_ir_sha256"] = sha256_text(final)
+                else:
+                    proof = None
+                if "program_bindings" in record:
+                    bindings = record["program_bindings"]
                     if record.get("dispatch_lowerings", {}) != {str(i): bindings[str(i)] for i in needed}:
                         raise ValueError("specialized dispatch bindings disagree with the program schedule")
-                    proof["device_ir_sha256"] = sha256_text(final)
-                    program_receipt.write_text(json.dumps(proof, indent=2) + "\n")
                 if needed:
+                    evidence = verify(needed, host, record, module, device_sha256=sha256_text(final))
                     receipt.write_text(json.dumps(evidence, indent=2) + "\n")
-            except (OSError, ValueError, ParseError, VerifyException) as exc:
+                if proof is not None:
+                    program_receipt.write_text(json.dumps(proof, indent=2) + "\n")
+            except (KeyError, TypeError, OSError, ValueError, ParseError, VerifyException) as exc:
                 return f"dispatch lowering: {exc}"
-    elif "host_graph" in record:
+    elif "host_graph" in record or "dispatch_groups" in record:
         return "declare host_compilation: merlin to return a host graph"
     return check_record(hooks, record, plan) or check_artifact(record, out)
+
+
+def _check_grouped_record(record, target, design, source, host, device, dialects):
+    """Decode JSON group membership before reconstructing the canonical host ABI."""
+    from merlin.contracts import load_design
+    from merlin.oot.grading.input import design_path
+    from merlin.oot.repository.dispatch_checks import verify_grouped_program
+
+    rows = record["dispatch_groups"]
+    singletons = record.get("program_bindings")
+    if (not isinstance(rows, list) or not rows or not isinstance(singletons, dict)
+            or any(not isinstance(key, str) or not key.isascii() or not key.isdecimal()
+                   or (key != "0" and key.startswith("0")) for key in singletons)):
+        raise ValueError("grouped record requires dispatch groups and canonical singleton indices")
+    groups, covered = {}, set()
+    for row in rows:
+        if (not isinstance(row, dict) or row.keys() != {"indices", "symbol"}
+                or not isinstance(row["indices"], list) or len(row["indices"]) < 2
+                or any(type(index) is not int for index in row["indices"])):
+            raise ValueError("grouped record has invalid group members")
+        indices = tuple(row["indices"])
+        if covered.intersection(indices):
+            raise ValueError("grouped record contains overlapping dispatch groups")
+        covered.update(indices)
+        groups[indices] = row["symbol"]
+    symbols = {int(index): symbol for index, symbol in singletons.items()}
+    spec = load_design(design_path(target, design))
+    proof = verify_grouped_program(source, host, groups, symbols, design=spec, device_ir=device, dialects=dialects)
+    return proof, covered

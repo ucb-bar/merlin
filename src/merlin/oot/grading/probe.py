@@ -371,6 +371,7 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     error = _run(command, repo, values, timeout_s, _jail(deny, write=writable) if sandbox else None, env)
     error = error or _check_record(plan, out, through=through,
                                    interface_text=source.read_text() if manifest.input in PLACED_INPUTS and not through else None,
+                                   design=design,
                                    timeout_s=timeout_s)
     if error:
         raise RuntimeError(error)
