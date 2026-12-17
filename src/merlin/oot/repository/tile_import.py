@@ -4,6 +4,7 @@ from io import StringIO
 
 from xdsl.context import Context
 from xdsl.dialects import builtin, func
+from xdsl.ir import Block, Region
 from xdsl.parser import Parser
 from xdsl.printer import Printer
 from xdsl.rewriter import Rewriter
@@ -14,6 +15,45 @@ TILE = "merlin_iface.tile"
 DISPATCH = "merlin_iface.dispatch"
 REUSE = "merlin_iface.tile_reuse"
 PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
+
+
+def _placed_raw_product(dispatch, mappings):
+    mapping = dispatch.mapping
+    if dispatch.schedule or dispatch.retained_operand or dispatch.is_elementwise or mapping not in mappings:
+        raise ValueError("tile import requires one raw placed product")
+    products = dispatch.projections()
+    if (len(products) != 1 or products[0].operands != (0, 1) or products[0].scale is not None
+            or products[0].bias is not None or products[0].relu):
+        raise ValueError("tile import requires a raw product in ABI order")
+    return mapping
+
+
+def import_program_tiles(program, tile, raw_dispatch_mappings, symbols):
+    """Project verified raw dispatches into target IR, one function per host call site."""
+    from merlin.common.placed_ir import UNITS
+    from merlin.compiler.frontend import ir
+
+    if program.schedule.record()["residency_requests"]:
+        raise ValueError("independent device functions cannot carry cross-call residency")
+    routines = []
+    operations = {op.name: op for op in tile.operations}
+    for dispatch, symbol in zip(program.dispatches, symbols, strict=True):
+        if dispatch.is_tile or any(dispatch.attributes["resident_results"].get_values()):
+            raise ValueError("independent device functions require a raw placed product")
+        mapping = _placed_raw_product(dispatch, raw_dispatch_mappings)
+        signature = dispatch.function.function_type
+        block = Block(arg_types=signature.inputs)
+        target_operation = operations.get(f"{tile.name}.{mapping}")
+        if target_operation is None:
+            raise ValueError(f"no target tile operation for mapping {mapping!r}")
+        op = target_operation.create(operands=block.args, result_types=signature.outputs)
+        block.add_ops((op, func.ReturnOp(*op.results)))
+        routines.append(func.FuncOp(symbol, signature, Region(block)))
+    if not routines:
+        raise ValueError("device projection requires at least one placed computation")
+    module = builtin.ModuleOp(routines, {UNITS: program.module.attributes[UNITS]})
+    module.verify()
+    return ir.print_generic(module)
 
 
 def _raw_dispatch(op, target, mappings):
@@ -123,13 +163,7 @@ def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_
                 raise ValueError("tile import requires a straight-line region of placed calls")
             attrs = dispatch.attributes
             if attrs.get("kind") != builtin.StringAttr("tile"):
-                mapping = getattr(attrs.get("mapping"), "data", None)
-                if attrs.get("schedule") or mapping not in raw_dispatch_mappings:
-                    raise ValueError("tile import requires one raw placed product")
-                product, = dispatch.projections()
-                if product.operands != (0, 1) or product.scale is not None or product.bias is not None:
-                    raise ValueError("tile import requires a raw product in ABI order")
-                mappings.append(mapping)
+                mappings.append(_placed_raw_product(dispatch, raw_dispatch_mappings))
                 continue
         if isinstance(op, builtin.UnregisteredOp) and op.op_name.data == DISPATCH:
             mappings.append(_raw_dispatch(op, target, raw_dispatch_mappings))
