@@ -94,7 +94,8 @@ class Layout:
     and the word bit that enables each (``None`` when always read); ``writes`` are the host registers
     it writes. ``fields`` are named bit ranges of the word or of a register value. A field with a
     ``form`` belongs to one payload form; ``forms`` lists the forms in order with the field value
-    that selects each (``None`` for a form without a selector).
+    that selects each (``None`` for a form without a selector). ``register_operands`` retains the
+    non-host register access, group size and operand domain from the joined ISA.
     """
 
     registers: dict[str, tuple[int, int, int | None]] = field(default_factory=dict)
@@ -102,6 +103,7 @@ class Layout:
     fields: tuple[dict, ...] = ()
     forms: tuple[tuple[str, tuple | None], ...] = ()
     spec: str | None = None
+    register_operands: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -271,7 +273,11 @@ def _spec_layout(instruction: dict, host: str) -> Layout:
             f = next(f for f in reg["fields"] if f["name"] == selector["field"])
             selector = (selector["register"], f["offset"], f["width"], selector["value"])
         forms.append((payload["name"], selector))
-    return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"])
+    by_name = {op["name"]: op for op in instruction["operands"]}
+    register_operands = tuple({**op, "domain": by_name.get(op["field"])}
+                              for op in instruction.get("register_operands", ())
+                              if op["register_file"] != host)
+    return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"], register_operands)
 
 
 def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int):
@@ -378,7 +384,10 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
         local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
         named_memories = effect_memories(doc.get("effect_memories", {}), design, facts)
-        effects = command_effects(doc.get("command_effects", {}), local, layouts, common, reads, writes, named_memories)
+        operand_slices = {(fact.value["low"], fact.value["width"]): fact.id for fact in facts.of_kind("operand")
+                          if fact.value["source"].rpartition(":")[2] == doc.get("sources", {}).get("word")}
+        effects = command_effects(doc.get("command_effects", {}), local, layouts, common, reads, writes,
+                                  named_memories, operand_slices=operand_slices, spec_constants=constants(design))
     except (EffectError, KeyError) as error:
         raise LiftError(f"{description}: {error}") from None
     if local is not None:

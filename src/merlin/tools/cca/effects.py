@@ -397,7 +397,8 @@ class LocalMemory:
     bank_rows: int
     row_bytes: int
     element_bits: int
-    storage: str  # the RTL storage fact
+    storage: str | tuple[str, ...]  # the RTL storage facts
+    instance: str | None = None
 
     def to_json(self) -> dict:
         return {"rows": self.rows, "banks": self.banks, "bank_rows": self.bank_rows, "row_bytes": self.row_bytes,

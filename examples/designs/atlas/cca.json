@@ -29,6 +29,14 @@
  },
  "host_address_bits": 64,
  "effect_sources": [
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:111",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:174",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:294",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/AccumulationBuffers.scala:79",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/sa/SystolicArraySequencer.scala:568",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/ipt/InnerProductTreesSequencer.scala:301",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/mxu/ipt/InnerProductTreesSequencer.scala:605",
+  "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/xlu/XLU.scala:149",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:497",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/scalar/ScalarCore.scala:528",
   "atlas-npu@0079c0541111197741a231c002e3843fa6f545b2:src/main/scala/atlas/lsu/LSU.scala:164",
@@ -45,6 +53,18 @@
    "rtl": "storage.MregFile.banks",
    "rows": "config.MREGS * sw.tile",
    "row_bytes": "config.MREG_ROW_BYTES"
+  },
+  "mxu0_accumulator": {
+   "rtl": ["storage.AccumulationBuffers.buffer0", "storage.AccumulationBuffers.buffer1"],
+   "instance": "AtlasCore/mxu0/accBuf",
+   "rows": "config.ACCUMULATORS * sw.tile",
+   "row_bytes": "sw.tile * bytes.accumulator"
+  },
+  "mxu1_accumulator": {
+   "rtl": ["storage.AccumulationBuffers.buffer0", "storage.AccumulationBuffers.buffer1"],
+   "instance": "AtlasCore/mxu1/accBuf",
+   "rows": "config.ACCUMULATORS * sw.tile",
+   "row_bytes": "sw.tile * bytes.accumulator"
   }
  },
  "command_effects": {
@@ -91,29 +111,120 @@
    ],
    "requires": "bits(rs1 + sext(immediate, 12) * 32, 3, 16) % (sw.vmem_bank_bytes // sw.vmem_line_bytes) + sw.tile <= sw.vmem_bank_bytes // sw.vmem_line_bytes"
   },
+  "VADD_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VSUB_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VMUL_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VMIN_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VMAX_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VRELU": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VFP8PACK": {
+   "scope": "operand_only",
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VFP8UNPACK": {
+   "scope": "operand_only",
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VTRPOSE_XLU": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
   "VMATPUSH_W_MXU0": {
    "scope": "operand_only",
-   "reads": [{"memory": "mreg", "row": "source * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
   },
-  "VMATPUSH_W_MXU1": {
+  "VMATPUSH_AFP8_MXU0": {
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATPUSH_ABF16_MXU0": {
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATPOP_BF16_MXU0": {
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATPOP_FP8_MXU0": {
    "scope": "operand_only",
-   "reads": [{"memory": "mreg", "row": "source * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+   }
   },
   "VMATMUL_MXU0": {
    "scope": "operand_only",
-   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
-  },
-  "VMATMUL_MXU1": {
-   "scope": "operand_only",
-   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+   }
   },
   "VMATMUL_ACC_MXU0": {
    "scope": "operand_only",
-   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu0_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATPUSH_W_MXU1": {
+   "scope": "operand_only",
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VMATPUSH_AFP8_MXU1": {
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATPUSH_ABF16_MXU1": {
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATPOP_BF16_MXU1": {
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATPOP_FP8_MXU1": {
+   "scope": "operand_only",
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+   }
+  },
+  "VMATMUL_MXU1": {
+   "scope": "operand_only",
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+   }
   },
   "VMATMUL_ACC_MXU1": {
    "scope": "operand_only",
-   "reads": [{"memory": "mreg", "row": "activation * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}]
+   "register_files": {
+    "mreg": {"memory": "mreg", "rows": "sw.tile"},
+    "mxu_accumulator_slot": {"memory": "mxu1_accumulator", "rows": "sw.tile"}
+   }
   }
  },
  "memory_reads": {

@@ -58,30 +58,115 @@ class RegionAccess:
                 or not 0 < width <= mem.row_bytes * 8 // mem.element_bits):
             raise EffectError(f"unresolved or out-of-range {mem.name} region")
         return [{"field": self.row.text, "memory": mem.name, "rows": [first, first + count],
-                 "columns": width, "storage_fact": mem.storage}]
+                 "columns": width, **_storage_evidence(mem)}]
+
+
+@dataclass(frozen=True)
+class RegisterAccess:
+    """An ISA register operand viewed as whole rows in checked target storage."""
+
+    memory: LocalMemory
+    field: str
+    span: int
+    rows: int
+    lower: int
+    upper: int
+    step: int
+    operand_fact: str
+
+    def evaluate(self, env, memories, *, block_stride=None):
+        index = env.get(self.field)
+        if index is None or not self.lower <= index <= self.upper or index % self.step:
+            raise EffectError(f"{self.field}: unresolved or illegal {self.memory.name} register group")
+        if (index + self.span) * self.rows > self.memory.rows:
+            raise EffectError(f"{self.field}: {self.memory.name} register group crosses the storage boundary")
+        return [{"field": self.field, "memory": self.memory.name,
+                 "rows": [index * self.rows, (index + self.span) * self.rows],
+                 "columns": self.memory.row_bytes, "operand_fact": self.operand_fact, **_storage_evidence(self.memory)}]
+
+
+def _storage_evidence(memory):
+    result = ({"storage_fact": memory.storage} if isinstance(memory.storage, str)
+              else {"storage_facts": list(memory.storage)})
+    if memory.instance is not None:
+        result["storage_instance"] = memory.instance
+    return result
 
 
 def effect_memories(doc, design, facts):
-    """Bind named row spaces to spec capacities and RTL SRAM geometry."""
+    """Bind named row spaces to a checked set of RTL memories and spec dimensions."""
     result = {}
     for name, row in doc.items():
-        if design is None or set(row) != {"rtl", "rows", "row_bytes"}:
-            raise EffectError(f"{name}: expected spec-derived rows and width plus one storage fact")
+        if (design is None or not {"rtl", "rows", "row_bytes"} <= row.keys()
+                or row.keys() - {"rtl", "rows", "row_bytes", "instance"}):
+            raise EffectError(f"{name}: expected spec-derived rows and width plus RTL storage facts")
+        identities = row["rtl"]
+        if isinstance(identities, str):
+            identities = [identities]
+        if (not isinstance(identities, list) or not identities
+                or any(not isinstance(identity, str) for identity in identities)
+                or len(set(identities)) != len(identities)):
+            raise EffectError(f"{name}: expected distinct storage facts")
         env = constants(design)
         rows = Expr(row["rows"], set(env))(env)
         width = Expr(row["row_bytes"], set(env))(env)
-        storage = facts.get(row["rtl"]).value
-        banks = storage["instances"] * storage["banks"]
-        if rows is None or width is None or rows != banks * storage["depth"] or width * 8 != storage["width"]:
+        instance = row.get("instance")
+        fact_rows = [facts.get(identity) for identity in identities]
+        if any(fact.kind != "storage" for fact in fact_rows):
+            raise EffectError(f"{name}: expected RTL storage facts")
+        storages = [fact.value for fact in fact_rows]
+        if instance is not None and any(instance not in storage["paths"] for storage in storages):
+            raise EffectError(f"{name}: no RTL storage at {instance}")
+        depth = storages[0]["depth"]
+        banks = sum((1 if instance is not None else storage["instances"]) * storage["banks"] for storage in storages)
+        if (rows is None or width is None or rows != banks * depth
+                or any(depth != storage["depth"] or width * 8 != storage["width"] for storage in storages)):
             raise EffectError(f"{name}: spec-derived rows/width disagree with RTL storage")
-        result[name] = LocalMemory(name, rows, banks, storage["depth"], width, 8, row["rtl"])
+        storage = identities[0] if len(identities) == 1 else tuple(identities)
+        result[name] = LocalMemory(name, rows, banks, depth, width, 8, storage, instance)
     return result
+
+
+def _spec_registers(name, layout, bindings, memories, constants, operand_slices, scope):
+    reads, writes, used, missing = [], [], set(), set()
+    if not layout.register_operands or not isinstance(bindings, dict) or not bindings:
+        raise EffectError(f"{name}: register effects require an ISA layout and register files")
+    for operand in layout.register_operands:
+        register_file = operand["register_file"]
+        if register_file not in bindings:
+            if scope != "operand_only":
+                raise EffectError(f"{name}: no effect storage for register file {register_file}")
+            missing.add(register_file)
+            continue
+        binding = bindings[register_file]
+        if not isinstance(binding, dict) or binding.keys() != {"memory", "rows"}:
+            raise EffectError(f"{name}: register file {register_file} needs storage and rows per register")
+        used.add(register_file)
+        memory = memories[binding["memory"]]
+        rows = Expr(binding["rows"], set(constants))(constants)
+        domain = operand["domain"]
+        bits = operand["width"]
+        if (domain is None or (operand["offset"], bits) not in operand_slices
+                or (domain["offset"], domain["width"], domain.get("unit")) != (operand["offset"], bits, register_file)
+                or operand.get("enable") is not None or operand.get("hardwired_zero")
+                or rows is None or rows <= 0 or (1 << bits) * rows != memory.rows):
+            raise EffectError(f"{name}: no compatible ISA/RTL layout for {register_file}.{operand['field']}")
+        lo, hi = domain.get("minimum", 0), domain.get("maximum", (1 << bits) - 1)
+        access = RegisterAccess(memory, operand["field"], operand["span"], rows, lo, hi,
+                                domain.get("step", 1), operand_slices[operand["offset"], bits])
+        if "read" in operand["access"]:
+            reads.append(access)
+        if "write" in operand["access"]:
+            writes.append(access)
+    if used != bindings.keys():
+        raise EffectError(f"{name}: unused register file effect binding")
+    return tuple(reads), tuple(writes), tuple(sorted(missing))
 
 
 @dataclass(frozen=True)
 class CommandEffect:
-    reads: tuple[LocalAccess | RegionAccess, ...]
-    writes: tuple[LocalAccess | RegionAccess, ...]
+    reads: tuple[LocalAccess | RegionAccess | RegisterAccess, ...]
+    writes: tuple[LocalAccess | RegionAccess | RegisterAccess, ...]
     copy_fields: tuple[Expr, ...]
     requires: Expr | None
     local: LocalAddresses | None
@@ -91,6 +176,7 @@ class CommandEffect:
     scope: str | None = None
     completes: Expr | None = None
     issues: Expr | None = None
+    unmodeled_register_files: tuple[str, ...] = ()
 
     def evaluate(self, env, relative, host_reads, host_writes):
         if self.requires is not None and not self.requires(env):
@@ -107,6 +193,8 @@ class CommandEffect:
                   "host_writes": host_writes if self.host_write and host_writes is not None else {"ranges": []}}
         if self.scope is not None:
             result["scope"] = self.scope
+        if self.unmodeled_register_files:
+            result["unmodeled_register_files"] = list(self.unmodeled_register_files)
         if self.completes is not None:
             channel = self.completes(env)
             if channel is None:
@@ -131,10 +219,11 @@ class CommandEffect:
         return result
 
 
-def command_effects(doc, local, layouts, common, host_reads, host_writes, named_memories):
+def command_effects(doc, local, layouts, common, host_reads, host_writes, named_memories, *, operand_slices,
+                    spec_constants):
     """Bind effect declarations to operands and fields the joined target can decode."""
     valid = {"reads", "writes", "copy_fields", "requires", "block_stride", "copy_when", "host_write",
-             "scope", "completes", "issues"}
+             "scope", "completes", "issues", "register_files"}
     result = {}
     for name, row in doc.items():
         if name not in layouts or not isinstance(row, dict) or row.keys() - valid:
@@ -151,6 +240,16 @@ def command_effects(doc, local, layouts, common, host_reads, host_writes, named_
 
         reads, writes = (tuple(access(field) for field in row.get(kind, ()))
                          for kind in ("reads", "writes"))
+        scope = row.get("scope")
+        if scope not in (None, "operand_only"):
+            raise EffectError(f"{name}: command effects scope must be operand_only when incomplete")
+        missing = ()
+        if "register_files" in row:
+            spec_reads, spec_writes, missing = _spec_registers(
+                name, layouts[name], row["register_files"], named_memories, spec_constants, operand_slices, scope,
+            )
+            reads += spec_reads
+            writes += spec_writes
         copy_fields = tuple(Expr(field, names) for field in row.get("copy_fields", ()))
         if len({expr.text.rsplit(".", 1)[-1] for expr in copy_fields}) != len(copy_fields):
             raise EffectError(f"{name}: a copy repeats a configuration field name")
@@ -162,11 +261,8 @@ def command_effects(doc, local, layouts, common, host_reads, host_writes, named_
         host_write = row.get("host_write", name in host_writes)
         if type(host_write) is not bool or (host_write and name not in host_writes):
             raise EffectError(f"{name}: host_write requires a declared memory write footprint")
-        scope = row.get("scope")
-        if scope not in (None, "operand_only"):
-            raise EffectError(f"{name}: command effects scope must be operand_only when incomplete")
         completes = Expr(row["completes"], names) if "completes" in row else None
         issues = Expr(row["issues"], names) if "issues" in row else None
         result[name] = CommandEffect(reads, writes, copy_fields, requires, local, block_stride, copy_when, host_write,
-                                     scope, completes, issues)
+                                     scope, completes, issues, missing)
     return result

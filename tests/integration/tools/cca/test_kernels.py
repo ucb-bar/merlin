@@ -137,3 +137,44 @@ def test_every_gemmini_baremetal_test_lifts_to_its_end_or_to_accelerator_results
     roots = {r for r in _unknown_roots(lifted) if not r.startswith(("accelerator wrote memory", "accelerator may have written"))}
     assert ended or (reason.startswith("branch on an unknown value") and roots <= allowed), (reason, _unknown_roots(lifted))
     assert all(s["role"] for s in lifted["sites"])
+
+
+def test_atlas_pinned_vpu_and_accumulator_effects(tmp_path):
+    from merlin.tools.cca.analysis import compare
+    from merlin.tools.cca.lifting import LiftError
+    from merlin.tools.circt.facts import FactSet
+
+    facts, words, source = _env("MERLIN_ATLAS_FACTS", "MERLIN_ATLAS_VPU_WORDS", "MERLIN_ATLAS_VPU_SOURCE")
+    binding = DESIGNS / "atlas" / "cca.json"
+    lifted = api.lift(target=binding, facts=facts, words=words, source=source, out=tmp_path / "real", html=False)
+    readouts = {e["name"]: e for e in lifted["events"] if e["name"].startswith("VMATPOP_BF16_")}
+    mxu0, mxu1 = (readouts[f"VMATPOP_BF16_MXU{i}"] for i in range(2))
+    for idx, row in enumerate((mxu0, mxu1)):
+        acc, = row["effects"]["local_reads"]
+        assert (acc["memory"], acc["rows"], acc["columns"]) == (f"mxu{idx}_accumulator", [0, 32], 64)
+        assert acc["storage_instance"] == f"AtlasCore/mxu{idx}/accBuf"
+        assert acc["storage_facts"] == [f"storage.AccumulationBuffers.buffer{i}" for i in range(2)]
+    vpu = next(e for e in lifted["events"] if e["name"] == "VSUB_BF16" and e["seq"] > mxu1["seq"])
+    assert vpu["effects"]["local_reads"][0]["rows"] == mxu0["effects"]["local_writes"][0]["rows"]
+    assert vpu["effects"]["local_reads"][1]["rows"] == mxu1["effects"]["local_writes"][0]["rows"]
+    assert vpu["effects"]["local_reads"][0]["operand_fact"] == "operand.io_instr.18_13"
+    incomplete_effects = [e["effects"] for e in lifted["events"] if e["name"] == "VMATMUL_ACC_MXU0"]
+    assert incomplete_effects and all(e["scope"] == "operand_only" for e in incomplete_effects)
+    assert all(e["unmodeled_register_files"] == ["mxu_weight_slot"] for e in incomplete_effects)
+    assert compare(lifted, lifted)["opportunities"] == []
+
+    # The exact same unknown hardware field must fail admission before analysis uses storage footprints.
+    altered = FactSet.read(facts / "facts.json")
+    altered.facts = [fact for fact in altered.facts if fact.id != "operand.io_instr.18_13"]
+    with pytest.raises(LiftError, match="no compatible ISA/RTL layout"):
+        load_target(binding, altered)
+
+    contents = words.read_text().splitlines()
+    # Change only the low bit of the first source register in the authentic final VPU instruction.
+    contents[vpu["pc"]] = f"{int(contents[vpu['pc']], 16) ^ (1 << 13):08x}"
+    odd = tmp_path / "odd.hex"
+    odd.write_text("\n".join(contents) + "\n")
+    refused = api.lift(target=binding, facts=facts, words=odd, out=tmp_path / "odd", html=False)
+    event = next(e for e in refused["events"] if e["seq"] == vpu["seq"])
+    assert event["effects"] == {"unknown": "lhs: unresolved or illegal mreg register group"}
+    assert compare(refused, lifted)["opportunities"] == []

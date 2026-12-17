@@ -244,7 +244,10 @@ def analyze(lifted):
             live.clear()
             row_owners.clear()
             channels.clear()
-            barriers.append({"event": seq, "pc": event["pc"], "reason": "operand-only effect lacks a complete effect model"})
+            barrier = {"event": seq, "pc": event["pc"], "reason": "operand-only effect lacks a complete effect model"}
+            if missing := effects.get("unmodeled_register_files"):
+                barrier["unmodeled_register_files"] = missing
+            barriers.append(barrier)
             continue
         if (channel := effects.get("completes")) is not None:
             for producer in channels.pop(channel, ()):
