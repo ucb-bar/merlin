@@ -699,7 +699,12 @@ class StageDriver:
                     return "done"
                 continue
             if self._remaining_authoring() == 0:
-                self.record["cutoff"] = "authoring-deadline"
+                # Preserve the incumbent when an expired study resumes before
+                # it has resolved the generation in this stage.
+                self.record["cutoff"] = "grading-deadline" if self._grading_expired() else "authoring-deadline"
+                st.update(status="cutoff", incumbent=incumbent.to_dict() if incumbent else None)
+                if incumbent is not None:
+                    self.record["incumbent"] = incumbent.to_dict()
                 return "done" if incumbent is not None else "failed"
             if only is not None and only != stage.name:
                 raise RunError(f"stage {only!r} starts from stage {stage.name!r}'s result; run {stage.name!r} first")

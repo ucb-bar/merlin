@@ -801,6 +801,24 @@ def test_command_tier_honors_study_grading_deadline(tmp_path):
     assert grader.grade(tmp_path, 0, tmp_path).error == "tier slow: study grading deadline reached"
 
 
+def test_resume_after_authoring_deadline_keeps_published_stage(tmp_path, monkeypatch):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})
+    run = driver(p)
+    assert run.run(only="functional", defer_final=True, authoring_seconds=60, grading_drain_seconds=10) == "done"
+    saved = record(p)
+    saved["stages"][1]["status"] = "interrupted"
+    saved["authoring_deadline"] = time() - 1
+    saved["grading_deadline"] = time() + 10
+    run.path.write_text(json.dumps(saved))
+    monkeypatch.setattr(run, "_stage", lambda *_: pytest.fail("must not reopen the author clock"))
+    assert run.run(resume=True, defer_final=True, authoring_seconds=60, grading_drain_seconds=10) == "done"
+    receipt = record(p)
+    assert receipt["cutoff"] == "authoring-deadline"
+    assert receipt["stages"][1]["status"] == "cutoff"
+    assert receipt["incumbent"]["commit"] == receipt["stages"][0]["commit"]
+
+
 # ---- the command line, and configs without stages -----------------------------------------------------
 
 
