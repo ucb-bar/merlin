@@ -46,6 +46,21 @@ def test_only_external_inputs_can_be_overridden(tmp_path):
         write_harness(tmp_path, bundle, {"step": False}, {}, _phases(bundle))
 
 
+def test_external_input_sequence_consumes_one_aligned_tensor_per_invocation(tmp_path):
+    bundle = open_bundle(FIXTURE)
+    name = bundle.programs[0].name
+    key = (name, 0)
+    values = np.arange(32, dtype=np.float32).reshape(2, 2, 8)
+    harness = write_harness(tmp_path, bundle, {name: 2}, {}, _phases(bundle), input_sequences={key: values})
+    assert " + (size_t)t * 64" in harness.source.read_text()
+    assert values.tobytes() in (tmp_path / "arguments.bin").read_bytes()
+    assert harness.input_sequences[0]["invocations"] == 2
+    with raises(ValueError, contains="expected 2 invocations"):
+        write_harness(tmp_path, bundle, {name: 2}, {}, _phases(bundle), input_sequences={key: values[:1]})
+    with raises(ValueError, contains="producer-bound session input sequences"):
+        write_harness(tmp_path, bundle, {"step": 2}, {}, _phases(bundle), input_sequences={("step", 1): values})
+
+
 def test_harness_uses_authored_storage_mapping(tmp_path):
     values = np.array([255, 128], dtype=np.uint8)
     np.savez(tmp_path / "inputs.npz", x=values)

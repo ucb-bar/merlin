@@ -13,7 +13,8 @@ from merlin.verification.reference import evaluate
 
 
 @pytest.mark.parametrize("mode", ["host", "oot"])
-def test_compiled_recurrent_session_uses_live_values(tmp_path, mode):
+@pytest.mark.parametrize("sequenced", [False, True])
+def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     repository = os.environ.get("MERLIN_RUNTIME_SESSION_OOT")
     if mode == "oot" and not repository:
         pytest.skip("set MERLIN_RUNTIME_SESSION_OOT to a compatible compiler")
@@ -24,13 +25,23 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode):
     seed = np.full((2, 8), 1.75, dtype=np.float32)
     options = {"repeats": {"step": 2}, "inputs": {("step", 1): seed},
                "engine": os.environ.get("MERLIN_RUNTIME_ENGINE", "spike")}
+    encode, step, head = prepare(open_bundle(bundle))
+    context, = evaluate(encode.module, load_program(bundle, "encode", io_only=True).arguments)
+    if sequenced:
+        # Keep feedback on "step". Supply two distinct inputs to the real
+        # encode phase and check that its final invocation feeds the consumer.
+        original, = load_program(bundle, "encode", io_only=True).arguments[-1:]
+        changed = original + np.asarray(0.5, dtype=original.dtype)
+        options["repeats"]["encode"] = 2
+        options["input_sequences"] = {("encode", 0): np.stack((original, changed))}
+        args = load_program(bundle, "encode", io_only=True).arguments
+        args[-1] = changed
+        context, = evaluate(encode.module, args)
     if mode == "host":
         design = bundle.parents[3] / "examples/designs/gemmini/spec"
         (got,) = run_host_session(bundle, output, design=design, **options)
     else:
         (got,) = run_oot_session(repository, bundle, output, **options)
-    encode, step, head = prepare(open_bundle(bundle))
-    context, = evaluate(encode.module, load_program(bundle, "encode", io_only=True).arguments)
     args = load_program(bundle, "step", io_only=True).arguments
     args[-2:] = [context, seed]
     for _ in range(2):
@@ -41,5 +52,7 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode):
     np.testing.assert_array_equal(np.load(output / "outputs.npz")["result0"], got)
     receipt = json.loads((output / "session.json").read_text())
     assert receipt["elf_sha256"]
-    assert [(p["executor"], p["repeat"]) for p in receipt["phases"]] == [(mode, 1), (mode, 2), ("host", 1)]
+    assert [(p["executor"], p["repeat"]) for p in receipt["phases"]] == [
+        (mode, 2 if sequenced else 1), (mode, 2), ("host", 1),
+    ]
     assert "memrefCopy" in (output / "phase-2" / "compile" / "host.llvm.mlir").read_text()

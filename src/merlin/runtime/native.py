@@ -118,20 +118,22 @@ def _session_timing(out, outcome, elf_sha256):
 
 
 def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600,
-                     argument_layout="auto"):
+                     argument_layout="auto", input_sequences=None):
     """Link a captured CPU session without an accelerator compiler."""
     return run_oot_session(None, bundle, out, design=design, repeats=repeats, inputs=inputs,
-                           engine=engine, fidelity=fidelity, timeout_s=timeout_s, argument_layout=argument_layout)
+                           engine=engine, fidelity=fidelity, timeout_s=timeout_s, argument_layout=argument_layout,
+                           input_sequences=input_sequences)
 
 
 def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None, engine=None, fidelity=None,
                     timeout_s=600.0, authored_elements=frozenset(), dialects=(), storage_type=None,
-                    argument_layout="auto"):
+                    argument_layout="auto", input_sequences=None):
     """Compile, link and run one session on its declared engine; return the last phase's output arrays.
 
     `inputs[(phase_name, input_ordinal)]` supplies new external inputs, including initial recurrent
     state. The default for each unbound input is its capture. `repeats` gives invocation counts by
-    phase. Every downstream bound input uses the last live producer output. The supplied output
+    phase. `input_sequences[(phase_name, input_ordinal)]` supplies one external tensor per
+    invocation along its leading dimension. Every bound input uses its live producer. The output
     directory must be fresh and retains the IR, compile records, ELF, engine output and result NPZ.
     `authored_elements`, `dialects` and `storage_type` carry the provider's authored IR contract.
     The built-in RV64 runtime can place large immutable arguments outside the code's direct address range.
@@ -254,7 +256,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             phases.append((params, layouts))
         harness = write_harness(out, admitted, repeats or {}, inputs or {}, phases,
                                 cycle_reader=host_profile.cycle_reader, storage_type=storage_type,
-                                argument_layout=argument_layout)
+                                argument_layout=argument_layout, input_sequences=input_sequences)
         elf = out / "session.elf"
         host = any(p["executor"] == "host" for p in placements)
         shared_host = manifest is not None and manifest.host_compilation == "merlin"
@@ -282,5 +284,6 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         "argument_layout": "far" if harness.far_arguments else "near",
         "phases": placements, "timing": timing,
         "bindings": admitted.bindings, "feedback_bindings": admitted.feedback_bindings, "outputs": "outputs.npz",
+        "input_sequences": harness.input_sequences,
     }, indent=2) + "\n")
     return arrays

@@ -29,6 +29,7 @@ class SessionHarness:
     source: Path
     arguments: Path
     far_arguments: bool
+    input_sequences: tuple[dict, ...] = ()
 
 
 def session_bindings(bundle):
@@ -99,7 +100,7 @@ def _assembly(binary, arguments, far):
 
 
 def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None,
-                  argument_layout="near") -> SessionHarness:
+                  argument_layout="near", input_sequences=None) -> SessionHarness:
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
         type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
@@ -116,17 +117,22 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
 
     initial, recurrent = session_bindings(bundle)
     pending = dict(inputs)
+    sequences = dict(input_sequences or {})
+    if sequences.keys() & pending.keys():
+        raise ValueError("a session input cannot have both a constant override and an invocation sequence")
     phase_indexes = {p.name: i for i, p in enumerate(bundle.programs)}
     def output(phase, idx):
         return f"out_{phase_indexes[phase]}_{idx}"
 
     declarations, calls, embedded = [], [], []
+    sequence_records = []
     weights = {}
     mutable_bytes = 0
     binary = out / "arguments.bin"
     with binary.open("wb") as stream:
         for i, (p, phase) in enumerate(zip(bundle.programs, phases, strict=True)):
             params, layouts = phase
+            count = repeats.get(p.name, 1)
             if len(params) != len(p.arguments) + len(p.results):
                 raise ValueError(f"{p.name}: compiled function arity differs from bundle")
             argtypes = ["void *" if v.output else "const void *" for v in params]
@@ -141,7 +147,26 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                     input_index += 1
                 if not matches_storage(param, arg) or param.shape != tuple(layouts.get(j, {}).get("bound_shape", arg.tensor.shape)):
                     raise ValueError(f"{p.name} argument {j}: compiled signature differs from binding")
-                if source is not None:
+                if arg.kind == "input" and key in sequences and source is None and next_source is None:
+                    sequence = np.asarray(sequences.pop(key))
+                    if (sequence.shape != (count, *arg.tensor.shape)
+                            or sequence.dtype != np.dtype(storage_dtype(arg.tensor.dtype))):
+                        raise ValueError(f"{p.name} input {key[1]}: expected {count} invocations of "
+                                         f"{arg.tensor.dtype}{arg.tensor.shape}")
+                    sequence = np.ascontiguousarray(sequence)
+                    sequence_records.append({"phase": p.name, "input": key[1], "invocations": count,
+                                             "sha256": sha256(sequence.reshape(-1).view(np.uint8)).hexdigest()})
+                    if j in layouts:
+                        sequence = sequence.transpose(0, *(axis + 1 for axis in layouts[j]["permutation"]))
+                        if sequence.shape[1:] != param.shape:
+                            raise ValueError(f"{p.name} argument {j}: invalid physical input sequence layout")
+                    size = _tensor_bytes(arg.tensor)
+                    stride = (max(1, size) + _TENSOR_ALIGNMENT - 1) // _TENSOR_ALIGNMENT * _TENSOR_ALIGNMENT
+                    aligned = np.zeros((count, stride), dtype=np.uint8)
+                    aligned[:, :size] = np.ascontiguousarray(sequence).view(np.uint8).reshape(count, size)
+                    base = _embed_argument(stream, embedded, weights, f"in_{i}_{j}", aligned, reusable=False)
+                    first_value = f"{base} + (size_t)t * {stride}"
+                elif source is not None:
                     if j in layouts:
                         raise ValueError(f"{p.name} argument {j}: a live result cannot use a file layout adapter")
                     first_value = output(*source)
@@ -154,7 +179,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                     value = np.ascontiguousarray(value)
                     first_value = _embed_argument(stream, embedded, weights, f"in_{i}_{j}", value,
                                                   reusable=arg.kind in {"parameter", "constant"} and not param.output)
-                if next_source is not None and repeats.get(p.name, 1) > 1:
+                if next_source is not None and count > 1:
                     if j in layouts:
                         raise ValueError(f"{p.name} argument {j}: recurrent state cannot use a file layout adapter")
                     state = f"state_{i}_{j}"
@@ -176,13 +201,15 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                     f"static unsigned char {symbol}[{size}] __attribute__((aligned({_TENSOR_ALIGNMENT})));"
                 )
                 arguments.append(symbol)
-            calls.append(f"  for (int t = 0; t < {repeats.get(p.name, 1)}; ++t) {{")
+            calls.append(f"  for (int t = 0; t < {count}; ++t) {{")
             calls.append(f"    merlin_phase_{i}({', '.join(arguments)});")
             calls.extend(feedback)
             calls.append("  }")
             files.clear()
     if pending:
         raise ValueError(f"unknown or producer-bound session inputs: {list(pending)}")
+    if sequences:
+        raise ValueError(f"unknown or producer-bound session input sequences: {list(sequences)}")
     image_bytes = mutable_bytes + sum(max(size, 1) + _TENSOR_ALIGNMENT - 1 for _, _, size in embedded)
     far = bool(embedded) and (argument_layout == "far" or
                               (argument_layout == "auto" and image_bytes >= RV64_NEAR_IMAGE_BUDGET))
@@ -227,7 +254,7 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
     harness, arguments = out / "session.c", out / "arguments.S"
     harness.write_text(code)
     arguments.write_text(_assembly(binary, embedded, far))
-    return SessionHarness(harness, arguments, far)
+    return SessionHarness(harness, arguments, far, tuple(sequence_records))
 
 
 def read_outputs(log: Path, program):
