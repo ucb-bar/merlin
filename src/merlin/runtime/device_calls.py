@@ -77,6 +77,22 @@ def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, resu
     replace_with_call(module, entry, call, symbol, arguments=arguments, result_types=result_types, restore=restore)
 
 
+def bind_group(module, entry, calls, symbol):
+    """Replace an independently checked adjacent group by one bare-pointer call."""
+    predecessors = calls[:-1]
+    members = set(calls)
+    if (len(calls) < 2 or any(call.parent is not entry.body.block for call in calls)
+            or any(left.next_op is not right for left, right in zip(predecessors, calls[1:], strict=True))):
+        raise ValueError("grouped calls must still be adjacent in the host entry")
+    interior = {result for call in predecessors for result in call.results}
+    if any(not value.uses or any(use.operation not in members for use in value.uses) for value in interior):
+        raise ValueError("an omitted dispatch result escapes the group or has no consumer")
+    arguments = [value for call in calls for value in call.operands if value not in interior]
+    replace_with_call(module, entry, calls[-1], symbol, arguments=arguments)
+    for call in reversed(predecessors):
+        Rewriter.erase_op(call)
+
+
 def _scheduled_calls(module, entry, calls, schedule):
     source = StringIO()
     Printer(stream=source, print_generic_format=True).print_op(module)

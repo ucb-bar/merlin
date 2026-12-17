@@ -9,7 +9,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
 from merlin.compiler.schedule import program
 from merlin.contracts import Design
-from merlin.runtime.device_calls import bind_dispatch
+from merlin.runtime.device_calls import bind_dispatch, bind_group as bind_group_calls
 
 
 class PlacedProgram:
@@ -44,10 +44,28 @@ class PlacedProgram:
             self._bindings[str(index)] = symbol
 
     def host_graph(self) -> tuple[str, dict[str, str]]:
-        """Return host MLIR and the special-dispatch bindings for compile.json."""
+        """Return host MLIR and the singleton special-dispatch bindings for compile.json."""
         if len(self._bound) != len(self.dispatches):
             raise ValueError("every placed dispatch needs a device call in the host graph")
         return ir.print_generic(self.module), dict(self._bindings)
+
+    def bind_group(self, indices: Sequence[int], symbol: str) -> program.DispatchGroup:
+        """Materialize one opted-in same-unit call for private adjacent dispatches."""
+        checked = program.group(self.schedule, indices)
+        if self._bound.intersection(checked.indices):
+            raise ValueError("a dispatch group cannot include already materialized dispatches")
+        rows = [self.dispatches[index] for index in checked.indices]
+        for row in rows:
+            if row.schedule or row.retained_operand or row.is_tile:
+                raise ValueError("grouped calls do not support specialized layout or residency adapters")
+            if not row.is_elementwise and any(product.operands != (0, 1) or product.bias is not None
+                                              for product in row.projections()):
+                raise ValueError("grouped calls require original dense argument layouts and no implicit adaptation")
+        bind_group_calls(self.module, ir.entry_function(self.module), [row.call for row in rows], symbol)
+        for row in rows:
+            Rewriter.erase_op(row.function)
+        self._bound.update(checked.indices)
+        return checked
 
     def contracts(self) -> list[dict]:
         """Describe the checked dispatches for a compiler running in a separate sandbox."""

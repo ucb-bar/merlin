@@ -5,6 +5,7 @@ A device call completes with all its results in host storage. The schedule
 only records residency eligibility until an OOT backend can prove realization.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from xdsl.dialects import builtin, func
@@ -82,6 +83,52 @@ class ProgramSchedule:
         return {"schema": "merlin.program_schedule.v1", "entry": program.entry.data,
                 "residency_requests": requests, "source_sha256": program.source_sha256.data, "sha256": self.sha256,
                 "input_count": len(body.args), "steps": steps, "returns": returns, "values": lifetimes}
+
+
+@dataclass(frozen=True)
+class DispatchGroup:
+    indices: tuple[int, ...]
+    unit: str
+    inputs: tuple[int, ...]
+    outputs: tuple[int, ...]
+    omitted: tuple[int, ...]
+
+
+def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
+    """Prove a contiguous target call can hide its private SSA edges."""
+    indices = tuple(indices)
+    if (len(indices) < 2 or any(type(i) is not int for i in indices)
+            or indices != tuple(range(indices[0], indices[0] + len(indices)))):
+        raise ValueError("a dispatch group requires consecutive dispatch indices")
+    plan = schedule.record()
+    steps = plan["steps"]
+    dispatches = [i for i, step in enumerate(steps) if "callee" in step]
+    if indices[0] < 0 or indices[-1] >= len(dispatches):
+        raise ValueError("dispatch group index is outside the program")
+    selected = tuple(dispatches[index] for index in indices)
+    if selected != tuple(range(selected[0], selected[0] + len(indices))):
+        raise ValueError("a dispatch group cannot cross a host operation")
+    members = [steps[index] for index in selected]
+    unit = members[0]["unit"]
+    if len({step["unit"] for step in members}) != 1:
+        raise ValueError("a dispatch group requires one target")
+    operations = {step["operation"] for step in members}
+    if any(operations & {request["producer_operation"], request["consumer_operation"]}
+           for request in plan["residency_requests"]):
+        raise ValueError("a dispatch group cannot overlap a separately requested residency edge")
+    if any(not step["outputs"] for step in members):
+        raise ValueError("each grouped dispatch must produce a tensor result")
+    interior = {value for step in members[:-1] for value in step["outputs"]}
+    selected_set = set(selected)
+    for value in interior:
+        lifetime = plan["values"][value]
+        if (lifetime["return_ports"] or not lifetime["consumers"]
+                or any(consumer not in selected_set for consumer, _ in lifetime["consumers"])):
+            raise ValueError("an omitted dispatch result escapes the group or has no consumer")
+    if any(not interior.intersection(step["inputs"]) for step in members[1:]):
+        raise ValueError("a dispatch group must follow connected SSA dependencies")
+    return DispatchGroup(indices, unit, tuple(value for step in members for value in step["inputs"] if value not in interior),
+                         tuple(members[-1]["outputs"]), tuple(sorted(interior)))
 
 
 def _entry_graph(block, dispatches):

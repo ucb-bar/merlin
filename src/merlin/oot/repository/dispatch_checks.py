@@ -1,5 +1,6 @@
 """Check that specialized interface dispatches reach callable device routines."""
 
+from collections.abc import Mapping
 from dataclasses import asdict
 
 from xdsl.dialects import bufferization, func, llvm, memref
@@ -208,6 +209,66 @@ def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
     return {"schema": "merlin.oot.program_schedule_lowering.v1", "program_schedule_sha256": schedule.sha256,
             "host_graph_sha256": sha256_text(host_graph),
             "bindings": [{"index": index, "symbol": symbol} for index, symbol in bindings.items()]}
+
+
+def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[int, ...], str],
+                           symbols: Mapping[int, str], *, design, device_ir: str, dialects=()):
+    """Check the canonical grouped host graph and the emitted device entry ABI.
+
+    This establishes logical routing and symbol identity. Target command effects,
+    numerical equivalence and completion require a separate provider proof.
+    """
+    from merlin.oot.placement import PlacedProgram
+
+    expected = PlacedProgram(source, design, dialects=dialects)
+    device = ir.parse_stage(device_ir)
+    device.verify()
+    definitions = {op.sym_name.data: op for op in device.ops if isinstance(op, llvm.FuncOp) and op.body.blocks}
+    names = [*symbols.values(), *groups.values()]
+    if (any(not isinstance(name, str) or name not in definitions for name in names)
+            or len(names) != len(set(names)) or not groups):
+        raise ValueError("grouped program bindings require distinct defined device symbols")
+    # Host declarations use original dispatch order regardless of the supplied
+    # mapping's insertion order. Group and singleton memberships must be disjoint.
+    grouped = {}
+    for indices, symbol in groups.items():
+        if not indices or any(type(index) is not int for index in indices) or indices[0] in grouped:
+            raise ValueError("invalid grouped binding indices")
+        grouped[indices[0]] = (indices, symbol)
+    if any(type(index) is not int for index in symbols) or symbols.keys() & grouped.keys():
+        raise ValueError("invalid or overlapping singleton binding indices")
+    pointer_attributes = {
+        "llvm.align", "llvm.dereferenceable", "llvm.dereferenceable_or_null", "llvm.noalias",
+        "llvm.nocapture", "llvm.nonnull", "llvm.noundef", "llvm.readnone", "llvm.readonly", "llvm.writeonly",
+    }
+    proof = []
+    for index in sorted(symbols.keys() | grouped.keys()):
+        if index in symbols:
+            expected.bind(index, symbols[index])
+            continue
+        indices, symbol = grouped[index]
+        group = expected.bind_group(indices, symbol)
+        routine = definitions[symbol]
+        signature = routine.function_type
+        ports = len(group.inputs) + len(group.outputs)
+        if (tuple(signature.inputs.data) != (llvm.LLVMPointerType(),) * ports
+                or not isinstance(signature.output, llvm.LLVMVoidType) or signature.is_variadic
+                or routine.CConv.cconv_name != "ccc" or routine.linkage.linkage.data != "external"
+                or any(attrs.data.keys() - pointer_attributes for attrs in routine.arg_attrs or ())):
+            raise ValueError(f"{symbol}: grouped device routine requires the exact bare-pointer ABI")
+        if not _has_command(routine, definitions, set()):
+            raise ValueError(f"{symbol}: grouped device routine contains no device command")
+        proof.append({**asdict(group), "symbol": symbol})
+    canonical, _ = expected.host_graph()
+    host_dialects = (bufferization.Bufferization, memref.MemRef, *dialects)
+    actual = ir.parse(host_graph, dialects=host_dialects)
+    actual.verify()
+    if not actual.is_structurally_equivalent(ir.parse(canonical, dialects=host_dialects)):
+        raise ValueError("host graph disagrees with the grouped schedule, SSA ports, or effects")
+    return {"schema": "merlin.oot.grouped_program_lowering.v1", "scope": "host_routing_and_device_abi",
+            "program_schedule_sha256": expected.schedule.sha256, "host_graph_sha256": sha256_text(host_graph),
+            "device_ir_sha256": sha256_text(device_ir), "groups": proof,
+            "bindings": [{"index": index, "symbol": symbols[index]} for index in sorted(symbols)]}
 
 
 def _buffer(value):

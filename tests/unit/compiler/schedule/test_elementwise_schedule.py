@@ -82,6 +82,69 @@ def test_elementwise_schedule_preserves_rounding_and_host_boundary(spec):
     assert [row["form"] for row in forms.forms_of(source)] == ["dispatch_elementwise"] * 2
 
 
+def test_grouped_elementwise_call_has_exact_external_abi(spec):
+    from merlin.compiler.schedule import program
+
+    source = ir.print_generic(placed_chain(spec))
+    placed = PlacedProgram(source, spec)
+    group = placed.bind_group((0, 1), "vpu_chain")
+    host, ordinary = placed.host_graph()
+    assert ordinary == {} and group.inputs == (0,) and group.outputs == (2,) and group.omitted == (1,)
+    assert group == program.group(placed.schedule, (0, 1))
+    calls = [op.callee.root_reference.data for op in ir.entry_function(ir.parse(host)).body.block.ops
+             if isinstance(op, func.CallOp)]
+    assert calls == ["vpu_chain"]
+    device = """
+      module {
+        llvm.func @vpu_chain(%input: !llvm.ptr, %output: !llvm.ptr) {
+          llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()
+          llvm.return
+        }
+      }
+    """
+    groups = {(0, 1): "vpu_chain"}
+    receipt = dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec, device_ir=device)
+    assert receipt["program_schedule_sha256"] == placed.schedule.sha256
+    assert receipt["groups"][0]["omitted"] == (1,)
+    with pytest.raises(ValueError, match="exact bare-pointer"):
+        dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec,
+                                               device_ir=device.replace("%output: !llvm.ptr", "%output: i32"))
+    with pytest.raises(ValueError, match="exact bare-pointer"):
+        dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec,
+                                               device_ir=device.replace("llvm.func @", "llvm.func private @"))
+    with pytest.raises(ValueError, match="contains no device command"):
+        dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec,
+                                               device_ir=device.replace(".insn", "addi"))
+    ordinary = PlacedProgram(source, spec)
+    ordinary.bind(0, "multiply")
+    ordinary.bind(1, "add")
+    unrelated, _ = ordinary.host_graph()
+    with pytest.raises(ValueError, match="host graph disagrees"):
+        dispatch_checks.verify_grouped_program(source, unrelated, groups, {}, design=spec, device_ir=device)
+
+
+@pytest.mark.parametrize("escape", ("host", "consumer", "return"))
+def test_grouped_elementwise_rejects_host_work_and_live_intermediate(spec, escape):
+    from merlin.compiler.schedule import program
+
+    module = placed_chain(spec)
+    entry = ir.entry_function(module)
+    first, second, end = tuple(entry.body.block.ops)
+    if escape == "host":
+        module.body.block.add_op(func.FuncOp.external("host_effect", [], []))
+        entry.body.block.insert_op_before(func.CallOp("host_effect", [], []), second)
+    elif escape == "consumer":
+        module.body.block.add_op(func.FuncOp.external("host_read", [first.results[0].type], []))
+        entry.body.block.insert_op_before(func.CallOp("host_read", first.results, []), end)
+    else:
+        end.operands = [first.results[0], second.results[0]]
+        entry.properties["function_type"] = builtin.FunctionType.from_lists(
+            entry.function_type.inputs, [value.type for value in end.operands],
+        )
+    with pytest.raises(ValueError, match="cannot cross a host operation|escapes the group"):
+        program.group(program.build(module), (0, 1))
+
+
 def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypatch):
     manifest = Manifest(spec.name, "xdsl", "merlin.placed", (), (), "", (), outlined_dispatches=True)
     monkeypatch.setattr("merlin.contracts.load_design", lambda _: spec)
