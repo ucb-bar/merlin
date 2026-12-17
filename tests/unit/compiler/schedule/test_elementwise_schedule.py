@@ -124,11 +124,12 @@ def test_grouped_elementwise_call_has_exact_external_abi(spec):
 
 
 def test_grouped_device_abi_accepts_upstream_llvm_properties(spec):
+    from merlin.infra.toolchains import ToolNotFound
     from merlin.runtime.artifact import llvm_tool
 
     try:
         llvm_tool("mlir-opt")
-    except FileNotFoundError:
+    except ToolNotFound:
         pytest.skip("requires upstream mlir-opt")
     source = ir.print_generic(placed_chain(spec))
     placed = PlacedProgram(source, spec)
