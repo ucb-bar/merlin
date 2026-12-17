@@ -6,7 +6,6 @@ from itertools import accumulate
 
 from merlin.common.digest import canonical_sha256
 from merlin.compiler.ir.certificates import ir_digest
-from merlin.compiler.placement.outlined import Dispatch
 from merlin.compiler.schedule.blocks import Load, Store
 from merlin.compiler.schedule.kernel_ir.ir import (
     Call, Const, Kernel, Loop, Ptr, TensorArg, as_expr, check_integer_domain, check_structure,
@@ -99,6 +98,7 @@ class _RowSource:
 
 def _source(dispatch, design, resources):
     from merlin.compiler.interface.structured import check_mapping
+    from merlin.compiler.placement.outlined import Dispatch
 
     if type(dispatch) is not Dispatch or dispatch.unit != design.name or dispatch.retained_operand != "rhs":
         return None
