@@ -268,7 +268,8 @@ def analyze(lifted):
         return result
     live, observed, repeats, barriers = {}, [], [], result["barriers"]
     adjacent, sliding = [], []
-    channels = defaultdict(set)
+    # A transfer can keep writing after its copy ceases to be usable as evidence.
+    pending_transfers = defaultdict(list)
     sites = {site["pc"]: site for site in lifted["sites"]}
     loops = {event["seq"]: tuple(sites[event["pc"]].get("loops", ())) for event in events}
     row_owners = defaultdict(set)
@@ -279,8 +280,6 @@ def analyze(lifted):
     def invalidate(seqs):
         for seq in seqs:
             old = live.pop(seq)
-            if old.channel is not None:
-                channels[old.channel].discard(seq)
             for key in set(row_keys(old.regions)):
                 owners = row_owners[key]
                 owners.remove(seq)
@@ -296,7 +295,6 @@ def analyze(lifted):
             if (reason := write.get("unknown")) is not None:
                 live.clear()
                 row_owners.clear()
-                channels.clear()
                 barriers.append({"event": seq, "pc": write["pc"], "reason": reason})
             else:
                 invalidate([copy.event for copy in live.values() if copy.overlaps_host([write["range"]])])
@@ -305,7 +303,6 @@ def analyze(lifted):
         if (reason := effects.get("unknown") or host_writes.get("unbounded")) is not None:
             live.clear()
             row_owners.clear()
-            channels.clear()
             barriers.append({"event": seq, "pc": event["pc"], "reason": reason})
             continue
         if (reason := effects.get("copy_unknown")) is not None:
@@ -313,29 +310,42 @@ def analyze(lifted):
         if effects.get("scope") == "operand_only":
             live.clear()
             row_owners.clear()
-            channels.clear()
             barrier = {"event": seq, "pc": event["pc"], "reason": "operand-only effect lacks a complete effect model"}
             if missing := effects.get("unmodeled_register_files"):
                 barrier["unmodeled_register_files"] = missing
             barriers.append(barrier)
             continue
         if (channel := effects.get("completes")) is not None:
-            for producer in channels.pop(channel, ()):
-                live[producer].completion = seq
+            for copy in pending_transfers.pop(channel, ()):
+                copy.completion = seq
         for producer in sorted(owners(effects["local_reads"])):
             copy = live[producer]
             if copy.channel is None or copy.completion is not None:
                 copy.note_reads(seq, effects["local_reads"])
+            else:
+                barriers.append({"event": seq, "pc": event["pc"], "producer": producer,
+                                 "channel": copy.channel, "reason": "local read before transfer completion"})
+                invalidate([producer])
         if ranges := host_writes.get("ranges"):
             # A relative host write cannot establish disjointness from an absolute saved source.
             invalidate(list(live) if host_writes.get("relative_to")
                        else [copy.event for copy in live.values() if copy.overlaps_host(ranges)])
         overwritten = [live[i] for i in sorted(owners(effects["local_writes"]))]
+        written_rows = set(row_keys(effects["local_writes"])) if pending_transfers else set()
+        conflicts = [old for group in pending_transfers.values() for old in group
+                     if not written_rows.isdisjoint(row_keys(old.regions))]
+        for old in conflicts:
+            barriers.append({"event": seq, "pc": event["pc"], "producer": old.event,
+                             "channel": old.channel, "reason": "local overwrite before transfer completion"})
         invalidate([copy.event for copy in overwritten])
         if transfer := effects.get("copy"):
             copy = Copy(seq, tuple(effects["local_writes"]), tuple(tuple(r) for r in transfer["host_ranges"]),
                         transfer["configuration"], tuple(event.get("reads", {}).get("regions", ())),
                         channel=effects.get("issues"))
+            if copy.channel is not None:
+                pending_transfers[copy.channel].append(copy)
+            if conflicts:
+                continue
             if (observed and observed[-1].event == seq - 1 and not event.get("host_writes_since_previous")
                     and _adjacent(observed[-1], copy)):
                 adjacent.append((observed[-1], copy))
@@ -344,8 +354,6 @@ def analyze(lifted):
                 if overlap := _sliding_rows(old, copy):
                     sliding.append((old, copy, overlap))
             live[seq] = copy
-            if copy.channel is not None:
-                channels[copy.channel].add(seq)
             for key in row_keys(copy.regions):
                 row_owners[key].add(seq)
             observed.append(copy)

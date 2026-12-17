@@ -253,7 +253,7 @@ def test_async_copy_needs_its_own_wait_before_a_consumer(wait_channel):
     issued["effects"]["issues"] = 2
     waited = _event(2)
     waited["effects"]["completes"] = wait_channel
-    candidate = _lift([issued, _event(1, read=True), waited, _event(3, read=True)])
+    candidate = _lift([issued, _event(1, read=True, row=32), waited, _event(3, read=True)])
     observations = analyze(candidate)["observations"]
     if wait_channel == 2:
         report, = observations
@@ -261,6 +261,37 @@ def test_async_copy_needs_its_own_wait_before_a_consumer(wait_channel):
         assert report["loads"] == [0] and report["completion_events"] == [2] and report["consumers"] == [3]
     else:
         assert not observations
+
+
+@pytest.mark.parametrize("clobber", [False, True])
+def test_late_wait_cannot_qualify_a_copy_with_an_early_conflict(clobber):
+    issued = _event(0, load=True)
+    issued["effects"]["issues"] = 2
+    conflict = _event(1, read=not clobber)
+    if clobber:
+        conflict["effects"]["local_writes"] = [{"memory": "banked", "rows": [18, 19], "columns": 1}]
+    waited = _event(2)
+    waited["effects"]["completes"] = 2
+    candidate = _lift([issued, conflict, waited, _event(3, read=True), _event(4, read=True)])
+
+    result = analyze(candidate)
+    assert not result["observations"]
+    assert result["barriers"] == [{"event": 1, "pc": 4, "producer": 0, "channel": 2,
+                                   "reason": f"local {'overwrite' if clobber else 'read'} before transfer completion"}]
+
+
+def test_new_copy_cannot_reuse_rows_of_a_pending_transfer():
+    issued = _event(0, load=True)
+    issued["effects"]["issues"] = 2
+    waited = _event(3)
+    waited["effects"]["completes"] = 2
+    candidate = _lift([issued, _event(1, read=True), _event(2, load=True), waited,
+                       _event(4, read=True), _event(5, read=True)])
+    result = analyze(candidate)
+    assert not result["observations"]
+    assert [item["reason"] for item in result["barriers"]] == [
+        "local read before transfer completion", "local overwrite before transfer completion",
+    ]
 
 
 def test_lifted_hardware_loop_is_reported_without_inventing_internal_retirement():
