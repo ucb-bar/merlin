@@ -1,0 +1,7 @@
+{
+  "extends": "study-cca-smoke.json",
+  "name": "gemmini-cca-convolution",
+  "run": "run-cca-convolution.json",
+  "authoring_seconds": 1500,
+  "grading_drain_seconds": 360
+}

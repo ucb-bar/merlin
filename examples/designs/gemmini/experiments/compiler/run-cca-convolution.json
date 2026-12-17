@@ -1,0 +1,29 @@
+{
+  "extends": "run-cca-smoke.json",
+  "name": "gemmini-cca-convolution",
+  "task": {"prompt_file": "task-cca-convolution.md"},
+  "stages": [
+    {
+      "name": "performance",
+      "assign_cases": true,
+      "case_tiers": [["convolution-speed"]],
+      "tiers": ["offload", "rtl-checks", "convolution-speed"],
+      "objective": {"tier": "convolution-speed", "minimums": {"convolution-speed": 0.99}},
+      "budget": {"max_rounds": 3, "round_timeout_s": 660},
+      "focus": ["Optimize input staging and completion for a checked convolution window."]
+    }
+  ],
+  "grader": {
+    "tiers": {
+      "convolution-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance", "--family", "convolution",
+          "--case", "conv_matmul_502888c3f588",
+          "--fidelity", "cycle-approx", "--qualified-baseline-env", "MERLIN_CONVOLUTION_TIMING_BASELINE",
+          "--require-reusable-plan", "--require-dispatch", "direct_convolution",
+          "--min-case-speedup", "0.99", "--timeout", "240", "--verdict"
+        ]
+      }
+    }
+  }
+}
