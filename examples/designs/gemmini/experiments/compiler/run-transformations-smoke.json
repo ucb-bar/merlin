@@ -1,7 +1,0 @@
-{
-  "extends": "run-schedule-smoke.json",
-  "name": "gemmini-transformations-smoke",
-  "task": {
-    "tool_inputs": {"transformations": {"spec": "../../spec"}}
-  }
-}
