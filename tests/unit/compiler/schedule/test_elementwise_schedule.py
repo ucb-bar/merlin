@@ -209,26 +209,57 @@ def test_grouped_schedule_checks_adjacent_singleton_device_abi(spec):
         )
 
 
-@pytest.mark.parametrize("escape", ("host", "consumer", "return"))
-def test_grouped_elementwise_rejects_host_work_and_live_intermediate(spec, escape):
+def test_grouped_elementwise_cannot_cross_host_work(spec):
     from merlin.compiler.schedule import program
 
     module = placed_chain(spec)
     entry = ir.entry_function(module)
-    first, second, end = tuple(entry.body.block.ops)
-    if escape == "host":
-        module.body.block.add_op(func.FuncOp.external("host_effect", [], []))
-        entry.body.block.insert_op_before(func.CallOp("host_effect", [], []), second)
-    elif escape == "consumer":
-        module.body.block.add_op(func.FuncOp.external("host_read", [first.results[0].type], []))
-        entry.body.block.insert_op_before(func.CallOp("host_read", first.results, []), end)
-    else:
-        end.operands = [first.results[0], second.results[0]]
-        entry.properties["function_type"] = builtin.FunctionType.from_lists(
-            entry.function_type.inputs, [value.type for value in end.operands],
-        )
-    with pytest.raises(ValueError, match="cannot cross a host operation|escapes the group"):
+    _, second, _ = tuple(entry.body.block.ops)
+    module.body.block.add_op(func.FuncOp.external("host_effect", [], []))
+    entry.body.block.insert_op_before(func.CallOp("host_effect", [], []), second)
+    with pytest.raises(ValueError, match="cannot cross a host operation"):
         program.group(program.build(module), (0, 1))
+
+
+def test_grouped_elementwise_exports_live_intermediate_to_host_and_return(spec):
+    from xdsl.dialects import bufferization, memref
+
+    module = placed_chain(spec)
+    entry = ir.entry_function(module)
+    first, second, end = tuple(entry.body.block.ops)
+    module.body.block.add_op(func.FuncOp.external("host_read", [first.results[0].type], []))
+    entry.body.block.insert_op_before(func.CallOp("host_read", first.results, []), end)
+    end.operands = [second.results[0], first.results[0], first.results[0]]
+    entry.update_function_type()
+    source = ir.print_generic(module)
+    placed = PlacedProgram(source, spec)
+    group = placed.bind_group((0, 1), "device")
+    assert (group.inputs, group.outputs, group.omitted) == ((0,), (1, 2), ())
+    host, _ = placed.host_graph()
+    actual = ir.parse(host, dialects=(bufferization.Bufferization, memref.MemRef))
+    actual.verify()
+    block = ir.entry_function(actual).body.block
+    call, read = [op for op in block.ops if isinstance(op, func.CallOp)]
+    last, first, repeated = block.last_op.operands
+    assert first is repeated is read.operands[0]
+    assert tuple(value.owner.memref for value in (first, last)) == tuple(call.operands[1:])
+
+    device = """
+    module {
+      llvm.func @device(%arg: !llvm.ptr, %early: !llvm.ptr, %final: !llvm.ptr) {
+        llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()
+        llvm.return
+      }
+    }
+    """
+    groups = {(0, 1): "device"}
+    receipt = dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec, device_ir=device)
+    assert receipt["groups"][0]["outputs"] == (1, 2)
+    block.last_op.operands = [first, last, first]
+    with pytest.raises(ValueError, match="host graph disagrees"):
+        dispatch_checks.verify_grouped_program(
+            source, ir.print_generic(actual), groups, {}, design=spec, device_ir=device
+        )
 
 
 def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypatch):

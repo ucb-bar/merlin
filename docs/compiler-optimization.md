@@ -27,6 +27,12 @@
 3. Follow a CCA finding to its load and consumer events and its memory/configuration evidence. Compare like computations and preserve numerical and completion obligations when turning a finding into a compiler policy. Confirm the change on the candidate's linked binary and independently generated outputs.
 4. Inspect `program-schedule-lowering.json` where the backend uses Merlin's canonical call ABI. Merlin reconstructs the host graph from the original payload, checks each ordered call, and binds the verified graph to the device code identity. Backends that rewrite host arithmetic must establish the rewritten payload before issuing this proof. Native sessions record each phase and distinguish initial bindings from feedback. Annotated Spike measures the linked session as one counter window and reports aggregate commands.
 
+An adjacent connected dispatch group can return an intermediate to the host
+while using the same value internally. Its ABI lists exported results in
+producer and result order. A result used exclusively within the group can
+remain local if the target lowering proves its storage and completion. A
+host operation between two dispatches closes the group.
+
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 
 ## Relationship to other scheduling systems

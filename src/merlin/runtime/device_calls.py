@@ -15,9 +15,22 @@ PLACEMENT = "merlin.placement"
 
 def replace_with_call(module, entry, operation, symbol, *, arguments=None, result_types=None, restore=None):
     """Replace a tensor operation with a bare-pointer output-parameter call."""
-    if (operation.parent is not entry.body.block
-            or any(op.sym_name.data == symbol for op in module.ops if isinstance(op, func.FuncOp))):
-        raise ValueError("native device calls require a top-level operation and a fresh symbol")
+    if operation.parent is not entry.body.block:
+        raise ValueError("native device calls require a top-level operation")
+    arguments = operation.operands if arguments is None else arguments
+    expected = [value.type for value in operation.results]
+    result_types = expected if result_types is None else result_types
+    declaration, ops, values = _native_call(module, symbol, arguments, result_types)
+    adapters, results = ([], values) if restore is None else restore(values)
+    if [value.type for value in results] != expected:
+        raise ValueError("native call results must preserve the operation's logical types")
+    module.body.block.add_op(declaration)
+    Rewriter.replace_op(operation, [*ops, *adapters], results)
+
+
+def _native_call(module, symbol, arguments, result_types):
+    if any(op.sym_name.data == symbol for op in module.ops if isinstance(op, func.FuncOp)):
+        raise ValueError("native device calls require a fresh symbol")
 
     def buffer_type(typ):
         if (not isinstance(typ, builtin.TensorType) or any(size < 0 for size in typ.get_shape())
@@ -25,9 +38,6 @@ def replace_with_call(module, entry, operation, symbol, *, arguments=None, resul
             raise ValueError("native device calls require statically shaped dense tensors")
         return memref.MemRefType(typ.element_type, typ.get_shape())
 
-    arguments = operation.operands if arguments is None else arguments
-    expected = [value.type for value in operation.results]
-    result_types = expected if result_types is None else result_types
     inputs = [bufferization.ToBufferOp.build(operands=[value], result_types=[buffer_type(value.type)],
                                             properties={"read_only": builtin.UnitAttr()})
               for value in arguments]
@@ -36,12 +46,8 @@ def replace_with_call(module, entry, operation, symbol, *, arguments=None, resul
     views = [bufferization.ToTensorOp(output, restrict=True, writable=True) for output in outputs]
     parameters = [op.results[0] for op in (*inputs, *outputs)]
     call = func.CallOp(symbol, parameters, [])
-    values = [op.results[0] for op in views]
-    adapters, results = ([], values) if restore is None else restore(values)
-    if [value.type for value in results] != expected:
-        raise ValueError("native call results must preserve the operation's logical types")
-    module.body.block.add_op(func.FuncOp.external(symbol, [value.type for value in parameters], []))
-    Rewriter.replace_op(operation, [*inputs, *outputs, call, *views, *adapters], results)
+    declaration = func.FuncOp.external(symbol, [value.type for value in parameters], [])
+    return declaration, [*inputs, *outputs, call, *views], [op.results[0] for op in views]
 
 
 def _transpose(value, axes):
@@ -78,18 +84,21 @@ def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, resu
 
 
 def bind_group(module, entry, calls, symbol):
-    """Replace an independently checked adjacent group by one bare-pointer call."""
-    predecessors = calls[:-1]
+    """Replace an adjacent group, exporting each observable result in source order."""
     members = set(calls)
     if (len(calls) < 2 or any(call.parent is not entry.body.block for call in calls)
-            or any(left.next_op is not right for left, right in zip(predecessors, calls[1:], strict=True))):
+            or any(left.next_op is not right for left, right in zip(calls[:-1], calls[1:], strict=True))):
         raise ValueError("grouped calls must still be adjacent in the host entry")
-    interior = {result for call in predecessors for result in call.results}
-    if any(not value.uses or any(use.operation not in members for use in value.uses) for value in interior):
-        raise ValueError("an omitted dispatch result escapes the group or has no consumer")
-    arguments = [value for call in calls for value in call.operands if value not in interior]
-    replace_with_call(module, entry, calls[-1], symbol, arguments=arguments)
-    for call in reversed(predecessors):
+    produced = [result for call in calls for result in call.results]
+    local = set(produced)
+    arguments = [value for call in calls for value in call.operands if value not in local]
+    exported = [value for value in produced if not value.uses or any(use.operation not in members for use in value.uses)]
+    declaration, ops, results = _native_call(module, symbol, arguments, [value.type for value in exported])
+    module.body.block.add_op(declaration)
+    Rewriter.insert_op(ops, InsertPoint.before(calls[-1]))
+    for old, new in zip(exported, results, strict=True):
+        old.replace_uses_with_if(new, lambda use: use.operation not in members)
+    for call in reversed(calls):
         Rewriter.erase_op(call)
 
 

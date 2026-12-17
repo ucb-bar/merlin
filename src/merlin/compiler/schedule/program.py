@@ -95,7 +95,11 @@ class DispatchGroup:
 
 
 def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
-    """Prove a contiguous target call can hide its private SSA edges."""
+    """Derive the ABI of a contiguous, connected same-target group.
+
+    Keep every externally observed result in producer/port order. Unused
+    results retain their ABI slots so grouping does not erase a declared result.
+    """
     indices = tuple(indices)
     if (len(indices) < 2 or any(type(i) is not int for i in indices)
             or indices != tuple(range(indices[0], indices[0] + len(indices)))):
@@ -118,17 +122,21 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
         raise ValueError("a dispatch group cannot overlap a separately requested residency edge")
     if any(not step["outputs"] for step in members):
         raise ValueError("each grouped dispatch must produce a tensor result")
-    interior = {value for step in members[:-1] for value in step["outputs"]}
+    produced = {value for step in members for value in step["outputs"]}
     selected_set = set(selected)
-    for value in interior:
-        lifetime = plan["values"][value]
-        if (lifetime["return_ports"] or not lifetime["consumers"]
-                or any(consumer not in selected_set for consumer, _ in lifetime["consumers"])):
-            raise ValueError("an omitted dispatch result escapes the group or has no consumer")
-    if any(not interior.intersection(step["inputs"]) for step in members[1:]):
+    if any(not produced.intersection(step["inputs"]) for step in members[1:]):
         raise ValueError("a dispatch group must follow connected SSA dependencies")
-    return DispatchGroup(indices, unit, tuple(value for step in members for value in step["inputs"] if value not in interior),
-                         tuple(members[-1]["outputs"]), tuple(sorted(interior)))
+    private, exported = [], []
+    for step in members:
+        for value in step["outputs"]:
+            lifetime = plan["values"][value]
+            if (lifetime["consumers"] and not lifetime["return_ports"]
+                    and all(consumer in selected_set for consumer, _ in lifetime["consumers"])):
+                private.append(value)
+            else:
+                exported.append(value)
+    inputs = tuple(value for step in members for value in step["inputs"] if value not in produced)
+    return DispatchGroup(indices, unit, inputs, tuple(exported), tuple(private))
 
 
 def _entry_graph(block, dispatches):

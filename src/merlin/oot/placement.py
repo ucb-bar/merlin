@@ -50,7 +50,7 @@ class PlacedProgram:
         return ir.print_generic(self.module), dict(self._bindings)
 
     def bind_group(self, indices: Sequence[int], symbol: str) -> program.DispatchGroup:
-        """Materialize one opted-in same-unit call for private adjacent dispatches."""
+        """Materialize one opted-in same-unit call with checked input and output ports."""
         checked = program.group(self.schedule, indices)
         if self._bound.intersection(checked.indices):
             raise ValueError("a dispatch group cannot include already materialized dispatches")
