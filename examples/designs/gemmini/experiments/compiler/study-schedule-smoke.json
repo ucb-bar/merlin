@@ -1,0 +1,12 @@
+{
+  "extends": "study-development-el3.json",
+  "name": "gemmini-schedule-smoke",
+  "run": "run-schedule-smoke.json",
+  "authoring_seconds": 600,
+  "grading_drain_seconds": 180,
+  "qualify_seed_before_authoring": true,
+  "arms": [
+    {"level": 4, "without": ["cca"]},
+    {"level": 4, "without": ["cca"], "with": ["schedule", "lower"]}
+  ]
+}

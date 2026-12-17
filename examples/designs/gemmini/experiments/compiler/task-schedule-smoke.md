@@ -1,0 +1,3 @@
+Improve the supplied Gemmini compiler on the two shared-projection cases. Identify the shared operand in placed MLIR and preserve every result and its consumers. Derive storage and completion decisions from the declared target. When one group exceeds capacity, choose legal smaller groups with an exact host-materialized fallback.
+
+Both arms can read the transformation library. Use the available developer tools to inspect the graph, check the arithmetic and run the timing witnesses. Show how the rule applies to a different shape. Report the pass or schedule you implemented, which library pieces it uses, and what the linked binary actually loads and fences.
