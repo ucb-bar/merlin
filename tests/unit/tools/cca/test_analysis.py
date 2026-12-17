@@ -6,7 +6,7 @@ import pytest
 
 from merlin.infra.artifacts import file_sha256
 from merlin.tools.cca import api
-from merlin.tools.cca.analysis import analyze, compare
+from merlin.tools.cca.analysis import analyze, compare, compare_observations
 
 
 def _event(seq, *, read=False, load=False, address=128, row=16, config=0):
@@ -152,6 +152,74 @@ def test_command_grouping_respects_exact_host_ranges_and_local_destinations(gap,
     if proposals:
         assert proposals[0]["requested_bytes"] == 32
         assert proposals[0]["logical_ranges"] == tuple(("weight", lo, lo + 8) for lo in (0, 16, 32, 48))
+
+
+@pytest.mark.parametrize("second_read", ["whole", "split", "tail", "masked", "other_block", "overwritten", "hole_in_host", "candidate_tail"])
+def test_grouped_sections_only_credit_consumers_of_the_selected_panel(second_read):
+    left = _strided_load(0, 128, 16)
+    right = _strided_load(1, 132, 24)
+    # The final block of a real transfer can be narrower than one full block.
+    right["effects"]["local_writes"][0]["columns"] = 2
+    right["effects"]["copy"]["host_ranges"] = [[132 + 16 * row, 134 + 16 * row] for row in range(4)]
+    right["reads"]["regions"][0]["row_bytes"] = 2
+    right_consumer = _event(3, read=True, row=24)
+    right_consumer["effects"]["local_reads"][0]["columns"] = 2
+    if second_read == "candidate_tail":
+        right_consumer["effects"]["local_reads"][0]["rows"] = [24, 26]
+    candidate = _lift([left, right, _event(2, read=True, row=16), right_consumer])
+
+    wide = _strided_load(0, 1024, 40, blocks=3)
+    # Compare the last two blocks (4 and 2 columns) of a three-block transfer.
+    wide["effects"]["local_writes"][-1]["columns"] = 2
+    wide["effects"]["copy"]["host_ranges"] = [[1024 + 16 * row, 1034 + 16 * row] for row in range(4)]
+    wide["reads"]["regions"][0]["row_bytes"] = 10
+    before = _event(1, read=True, row=40)
+    first = _event(2, read=True, row=48)
+    last = _event(3, read=True, row=56)
+    access, = last["effects"]["local_reads"]
+    access["columns"] = 2
+    events = [wide, before, first, last]
+    if second_read == "split":
+        access["rows"] = [56, 58]
+        upper = _event(4, read=True, row=58)
+        upper["effects"]["local_reads"][0].update(columns=2, rows=[58, 60])
+        events.append(upper)
+    elif second_read == "tail":
+        access["rows"] = [56, 58]
+    elif second_read == "masked":
+        access["columns"] = 1
+    elif second_read == "other_block":
+        access.update(columns=4, rows=[40, 44])
+    elif second_read == "overwritten":
+        overwrite = _event(3, load=True, row=56)
+        last.update(seq=4, pc=16)
+        events.insert(3, overwrite)
+    elif second_read == "hole_in_host":
+        wide["effects"]["copy"]["host_ranges"].pop()
+    # Different host bases are equivalent only through the named-buffer ranges.
+    expert = _lift(events, address=1028)
+    for lifted in (candidate, expert):
+        lifted["program"]["buffers"]["weight"]["bytes"] = 80
+
+    result = compare(candidate, expert)
+    proposals = [p for p in result["opportunities"] if p["kind"] == "group_transfers"]
+    if second_read not in ("whole", "split"):
+        assert not proposals
+        return
+    proposal, = proposals
+    assert proposal["requested_bytes"] == 24
+    assert proposal["logical_ranges"] == tuple(("weight", row, row + 6) for row in (0, 16, 32, 48))
+    subsection = next(row for row in result["expert"]["observations"]
+                      if row["kind"] == "multi_block_subsection" and row["logical_ranges"] == proposal["logical_ranges"])
+    assert subsection["consumers"] == ([2, 3] if second_read == "whole" else [2, 3, 4])
+    assert 1 not in subsection["consumers"]
+
+    # Old persisted expert rows remain useful as broad hints, but cannot attest panel consumption.
+    for row in result["expert"]["observations"]:
+        row.pop("block_consumption", None)
+    legacy = compare_observations(result["candidate"], result["expert"])
+    assert not legacy["opportunities"]
+    assert any(row["family"] == "grouped_transfer" for row in legacy["compiler_hints"])
 
 
 def test_sliding_reload_has_exact_overlapping_rows_and_refuses_opaque_writer():

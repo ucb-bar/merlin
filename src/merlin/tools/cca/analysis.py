@@ -18,14 +18,26 @@ class Copy:
     consumers: list = field(default_factory=list)
     channel: int | None = None
     completion: int | None = None
+    # First evidence for each full-width interval during this copy's lifetime.
+    block_reads: dict[int, dict[tuple[int, int], int]] = field(default_factory=dict)
 
     def overlaps_host(self, ranges):
         return any(_overlaps(a, b) for a in self.host_ranges for b in ranges)
 
-    def supplies(self, read):
-        return any(write["memory"] == read["memory"] and write["rows"][0] <= read["rows"][0]
-                   and read["rows"][1] <= write["rows"][1] and read["columns"] <= write["columns"]
-                   for write in self.regions)
+    def note_reads(self, event, reads):
+        supplied = False
+        for index, write in enumerate(self.regions):
+            start, end = write["rows"]
+            for read in reads:
+                lo, hi = read["rows"]
+                if (read["memory"] != write["memory"] or not start <= lo < hi <= end
+                        or not 0 < read["columns"] <= write["columns"]):
+                    continue
+                supplied = True
+                if read["columns"] == write["columns"]:
+                    self.block_reads.setdefault(index, {}).setdefault((lo, hi), event)
+        if supplied:
+            self.consumers.append(event)
 
     def same_copy(self, other):
         def layout(views):
@@ -50,8 +62,8 @@ def _adjacent(left, right):
         return False
     a, b = left.host_views[0], right.host_views[0]
     ra, rb = left.regions[0], right.regions[0]
-    return (a["rows"] == ra["rows"][1] - ra["rows"][0] and b["rows"] == rb["rows"][1] - rb["rows"][0]
-            and not a.get("repeat") and not b.get("repeat")
+    return (_same_host_footprint(left, a) and _same_host_footprint(right, b)
+            and a["rows"] == ra["rows"][1] - ra["rows"][0] and b["rows"] == rb["rows"][1] - rb["rows"][0]
             and ra["memory"] == rb["memory"] and ra["rows"][1] <= rb["rows"][0]
             and a["rows"] == b["rows"] and a["row_stride"] == b["row_stride"]
             and a["row_stride"] >= a["row_bytes"] + b["row_bytes"]
@@ -72,6 +84,16 @@ def _sliding_rows(older, current):
     return [[b["address"] + i * stride, b["address"] + i * stride + b["row_bytes"]] for i in range(shared)]
 
 
+def _host_rows(view, address, width):
+    return _merge((address + row * view["row_stride"], address + row * view["row_stride"] + width)
+                  for row in range(view["rows"]))
+
+
+def _same_host_footprint(copy, view):
+    return (not view.get("repeat") and view["rows"] > 0 and view["row_bytes"] > 0
+            and _host_rows(view, view["address"], view["row_bytes"]) == _merge(copy.host_ranges))
+
+
 def _relative_blocks(regions):
     origin = regions[0]["rows"][0]
     return [(r["rows"][0] - origin, r["rows"][1] - origin, r["columns"]) for r in regions]
@@ -80,10 +102,25 @@ def _relative_blocks(regions):
 def _group_matches(pair, wide):
     a, b = pair["host_views"]
     view, = wide["host_views"]
-    return (not view.get("repeat") and view["rows"] == a["rows"] and view["row_stride"] == a["row_stride"]
+    return (_verified_block_consumption(pair) and _verified_block_consumption(wide) and not view.get("repeat")
+            and view["rows"] == a["rows"] and view["row_stride"] == a["row_stride"]
             and view["row_bytes"] == a["row_bytes"] + b["row_bytes"]
             and pair["local"][0]["memory"] == wide["local"][0]["memory"]
             and _relative_blocks(pair["local"]) == _relative_blocks(wide["local"]))
+
+
+def _verified_block_consumption(observation):
+    """Only current, coverage-bearing cached observations can support a proposal."""
+    covered = observation.get("block_consumption", ())
+    regions = observation["local"]
+    if len(covered) != len(regions) or not covered:
+        return False
+    consumers = set(observation["consumers"])
+    return all(
+        all(row["event"] in consumers for row in block)
+        and _merge(tuple(row["rows"]) for row in block) == [tuple(region["rows"])]
+        for region, block in zip(regions, covered, strict=True)
+    )
 
 
 def _named_ranges(ranges, buffers):
@@ -110,31 +147,52 @@ def _observation(kind, copies, buffers):
                             for v in first.host_views]}
 
 
+def _consumed_blocks(copy):
+    """Keep only full-width reads whose row union covers the transferred block."""
+    return {
+        index: [{"rows": span, "event": event} for span, event in sorted(rows.items())]
+        for index, rows in copy.block_reads.items()
+        if _merge(rows) == [tuple(copy.regions[index]["rows"])]
+    }
+
+
 def _grouped_copy_sections(copy, buffers):
-    if len(copy.regions) <= 1 or len(copy.host_views) != 1 or not copy.consumers:
+    if len(copy.regions) <= 1 or len(copy.host_views) != 1 or not copy.block_reads:
         return
     view, = copy.host_views
     columns = [region["columns"] for region in copy.regions]
     width, row_bytes = sum(columns), view["row_bytes"]
-    if not (width > 0 and row_bytes % width == 0 and not view.get("repeat") and view["row_stride"] >= row_bytes):
+    if (not all(c > 0 for c in columns) or row_bytes % width or not _same_host_footprint(copy, view)
+            or view["row_stride"] < row_bytes
+            or any(region["rows"][1] - region["rows"][0] != view["rows"] for region in copy.regions)
+            or any(a["memory"] != b["memory"] or a["rows"][1] > b["rows"][0]
+                   for a, b in zip(copy.regions, copy.regions[1:]))):
         return
-    base = _observation("multi_block_transfer", [copy], buffers)
-    yield base | {"host_views": copy.host_views, "requested_bytes": _sum_lengths(copy.host_ranges)}
-    if len(columns) == 2:
-        return
+
+    covered = _consumed_blocks(copy)
     size = row_bytes // width
-    first = view["address"]
-    for index, column in enumerate(columns[:-1]):
-        regions = copy.regions[index:index + 2]
-        length = size * (column + columns[index + 1])
-        ranges = _merge((first + row * view["row_stride"], first + row * view["row_stride"] + length)
-                        for row in range(view["rows"]))
-        yield base | {
-            "kind": "multi_block_subsection", "local": regions, "host_ranges": ranges,
-            "logical_ranges": _named_ranges(ranges, buffers),
-            "host_views": (view | {"address": first, "row_bytes": length},),
+
+    def section(kind, indexes, address):
+        consumption = [covered[i] for i in indexes]
+        events = sorted({read["event"] for block in consumption for read in block})
+        regions = [copy.regions[i] for i in indexes]
+        length = size * sum(r["columns"] for r in regions)
+        ranges = _host_rows(view, address, length)
+        return _observation(kind, [copy], buffers) | {
+            "local": regions, "host_ranges": ranges, "logical_ranges": _named_ranges(ranges, buffers),
+            "host_views": (view | {"address": address, "row_bytes": length, "bytes": length * view["rows"]},),
+            "requested_bytes": _sum_lengths(ranges), "consumer_count": len(events), "consumers": events,
+            "block_consumption": consumption,
         }
-        first += size * column
+
+    if len(covered) == len(copy.regions):
+        yield section("multi_block_transfer", range(len(copy.regions)), view["address"])
+    if len(copy.regions) > 2:
+        first = view["address"]
+        for index, column in enumerate(columns[:-1]):
+            if index in covered and index + 1 in covered:
+                yield section("multi_block_subsection", range(index, index + 2), first)
+            first += size * column
 
 
 def _sliding_frontiers(copies, buffers, loops):
@@ -254,9 +312,8 @@ def analyze(lifted):
                 live[producer].completion = seq
         for producer in sorted(owners(effects["local_reads"])):
             copy = live[producer]
-            if (copy.channel is None or copy.completion is not None) and any(
-                    copy.supplies(read) for read in effects["local_reads"]):
-                copy.consumers.append(seq)
+            if copy.channel is None or copy.completion is not None:
+                copy.note_reads(seq, effects["local_reads"])
         if ranges := host_writes.get("ranges"):
             # A relative host write cannot establish disjointness from an absolute saved source.
             invalidate(list(live) if host_writes.get("relative_to")
@@ -289,12 +346,14 @@ def analyze(lifted):
     observations.extend(section for copy in observed for section in _grouped_copy_sections(copy, buffers))
     observations.extend(_sliding_frontiers(observed, buffers, loops))
     for a, b in adjacent:
-        if a.consumers and b.consumers:
+        left = _consumed_blocks(a).get(0)
+        right = _consumed_blocks(b).get(0)
+        if left and right:
             ranges = _merge(a.host_ranges + b.host_ranges)
             observations.append(_observation("adjacent_transfers", [a, b], buffers) | {
                 "host_ranges": ranges, "logical_ranges": _named_ranges(ranges, buffers),
                 "local": a.regions + b.regions, "host_views": a.host_views + b.host_views,
-                "status": "opportunity",
+                "block_consumption": [left, right], "status": "opportunity",
                 "requires": ["one supported grouped request covers the same local destinations and host byte ranges",
                              "compatible alignment and transfer limits", "legal issue and completion order"],
             })
