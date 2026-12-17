@@ -48,11 +48,12 @@ from pathlib import Path
 from string import ascii_letters, ascii_lowercase
 from typing import Any
 
-from merlin.common.digest import canonical_sha256
+from merlin.common.digest import canonical_sha256, is_sha256, sha256_file
 from merlin.common.text import identifier
 from merlin.oot.repository.manifest import PLACED, PLACED_INPUTS, Manifest
 
 PLAN = "global-opt/plan.json"
+PASS_PROVENANCE = "pass-provenance.json"
 SCHEMES = "global-opt/quantization/schemes.json"
 KNOBS = "global-opt/heuristics/knobs.json"
 PIPELINE_SCHEMA = "merlin.oot.pipeline"
@@ -87,6 +88,9 @@ class Pass:
     module: str | None = None
     summary: str = ""
     after: str = "input"
+    source: str | None = None
+    source_sha256: str | None = None
+    derived_from: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -159,7 +163,7 @@ def _pipeline(hooks: Hooks) -> None:
         hooks.problems.append(("pipeline", f"{hooks.manifest.pipeline} is {{schema: {PIPELINE_SCHEMA}, passes}}"))
         return
     xdsl = hooks.manifest.flavor == "xdsl"
-    allowed = {"name", "module", "summary"} if xdsl else {"name", "summary"}
+    allowed = {"name", "module", "summary", "derived_from"} if xdsl else {"name", "summary"}
     staged = hooks.manifest.staged_pipeline
     stages = {dialect.level for dialect in hooks.manifest.dialects}
     if staged:
@@ -178,18 +182,30 @@ def _pipeline(hooks: Hooks) -> None:
         if staged and (not isinstance(after, str) or after not in stages):
             hooks.problems.append(("pipeline", f"{where}: after must name a target dialect level: {sorted(stages)}"))
             continue
-        passes.append(Pass(str(entry["name"]), entry.get("module"), str(entry.get("summary", "")), after))
+        source = source_sha256 = derived_from = None
         if xdsl:
             module = str(entry["module"])
             directory = path.parent / "passes" if staged else hooks.root / "global-opt/passes"
-            source = directory / f"{module}.py"
-            if not source.is_file():
-                source = directory / module / "__init__.py"
-            if not identifier(module, first=ascii_letters + "_") or not source.is_file():
+            location = directory / f"{module}.py"
+            if not location.is_file():
+                location = directory / module / "__init__.py"
+            if (not identifier(module, first=ascii_letters + "_") or not location.is_file()
+                    or not location.resolve().is_relative_to(hooks.root.resolve())):
                 expected = directory.relative_to(hooks.root) / f"{module}.py"
                 hooks.problems.append(("pipeline", f"{where}: {expected} is missing"))
-            elif not _defines_run(source):
-                hooks.problems.append(("pipeline", f"{where}: {source.relative_to(hooks.root)} defines no run(text)"))
+            elif not _defines_run(location):
+                hooks.problems.append(("pipeline", f"{where}: {location.relative_to(hooks.root)} defines no run(text)"))
+            else:
+                source = location.relative_to(hooks.root).as_posix()
+                source_sha256 = sha256_file(location)
+            if "derived_from" in entry:
+                derived_from = entry["derived_from"]
+                if not _library_source(derived_from):
+                    hooks.problems.append(("pipeline", f"{where}: derived_from must pin a current library "
+                                           "implementation with pass, module and sha256"))
+                    derived_from = None
+        passes.append(Pass(str(entry["name"]), entry.get("module"), str(entry.get("summary", "")), after,
+                           source, source_sha256, derived_from))
     names = [p.name for p in passes]
     if len(set(names)) != len(names):
         hooks.problems.append(("pipeline", f"{hooks.manifest.pipeline}: pass names must be unique"))
@@ -198,6 +214,17 @@ def _pipeline(hooks: Hooks) -> None:
         reused = sorted(conversions & set(names))
         hooks.problems.append(("pipeline", f"pipeline passes may not reuse conversion pass names: {reused}"))
     hooks.passes = tuple(passes)
+
+
+def _library_source(value: Any) -> bool:
+    from merlin.compiler.pipeline import TRANSFORMS
+
+    if (not isinstance(value, dict) or set(value) != {"pass", "module", "sha256"}
+            or not all(isinstance(field, str) for field in value.values())):
+        return False
+    transform = TRANSFORMS.get(value["pass"])
+    return bool(transform and value["module"] in transform.implementation
+                and transform.source_record()["modules_sha256"][value["module"]] == value["sha256"])
 
 
 def _defines_run(source: Path) -> bool:
@@ -530,12 +557,9 @@ def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) 
     """What ``compile.json`` must say about the hooks: every pass reported at its declared stage, and
     every declared knob with the value Merlin handed the driver. Returns "" or the problem."""
     reported = [str(p) for p in record.get("passes") or []]
-    roots = [hooks]
-    base = getattr(composition, "base", None)
-    while base is not None:
-        roots.append(load(base.root, base.manifest))
-        base = base.base
-    for owner in roots:
+    for owner in _owners(hooks, composition):
+        if owner.problems:
+            return "; ".join(message for _, message in owner.problems)
         if owner.manifest.staged_pipeline:
             through = record.get("through") if owner is hooks else None
             names = staged_pass_names(owner, through)
@@ -558,6 +582,53 @@ def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) 
         if wrong:
             return f"compile.json reports knobs {wrong}; Merlin handed the driver {want}"
     return ""
+
+
+def _owners(hooks: Hooks, composition: Any) -> Iterator[Hooks]:
+    yield hooks
+    base = getattr(composition, "base", None)
+    while base is not None:
+        yield load(base.root, base.manifest)
+        base = base.base
+
+
+def pass_provenance(hooks: Hooks, record: dict[str, Any], composition: Any, input_sha256: str | None,
+                    *, lowering: dict[str, Any] | None = None, lowering_source: str | None = None) -> dict[str, Any]:
+    """Join global transform evidence to validated target pass declarations for the same input."""
+    global_passes = {"status": "unavailable", "passes": []}
+    if lowering is not None:
+        interface = lowering.get("interface")
+        if (not input_sha256 or lowering.get("schema") != "merlin.lowering"
+                or not isinstance(interface, dict) or interface.get("sha256") != input_sha256):
+            global_passes["status"] = "input_mismatch"
+        else:
+            keys = ("pass", "options", "implementation", "input_sha256", "output_sha256", "status", "rewrites")
+            passes = lowering.get("transforms")
+            if (not isinstance(passes, list) or not is_sha256(lowering.get("plan_sha256"))
+                    or any(not isinstance(row, dict) or not set(keys) <= row.keys() for row in passes)):
+                global_passes["status"] = "invalid_record"
+            else:
+                global_passes = {"status": "matched", "source": lowering_source,
+                                 "plan_sha256": lowering["plan_sha256"],
+                                 "passes": [{key: row[key] for key in keys} for row in passes]}
+    reported = record.get("passes") or []
+    passes = []
+    for owner in _owners(hooks, composition):
+        for entry in owner.passes:
+            if entry.name not in reported:
+                continue
+            row = {"pass": entry.name, "target": owner.manifest.target, "after": entry.after,
+                   "position": reported.index(entry.name), "origin": "repository"}
+            if entry.source:
+                row.update(source=entry.source, source_sha256=entry.source_sha256)
+            if entry.derived_from:
+                row["derived_from"] = entry.derived_from
+                row["origin"] = ("byte_identical" if entry.source_sha256 == entry.derived_from["sha256"]
+                                 else "declared_derivative")
+            passes.append(row)
+    return {"schema": "merlin.oot.pass_provenance", "target": hooks.manifest.target,
+            "input_sha256": input_sha256, "global": global_passes,
+            "target_reported": sorted(passes, key=lambda row: row["position"])}
 
 
 def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None, candidates: str | None = None,

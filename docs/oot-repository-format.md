@@ -37,6 +37,20 @@ The Gemmini study sets `oot.author_lowering` to generate these same empty conver
 
 Merlin applies the shared plan before invoking a `merlin.placed` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`; xDSL entries also name a Python module exposing `run(text)`. The driver records actual pass execution and the resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
 
+The checked compilation writes `pass-provenance.json` beside `compile.json`.
+`global` records unchanged library implementations selected by `global-opt/plan.json`,
+their options, before and after MLIR digests, and whether each pass applied or declined.
+`merlin oot compile` joins a sibling `lowering.json` when its interface digest
+matches the compiled input. `target_reported` lists declared passes that the
+driver reported in order, with the relative entry-point path and digest for xDSL.
+
+An xDSL entry can declare `derived_from` with `pass`, `module`, and `sha256`
+from a current library implementation's `modules_sha256`. Merlin checks the
+pin. `declared_derivative` records different entry-point bytes and the author's
+lineage claim. `byte_identical` compares the exact files. `repository` leaves
+the entry's lineage unspecified. These source identities and reported stages
+do not establish numerical equivalence or authorship.
+
 A shared-host placed compiler can return a grouped call in `compile.json`.
 Each entry in `dispatch_groups` names consecutive placed dispatch indices and
 one defined LLVM symbol. `program_bindings` maps remaining singleton indices to

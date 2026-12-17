@@ -58,9 +58,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from merlin.common.digest import sha256_file
 from merlin.oot.grading import families
 from merlin.oot.grading.input import compile_case, design_path
-from merlin.oot.repository import forms
+from merlin.oot.repository import forms, hooks
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import COMPILE_SCHEMA, CompileSandbox
 from merlin.oot.repository.driver import check_compile_record as _check_record
@@ -360,6 +361,17 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
                                 or not manifest.tile_mappings or plan.levels[0] != through):
         raise RuntimeError("--through tile requires a non-composed xDSL compiler with a typed input-to-tile stage")
     out.mkdir(parents=True, exist_ok=True)
+    (out / hooks.PASS_PROVENANCE).unlink(missing_ok=True)
+    input_sha256 = sha256_file(source)
+    interface_text = source.read_text() if manifest.input in PLACED_INPUTS and not through else None
+    lowering_path = source.with_name("lowering.json")
+    lowering = None
+    if manifest.input in PLACED_INPUTS and lowering_path.is_file():
+        try:
+            saved = json.loads(lowering_path.read_text())
+            lowering = saved if isinstance(saved, dict) else None
+        except (OSError, json.JSONDecodeError):
+            pass
     values = {"input": str(source.resolve()), "out": str(out.resolve())}
     if context is not None:
         values["context"] = str(Path(context).resolve())
@@ -370,9 +382,9 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     writable = (scratch,) if scratch is not None else ()
     error = _run(command, repo, values, timeout_s, _jail(deny, write=writable) if sandbox else None, env)
     error = error or _check_record(plan, out, through=through,
-                                   interface_text=source.read_text() if manifest.input in PLACED_INPUTS and not through else None,
-                                   design=design,
-                                   timeout_s=timeout_s)
+                                   interface_text=interface_text, design=design, timeout_s=timeout_s,
+                                   input_sha256=input_sha256, lowering=lowering,
+                                   lowering_source="saved_lowering" if lowering is not None else None)
     if error:
         raise RuntimeError(error)
     return json.loads((out / "compile.json").read_text())

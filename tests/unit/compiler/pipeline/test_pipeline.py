@@ -122,18 +122,25 @@ def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
                                       reference.evaluate(ir.parse(source), inputs))
 
 
-def test_budget_refusal_preserves_the_previous_module():
+@pytest.mark.parametrize("target", ["gemmini", "atlas"])
+def test_layout_propagation_improves_and_abstains_with_the_same_contract_on_each_target(target):
+    design = load_design(ROOT / "examples" / "designs" / target / "spec")
     plan = {"schema": "merlin.plan", "transforms": [
         {"pass": "layout.propagate", "options": {"maximum_added_operations": 1}},
     ]}
-    (baseline,) = lower(FIXTURES / "fp32", [GEMMINI])
-    (candidate,) = lower(FIXTURES / "fp32", [GEMMINI], plan, check_level="each", keep_stages=True)
-    (applied,) = candidate.record["transforms"]
-    assert applied["status"] == "declined"
-    assert applied["input_sha256"] == applied["output_sha256"]
-    assert applied["net_operations"] == 0 and "budget" in applied["reason"]
+    baseline, = lower(FIXTURES / "fp32", [design])
+    candidate, = lower(FIXTURES / "fp32", [design], plan, check_level="each", keep_stages=True)
+    declined, = candidate.record["transforms"]
+    assert declined["status"] == "declined"
+    assert declined["input_sha256"] == declined["output_sha256"]
+    assert declined["net_operations"] == 0 and "budget" in declined["reason"]
     assert baseline.text == candidate.text
     assert candidate.stages["transform-01-layout.propagate"] == candidate.stages["normalized"]
+    admitted_plan = {**plan, "transforms": [{"pass": "layout.propagate"}]}
+    admitted, = lower(FIXTURES / "fp32", [design], admitted_plan, check_level="each", keep_stages=True)
+    applied, = admitted.record["transforms"]
+    assert applied["status"] == "applied" and applied["input_sha256"] != applied["output_sha256"]
+    assert admitted.record["check"]["transforms"][0]["ok"] and admitted.record["check"]["final"]["ok"]
 
 
 @pytest.mark.parametrize("plan,error", [

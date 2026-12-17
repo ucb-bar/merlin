@@ -278,6 +278,69 @@ def test_the_record_reports_passes_after_their_dialects_and_the_knobs_handed_ove
     assert result.passed, result.to_dict()
 
 
+def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
+    from merlin.compiler.frontend.bundle import open_bundle
+    from merlin.compiler.frontend.prepare import prepare
+    from merlin.compiler.pipeline import TRANSFORMS
+    from merlin.contracts import load_design
+    from merlin.oot.grading.input import compile_case
+    from merlin.oot.repository.composition import resolve
+
+    repo = _iface_compiler(tmp_path / "r")
+    design_path = DESIGNS / "gemmini" / "spec"
+    spec = load_design(design_path)
+    transform = "layout.propagate"
+    library = TRANSFORMS[transform]
+    module, = library.implementation
+    origin = {"pass": transform, "module": module, "sha256": library.source_record()["modules_sha256"][module]}
+    passes = repo / "dialect/transforms/passes"
+    for name in ("adapt", "local"):
+        (passes / f"{name}.py").write_text("def run(text):\n    return text\n")
+    plan = repo / hooks.PLAN
+    _edit(plan, lambda row: row.update(transforms=[{"pass": transform}]))
+    pipeline = repo / "dialect/transforms/pipeline.json"
+    _edit(pipeline, lambda row: row.update(passes=[
+        {"name": "adapt", "module": "adapt", "after": "tile", "derived_from": origin},
+        {"name": "local", "module": "local", "after": "isa"},
+    ]))
+    assert layout.check(repo).ok
+    cached = tmp_path / "cached"
+    hooks.lower(repo, FIXTURES / "fp32", [spec], cached)
+    program = cached / "forward"
+    source = program / "interface.mlir"
+    built = tmp_path / "compile-cached"
+    probe.compile(repo, source, built, design=design_path)
+    receipt = json.loads((built / hooks.PASS_PROVENANCE).read_text())
+    assert receipt["global"]["status"] == "matched" and receipt["global"]["source"] == "saved_lowering"
+    shared, = receipt["global"]["passes"]
+    assert shared["implementation"] == library.source_record() and shared["status"] == "applied"
+    adapted, local = receipt["target_reported"]
+    assert adapted["origin"] == "declared_derivative" and adapted["derived_from"] == origin
+    assert adapted["source"] == "dialect/transforms/passes/adapt.py" and adapted["source_sha256"] != origin["sha256"]
+    assert local["origin"] == "repository" and adapted["position"] < local["position"]
+
+    # A prepared grading case carries the in-process lowering evidence into the same receipt.
+    bundle = open_bundle(FIXTURES / "fp32")
+    (captured,) = prepare(bundle)
+    staged = tmp_path / "compile-prepared"
+    staged.mkdir()
+    prepared = probe.Program(captured.name, captured.prepared_text, {}, "prepared", bundle=bundle,
+                             captured=captured, design=design_path)
+    composed = resolve(repo)
+    assert not compile_case(probe._run, composed.manifest.compile, repo, composed, prepared,
+                            staged / "source.mlir", staged, 30, None)
+    graded = json.loads((staged / hooks.PASS_PROVENANCE).read_text())
+    assert graded["global"]["source"] == "prepared_compilation"
+    assert graded["global"]["passes"] == receipt["global"]["passes"]
+
+    _edit(program / "lowering.json", lambda row: row["interface"].update(sha256="0" * 64))
+    probe.compile(repo, source, built, design=design_path)
+    mismatch = json.loads((built / hooks.PASS_PROVENANCE).read_text())
+    assert mismatch["global"] == {"status": "input_mismatch", "passes": []}
+    _edit(pipeline, lambda row: row["passes"][0]["derived_from"].update(sha256="0" * 64))
+    assert "derived_from must pin" in _codes(repo)["pipeline"][0]
+
+
 def test_the_context_carries_input_knobs_and_recipe(tmp_path):
     repo = _iface_compiler(tmp_path / "r")
     copy_to = tmp_path / "context.json"

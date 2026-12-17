@@ -16,6 +16,7 @@ from pathlib import Path
 from xdsl.utils.exceptions import ParseError, VerifyException
 
 from merlin.common import cpu_pool
+from merlin.common.digest import sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.infra.toolchains import ToolNotFound
 from merlin.oot.repository.manifest import PLACED_INPUTS, MANIFEST, OUTPUT, load
@@ -173,8 +174,15 @@ def _kill_child(fd: int) -> None:
 
 
 def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False,
-                         interface_text: str | None = None, interface_dialects=(), design=None, timeout_s=120) -> str:
+                         interface_text: str | None = None, interface_dialects=(), design=None, timeout_s=120,
+                         input_sha256: str | None = None, lowering: dict | None = None,
+                         lowering_source: str | None = None) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
+    from merlin.oot.repository.hooks import PASS_PROVENANCE, check_record, pass_provenance, staged_pass_names
+    from merlin.oot.repository.hooks import load as load_hooks
+
+    receipt = out / PASS_PROVENANCE
+    receipt.unlink(missing_ok=True)
     if os.environ.get("MERLIN_COMPILER_PROFILE") == "native":
         record = {"schema": COMPILE_SCHEMA, "artifact": "forward.o", "abi": "merlin.c"}
         if problem := check_artifact(record, out):
@@ -216,15 +224,17 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         if not any(op.startswith(prefix) for op in operations) and not (host_only and stage["level"] != OUTPUT):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
     final = text
-    from merlin.oot.repository.hooks import check_record, staged_pass_names
-    from merlin.oot.repository.hooks import load as load_hooks
-
     hooks = load_hooks(plan.root, plan.manifest)
+    payload = input_sha256 or (sha256_text(interface_text) if interface_text is not None else None)
     if through:
         passes = staged_pass_names(hooks, through)
         if record.get("passes") != passes or any(op.startswith("merlin_iface.") for op in operations):
             return "the virtual tile receipt does not describe the declared tile conversion"
-        return check_record(hooks, record, plan)
+        if problem := check_record(hooks, record, plan):
+            return problem
+        write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
+                                                 lowering=lowering, lowering_source=lowering_source))
+        return ""
     leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in names.values()))
                 if any(op.startswith(p) for op in operations)]
     if leftover:
@@ -243,12 +253,11 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         if Path(graph).is_absolute() or not path.is_relative_to(out.resolve()) or not path.is_file():
             return "the host graph must be inside the compile directory"
         if interface_text is not None:
-            from merlin.common.digest import sha256_text
             from merlin.oot.repository.dispatch_checks import requirements, verify, verify_program
 
-            receipt = out / "dispatch-lowering.json"
+            dispatch_receipt = out / "dispatch-lowering.json"
             program_receipt = out / "program-schedule-lowering.json"
-            for report in (receipt, program_receipt):
+            for report in (dispatch_receipt, program_receipt):
                 report.unlink(missing_ok=True)
             try:
                 needed = requirements(interface_text, dialects=interface_dialects)
@@ -282,14 +291,18 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                         raise ValueError("specialized dispatch bindings disagree with the program schedule")
                 if needed:
                     evidence = verify(needed, host, record, module, device_sha256=sha256_text(final))
-                    receipt.write_text(json.dumps(evidence, indent=2) + "\n")
+                    dispatch_receipt.write_text(json.dumps(evidence, indent=2) + "\n")
                 if proof is not None:
                     program_receipt.write_text(json.dumps(proof, indent=2) + "\n")
             except (KeyError, TypeError, OSError, ValueError, ParseError, VerifyException) as exc:
                 return f"dispatch lowering: {exc}"
     elif "host_graph" in record or "dispatch_groups" in record:
         return "declare host_compilation: merlin to return a host graph"
-    return check_record(hooks, record, plan) or check_artifact(record, out)
+    if problem := check_record(hooks, record, plan) or check_artifact(record, out):
+        return problem
+    write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
+                                             lowering=lowering, lowering_source=lowering_source))
+    return ""
 
 
 def check_grouped_record(record, design, source, host, device, dialects=()):

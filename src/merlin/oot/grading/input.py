@@ -9,6 +9,7 @@ from pathlib import Path
 
 from xdsl.utils.exceptions import ParseError, VerifyException
 
+from merlin.common.digest import sha256_text
 from merlin.oot import designs
 from merlin.oot.repository import forms, hooks
 from merlin.oot.repository.driver import check_compile_record
@@ -115,7 +116,9 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         error = check_compile_record(plan, out, host_only=host_only,
                                      interface_text=text if manifest.input in PLACED_INPUTS else None,
                                      interface_dialects=getattr(program.captured, "dialects", ()),
-                                     design=design_path(manifest.target, program.design, env), timeout_s=timeout_s)
+                                     design=design_path(manifest.target, program.design, env), timeout_s=timeout_s,
+                                     input_sha256=sha256_text(text), lowering=lowered.record if lowered else None,
+                                     lowering_source="prepared_compilation" if lowered else None)
         if not error and manifest.host_compilation == "merlin":
             from merlin.infra.processes import ToolError
             from merlin.runtime.host_calls import finish_host_graph
