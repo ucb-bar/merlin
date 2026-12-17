@@ -12,6 +12,8 @@ def register(commands):
     placed = commands.add_parser("program", help="Inspect the ordered schedule of a placed MLIR program")
     placed.add_argument("source", type=Path)
     placed.add_argument("--schedule", type=Path)
+    placed.add_argument("--group", action="append", type=int, default=[],
+                        metavar="INDEX", help="a lexical dispatch index in one checked group (repeat for each member)")
     placed.add_argument("--out", type=Path)
     placed.set_defaults(func=_program)
 
@@ -36,6 +38,8 @@ def _verify(args):
 
 
 def _program(args):
+    from dataclasses import asdict
+
     from merlin.common.digest import write_pretty_json
     from merlin.compiler.frontend import ir
     from merlin.compiler.schedule import program
@@ -43,6 +47,8 @@ def _program(args):
     module = ir.parse_stage(args.source.read_text())
     checked = program.read(args.schedule.read_text(), module) if args.schedule else program.build(module)
     record = checked.record()
+    if args.group:
+        record["group"] = asdict(program.group(checked, args.group))
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / program.FILENAME).write_text(checked.text)

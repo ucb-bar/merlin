@@ -281,6 +281,27 @@ def test_conditional_group_preserves_typed_yields_and_private_values(spec):
         )
 
 
+def test_cli_and_broker_inspect_an_optional_program_group(spec, tmp_path, capsys):
+    import json
+
+    from merlin.agent.nodes.tools import TOOLS
+    from merlin.cli import main
+
+    source = tmp_path / "placed.mlir"
+    source.write_text(ir.print_generic(_conditional_chain(spec)))
+    out = tmp_path / "receipt"
+    main(["schedule", "program", str(source)])
+    original = json.loads(capsys.readouterr().out)
+    action = next(action for action in TOOLS["schedule"].actions if action.name == "schedule_program")
+    argv = action.argv({"source": str(source), "out": str(out), "group": ["0", "1"]})
+    main(["schedule", *argv])
+    reported = json.loads(capsys.readouterr().out)
+    assert reported == json.loads((out / "program-schedule.json").read_text())
+    assert reported.pop("group") == {"indices": [0, 1], "unit": "mx_gemmini", "inputs": [0],
+                                      "outputs": [1, 2], "omitted": [], "path": [0, 0]}
+    assert reported == original
+
+
 def test_groups_refuse_cross_branch_and_support_entry_before_branch(spec):
     source = ir.print_generic(_conditional_chain(spec, taken_pair=False))
     with pytest.raises(ValueError, match="cross a lexical block"):
