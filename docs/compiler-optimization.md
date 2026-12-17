@@ -197,3 +197,33 @@ own scope. Keep the launched engine pin and scope in each published result.
 [Whole-model walkthrough](../examples/tutorials/09-full-model-compilation.ipynb) · [Runtime evidence](../examples/tutorials/10-runtime-and-execution.ipynb)
 
 [Gemmini paper and full-model protocol](../examples/designs/gemmini/experiments/compiler/paper-comparison.md)
+
+## Reuse evidence and measured schedule preferences
+
+Instruction lifting and native command grading share checked strided byte
+footprints and local tile extents. Schedule storage checks use the same
+local tile bounds. When the scheduler receives a joined CCA binding and
+RTL facts, a declared channel wait can discharge only a token issued by a
+qualified instruction on the same channel. A wait whose completion scope
+is unknown cannot provide a completion proof.
+
+Use `merlin cca explore` to bound the number of speculative replays, the number
+of branch assumptions per path, and steps per replay. Each path records the
+branch visit assumed. Unknown indirect jump targets stop the walk.
+`merlin cca analyze --transfer` compares effect patterns between different
+spec digests. Pass `--destination-spec` and `--destination-program` to check
+for applicable candidates in the destination program. The report records
+that program independently of the compared machine code. Normal discovery
+and the backend still establish legality for any selected candidate.
+
+The Gemmini mixed compiler can use an opt-in frozen convolution policy.
+Train the policy with paired development captures using
+`--tune-convolution INPUTS_NPZ GOLDENS_NPZ`. Retain a preference only where
+independent captures under the same pinned runner and implementation
+confirm the same improvement and meet the selected margin. Freeze those
+receipts with `python -m conversion.input_to_matrix.convolution_policy`.
+Compile a new capture with `--convolution direct_overlap --convolution-policy
+POLICY.json` or use the matched drained baseline `direct`. The physical
+lowerer checks the selected strategy and falls back to the caller's direct
+baseline when its obligations fail. Each compilation records the preference
+and realized schedule.
