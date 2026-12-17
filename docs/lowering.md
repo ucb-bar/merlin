@@ -99,7 +99,9 @@ Outlining is refused, before anything changes, if an intermediate value of the r
 
 ## Program schedule
 
-Each placed program has a `program-schedule.mlir` alongside its `interface.mlir`. A `schedule.program` binds the entry symbol and the digest of the placed payload. It keeps host operations in their original order as opaque regions and names each device call's checked unit and mapping. Its arguments, individual results and returns retain their SSA identity, including multiple outputs with the same type. Device calls complete with their results in host storage. A result eligible to stay on a device is recorded separately for a backend that can establish physical residency. The OOT compiler receives a checked view of the same schedule in its compile context. An optional ordered `placement.automatic.residency` list then chooses among legal bound-tile requests, such as `retain_weight` or `retain_rounded_partial`, on every matching program. The schedule keeps the original host-materialized route available. A backend that realizes a request on the device must show where the requested state actually stays live.
+Each placed program has a `program-schedule.mlir` alongside its `interface.mlir`. A `schedule.program` binds the entry symbol and the digest of the placed payload. Its steps cover a single entry block. Each outlined device function has one direct call from that block, with a checked unit and mapping. Host steps preserve operation order and retain nested control flow in the MLIR payload. The schedule records the values those host regions capture and return. It tracks the SSA identity of each result, including results of the same type. Calls to placed device functions inside nested control flow are rejected at admission.
+
+Device calls complete with their results in host storage. An optional ordered `placement.automatic.residency` list chooses legal bound-tile requests such as `retain_weight` or `retain_rounded_partial`. The OOT compiler receives the checked schedule and can keep the original host-materialized route. A backend that realizes a request on the device must show where the requested state stays live.
 
 ## Check
 

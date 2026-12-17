@@ -3,7 +3,8 @@
 from pathlib import Path
 
 import pytest
-from xdsl.dialects import builtin, func
+from xdsl.dialects import builtin, func, scf
+from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
@@ -126,3 +127,29 @@ def test_host_control_flow_is_opaque_and_retains_region_captures():
     assert host == {"inputs": [0, 1, 2], "outputs": [3], "operations": [0]}
     assert schedule.record()["returns"] == [3]
     assert program.read(schedule.text, ir.parse(ir.print_generic(placed))).sha256 == schedule.sha256
+
+
+@pytest.mark.parametrize("reference", ["nested call", "function value"])
+def test_placed_functions_cannot_escape_the_scheduled_entry_call(reference):
+    source = tile_program(GEMMINI, "matmul", outlined=True)
+    placed = PlacedProgram(source, GEMMINI)
+    module = ir.parse(source)
+    entry = ir.entry_function(module).body.block
+    call, ret = entry.ops
+    if reference == "nested call":
+        hidden_call = func.CallOp(call.callee, call.arguments, call.result_types)
+        region = Region(Block([hidden_call, scf.YieldOp(*hidden_call.results)]))
+        op = scf.ExecuteRegionOp.create(result_types=call.result_types, regions=[region])
+    else:
+        function = next(op for op in module.ops if isinstance(op, func.FuncOp)
+                        and op.sym_name == call.callee.root_reference)
+        op = ir.context().get_op("func.constant").create(
+            properties={"value": call.callee}, result_types=[function.function_type],
+        )
+    entry.insert_op_before(op, ret)
+    with pytest.raises(ValueError, match="one direct entry-block call site"):
+        program.build(module)
+    text = ir.print_generic(module)
+    with pytest.raises(ValueError, match="one direct entry-block call site"):
+        connect(module, placed.contracts(), {0: "device"})
+    assert ir.print_generic(module) == text

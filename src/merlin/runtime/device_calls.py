@@ -10,7 +10,6 @@ from xdsl.rewriter import InsertPoint, Rewriter
 
 # Native output buffers and the host scratch arena use the same alignment.
 HOST_TEMPORARY_ALIGNMENT = 64
-PLACEMENT = "merlin.placement"
 
 
 def replace_with_call(module, entry, operation, symbol, *, arguments=None, result_types=None, restore=None):
@@ -129,13 +128,14 @@ def _scheduled_calls(module, entry, calls, schedule):
 
 def connect(module, contracts, symbols, *, program_schedule=None):
     """Build host calls in entry order from compiler-provided device symbols."""
-    functions = [op for op in module.ops if isinstance(op, func.FuncOp) and op.body.blocks]
-    entry, = [op for op in functions if PLACEMENT not in op.attributes]
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
+
     if set(symbols) != {row["index"] for row in contracts}:
         raise ValueError("device symbols must cover each placed dispatch index exactly once")
-    definitions = {op.sym_name.data: op for op in functions if PLACEMENT in op.attributes}
-    calls = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)
-             and op.callee.root_reference.data in definitions]
+    entry = ir.entry_function(module)
+    dispatches = outlined.dispatches(module)
+    calls = [dispatch.call for dispatch in dispatches]
     if program_schedule is not None:
         calls = _scheduled_calls(module, entry, calls, program_schedule)
     bindings = {}
@@ -145,7 +145,7 @@ def connect(module, contracts, symbols, *, program_schedule=None):
         bind_dispatch(module, entry, call, symbols[row["index"]], contract=row)
         if row["command_proof"]:
             bindings[str(row["index"])] = symbols[row["index"]]
-    for function in definitions.values():
-        Rewriter.erase_op(function)
+    for dispatch in dispatches:
+        Rewriter.erase_op(dispatch.function)
     return bindings
 

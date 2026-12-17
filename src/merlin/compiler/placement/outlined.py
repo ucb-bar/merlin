@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import prod
 
 from xdsl.dialects import builtin, func
-from xdsl.ir import Block, Region
+from xdsl.ir import Block, ParametrizedAttribute, Region
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.placed_ir import PLACEMENT, REUSE, UNITS
@@ -110,19 +110,44 @@ def stamp(module, units, tiles=()):
     module.attributes[UNITS] = builtin.DictionaryAttr({key: builtin.StringAttr(value) for key, value in selected.items()})
 
 
+def _symbol_references(attribute):
+    if isinstance(attribute, builtin.SymbolRefAttr):
+        yield attribute
+    elif isinstance(attribute, builtin.DictionaryAttr):
+        for value in attribute.data.values():
+            yield from _symbol_references(value)
+    elif isinstance(attribute, builtin.ArrayAttr):
+        for value in attribute:
+            yield from _symbol_references(value)
+    elif isinstance(attribute, ParametrizedAttribute):
+        for value in attribute.parameters:
+            yield from _symbol_references(value)
+
+
 def dispatches(module):
-    """Resolve each placed call to its unique definition in entry-block order."""
+    """Resolve placed functions whose only use is a direct entry-block call."""
     entry = ir.entry_function(module)
+    if len(entry.body.blocks) != 1:
+        raise InterfaceError("placed MLIR requires a single entry block")
     definitions = {op.sym_name.data: op for op in module.ops
                    if isinstance(op, func.FuncOp) and PLACEMENT in op.attributes}
+    if not definitions:
+        return []
+    block = entry.body.block
     calls = []
-    for op in entry.body.block.ops:
-        if isinstance(op, func.CallOp) and (name := op.callee.root_reference.data) in definitions:
-            if op.callee.nested_references or definitions[name] is None:
-                raise InterfaceError("a placed computation requires one direct call site")
-            calls.append(Dispatch(op, definitions[name]))
-            definitions[name] = None
-    if any(definition is not None for definition in definitions.values()):
+    bound = set()
+    for op in module.walk():
+        for attr in (*op.attributes.values(), *op.properties.values()):
+            for ref in _symbol_references(attr):
+                name = ref.root_reference.data
+                if name not in definitions:
+                    continue
+                if (op.parent is not block or not isinstance(op, func.CallOp)
+                        or attr is not op.callee or ref.nested_references or name in bound):
+                    raise InterfaceError("a placed computation requires one direct entry-block call site")
+                calls.append(Dispatch(op, definitions[name]))
+                bound.add(name)
+    if bound != definitions.keys():
         raise InterfaceError("placed computations must have a call in the entry block")
     return calls
 
