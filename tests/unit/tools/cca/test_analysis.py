@@ -335,6 +335,7 @@ def test_cca_analysis_stdout_stays_bounded_when_evidence_is_large(monkeypatch, c
 def test_broker_citation_binds_the_observation_to_exact_consumed_bytes(tmp_path):
     from merlin.agent.nodes.tools import TOOLS
     from merlin.agent.nodes.tools.broker import Broker
+    from merlin.common.disk import compress
     from merlin.tools.cca.citations import verify
 
     candidate = tmp_path / "workspace/candidate"
@@ -386,6 +387,9 @@ def test_broker_citation_binds_the_observation_to_exact_consumed_bytes(tmp_path)
     with pytest.raises(ValueError, match="does not match"):
         verify(candidate.parent / "reformatted/analysis.json", log, citation)
 
+    archived, *_ = compress(log)
+    assert verify(report, archived, citation) == receipt
+    assert verify(report, log, citation) == receipt
     log.write_text(json.dumps({**calls[0], "error": True}) + "\n")
     with pytest.raises(ValueError, match="absent"):
         verify(report, log, citation)

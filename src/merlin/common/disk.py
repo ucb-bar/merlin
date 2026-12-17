@@ -7,7 +7,7 @@ file appends a new frame (gzip members and zstd frames concatenate), so a resume
 the same log again loses nothing.
 
 :func:`finish_run` compresses a finished run's transcripts and logs (``*.jsonl``, ``*.log`` of at
-least 64 KiB). Nothing in Merlin reads them back once a run has ended; they stay for people.
+least 64 KiB). Review tools can still read them through :func:`open_text`.
 
 :func:`guard` runs before an experiment starts: below ``$MERLIN_MIN_FREE`` free bytes on the
 filesystem that will hold its output (default 200G) it raises :class:`DiskFull`, and when the shared
