@@ -177,4 +177,14 @@ Use `merlin oot sections grade` on captured connected blocks for fast developmen
 | Full model | Compile one invocation or stateful phase with the same policy, measure it and attribute host/device work. Report recipe quality against the floating source separately from compiler execution against the selected recipe. |
 | Cross-target | Port topology and numeric checks through a target adapter. Show capacity and layout changes altering decisions without input-specific tuning, and record unavailable facts or unsupported mappings. |
 
+Use the same target's complete session for any end-to-end cycle comparison.
+The receipt binds the target model, linked executable and observed counter
+window. Match the independent numerical result to the same executable.
+Instruction counts from functional Spike help isolate host lowering.
+A bounded Annotated Spike trace can explain a refusal or show device effects
+before the end of a replay. A complete replay supplies the modeled cycle
+total, and an RTL or FPGA run supplies hardware-calibration evidence for its
+own scope. Keep the launched engine pin and scope in each published result.
+[Whole-model walkthrough](../examples/tutorials/09-full-model-compilation.ipynb) · [Runtime evidence](../examples/tutorials/10-runtime-and-execution.ipynb)
+
 [Gemmini paper and full-model protocol](../examples/designs/gemmini/experiments/compiler/paper-comparison.md)
