@@ -396,3 +396,31 @@ def test_broker_citation_binds_the_observation_to_exact_consumed_bytes(tmp_path)
     report.write_text(report.read_text() + "\n")
     with pytest.raises(ValueError, match="does not match"):
         verify(report, log, citation)
+
+
+def test_cross_target_relation_produces_only_a_hypothesis(tmp_path):
+    candidate = _candidate()
+    expert = _lift([_event(0, load=True), _event(1, read=True), _event(2, read=True)])
+    for body, spec in ((candidate, "a"), (expert, "b")):
+        body["target"] = {
+            "spec": {"sha256": spec * 64},
+            "effect_identity": {"binding_sha256": "c" * 64, "facts_sha256": "d" * 64},
+        }
+
+    def save(body, name):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "lifted.json").write_text(json.dumps(body))
+        return path
+
+    left, right = save(candidate, "target"), save(expert, "source")
+    assert not api.analyze(left, tmp_path / "local", expert=right)["compiler_hints"]
+    result = api.analyze(left, tmp_path / "transfer", expert=right, transfer=True)
+    hint, = result["compiler_hints"]
+    assert hint["status"] == "cross_target_hypothesis"
+    assert hint["candidate_witness"]["loads"] == [0, 3]
+    assert hint["expert_witness"]["consumers"] == [1, 2]
+    assert not result["opportunities"]
+    candidate["events"][2]["effects"]["local_writes"] = [{"memory": "banked", "rows": [16, 20]}]
+    (left / "lifted.json").write_text(json.dumps(candidate))
+    assert not api.analyze(left, tmp_path / "clobber", expert=right, transfer=True)["compiler_hints"]

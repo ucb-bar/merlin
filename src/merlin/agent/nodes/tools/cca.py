@@ -54,6 +54,7 @@ TOOLS = (
                     Param("expert", "path", "expert lift directory or prepared analysis.json"),
                     Param("expert_catalog", "path", "operator-prepared expert catalog"),
                     Param("expert_id", "str", "expert ID from the catalog"),
+                    Param("transfer", "bool", "compare checked effect motifs across different specs as hypotheses"),
                     Param("out", "out", "directory for the structured optimization evidence", required=True),
                 ),
                 records_evidence=True,

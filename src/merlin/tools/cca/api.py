@@ -74,6 +74,51 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
     return lifted
 
 
+def explore(*, target: Path, facts: Path, out: Path, elf: Path | None = None,
+            words: Path | None = None, source: Path | None = None, entry: str | None = None,
+            registers: dict | None = None, buffers: dict | None = None,
+            budget: int = 50_000, max_runs: int = 7, max_assumptions: int = 3,
+            max_events: int = 5_000) -> dict:
+    """Explore hypothetical conditional outcomes within explicit execution and memory bounds."""
+    from collections import deque
+
+    if any(type(n) is not int or n < 1 for n in (budget, max_runs, max_assumptions)):
+        raise ValueError("path exploration bounds must be positive integers")
+    tgt = load_target(Path(target), Path(facts))
+    loaded, objdump, tool = _program(elf, words, source, None, tgt.object_base)
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=False)
+    pending = deque([{}])
+    runs = []
+    depth_limited = 0
+    while pending and len(runs) < max_runs:
+        assumptions = pending.popleft()
+        result = lift_program(loaded, tgt, entry=entry, registers=registers, buffers=buffers,
+                              budget=budget, max_events=max_events, objdump=objdump,
+                              assume_branches=assumptions, track_branch_visits=True)
+        result["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
+        status = result["status"]
+        branch = status.get("unresolved_branch")
+        if branch and len(assumptions) < max_assumptions:
+            key = branch["pc"], branch["visit"]
+            for taken in (False, True):
+                pending.append(assumptions | {key: taken})
+        elif branch:
+            depth_limited += 1
+        name = f"path-{len(runs):03d}"
+        directory = out / name
+        directory.mkdir()
+        (directory / "lifted.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+        runs.append({"artifact": f"{name}/lifted.json", "reason": status["reason"],
+                     "assumptions": status["assumptions"], "unresolved_branch": branch,
+                     "commands": status["commands"]})
+    receipt = {"schema": "merlin.cca_path_exploration.v1", "scope": "speculative_branch_paths",
+               "max_runs": max_runs, "max_assumptions": max_assumptions, "steps_per_run": budget,
+               "pending_paths": len(pending), "depth_limited_paths": depth_limited, "runs": runs}
+    (out / "exploration.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
 def load(out: Path) -> dict:
     return json.loads((Path(out) / "lifted.json").read_text())
 
@@ -180,20 +225,30 @@ def _catalog_expert(catalog: Path, expert_id: str):
 
 
 def analyze(candidate: Path, out: Path, *, expert: Path | None = None,
-            expert_catalog: Path | None = None, expert_id: str | None = None):
+            expert_catalog: Path | None = None, expert_id: str | None = None,
+            transfer: bool = False, destination_spec: Path | None = None,
+            destination_program: Path | None = None):
     """Write structured evidence for compiler transformations suggested by lifted commands."""
     result, _ = analyze_with_citations(candidate, out, expert=expert, expert_catalog=expert_catalog,
-                                        expert_id=expert_id)
+                                        expert_id=expert_id, transfer=transfer,
+                                        destination_spec=destination_spec, destination_program=destination_program)
     return result
 
 
 def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = None,
-                           expert_catalog: Path | None = None, expert_id: str | None = None):
+                           expert_catalog: Path | None = None, expert_id: str | None = None,
+                           transfer: bool = False, destination_spec: Path | None = None,
+                           destination_program: Path | None = None):
     """Analyze the same bytes the receipts identify, with no authority from artifact filenames."""
     if (expert_catalog is None) != (expert_id is None):
         raise ValueError("provide both expert catalog and expert ID")
     if expert_catalog is not None and expert is not None:
         raise ValueError("choose either a direct expert path or an expert catalog")
+    if ((destination_spec is None) != (destination_program is None)
+            or destination_spec is not None and not transfer):
+        raise ValueError("destination comparison requires transfer, a spec and a prepared program")
+    if transfer and expert is None and expert_catalog is None:
+        raise ValueError("choose an expert for cross-target hypothesis transfer")
     candidate_data = (Path(candidate) / "lifted.json").read_bytes()
     inputs = {"candidate_lift_sha256": sha256_bytes(candidate_data)}
     left = analysis.analyze(json.loads(candidate_data))
@@ -216,6 +271,21 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
             kind = "analysis"
         inputs.update(expert={"kind": kind, "sha256": sha256_bytes(data)})
         result = analysis.compare_observations(left, right)
+    if transfer:
+        from .transfer import hypotheses
+
+        result["compiler_hints"] = hypotheses(left, right)
+        inputs["comparison"] = "cross_target_hypotheses"
+    if destination_spec is not None:
+        from merlin.contracts import load_design
+        from .transfer import bind_to_program
+
+        design = load_design(destination_spec)
+        if design.sha256 != left["target"]["spec_sha256"]:
+            raise ValueError("destination spec differs from the target of the candidate lift")
+        source = Path(destination_program).read_text(encoding="utf-8")
+        result["compiler_hints"] = bind_to_program(result["compiler_hints"], design, source)
+        inputs["destination"] = {"spec_sha256": design.sha256, "program_sha256": sha256_text(source)}
     result["inputs"] = inputs
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)

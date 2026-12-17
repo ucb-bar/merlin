@@ -586,10 +586,11 @@ class Decisions:
     follows nothing it does not report.
     """
 
-    def __init__(self, branches: dict | None = None, jumps: dict | None = None, path: ExecutedPath | None = None):
+    def __init__(self, branches: dict | None = None, jumps: dict | None = None, path: ExecutedPath | None = None,
+                 *, count_visits=False):
         self.given = {"branch direction": dict(branches or {}), "jump target": dict(jumps or {})}
         self.path = path
-        self.counting = path is not None or any(isinstance(k, tuple) for d in self.given.values() for k in d)
+        self.counting = count_visits or path is not None or any(isinstance(k, tuple) for d in self.given.values() for k in d)
         self.visits: dict[int, int] = defaultdict(int)
         self.used: dict[tuple, list] = {}  # (kind, pc, value, source, per visit) -> [times applied, visits]
         for kind, given in self.given.items():
@@ -814,7 +815,7 @@ def _entry_pc(program: Program, entry) -> int:
 def lift(program: Program, target: Target, *, entry: str | int | None = None, registers: dict | None = None,
          budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000,
          assume_branches: dict | None = None, assume_jumps: dict | None = None,
-         path: ExecutedPath | None = None, buffers: dict | None = None) -> dict:
+         path: ExecutedPath | None = None, buffers: dict | None = None, track_branch_visits: bool = False) -> dict:
     """Run ``program`` from ``entry`` and return its commands, loops and operand provenance.
 
     ``buffers`` maps an argument register to ``(name, bytes, address or None)``: a buffer of unknown
@@ -861,7 +862,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     callees: dict[int, int] = defaultdict(int)  # function entry -> times entered
     events, sites, skipped, clobbers = [], {}, {}, {}
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
-    decisions = Decisions(assume_branches, assume_jumps, path)
+    decisions = Decisions(assume_branches, assume_jumps, path, count_visits=track_branch_visits)
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
@@ -1048,6 +1049,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     state.pinned.update(roots)
                     stop = {"reason": f"branch on an unknown value ({asm})", "pc": pc,
                             "writes": _chain(state, roots, 12), "unknown": _origins(state, roots)}
+                    if track_branch_visits:
+                        stop["unresolved_branch"] = {"pc": pc, "visit": visit}
                     break
                 result.next_pc = pc + (inst.imm if m.pc_unit == "byte" else inst.imm >> 1) if taken else nxt
             elif visit and decisions.path is not None and result.next_pc != RETURN_SENTINEL:

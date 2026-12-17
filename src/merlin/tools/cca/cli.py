@@ -70,6 +70,22 @@ def register(commands) -> None:
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_lift)
 
+    p = commands.add_parser("explore", help="follow bounded speculative branches in a lift")
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument("--elf", type=Path)
+    given.add_argument("--words", type=Path)
+    p.add_argument("--source", type=Path)
+    p.add_argument("--target", type=Path, required=True)
+    p.add_argument("--facts", type=Path, required=True)
+    p.add_argument("--entry")
+    p.add_argument("--set", type=_register, action="append", default=[], metavar="REG=VALUE")
+    p.add_argument("--budget", type=int, default=50_000)
+    p.add_argument("--max-runs", type=int, default=7)
+    p.add_argument("--max-assumptions", type=int, default=3)
+    p.add_argument("--buffer", type=_buffer, action="append", default=[])
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=_explore)
+
     p = commands.add_parser("batch", help="lift several programs and write an index of their outcomes")
     given = p.add_mutually_exclusive_group(required=True)
     given.add_argument("--elf", type=Path, nargs="+", help="linked executables or relocatable objects")
@@ -101,6 +117,9 @@ def register(commands) -> None:
     expert.add_argument("--expert", type=Path, help="expert lift directory or prepared analysis.json; give both lifts named buffers")
     expert.add_argument("--expert-catalog", type=Path, help="operator-prepared expert catalog")
     p.add_argument("--expert-id", help="expert to select from the catalog")
+    p.add_argument("--transfer", action="store_true", help="compare effect motifs across target specs")
+    p.add_argument("--destination-spec", type=Path, help="spec for checking the destination program")
+    p.add_argument("--destination-program", type=Path, help="prepared MLIR for independent candidate discovery")
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_analyze)
 
@@ -169,6 +188,14 @@ def _lift(args) -> int:
     return 0
 
 
+def _explore(args) -> int:
+    receipt = api.explore(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
+                          source=args.source, entry=args.entry, registers=dict(args.set), buffers=dict(args.buffer),
+                          budget=args.budget, max_runs=args.max_runs, max_assumptions=args.max_assumptions)
+    print(f"{len(receipt['runs'])} speculative lifts indexed in {args.out / 'exploration.json'}")
+    return 0
+
+
 def _batch(args) -> int:
     if args.assembly_dir is not None and args.words is None:
         raise ValueError("--assembly-dir requires --words")
@@ -204,6 +231,8 @@ def _compare(args) -> int:
 def _analyze(args) -> int:
     result, receipts = api.analyze_with_citations(
         args.candidate, args.out, expert=args.expert, expert_catalog=args.expert_catalog, expert_id=args.expert_id,
+        transfer=getattr(args, "transfer", False), destination_spec=getattr(args, "destination_spec", None),
+        destination_program=getattr(args, "destination_program", None),
     )
     if receipts["citations"] and (sink := getattr(args, "broker_evidence", None)) is not None:
         sink.update(receipts)
@@ -223,7 +252,9 @@ def _analyze(args) -> int:
     if len(opportunities) > 5:
         print(f"{len(opportunities) - 5} more opportunities recorded in analysis.json")
     for row in result.get("compiler_hints", []):
-        print(f"Inspect {row['family']} using expert loads {row['expert_loads'][:2]}. Check applicability in placed MLIR.")
+        marker = "Cross-target hypothesis" if row.get("status") == "cross_target_hypothesis" else "Inspect"
+        print(f"{marker} {row['family']} using expert loads {row['expert_loads'][:2]}. "
+              "Check applicability in placed MLIR.")
         for example in row.get("examples", []):
             name = example["buffer"][:48]
             print(f"  {name!r}: {example['rows'][0]} → {example['rows'][1]} rows, {example['row_bytes']} bytes/row, "

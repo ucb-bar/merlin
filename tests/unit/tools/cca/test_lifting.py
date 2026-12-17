@@ -581,3 +581,24 @@ def test_a_banked_form_keeps_its_latest_values_per_selector_value():
     _remember(target, latest, relative, "CFG", {"load.state": None, "load.stride": 4}, set())  # any bank
     assert latest == {"CFG.load.state": None, "CFG.load.stride": 4, "CFG.load.state1.state": None,  # set, now unknown
                       "CFG.load.state1.stride": None, "CFG.load.state2.state": None, "CFG.load.state2.stride": None}
+
+
+def test_exploration_bounds_unknown_branch_visits_without_guessing_jump_targets(setup):
+    tmp, facts, _, target = setup
+    words = tmp / "explore.hex"
+    words.write_text("".join(f"{word:08x}\n" for word in UNKNOWN_LOOP))
+    runs = api.explore(target=target, facts=facts, words=words, out=tmp / "paths",
+                       max_runs=3, max_assumptions=2)
+    root, fallthrough, taken = runs["runs"]
+    assert root["unresolved_branch"] == {"pc": 1, "visit": 1}
+    assert fallthrough["commands"] == 1
+    assert fallthrough["assumptions"][0]["taken"] is False
+    assert taken["unresolved_branch"] == {"pc": 1, "visit": 2}
+    assert taken["assumptions"][0]["taken"] is True
+    assert runs["pending_paths"] == 4
+    words.write_text(f"{UNKNOWN_LOOP[5]:08x}\n")
+    deeper = api.explore(target=target, facts=facts, words=words, out=tmp / "deeper")
+    jump, = deeper["runs"]
+    assert jump["reason"].startswith("indirect jump through unknown")
+    assert jump["unresolved_branch"] is None
+    assert deeper["pending_paths"] == 0
