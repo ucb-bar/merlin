@@ -90,16 +90,24 @@ def build_alternatives(ops, sites, menus, pairs, units):
         )
 
     envelopes = {
-        i: sorted({i} | {j for rs in menus[i].values() for r in rs for j in r["ops"]}) for i in sites
+        i: {i} | {j for rs in menus[i].values() for r in rs for j in r["ops"]} for i in sites
     }
+    # A backend may support a fused form without supporting its isolated epilogues.
+    # Compare all legal covers for the same roots over their common source span.
+    groups = []
+    group_envelopes = {}
+    for unit, region in pairs:
+        roots = tuple(region.get("derivation", {}).get("constituent_roots", region["ops"]))
+        groups.append((roots, unit, region))
+        group_envelopes.setdefault(roots, set()).update(region["ops"])
     comparisons = {}
     rows = []
 
     def add(roots, unit, variant, region):
         covered = region["ops"] if region is not None else list(roots)
         if roots not in comparisons:
-            span = sorted({j for i in roots for j in envelopes[i]})
-            comparisons[roots] = (span, context(span))
+            span = sorted({j for i in roots for j in envelopes[i]} | group_envelopes.get(roots, set()))
+            comparisons[roots] = ({op: index for index, op in enumerate(span)}, context(span))
         envelope, comparison = comparisons[roots]
         ins, outs = boundary(covered)
         signature = {
@@ -117,7 +125,7 @@ def build_alternatives(ops, sites, menus, pairs, units):
             signature["parameters"] = {
                 k: True if k == "bias_argument" else v for k, v in region["parameters"].items()
             }
-            signature["members"] = [envelope.index(i) for i in covered]
+            signature["members"] = [envelope[i] for i in covered]
             if region["parameters"].get("retain") == "rhs":
                 from math import prod
 
@@ -157,7 +165,6 @@ def build_alternatives(ops, sites, menus, pairs, units):
         for unit, options in menus[i].items():
             for variant, region in enumerate(options):
                 add((i,), unit, variant, region)
-    for unit, region in pairs:
-        roots = region.get("derivation", {}).get("constituent_roots", region["ops"])
-        add(tuple(roots), unit, None, region)
+    for roots, unit, region in groups:
+        add(roots, unit, None, region)
     return rows

@@ -32,6 +32,52 @@ def test_retain_policy_anchors_ties_in_program_order_to_pack_the_capacity_tail()
     assert choose([*base, *groups], [r["id"] for r in base], {"prefer": ["retain"]}) == ["b_first", "c_tail"]
 
 
+def test_grouped_scaled_form_can_cover_epilogues_the_backend_refuses_in_isolation():
+    import numpy as np
+    from xdsl.dialects import builtin, func
+    from xdsl.ir import Block, Region
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.interface import structured
+    from merlin.compiler.pipeline import lower_prepared
+    from merlin.compiler.placement.outlined import dispatches
+    from merlin.oot.repository import forms
+    from merlin.oot.repository.manifest import PLACED, parse
+    from merlin.oot.repository.scaffold import manifest_for
+    from merlin.verification import reference
+
+    lhs, rhs = builtin.TensorType(builtin.i8, (3, 5)), builtin.TensorType(builtin.i8, (5, 7))
+    block = Block(arg_types=[lhs, lhs, rhs])
+    results = [structured.scaled_readout(block, structured.signed_dot(block, a, block.args[2]), 0.125)
+               for a in block.args[:2]]
+    block.add_op(func.ReturnOp(*results))
+    module = builtin.ModuleOp([func.FuncOp("forward", ([lhs, lhs, rhs], [v.type for v in results]), Region(block))])
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
+    raw = manifest_for(DESIGN.name, "xdsl", ["tile", "isa"], input=PLACED)
+    raw["accepts"] = ["dispatch", "dispatch_shared_scale"]
+    manifest = parse(raw)
+    result = lower_prepared(prepared, [DESIGN], PLAN, outlined=True,
+                            supports_region=lambda region: forms.supports_region(manifest, region))
+    catalog = result.dispatch_search
+    group, = [row for row in catalog["alternatives"] if row["signature"].get("parameters", {}).get("retain") == "rhs"
+              and "scale" in row["signature"]["parameters"]]
+    assert len(group["sites"]) == 2 and len(group["outputs"]) == 2
+    assert group["signature"]["output_types"] == ["tensor<3x7xi8>"] * 2
+    assert any(refusal["code"] == "backend_capability" and "scale" in refusal["parameters"]
+               and "retain" not in refusal["parameters"] for refusal in catalog["refusals"])
+    requested = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["retain"]}}}}
+    retained = lower_prepared(prepared, [DESIGN], requested, outlined=True,
+                              supports_region=lambda region: forms.supports_region(manifest, region))
+    device, = dispatches(ir.parse(retained.text))
+    assert len(device.call.results) == 2
+    rng = np.random.default_rng(19)
+    inputs = [rng.integers(-4, 5, size=shape, dtype=np.int8) for shape in ((3, 5), (3, 5), (5, 7))]
+    for got, want in zip(reference.evaluate(ir.parse(retained.text), inputs),
+                         reference.evaluate(module, inputs), strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
 def choices(names):
     rows = []
     for i, name in enumerate(names):
