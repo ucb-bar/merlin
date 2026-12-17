@@ -201,6 +201,9 @@ def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monke
     assert d.run(**options) == "interrupted"
     assert "authoring_deadline" not in d.record
     assert d.record["stages"][0]["seed_qualification_error"] == "simulator unavailable"
+    grades = run_dir / "stages/performance/grades"
+    assert not (grades / f"{commit}.json").exists()
+    assert json.loads((grades / f"{commit}.seed-refusal.json").read_text())["summary"] == "simulator unavailable"
     monkeypatch.setattr(d, "_grades", grade)
     assert d.run(resume=True, **options) == "done"
     stage = d.record["stages"][0]
