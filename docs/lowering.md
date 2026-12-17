@@ -99,7 +99,18 @@ Outlining is refused, before anything changes, if an intermediate value of the r
 
 ## Program schedule
 
-Each placed program has a `program-schedule.mlir` alongside its `interface.mlir`. A `schedule.program` binds the entry symbol and the digest of the placed payload. Its steps cover a single entry block. Each outlined device function has one direct call from that block, with a checked unit and mapping. Host steps preserve operation order and retain nested control flow in the MLIR payload. The schedule records the values those host regions capture and return. It tracks the SSA identity of each result, including results of the same type. Calls to placed device functions inside nested control flow are rejected at admission.
+Each placed program has a `program-schedule.mlir` alongside its
+`interface.mlir`. A `schedule.program` binds the entry symbol and the digest of
+the placed payload. Host steps preserve operation order, effects, and captured
+SSA values. A device step has a checked unit, mapping, and ordered argument and
+result ports. Every outlined device function has one lexical call site.
+
+Opt-in structured placement admits checked operations inside `scf.if` and
+eligible `scf.for` loops. The schedule binds each predicate or bound to its
+original SSA value, records the lexical device path, and preserves ordered
+yields and loop-carried values. Later program replays can observe zero or many
+dynamic invocations of the same lexical site. Ineligible control flow stays with
+the original host operations. [Structured scheduling checks](compiler-optimization.md#inspect-a-reusable-strategy)
 
 Device calls complete with their results in host storage. An optional ordered `placement.automatic.residency` list chooses legal bound-tile requests such as `retain_weight` or `retain_rounded_partial`. The OOT compiler receives the checked schedule and can keep the original host-materialized route. A backend that realizes a request on the device must show where the requested state stays live.
 
