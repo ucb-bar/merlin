@@ -170,11 +170,13 @@ def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, resu
 
 
 def bind_group(module, entry, calls, symbol):
-    """Replace an adjacent group, exporting each observable result in source order."""
+    """Replace an adjacent group inside the same entry or branch block."""
+    from merlin.compiler.placement.outlined import in_conditional_scope
+
     members = set(calls)
-    if (len(calls) < 2 or any(call.parent is not entry.body.block for call in calls)
+    if (len(calls) < 2 or not in_conditional_scope(calls[0], entry.body.block)
             or any(left.next_op is not right for left, right in zip(calls[:-1], calls[1:], strict=True))):
-        raise ValueError("grouped calls must still be adjacent in the host entry")
+        raise ValueError("grouped calls must still be adjacent in one entry or scf.if block")
     produced = [result for call in calls for result in call.results]
     local = set(produced)
     arguments = [value for call in calls for value in call.operands if value not in local]

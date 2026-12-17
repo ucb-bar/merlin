@@ -53,18 +53,25 @@ def replay_elf(elf, target, engines, out, *, sha256=None, design=None, tools=Non
     return report
 
 
-def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=None, isa=None, sims=None, timeout_s=120):
+def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=None, isa=None, sims=None,
+                      arguments=None, timeout_s=120):
     """Observe the checked groups in a pinned self-checking ELF's first counter window.
 
     The result identifies executed words, register operands and fences. A target
     verifier must compare them to the source-bound lowering and storage rules.
+    Conditional groups require the exact arguments embedded by the caller.
+    Those arguments independently determine the expected calls, including none.
     """
     import subprocess
 
+    from merlin.compiler.schedule.program import dispatch_steps
+    from merlin.common.digest import canonical_sha256, sha256_bytes
     from merlin.contracts import load_design
     from merlin.oot.engines.drivers.annotated_spike import OBJDUMP, counter_window
     from merlin.oot.grading.dispatch_trace import replay
     from merlin.oot.repository.driver import COMPILE_SCHEMA, check_grouped_record
+    from merlin.oot.placement import PlacedProgram
+    from merlin.verification.reference import evaluate
 
     elf = Path(elf).resolve(strict=True)
     root = Path(compiled).resolve(strict=True)
@@ -93,23 +100,45 @@ def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=No
     if json.loads(json.dumps(checked)) != proof:
         raise ValueError("grouped ABI receipt differs from the current source and compile stages")
 
+    placed = PlacedProgram(source_text, spec)
+    steps = tuple(dispatch_steps(placed.schedule.record()))
+    conditional = any("path" in steps[i] for group in checked["groups"] for i in group["indices"])
+    if conditional and arguments is None:
+        raise ValueError("conditional group trace requires the exact harness arguments")
+    expected = None
+    if conditional:
+        anchors = {steps[group["indices"][0]]["callee"]: group["symbol"] for group in checked["groups"]}
+        expected = []
+
+        def reached(call):
+            if (symbol := anchors.get(call.callee.root_reference.data)) is not None:
+                expected.append(symbol)
+
+        evaluate(placed.module, arguments, observe_placed=reached)
+        input_identity = canonical_sha256([
+            {"shape": value.shape, "element": str(value.dtype), "sha256": sha256_bytes(value.tobytes())}
+            for value in arguments
+        ])
+
     choice = select(spec.name, engine=engine, tools=tools, sims=sims)
     result = subprocess.run([tools.bin / OBJDUMP, "-d", "--no-show-raw-insn", elf], check=True,
                             capture_output=True, text=True, timeout=timeout_s)
     scope = counter_window(result.stdout) | {"elf_sha256": sha256, "occurrence": 0}
     outcome = Outcome(elf.stem, "grouped", {}, False, elf=str(elf), sha256=sha256)
     calls = replay(outcome, scope, checked["groups"], tools, spec.name, design,
-                   timeout=timeout_s, choice=choice, isa=isa)
-    if any(not any(word is not None for _, word, _, _ in events) for _, events in calls.values()):
+                   timeout=timeout_s, choice=choice, isa=isa, expected=expected, ordered=True)
+    if any(not any(word is not None for _, word, _, _ in events) for _, _, events in calls):
         raise ValueError("a grouped call executed no accelerator instruction")
     return {"schema": "merlin.runtime.grouped_command_trace.v1", "scope": scope,
             "observation": "pinned_functional_spike_commit_log", "source_sha256": sha256_text(source_text),
             "program_schedule_lowering_sha256": sha256_text(receipt), "engine": choice.engine.name,
             "engine_build": choice.engine_build, "isa": isa,
+            **({"expected_symbols": expected, "reference_inputs_sha256": input_identity}
+               if expected is not None else {}),
             "calls": [
                 {"symbol": symbol, "arguments": arguments, "commands": [
                     {"pc": pc, "word": word, "rs1": rs1, "rs2": rs2} if word is not None else {"pc": pc, "fence": True}
                     for pc, word, rs1, rs2 in events
                 ]}
-                for symbol, (arguments, events) in calls.items()
+                for symbol, arguments, events in calls
             ]}

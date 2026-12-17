@@ -88,6 +88,7 @@ def register(commands):
     parser.add_argument("--engine", help="functional Spike option declared by the selected target")
     parser.add_argument("--sims", type=Path, help="simulator declaration directory (defaults to the target's registry)")
     parser.add_argument("--isa", help="RV64 ISA required by the linked harness")
+    parser.add_argument("--inputs", type=Path, help="exact harness arguments as arg0, arg1, ... arrays in an NPZ")
     parser.add_argument("--out", type=Path, required=True, help="output JSON command trace")
     parser.add_argument("--timeout", type=float, default=120)
     parser.set_defaults(func=_trace_grouped)
@@ -149,9 +150,16 @@ def _trace_grouped(args):
     from merlin.oot.engines import ToolsMissing
 
     try:
+        arguments = None
+        if args.inputs is not None:
+            with np.load(args.inputs, allow_pickle=False) as inputs:
+                names = [f"arg{i}" for i in range(len(inputs.files))]
+                if set(names) != set(inputs.files):
+                    raise ValueError("grouped trace inputs must be named arg0, arg1, ... in ABI order")
+                arguments = [inputs[name] for name in names]
         report = trace_grouped_elf(args.elf, args.source, args.compiled, sha256=args.sha256, design=args.design,
                                    engine=args.engine, isa=args.isa, sims=args.sims, tools=Tools.find(),
-                                   timeout_s=args.timeout)
+                                   arguments=arguments, timeout_s=args.timeout)
         write_pretty_json(args.out, report, mkdir=True)
     except (OSError, KeyError, TypeError, ValueError, ToolsMissing, subprocess.SubprocessError) as error:
         print(f"grouped command trace failed ({error})", file=sys.stderr)

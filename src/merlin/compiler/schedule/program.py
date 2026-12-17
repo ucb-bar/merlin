@@ -114,6 +114,16 @@ def dispatch_steps(graph):
             yield from dispatch_steps(step["loop"])
 
 
+def _branch_scope(graph, path):
+    """Resolve lexical branch operations and reject recurrent contexts."""
+    for operation, branch in zip(path[::2], path[1::2], strict=True):
+        step = next(step for step in graph["steps"] if step.get("operation") == operation)
+        if "loop" in step:
+            raise ValueError("a dispatch group cannot execute inside a loop")
+        graph = step["branches"][branch]
+    return graph
+
+
 @dataclass(frozen=True)
 class DispatchGroup:
     indices: tuple[int, ...]
@@ -121,6 +131,7 @@ class DispatchGroup:
     inputs: tuple[int, ...]
     outputs: tuple[int, ...]
     omitted: tuple[int, ...]
+    path: tuple[int, ...] = ()
 
 
 def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
@@ -134,21 +145,22 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
             or indices != tuple(range(indices[0], indices[0] + len(indices)))):
         raise ValueError("a dispatch group requires consecutive dispatch indices")
     plan = schedule.record()
-    steps = plan["steps"]
-    if any("branches" in step or "loop" in step for step in steps):
-        raise ValueError("dispatch grouping requires an unconditional program schedule")
-    dispatches = [i for i, step in enumerate(steps) if "callee" in step]
+    dispatches = list(dispatch_steps(plan))
     if indices[0] < 0 or indices[-1] >= len(dispatches):
         raise ValueError("dispatch group index is outside the program")
-    selected = tuple(dispatches[index] for index in indices)
+    members = [dispatches[index] for index in indices]
+    path = tuple(members[0].get("path", ())[:-1])
+    if any(tuple(step.get("path", ())[:-1]) != path for step in members):
+        raise ValueError("a dispatch group cannot cross a lexical block")
+    graph = _branch_scope(plan, path)
+    operations = {step["operation"] for step in members}
+    selected = tuple(i for i, step in enumerate(graph["steps"]) if step.get("operation") in operations)
     if selected != tuple(range(selected[0], selected[0] + len(indices))):
         raise ValueError("a dispatch group cannot cross a host operation")
-    members = [steps[index] for index in selected]
     unit = members[0]["unit"]
     if len({step["unit"] for step in members}) != 1:
         raise ValueError("a dispatch group requires one target")
-    operations = {step["operation"] for step in members}
-    if any(operations & {request["producer_operation"], request["consumer_operation"]}
+    if not path and any(operations & {request["producer_operation"], request["consumer_operation"]}
            for request in plan["residency_requests"]):
         raise ValueError("a dispatch group cannot overlap a separately requested residency edge")
     if any(not step["outputs"] for step in members):
@@ -160,14 +172,14 @@ def group(schedule: ProgramSchedule, indices: Sequence[int]) -> DispatchGroup:
     private, exported = [], []
     for step in members:
         for value in step["outputs"]:
-            lifetime = plan["values"][value]
+            lifetime = graph["values"][value]
             if (lifetime["consumers"] and not lifetime["return_ports"]
                     and all(consumer in selected_set for consumer, _ in lifetime["consumers"])):
                 private.append(value)
             else:
                 exported.append(value)
     inputs = tuple(value for step in members for value in step["inputs"] if value not in produced)
-    return DispatchGroup(indices, unit, inputs, tuple(exported), tuple(private))
+    return DispatchGroup(indices, unit, inputs, tuple(exported), tuple(private), path)
 
 
 def _block_graph(block, captures, dispatches, conditionals):

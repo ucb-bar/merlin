@@ -269,7 +269,10 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
         group = expected.bind_group(indices, symbol)
         if not _has_command(definitions[symbol], definitions, set()):
             raise ValueError(f"{symbol}: grouped device routine contains no device command")
-        proof.append({**asdict(group), "symbol": symbol})
+        row = asdict(group)
+        if not group.path:
+            row.pop("path")
+        proof.append({**row, "symbol": symbol})
     canonical, _ = expected.host_graph()
     bound_names = set(names)
     for op in expected.module.ops:

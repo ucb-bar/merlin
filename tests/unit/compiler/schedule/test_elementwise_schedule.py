@@ -5,8 +5,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from xdsl.dialects import arith, builtin, func, tensor
+from xdsl.dialects import arith, builtin, func, scf, tensor
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
+from xdsl.ir import Block
 from xdsl.ir.affine import AffineMap
 from xdsl.rewriter import Rewriter
 
@@ -219,6 +220,105 @@ def test_grouped_elementwise_cannot_cross_host_work(spec):
     entry.body.block.insert_op_before(func.CallOp("host_effect", [], []), second)
     with pytest.raises(ValueError, match="cannot cross a host operation"):
         program.group(program.build(module), (0, 1))
+
+
+def _conditional_chain(spec, *, taken_pair=True):
+    module = placed_chain(spec)
+    entry = ir.entry_function(module)
+    block = entry.body.block
+    first, second, end = tuple(block.ops)
+    source, = block.args
+    flag = block.insert_arg(builtin.i1, 0)
+    first.detach()
+    second.detach()
+    left = Block([first, second, scf.YieldOp(second.results[0], first.results[0])])
+    right = Block([scf.YieldOp(source, source)])
+    conditional = scf.IfOp(flag, [source.type, source.type], [left], [right])
+    if not taken_pair:
+        # Keep both dispatches lexical neighbors while splitting them across
+        # the region boundary. Each arm returns well-formed independent SSA.
+        second.detach()
+        second.operands = [source]
+        left.last_op.operands = [first.results[0], source]
+        right.insert_op_before(second, right.last_op)
+        right.last_op.operands = [second.results[0], source]
+    block.insert_op_before(conditional, end)
+    end.operands = conditional.results
+    entry.update_function_type()
+    module.verify()
+    return module
+
+
+def test_conditional_group_preserves_typed_yields_and_private_values(spec):
+    from xdsl.dialects import bufferization, memref
+
+    source = ir.print_generic(_conditional_chain(spec))
+    placed = PlacedProgram(source, spec)
+    group = placed.bind_group((0, 1), "active_group")
+    assert (group.path, group.inputs, group.outputs, group.omitted) == ((0, 0), (0,), (1, 2), ())
+    host, _ = placed.host_graph()
+    module = ir.parse(host, dialects=(bufferization.Bufferization, memref.MemRef))
+    branch = next(op for op in ir.entry_function(module).body.block.ops if isinstance(op, scf.IfOp))
+    call, = [op for op in branch.true_region.walk() if isinstance(op, func.CallOp)]
+    assert not any(isinstance(op, func.CallOp) for op in branch.false_region.walk())
+    early, final = call.operands[1:]
+    assert all(isinstance(value.owner, memref.AllocOp) for value in (early, final))
+    final_value, early_value = branch.true_region.block.last_op.operands
+    assert (early_value.owner.memref, final_value.owner.memref) == (early, final)
+    device = """module {
+      llvm.func @active_group(%in: !llvm.ptr, %early: !llvm.ptr, %final: !llvm.ptr) {
+        llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()
+        llvm.return
+      }
+    }"""
+    groups = {(0, 1): "active_group"}
+    proof = dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec, device_ir=device)
+    assert proof["groups"][0]["path"] == (0, 0)
+    branch.true_region.block.last_op.operands = [early_value, final_value]
+    with pytest.raises(ValueError, match="host graph disagrees"):
+        dispatch_checks.verify_grouped_program(
+            source, ir.print_generic(module), groups, {}, design=spec, device_ir=device,
+        )
+
+
+def test_groups_refuse_cross_branch_and_support_entry_before_branch(spec):
+    source = ir.print_generic(_conditional_chain(spec, taken_pair=False))
+    with pytest.raises(ValueError, match="cross a lexical block"):
+        PlacedProgram(source, spec).bind_group((0, 1), "refused")
+
+    module = _conditional_chain(spec)
+    entry = ir.entry_function(module).body.block
+    first, second = outlined.dispatches(module)
+    clone = first.function.clone()
+    clone.sym_name = builtin.StringAttr("entry_first")
+    module.body.block.add_op(clone)
+    first_entry = func.CallOp("entry_first", [entry.args[1]], first.call.result_types)
+    clone = second.function.clone()
+    clone.sym_name = builtin.StringAttr("entry_second")
+    module.body.block.add_op(clone)
+    second_entry = func.CallOp("entry_second", first_entry.results, second.call.result_types)
+    entry.insert_ops_before([first_entry, second_entry], entry.first_op)
+    first.call.operands = second_entry.results
+    source = ir.print_generic(module)
+    placed = PlacedProgram(source, spec)
+    assert placed.bind_group((0, 1), "entry_group").path == ()
+    assert placed.bind_group((2, 3), "true_group").path == (2, 0)
+    host, _ = placed.host_graph()
+    ir.parse(host).verify()
+
+
+def test_dispatch_group_refuses_repeated_scope_even_with_adjacent_device_steps():
+    from types import SimpleNamespace
+
+    # Exercise the independent grouping gate. The current loop placer also
+    # refuses multiple device dispatches inside one loop.
+    members = [{"operation": i, "callee": name, "path": [2, 0, i]}
+               for i, name in enumerate(("first", "second"))]
+    schedule = SimpleNamespace(record=lambda: {"steps": [{"operation": 2, "loop": {"steps": members}}]})
+    from merlin.compiler.schedule.program import group
+
+    with pytest.raises(ValueError, match="cannot execute inside a loop"):
+        group(schedule, (0, 1))
 
 
 def test_grouped_elementwise_exports_live_intermediate_to_host_and_return(spec):
@@ -453,6 +553,7 @@ def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
     assert check(record) == ""
     proof = json.loads((out / "program-schedule-lowering.json").read_text())
     expected = json.loads(json.dumps(asdict(selected) | {"symbol": "scalar_region"}))
+    assert expected.pop("path") == []
     assert proof["groups"] == [expected]
     assert "overlapping" in check(record | {"dispatch_groups": record["dispatch_groups"] * 2})
     assert "requires consecutive" in check(record | {"dispatch_groups": [{"indices": [0, 0], "symbol": "scalar_region"}]})

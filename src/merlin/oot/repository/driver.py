@@ -266,7 +266,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                 placement = {}
                 needed = requirements(interface_text, dialects=interface_dialects, placement=placement)
                 if (placement.get("conditional")
-                        and (grouped or "program_bindings" not in record or "artifact" in record)):
+                        and ("program_bindings" not in record or "artifact" in record)):
                     raise ValueError("conditional placement requires canonical program bindings and the verified LLVM stage")
                 if grouped:
                     if "artifact" in record:

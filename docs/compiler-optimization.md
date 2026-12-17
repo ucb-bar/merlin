@@ -87,7 +87,12 @@ to `true` to consider contraction and elementwise mappings inside `scf.if`.
 `schedule.if` carries the original predicate, typed captures and ordered yields.
 The host compiler reserves separate static output storage and keeps each call in
 its owning branch. The command replay monitors every declared symbol and checks
-the path against the reference interpreter on the invocation's input.
+the path against the reference interpreter on the invocation's input. A group
+can occupy one branch block or the entry block. A value yielded by the branch
+stays in the group ABI even when another member consumes it. Group receipts
+name the branch path and use its local SSA ports. Supply the exact harness
+inputs to trace a conditional group and check the taken call sequence,
+including an empty sequence for a branch with no group.
 
 Set `placement.loops` to `true` to consider a raw rank-two contraction in a
 host-driven `scf.for`. `schedule.for` binds the original index bounds and
@@ -111,8 +116,8 @@ loops stay on the host. The maintained Gemmini mixed compiler qualifies the
 native form. The maintained generated Gemmini raw DIM16 provider can also
 project each verified site into a separate tile function and lower it through
 ISA and LLVM. It returns the standard host graph and distinct device symbols
-via the OOT compiler contract. Grouping, automatic timing search and tile
-residency use the unconditional schedule.
+via the OOT compiler contract. Dispatch grouping stays within one nonrepeated
+block. Automatic timing search and tile residency use unconditional schedules.
 
 When a target cannot implement the raw signed product, native host compilation
 can use the same ownership proof and lower the original contraction into the
