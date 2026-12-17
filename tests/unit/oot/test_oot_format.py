@@ -112,6 +112,22 @@ def test_automatic_levels_require_a_design(tmp_path):
     assert not repo.exists()
 
 
+def test_scaffold_admits_only_selected_legal_tile_mappings(tmp_path):
+    design = DESIGNS / "mx_gemmini" / "spec"
+    options = dict(target="mx_gemmini", flavor="xdsl", levels=None, design=design, input="merlin.placed")
+    repo = tmp_path / "profile"
+    scaffold.create(repo, **options, tile_mappings=("projection",))
+    report = layout.check(repo, design=design)
+    assert report.ok, report.findings
+    assert report.manifest.tile_mappings == ("projection",)
+    importer = (repo / "conversion/input_to_tile/__init__.py").read_text()
+    assert "projection" in importer and "matmul_fp6_lut" not in importer
+    assert "matmul_fp6_lut" in (repo / "dialect/tile/tile.py").read_text()
+    for invalid in ((), ("projection", "projection"), ("absent",)):
+        with raises(ValueError, contains="select distinct legal design mappings"):
+            scaffold.create(tmp_path / "reject", **options, tile_mappings=invalid)
+
+
 def test_a_compiler_passes_check_and_probe(tmp_path):
     repo = make_compiler(tmp_path / "r")
     report = layout.check(repo)

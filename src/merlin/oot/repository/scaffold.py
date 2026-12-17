@@ -105,6 +105,7 @@ def create(
     author_lowering: bool = False,
     host_compilation: str | None = None,
     outlined_dispatches: bool = False,
+    tile_mappings: tuple[str, ...] | None = None,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -112,6 +113,8 @@ def create(
     explicit levels, any level without generated definitions is a starter stub.
     Pass ``author_lowering=True`` to leave all conversion entry points unimplemented.
     Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
+    Pass ``tile_mappings`` to admit only a backend-supported subset of the design's
+    legal tile mappings. The dialect still describes the design's full vocabulary.
 
     With ``base``, the new repository extends that repository: the base is copied to
     ``base/<base target>-mlir/`` and pinned by commit (its git HEAD, or ``base_commit``)
@@ -175,12 +178,19 @@ def create(
         prohibited = forbidden(spec)
         mappings = sorted(name for name in virtual_tile_signatures(spec)
                           if not prohibited.keys() & instruction_uses(spec, name).keys())
+        if tile_mappings is not None:
+            if (not tile_mappings or len(set(tile_mappings)) != len(tile_mappings)
+                    or not set(tile_mappings) <= set(mappings)):
+                raise ValueError("tile_mappings must select distinct legal design mappings")
+            mappings = sorted(tile_mappings)
         if mappings:
             if "dispatch_tile" not in raw["accepts"]:
                 raw["accepts"].append("dispatch_tile")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
                 generated.update(_tile_import(spec, mappings))
+    elif tile_mappings is not None:
+        raise ValueError("tile_mappings requires a generated tile dialect and placed compiler input")
     for dialect in raw["dialects"]:
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
             dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
