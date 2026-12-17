@@ -95,6 +95,22 @@ def _shared_witness_shapes(tile, capacity):
         yield "capacity_tail", (m - 1, k, n), capacity + 2, 2
 
 
+def _witness_weight_boundary(options, tile, operand_rows):
+    """Keep the application reduction and cross the full-RHS residency limit."""
+    row_tile, channel_tile, filter_tile = tile
+    channels = options["weight"][1]
+    taps = prod(options["weight"][-2:])
+    # Each output tile consumes one channel tile for every channel block and tap.
+    panel = taps * ((channels + channel_tile - 1) // channel_tile) * channel_tile
+    resident_tiles = (operand_rows - row_tile) // panel
+    filters = resident_tiles * filter_tile + 1
+    if taps <= 1 or resident_tiles < 1 or filters > options["weight"][0]:
+        return None
+    spatial = _witness_window(options, tile)["input"]
+    return options | {"input": [1, channels, *spatial[-2:]],
+                      "weight": [filters, channels, *options["weight"][-2:]]}
+
+
 def emit_performance(design, report, destination, *, development=False):
     import numpy as np
     import torch
@@ -145,6 +161,12 @@ def emit_performance(design, report, destination, *, development=False):
         families[family].append(name)
         cases.append((name, source, inputs, outputs))
 
+    def capture_convolution(mapping, options, operand_bounds, suffix=""):
+        flags = {key: options[key] for key in ("stride", "padding", "dilation", "groups")}
+        name = f"conv_{mapping}_{canonical_sha256(options)[:12]}{suffix}"
+        capture("convolution", name, Convolution(flags), [options["input"], options["weight"]], operand_bounds,
+                bias=options["bias"] is not None)
+
     bounds = {}
     tiles = {row["mapping"]: tuple(row["tile_mkn"]) for row in report["functional_mapping_contracts"]
              if "tile_mkn" in row}
@@ -184,13 +206,18 @@ def emit_performance(design, report, destination, *, development=False):
                         [(reduction, columns), *([(rows, reduction)] * count)], bounds[mapping])
                 minimum_groups[case] = groups
     for mapping, operand_bounds in bounds.items():
-        for options in _convolutions(design, report, mapping):
+        extra = None
+        storage = design.software["mappings"][mapping]["operand_storage"]
+        for original in _convolutions(design, report, mapping):
+            options = original
             if development:
-                options = _witness_window(options, tiles[mapping])
-            flags = {key: options[key] for key in ("stride", "padding", "dilation", "groups")}
-            name = f"conv_{mapping}_{canonical_sha256(options)[:12]}"
-            capture("convolution", name, Convolution(flags), [options["input"], options["weight"]], operand_bounds,
-                    bias=options["bias"] is not None)
+                options = _witness_window(original, tiles[mapping])
+                # Keep one compact overflow witness across the captured spatial regimes.
+                if extra is None:
+                    extra = _witness_weight_boundary(original, tiles[mapping], design.memory(storage)["rows"])
+            capture_convolution(mapping, options, operand_bounds)
+        if extra is not None:
+            capture_convolution(mapping, extra, operand_bounds, suffix="_weight_capacity")
     receipt = package_cases(design, destination, cases)
     if not all(program["final_check"] for program in receipt["programs"]):
         raise ValueError("a performance probe failed its interface golden")
