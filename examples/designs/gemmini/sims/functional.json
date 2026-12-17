@@ -54,7 +54,8 @@
         }
       },
       "run": {
-        "extension": "gemmini"
+        "extension": "gemmini",
+        "memory": "-m0x80000000:0x400000000"
       },
       "remote": null
     }

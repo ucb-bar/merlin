@@ -409,12 +409,13 @@ def test_spike_loads_its_extension_by_path_with_the_declared_environment(tmp_pat
     option = {"name": "spike-acc", "driver": "spike", "sources": [],
               "binaries": {"spike": {"env": "MERLIN_EXT_FAKE", "path": "spike", "sha256": "0" * 64},
                            "extension": {"env": "MERLIN_EXT_FAKE", "path": "lib/libacc.so", "sha256": "0" * 64}},
-              "run": {"extension": "acc", "env": {"MODE": "both", "OUT": "{dest}/report.txt"}, "report": "report.txt"}}
+              "run": {"extension": "acc", "memory": "-m0x80000000:0x400000000",
+                      "env": {"MODE": "both", "OUT": "{dest}/report.txt"}, "report": "report.txt"}}
     _level(sims, "cycle-approx", option)
     engine = _engine(sims, "spike-acc")
     elf = tmp_path / "job" / "forward.elf"
     assert engine.command(None, elf) == [str(root / "spike"), f"--extlib={root / 'lib/libacc.so'}", "--extension=acc",
-                                         str(elf)]  # fmt: skip
+                                         "-m0x80000000:0x400000000", str(elf)]  # fmt: skip
     job = base.Job(elf, tmp_path / "job", "t", None)
     env = engine.env(job)
     assert env["MODE"] == "both" and env["OUT"] == f"{tmp_path / 'job'}/report.txt" and "PATH" in env

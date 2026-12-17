@@ -6,6 +6,7 @@ file with ``--extlib=<path>``, so it need not be installed beside Spike. Both ar
 when the extension file is on this host. ``run.env`` sets the extension's environment (a timing
 model's switches, for example) and ``run.report`` names a report it writes (see :class:`Engine`).
 An optional pinned ``gemmini-params`` role selects a libgemmini hardware profile.
+``run.memory`` specifies the target's addressable memory regions.
 """
 
 from __future__ import annotations
@@ -21,9 +22,11 @@ class Spike(Engine):
 
     def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
         found = self.binaries(tools)
-        name = self.option.run.get("extension")
+        run = self.option.run
+        name = run.get("extension")
         extension = [f"--extlib={found['extension']}", f"--extension={name}"] if name and "extension" in found else []
-        return [str(found["spike"]), *([f"--isa={isa}"] if isa else []), *extension, *self.args(elf)]
+        memory = [run["memory"]] if run.get("memory") else []
+        return [str(found["spike"]), *([f"--isa={isa}"] if isa else []), *extension, *memory, *self.args(elf)]
 
     def env(self, job):
         environment = super().env(job)
