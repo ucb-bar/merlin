@@ -117,7 +117,9 @@ in link order. With a toolchain declaration, the repository also supplies a
 `link_inputs` and `device_link_inputs` for sessions with host phases and
 device-only sessions, respectively. Strings are passed verbatim to the linker,
 one token per string. Use `{"file": "helper.c"}` for a profile-relative source or
-object.
+object. The default RV64 toolchain supplies the common host libraries whenever
+Merlin compiles a host phase, including fallback in a backend-owned session.
+An explicit `link_inputs` list supplies the profile's host libraries.
 
 The generated `session.elf` contains the phase implementations, initial arguments, state buffers, and ordered calls. `phase-*/` holds the compiler inputs and returned code. `session.json` records placements, bindings, repeat counts, engine identity and ELF digest. `outputs.npz` contains the tensors read from the final invocation. Timing claims depend on the selected engine’s fidelity. Annotated Spike measures the complete ordered session inside one digest-bound entry, including repeated phases and recurrent state copies. Reports expose whole-session estimated cycles and observed target command classes. They do not assign time or commands to individual phases. Compare session outputs independently of the timing receipt.
 

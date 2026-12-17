@@ -11,6 +11,7 @@ from merlin.common.digest import canonical_sha256, sha256_file
 from merlin.compiler.frontend import ir, open_bundle, prepare
 from merlin.compiler.schedule import program as schedule
 from merlin.oot.engines import Job, Outcome, select
+from merlin.oot.repository.scaffold import create
 from merlin.runtime.abi import signature
 from merlin.runtime.host_phase import compile_host
 from merlin.runtime.native import _phase_input, run_host_session, run_oot_session
@@ -154,3 +155,43 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
         assert timing["counter_window"]["elf_sha256"] == assembly["elf"]["sha256"]
         assert (timing["target_commands"].get("compute_ws", 0) > 0) == (mode == "oot")
     assert "memrefCopy" in (output / "phase-2" / "compile" / "host.llvm.mlir").read_text()
+
+
+def test_prepared_host_fallback_links_buffer_deallocation(tmp_path):
+    if os.environ.get("MERLIN_RUNTIME_TEST_HOST") != "1":
+        pytest.skip("set MERLIN_RUNTIME_TEST_HOST=1 when upstream MLIR, Spike and the RV64 toolchain are available")
+    from tests.unit.compiler.schedule.test_program_schedule import LOOP
+
+    bundle = tmp_path / "bundle"
+    phase = bundle / "forward"
+    phase.mkdir(parents=True)
+    (phase / "model.mlir").write_text(LOOP)
+    rng = np.random.default_rng(205)
+    lhs, rhs = [rng.integers(-7, 8, (16, 16), dtype=np.int8) for _ in range(2)]
+    values = (lhs, rhs, np.array([5], dtype=np.int32), np.array([37], dtype=np.int32))
+    dot = lhs.astype(np.int32) @ rhs.astype(np.int32)
+    want = np.array([37 + dot[:5:2, 0].sum()], dtype=np.int32)
+    arguments = []
+    for index, value in enumerate(values):
+        key = f"arg{index}"
+        arguments.append({"index": index, "key": key, "name": key, "kind": "input", "shape": list(value.shape),
+                          "dtype": "i8" if value.dtype == np.int8 else "i32", "source": "inputs.npz"})
+    np.savez(phase / "inputs.npz", **{f"arg{i}": value for i, value in enumerate(values)})
+    np.savez(phase / "outputs.npz", out0=want)
+    files = {path.name: {"sha256": sha256_file(path)} for path in phase.iterdir()}
+    manifest = {"schema": "m2m.bundle", "format": "as_authored", "workload": {"name": "prepared_host_loop"},
+                "programs": [{"name": "forward", "dir": "forward", "entry": "forward",
+                              "census": {"integer_contractions": 1}, "arguments": arguments, "files": files,
+                              "results": [{"dtype": "i32", "shape": [1], "key": "out0", "golden": "outputs.npz"}]}]}
+    (bundle / "bundle.json").write_text(json.dumps(manifest))
+
+    repository = tmp_path / "prepared"
+    create(repository, target="gemmini", flavor="xdsl", levels=["tile"])
+    design = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"
+    out = tmp_path / "prepared-session"
+    (actual,) = run_oot_session(repository, bundle, out, design=design, engine="spike")
+    np.testing.assert_array_equal(actual, want)
+    receipt = json.loads((out / "session.json").read_text())
+    assert receipt["phases"][0]["executor"] == "host"
+    assert not (out / "phase-0/compile/pass-provenance.json").exists()
+    assert "llvm.call @free" in (out / "phase-0/compile/host.llvm.mlir").read_text()

@@ -320,17 +320,18 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             compilation.append((source, sha256_text(text), schedule_sha256))
         host = any(p["executor"] == "host" for p in placements)
         shared_host = manifest is not None and manifest.host_compilation == "merlin"
-        use_merlin_runtime = shared_host or manifest is None
-        if use_merlin_runtime:
+        # Host fallbacks use the normal host services regardless of who
+        # compiles the other phases. Provider profiles can override them.
+        if host or shared_host:
             link_inputs = host_link_inputs(host_profile, include_device=shared_host)
         else:
-            link_inputs = host_profile.link_inputs if host else host_profile.device_link_inputs
+            link_inputs = host_profile.device_link_inputs
             if link_inputs is None:
                 link_inputs = ("-lgcc",) if tools.native is None else ()
         session = link_compiled_session(admitted, phases, out, tools=tools, repeats=repeats, inputs=inputs,
                                         input_sequences=input_sequences, storage_type=storage_type,
                                         argument_layout=argument_layout, link_inputs=link_inputs,
-                                        host=host and not use_merlin_runtime, rotate_feedback=rotate_feedback)
+                                        rotate_feedback=rotate_feedback)
         assembly = _assembly(out, admitted, session, phases, placements, compilation, inputs)
         write_pretty_json(out / ASSEMBLY, assembly)
     elf, harness = session.elf, session.harness
