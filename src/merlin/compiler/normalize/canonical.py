@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from xdsl.ir import Operation
+from xdsl.ir import Block, Operation
 from xdsl.rewriter import Rewriter
+from xdsl.traits import is_side_effect_free
 
 RESHAPES = ("tensor.expand_shape", "tensor.collapse_shape")
 #: Operations on tensors without effects: unread results may be erased.
@@ -47,9 +48,14 @@ def pure(op: Operation) -> bool:
 
 
 def eliminate_dead(function: Any) -> int:
+    return eliminate_dead_block(function.body.block, pure)
+
+
+def eliminate_dead_block(block: Block, removable=is_side_effect_free) -> int:
+    """Erase unused results whose operations are proven pure in this block."""
     count = 0
-    for op in reversed(list(function.body.block.ops)):
-        if pure(op) and op.results and not any(r.uses for r in op.results):
+    for op in reversed(tuple(block.ops)):
+        if op.results and not any(r.uses for r in op.results) and removable(op):
             Rewriter.erase_op(op)
             count += 1
     return count

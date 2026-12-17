@@ -3,12 +3,12 @@
 from collections import defaultdict
 
 from xdsl.dialects.scf import ForOp, IfOp
-from xdsl.rewriter import Rewriter
 
 from merlin.compiler.discovery.contraction import dispatch_candidates
 from merlin.compiler.discovery.elementwise import regions as elementwise_regions
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.materialize import _computation, outline
+from merlin.compiler.normalize.canonical import eliminate_dead_block
 from merlin.compiler.placement.loop import eligible_loop, removable_loop_setup
 from merlin.compiler.placement.outlined import scalar_loop, supports_device_scope
 from merlin.contracts.isa.policy import forbidden, instruction_uses
@@ -75,9 +75,9 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
         if selected:
             outline(entry, selected, kinds, module=module, block=block)
             if in_loop:
-                for operation in reversed(tuple(block.ops)):
-                    if removable_loop_setup(operation, ()):
-                        Rewriter.erase_op(operation)
+                eliminate_dead_block(block, lambda op: removable_loop_setup(op, ()))
+            else:
+                eliminate_dead_block(block)
 
     walk(entry.body.block, ())
     return placed

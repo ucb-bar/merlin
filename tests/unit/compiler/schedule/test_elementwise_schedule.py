@@ -302,6 +302,34 @@ def test_cli_and_broker_inspect_an_optional_program_group(spec, tmp_path, capsys
     assert reported == original
 
 
+def test_branch_outlining_removes_dead_setup_but_preserves_host_effects(spec):
+    from merlin.compiler.schedule.program import group
+    from xdsl.dialects.cf import AssertOp
+
+    def lower(with_effect):
+        module = _conditional_chain(spec)
+        first, second = outlined.dispatches(module)
+        branch = first.call.parent
+        if with_effect:
+            flag = ir.entry_function(module).body.block.args[0]
+            branch.insert_op_before(AssertOp(flag, "observable host guard"), second.call)
+        for row in (first, second):
+            values = dict(zip(row.block.args, row.call.operands, strict=True))
+            ops = [op.clone(value_mapper=values) for op in tuple(row.block.ops)[:-1]]
+            Rewriter.replace_op(row.call, ops, [values[value] for value in row.block.last_op.operands])
+            module.body.block.erase_op(row.function)
+        module.attributes.pop(outlined.UNITS)
+        source = FrontendProgram.from_prepared_ir("branch", ir.print_generic(module))
+        return lower_prepared(source, [spec], {"schema": "merlin.plan", "placement": {"conditional": True}})
+
+    adjacent = lower(False)
+    assert group(adjacent.program_schedule, (0, 1)).outputs == (1, 2)
+    effect = lower(True)
+    assert any(op.name == "cf.assert" for op in ir.parse(effect.text).walk())
+    with pytest.raises(ValueError, match="cannot cross a host operation"):
+        group(effect.program_schedule, (0, 1))
+
+
 def test_groups_refuse_cross_branch_and_support_entry_before_branch(spec):
     source = ir.print_generic(_conditional_chain(spec, taken_pair=False))
     with pytest.raises(ValueError, match="cross a lexical block"):
