@@ -41,6 +41,22 @@ _RUNTIME_TOOL_ENV = (
 _NOT_TOOLS = {"base", "broker", "jobs"}
 
 
+def _runtime_env(design: Path | None) -> dict[str, str]:
+    from merlin.oot import designs
+    from merlin.oot.engines import declarations
+
+    values = {name: value for name in _RUNTIME_TOOL_ENV if (value := paths.env(name))}
+    if design is None:
+        return values
+    directory = design.parent if design.name == "spec" else design
+    for level in declarations.levels(directory / declarations.SIMS):
+        for option in level.options:
+            for name in option.variables():
+                if value := designs.env(name, directory):
+                    values[name] = value
+    return values
+
+
 def _discover() -> dict[str, ToolSpec]:
     tools: dict[str, ToolSpec] = {}
     for info in sorted(pkgutil.iter_modules(__path__), key=lambda m: m.name):
@@ -123,7 +139,7 @@ class BrokerLaunch:
             cpu_pool.AGENT if self.prioritize_checks else cpu_pool.CHECK,
         )}
         if any(tool.name in {"oot", "development", "lower", "schedule"} for tool in tools):
-            env.update({name: value for name in _RUNTIME_TOOL_ENV if (value := paths.env(name))})
+            env.update(_runtime_env(self.design))
         if self.design is not None:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         if self.author_lowering:

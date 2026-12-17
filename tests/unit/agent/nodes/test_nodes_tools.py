@@ -76,6 +76,27 @@ def test_compiler_broker_pins_runtime_tools_without_forwarding_unrelated_environ
     assert "MERLIN_EXT_CHIPYARD" not in catalog.env
 
 
+def test_compiler_broker_resolves_simulator_locations_from_the_design(tmp_path, monkeypatch):
+    design = tmp_path / "target"
+    spec = design / "spec"
+    spec.mkdir(parents=True)
+    sims = design / "sims"
+    sims.mkdir()
+    (sims / "functional.json").write_text('''{
+      "schema": "merlin.oot.sims", "target": "example", "fidelity": "functional",
+      "options": [{"name": "sim", "binaries": {"simulator": {
+        "env": "EXAMPLE_SIM", "or": [{"env": "EXAMPLE_FALLBACK"}]
+      }}}]
+    }''')
+    (design / ".env").write_text("EXAMPLE_SIM=/design-sim\nEXAMPLE_FALLBACK=/design-fallback\nEXAMPLE_UNUSED=private\n")
+    monkeypatch.setenv("EXAMPLE_SIM", "/pinned-sim")
+    launch = BrokerLaunch(tmp_path, (), tmp_path / "broker.jsonl", design=spec)
+    server = launch.server((TOOLS["development"],))
+    assert server.env["EXAMPLE_SIM"] == "/pinned-sim"
+    assert server.env["EXAMPLE_FALLBACK"] == "/design-fallback"
+    assert "EXAMPLE_UNUSED" not in server.env
+
+
 def _broker(tmp_path, *names, log="broker.jsonl"):
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
