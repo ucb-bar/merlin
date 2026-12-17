@@ -245,18 +245,23 @@ def from_design(design, facts=None, commands=None) -> Machine:
         else:
             decoded, decode_provenance, target = _decoded(design, facts, commands)
             provenance.update(decode_provenance)
-            issuing = sorted({layout.spec for command, layout in target.layouts.items()
-                              if layout.spec and (effect := target.effects.get(command)) is not None
-                              and effect.issues is not None})
+            def completion_field(effect, role):
+                if effect is None or effect.scope == "operand_only" or effect.unmodeled_register_files:
+                    return None
+                expression = getattr(effect, role)
+                return expression.text if expression is not None and expression.text.isidentifier() else None
+
+            issued = {
+                name: completion_field(target.effects.get(command), "issues")
+                for name, command in decoded.items() if command is not None
+            }
             for instr in waits:
-                effect = target.effects.get(decoded[instr])
-                if effect is not None and effect.completes is not None and effect.completes.text.isidentifier():
-                    producers = tuple(name for name in issuing
-                                      if target.effects[decoded[name]].issues.text == effect.completes.text)
-                    syncs.append(Sync(instr, "completion", scope=effect.completes.text,
-                                      source="command effects", producers=producers))
-                else:
+                channel = completion_field(target.effects.get(decoded[instr]), "completes")
+                if channel is None:
                     unknowns.append(Unknown("sync.completion", "no qualified completion scope", instr))
+                    continue
+                producers = tuple(sorted(name for name, field in issued.items() if field == channel))
+                syncs.append(Sync(instr, "completion", scope=channel, source="command effects", producers=producers))
     if commands is None:
         unknowns.extend(Unknown("sync.completion", "no RTL command effects binding", instr) for instr in waits)
     try:
