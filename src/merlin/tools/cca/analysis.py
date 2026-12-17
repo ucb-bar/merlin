@@ -74,14 +74,24 @@ def _sliding_rows(older, current):
     if (older.configuration != current.configuration or len(older.host_views) != 1
             or len(current.host_views) != 1 or older.host_ranges == current.host_ranges):
         return None
-    a, b = older.host_views[0], current.host_views[0]
+    return _sliding_overlap(older.host_views[0], current.host_views[0])
+
+
+def _sliding_overlap(a, b):
+    alignment = _aligned_overlap(a, b)
+    if alignment is None:
+        return None
+    stride, rows = alignment
+    return [[b["address"] + i * stride, b["address"] + i * stride + b["row_bytes"]] for i in range(rows)]
+
+
+def _aligned_overlap(a, b):
     shift, stride = b["address"] - a["address"], a["row_stride"]
     if (a.get("repeat") or b.get("repeat") or stride <= 0 or stride < a["row_bytes"]
             or b["row_stride"] != stride or b["row_bytes"] != a["row_bytes"]
             or shift <= 0 or shift % stride or shift // stride >= a["rows"]):
         return None
-    shared = min(a["rows"] - shift // stride, b["rows"])
-    return [[b["address"] + i * stride, b["address"] + i * stride + b["row_bytes"]] for i in range(shared)]
+    return stride, min(a["rows"] - shift // stride, b["rows"])
 
 
 def _host_rows(view, address, width):
@@ -388,12 +398,50 @@ def analyze(lifted):
 def _spatial_matches(reload, staging):
     left, right = reload["host_views"]
     expert, _ = staging["host_views"]
+    if not staging.get("shared_logical_ranges"):
+        return False
     addresses = reload["shared_logical_ranges"]
     groups = {span[0] for span in addresses} if addresses else set()
     return (groups == {staging["buffer"]} and reload["configuration"] == staging["configuration"]
             and left["row_bytes"] == expert["row_bytes"] and right["row_bytes"] == expert["row_bytes"]
             and left["row_stride"] == expert["row_stride"] and right["row_stride"] == expert["row_stride"]
             and left["rows"] == expert["rows"] and right["rows"] == expert["rows"])
+
+
+def _rolling_evidence(pattern):
+    """A bounded example of overlapping source rows, tied to observed consumers."""
+    if len(pattern.get("host_views", ())) != 2:
+        return None
+    left, right = pattern["host_views"]
+    stride, width = left["row_stride"], left["row_bytes"]
+    shared = pattern.get("shared_logical_ranges") or ()
+    if (not shared or stride <= 0 or any(name != pattern["buffer"] or hi - lo != width for name, lo, hi in shared)
+            or any(b[1] - a[1] != stride for a, b in zip(shared, shared[1:]))
+            or (expected := _aligned_overlap(left, right)) is None or len(shared) != expected[1]
+            or pattern["window_step_bytes"] != right["address"] - left["address"]):
+        return None
+    consumer_events = set(pattern["consumers"])
+    consumers = [row["event"] for row in pattern.get("evidence", ()) if row["event"] in consumer_events]
+    if not consumers:
+        return None
+    return {
+        "buffer": pattern["buffer"], "rows": [left["rows"], right["rows"]],
+        "row_bytes": width, "stride_bytes": stride, "step_bytes": pattern["window_step_bytes"],
+        "overlap_rows": len(shared), "overlap_bytes": width * len(shared),
+        "first_overlapping_row": shared[0][1:], "last_overlapping_row": shared[-1][1:],
+        "supporting_pairs": pattern["supporting_pairs"], "loads": pattern["loads"], "consumers": consumers[:2],
+    }
+
+
+def _rolling_examples(patterns):
+    examples = {}
+    for pattern in patterns:
+        if row := _rolling_evidence(pattern):
+            key = row["buffer"], tuple(row["rows"])
+            rank = row["overlap_bytes"], row["supporting_pairs"]
+            if key not in examples or rank > examples[key][0]:
+                examples[key] = rank, row
+    return [row for _, row in sorted(examples.values(), key=lambda item: item[0], reverse=True)[:2]]
 
 
 def compare(candidate, expert):
@@ -454,13 +502,14 @@ def compare_observations(a, b):
                 })
                 break
     if same_target:
+        rolling = _rolling_examples(spatial_patterns)
         for observed_kind, family, candidate_kinds in (
             ("retained_copy", "resident_operand", {"repeated_copy", "retained_copy"}),
             ("multi_block_transfer", "grouped_transfer", {"adjacent_transfers", "multi_block_transfer"}),
             ("spatial_staging", "rolling_window", {"sliding_window_reload", "spatial_staging"}),
         ):
             expert = next((row for row in b["observations"] if row["kind"] == observed_kind), None)
-            if expert is None:
+            if expert is None or (family == "rolling_window" and not rolling):
                 continue
             candidate = next((row for row in a["observations"] if row["kind"] in candidate_kinds), None)
             hints.append({"family": family, "expert_kind": observed_kind, "expert_loads": expert["loads"],
@@ -469,5 +518,7 @@ def compare_observations(a, b):
                           "requires": ["identify the candidate's producer and consumers in placed MLIR",
                                        "recheck types, access geometry, storage, and completion on the candidate",
                                        "verify a legal implementation with independent outputs and paired timing"]})
+            if family == "rolling_window":
+                hints[-1].update(expert_loads=rolling[0]["loads"], examples=rolling)
     return {"schema": "merlin.cca_analysis", "candidate": a, "expert": b,
             "same_target": same_target, "opportunities": opportunities, "compiler_hints": hints}

@@ -205,10 +205,24 @@ def _analyze(args) -> int:
                   f"path complete: {record['path']['complete']}")
             if record.get("reason"):
                 print(record["reason"])
-    for row in result.get("opportunities", []):
-        print(f"{row['kind']}: candidate loads {row['candidate_loads']}, expert loads {row['expert_loads']}")
+    opportunities = result.get("opportunities", [])
+    for row in opportunities[:5]:
+        print(f"{row['kind']} ({row['status']}): candidate loads {row['candidate_loads'][:2]}, "
+              f"expert loads {row['expert_loads'][:2]}")
+    if len(opportunities) > 5:
+        print(f"{len(opportunities) - 5} more opportunities recorded in analysis.json")
     for row in result.get("compiler_hints", []):
-        print(f"Inspect {row['family']} using expert loads {row['expert_loads']}. Check applicability in placed MLIR.")
+        print(f"Inspect {row['family']} using expert loads {row['expert_loads'][:2]}. Check applicability in placed MLIR.")
+        for example in row.get("examples", []):
+            name = example["buffer"][:48]
+            print(f"  {name!r}: {example['rows'][0]} → {example['rows'][1]} rows, {example['row_bytes']} bytes/row, "
+                  f"stride {example['stride_bytes']}, step {example['step_bytes']} bytes, {example['overlap_rows']} shared rows ({example['overlap_bytes']} bytes). "
+                  f"Loads {example['loads']}, consumers {example['consumers']}.")
+        if row.get("examples"):
+            if row["candidate_kind"] is None:
+                print("  Candidate overlap is unestablished in the lift.")
+            print("  Derive each iteration's required rows from candidate indexing. Retain completed rows still in use "
+                  "and load only entering rows. Check padding and tails against the reference and time the linked binary.")
     return 0
 
 

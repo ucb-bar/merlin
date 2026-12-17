@@ -275,3 +275,58 @@ def test_lifted_hardware_loop_is_reported_without_inventing_internal_retirement(
     operation, = result["hardware_loop_launches"]
     assert operation["unknown"] == {"A": "not configured"}
     assert operation["unrolls_to"] == {"MOVE": None, "COMPUTE": 4}
+
+
+def test_rolling_hint_shows_observed_overlap_and_short_tail_instead_of_disjoint_staging():
+    def stream(out, first, local, stride, rows, count=3):
+        for n in range(count):
+            seq, offset = len(out), first + stride * n
+            start = local + 8 * n
+            load = _strided_load(seq, offset, start)
+            load["effects"]["local_writes"][0]["rows"] = [start, start + rows]
+            load["effects"]["copy"]["host_ranges"] = [[offset + 16 * i, offset + 16 * i + 4] for i in range(rows)]
+            load["reads"]["regions"][0]["rows"] = rows
+            consume = _event(seq + 1, read=True, row=start)
+            consume["effects"]["local_reads"][0]["rows"] = [start, start + rows]
+            out.extend((load, consume))
+
+    events = []
+    stream(events, 1024, 40, 64, 4)
+    stream(events, 2048, 80, 16, 4)
+    stream(events, 2272, 120, 16, 2)
+    expert = _lift(events, address=1024)
+    expert["program"]["buffers"] = {"other": {"address": 1024, "bytes": 192},
+                                      "source": {"address": 2048, "bytes": 384}}
+    for site in expert["sites"]:
+        seq = site["pc"] // 4
+        site["loops"] = [seq // 6]
+    result = compare(_lift([]), expert)
+    assert not result["opportunities"]
+    hint, = (row for row in result["compiler_hints"] if row["family"] == "rolling_window")
+    assert hint["expert_loads"] == [6, 8] and hint["candidate_kind"] is None
+    assert [(e["buffer"], e["rows"], e["overlap_rows"], e["consumers"]) for e in hint["examples"]] == [
+        ("source", [4, 4], 3, [7, 9]), ("source", [2, 2], 1, [13, 15]),
+    ]
+    assert hint["examples"][0]["first_overlapping_row"] == (16, 20)
+    assert hint["examples"][0]["last_overlapping_row"] == (48, 52)
+
+    for row in result["expert"]["observations"]:
+        if row["kind"] == "spatial_staging":
+            row["shared_logical_ranges"] = []
+    no_overlap = compare_observations(result["candidate"], result["expert"])
+    assert all(row["family"] != "rolling_window" for row in no_overlap["compiler_hints"])
+
+
+def test_cca_analysis_stdout_stays_bounded_when_evidence_is_large(monkeypatch, capsys, tmp_path):
+    from argparse import Namespace
+
+    from merlin.tools.cca.cli import _analyze
+
+    opportunities = [{"kind": "reuse_operand", "status": "proposal", "candidate_loads": [1, 2], "expert_loads": [3]}] * 4000
+    def analyze(*args, **kwargs):
+        return {"opportunities": opportunities}
+    monkeypatch.setattr(api, "analyze", analyze)
+    assert _analyze(Namespace(candidate=tmp_path, out=tmp_path, expert=None, expert_catalog=None, expert_id=None)) == 0
+    output = capsys.readouterr().out
+    assert output.count("reuse_operand") == 5
+    assert "3995 more opportunities recorded in analysis.json" in output and len(output) < 1000
