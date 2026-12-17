@@ -300,6 +300,9 @@ def test_raw_projection_command_proof_checks_the_source_of_each_stored_row():
     ]
     row = {"inputs": describe(inputs), "outputs": describe(outputs)}
     assert dispatch_commands.verify(design, protocol, row, contracts[0], arguments, events)["reused_weight_loads"] == 1
+    for alias in (weight + 1, output0 + 4):
+        with raises(ValueError, contains="output overlaps another ABI buffer"):
+            dispatch_commands.verify(design, protocol, row, contracts[0], [*arguments[:-1], alias], events)
     events[-2] = event("MVOUT", "mvout", host_address=output1, source_row=0, source_rows=1, source_columns=3,
                        source_read_full=1, source_is_accumulator=1)
     with raises(ValueError, contains="wrong accumulator row"):

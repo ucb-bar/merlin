@@ -65,10 +65,15 @@ def verify(design, protocol, row, contract, arguments, events):
     ranges = [(address, address + port.nbytes) for address, port in zip(arguments, buffers, strict=True)]
     if any(lo <= 0 or hi <= lo for lo, hi in ranges):
         raise ValueError("specialized dispatch has a null or empty ABI buffer")
-    if "owned_carry" in contract:
-        for index, (start, end) in enumerate(ranges):
-            if any(start < other_end and other_start < end for other_start, other_end in ranges[index + 1:]):
+    # Native dispatch outputs are fresh. Reads can share storage, except for
+    # recurrences whose carried input and staging allocation must be disjoint.
+    first_checked = 1 if "owned_carry" in contract else len(inputs)
+    for index in range(first_checked, len(ranges)):
+        start, end = ranges[index]
+        if any(start < other_end and other_start < end for other_start, other_end in ranges[:index]):
+            if "owned_carry" in contract:
                 raise ValueError("recurrence requires disjoint input and output staging buffers")
+            raise ValueError("specialized dispatch output overlaps another ABI buffer")
     result_coverage = [np.zeros(port.nbytes, dtype=bool) for port in buffers[len(inputs):]]
     geometry = contract["window"]
     image_used = np.zeros(buffers[0].nbytes, dtype=bool) if geometry else None
