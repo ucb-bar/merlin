@@ -70,6 +70,10 @@ Inspect `results.json`, each arm's `stages.json`, broker records and per-case gr
 
 The shared-projection development panel derives a three-tile reduction with a tail and a second probe that crosses the accumulator capacity. `development_replay` reports the engine's scoped command totals separately from the traced loads from the actual weight buffer and fences in the call. A retained-weight policy can reuse the same number of loads and lose cycles by draining after each partial reduction. Review both shapes before promoting the policy.
 
+The spatial development panel also retains an application's convolution reduction while reducing its spatial extent. A separate witness crosses the number of full-filter weight tiles that fit after reserving the live activation tile. A compiler can exercise both the streaming and bounded-residency paths with independent input bytes before grading the larger application case.
+
+If a compiler passes every numerical and execution check and misses only the per-case speed floor, the run retains its paired ratio for ranking the review snapshot. Promotion still requires every floor to pass.
+
 Use `merlin oot sections grade` on captured connected blocks for fast development comparisons. Match the capture and engine across candidates and use several occurrences when weights or recurrent inputs differ. Each section has its own initial cache and device state and can cut a fusion edge. Use the complete linked model for the final cycle result.
 
 ## Acceptance cases
