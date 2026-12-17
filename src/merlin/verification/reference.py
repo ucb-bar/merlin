@@ -386,7 +386,10 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         x = fl(args[0])
         with np.errstate(all="ignore"):
             if name == "math.exp":
-                y = np.exp(x)
+                # NumPy's binary32 SIMD exponential can introduce a full ULP
+                # of error before softmax or integer rounding. Evaluate with
+                # a wider intermediate, then round to the declared result.
+                y = np.exp(x.astype(np.float64)) if element == "f32" else np.exp(x)
             elif name == "math.exp2":
                 y = np.exp2(x)
             elif name == "math.erf":
