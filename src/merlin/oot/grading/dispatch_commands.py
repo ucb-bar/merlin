@@ -80,7 +80,7 @@ def verify(design, protocol, row, contract, arguments, events):
     active_weights = set()
     accumulator = {}
     preload = None
-    execute_config = False
+    execute_config = None
     pending = False
     for pc, word, rs1, rs2 in events:
         if word is None:
@@ -140,7 +140,7 @@ def verify(design, protocol, row, contract, arguments, events):
         elif payload == "preload":
             preload = fields
         elif payload in ("compute", "compute_accumulate"):
-            if preload is None or not execute_config:
+            if preload is None or execute_config is None:
                 raise ValueError(f"{name} has no pending preload or execute configuration")
             counts["computes"] += 1
             destination = preload["rs2"]
@@ -148,8 +148,12 @@ def verify(design, protocol, row, contract, arguments, events):
                 activation = fields["rs1"]
                 if activation["a_garbage"] or activation["a_is_accumulator"]:
                     raise ValueError(f"{name} does not consume a scratchpad image tile at 0x{pc:x}")
-                start, height = activation["a_row"], activation["a_rows"]
-                for local in range(start, start + height):
+                start, height, stride = activation["a_row"], activation["a_rows"], execute_config["a_stride"]
+                if (execute_config["transpose_a"] or min(height, stride, activation["a_columns"]) < 1
+                        or activation["a_columns"] > operand["row_elements"]
+                        or start + (height - 1) * stride >= operand["rows"]):
+                    raise ValueError(f"{name} has an invalid or unsupported image row walk at 0x{pc:x}")
+                for local in range(start, start + height * stride, stride):
                     if (source := image_rows.get(local)) is not None:
                         offset, nbytes = source
                         used = min(nbytes, activation["a_columns"] * operand_bits // 8)
@@ -209,7 +213,7 @@ def verify(design, protocol, row, contract, arguments, events):
                 covered[start:start + width] = True
             counts["stores"] += 1
         elif payload == "execute":
-            execute_config = True
+            execute_config = fields["rs1"]
         elif payload == "flush":
             weights.clear()
             image_rows.clear()
