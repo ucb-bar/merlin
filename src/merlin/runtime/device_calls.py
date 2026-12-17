@@ -66,16 +66,17 @@ def borrow_tensor(value):
 
 def _bind_recurrence(module, entry, operation, symbol, arguments, recurrence):
     """Retain SCF SSA while bufferizing the carried destination in place."""
+    rhs = borrow_tensor(arguments[1])
+
     def lower_product(packed, raw):
-        rhs = borrow_tensor(arguments[1])
         declaration, call = _declare_call(module, symbol, [packed.results[0], rhs.results[0], raw.results[0]])
         module.body.block.add_op(declaration)
-        return [rhs, call]
+        return [call]
 
-    materialize_recurrence(entry, operation, arguments[0], recurrence, lower_product)
+    materialize_recurrence(entry, operation, arguments[0], recurrence, rhs, lower_product)
 
 
-def materialize_recurrence(entry, operation, staged, recurrence, lower_product):
+def materialize_recurrence(entry, operation, staged, recurrence, invariant, lower_product):
     """Materialize a checked carry using a disjoint input and raw product buffer."""
     loop, port, staging, branch = recurrence.loop, recurrence.port, recurrence.staging, recurrence.branch
     carry = loop.body.block.args[port + 1]
@@ -86,7 +87,7 @@ def materialize_recurrence(entry, operation, staged, recurrence, lower_product):
     bound = loop
     while bound.parent is not entry.body.block:
         bound = bound.parent_op()
-    Rewriter.insert_op([seed, state, packed, raw, memref.CopyOp(seed, state)], InsertPoint.before(bound))
+    Rewriter.insert_op([seed, state, packed, raw, invariant, memref.CopyOp(seed, state)], InsertPoint.before(bound))
     buffer = Rewriter.replace_value_with_new_type(carry, state.results[0].type)
     loop_values = list(loop.operands)
     loop_values[3 + port] = state.results[0]

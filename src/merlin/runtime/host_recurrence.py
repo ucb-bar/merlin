@@ -38,16 +38,16 @@ def _materialize(entry, dot, checked):
     lhs, rhs = dot.inputs
     block = dot.parent
     initializer = dot.outputs[0].owner
+    borrowed_rhs = borrow_tensor(rhs)
 
     def host_product(packed, raw):
-        borrowed_rhs = borrow_tensor(rhs)
         zero = arith.ConstantOp.from_int_and_width(0, dot.results[0].type.element_type)
         init = FillOp([zero.result], [raw.results[0]], res=[])
         compute = GenericOp([packed.results[0], borrowed_rhs.results[0]], [raw.results[0]],
                             dot.body.clone(), dot.indexing_maps, dot.iterator_types, doc=dot.doc)
-        return [borrowed_rhs, zero, init, compute]
+        return [zero, init, compute]
 
-    materialize_recurrence(entry, dot, lhs, checked, host_product)
+    materialize_recurrence(entry, dot, lhs, checked, borrowed_rhs, host_product)
     if initializer.parent is block and removable_loop_setup(initializer, ()):
         inputs = tuple(initializer.operands)
         Rewriter.erase_op(initializer)
