@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 from pathlib import Path
 import subprocess
@@ -12,7 +13,7 @@ from merlin.oot.engines.base import ToolsMissing
 from merlin.runtime.abi import signature
 from merlin.runtime.native import _phase_input, _session_timing
 from merlin.runtime import native_session
-from merlin.runtime.native_session import read_outputs, write_harness
+from merlin.runtime.native_session import CompiledPhase, link_compiled_session, read_outputs, write_harness
 from merlin.runtime.toolchain import Tools, host_link_inputs
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "session-int8"
@@ -34,6 +35,26 @@ def test_binding_ordinal_and_feedback(tmp_path):
     assert text.index("void forward(void)") < text.index("int main(void)")
     assert "unsigned long start = cycle();\n  forward();\n  unsigned long elapsed = cycle() - start;" in text
     assert (tmp_path / "arguments.bin").read_bytes().endswith(state.tobytes())
+
+
+def test_compiled_session_refuses_reordered_phases_and_wrong_abi(tmp_path):
+    from types import SimpleNamespace
+    from merlin.runtime.host_phase import HostProfile
+
+    bundle = open_bundle(FIXTURE)
+    obj = tmp_path / "phase.o"
+    obj.write_bytes(b"placeholder object never sent to the linker")
+    phases = [CompiledPhase(program.name, obj, params) for program, (params, _) in zip(
+        bundle.programs, _phases(bundle), strict=True,
+    )]
+    with raises(ValueError, contains="bundle in order"):
+        link_compiled_session(bundle, phases[::-1], tmp_path / "out", tools=None)
+    invalid = (replace(phases[0].parameters[0], output=True), *phases[0].parameters[1:])
+    phases[0] = replace(phases[0], parameters=invalid)
+    tools = SimpleNamespace(native=None, profile=HostProfile())
+    with raises(ValueError, contains="compiled signature differs from binding"):
+        link_compiled_session(bundle, phases, tmp_path / "out", tools=tools)
+    assert not (tmp_path / "out/session.elf").exists()
 
 
 def test_only_external_inputs_can_be_overridden(tmp_path):

@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from math import prod
 from pathlib import Path
+import subprocess
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from merlin.common import cpu_pool
 from merlin.common.text import hexadecimal
 from merlin.oot.engines import MARKER
 from merlin.verification.numerical import read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
+
+from .abi import Param
+from .artifact import ARTIFACT_SUFFIXES
+from .toolchain import Tools, host_link_inputs
+
+if TYPE_CHECKING:
+    from merlin.compiler.frontend import Bundle
 
 
 # RV64 medany uses signed PC-relative offsets. Leave headroom for host code,
@@ -30,6 +41,90 @@ class SessionHarness:
     arguments: Path
     far_arguments: bool
     input_sequences: tuple[dict, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompiledPhase:
+    """A caller-checked native `forward` and its physical bare-pointer ABI."""
+
+    name: str
+    artifact: Path
+    parameters: Sequence[Param]
+    layouts: Mapping[int, dict] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LinkedSession:
+    elf: Path
+    harness: SessionHarness
+
+
+def rename_phase(obj, directory, entry, objcopy, *, env=None):
+    """Rename forward and localize other definitions before linking a phase."""
+    renamed, final = directory / "renamed.o", directory / "phase.o"
+    subprocess.run([objcopy, "--redefine-sym", f"forward={entry}", obj, renamed], check=True, env=env)
+    subprocess.run([objcopy, "--keep-global-symbol", entry, renamed, final], check=True, env=env)
+    return final
+
+
+def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[CompiledPhase], out: str | Path, *,
+                          tools: Tools, repeats=None, inputs=None, input_sequences=None, storage_type=None,
+                          argument_layout="auto", link_inputs=None, host=False) -> LinkedSession:
+    """Link already-compiled phases in bundle order, validating their declared tensor ABI.
+
+    Phase objects or assembly must implement the supplied bare-pointer `forward`.
+    The caller owns compilation and verification of those machine artifacts.
+    """
+    from merlin.compiler.frontend import Bundle, open_bundle
+
+    from .host_phase import HostProfile
+
+    if not isinstance(bundle, Bundle):
+        bundle = open_bundle(bundle)
+    if not phases or tuple(phase.name for phase in phases) != tuple(program.name for program in bundle.programs):
+        raise ValueError("compiled phase names must match the bundle in order")
+    if argument_layout not in {"auto", "near", "far"}:
+        raise ValueError("argument layout must be near, far or auto")
+    if tools.native is not None:
+        if argument_layout == "far":
+            raise ValueError("far session arguments require the built-in RV64 linker and startup")
+        argument_layout = "near"
+
+    out = Path(out).resolve()
+    elf = out / "session.elf"
+    objects = [Path(phase.artifact).resolve(strict=True) for phase in phases]
+    if any(not obj.is_file() or obj.suffix not in ARTIFACT_SUFFIXES or not obj.stat().st_size for obj in objects):
+        raise ValueError("a compiled phase must supply a nonempty object or assembly file")
+    phase_dirs = [out / f"phase-{index}" for index in range(len(phases))]
+    outputs = [elf, out / "arguments.S", out / "arguments.bin", out / "session.c"]
+    for directory in phase_dirs:
+        outputs.extend(directory / name for name in ("phase-input.o", "renamed.o", "phase.o"))
+    if any(directory.is_symlink() for directory in phase_dirs) or any(
+        path.exists() or path.is_symlink() for path in outputs
+    ):
+        raise ValueError("the output directory already contains session linker files")
+    out.mkdir(parents=True, exist_ok=True)
+
+    profile = tools.profile or HostProfile()
+    with cpu_pool.slot(label="link compiled session"):
+        harness = write_harness(out, bundle, repeats or {}, inputs or {},
+                                [(phase.parameters, phase.layouts) for phase in phases],
+                                cycle_reader=profile.cycle_reader, storage_type=storage_type,
+                                argument_layout=argument_layout, input_sequences=input_sequences)
+        env = tools.child_env()
+        linked = []
+        for index, (obj, directory) in enumerate(zip(objects, phase_dirs, strict=True)):
+            directory.mkdir(exist_ok=True)
+            if obj.suffix != ".o":
+                assembled = directory / "phase-input.o"
+                subprocess.run([tools.cc, *tools.cflags, "-c", obj, "-o", assembled], check=True, env=env)
+                obj = assembled
+            linked.append(rename_phase(obj, directory, f"merlin_phase_{index}", tools.objcopy, env=env))
+        if error := tools.link([harness.source, harness.arguments, *linked], elf, host=host,
+                               link_inputs=host_link_inputs(profile) if link_inputs is None else link_inputs,
+                               far_session=harness.far_arguments):
+            raise RuntimeError(f"session link: {error}")
+    return LinkedSession(elf, harness)
 
 
 def session_bindings(bundle):
@@ -139,13 +234,16 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
             declarations.append(f"extern void merlin_phase_{i}({', '.join(argtypes) or 'void'});")
             files, arguments, feedback = {}, [], []
             input_index = 0
+            if any(type(index) is not int or not 0 <= index < len(p.arguments) for index in layouts):
+                raise ValueError(f"{p.name}: compiled input layout index is outside the signature")
             for j, (arg, param) in enumerate(zip(p.arguments, params[:len(p.arguments)], strict=True)):
                 key = (p.name, input_index)
                 source = next_source = None
                 if arg.kind == "input":
                     source, next_source = initial.get(key), recurrent.get(key)
                     input_index += 1
-                if not matches_storage(param, arg) or param.shape != tuple(layouts.get(j, {}).get("bound_shape", arg.tensor.shape)):
+                if (param.output or not matches_storage(param, arg)
+                        or param.shape != tuple(layouts.get(j, {}).get("bound_shape", arg.tensor.shape))):
                     raise ValueError(f"{p.name} argument {j}: compiled signature differs from binding")
                 if arg.kind == "input" and key in sequences and source is None and next_source is None:
                     sequence = np.asarray(sequences.pop(key))
@@ -192,7 +290,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                 else:
                     arguments.append(first_value)
             for j, (res, param) in enumerate(zip(p.results, params[len(p.arguments):], strict=True)):
-                if not matches_storage(param, res) or param.shape != res.tensor.shape:
+                if not param.output or not matches_storage(param, res) or param.shape != res.tensor.shape:
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")
                 symbol = output(p.name, j)
                 size = max(_tensor_bytes(res.tensor), 1)

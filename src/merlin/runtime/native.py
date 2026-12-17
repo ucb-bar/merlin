@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from functools import partial
 from pathlib import Path
 
@@ -29,29 +28,11 @@ from .abi import signature
 from .artifact import link_input
 from .host_calls import finish_host_graph
 from .host_phase import compile_host, phase_placement
-from .native_session import read_outputs, write_harness
+from .native_session import CompiledPhase, link_compiled_session, read_outputs, rename_phase as rename_phase
 
 
 # Each core in the default bare-metal startup has a 128 KiB stack shared with TLS.
 HOST_STACK_BUFFER_LIMIT = 1024
-
-
-def _phase_object(tools, artifact, directory, index):
-    """Give each OOT forward a private namespace; leave platform imports unresolved for the final link."""
-    env = tools.child_env()
-    obj = artifact
-    if artifact.suffix != ".o":
-        obj = directory / "phase-input.o"
-        subprocess.run([tools.cc, *tools.cflags, "-c", artifact, "-o", obj], check=True, env=env)
-    return rename_phase(obj, directory, f"merlin_phase_{index}", tools.objcopy, env=env)
-
-
-def rename_phase(obj, directory, entry, objcopy, *, env=None):
-    """Rename forward and localize other definitions before linking a phase."""
-    renamed, final = directory / "renamed.o", directory / "phase.o"
-    subprocess.run([objcopy, "--redefine-sym", f"forward={entry}", obj, renamed], check=True, env=env)
-    subprocess.run([objcopy, "--keep-global-symbol", entry, renamed, final], check=True, env=env)
-    return final
 
 
 def _run_driver(command, repo, values, timeout, env):
@@ -171,10 +152,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     host_profile = tools.profile
     if argument_layout not in {"auto", "near", "far"}:
         raise ValueError("argument layout must be near, far or auto")
-    if tools.native is not None:
-        if argument_layout == "far":
-            raise ValueError("far session arguments require the built-in RV64 linker and startup")
-        argument_layout = "near"
+    if tools.native is not None and argument_layout == "far":
+        raise ValueError("far session arguments require the built-in RV64 linker and startup")
     target = manifest.target if manifest is not None else contract.name
     choice = select(target, engine=engine, fidelity=fidelity, tools=tools,
                     design=design.parent if design is not None else None)
@@ -185,7 +164,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     lowered = out / "lowered"
     design_env = {"MERLIN_OOT_DESIGN": str(design)} if design is not None else {}
     env = tools.compile_env() | design_env
-    objects, phases, placements = [], [], []
+    phases, placements = [], []
     with cpu_pool.slot(label="assemble OOT graph"):
         report = None
         verify_tiles = None
@@ -252,12 +231,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 artifact = link_input(compiled, record, parameter_count=len(params), target_triple=host_profile.target_triple,
                                       object_flags=host_profile.object_flags,
                                       compatible_triples=host_profile.compatible_triples)
-            objects.append(_phase_object(tools, artifact, phase, i))
-            phases.append((params, layouts))
-        harness = write_harness(out, admitted, repeats or {}, inputs or {}, phases,
-                                cycle_reader=host_profile.cycle_reader, storage_type=storage_type,
-                                argument_layout=argument_layout, input_sequences=input_sequences)
-        elf = out / "session.elf"
+            phases.append(CompiledPhase(program.name, artifact, params, layouts))
         host = any(p["executor"] == "host" for p in placements)
         shared_host = manifest is not None and manifest.host_compilation == "merlin"
         use_merlin_runtime = shared_host or manifest is None
@@ -265,10 +239,13 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             link_inputs = host_link_inputs(host_profile, include_device=shared_host)
         else:
             link_inputs = host_profile.link_inputs if host else host_profile.device_link_inputs
-        if error := tools.link([harness.source, harness.arguments, *objects], elf,
-                               host=host and not use_merlin_runtime, link_inputs=link_inputs,
-                               far_session=harness.far_arguments):
-            raise RuntimeError(f"session link: {error}")
+            if link_inputs is None:
+                link_inputs = ("-lgcc",) if tools.native is None else ()
+        session = link_compiled_session(admitted, phases, out, tools=tools, repeats=repeats, inputs=inputs,
+                                        input_sequences=input_sequences, storage_type=storage_type,
+                                        argument_layout=argument_layout, link_inputs=link_inputs,
+                                        host=host and not use_merlin_runtime)
+    elf, harness = session.elf, session.harness
     outcome = Outcome("session", "session", {}, False)
     with runner.hold(label="execute OOT graph"):
         runner.execute(tools, [Job(elf, out, target, outcome)], timeout_s)

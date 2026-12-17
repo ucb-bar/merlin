@@ -56,6 +56,14 @@ A bundle can initialize recurrent state from an earlier phase with a `bindings` 
 
 For teacher forcing, pass `input_sequences={('decode', 0): tokens}` to `run_host_session` or `run_oot_session`. The leading dimension of `tokens` must match the declared decode repeat count. Each invocation reads its own input tensor, while the cache and position follow their feedback edges. The session receipt records the sequence digest. External inputs with no sequence keep their initial value across repeats.
 
+For phases compiled separately, pass ordered `CompiledPhase` entries to
+`merlin.runtime.native_session.link_compiled_session`. Each entry names a phase
+from the bundle and supplies its bare-pointer `forward` object or assembly, ABI
+parameters, and any physical input layouts. The linker checks the declared ABI
+against the bundle and constructs the same recurrent harness used by
+`run_oot_session`. The caller supplies verified artifacts and checks the
+resulting executable against its numerical reference. [Compiled-phase test](../tests/integration/runtime/test_native_session_live.py)
+
 `merlin runtime run-host BUNDLE --design SPEC --engine spike --out DIR` compiles every phase for the RV64 CPU with upstream MLIR. The host-only bare-metal path promotes small static buffers to the stack and requires the remaining program to link against the configured runtime. The design selects the execution engine.
 
 `merlin runtime run-elf ELF --target gemmini --engine spike --engine verilator --sha256 DIGEST --out DIR` replays a self-checking harness on each selected pinned engine. It records the shared ELF digest, engine build identities, correctness, and cycles for timed engines in `elf-replay.json`. The executable must report its result using Merlin's harness protocol. [Runtime notebook](../examples/tutorials/10-runtime-and-execution.ipynb)

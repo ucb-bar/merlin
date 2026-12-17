@@ -7,18 +7,23 @@ import numpy as np
 import pytest
 
 from merlin.compiler.frontend import open_bundle, prepare
-from merlin.runtime.native import run_host_session, run_oot_session
+from merlin.oot.engines import Job, Outcome, select
+from merlin.runtime.abi import signature
+from merlin.runtime.host_phase import compile_host
+from merlin.runtime.native import _phase_input, run_host_session, run_oot_session
+from merlin.runtime.native_session import CompiledPhase, link_compiled_session, read_outputs
+from merlin.runtime.toolchain import Tools
 from merlin.verification.numerical import load_program
 from merlin.verification.reference import evaluate
 
 
-@pytest.mark.parametrize("mode", ["host", "oot"])
+@pytest.mark.parametrize("mode", ["host", "oot", "compiled"])
 @pytest.mark.parametrize("sequenced", [False, True])
 def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     repository = os.environ.get("MERLIN_RUNTIME_SESSION_OOT")
     if mode == "oot" and not repository:
         pytest.skip("set MERLIN_RUNTIME_SESSION_OOT to a compatible compiler")
-    if mode == "host" and os.environ.get("MERLIN_RUNTIME_TEST_HOST") != "1":
+    if mode in ("host", "compiled") and os.environ.get("MERLIN_RUNTIME_TEST_HOST") != "1":
         pytest.skip("set MERLIN_RUNTIME_TEST_HOST=1 when upstream MLIR, Spike and the RV64 toolchain are available")
     bundle = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "session-int8"
     output = tmp_path / "session"
@@ -40,6 +45,30 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     if mode == "host":
         design = bundle.parents[3] / "examples/designs/gemmini/spec"
         (got,) = run_host_session(bundle, output, design=design, **options)
+    elif mode == "compiled":
+        tools = Tools.find()
+        phases = []
+        for program in (encode, step, head):
+            directory = tmp_path / program.name
+            directory.mkdir()
+            source = directory / "source.mlir"
+            text, _ = _phase_input(program.module, source)
+            parameters = signature(text)
+            artifact = compile_host(source, directory, len(parameters), 60, profile=tools.profile)
+            phases.append(CompiledPhase(program.name, artifact, parameters))
+        # Exercises raw object inputs and a live recurrent call inside the far layout.
+        linked = link_compiled_session(bundle, phases, output, tools=tools, repeats=options["repeats"],
+                                       inputs=options["inputs"], input_sequences=options.get("input_sequences"),
+                                       argument_layout="far" if sequenced else "near")
+        assert linked.harness.far_arguments == sequenced
+        design = bundle.parents[3] / "examples/designs/gemmini"
+        choice = select("gemmini", engine=options["engine"], tools=tools, design=design)
+        outcome = Outcome("session", "session", {}, False)
+        assert choice.engine_build["pinned"]
+        with choice.engine.hold(label="compiled session test"):
+            choice.engine.execute(tools, [Job(linked.elf, output, "gemmini", outcome)], 30)
+        assert outcome.passed, outcome.detail
+        (got,) = read_outputs(output / f"{choice.engine.name}.log", open_bundle(bundle).program("head"))
     else:
         (got,) = run_oot_session(repository, bundle, output, **options)
     args = load_program(bundle, "step", io_only=True).arguments
@@ -49,6 +78,9 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
         args[-1] = want
     want, = evaluate(head.module, [want])
     np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6)
+    if mode == "compiled":
+        assert (output / "phase-0/phase.o").is_file()
+        return
     np.testing.assert_array_equal(np.load(output / "outputs.npz")["result0"], got)
     receipt = json.loads((output / "session.json").read_text())
     assert receipt["elf_sha256"]
