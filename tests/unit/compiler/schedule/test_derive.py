@@ -149,6 +149,22 @@ def test_decoded_instructions_agree_disagree_or_stay_unknown(tmp_path):
         from_design(gemmini, None, description)
 
 
+def test_preloaded_commands_are_tied_to_the_exact_rtl_facts(tmp_path):
+    from merlin.tools.cca.lifting import load_target
+
+    gemmini = load_design(DESIGNS / "gemmini" / "spec")
+    original, description = binding(tmp_path, "gemmini")
+    commands = load_target(description, original)
+    reloaded = FactSet.from_json(original.to_json())
+    machine = from_design(gemmini, reloaded, commands)
+    assert machine.provenance["instructions.rtl_facts_sha256"] == original.digest()
+
+    changed, _ = binding(tmp_path, "gemmini", ("CLKGATE_EN",))
+    assert changed.design == original.design and changed.top == original.top
+    with raises(DecodeDisagreement, contains="loaded with different RTL facts"):
+        from_design(gemmini, changed, commands)
+
+
 def test_facts_load_from_a_directory_or_file_and_reach_the_design_command_line(tmp_path, capsys):
     from merlin.contracts.cli import main
 

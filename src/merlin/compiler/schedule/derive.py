@@ -158,6 +158,8 @@ def _decoded(design, facts: FactSet, commands):
     target = commands if isinstance(commands, Target) else load_target(Path(commands), facts)
     if target.design != facts.design:
         raise ValueError(f"the command binding was loaded with RTL facts of {target.design!r}, not {facts.design!r}")
+    if isinstance(commands, Target) and target.facts_sha256 != facts.digest():
+        raise DecodeDisagreement(f"the command binding {target.description} was loaded with different RTL facts")
     if target.spec is None:
         raise ValueError(f"{target.description}: the command binding names no design description, so its commands "
                          "cannot be joined with instruction ids")
@@ -176,7 +178,8 @@ def _decoded(design, facts: FactSet, commands):
             f"the design's mappings, readouts or waits use {missing}, but RTL command catalog {catalog} decodes no "
             "command with their mask and match; the description or the RTL is stale")
     provenance = {"instructions": f"{sum(v is not None for v in decoded.values())}/{len(decoded)} decoded by "
-                                  f"rtl:{catalog} via {target.description}"}
+                                  f"rtl:{catalog} via {target.description}",
+                  "instructions.rtl_facts_sha256": target.facts_sha256}
     if target.spec["decoded_not_described"]:
         provenance["instructions.rtl_only"] = ",".join(target.spec["decoded_not_described"])
     return decoded, provenance, target

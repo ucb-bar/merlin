@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -63,6 +64,10 @@ class FactSet:
     def to_json(self) -> dict:
         return {"schema": SCHEMA, "design": self.design, "top": self.top, "inputs": self.inputs,
                 "facts": [asdict(f) for f in self.facts]}
+
+    def digest(self) -> str:
+        """Identify the fact values and their evidence, independent of the filename."""
+        return hashlib.sha256(json.dumps(self.to_json(), sort_keys=True).encode()).hexdigest()
 
     @classmethod
     def from_json(cls, doc: dict) -> FactSet:

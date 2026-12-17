@@ -204,6 +204,7 @@ class Target:
     effect_identity: dict = field(default_factory=dict)
     host_address_bits: int | None = None
     effect_sources: tuple[str, ...] = ()
+    facts_sha256: str | None = None
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -411,8 +412,9 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         port = fact.value["source"].rpartition(":")[2]
         slices.setdefault(port, []).append({"id": fact.id, "low": fact.value["low"], "width": fact.value["width"],
                                             "names": fact.value["names"]})
+    facts_sha256 = facts.digest()
     effect_identity = ({"binding_sha256": _sha256(json.dumps(doc, sort_keys=True).encode()),
-                        "facts_sha256": _sha256(json.dumps(facts.to_json(), sort_keys=True).encode())} if effects else {})
+                        "facts_sha256": facts_sha256} if effects else {})
     effect_sources = doc.get("effect_sources", ())
     if not isinstance(effect_sources, (list, tuple)) or any(not isinstance(source, str) for source in effect_sources):
         raise LiftError(f"{description}: effect_sources must list source references")
@@ -420,7 +422,7 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
                   writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity,
-                  host_address_bits, tuple(effect_sources))
+                  host_address_bits, tuple(effect_sources), facts_sha256)
 
 
 # ---- programs ---------------------------------------------------------------------------------
