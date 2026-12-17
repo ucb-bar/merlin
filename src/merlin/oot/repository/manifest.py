@@ -89,6 +89,11 @@ class ManifestError(ValueError):
     pass
 
 
+def refusal(error: ManifestError) -> dict:
+    return {"passed": False, "summary": "invalid compiler manifest",
+            "checks": [{"name": "manifest", "passed": False, "detail": str(error)}]}
+
+
 @dataclass(frozen=True)
 class Dialect:
     level: str
@@ -187,6 +192,8 @@ def parse(raw: dict[str, Any]) -> Manifest:
             raise ManifestError(f"{where}: missing {key!r}")
         return obj[key]
 
+    if not isinstance(raw, dict):
+        raise ManifestError("the manifest must be a JSON object")
     if raw.get("schema") != SCHEMA:
         raise ManifestError(f"schema must be {SCHEMA!r}, not {raw.get('schema')!r}")
     unknown = set(raw) - KEYS

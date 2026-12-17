@@ -18,6 +18,7 @@ from merlin.oot.grading import forbidden, measurement, phase, run
 from merlin.oot.grading.input import design_path
 from merlin.oot.grading.probe import Program, _jail, _run
 from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import ManifestError, refusal
 from merlin.testgen.workload.study_timing import SCHEMA as STUDY_TIMING_SCHEMA
 from merlin.verification.numerical import load_program, read_npz
 
@@ -328,7 +329,10 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     catalog_file = {"paper": "cases.json", "performance": "panel.json"}.get(kind)
     catalog = panel / catalog_file if catalog_file else panel
     record = json.loads(catalog.read_text())
-    chain = resolve(repo)
+    try:
+        chain = resolve(repo)
+    except ManifestError as exc:
+        return refusal(exc)
     target = chain.manifest.target
     expected_target = "gemmini" if kind == "paper" else record["target"]
     if expected_target != target:

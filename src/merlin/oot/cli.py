@@ -25,7 +25,7 @@ from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
 from merlin.oot.grading import versions as grading_versions
 from merlin.oot.repository import layout, scaffold, versions
-from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED, ManifestError
+from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED, ManifestError, refusal
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
@@ -82,6 +82,11 @@ def _repo(args) -> Path:
     if repo is not None:
         return repo.resolve()
     return Path(os.environ.get("MERLIN_LOOP_WORKSPACE", ".")).resolve()
+
+
+def _manifest_refusal(args, error: ManifestError) -> int:
+    print(json.dumps(refusal(error), indent=None if args.verdict else 2))
+    return 0 if args.verdict else 1
 
 
 def _check(args) -> int:
@@ -322,6 +327,7 @@ def _run(args) -> int:
         count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
         timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
     )  # fmt: skip
+    report = None
     try:
         out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
         disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
@@ -343,6 +349,11 @@ def _run(args) -> int:
                 if one is not None:
                     execution.escalate(repo, one, fidelity=args.escalate,
                                        deny=private + ((other,) if opposed else ()), **again)
+    except ManifestError as exc:
+        if base is not None and base != candidate and report is not None:
+            print(f"error: baseline {exc}", file=sys.stderr)
+            return 2
+        return _manifest_refusal(args, exc)
     except (execution.ToolsMissing, disk.DiskFull) as exc:
         if args.verdict:  # a host without the engine (or without disk) is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
@@ -832,6 +843,8 @@ def _rtl_checks(args) -> int:
             sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
             facts=args.facts, design=args.design,
         )  # fmt: skip
+    except ManifestError as exc:
+        return _manifest_refusal(args, exc)
     except execution.ToolsMissing as exc:  # FactsMissing included: no facts is a grader error
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -890,6 +903,8 @@ def _offload(args) -> int:
             sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
             max_host_fraction=args.max_host_fraction,
         )  # fmt: skip
+    except ManifestError as exc:
+        return _manifest_refusal(args, exc)
     except execution.ToolsMissing as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

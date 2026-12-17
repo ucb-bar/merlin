@@ -55,6 +55,22 @@ def test_bad_manifests_are_refused(change, message):
         parse(raw)
 
 
+@pytest.mark.parametrize("command", ["offload", "rtl-checks", "run", "grade-panel"])
+def test_bad_candidate_manifest_is_a_grading_failure(tmp_path, capsys, monkeypatch, command):
+    monkeypatch.delenv("MERLIN_COMPILER_PROFILE", raising=False)
+    raw = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input="merlin.placed")
+    raw["accepts"] = ["dispatch_scaled"]
+    (tmp_path / "merlin-oot.json").write_text(json.dumps(raw))
+    panel = tmp_path / "panel.json"
+    panel.write_text('{}')
+    options = ["--kind", "functional", "--panel", str(panel)] if command == "grade-panel" else []
+    assert main([command, str(tmp_path), "--out", str(tmp_path / "out"), "--verdict", *options]) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["passed"] is False
+    assert verdict["checks"][0]["name"] == "manifest"
+    assert "dispatch_scaled" in verdict["checks"][0]["detail"]
+
+
 def test_a_fresh_scaffold_fails_until_ops_exist(tmp_path):
     scaffold.create(tmp_path / "r", target="gemmini", flavor="xdsl", levels=["tile", "isa"])
     report = layout.check(tmp_path / "r")
