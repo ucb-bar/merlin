@@ -48,6 +48,10 @@ def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(m
     assert result["local_reads"][0]["rows"] == [4096, 4608]  # 64*64 BF16 elements, 8 per row
     assert result["local_writes"][0]["rows"] == [128, 384]  # 64*64 E4M3 elements, 16 per row
     assert result["host_writes"]["ranges"] == [[0xa000, 0xa080]]
+    region, = result["host_writes"]["regions"]
+    assert (region["name"], region["rows"], region["row_stride"], region["row_bytes"]) == (
+        "scales [group][row]", 2, 64, 64,
+    )
     assert "exceeds storage depth" in command.evaluate(env | {"dst": 16383}, set(), None, scale)["unknown"]
     assert "requires" in command.evaluate(env | {"lut": 1}, set(), None, scale)["unknown"]
 
@@ -197,7 +201,9 @@ def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
     assert "pool_size" in store.evaluate({**env, "CONFIG_CMD.store.pool_size": 1}, MASK)["unbounded"]
     # SPAD_REQUANT: M*N/32 scale bytes in 32-byte words at its own aligned base (MxRequantizer.scala:690)
     fields = {"scale_dram": 0x7000, "m": 24, "n": 64}
-    assert requant.evaluate({**mx[3], **fields}, MASK)["ranges"] == [[0x7000, 0x7000 + 64]]
+    bound = requant.evaluate({**mx[3], **fields}, MASK)
+    assert bound["ranges"] == [[0x7000, 0x7000 + 64]]
+    assert bound["regions"][0]["name"] == "scale DMA byte bound"
     assert requant.evaluate({**mx[3], **fields, "n": 16}, MASK)["ranges"] == []
     assert "unbounded" in requant.evaluate({**mx[3], **fields, "scale_dram": 0x7008}, MASK)
 

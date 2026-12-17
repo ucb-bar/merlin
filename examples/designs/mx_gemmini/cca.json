@@ -185,13 +185,22 @@
    ]
   },
   "SPAD_REQUANT": {
-   "when": "m != 0 and n >= 32",
+   "when": "m != 0 and n >= sw.scale_block",
    "requires": "scale_dram % 32 == 0",
    "regions": [
     {
-     "name": "scales",
+     "name": "scales [group][row]",
+     "when": "n % sw.scale_block == 0 and (m * (n // sw.scale_block)) % 32 == 0",
      "address": "scale_dram",
-     "row_bytes": "(m * n // 32 + 31) // 32 * 32"
+     "rows": "n // sw.scale_block",
+     "row_stride": "m",
+     "row_bytes": "m"
+    },
+    {
+     "name": "scale DMA byte bound",
+     "when": "n % sw.scale_block != 0 or (m * (n // sw.scale_block)) % 32 != 0",
+     "address": "scale_dram",
+     "row_bytes": "(m * n // sw.scale_block + 31) // 32 * 32"
     }
    ]
   },
@@ -397,7 +406,8 @@
   "spec/isa_encoding.py: VPU_OPS selectors 3 and 4",
   "spec/sw.py: scalar_vpu_binding",
   "CIRCT: storage.ScratchpadBank.mem",
-  "src/main/scala/gemmini/SpadRequant.scala: SpadRequantRows, for full non-LUT E4M3 tiles"
+  "src/main/scala/gemmini/SpadRequant.scala: SpadRequantRows, for full non-LUT E4M3 tiles",
+  "src/main/scala/gemmini/MxRequantizer.scala: group * M_rows + row, with 32-byte scale DMA words"
  ],
  "effect_memories": {
   "vpu_scratchpad": {
