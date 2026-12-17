@@ -39,6 +39,7 @@ class HostProfile:
     cycle_reader: Path | None = None
     device_link_inputs: tuple[str | Path, ...] | None = None
     optimize_host_ir: bool = False
+    contraction_lanes: int = 1
 
     @classmethod
     def load(cls, repo: Path) -> "HostProfile":
@@ -54,10 +55,12 @@ class HostProfile:
         flags = record.get("object_flags", [])
         compatible = record.get("compatible_triples", [])
         optimize_host_ir = record.get("optimize_host_ir", False)
+        contraction_lanes = record.get("contraction_lanes", 1)
         if (type(expand) is not bool or (triple is not None and (not isinstance(triple, str) or not triple))
                 or not _string_list(flags)
                 or not _string_list(compatible) or (compatible and triple is None)
-                or type(optimize_host_ir) is not bool):
+                or type(optimize_host_ir) is not bool or type(contraction_lanes) is not int
+                or not 1 <= contraction_lanes <= 8):
             raise ValueError(f"{path}: invalid host profile options")
 
         def source(name):
@@ -107,7 +110,8 @@ class HostProfile:
         cycle = source(record["cycle_reader"]) if "cycle_reader" in record else None
         return cls(expand_bf16=expand, target_triple=triple, object_flags=tuple(flags), link_inputs=links("link_inputs"),
                    compatible_triples=tuple(compatible), toolchain=runtime, cycle_reader=cycle,
-                   device_link_inputs=links("device_link_inputs"), optimize_host_ir=optimize_host_ir)
+                   device_link_inputs=links("device_link_inputs"), optimize_host_ir=optimize_host_ir,
+                   contraction_lanes=contraction_lanes)
 
 
 def _string_list(values):
@@ -133,13 +137,20 @@ def phase_placement(program, contract, forms):
 def compile_host(source, directory, count, timeout, *, profile=HostProfile(), stack_limit=None,
                  entry="forward", destination=None):
     """Compile standard MLIR, with the bare-pointer buffer ABI when count is given."""
+    from merlin.compiler.global_opt.host_contraction import block_host_contractions
     from merlin.compiler.ir.certificates import ir_text
 
     module = parse_stage(source.read_text(), timeout=timeout)
-    if widen_strict_exp(module):
-        lowered_math = directory / ("widened-math.mlir" if source.name != "widened-math.mlir" else "host-math.mlir")
-        lowered_math.write_text(ir_text(module))
-        source = lowered_math
+    widened = widen_strict_exp(module)
+    blocked = sum(block_host_contractions(func, lanes=profile.contraction_lanes)
+                  for func in module.ops if isinstance(func, FuncOp) and len(func.body.blocks) == 1)
+    if widened or blocked:
+        module.verify()
+        rewritten = directory / ("host-rewritten.mlir" if blocked else "widened-math.mlir")
+        if rewritten == source:
+            rewritten = directory / "host-math.mlir"
+        rewritten.write_text(ir_text(module))
+        source = rewritten
     llvm = directory / "host.llvm.mlir"
     pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16, stack_limit=stack_limit)
     run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
@@ -154,6 +165,8 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
               "pipeline": pipeline, "stages": [{"level": "llvm", "ir": llvm.name}]}
     if profile.optimize_host_ir:
         record["llvm_opt_pipeline"] = "default<O2>"
+    if profile.contraction_lanes > 1:
+        record["contraction_lanes"] = profile.contraction_lanes
     if artifact.is_relative_to(directory):
         record["artifact"] = artifact.relative_to(directory).as_posix()
     (directory / "compile.json").write_text(json.dumps(record, indent=2) + "\n")

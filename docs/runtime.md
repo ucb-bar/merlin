@@ -88,7 +88,12 @@ Its `target_triple`, `compatible_triples` and `object_flags` apply to LLVM
 emission for both host and OOT phases. `expand_bf16` enables the MLIR cast
 expansion for host phases. Set `optimize_host_ir` to opt into upstream LLVM's
 `default<O2>` pipeline before host object generation. It preserves the selected
-target and IR arithmetic flags. The optional `toolchain` selects the assembler and
+target and IR arithmetic flags. `contraction_lanes` selects scalar output blocking
+for host contractions with an explicit ordered FMA loop, a contiguous output axis,
+and a shared input load. Each output keeps its own accumulator and reduction order.
+The default is `1`. Supported widths range from `1` to `8`. [Contraction legality](../lib/transformations/global-opt/host_contraction.py)
+
+The optional `toolchain` selects the assembler and
 link driver (`cc`), the symbol tool (`objcopy`), and their bin directory
 (`bin_dir`). Both tools must be executable. The toolchain paths are relative
 to the compiler repository by default. `checkout_env` can name a configuration
