@@ -119,3 +119,54 @@ def test_transform_catalog_uses_real_passes_and_selected_design_traits(capsys):
         assert reduced[name]["implementation"] == observed[name]["implementation"]
     assert observed["systolic"]["eligible"] and not reduced["systolic"]["eligible"]
     assert "accumulator" in reduced["systolic"]["missing_traits"]
+
+
+def test_strategy_catalog_reports_checked_family_entry_points_and_fallbacks(monkeypatch):
+    from importlib import import_module
+    from inspect import Parameter, signature
+
+    from merlin.common.digest import sha256_file
+    from merlin.compiler.pipeline import Transform
+    from merlin.compiler.target.common.library_sources import library_modules
+
+    spec = load_design(DESIGNS / "gemmini" / "spec")
+    unexpanded = library.transformations(spec)
+    def unexpected_pass_digest(_):
+        pytest.fail("strategy inspection should not open unrelated global transforms")
+
+    monkeypatch.setattr(Transform, "source_record", unexpected_pass_digest)
+    expanded = library.transformations(spec, strategies="systolic")
+    systolic, = [row for row in unexpanded["target_families"] if row["family"] == "systolic"]
+    assert expanded["family"] == systolic
+    assert expanded["schema"] == "merlin.lib.schedule_strategies.v1"
+    strategies = expanded["strategies"]
+    by_name = {}
+    for row in strategies:
+        module, _, name = row["entrypoint"].rpartition(".")
+        assert module in library_modules()
+        owner = import_module(module)
+        function = getattr(owner, name)
+        assert row["implementation_sha256"] == sha256_file(owner.__file__)
+        assert row["required_arguments"] == [p.name for p in signature(function).parameters.values()
+                                              if p.default is Parameter.empty
+                                              and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
+        assert row["admission_event"] == function.admission_api
+        assert row["fallback"] == function.admission_fallback_route
+        by_name[name] = row
+    assert "consumer emits nothing on refusal" in by_name["schedule_dense_shared_rhs"]["fallback"]
+    assert "original readout" in by_name["schedule_dense_ready_readout"]["fallback"]
+    assert "materializer emits nothing on refusal" in by_name["materialize_grouped_rolling_window"]["fallback"]
+    assert "issue/progress laws" in by_name["materialize_grouped_rolling_window"]["contract"]
+    with raises(ValueError, contains="unknown schedule family"):
+        library.transformations(spec, strategies="unregistered")
+
+
+def test_grouped_rolling_catalog_fallback_is_reported_by_real_refusal():
+    from merlin.compiler.target.common.library_sources import admission_records
+    from merlin.compiler.target.systolic.spatial.rolling_window import materialize_grouped_rolling_window
+
+    with raises(ValueError, contains="requires its original rolling-window plan"):
+        materialize_grouped_rolling_window(None, output_rows=2)
+    event = materialize_grouped_rolling_window.admission_api
+    refused = [row for row in admission_records() if row["api"] == event and not row["admitted"]]
+    assert any(row["fallback_route"] == materialize_grouped_rolling_window.admission_fallback_route for row in refused)

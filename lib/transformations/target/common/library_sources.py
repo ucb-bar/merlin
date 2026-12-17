@@ -295,6 +295,7 @@ def admission_point(api, *, fallback_route, none_refuses=None):
             return result
 
         checked.admission_api = api
+        checked.admission_fallback_route = fallback_route
         return checked
 
     return decorate

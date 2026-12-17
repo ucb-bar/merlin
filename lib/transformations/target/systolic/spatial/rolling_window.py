@@ -28,6 +28,7 @@ from merlin.compiler.dialects.schedule import (
     StageRowOp,
     TransferType,
 )
+from merlin.compiler.target.common.library_sources import admission_point
 from merlin.compiler.target.systolic.convolution.windows import Window2D
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 
@@ -248,6 +249,10 @@ def _group_identity(plan, output_rows):
     return hashlib.sha256(json.dumps((plan.identity, output_rows)).encode()).hexdigest()
 
 
+@admission_point(
+    "merlin.compiler.target.systolic.spatial.rolling_window.materialize_grouped_rolling_window",
+    fallback_route="caller-selected original route; this materializer emits nothing on refusal",
+)
 def materialize_grouped_rolling_window(plan, *, output_rows):
     """Stage original row unions, await once, consume, and complete before reuse.
 

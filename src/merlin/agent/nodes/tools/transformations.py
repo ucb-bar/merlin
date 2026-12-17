@@ -8,6 +8,7 @@ TOOLS = (
                  Action("transformations_list",
                         "List shared passes, options, implementation digests and design schedule family eligibility.",
                         ("transforms",),
-                        (Param("spec", "path", "Design description directory", required=True, positional=True),)),
+                        (Param("spec", "path", "Design description directory", required=True, positional=True),
+                         Param("strategies", "str", "Also list reviewed entry points for this family"))),
              )),
 )

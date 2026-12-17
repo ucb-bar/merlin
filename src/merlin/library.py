@@ -120,15 +120,33 @@ def stage(selected: list[Prompt], out: Path) -> dict:
     return {"schema": "merlin.prompt_selection", "prompts": files}
 
 
-def transformations(design) -> dict:
+def transformations(design, *, strategies: str | None = None) -> dict:
     """Describe the shared pass registry and which target families the design traits admit."""
     from merlin.common.digest import hash_tree
     from merlin.compiler import target
-    from merlin.compiler.pipeline import TRANSFORMS
     from merlin.contracts.hardware.traits import derive
     from merlin.oot.repository.hooks import family_requirements
 
     traits = derive(design)
+    root = Path(target.__file__).resolve().parent
+    requirements = family_requirements()
+
+    def family(name):
+        return {"family": name, "requires": list(requirements[name]),
+                "eligible": traits.satisfies(requirements[name]),
+                "missing_traits": sorted(set(requirements[name]) - traits.present),
+                "implementation": {"module": f"{target.__name__}.{name}",
+                                   "tree_sha256": hash_tree(root / name)["sha256"]}}
+
+    if strategies is not None:
+        if strategies not in requirements:
+            raise ValueError(f"unknown schedule family {strategies!r}; choose from {', '.join(requirements)}")
+        selected = family(strategies)
+        return {"schema": "merlin.lib.schedule_strategies.v1", "design_sha256": design.sha256,
+                "family": selected, "strategies": _schedule_strategies(selected["implementation"]["module"])}
+
+    from merlin.compiler.pipeline import TRANSFORMS
+
     global_passes = [
         {"pass": name, "summary": transform.summary,
          "options": {key: {"type": type(default).__name__, "default": default,
@@ -137,17 +155,36 @@ def transformations(design) -> dict:
          "implementation": transform.source_record()}
         for name, transform in TRANSFORMS.items()
     ]
-    root = Path(target.__file__).resolve().parent
-    families = []
-    for name, requirements in family_requirements().items():
-        module = f"{target.__name__}.{name}"
-        families.append({"family": name, "requires": list(requirements),
-                         "eligible": traits.satisfies(requirements),
-                         "missing_traits": sorted(set(requirements) - traits.present),
-                         "implementation": {"module": module, "tree_sha256": hash_tree(root / name)["sha256"]}})
     return {"schema": "merlin.lib.transformations.v1", "design_sha256": design.sha256, "traits": traits.record(),
             "global_plan": "global-opt/plan.json", "global_transforms": global_passes,
-            "target_families": families}
+            "target_families": [family(name) for name in requirements]}
+
+
+def _schedule_strategies(family_module: str) -> list[dict]:
+    """Read current admission entry points from the reviewed source roster."""
+    from importlib import import_module
+    from inspect import Parameter, getdoc, isfunction, signature
+
+    from merlin.common.digest import sha256_file
+    from merlin.compiler.target.common.library_sources import library_modules
+
+    entries = []
+    for module in sorted(name for name in library_modules() if name.startswith(family_module + ".")):
+        owner = import_module(module)
+        for name, function in vars(owner).items():
+            if not isfunction(function) or function.__module__ != module or not hasattr(function, "admission_api"):
+                continue
+            summary, _, details = (getdoc(function) or "").partition("\n\n")
+            premise, _, _ = details.partition("\n\n")
+            params = signature(function).parameters.values()
+            required = [p.name for p in params if p.default is Parameter.empty
+                        and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
+            entries.append({"entrypoint": f"{module}.{name}", "summary": " ".join(summary.split()),
+                            "required_arguments": required, "fallback": function.admission_fallback_route,
+                            "implementation_sha256": sha256_file(owner.__file__),
+                            "contract": " ".join(premise.split()),
+                            "admission_event": function.admission_api})
+    return entries
 
 
 # ---- command line ------------------------------------------------------------------------------
@@ -162,6 +199,7 @@ def register(subparsers):
     prompts.set_defaults(func=_prompts)
     transforms = subparsers.add_parser("transforms", help="list selectable passes and design schedule families as JSON")
     transforms.add_argument("spec", type=Path, help="design description directory")
+    transforms.add_argument("--strategies", metavar="FAMILY", help="include this family's reviewed admission entry points")
     transforms.set_defaults(func=_transforms)
     normalize = subparsers.add_parser("normalize", help="apply the required exact rewrites to a bundle's programs")
     normalize.add_argument("bundle", type=Path, help="m2m.bundle directory")
@@ -198,7 +236,12 @@ def _prompts(args) -> int:
 def _transforms(args) -> int:
     from merlin.contracts import load_design
 
-    print(json.dumps(transformations(load_design(args.spec)), indent=2))
+    try:
+        record = transformations(load_design(args.spec), strategies=args.strategies)
+    except (ValueError, OSError) as error:
+        print(f"transformations: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(record, indent=2 if args.strategies is None else None))
     return 0
 
 

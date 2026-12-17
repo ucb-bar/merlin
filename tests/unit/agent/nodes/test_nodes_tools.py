@@ -98,22 +98,27 @@ def test_transformations_mcp_grant_is_separate_and_binds_the_selected_design(tmp
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
          "params": {"name": "transformations_list", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "transformations_list", "arguments": {"strategies": "systolic"}}},
     ]
     wire = "".join(json.dumps(row) + "\n" for row in requests)
     for grant in (control, treatment):
         server, = toolset(grant.tools, launch).mcp
         result = subprocess.run(server.command, input=wire, text=True, capture_output=True,
                                 cwd=workspace, env={**os.environ, **server.env}, timeout=30, check=True)
-        listing, response = (json.loads(row)["result"] for row in result.stdout.splitlines())
+        listing, response, details = (json.loads(row)["result"] for row in result.stdout.splitlines())
         by_name = {entry["name"]: entry for entry in listing["tools"]}
         assert "schedule_program" in by_name and "lower_bundle" in by_name
         if grant == treatment:
-            assert by_name["transformations_list"]["inputSchema"]["properties"] == {}
+            assert set(by_name["transformations_list"]["inputSchema"]["properties"]) == {"strategies"}
             assert not response["isError"] and json.loads(response["content"][0]["text"]) == (
                 library.transformations(load_design(spec))
             )
+            assert not details["isError"] and json.loads(details["content"][0]["text"]) == (
+                library.transformations(load_design(spec), strategies="systolic")
+            )
         else:
-            assert "transformations_list" not in by_name and response["isError"]
+            assert "transformations_list" not in by_name and response["isError"] and details["isError"]
 
 
 def test_broker_refuses_hidden_inputs_outside_outputs_and_ungranted_actions(tmp_path):

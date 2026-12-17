@@ -75,4 +75,12 @@ Individual candidates still need checks for the actual operands, resources and
 target implementation. An agent can query the same catalog with the
 `transformations_list` action when granted `transformations` separately.
 
+Pass `--strategies systolic` to view the checked entry points for that
+architecture family. Each entry identifies the callable symbol, required
+arguments, implementation digest and refusal fallback. The catalog reads the
+reviewed module roster and the admission declarations that the compiler uses
+at runtime. It describes which inputs to provide. An individual strategy
+retires storage, proves equivalence or selects a device command only after its
+own checks run on the actual program.
+
 [Scheduling notebook](../examples/tutorials/05-scheduling-dialect.ipynb) · [Transformation notebook](../examples/tutorials/06-transformations-lib.ipynb) · [Source provenance](library-sources.json)
