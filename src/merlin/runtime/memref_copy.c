@@ -16,22 +16,60 @@ typedef struct {
   RankedMemRef *data;
 } UnrankedMemRef;
 
+static void copy_run(unsigned char *target, const unsigned char *source,
+                     size_t bytes, size_t elements) {
+  if (target == source)
+    return;
+  uintptr_t dst = (uintptr_t)target, src = (uintptr_t)source;
+  size_t length = bytes * elements;
+  if ((dst > src ? dst - src : src - dst) >= length) {
+    memcpy(target, source, length);
+    return;
+  }
+
+  /* Preserve the original forward copy order for aliasing descriptors. */
+  for (size_t i = 0; i < elements; ++i)
+    memmove(target + i * bytes, source + i * bytes, bytes);
+}
+
 void memrefCopy(int64_t bytes, UnrankedMemRef *source, UnrankedMemRef *target) {
   const int64_t rank = source->rank;
   RankedMemRef *src = source->data, *dst = target->data;
-  int64_t count = 1;
   for (int64_t d = 0; d < rank; ++d)
-    count *= src->shape[d];
+    if (src->shape[d] == 0)
+      return;
 
-  for (int64_t element = 0; element < count; ++element) {
-    int64_t src_offset = src->offset, dst_offset = dst->offset;
-    int64_t remaining = element;
-    for (int64_t d = rank; d-- > 0;) {
-      int64_t index = remaining % src->shape[d];
-      remaining /= src->shape[d];
-      src_offset += index * src->shape[rank + d];
-      dst_offset += index * dst->shape[rank + d];
+  const int64_t *src_stride = src->shape + rank;
+  const int64_t *dst_stride = dst->shape + rank;
+  int64_t outer_rank = rank, run_elements = 1;
+  while (outer_rank > 0) {
+    const int64_t d = outer_rank - 1, extent = src->shape[d];
+    if (extent != 1 && (src_stride[d] != run_elements || dst_stride[d] != run_elements))
+      break;
+    run_elements *= extent;
+    --outer_rank;
+  }
+
+  int64_t indices[outer_rank ? outer_rank : 1];
+  for (int64_t d = 0; d < outer_rank; ++d)
+    indices[d] = 0;
+  int64_t src_offset = src->offset, dst_offset = dst->offset;
+  for (;;) {
+    copy_run(dst->aligned + dst_offset * bytes, src->aligned + src_offset * bytes,
+             bytes, run_elements);
+    int64_t d = outer_rank - 1;
+    for (; d >= 0; --d) {
+      if (indices[d] + 1 < src->shape[d]) {
+        ++indices[d];
+        src_offset += src_stride[d];
+        dst_offset += dst_stride[d];
+        break;
+      }
+      src_offset -= indices[d] * src_stride[d];
+      dst_offset -= indices[d] * dst_stride[d];
+      indices[d] = 0;
     }
-    memcpy(dst->aligned + dst_offset * bytes, src->aligned + src_offset * bytes, bytes);
+    if (d < 0)
+      return;
   }
 }
