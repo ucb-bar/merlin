@@ -61,6 +61,10 @@ merlin cca verify-citation "$ANALYSIS_JSON" --broker-log "$AUTHOR_LOG" --citatio
 
 The citation identifies the input lift, expert evidence and exact hint row. It records whether the expert catalog came from the run's bindings. It establishes the observation shown to the author. Candidate legality, changed-shape coverage and paired performance still come from the compiler and grading checks.
 
+### Check the algebra behind a candidate
+
+Equality saturation can enumerate guarded variants of an ordered reduction, readout or layout while preserving the live result tuple. For example, mapping the same ordered dot over concatenated independent rows gives the concatenation of the original outputs. The arithmetic proof quantifies over the rows and weights. The physical schedule still has to show which input pointer supplies each row, where each result is stored and when all those stores complete. Check these layers with the emitted MLIR proof and a numerical and command replay of the linked object. [Row laws](../src/merlin/compiler/discovery/proofs/Dispatch.lean) · [Typed equality rewrites](equality-saturation.md) · [Translation-validation procedure](oot-repository-format.md)
+
 ### Inspect a reusable strategy
 
 `merlin lib transforms SPEC --strategies systolic` lists the reviewed entry points, their required inputs, source digests, and refusal routes. The shared RHS panel strategy proves a full reduction for each output panel and emits a counted loop plus its remainder. The backend supplies the address encoder, storage layout, arithmetic contract, and completion law. A target with only synchronous completion may qualify the schedule and still run faster with its original policy. Inspect the emitted code and count both operand loads and completion fences before selecting it.
