@@ -228,7 +228,7 @@ def test_conditional_placement_uses_ordinary_lowering_and_supports_host_fallback
         np.testing.assert_array_equal(actual, host)
 
 
-@pytest.mark.parametrize("reference", ["nested call", "function value"])
+@pytest.mark.parametrize("reference", ["nested call", "duplicate conditional", "function value"])
 def test_placed_functions_cannot_escape_the_scheduled_entry_call(reference):
     source = tile_program(GEMMINI, "matmul", outlined=True)
     placed = PlacedProgram(source, GEMMINI)
@@ -239,6 +239,13 @@ def test_placed_functions_cannot_escape_the_scheduled_entry_call(reference):
         hidden_call = func.CallOp(call.callee, call.arguments, call.result_types)
         region = Region(Block([hidden_call, scf.YieldOp(*hidden_call.results)]))
         op = scf.ExecuteRegionOp.create(result_types=call.result_types, regions=[region])
+    elif reference == "duplicate conditional":
+        from xdsl.dialects.arith import ConstantOp
+
+        flag = ConstantOp.from_int_and_width(1, builtin.i1)
+        entry.insert_op_before(flag, ret)
+        hidden_call = call.clone()
+        op = scf.IfOp(flag, [], [hidden_call, scf.YieldOp()])
     else:
         function = next(op for op in module.ops if isinstance(op, func.FuncOp)
                         and op.sym_name == call.callee.root_reference)
