@@ -1,6 +1,7 @@
 """Replay a self-checking RV64 harness on the selected runtime engines."""
 
 import json
+import numpy as np
 from pathlib import Path
 from shutil import copy2
 
@@ -71,7 +72,8 @@ def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=No
     from merlin.oot.grading.dispatch_trace import replay
     from merlin.oot.repository.driver import COMPILE_SCHEMA, check_grouped_record
     from merlin.oot.placement import PlacedProgram
-    from merlin.verification.reference import evaluate
+    from merlin.verification.reference import evaluate, storage_dtype
+    from .abi import signature
 
     elf = Path(elf).resolve(strict=True)
     root = Path(compiled).resolve(strict=True)
@@ -107,6 +109,20 @@ def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=No
         raise ValueError("conditional group trace requires the exact harness arguments")
     expected = None
     if conditional:
+        params = [param for param in signature(source_text) if not param.output]
+        if len(arguments) != len(params):
+            raise ValueError("grouped trace input count differs from the placed ABI")
+        inputs = []
+        for value, param in zip(arguments, params, strict=True):
+            array = np.asarray(value)
+            dtype = np.dtype(storage_dtype(param.element))
+            if array.dtype.kind == "V" and dtype.kind == "V" and array.dtype.itemsize == dtype.itemsize:
+                # NumPy's NPZ serialization preserves BF16/FP8 bytes but
+                # represents their extension dtype as a plain void scalar.
+                array = array.view(dtype)
+            if tuple(array.shape) != param.shape or array.dtype != dtype:
+                raise ValueError(f"grouped trace input {param.name} differs from the placed ABI")
+            inputs.append(array)
         anchors = {steps[group["indices"][0]]["callee"]: group["symbol"] for group in checked["groups"]}
         expected = []
 
@@ -114,10 +130,10 @@ def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=No
             if (symbol := anchors.get(call.callee.root_reference.data)) is not None:
                 expected.append(symbol)
 
-        evaluate(placed.module, arguments, observe_placed=reached)
+        evaluate(placed.module, inputs, observe_placed=reached)
         input_identity = canonical_sha256([
             {"shape": value.shape, "element": str(value.dtype), "sha256": sha256_bytes(value.tobytes())}
-            for value in arguments
+            for value in inputs
         ])
 
     choice = select(spec.name, engine=engine, tools=tools, sims=sims)

@@ -305,6 +305,17 @@ def test_groups_refuse_cross_branch_and_support_entry_before_branch(spec):
     assert placed.bind_group((2, 3), "true_group").path == (2, 0)
     host, _ = placed.host_graph()
     ir.parse(host).verify()
+    command = 'llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()'
+    funcs = "\n".join(f"llvm.func @{name}({ports}) {{\n {command}\n llvm.return \n}}"
+                      for name, ports in (("entry_group", "%a: !llvm.ptr, %out: !llvm.ptr"),
+                                          ("true_group", "%a: !llvm.ptr, %b: !llvm.ptr, %out: !llvm.ptr")))
+    # The verifier must order the digest-bound receipt by lexical scope even
+    # when the backend lists its conditional group before the entry group.
+    groups = {(2, 3): "true_group", (0, 1): "entry_group"}
+    checked = dispatch_checks.verify_grouped_program(
+        source, host, groups, {}, design=spec, device_ir=f"module {{\n{funcs}\n}}",
+    )
+    assert [row["symbol"] for row in checked["groups"]] == ["entry_group", "true_group"]
 
 
 def test_dispatch_group_refuses_repeated_scope_even_with_adjacent_device_steps():
