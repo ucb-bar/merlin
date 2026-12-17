@@ -105,14 +105,14 @@ def _encoding(path: Path) -> str:
     return path.suffix
 
 
-def _open_compressed(path: Path, mode: str) -> IO:
+def _open_compressed(path: Path, mode: str, **options) -> IO:
     encoding = _encoding(path) if mode.startswith("r") else path.suffix
     if encoding == ".zst":
         zstd = _zstd()
         if zstd is None:
             raise RuntimeError(f"{path} is zstd-compressed and this Python has no zstd (install zstandard)")
-        return zstd.open(path, mode)
-    return gzip.open(path, mode)
+        return zstd.open(path, mode, **options)
+    return gzip.open(path, mode, **options)
 
 
 def open_compressed(path: Path, mode: str) -> IO:
@@ -152,12 +152,12 @@ def resolve(path: Path) -> Path:
     return path
 
 
-def open_text(path: Path) -> IO[str]:
+def open_text(path: Path, *, errors: str | None = None) -> IO[str]:
     """Open a text file for reading whether it was compressed or not (see :func:`resolve`)."""
     found = resolve(Path(path))
     if found.suffix in (".zst", ".gz"):
-        return _open_compressed(found, "rt")
-    return found.open(encoding="utf-8")
+        return _open_compressed(found, "rt", encoding="utf-8", errors=errors)
+    return found.open(encoding="utf-8", errors=errors)
 
 
 def read_text(path: Path) -> str:

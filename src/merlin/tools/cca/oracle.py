@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from merlin.common.disk import open_text
 from merlin.infra.spike_log import commit, register_writes
 from merlin.tools.cca import api
 from merlin.tools.cca.lifting import ExecutedPath, _entry_pc, load_elf, load_target
@@ -266,7 +267,7 @@ def check(*, elf: Path, target: Path, facts: Path, trace: Path, engine: str = "s
     program = load_elf(Path(elf), object_base=tgt.object_base)
     skip = {program.symbols[s] for s in tgt.skip_calls if s in program.symbols}
     stop = {program.symbols[s] for s in tgt.stop_calls if s in program.symbols}
-    with open(trace, errors="replace") as lines:
+    with open_text(trace, errors="replace") as lines:
         run = commands(lines, engine, entry=_entry_pc(program, entry), skip=skip, stop=stop)
     registers = {**entry_registers(run), **(registers or {})}
     path = run.path if follow else None

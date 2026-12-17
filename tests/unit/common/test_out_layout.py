@@ -67,6 +67,16 @@ def test_run_dir_creates_a_unique_timestamped_run(root):
     assert datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").strftime("%Y%m%dT%H%M%SZ") == stamp
 
 
+def test_reading_a_compressed_log_preserves_the_text_error_handler(tmp_path):
+    path = tmp_path / "trace.log"
+    path.write_bytes(b"banner\xff\ncommit\n")
+    for compressed in (False, True):
+        if compressed:
+            disk.compress(path)
+        with disk.open_text(path, errors="replace") as stream:
+            assert list(stream) == ["banner\ufffd\n", "commit\n"]
+
+
 # ---- experiment manifests ---------------------------------------------------------------------
 
 
