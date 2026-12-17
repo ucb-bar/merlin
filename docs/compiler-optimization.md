@@ -27,6 +27,30 @@
 3. Follow a CCA finding to its load and consumer events and its memory/configuration evidence. Compare like computations and preserve numerical and completion obligations when turning a finding into a compiler policy. Confirm the change on the candidate's linked binary and independently generated outputs.
 4. Inspect `program-schedule-lowering.json` where the backend uses Merlin's canonical call ABI. Merlin reconstructs the host graph from the original payload, checks each ordered call, and binds the verified graph to the device code identity. Backends that rewrite host arithmetic must establish the rewritten payload before issuing this proof. Native sessions link each phase's proof and object through `assembly.json`. Annotated Spike measures the linked session as one counter window and reports aggregate commands.
 
+## Development and release gates
+
+```text
+prepare, freeze inputs and qualify seed
+                  |
+      author explores visible cases
+       |                         |
+    CCA evidence          schedule + pass catalog
+       |                         |
+       +---- reusable compiler policy
+                         |
+          exact outputs, legal calls and completion
+                         |
+          compare paired pinned timing and command counts
+                         |
+             freeze compiler, open held-out cases
+                         |
+             complete block and whole-program replays
+```
+
+Each trial begins from the same functional snapshot. The author works with visible inputs and may change the compiler's passes and policy. Development runs check the candidate's output against the independent reference before scoring a speedup. The evaluator freezes the selected compiler revision before opening held-out tensors or whole-program prompts. The final artifacts carry the compiler digest and the chosen passes. A normal compilation applies that policy to each new input graph.
+
+CCA evidence helps explain opportunities such as retaining a weight or staging newly exposed convolution rows. A command witness gives the compiler author an address, lifetime and consumer to inspect. That witness motivates a rule whose legality still depends on the current graph, selected numerical contract, and declared resources. When those premises change, review the refusal and the verified fallback alongside faster cases.
+
 ### Verify a CCA citation
 
 A successful broker `cca_analyze` call prints a citation for each suggested compiler family. Keep the citation with the compiler policy's source location and the pass or executed-command receipt. An evaluator can verify what the author received against the retained `analysis.json` and the evaluator-owned `broker/author.jsonl`:
