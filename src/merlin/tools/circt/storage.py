@@ -15,10 +15,12 @@ may enable the slices separately (a half-word read) and still address them toget
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import product
+from math import prod
 
 from merlin.common.text import trailing_indices
 from merlin.tools.circt.facts import Fact
-from merlin.tools.circt.ir import Design, int_attr, op_name, source_refs, text_attr
+from merlin.tools.circt.ir import Design, int_attr, op_name, source_refs, text_attr, width as value_width
 from merlin.tools.circt.sources import Sources
 
 _PORTS = {"seq.firmem.read_port": "read", "seq.firmem.write_port": "write", "seq.firmem.read_write_port": "read_write"}
@@ -63,6 +65,40 @@ def _words(mems, ports) -> list[list]:
     if len({len(group) for group in groups}) != 1:
         return [[mem] for mem in mems]
     return groups
+
+
+def register_arrays(design: Design, selectors: list[str]) -> list[Fact]:
+    """Recover complete, uniform register arrays explicitly selected by instance and stem."""
+    facts = []
+    for selector in selectors:
+        instance, _, name = selector.rpartition(":")
+        if instance not in design.module_at or not name:
+            raise ValueError(f"invalid register array selector {selector!r}")
+        module = design.modules[design.module_at[instance]]
+        registers = {}
+        for operation in module.ops("seq.firreg"):
+            base, indices = trailing_indices(text_attr(operation, "name") or "")
+            if base == name and indices:
+                key = tuple(indices)
+                if key in registers:
+                    raise ValueError(f"{selector}: duplicate register index {key}")
+                registers[key] = operation
+        lengths = {len(key) for key in registers}
+        widths = {value_width(op.results[0]) for op in registers.values()}
+        if len(lengths) != 1 or len(widths) != 1 or None in widths:
+            raise ValueError(f"{selector}: expected a uniform indexed integer register array")
+        axes = list(zip(*registers))
+        shape = [max(axis) + 1 for axis in axes]
+        if len(registers) != prod(shape):
+            raise ValueError(f"{selector}: incomplete register index grid")
+        bits, = widths
+        corners = product(*[(0,) if n == 1 else (0, n - 1) for n in shape])
+        evidence = tuple(design.evidence(module.name, registers[key], instance) for key in corners)
+        facts.append(Fact(f"register_array.{instance.replace('/', '.')}.{name}", "register_array",
+                          f"{selector} holds {' x '.join(map(str, shape))} registers of {bits} bits",
+                          {"module": module.name, "instance": instance, "name": name,
+                           "shape": shape, "element_bits": bits, "total_bits": len(registers) * bits}, evidence))
+    return facts
 
 
 def extract(design: Design, sources: Sources) -> list[Fact]:

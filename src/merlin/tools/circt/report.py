@@ -14,6 +14,7 @@ KINDS = (
     ("operand", "Operand fields", "Bit ranges of a command source sliced out and used."),
     ("packed_record", "Packed input records", "Equal-width partitions of selected groups of input ports."),
     ("storage", "Storage", "Memories, grouped into banks, with capacity over all instances."),
+    ("register_array", "Register arrays", "Shape and element width of selected indexed RTL registers."),
     ("compute", "Compute arrays", "Repeated multiplying units, their arrangement and widths."),
     ("hierarchy", "Hierarchy", "Instances below the top and the source line creating each."),
 )

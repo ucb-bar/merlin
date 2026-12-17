@@ -27,7 +27,7 @@ def _declaration(target: str, design: Path | None) -> tuple[Path, dict]:
         not isinstance(declaration["env_target"], str) or not declaration["env_target"].isidentifier()
     ):
         raise ValueError(f"{config}: env_target must be an identifier")
-    for key in ("commands", "packed_inputs"):
+    for key in ("commands", "packed_inputs", "register_arrays"):
         selectors = declaration.get(key, [])
         if not isinstance(selectors, list) or not all(isinstance(item, str) and ":" in item for item in selectors):
             raise ValueError(f"{config}: {key} must be a list of PATH:PORT selectors")
@@ -91,6 +91,7 @@ def extraction_options(
         "name": declaration["name"],
         "commands": declaration.get("commands", []),
         "packed_inputs": declaration.get("packed_inputs", []),
+        "register_arrays": declaration.get("register_arrays", []),
         "source_root": Path(source_root or _env(design, declaration, "SOURCE_ROOT")
                             or previous.get("source_root") or paths.repo_root()),
     }

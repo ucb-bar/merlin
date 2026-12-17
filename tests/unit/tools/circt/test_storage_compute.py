@@ -1,5 +1,8 @@
+import pytest
+
 from merlin.tools.circt import compute, storage
 from merlin.tools.circt.compute import _shape
+from merlin.tools.circt.ir import Design
 
 
 def test_banks_group_by_stem_and_count_capacity(design, sources):
@@ -37,3 +40,31 @@ def test_unsuffixed_first_instance_is_index_zero():
 
 def test_stem_drops_every_trailing_index():
     assert [storage.stem(n) for n in ("subs_0", "subs_0_1", "banks_12", "mem")] == ["subs", "subs", "banks", "mem"]
+
+
+def test_register_array_geometry_requires_every_coordinate(tmp_path):
+    source = tmp_path / "registers.mlir"
+    entries = ['    %v = "hw.constant"() {value = 0 : i8} : () -> i8']
+    for i in range(2):
+        for j in range(3):
+            entries.append(f'    %reg{i}{j} = "seq.firreg"(%v, %clock) <{{name = "coeff_{i}_{j}"}}>'
+                           ' : (i8, !seq.clock) -> i8')
+
+    def read(ops):
+        body = "\n".join(ops)
+        source.write_text(f'''"builtin.module"() ({{
+  "hw.module"() ({{
+  ^bb0(%clock: !seq.clock):
+{body}
+    "hw.output"() : () -> ()
+  }}) {{sym_name = "Top", module_type = !hw.modty<input clock : !seq.clock>}} : () -> ()
+}}) : () -> ()''')
+        return Design.load(source, "Top")
+
+    fact, = storage.register_arrays(read(entries), ["Top:coeff"])
+    assert (fact.id, fact.value["shape"], fact.value["element_bits"], fact.value["total_bits"]) == (
+        "register_array.Top.coeff", [2, 3], 8, 48,
+    )
+    assert len(fact.evidence) == 4
+    with pytest.raises(ValueError, match="incomplete register index grid"):
+        storage.register_arrays(read(entries[:2] + entries[3:]), ["Top:coeff"])

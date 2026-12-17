@@ -18,13 +18,15 @@ from merlin.tools.circt.sources import Sources
 
 def extract(*, top: str, out: Path, source_root: Path, fir: Path | None = None, hw: Path | None = None,
             commands: list[str] = (), name: str | None = None, firtool: str | None = None,
-            circt_opt: str | None = None, html: bool = True, packed_inputs: Sequence[str] = ()) -> FactSet:
+            circt_opt: str | None = None, html: bool = True, packed_inputs: Sequence[str] = (),
+            register_arrays: Sequence[str] = ()) -> FactSet:
     """Write ``facts.json`` and optionally ``report.html`` to ``out`` and return the facts.
 
     ``fir`` is lowered with CIRCT first. ``hw`` is already generic HW IR with locations.
     The generic IR consumed by extraction is retained at ``out/top.generic.mlir``.
     ``commands`` name command sources as ``PATH:PORT`` or ``PATH:PREFIX*``.
     ``packed_inputs`` selects packed record groups with the same selector syntax.
+    ``register_arrays`` selects indexed register families by ``PATH:STEM``.
     """
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -55,6 +57,9 @@ def extract(*, top: str, out: Path, source_root: Path, fir: Path | None = None, 
     if packed_inputs:
         inputs["packed_inputs"] = list(packed_inputs)
         facts.facts += packed_records.extract(design, packed_inputs)
+    if register_arrays:
+        inputs["register_arrays"] = list(register_arrays)
+        facts.facts += storage.register_arrays(design, list(register_arrays))
     facts.facts += storage.extract(design, sources)
     facts.facts += compute.extract(design)
     facts.facts += hierarchy.extract(design, sources)

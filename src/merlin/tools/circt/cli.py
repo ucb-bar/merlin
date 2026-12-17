@@ -22,6 +22,8 @@ def register(commands) -> None:
                    help="command source, e.g. Top:io_cmd_bits_* or Top/core/decoder:io_instr (repeatable)")
     p.add_argument("--packed-input", action="append", metavar="PATH:PORT",
                    help="indexed packed input group at PATH, with an optional port-prefix wildcard (repeatable)")
+    p.add_argument("--register-array", action="append", metavar="PATH:STEM",
+                   help="register array whose indexed elements are declared by this stem (repeatable)")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--name", help="design name shown in the report")
     p.add_argument("--firtool")
@@ -54,7 +56,7 @@ def _extract(args) -> int:
         options = {"source_root": args.source_root, "fir": args.fir, "hw": args.hw,
                    "firtool": args.firtool, "circt_opt": args.circt_opt}
     for key, value in (("top", args.top), ("name", args.name), ("commands", args.command),
-                       ("packed_inputs", args.packed_input)):
+                       ("packed_inputs", args.packed_input), ("register_arrays", args.register_array)):
         if value is not None:
             options[key] = value
     facts = api.extract(out=args.out, html=not args.no_html, **options)
