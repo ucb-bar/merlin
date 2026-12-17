@@ -111,6 +111,10 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
                 "retained_port": retained_port,
                 "readouts": readouts,
             }
+            if (definition is not None and held is not None and held.data == "rhs" and products
+                    and all(product.scale is None and product.bias is None for product in products)
+                    and all(len(typ.get_shape()) == 2 for typ, _, _ in (*inputs, *outputs))):
+                contracts[index]["result_lhs_ports"] = [product.operands[0] for product in products]
     return found
 
 

@@ -44,6 +44,17 @@ def _window_coverage(geometry, shape):
     return np.broadcast_to(y[None, :, None, None] & x[None, None, :, None], shape).ravel()
 
 
+def _row_source(port, address, pitch, offset, width, buffers, ranges):
+    """Recover the row of a dense, original ABI operand from an observed transfer."""
+    parameter = buffers[port]
+    row_bytes = parameter.nbytes // parameter.shape[0]
+    position = address - ranges[port][0] + offset * pitch
+    row, column = divmod(position, row_bytes)
+    if column + width > row_bytes:
+        raise ValueError("a raw projection transfer crosses its original tensor row")
+    return port, row
+
+
 def verify(design, protocol, row, contract, arguments, events):
     """Check all transfers, readout modes, compute and completion within one call."""
     if "elementwise" in contract:
@@ -71,6 +82,9 @@ def verify(design, protocol, row, contract, arguments, events):
     store_config = None
     counts = Counter()
     retained = contract["retained_port"]
+    result_lhs = contract.get("result_lhs_ports")
+    lhs_ports = set(result_lhs or ())
+    input_rows, accumulator_rows = {}, {}
     # Each load creates a new generation of the local weight rows. A generation
     # is reused if it serves two distinct accumulator lifetimes.
     weights = {}
@@ -81,6 +95,7 @@ def verify(design, protocol, row, contract, arguments, events):
     accumulator = {}
     preload = None
     execute_config = None
+    accumulator_stride = None
     pending = False
     for pc, word, rs1, rs2 in events:
         if word is None:
@@ -129,9 +144,16 @@ def verify(design, protocol, row, contract, arguments, events):
             if to_accumulator:
                 for i in range(local, local + rows):
                     accumulator.pop(i, None)
+                    accumulator_rows.pop(i, None)
             else:
+                source = next((port for port in ports if port in lhs_ports), None)
                 for i in range(local, local + rows):
                     weights[i] = counts["loads"] if retained in ports else None
+                    if lhs_ports:
+                        if source is None:
+                            input_rows.pop(i, None)
+                        else:
+                            input_rows[i] = _row_source(source, address, pitch, i - local, width, buffers, ranges)
                     if image_used is not None:
                         if 0 in ports:
                             image_rows[i] = (address - ranges[0][0] + (i - local) * pitch, width)
@@ -165,6 +187,19 @@ def verify(design, protocol, row, contract, arguments, events):
                 lifetime = (accumulator.get(local) if destination["destination_accumulate"] else None) or counts["computes"]
                 for i in range(local, local + rows):
                     accumulator[i] = lifetime
+                if lhs_ports:
+                    activation = fields["rs1"]
+                    stride = execute_config["a_stride"]
+                    if (activation["a_garbage"] or activation["a_is_accumulator"] or execute_config["transpose_a"]
+                            or stride < 1 or rows > activation["a_rows"] or accumulator_stride != 1):
+                        raise ValueError(f"{name} cannot establish dense projection row provenance at 0x{pc:x}")
+                    for offset in range(rows):
+                        origin = input_rows.get(activation["a_row"] + offset * stride)
+                        accumulator_row = local + offset
+                        if (origin is None or destination["destination_accumulate"]
+                                and accumulator_rows.get(accumulator_row) != origin):
+                            raise ValueError(f"{name} changes or loses the source row of a raw result at 0x{pc:x}")
+                        accumulator_rows[accumulator_row] = origin
                 operand_tile = preload["rs1"]
                 if payload == "compute":
                     active_weights = set()
@@ -210,15 +245,22 @@ def verify(design, protocol, row, contract, arguments, events):
                 raise ValueError(f"{name} stores outside its output buffer at 0x{pc:x}")
             for y in range(rows):
                 start = offset + y * pitch
+                if result_lhs is not None:
+                    _, source_row = _row_source(len(inputs) + output, address, pitch, y, width, buffers, ranges)
+                    if accumulator_rows.get(first + y) != (result_lhs[output], source_row):
+                        raise ValueError(f"{name} writes a raw projection from the wrong accumulator row at 0x{pc:x}")
                 covered[start:start + width] = True
             counts["stores"] += 1
         elif payload == "execute":
             execute_config = fields["rs1"]
+            accumulator_stride = fields["rs2"]["c_stride"]
         elif payload == "flush":
             weights.clear()
             image_rows.clear()
             active_weights.clear()
             accumulator.clear()
+            accumulator_rows.clear()
+            input_rows.clear()
             preload = None
         else:
             raise ValueError(f"no specialized dispatch semantics for {name}/{payload}")

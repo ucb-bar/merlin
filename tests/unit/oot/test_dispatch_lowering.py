@@ -250,6 +250,61 @@ def test_runtime_command_evidence_monitors_untaken_calls():
             _bind_invocations(calls, ["a", "b"], expected=expected)
 
 
+def test_raw_projection_command_proof_checks_the_source_of_each_stored_row():
+    from merlin.contracts.isa.encoding import encode, encode_payload
+    from merlin.oot.grading import dispatch_commands, rtlchecks
+
+    path = Path(__file__).resolve().parents[3] / "examples/designs/gemmini"
+    design = load_design(path / "spec")
+    protocol = rtlchecks.protocol_for(design.name, path)
+    instructions = {row["id"]: row for row in design.isa["instructions"]}
+    contracts = {}
+    source = placed_program("dispatch_shared", 1, 4, 3, design=design)
+    inputs, outputs, *_ = requirements(source, contracts=contracts)[0]
+
+    def describe(values):
+        return [{"element": str(typ.element_type), "shape": list(typ.get_shape())} for typ, *_ in values]
+
+    def event(command, kind, **values):
+        instruction = instructions[command]
+        payload = next(row for row in instruction["payloads"] if row["name"] == kind)
+        fields = {r["register"]: {f["name"]: values.get(f["name"], f.get("minimum", 0)) for f in r["fields"]}
+                  for r in payload["registers"]}
+        selector = payload.get("selector")
+        if selector:
+            fields[selector["register"]][selector["field"]] = selector["value"]
+        data = encode_payload(instruction, kind, fields)
+        word = encode(instructions.values(), command, {
+            f["name"]: int(f["name"] in ("xs1", "xs2")) for f in instruction["operands"]
+        })
+        return 0, word, data["rs1"], data["rs2"]
+
+    first, second, weight, output0, output1 = arguments = [0x100, 0x200, 0x300, 0x400, 0x500]
+    events = [
+        event("CONFIG", "execute", dataflow=1, a_stride=1, c_stride=1),
+        event("CONFIG", "load", state=0, host_stride_bytes=4),
+        event("CONFIG", "load", state=1, host_stride_bytes=3),
+        event("CONFIG", "store", host_stride_bytes=12),
+        event("MVIN", "move_in", host_address=first, destination_row=0, destination_rows=1, destination_columns=4),
+        event("MVIN", "move_in", host_address=second, destination_row=1, destination_rows=1, destination_columns=4),
+        event("MVIN2", "move_in", host_address=weight, destination_row=16, destination_rows=4, destination_columns=3),
+        event("PRELOAD", "preload", preload_row=16, preload_rows=4, preload_columns=3,
+              destination_is_accumulator=1, destination_rows=2, destination_columns=3),
+        event("COMPUTE_PRELOADED", "compute", a_rows=2, a_columns=4, b_garbage=1),
+        event("MVOUT", "mvout", host_address=output0, source_row=0, source_rows=1, source_columns=3,
+              source_read_full=1, source_is_accumulator=1),
+        event("MVOUT", "mvout", host_address=output1, source_row=1, source_rows=1, source_columns=3,
+              source_read_full=1, source_is_accumulator=1),
+        (0, None, 0, 0),
+    ]
+    row = {"inputs": describe(inputs), "outputs": describe(outputs)}
+    assert dispatch_commands.verify(design, protocol, row, contracts[0], arguments, events)["reused_weight_loads"] == 1
+    events[-2] = event("MVOUT", "mvout", host_address=output1, source_row=0, source_rows=1, source_columns=3,
+                       source_read_full=1, source_is_accumulator=1)
+    with raises(ValueError, contains="wrong accumulator row"):
+        dispatch_commands.verify(design, protocol, row, contracts[0], arguments, events)
+
+
 def test_functional_precheck_ignores_compute_outside_the_measured_call():
     from merlin.oot.grading.dispatch_trace import _executed_compute
 
