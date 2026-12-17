@@ -158,6 +158,12 @@ def test_strategy_catalog_reports_checked_family_entry_points_and_fallbacks(monk
     assert "one verified loop body for all full panels" in panels["contract"]
     assert "raw accumulator-width outputs" in panels["contract"]
     assert "emits no segmented RHS schedule" in panels["fallback"]
+    joined = by_name["schedule_dense_row_join"]
+    assert "One physical M tile" in joined["contract"]
+    assert "original shared RHS route" in joined["fallback"]
+    assert {"dispatch", "storage", "epoch_law", "transfers", "external_buffers_disjoint"} <= set(
+        joined["required_arguments"]
+    )
     assert "original readout" in by_name["schedule_dense_ready_readout"]["fallback"]
     assert "materializer emits nothing on refusal" in by_name["materialize_grouped_rolling_window"]["fallback"]
     assert "issue/progress laws" in by_name["materialize_grouped_rolling_window"]["contract"]

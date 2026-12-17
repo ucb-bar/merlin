@@ -69,6 +69,15 @@ Equality saturation can enumerate guarded variants of an ordered reduction, read
 
 `merlin lib transforms SPEC --strategies systolic` lists the reviewed entry points, their required inputs, source digests, and refusal routes. The shared RHS panel strategy proves a full reduction for each output panel and emits a counted loop plus its remainder. The backend supplies the address encoder, storage layout, arithmetic contract, and completion law. A target with only synchronous completion may qualify the schedule and still run faster with its original policy. Inspect the emitted code and count both operand loads and completion fences before selecting it.
 
+The joined-row strategy uses a different decomposition. If the live rows of several
+raw contractions fit one M tile and all share the same RHS, the compiler calculates
+one physical tile. It projects each activation and result range back to its original
+pointer. That preserves the independent result ports and avoids host
+concatenation. Full-K storage, independent buffers, partial-row transfers and
+ordered completion all require evidence. The Gemmini emitter keeps stream as its
+default and falls back to stream when the requested joined-row strategy does not
+qualify. [Joined-row contract](../lib/transformations/target/systolic/shared_operands/row_join.py)
+
 An adjacent connected dispatch group can return an intermediate to the host
 while using the same value internally. Its ABI lists exported results in
 producer and result order. A result used exclusively within the group can
