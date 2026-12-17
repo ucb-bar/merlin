@@ -33,7 +33,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -103,6 +103,22 @@ def _islands(module, *, connected, maximum_added_operations):
     return {"rewrites": len(realized.islands), "detail": realized.to_dict()}
 
 
+def _scalar_cse(module):
+    from merlin.compiler.global_opt.transforms.structural_rewrites import eliminate_scalar_redundancy
+
+    witnesses = eliminate_scalar_redundancy(module)
+    return {"rewrites": len(witnesses), "witnesses": [asdict(witness) for witness in witnesses]}
+
+
+def _scalar_licm(module):
+    from merlin.compiler.global_opt.transforms.structural_rewrites import hoist_scalar_invariants
+
+    witnesses = hoist_scalar_invariants(module)
+    return {"rewrites": len(witnesses), "witnesses": [asdict(witness) for witness in witnesses]}
+
+
+_SCALAR_REWRITES = "merlin.compiler.global_opt.transforms.structural_rewrites"
+
 #: The selectable passes. Each is exact; whether it pays depends on the target.
 TRANSFORMS: dict[str, Transform] = {
     "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0,
@@ -115,6 +131,10 @@ TRANSFORMS: dict[str, Transform] = {
                                 {"maximum_added_operations": 1},
                                 ("merlin.compiler.global_opt.layout.islands",
                                  "merlin.compiler.global_opt.layout.propagation")),
+    "scalar.cse": Transform(_scalar_cse, {}, "eliminate duplicate and unused total scalar integer operations", {},
+                            (_SCALAR_REWRITES,)),
+    "scalar.licm": Transform(_scalar_licm, {}, "hoist total loop-invariant scalar integer operations", {},
+                             (_SCALAR_REWRITES,)),
 }
 
 

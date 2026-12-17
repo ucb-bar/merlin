@@ -14,7 +14,7 @@ from tests.assertions import raises
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, verify as verify_legacy
-from merlin.compiler.pipeline import PlanError, load_plan, lower, write
+from merlin.compiler.pipeline import PlanError, load_plan, lower, lower_prepared, write
 from merlin.compiler.placement import PlacementError
 from merlin.compiler.placement.outlined import dispatches, verify
 from merlin.contracts import load_design
@@ -91,6 +91,35 @@ def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
     first, second = result.record["transforms"]
     assert first["input_sha256"] == sha256(result.stages["normalized"].encode()).hexdigest()
     assert first["output_sha256"] == second["input_sha256"]
+
+
+def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
+    from merlin.compiler.frontend.prepare import FrontendProgram
+
+    source = """module {
+      func.func @forward(%value: i32) -> i32 {
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %upper = arith.constant 4 : index
+        %init = arith.constant 2 : i32
+        %sum = scf.for %i = %zero to %upper step %one iter_args(%acc = %init) -> (i32) {
+          %factor = arith.addi %value, %init : i32
+          %next = arith.muli %acc, %factor : i32
+          scf.yield %next : i32
+        }
+        return %sum : i32
+      }
+    }"""
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "scalar.cse"}, {"pass": "scalar.licm"}]}
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [], plan)
+    cse, licm = lowered.record["transforms"]
+    assert cse["status"] == "unchanged"
+    assert licm["status"] == "applied" and [row["rule"] for row in licm["witnesses"]] == ["licm"]
+    assert lowered.text.index('"arith.addi"') < lowered.text.index('"scf.for"') < lowered.text.index('"arith.muli"')
+    for value in (2, 9, 2**31 - 1):
+        inputs = [np.array(value, dtype=np.int32)]
+        np.testing.assert_array_equal(reference.evaluate(ir.parse(lowered.text), inputs),
+                                      reference.evaluate(ir.parse(source), inputs))
 
 
 def test_budget_refusal_preserves_the_previous_module():
