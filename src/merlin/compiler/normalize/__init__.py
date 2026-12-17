@@ -64,7 +64,7 @@ class Normalized:
                 "weight_layouts": [layout.record() for layout in self.layouts]}
 
 
-def normalize(prepared: Any, *, trace_origins=False) -> Normalized:
+def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), supports_region=None) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified."""
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
@@ -84,7 +84,10 @@ def normalize(prepared: Any, *, trace_origins=False) -> Normalized:
             layouts = bind_weight_layouts(function, kinds, names)
             count = len(layouts)
         elif name == "fuse-pointwise":
-            count = fuse_pointwise(function, trace_origins=trace_origins)
+            from merlin.compiler.discovery.elementwise import preserved
+
+            count = fuse_pointwise(function, trace_origins=trace_origins,
+                                   preserve=preserved(function, elementwise_designs, supports_region))
         else:
             count = eliminate_dead(function)
         rewrites[name] = rewrites.get(name, 0) + count

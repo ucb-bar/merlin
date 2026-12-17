@@ -62,6 +62,8 @@ def form_name(features: set[str] | frozenset[str]) -> str:
 def region_form(region: dict[str, Any]) -> str:
     """The form that materializing a discovered region will produce."""
     params = region["parameters"]
+    if "elementwise" in params:
+        return "dispatch_elementwise"
     features = params.keys() & {"relu", "scale"}
     if params.keys() & {"batch", "batch_products", "row_batches"}:
         features.add("batched")

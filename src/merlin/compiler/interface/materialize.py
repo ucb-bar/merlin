@@ -247,6 +247,21 @@ def _argument_index(value: Any) -> int | None:
     return value.index if isinstance(value, BlockArgument) else None
 
 
+def _elementwise_dispatch(module, unit, region, sites, members, positions):
+    from merlin.compiler.discovery.elementwise import computation
+    from merlin.compiler.placement.outlined import insert
+
+    source, recovered, body = computation(members[-1], positions)
+    if recovered != tuple(members):
+        raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
+    attrs = {
+        "unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "kind": StringAttr("elementwise"),
+        "sites": _strings(sites), "resident": DenseArrayBase.from_list(i64, []),
+        "resident_results": DenseArrayBase.from_list(i64, []),
+    }
+    return insert(module, [source], [members[-1].results[0].type], body, attrs)
+
+
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
             *, structured=False, module=None) -> list[Operation]:
     """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
@@ -255,27 +270,40 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     top-level operations as they are now; ``kinds`` maps an argument index to its bundle kind.
     """
     ops = list(function.body.block.ops)
-    position = {id(op): i for i, op in enumerate(ops)}
+    position = {op: i for i, op in enumerate(ops)}
+
+    def computation(region):
+        if "elementwise" not in region["parameters"]:
+            return _computation(ops, region)
+        if module is None:
+            raise OutlineError("elementwise dispatch requires the placed-function representation")
+        members = [ops[index] for index in region["ops"]]
+        return (), list(members[-1].results), members
+
     plans = []
     for unit, region, sites in placed:
-        products, outputs, members = _computation(ops, region)
-        inside = {id(m) for m in members}
-        last = max(position[id(m)] for m in members)
+        _, outputs, members = computation(region)
+        inside = set(members)
+        last = max(position[m] for m in members)
         for member in members:
             for result in member.results:
                 readers = [use.operation for use in result.uses]
-                outside = [r for r in readers if id(_top(r, function)) not in inside]
+                outside = [r for r in readers if _top(r, function) not in inside]
                 if outside and all(result is not o for o in outputs):
                     raise OutlineError(f"{sites}: {member.name} is read outside its region")
-                if any(position[id(_top(r, function))] < last for r in outside):
+                if any(position[_top(r, function)] < last for r in outside):
                     raise OutlineError(f"{sites}: a result is read before the region's last operation")
         plans.append((unit, region, sites))
     dispatches = []
     for unit, region, sites in plans:
         # Earlier dispatches may have replaced inputs of this region.
-        products, outputs, members = _computation(ops, region)
-        point = InsertPoint.before(max(members, key=lambda m: position[id(m)]))
-        if region["parameters"].keys() & PACKING:
+        products, outputs, members = computation(region)
+        point = InsertPoint.before(max(members, key=position.__getitem__))
+        if "elementwise" in region["parameters"]:
+            dispatch = _elementwise_dispatch(module, unit, region, sites, members, position)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+        elif region["parameters"].keys() & PACKING:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module)
         else:
             convolution = None
@@ -311,7 +339,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
             results = dispatch.results
         for output, result in zip(outputs, results, strict=True):
             output.replace_all_uses_with(result)
-        for member in sorted(members, key=lambda m: position[id(m)], reverse=True):
+        for member in sorted(members, key=position.__getitem__, reverse=True):
             Rewriter.erase_op(member)
         dispatches.append(dispatch)
     eliminate_dead(function)
@@ -323,9 +351,12 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         definitions = {row.call: row.function for row in outlined_dispatches(module)}
         attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
     for dispatch, attributes in attrs.items():
+        if attributes.get("kind") == StringAttr("elementwise"):
+            continue
         unit = attributes["unit"].data
         kept = [i for i, result in enumerate(dispatch.results)
                 if result.uses and all(use.operation in attrs and attrs[use.operation]["unit"].data == unit
+                                       and attrs[use.operation].get("kind") != StringAttr("elementwise")
                                        for use in result.uses)]
         attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
         if module is not None:

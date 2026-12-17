@@ -5,6 +5,7 @@ from merlin.compiler.frontend import ir
 from .contraction import dispatch_candidates
 from .convolution_window import direct_regions
 from .dispatch_proof import dispatch_evidence
+from .elementwise import regions as elementwise_regions
 from .finite_dot import finite_dot_candidates
 from .readout_chain import readout_witness
 from .padded_dot import padded_candidates
@@ -20,6 +21,8 @@ def discover(design, text, *, limit=256, regions_only=False):
     module.verify()
     ops = list(ir.entry_function(module).body.block.ops)
     report = dispatch_candidates(design, ops, limit=limit, regions_only=regions_only)
+    if elementwise := elementwise_regions(design, ops, limit=limit):
+        report["elementwise"] = elementwise
     direct = list(direct_regions(design, ops, report["regions"]))
     if direct:
         report["direct_convolutions"] = direct

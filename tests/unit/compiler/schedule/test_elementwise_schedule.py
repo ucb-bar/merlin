@@ -10,9 +10,10 @@ from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir.affine import AffineMap
 from xdsl.rewriter import Rewriter
 
-from merlin.compiler.frontend import ir
+from merlin.compiler.frontend import FrontendProgram, ir
 from merlin.compiler.placement import outlined
 from merlin.compiler.interface.elementwise import witness
+from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts import load_design
 from merlin.oot.grading import dispatch_commands, probe
 from merlin.oot.placement import PlacedProgram
@@ -89,6 +90,53 @@ def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypat
     operators = [PlacedProgram(arm.text, spec).contracts()[0]["elementwise"]["operation"] for arm in arms]
     assert operators == ["add", "multiply"]
     assert all(arm.shape["columns"] == 8 and 1 <= arm.shape["rows"] <= 5 for arm in arms)
+
+
+def _unplaced_chain(spec, rows):
+    module = ir.parse(witness(spec, "vpu_scalar", "multiply", rows))
+    add_module = ir.parse(witness(spec, "vpu_scalar", "add", rows))
+    product = outlined.dispatches(module)[0].block
+    append = outlined.dispatches(add_module)[0].block
+    body = func.FuncOp("forward", ([product.args[0].type], [product.args[0].type]))
+    mapper = {product.args[0]: body.args[0]}
+    for op in tuple(product.ops)[:-1]:
+        body.body.block.add_op(op.clone(mapper))
+    mapper[append.args[0]] = mapper[product.last_op.arguments[0]]
+    for op in append.ops:
+        body.body.block.add_op(op.clone(mapper))
+    return FrontendProgram.from_prepared_ir("chain", ir.print_generic(builtin.ModuleOp([body])))
+
+
+def test_automatic_elementwise_placement_has_host_fallback(spec):
+    from types import SimpleNamespace
+
+    source = _unplaced_chain(spec, 17)
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+    capability = SimpleNamespace(accepts=("dispatch_elementwise",), dispatch_schedules=())
+    supports = lambda region: forms.supports_region(capability, region)
+    selected = lower_prepared(source, [spec], plan, outlined=True, supports_region=supports)
+    steps = selected.program_schedule.record()["steps"]
+    assert len(steps) == 2 and steps[0]["outputs"] == steps[1]["inputs"]
+    assert all(step["completion"] == "host" and not step["eligible_results"] for step in steps)
+    placement = selected.placement["sites"]
+    assert all(row["kind"] == "elementwise" and row["alternatives"][0]["unit"] == "host" for row in placement)
+    assert len(selected.dispatch_search["selected_edges"]) == 1
+
+    capability.accepts = ("dispatch",)
+    host = lower_prepared(source, [spec], plan, outlined=True, supports_region=supports)
+    assert not host.program_schedule.dispatch_symbols
+    oversized = lower_prepared(_unplaced_chain(spec, 64), [replace(spec, software=spec.software | {
+        "elementwise_mappings": {"vpu_scalar": spec.software["elementwise_mappings"]["vpu_scalar"] | {"max_rows": 63}},
+    })], plan, outlined=True)
+    assert not oversized.program_schedule.dispatch_symbols
+    pinned = {"schema": "merlin.plan", "placement": {"sites": {placement[0]["site"]: "host"}}}
+    alternate = lower_prepared(source, [spec], pinned, outlined=True)
+    assert len(alternate.program_schedule.dispatch_symbols) == 1
+    inputs = np.linspace(-1, 1, 136, dtype=np.float32).reshape(17, 8).astype(storage_dtype("bf16"))
+    expected, = evaluate(source.module, [inputs])
+    for result in (selected, host, alternate):
+        actual, = evaluate(ir.parse(result.text), [inputs])
+        np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
 
 
 @pytest.mark.parametrize(("operation", "immediate", "error"), [("multiply", 1.1015625, None),

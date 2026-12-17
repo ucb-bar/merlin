@@ -395,7 +395,10 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         clock = _Clock({"intake_s": round(intake_s, 3)})
         lap, timing = clock.lap, clock.timing
         stages: dict[str, str] = {}
-        normalized = normalize(prepared)
+        units = plan["placement"].get("units", [design.name for design in designs])
+        elementwise_designs = [design for design in designs if outlined and design.name in units]
+        normalized = normalize(prepared, elementwise_designs=elementwise_designs,
+                               supports_region=supports_region)
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text
@@ -463,7 +466,8 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             source_sha = sha256_file(bundle.path / "bundle.json") if bundle else prepared.prepared_sha256
             identity = [source_sha, prepared.name, normalized.record()["weight_layouts"]]
         placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity,
-                          dialects=dialects, tile_recipe=tile_recipe, supports_region=supports_region)
+                          dialects=dialects, tile_recipe=tile_recipe, supports_region=supports_region,
+                          elementwise=outlined)
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None)
