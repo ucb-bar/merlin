@@ -43,6 +43,8 @@ their options, before and after MLIR digests, and whether each pass applied or d
 `merlin oot compile` joins a sibling `lowering.json` when its interface digest
 matches the compiled input. `target_reported` lists declared passes that the
 driver reported in order, with the relative entry-point path and digest for xDSL.
+Native sessions retain this link when they rename a phase entry for the host
+ABI. The receipt includes both the placed and native input digests.
 
 An xDSL entry can declare `derived_from` with `pass`, `module`, and `sha256`
 from a current library implementation's `modules_sha256`. Merlin checks the
@@ -56,7 +58,7 @@ Each entry in `dispatch_groups` names consecutive placed dispatch indices and
 one defined LLVM symbol. `program_bindings` maps remaining singleton indices to
 symbols, and `dispatch_lowerings` records the specialized singletons. Merlin
 reconstructs the host graph from the placed input and selected design, checks
-coverage and device ABI, and records the private SSA values in
+coverage and device ABI, and records private and exported SSA values in
 `program-schedule-lowering.json`. Grouped compilation assembles that verified
 LLVM stage. The receipt establishes routing and ABI. Target command effects
 and numerical correctness require execution evidence.
