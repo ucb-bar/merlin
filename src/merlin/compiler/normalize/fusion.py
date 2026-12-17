@@ -9,6 +9,8 @@ when
   one-to-one, so producer iterations are never duplicated by broadcasting;
 * its output indexing map is a permutation and every map involved is a projected
   permutation, so the composed maps index the same elements;
+* a body that reads its producer coordinates with `linalg.index` stays
+  materialized when fusion would change those coordinates;
 * its body does not read its output (a pure map over its inputs);
 * neither operation is a verifier anchor (``prov.int8_conversion``) or part of the
   single-use pointwise chain leaving a contraction. That chain is where a target
@@ -84,6 +86,10 @@ def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> i
         return None
     if not all(m.is_projected_permutation() and not m.num_symbols for m in (*p_maps, *c_maps)):
         return None
+    if any(ir.op_name(op) == "linalg.index" for op in producer.body.walk()):
+        producer_coordinates = p_maps[-1].inverse_permutation().compose(c_maps[positions[0]])
+        if producer_coordinates != AffineMap.identity(producer_coordinates.num_dims):
+            return None
     if producer.body.block.args[len(producer.inputs)].uses:
         return None
     return positions[0]

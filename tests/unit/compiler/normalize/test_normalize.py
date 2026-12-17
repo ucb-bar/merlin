@@ -152,6 +152,28 @@ def test_pointwise_fusion_keeps_broadcast_producers_materialized():
     assert _same_values(prepared, normalized, [np.arange(4, dtype=np.float32)])
 
 
+@pytest.mark.parametrize(("source_map", "consumer_map", "fused"), [(ID, ID, True), (T, ID, False), (T, T, True)])
+def test_pointwise_fusion_preserves_linalg_index_coordinates(source_map, consumer_map, fused):
+    body = f"""
+    %e = tensor.empty() : tensor<4x4xf32>
+    %a = linalg.generic {{indexing_maps = [{ID}, {source_map}], iterator_types = ["parallel", "parallel"]}}
+        ins(%x : tensor<4x4xf32>) outs(%e : tensor<4x4xf32>) {{
+    ^bb0(%input: f32, %out: f32):
+        %i = linalg.index 0 : index
+        %j = arith.index_cast %i : index to i32
+        %position = arith.sitofp %j : i32 to f32
+        %value = arith.addf %input, %position : f32
+        linalg.yield %value : f32
+    }} -> tensor<4x4xf32>
+    """
+    body += _pointwise("%b", "%a", "arith.negf", "neg", in_map=consumer_map)
+    body += "\nreturn %b : tensor<4x4xf32>"
+    prepared = _program(body, "%x: tensor<4x4xf32>", "tensor<4x4xf32>", ["input"])
+    normalized = normalize(prepared)
+    assert normalized.rewrites["fuse-pointwise"] == int(fused)
+    assert _same_values(prepared, normalized, [np.arange(16, dtype=np.float32).reshape(4, 4)])
+
+
 @pytest.mark.parametrize("name", ["fp32", "attention-int8"])
 def test_fixture_programs_are_bit_exact(name):
     bundle = open_bundle(FIXTURES / name)
