@@ -43,6 +43,21 @@ def test_session_cli_passes_authored_element_types(command, monkeypatch, tmp_pat
     assert seen == [frozenset(), frozenset({"bf16", "f8E4M3FN"})]
 
 
+def test_session_cli_cannot_extend_a_quantized_bundle(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from merlin.cli import main
+    from merlin.runtime import native
+
+    tools = SimpleNamespace(profile=None, native=None, compile_env=dict)
+    monkeypatch.setattr(native.Tools, "find", lambda **options: tools)
+    monkeypatch.setattr(native, "select", lambda *args, **options: SimpleNamespace(engine=None))
+    source = FIXTURE.parents[3] / "examples/designs/gemmini/spec"
+    with raises(ValueError, contains="frontend extensions require an as-authored program"):
+        main(["runtime", "run-host", str(FIXTURE), "--design", str(source), "--out", str(tmp_path / "results"),
+              "--element", "bf16"])
+
+
 def test_binding_ordinal_and_feedback(tmp_path):
     bundle = open_bundle(FIXTURE)
     state = np.full((2, 8), 3, dtype=np.float32)
