@@ -127,6 +127,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.convolution.exploration",
     "merlin.compiler.target.systolic.convolution.choices",
     "merlin.compiler.target.systolic.shared_operands.shared_rhs",
+    "merlin.compiler.target.systolic.shared_operands.row_join",
     "merlin.compiler.global_opt.transforms.exploration.branch_policy",
     "merlin.compiler.global_opt.transforms.exploration.pass_orders",
     "merlin.compiler.target.systolic.panels.epochs",
