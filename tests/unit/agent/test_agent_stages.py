@@ -19,6 +19,7 @@ from scripted import EXAMPLE, RIGHT, WRONG, ScriptedRunner, measure_tier, report
 
 from merlin.agent import Architect, ConfigError, load_config, stages
 from merlin.agent.architect import RunError
+from merlin.agent.config import Budget
 from merlin.agent.codex import TurnStatus
 from merlin.agent.nodes.steps.grade import Check, CommandGrader, Verdict
 from merlin.agent.state import RunState
@@ -174,6 +175,13 @@ def test_continuation_pins_the_functional_commit_and_runs_only_performance(tmp_p
     saved = json.loads((run_dir / "stages.json").read_text())
     assert saved["continuation"] and saved["requested_seed"]["ref"] == commit
     assert [stage["name"] for stage in saved["stages"]] == ["performance"]
+
+
+def test_stage_brief_reports_authoring_wall_clock_separately_from_agent_cap():
+    budget = Budget(max_wall_s=14_400)
+    lines = stages._budget_lines(budget, remaining_authoring=600)
+    assert "About 600 seconds remained on the stage authoring wall clock" in lines
+    assert "The agent-active time cap is 14,400 seconds." in lines
 
 
 def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monkeypatch):

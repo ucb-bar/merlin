@@ -54,6 +54,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from time import time
 from typing import TYPE_CHECKING, Any
 
 from merlin.agent import prompts
@@ -266,8 +267,12 @@ def _budget_lines(state: RunState, config: RunConfig, index: int) -> list[str]:
     if b.restore_after:
         lines.append(f"- After {b.restore_after} rounds in a row that do not count, the workspace is put back "
                      "to the incumbent's files.")  # fmt: skip
+    if config.authoring_deadline is not None:
+        seconds = max(0, int(config.authoring_deadline - time()))
+        lines.append(f"- About {seconds:,} seconds remain on the stage authoring wall clock.")
     if b.max_wall_s is not None:
-        lines.append(f"- Time left: {max(0.0, b.max_wall_s - state.active_wall_s) / 60:.0f} minutes of agent time.")
+        seconds = max(0, int(b.max_wall_s - state.active_wall_s))
+        lines.append(f"- About {seconds:,} seconds remain under the agent-active time cap.")
     if b.max_total_tokens is not None:
         lines.append(f"- Tokens left: {max(0, b.max_total_tokens - state.total_tokens):,}.")
     return lines

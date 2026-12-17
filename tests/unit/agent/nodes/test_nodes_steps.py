@@ -1,10 +1,14 @@
 """Steps and loops: what the brief carries, and loops are validated when defined."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from tests.assertions import raises
 
+from merlin.agent.config import Budget
 from merlin.agent.loops import LOOPS, Loop
+from merlin.agent.nodes.steps import brief
 from merlin.agent.nodes.steps.brief import build, take_notice, unused_tools
 from merlin.agent.nodes.steps.decide import Decide
 from merlin.agent.nodes.steps.grade import Check, Grade, Verdict
@@ -22,6 +26,17 @@ def test_brief_includes_reviewer_findings():
     state = RunState("x", rounds=[_record(0, notes={"reviewer": {"verdict": "revise", "findings": ["check ties"]}})])
     text = build(state)
     assert "## Reviewer findings" in text and "- check ties" in text and "public/ties" in text
+
+
+def test_round_brief_reports_live_stage_deadline_and_agent_cap(monkeypatch):
+    config = SimpleNamespace(authoring_deadline=112, budget=Budget(max_wall_s=14_400))
+    state = RunState("x", active_wall_s=45)
+    monkeypatch.setattr(brief, "time", lambda: 100)
+    lines = brief._budget_lines(state, config, 0)
+    assert "- About 12 seconds remain on the stage authoring wall clock." in lines
+    assert "- About 14,355 seconds remain under the agent-active time cap." in lines
+    monkeypatch.setattr(brief, "time", lambda: 114)
+    assert "- About 0 seconds remain on the stage authoring wall clock." in brief._budget_lines(state, config, 0)
 
 
 def test_every_defined_loop_is_valid():

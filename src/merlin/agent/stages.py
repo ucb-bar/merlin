@@ -1436,7 +1436,7 @@ class StageDriver:
             position=position,
             gates=self._gate_lines(stage, st),
             incumbent=self._incumbent_lines(stage, incumbent, level),
-            budget=_budget_lines(budget),
+            budget=_budget_lines(budget, remaining_authoring=self._remaining_authoring()),
         ).rstrip() + "\n"
 
     def _gate_lines(self, stage: Stage, st: dict) -> str:
@@ -1542,12 +1542,15 @@ def _number(value: Any) -> str:
     return f"{value:,}" if isinstance(value, int) and not isinstance(value, bool) else str(value)
 
 
-def _budget_lines(b: Budget) -> str:
+def _budget_lines(b: Budget, *, remaining_authoring: float | None = None) -> str:
     lines = [f"- At most {b.max_rounds} round{'' if b.max_rounds == 1 else 's'}."]
     if b.plateau_rounds:
         lines.append(f"- The run stops after {b.plateau_rounds} rounds in a row without an improvement.")
+    if remaining_authoring is not None:
+        lines.append(f"- About {int(remaining_authoring):,} seconds remained on the stage authoring wall clock "
+                     "when this arm brief was prepared.")
     if b.max_wall_s is not None:
-        lines.append(f"- At most {b.max_wall_s / 60:.0f} minutes of agent time.")
+        lines.append(f"- The agent-active time cap is {b.max_wall_s:,.0f} seconds.")
     if b.max_total_tokens is not None:
         lines.append(f"- At most {b.max_total_tokens:,} tokens.")
     if b.max_cost_usd is not None:
