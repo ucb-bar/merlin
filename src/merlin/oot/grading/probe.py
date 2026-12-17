@@ -62,7 +62,7 @@ from merlin.oot.grading import families
 from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.repository import forms
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.driver import COMPILE_SCHEMA
+from merlin.oot.repository.driver import COMPILE_SCHEMA, CompileSandbox
 from merlin.oot.repository.driver import check_compile_record as _check_record
 from merlin.oot.repository.driver import run_command as _run
 from merlin.oot.repository.manifest import PLACED_INPUTS, Manifest, load
@@ -394,27 +394,15 @@ def _compile(repo: Path, manifest: Manifest, plan, program: Program, timeout_s: 
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> list[str]:
+def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> CompileSandbox:
     """Confine candidate code and allow writes to the specified compile output directories."""
     if shutil.which("codex") is None:
         raise RuntimeError("sandboxed grading needs the codex CLI on PATH")
     paths = [*deny, *(Path(p) for p in os.environ.get("MERLIN_LOOP_DENY", "").split(os.pathsep) if p)]
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     paths += sorted(home.glob("auth.json*")) + [home / n for n in ("sessions", "archived_sessions", "history.jsonl")]
-    access = {p.resolve(): "write" for p in write}
     denied = {p.resolve() for p in paths}
-    access.update((p, "deny") for p in sorted(denied) if not denied.intersection(p.parents))
-    entries = ", ".join(f'{json.dumps(str(p))}="{mode}"' for p, mode in access.items())
-    profile = f'{{extends=":workspace", filesystem={{{entries}}}, network={{enabled=false}}}}'
-    return [
-        "codex",
-        "sandbox",
-        "-c",
-        f"permissions.merlin-grade={profile}",
-        "-c",
-        'default_permissions="merlin-grade"',
-        "--",
-    ]
+    return CompileSandbox(tuple(sorted(path for path in denied if not denied.intersection(path.parents))), write)
 
 
 def _final_digest(out: Path) -> str | None:

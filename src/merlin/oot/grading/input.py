@@ -107,6 +107,8 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         if program.bundle and "context" not in values:
             values["bundle"] = str(program.bundle.path)
     source.write_text(text)
+    if jail is not None:
+        jail = jail.with_scratch(source.parent)
     error = invoke(command, repo, values, timeout_s, jail, env) if env is not None else invoke(
         command, repo, values, timeout_s, jail)
     if plan is not None and not error:

@@ -681,7 +681,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         source, compiled = work / f"{program.name}.mlir", work / "out"
         compiled.mkdir()
         if private:
-            jail = _jail(private, write=(work,))
+            jail = _jail(private)
         error = compile_case(_run, command, repo, plan, program, source, compiled, timeout_s, jail, env)
         if error:
             outcome.detail = f"compile: {error}"

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from xdsl.utils.exceptions import ParseError, VerifyException
@@ -21,6 +22,24 @@ from merlin.oot.repository.manifest import PLACED_INPUTS, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
+
+
+@dataclass(frozen=True)
+class CompileSandbox:
+    denied: tuple[Path, ...]
+    writable: tuple[Path, ...] = ()
+
+    def with_scratch(self, scratch: Path) -> CompileSandbox:
+        """Expose only this case's generated source and outputs inside a masked temp root."""
+        return replace(self, writable=(*self.writable, scratch.resolve()))
+
+    def argv(self) -> list[str]:
+        access = {p.resolve(): "write" for p in self.writable}
+        access.update((path, "deny") for path in self.denied)
+        entries = ", ".join(f'{json.dumps(str(path))}="{mode}"' for path, mode in access.items())
+        profile = f'{{extends=":workspace", filesystem={{{entries}}}, network={{enabled=false}}}}'
+        return ["codex", "sandbox", "-c", f"permissions.merlin-grade={profile}", "-c",
+                'default_permissions="merlin-grade"', "--"]
 
 
 @contextlib.contextmanager
@@ -99,13 +118,15 @@ def _context(argv, repo: Path, values: dict, environment: dict):
 
 
 def run_command(
-    argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float, jail=None, env: dict | None = None
+    argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float,
+    jail: CompileSandbox | None = None, env: dict | None = None
 ) -> str:
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
     try:
         with _compile_env(repo, values, env) as environment, _context(argv, repo, values, environment) as values:
-            command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
+            command = [*(jail.argv() if jail is not None else []),
+                       *(a.format(**values) if "{" in a else a for a in argv)]
             with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, env=environment, start_new_session=True) as proc:
                 try:
