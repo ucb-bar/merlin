@@ -353,6 +353,32 @@ def _tool_inputs(config, experiments) -> list[Check]:
     return checks
 
 
+def _compiler_cmake(deny: tuple[Path, ...]) -> Check:
+    """Resolve the configured MLIR package with the same read rules as the author."""
+    from merlin.common.paths import mlir_dir
+
+    name = "MLIR CMake in the compiler sandbox"
+    directory = mlir_dir()
+    if directory is None:
+        return Check(name, "info", "no MLIR CMake package configured")
+    if shutil.which("codex") is None or shutil.which("cmake") is None:
+        return Check(name, "fail", "requires Codex and CMake")
+    code = """from pathlib import Path
+import subprocess
+import sys
+
+Path('CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.20)\\n'
+                                  'project(merlin_toolchain_check LANGUAGES C CXX)\\n'
+                                  'find_package(MLIR REQUIRED CONFIG)\\n')
+raise SystemExit(subprocess.run(['cmake', '-S', '.', '-B', 'build', f'-DMLIR_DIR={sys.argv[1]}']).returncode)
+"""
+    proc = _in_sandbox(deny, code, str(directory.resolve()))
+    if proc.returncode == 0:
+        return Check(name, "ok", "CMake resolves MLIR using the author sandbox")
+    return Check(name, "fail", f"use a public MLIR install outside the denied roots: {directory.resolve()}"
+                                f"\n{proc.stderr.strip()[-900:]}")
+
+
 def _compiler_imports(profile: str, deny: tuple[Path, ...]) -> Check:
     """Run the actual Python imports the author and the compiled snapshot can access."""
     name = f"{profile} compiler sandbox imports"
@@ -407,7 +433,7 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
 
 
 def _config_checks(config, experiments, parallel: int) -> list[Check]:
-    from merlin.agent.architect import resolve_grant
+    from merlin.agent.architect import hidden_paths, resolve_grant
 
     checks = [Check("config", "ok", f"{config.name}: loop {config.loop}")]
     try:
@@ -421,6 +447,8 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
     pinned = c.model is not None and c.effort is not None
     checks.append(Check("model and effort pinned", "ok" if pinned else "fail", f"model={c.model} effort={c.effort}"))
     checks += [_cli_version(c), _helpers(c), _cpus(c, parallel)]
+    if config.compiler_profile:
+        checks.append(_compiler_cmake(hidden_paths(config)))
     target = config.oot.target if config.oot else config.native_target
     if target and any("cycle-approx" in tier.argv for tier in config.tiers):
         from merlin.oot.engines import ToolsMissing, select

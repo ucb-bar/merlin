@@ -352,6 +352,30 @@ def test_doctor_reports_a_missing_binding_clearly(tmp_path, monkeypatch):
     assert tool_input_problems(config, resolve(1)) == [checks["EL1 tool inputs"].detail]
 
 
+def test_doctor_checks_the_cmake_package_inside_the_author_sandbox(tmp_path, monkeypatch):
+    from merlin.agent import doctor
+    from merlin.common import paths
+
+    hidden = tmp_path / "private"
+    directory = hidden / "lib/cmake/mlir"
+    monkeypatch.setattr(paths, "mlir_dir", lambda: directory)
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/bin/{name}")
+
+    def run(deny, code, *args):
+        assert deny == (hidden,)
+        assert args == (str(directory),)
+        assert "find_package(MLIR REQUIRED CONFIG)" in code
+        return subprocess.CompletedProcess([], 1, "", "Could not find MLIRConfig.cmake")
+
+    monkeypatch.setattr(doctor, "_in_sandbox", run)
+    refused = doctor._compiler_cmake((hidden,))
+    assert refused.status == "fail" and str(directory) in refused.detail
+    assert "Could not find MLIRConfig.cmake" in refused.detail
+
+    monkeypatch.setattr(doctor, "_in_sandbox", lambda *_: subprocess.CompletedProcess([], 0, "", ""))
+    assert doctor._compiler_cmake((hidden,)).status == "ok"
+
+
 def test_doctor_probes_call_the_real_broker(tmp_path, facts):
     from merlin.agent import doctor
 
