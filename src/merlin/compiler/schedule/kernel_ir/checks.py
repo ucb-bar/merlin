@@ -582,6 +582,7 @@ def _wrong_kind_of_wait(calls, machine) -> tuple[list[str], tuple[str, ...]]:
         )
     producers = {}
     problems = []
+    scoped_producers = {name for sync in syncs.values() for name in sync.producers or ()}
     for call in calls:
         declared = syncs.get(call.instr)
         if call.awaits and call.instr in unresolved:
@@ -598,6 +599,10 @@ def _wrong_kind_of_wait(calls, machine) -> tuple[list[str], tuple[str, ...]]:
                             or dict(producer.args).get(declared.scope) != channel):
                         problems.append(f"{call.instr}: {token!r} does not name a producer on the same "
                                         f"qualified {declared.scope}")
+        elif declared is None:
+            scoped = [token for token in call.awaits if token in producers and producers[token].instr in scoped_producers]
+            if scoped:
+                problems.append(f"{call.instr}: {scoped} requires a qualified command completion")
         if call.produces is not None:
             producers[call.produces] = call
     return problems, ()

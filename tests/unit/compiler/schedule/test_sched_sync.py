@@ -319,5 +319,6 @@ def test_command_effect_wait_checks_channel_and_issuing_instruction():
     assert not _wrong_kind_of_wait([issued, call("wait", channel=2, awaits=("ready",))], machine)[0]
     assert _wrong_kind_of_wait([issued, call("wait", channel=3, awaits=("ready",))], machine)[0]
     assert _wrong_kind_of_wait([issued, call("delay", channel=2, awaits=("ready",))], machine)[0]
+    assert _wrong_kind_of_wait([issued, call("read", awaits=("ready",))], machine)[0]
     other = call("compute", channel=2, produces="ready")
     assert _wrong_kind_of_wait([other, call("wait", channel=2, awaits=("ready",))], machine)[0]
