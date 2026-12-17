@@ -87,6 +87,14 @@ def _witness_window(options, tile):
     return options | {"input": [1, channels, height, width], "weight": [filters, channels, kh, kw]}
 
 
+def _shared_witness_shapes(tile, capacity):
+    """Probe multi-tile K and accumulator reuse with shapes distinct from grading anchors."""
+    m, k, n = tile
+    yield "reduction_tail", (m, 2 * k + 1, n), 2, 1
+    if capacity > 2 and m > 1:
+        yield "capacity_tail", (m - 1, k, n), capacity + 2, 2
+
+
 def emit_performance(design, report, destination, *, development=False):
     import numpy as np
     import torch
@@ -162,13 +170,19 @@ def emit_performance(design, report, destination, *, development=False):
         storage = spec["result_storage"]
         capacity = design.memory(storage)["bytes"] // design.tile_storage(mapping)["bytes"][storage]
         tile_m, tile_n, tile_k = spec["tile"]
-        if not development and capacity > 2 and (m, n, k) == (tile_m, tile_n, tile_k):
-            # Cross capacity with a tail that can still share one weight load.
-            count = capacity + 2
-            case = f"shared_{mapping}_{shape}_capacity_tail"
-            capture("shared-projection", case, model,
-                    [(k, n), *([(m, k)] * count)], bounds[mapping])
-            minimum_groups[case] = 2
+        if (m, n, k) == (tile_m, tile_n, tile_k):
+            if development:
+                shapes = _shared_witness_shapes((tile_m, tile_k, tile_n), capacity)
+            else:
+                # Cross capacity with a tail that can still share one weight load.
+                shapes = [("capacity_tail", (m, k, n), capacity + 2, 2)] if capacity > 2 else []
+            for label, (rows, reduction, columns), count, groups in shapes:
+                if not bounded_signed_dot(design, mapping, reduction):
+                    continue
+                case = f"shared_{mapping}_{rows}x{reduction}x{columns}_{label}"
+                capture("shared-projection", case, model,
+                        [(reduction, columns), *([(rows, reduction)] * count)], bounds[mapping])
+                minimum_groups[case] = groups
     for mapping, operand_bounds in bounds.items():
         for options in _convolutions(design, report, mapping):
             if development:

@@ -951,7 +951,8 @@ class StageDriver:
                     if "--family" in argv:
                         family = argv[argv.index("--family") + 1]
                         requirement = argv[argv.index("--require-dispatch") + 1] if "--require-dispatch" in argv else None
-                        timing.update({case: {"family": family, "require_dispatch": requirement}
+                        timing.update({case: {"family": family, "require_dispatch": requirement,
+                                              "require_weight_reuse": "--require-weight-reuse" in argv}
                                        for case in record["families"][family]})
             if cases or timing:
                 path = config.run_dir / "development-assignment.json"

@@ -123,6 +123,8 @@ class Broker:
             out[p.name] = str(path)
         # Injected after the checks: the broker reads bound inputs although the agent cannot.
         out.update({name: str(path) for name, path in bound.items()})
+        if action.workspace_repo and not out.get("repo"):
+            out["repo"] = str(self.workspace)
         return out
 
     def _redacted(self, text: str, bound: Mapping[str, Path]) -> str:

@@ -262,16 +262,20 @@ def _replay(args):
     except (OSError, ValueError, RuntimeError, KeyError):
         print("Development replay could not start. Check the compiler manifest or ask the study operator to check its inputs.")
         return 2
-    metrics = result["metrics"]
+    metrics = result.get("metrics") or {}
+    profile = metrics.get("profile_by_program", {}).get(args.case) or {}
     print(json.dumps({
         "case": args.case, "passed": result["passed"],
         "checks": [{"name": check["name"], "passed": check["passed"],
                     **({"detail": check["detail"].replace(tmp, "<build>")[-1200:]}
                        if timing is not None or check["detail"].startswith("before timing:") else {})}
                    for check in result["checks"]],
-        "engine": metrics["engine"], "engine_build": metrics["engine_build"],
-        "estimated_cycles": metrics["cycles_by_program"].get(args.case),
-        "resources": (metrics.get("profile_by_program", {}).get(args.case) or {}).get("busy_cycles"),
-        "command_evidence": (metrics.get("profile_by_program", {}).get(args.case) or {}).get("dispatch_commands"),
+        "engine": metrics.get("engine"), "engine_build": metrics.get("engine_build"),
+        "estimated_cycles": metrics.get("cycles_by_program", {}).get(args.case),
+        "resources": profile.get("busy_cycles"),
+        "guest_instructions": profile.get("instructions"),
+        "target_commands": profile.get("target_commands"),
+        "command_evidence": profile.get("dispatch_commands"),
+        "weight_trace": profile.get("command_trace"),
     }))
     return 0 if result["passed"] else 1

@@ -371,8 +371,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     ):
         raise ValueError("a qualified baseline is a standalone fully timed performance reference")
     if require_weight_reuse and (not performance or family != "shared-projection" or target != "gemmini"
-                                 or baseline is None and baseline_receipt is None and not qualify_baseline):
-        raise ValueError("weight-reuse evidence requires the paired Gemmini shared-projection performance family")
+                                 or baseline is None and baseline_receipt is None and not (qualify_baseline or witness)):
+        raise ValueError("weight-reuse evidence requires a paired Gemmini shared-projection panel or a public witness")
     if baseline_timing_domain and not performance:
         raise ValueError("baseline timing domain requires a paired performance family")
     if performance and primary.engine.driver != "annotated-spike":
@@ -668,6 +668,13 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             return verdict
     verdict = run.verdict(candidate, reference, gate=performance,
                           require_full_timing=(performance or qualified) and not baseline_timing_domain)
+    if require_weight_reuse and witness:
+        row, = candidate.results
+        loads = row.profile.get("command_trace", {}).get("weight_loads")
+        if row.passed and (type(loads) is not int or loads <= 0):
+            verdict["passed"] = False
+            error = row.profile.get("command_trace_error") or "no loads from the shared weight buffer were observed"
+            verdict["checks"].append({"name": "weight-command-evidence", "passed": False, "detail": error})
     if fixed is not None:
         verdict["metrics"]["qualified_baseline_sha256"] = sha256_file(baseline_receipt)
     excluded = []

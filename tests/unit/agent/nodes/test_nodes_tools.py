@@ -96,6 +96,27 @@ def test_broker_refuses_hidden_inputs_outside_outputs_and_ungranted_actions(tmp_
     assert [e["refused"] for e in log] == [True, True, True]
 
 
+def test_development_replay_defaults_to_workspace_and_reports_manifest_refusal(tmp_path):
+    import hashlib
+
+    workspace = tmp_path / "author"
+    workspace.mkdir()
+    panel = tmp_path / "panel.json"
+    panel.write_text(json.dumps({"target": "gemmini"}))
+    assignment = tmp_path / "assignment.json"
+    assignment.write_text(json.dumps({"panel_sha256": hashlib.sha256(panel.read_bytes()).hexdigest(),
+                                      "cases": ["public_case"]}))
+    broker = Broker([TOOLS["development"]], workspace, [], tmp_path / "broker.jsonl",
+                    bindings={"development": {"panel": panel, "bundle": tmp_path, "assignment": assignment}})
+    response, error = broker.call("development_replay", {"case": "public_case"})
+    result = json.loads(response)
+    (call,) = map(json.loads, (tmp_path / "broker.jsonl").read_text().splitlines())
+    assert call["argv"][1] == str(workspace)
+    assert error and not result["passed"]
+    assert result["checks"] == [{"name": "manifest", "passed": False}]
+    assert result["estimated_cycles"] is None
+
+
 def test_broker_speaks_mcp(tmp_path):
     broker = _broker(tmp_path, "design")
     requests = [

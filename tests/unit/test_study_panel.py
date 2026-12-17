@@ -5,6 +5,7 @@ from merlin.testgen.workload.study_geometry import attention_candidates, landmar
 from merlin.testgen.workload.study_operators import attention_products, compact_geometry, convolution_options
 from merlin.testgen.workload.study_panel import _cover, _shapes
 from merlin.testgen.workload.study_precision import choose_schedules
+from merlin.testgen.workload.study_timing import _shared_witness_shapes
 
 
 def test_boundary_candidates_use_padded_extents_and_buffer_occupancy():
@@ -18,6 +19,14 @@ def test_boundary_candidates_use_padded_extents_and_buffer_occupancy():
     # A smaller memory changes the roster without a target-specific threshold.
     smaller = {label: shape for shape, label in _shapes((16, 64, 32), (16, 16, 16), 4096, 1024)}
     assert smaller["operand:1:k:at"] == shapes["operand:2:k:at"]
+
+
+def test_shared_witnesses_vary_reduction_depth_and_output_capacity_separately():
+    assert list(_shared_witness_shapes((16, 16, 16), 64)) == [
+        ("reduction_tail", (16, 33, 16), 2, 1),
+        ("capacity_tail", (15, 16, 16), 66, 2),
+    ]
+    assert list(_shared_witness_shapes((2, 4, 8), 2)) == [("reduction_tail", (2, 9, 8), 2, 1)]
 
 
 def test_panel_reports_uncovered_obligations_and_removes_redundant_choices():
