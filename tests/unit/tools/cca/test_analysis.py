@@ -450,7 +450,14 @@ def test_cross_target_relation_produces_only_a_hypothesis(tmp_path):
     hint, = result["compiler_hints"]
     assert hint["status"] == "cross_target_hypothesis"
     assert hint["candidate_witness"]["loads"] == [0, 3]
+    assert hint["candidate_witness"]["dataflow"]["reads"] == [
+        {"producer": 0, "consumer": 1}, {"producer": 3, "consumer": 4},
+    ]
     assert hint["expert_witness"]["consumers"] == [1, 2]
+    assert hint["expert_witness"]["dataflow"] == {
+        "source_intervals": (("weight", 0, 16),), "copies": [0], "visibility": [],
+        "reads": [{"producer": 0, "consumer": 1}, {"producer": 0, "consumer": 2}],
+    }
     assert not result["opportunities"]
     candidate["events"][2]["effects"]["local_writes"] = [{"memory": "banked", "rows": [16, 20]}]
     (left / "lifted.json").write_text(json.dumps(candidate))

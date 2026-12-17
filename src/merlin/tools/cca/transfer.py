@@ -47,8 +47,20 @@ def _witness(report, kind, *, positive=False):
             "kind": kind, "loads": row["loads"], "consumers": consumers,
             "ranges": ranges, "command_evidence": row["evidence"],
             "completion_events": row.get("completion_events", []),
+            "dataflow": _dataflow(row, ranges),
         }
     return None
+
+
+def _dataflow(row, ranges):
+    """Encode directional edges and erasure of target addresses in the witness."""
+    loads = row["loads"]
+    consumers = row.get("consumers_by_load", [row["consumers"]] if len(loads) == 1 else [])
+    depends = [{"producer": load, "consumer": use}
+               for load, uses in zip(loads, consumers) for use in sorted(set(uses))]
+    completion = [{"producer": load, "completion": wait}
+                  for load, wait in zip(loads, row.get("completion_events", ())) if wait is not None]
+    return {"source_intervals": ranges, "copies": loads, "visibility": completion, "reads": depends}
 
 
 def hypotheses(candidate, expert):

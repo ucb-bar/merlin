@@ -150,6 +150,7 @@ def _observation(kind, copies, buffers):
     return {"kind": kind, "loads": [copy.event for copy in copies],
             "consumer_count": len({event for copy in copies for event in copy.consumers}),
             "consumers": [event for copy in copies for event in copy.consumers],
+            "consumers_by_load": [copy.consumers for copy in copies],
             "completion_events": [copy.completion for copy in copies],
             "local": first.regions, "host_ranges": first.host_ranges,
             "logical_ranges": _named_ranges(first.host_ranges, buffers), "configuration": first.configuration,
@@ -192,6 +193,7 @@ def _grouped_copy_sections(copy, buffers):
             "local": regions, "host_ranges": ranges, "logical_ranges": _named_ranges(ranges, buffers),
             "host_views": (view | {"address": address, "row_bytes": length, "bytes": length * view["rows"]},),
             "requested_bytes": _sum_lengths(ranges), "consumer_count": len(events), "consumers": events,
+            "consumers_by_load": [events],
             "block_consumption": consumption,
         }
 
@@ -373,6 +375,7 @@ def analyze(lifted):
             observations.append(_observation("adjacent_transfers", [a, b], buffers) | {
                 "host_ranges": ranges, "logical_ranges": _named_ranges(ranges, buffers),
                 "local": a.regions + b.regions, "host_views": a.host_views + b.host_views,
+                "consumers_by_load": [[entry["event"] for entry in block] for block in (left, right)],
                 "block_consumption": [left, right], "status": "opportunity",
                 "requires": ["one supported grouped request covers the same local destinations and host byte ranges",
                              "compatible alignment and transfer limits", "legal issue and completion order"],
