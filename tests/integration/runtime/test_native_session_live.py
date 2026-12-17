@@ -17,18 +17,19 @@ from merlin.verification.numerical import load_program
 from merlin.verification.reference import evaluate
 
 
-@pytest.mark.parametrize("mode", ["host", "oot", "compiled"])
+@pytest.mark.parametrize("mode", ["host", "oot", "compiled", "rotated"])
 @pytest.mark.parametrize("sequenced", [False, True])
 def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     repository = os.environ.get("MERLIN_RUNTIME_SESSION_OOT")
     if mode == "oot" and not repository:
         pytest.skip("set MERLIN_RUNTIME_SESSION_OOT to a compatible compiler")
-    if mode in ("host", "compiled") and os.environ.get("MERLIN_RUNTIME_TEST_HOST") != "1":
+    if mode != "oot" and os.environ.get("MERLIN_RUNTIME_TEST_HOST") != "1":
         pytest.skip("set MERLIN_RUNTIME_TEST_HOST=1 when upstream MLIR, Spike and the RV64 toolchain are available")
     bundle = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "session-int8"
     output = tmp_path / "session"
     seed = np.full((2, 8), 1.75, dtype=np.float32)
-    options = {"repeats": {"step": 2}, "inputs": {("step", 1): seed},
+    step_count = 3 if mode == "rotated" and sequenced else 2
+    options = {"repeats": {"step": step_count}, "inputs": {("step", 1): seed},
                "engine": os.environ.get("MERLIN_RUNTIME_ENGINE", "spike")}
     encode, step, head = prepare(open_bundle(bundle))
     context, = evaluate(encode.module, load_program(bundle, "encode", io_only=True).arguments)
@@ -45,7 +46,7 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     if mode == "host":
         design = bundle.parents[3] / "examples/designs/gemmini/spec"
         (got,) = run_host_session(bundle, output, design=design, **options)
-    elif mode == "compiled":
+    elif mode in ("compiled", "rotated"):
         tools = Tools.find()
         phases = []
         for program in (encode, step, head):
@@ -59,8 +60,9 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
         # Exercises raw object inputs and a live recurrent call inside the far layout.
         linked = link_compiled_session(bundle, phases, output, tools=tools, repeats=options["repeats"],
                                        inputs=options["inputs"], input_sequences=options.get("input_sequences"),
-                                       argument_layout="far" if sequenced else "near")
+                                       argument_layout="far" if sequenced else "near", rotate_feedback=mode == "rotated")
         assert linked.harness.far_arguments == sequenced
+        assert len(linked.harness.feedback_rotations) == int(mode == "rotated")
         design = bundle.parents[3] / "examples/designs/gemmini"
         choice = select("gemmini", engine=options["engine"], tools=tools, design=design)
         outcome = Outcome("session", "session", {}, False)
@@ -73,12 +75,12 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
         (got,) = run_oot_session(repository, bundle, output, **options)
     args = load_program(bundle, "step", io_only=True).arguments
     args[-2:] = [context, seed]
-    for _ in range(2):
+    for _ in range(step_count):
         want, = evaluate(step.module, args)
         args[-1] = want
     want, = evaluate(head.module, [want])
     np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6)
-    if mode == "compiled":
+    if mode in ("compiled", "rotated"):
         assert (output / "phase-0/phase.o").is_file()
         return
     np.testing.assert_array_equal(np.load(output / "outputs.npz")["result0"], got)

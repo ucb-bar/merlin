@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -41,6 +42,7 @@ class SessionHarness:
     arguments: Path
     far_arguments: bool
     input_sequences: tuple[dict, ...] = ()
+    feedback_rotations: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,7 @@ def rename_phase(obj, directory, entry, objcopy, *, env=None):
 
 def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[CompiledPhase], out: str | Path, *,
                           tools: Tools, repeats=None, inputs=None, input_sequences=None, storage_type=None,
-                          argument_layout="auto", link_inputs=None, host=False) -> LinkedSession:
+                          argument_layout="auto", link_inputs=None, host=False, rotate_feedback=False) -> LinkedSession:
     """Link already-compiled phases in bundle order, validating their declared tensor ABI.
 
     Phase objects or assembly must implement the supplied bare-pointer `forward`.
@@ -110,7 +112,8 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
         harness = write_harness(out, bundle, repeats or {}, inputs or {},
                                 [(phase.parameters, phase.layouts) for phase in phases],
                                 cycle_reader=profile.cycle_reader, storage_type=storage_type,
-                                argument_layout=argument_layout, input_sequences=input_sequences)
+                                argument_layout=argument_layout, input_sequences=input_sequences,
+                                rotate_feedback=rotate_feedback)
         env = tools.child_env()
         linked = []
         for index, (obj, directory) in enumerate(zip(objects, phase_dirs, strict=True)):
@@ -142,6 +145,36 @@ def session_bindings(bundle):
 
 def _tensor_bytes(ref):
     return prod(ref.shape) * np.dtype(storage_dtype(ref.dtype)).itemsize
+
+
+def _feedback_rotations(bundle, repeats, phases, recurrent):
+    """Admit only one-to-one feedback edges with the same dense native representation."""
+    consumers = Counter(recurrent.values())
+    rotations = {}
+    for program, (params, layouts) in zip(bundle.programs, phases, strict=True):
+        if repeats.get(program.name, 1) < 2 or len(params) != len(program.arguments) + len(program.results):
+            continue
+        inputs = [(index, argument) for index, argument in enumerate(program.arguments) if argument.kind == "input"]
+        for port, (index, argument) in enumerate(inputs):
+            sink = program.name, port
+            source = recurrent.get(sink)
+            if source is None or consumers[source] != 1 or index in layouts:
+                continue
+            result = source[1]
+            if source[0] != program.name or not 0 <= result < len(program.results):
+                raise ValueError(f"{program.name}: feedback must name a result of the same phase")
+            target, origin = params[index], params[len(program.arguments) + result]
+            stored = program.results[result].tensor
+            if (target.output or not origin.output
+                    or (stored.dtype, stored.shape) != (argument.tensor.dtype, argument.tensor.shape)
+                    or (target.element, target.shape) != (origin.element, origin.shape) or not _tensor_bytes(stored)):
+                continue
+            rotations[sink] = source
+    return rotations
+
+
+def _aligned_tensor_bytes(size):
+    return (max(1, size) + _TENSOR_ALIGNMENT - 1) // _TENSOR_ALIGNMENT * _TENSOR_ALIGNMENT
 
 
 def _argument(program, arg, supplied, files):
@@ -195,7 +228,7 @@ def _assembly(binary, arguments, far):
 
 
 def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None,
-                  argument_layout="near", input_sequences=None) -> SessionHarness:
+                  argument_layout="near", input_sequences=None, rotate_feedback=False) -> SessionHarness:
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
         type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
@@ -211,16 +244,23 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                 or np.dtype(storage_dtype(authored)).itemsize == np.dtype(storage_dtype(stored)).itemsize))
 
     initial, recurrent = session_bindings(bundle)
+    rotations = _feedback_rotations(bundle, repeats, phases, recurrent) if rotate_feedback else {}
+    rotated_results = set(rotations.values())
     pending = dict(inputs)
     sequences = dict(input_sequences or {})
     if sequences.keys() & pending.keys():
         raise ValueError("a session input cannot have both a constant override and an invocation sequence")
     phase_indexes = {p.name: i for i, p in enumerate(bundle.programs)}
+
     def output(phase, idx):
         return f"out_{phase_indexes[phase]}_{idx}"
 
+    def final_output(phase, idx):
+        symbol = output(phase, idx)
+        return f"{symbol}[{(repeats[phase] - 1) % 2}]" if (phase, idx) in rotated_results else symbol
+
     declarations, calls, embedded = [], [], []
-    sequence_records = []
+    sequence_records, rotation_records = [], []
     weights = {}
     mutable_bytes = 0
     binary = out / "arguments.bin"
@@ -259,7 +299,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                         if sequence.shape[1:] != param.shape:
                             raise ValueError(f"{p.name} argument {j}: invalid physical input sequence layout")
                     size = _tensor_bytes(arg.tensor)
-                    stride = (max(1, size) + _TENSOR_ALIGNMENT - 1) // _TENSOR_ALIGNMENT * _TENSOR_ALIGNMENT
+                    stride = _aligned_tensor_bytes(size)
                     aligned = np.zeros((count, stride), dtype=np.uint8)
                     aligned[:, :size] = np.ascontiguousarray(sequence).view(np.uint8).reshape(count, size)
                     base = _embed_argument(stream, embedded, weights, f"in_{i}_{j}", aligned, reusable=False)
@@ -267,7 +307,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                 elif source is not None:
                     if j in layouts:
                         raise ValueError(f"{p.name} argument {j}: a live result cannot use a file layout adapter")
-                    first_value = output(*source)
+                    first_value = final_output(*source)
                 else:
                     value = _argument(p, arg, pending.pop(key, None) if arg.kind == "input" else None, files)
                     if j in layouts:
@@ -280,13 +320,19 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                 if next_source is not None and count > 1:
                     if j in layouts:
                         raise ValueError(f"{p.name} argument {j}: recurrent state cannot use a file layout adapter")
-                    state = f"state_{i}_{j}"
                     size = _tensor_bytes(arg.tensor)
-                    mutable_bytes += max(size, 1) + _TENSOR_ALIGNMENT - 1
-                    declarations.append(f"static unsigned char {state}[{max(size, 1)}] "
-                                        f"__attribute__((aligned({_TENSOR_ALIGNMENT})));")
-                    arguments.append(f"(t ? {state} : {first_value})")
-                    feedback.append(f"    memcpy({state}, {output(*next_source)}, {size});")
+                    if key in rotations:
+                        arguments.append(f"(t ? {output(*next_source)}[(t - 1) & 1] : {first_value})")
+                        rotation_records.append({"phase": p.name, "input": key[1], "result": next_source[1],
+                                                 "storage": "two_disjoint_buffers", "bytes_per_copy": size,
+                                                 "eliminated_copies": count})
+                    else:
+                        state = f"state_{i}_{j}"
+                        mutable_bytes += max(size, 1) + _TENSOR_ALIGNMENT - 1
+                        declarations.append(f"static unsigned char {state}[{max(size, 1)}] "
+                                            f"__attribute__((aligned({_TENSOR_ALIGNMENT})));")
+                        arguments.append(f"(t ? {state} : {first_value})")
+                        feedback.append(f"    memcpy({state}, {output(*next_source)}, {size});")
                 else:
                     arguments.append(first_value)
             for j, (res, param) in enumerate(zip(p.results, params[len(p.arguments):], strict=True)):
@@ -294,6 +340,13 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")
                 symbol = output(p.name, j)
                 size = max(_tensor_bytes(res.tensor), 1)
+                if (p.name, j) in rotated_results:
+                    stride = _aligned_tensor_bytes(size)
+                    mutable_bytes += 2 * stride + _TENSOR_ALIGNMENT - 1
+                    declarations.append(f"static unsigned char {symbol}[2][{stride}] "
+                                        f"__attribute__((aligned({_TENSOR_ALIGNMENT})));")
+                    arguments.append(f"{symbol}[t & 1]")
+                    continue
                 mutable_bytes += size + _TENSOR_ALIGNMENT - 1
                 declarations.append(
                     f"static unsigned char {symbol}[{size}] __attribute__((aligned({_TENSOR_ALIGNMENT})));"
@@ -316,7 +369,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
     last = bundle.programs[-1]
     results = []
     for n, result in enumerate(last.results):
-        results.append(f"  emit({n}, {output(last.name, n)}, {_tensor_bytes(result.tensor)});")
+        results.append(f"  emit({n}, {final_output(last.name, n)}, {_tensor_bytes(result.tensor)});")
     # Use fixed-size rows so a UART, emulator or remote console need not support unbounded lines.
     code = r"""
 #include <stddef.h>
@@ -352,7 +405,7 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
     harness, arguments = out / "session.c", out / "arguments.S"
     harness.write_text(code)
     arguments.write_text(_assembly(binary, embedded, far))
-    return SessionHarness(harness, arguments, far, tuple(sequence_records))
+    return SessionHarness(harness, arguments, far, tuple(sequence_records), tuple(rotation_records))
 
 
 def read_outputs(log: Path, program):

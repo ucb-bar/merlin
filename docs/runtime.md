@@ -56,6 +56,13 @@ A bundle can initialize recurrent state from an earlier phase with a `bindings` 
 
 For teacher forcing, pass `input_sequences={('decode', 0): tokens}` to `run_host_session` or `run_oot_session`. The leading dimension of `tokens` must match the declared decode repeat count. Each invocation reads its own input tensor, while the cache and position follow their feedback edges. The session receipt records the sequence digest. External inputs with no sequence keep their initial value across repeats.
 
+Use `--rotate-feedback` or `rotate_feedback=True` to alternate two separate,
+aligned buffers for a recurrent result and its matching input. The first
+invocation still reads the existing initial value. Later consumers and final
+readback use the buffer holding the last result. Shared feedback results keep
+separate copy buffers for each recurrent input. The receipt records the
+selected phase ports and eliminated copies. Copying remains the default.
+
 For phases compiled separately, pass ordered `CompiledPhase` entries to
 `merlin.runtime.native_session.link_compiled_session`. Each entry names a phase
 from the bundle and supplies its bare-pointer `forward` object or assembly, ABI

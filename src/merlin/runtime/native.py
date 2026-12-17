@@ -99,16 +99,16 @@ def _session_timing(out, outcome, elf_sha256):
 
 
 def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600,
-                     argument_layout="auto", input_sequences=None):
+                     argument_layout="auto", input_sequences=None, rotate_feedback=False):
     """Link a captured CPU session without an accelerator compiler."""
     return run_oot_session(None, bundle, out, design=design, repeats=repeats, inputs=inputs,
                            engine=engine, fidelity=fidelity, timeout_s=timeout_s, argument_layout=argument_layout,
-                           input_sequences=input_sequences)
+                           input_sequences=input_sequences, rotate_feedback=rotate_feedback)
 
 
 def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None, engine=None, fidelity=None,
                     timeout_s=600.0, authored_elements=frozenset(), dialects=(), storage_type=None,
-                    argument_layout="auto", input_sequences=None):
+                    argument_layout="auto", input_sequences=None, rotate_feedback=False):
     """Compile, link and run one session on its declared engine; return the last phase's output arrays.
 
     `inputs[(phase_name, input_ordinal)]` supplies new external inputs, including initial recurrent
@@ -118,6 +118,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     directory must be fresh and retains the IR, compile records, ELF, engine output and result NPZ.
     `authored_elements`, `dialects` and `storage_type` carry the provider's authored IR contract.
     The built-in RV64 runtime can place large immutable arguments outside the code's direct address range.
+    Set `rotate_feedback` to alternate disjoint buffers when recurrent input and output ports permit it.
     """
     repo = Path(repo).resolve() if repo is not None else None
     out = Path(out).resolve()
@@ -244,7 +245,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         session = link_compiled_session(admitted, phases, out, tools=tools, repeats=repeats, inputs=inputs,
                                         input_sequences=input_sequences, storage_type=storage_type,
                                         argument_layout=argument_layout, link_inputs=link_inputs,
-                                        host=host and not use_merlin_runtime)
+                                        host=host and not use_merlin_runtime, rotate_feedback=rotate_feedback)
     elf, harness = session.elf, session.harness
     outcome = Outcome("session", "session", {}, False)
     with runner.hold(label="execute OOT graph"):
@@ -262,5 +263,6 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         "phases": placements, "timing": timing,
         "bindings": admitted.bindings, "feedback_bindings": admitted.feedback_bindings, "outputs": "outputs.npz",
         "input_sequences": harness.input_sequences,
+        **({"feedback_rotations": harness.feedback_rotations} if rotate_feedback else {}),
     }, indent=2) + "\n")
     return arrays

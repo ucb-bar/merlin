@@ -15,7 +15,8 @@ def _run(args):
             raise ValueError(f"expected one PHASE=COUNT per phase, got {item!r}")
         repeats[name] = int(count)
     options = {"repeats": repeats, "design": args.design, "engine": args.engine,
-               "fidelity": args.fidelity, "timeout_s": args.timeout, "argument_layout": args.argument_layout}
+               "fidelity": args.fidelity, "timeout_s": args.timeout, "argument_layout": args.argument_layout,
+               "rotate_feedback": args.rotate_feedback}
     if hasattr(args, "repo"):
         run_oot_session(args.repo, args.bundle, args.out, **options)
     else:
@@ -80,6 +81,8 @@ def _session_options(parser, *, design_required):
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--argument-layout", choices=("auto", "near", "far"), default="auto",
                         help="use the built-in RV64 near or far argument layout (auto selects for large images)")
+    parser.add_argument("--rotate-feedback", action="store_true",
+                        help="alternate disjoint buffers for eligible recurrent state")
     parser.set_defaults(func=_run)
 
 

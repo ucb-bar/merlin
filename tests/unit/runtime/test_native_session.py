@@ -37,6 +37,50 @@ def test_binding_ordinal_and_feedback(tmp_path):
     assert (tmp_path / "arguments.bin").read_bytes().endswith(state.tobytes())
 
 
+def test_rotation_keeps_initial_producers_live_and_uses_the_final_buffer(tmp_path):
+    bundle = open_bundle(FIXTURE)
+    original, recurrent, observer = bundle.programs
+    # Both step inputs start from encode. Only input 1 follows the state
+    # produced by step. Head also reads the original and the final state.
+    initial, final = [edge for edge in bundle.bindings if edge["from"]["program"] != edge["to"]["program"]]
+    state = next(edge for edge in bundle.bindings if edge["from"]["program"] == edge["to"]["program"])
+    earlier = {"from": initial["from"], "to": {"program": recurrent.name, "input": 1}}
+    observer = replace(observer, arguments=(observer.arguments[0], replace(observer.arguments[0], index=1)))
+    co_consumer = {"from": initial["from"], "to": {"program": observer.name, "input": 1}}
+    changed = replace(bundle, programs=(original, recurrent, observer),
+                      manifest=bundle.manifest | {"bindings": [initial, final, earlier, co_consumer],
+                                                  "feedback_bindings": [state]})
+    phases = _phases(bundle)
+    param, result = phases[-1][0]
+    phases[-1] = [param, param, result], {}
+    harness = write_harness(tmp_path, changed, {recurrent.name: 2}, {}, phases, rotate_feedback=True)
+    source = harness.source.read_text()
+    assert "merlin_phase_1(in_1_0, in_1_1, in_1_2, out_0_0, (t ? out_1_0[(t - 1) & 1] : out_0_0), out_1_0[t & 1])" in source
+    assert "merlin_phase_2(out_1_0[1], out_0_0, out_2_0)" in source
+    assert "memcpy(" not in source
+    assert harness.feedback_rotations == ({"phase": "step", "input": 1, "result": 0,
+                                           "storage": "two_disjoint_buffers",
+                                           "bytes_per_copy": 64, "eliminated_copies": 2},)
+
+    # Returning the recurrent result itself uses the final parity as well.
+    tail = replace(changed, programs=(original, recurrent),
+                   manifest=changed.manifest | {"bindings": [initial, earlier]})
+    harness = write_harness(tmp_path, tail, {recurrent.name: 3}, {}, phases[:2], rotate_feedback=True)
+    assert "emit(0, out_1_0[0], 64);" in harness.source.read_text()
+
+
+def test_rotation_preserves_distinct_copy_buffers_for_feedback_fanout(tmp_path):
+    bundle = open_bundle(FIXTURE)
+    state = next(edge for edge in bundle.bindings if edge["from"]["program"] == edge["to"]["program"])
+    fanout = {"from": state["from"], "to": {"program": "step", "input": 0}}
+    bundle = replace(bundle, manifest=bundle.manifest | {"feedback_bindings": [fanout]})
+    harness = write_harness(tmp_path, bundle, {"step": 2}, {}, _phases(bundle), rotate_feedback=True)
+    assert not harness.feedback_rotations
+    text = harness.source.read_text()
+    assert "memcpy(state_1_3, out_1_0, 64)" in text
+    assert "memcpy(state_1_4, out_1_0, 64)" in text
+
+
 def test_compiled_session_refuses_reordered_phases_and_wrong_abi(tmp_path):
     from types import SimpleNamespace
     from merlin.runtime.host_phase import HostProfile
