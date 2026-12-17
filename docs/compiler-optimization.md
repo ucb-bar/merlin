@@ -108,8 +108,11 @@ An optional conditional chooses between the full update and the same
 unchanged carry. The schedule records the owned port and keeps the original
 SSA order. Other tensor recurrences, live loop-local allocations, and nested
 loops stay on the host. The maintained Gemmini mixed compiler qualifies the
-native form. Grouping, automatic timing search and tile residency use the
-unconditional schedule.
+native form. The maintained generated Gemmini raw DIM16 provider can also
+project each verified site into a separate tile function and lower it through
+ISA and LLVM. It returns the standard host graph and distinct device symbols
+via the OOT compiler contract. Grouping, automatic timing search and tile
+residency use the unconditional schedule.
 
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 

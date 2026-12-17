@@ -127,7 +127,7 @@ def _symbol_references(attribute):
 
 
 def dispatches(module):
-    """Resolve unique placed calls in the entry and its structured conditionals."""
+    """Resolve unique placed calls in the entry and its checked SCF scopes."""
     entry = ir.entry_function(module)
     if len(entry.body.blocks) != 1:
         raise InterfaceError("placed MLIR requires a single entry block")
@@ -150,7 +150,7 @@ def dispatches(module):
                 calls.append(Dispatch(op, definitions[name]))
                 bound.add(name)
     if bound != definitions.keys():
-        raise InterfaceError("placed computations must have a call in the entry or an scf.if branch")
+        raise InterfaceError("placed computations must have a call in the entry or a checked SCF scope")
     return calls
 
 

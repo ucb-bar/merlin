@@ -65,9 +65,9 @@ def verify(design, protocol, row, contract, arguments, events):
     if any(lo <= 0 or hi <= lo for lo, hi in ranges):
         raise ValueError("specialized dispatch has a null or empty ABI buffer")
     if "owned_carry" in contract:
-        start, end = ranges[-1]
-        if any(start < other_end and other_start < end for other_start, other_end in ranges[:-1]):
-            raise ValueError("recurrence output staging overlaps a device input buffer")
+        for index, (start, end) in enumerate(ranges):
+            if any(start < other_end and other_start < end for other_start, other_end in ranges[index + 1:]):
+                raise ValueError("recurrence requires disjoint input and output staging buffers")
     result_coverage = [np.zeros(port.nbytes, dtype=bool) for port in buffers[len(inputs):]]
     geometry = contract["window"]
     image_used = np.zeros(buffers[0].nbytes, dtype=bool) if geometry else None
