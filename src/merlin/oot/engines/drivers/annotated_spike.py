@@ -26,6 +26,8 @@ runs functionally but reports no estimate. Each job writes:
 ``spike-timing-scope.json``           ``merlin.spike_scope_binding``: the two counter-read PCs
 ``spike-timing-scope-evidence.json``  the disassembly they were read from (its sha256 is the evidence)
 ``spike-timing.json``                 the engine's report (``merlin.annotated_spike_report``)
+``spike-timing-timeout.json``         Merlin's simulator timeout receipt, when applicable
+``spike-timing-startup.json``         the native startup report archived after a timeout
 """
 
 from __future__ import annotations
@@ -37,11 +39,13 @@ from pathlib import Path
 from typing import Any
 
 from merlin.common import cpu_pool
-from merlin.common.digest import sha256_file
+from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.infra.disassembly import assembly, function_header, instruction_line
 from merlin.oot.engines.base import Engine, Job, ToolsMissing, register
 
 SCOPE, EVIDENCE, REPORT = "spike-timing-scope.json", "spike-timing-scope-evidence.json", "spike-timing.json"
+TIMEOUT_RECEIPT = "spike-timing-timeout.json"
+STARTUP_REPORT = "spike-timing-startup.json"
 SCOPE_SCHEMA = "merlin.spike_scope_binding"
 REPORT_SCHEMA = "merlin.annotated_spike_report"
 OBJDUMP = "riscv64-unknown-elf-objdump"
@@ -207,8 +211,10 @@ class AnnotatedSpike(Engine):
         return binding
 
     def run_one(self, tools, job: Job, timeout_s: float) -> None:
-        for name in (SCOPE, EVIDENCE, REPORT, f"{REPORT}.partial"):
+        for name in (SCOPE, EVIDENCE, REPORT, f"{REPORT}.partial", STARTUP_REPORT, TIMEOUT_RECEIPT):
             (job.elf.parent / name).unlink(missing_ok=True)
+        if job.outcome.profile.pop("timeout_receipt", None) is not None:
+            job.outcome.profile.pop("unresolved", None)
         unbound = ""
         try:
             self.bind(tools, job)
@@ -216,6 +222,9 @@ class AnnotatedSpike(Engine):
             unbound = str(exc)
         super().run_one(tools, job, timeout_s)
         outcome = job.outcome
+        if "timeout_s" in outcome.profile:
+            self._record_timeout(job)
+            return
         estimate = outcome.profile.get("estimated_cycles")
         outcome.cycles = estimate
         if not outcome.passed:
@@ -226,6 +235,30 @@ class AnnotatedSpike(Engine):
         reasons = outcome.profile.get("unresolved") or ["timing incomplete"]
         more = f" (+{len(reasons) - 1} more in {REPORT})" if len(reasons) > 1 else ""
         outcome.detail = f"correct; no cycle estimate: {unbound or reasons[0] + more}"
+
+    def _record_timeout(self, job: Job) -> None:
+        path = job.elf.parent / REPORT
+        observer_report = None
+        if path.is_file():
+            observer_report = path
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                record = None
+            if (isinstance(record, dict) and record.get("schema") == REPORT_SCHEMA
+                    and record.get("status") == "running" and record.get("timing_complete") is False):
+                observer_report = path.rename(path.with_name(STARTUP_REPORT))
+        receipt = path.with_name(TIMEOUT_RECEIPT)
+        write_pretty_json(receipt, {
+            "schema": "merlin.oot.spike_timing_timeout.v1",
+            "status": "timed_out",
+            "timeout_s": job.outcome.profile["timeout_s"],
+            "console": f"{self.name}.log",
+            "scope_binding": SCOPE if (job.elf.parent / SCOPE).is_file() else None,
+            "observer_report": None if observer_report is None else observer_report.name,
+        })
+        job.outcome.profile.update(estimated_cycles=None, timing_complete=False, report=None,
+                                   timeout_receipt=str(receipt), unresolved=["timing process timed out"])
 
     def profile(self, job: Job, log: str) -> dict[str, Any]:
         path = job.elf.parent / REPORT

@@ -127,12 +127,20 @@ class Engine:
 
     def run_one(self, tools: Tools | None, job: Job, timeout_s: float) -> None:
         outcome = job.outcome
+        outcome.profile.pop("timeout_s", None)
         try:
             command = self.command(tools, job.elf, isa=job.isa)
             proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, timeout=timeout_s,
                                   stdin=subprocess.DEVNULL, env=self.env(job))  # fmt: skip
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            # TimeoutExpired exposes captured bytes even with text=True.
+            streams = (exc.stdout, exc.stderr)
+            log = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+                          for part in streams)
+            (job.dest / f"{self.name}.log").write_text(log)
+            outcome.passed, outcome.cycles = False, None
             outcome.detail = f"{self.name}: timed out after {timeout_s:.0f}s"
+            outcome.profile["timeout_s"] = timeout_s
             return
         log = proc.stdout + proc.stderr
         (job.dest / f"{self.name}.log").write_text(log)

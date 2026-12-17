@@ -3,6 +3,7 @@
 import hashlib
 import json
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -213,6 +214,44 @@ def test_untimeable_code_is_still_checked_but_has_no_cycles(fake, tmp_path):
     assert (
         job.outcome.detail == "correct; no cycle estimate: posted_target:fsm_instruction (+1 more in spike-timing.json)"
     )
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_timeout_keeps_partial_output_and_preserves_observer_report(fake, tmp_path, monkeypatch, complete):
+    tools, build = fake
+    observer = report() if complete else {
+        "schema": spike_timing.REPORT_SCHEMA, "timing_complete": False, "status": "running",
+    }
+    run = subprocess.run
+
+    def expire(command, **kwargs):
+        if Path(command[0]) != build / "spike":
+            return run(command, **kwargs)
+        path = next(Path(arg.split("=", 1)[1]) for arg in command if arg.startswith("--timing-report="))
+        path.write_text(json.dumps(observer))
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"], b"partial stdout\n", b"partial stderr\n")
+
+    monkeypatch.setattr(subprocess, "run", expire)
+    job = _job(tmp_path)
+    engine = _engine()
+    engine.run_one(tools, job, 2)
+
+    assert not job.outcome.passed and job.outcome.cycles is None
+    assert job.outcome.detail == "spike-timing: timed out after 2s"
+    assert job.outcome.profile["timing_complete"] is False and job.outcome.profile["report"] is None
+    receipt = json.loads(Path(job.outcome.profile["timeout_receipt"]).read_text())
+    assert (receipt["status"], receipt["timeout_s"]) == ("timed_out", 2)
+    assert receipt["observer_report"] == (spike_timing.REPORT if complete else spike_timing.STARTUP_REPORT)
+    assert json.loads((job.dest / receipt["observer_report"]).read_text()) == observer
+    assert (job.dest / spike_timing.REPORT).is_file() is complete
+    assert (job.dest / receipt["console"]).read_text() == "partial stdout\npartial stderr\n"
+    assert (job.dest / receipt["scope_binding"]).is_file()
+
+    monkeypatch.setattr(subprocess, "run", run)
+    engine.run_one(tools, job, 2)
+    assert job.outcome.passed and job.outcome.cycles == 4627
+    assert "timeout_s" not in job.outcome.profile and "timeout_receipt" not in job.outcome.profile
+    assert not (job.dest / spike_timing.TIMEOUT_RECEIPT).exists()
 
 
 def test_an_elf_without_a_timed_window_runs_functionally(fake, tmp_path):
