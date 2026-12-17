@@ -63,6 +63,9 @@ merlin runtime run-oot "$OOT" tests/fixtures/frontend/session-int8 \
 
 The bundle defines three edges. The output of `encode` becomes the first input of `step`. The first `step` invocation reads its initial state and feeds its output back as the second invocation’s state. The final `step` output goes to `head`. The same interface accepts new inputs by phase name and runtime input ordinal. [Host/device assembly with a new seed](../examples/tutorials/08-host-device-ensamble.ipynb) · [Independent numerical test](../tests/integration/runtime/test_native_session_live.py)
 
+Use `--element bf16` or another explicit extension type when an
+`as_authored` bundle needs it. The frontend still checks operations and
+shapes, and placement checks every admitted mapping against the design.
 
 A bundle can initialize recurrent state from an earlier phase with a `bindings` edge, then update that state from its previous invocation with a `feedback_bindings` edge. Both use `from` with a program and result ordinal and `to` with a program and input ordinal. Feedback stays within one phase. Connected ports must agree in shape and dtype. With no earlier producer, the first invocation uses its captured input or explicit override. Existing same-phase entries in `bindings` still represent feedback.
 
