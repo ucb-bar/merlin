@@ -748,13 +748,14 @@ class Architect:
                 def rank(row):
                     measured = row.verdict_obj.measured
 
-                    def score(tier):
-                        value = (measured.get(tier, {}).get("metrics") or {}).get(objective.metric)
+                    def score(tier, metric=objective.metric):
+                        value = (measured.get(tier, {}).get("metrics") or {}).get(metric)
                         return value if type(value) in (int, float) and math.isfinite(value) else -math.inf
 
                     achieved = sum(measured.get(tier, {}).get("passed", False) and score(tier) >= floor
                                    for tier, floor in objective.minimums.items())
-                    return achieved, score(objective.tier), -row.index
+                    below_floor = score(objective.tier, "below_floor_paired_speedup") if objective.metric == "speedup" else -math.inf
+                    return achieved, score(objective.tier), below_floor, -row.index
 
                 return max(functional, key=rank)
         if self.config.grading_deadline is not None and time.time() >= self.config.grading_deadline:

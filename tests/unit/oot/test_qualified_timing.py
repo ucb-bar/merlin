@@ -16,6 +16,11 @@ def test_case_floor_refuses_regression_even_when_the_average_improves():
     assert result["passed"] and result["metrics"]["speedup"] > 2
     panel._case_floor(result, ["fast", "slow"], 0.99)
     assert not result["passed"] and "slow" in result["checks"][-1]["detail"]
+    assert result["metrics"]["below_floor_paired_speedup"] == result["metrics"]["speedup"]
+    candidate.results.pop()
+    result = run.verdict(candidate, baseline)
+    panel._case_floor(result, ["fast", "slow"], 0.99)
+    assert "below_floor_paired_speedup" not in result["metrics"]
 
 
 def test_qualified_timing_checks_complete_roster_and_elf_identity(tmp_path):

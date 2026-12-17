@@ -14,8 +14,9 @@ from scripted import EXAMPLE, RIGHT, TRUNCATES, WRONG, ScriptedRunner, report, r
 from merlin.agent import Architect, ConfigError, Experiment, RunError, StopReason, load_config
 from merlin.agent.codex import TurnStatus, Usage
 from merlin.agent.codex.tools import SKILLS_DIR
+from merlin.agent.config import Objective
 from merlin.agent.prices import Price
-from merlin.agent.state import RunState
+from merlin.agent.state import RoundRecord, RunState
 from merlin.agent.subagents import REPORT_SCHEMA, REVIEW_SCHEMA
 
 
@@ -50,6 +51,19 @@ def make(tmp_path, steps, *, reviewer=None, loop="improve", experiment=None, too
     arch = Architect(config, runners=runners, sleep=lambda s: None)
     arch.final_grader = Counting(arch.final_grader)
     return arch, runners
+
+
+def test_release_preserves_best_fully_timed_round_below_promotion_floor(tmp_path):
+    arch, _ = make(tmp_path, [])
+    arch.config = dataclasses.replace(arch.config, objective=Objective("timing", minimums={"timing": 0.99}))
+    state = RunState("compiler")
+    for i, score in enumerate((0.75, 0.95, 0.98)):
+        state.rounds.append(RoundRecord(i, "completed", None,
+            {"passed": True, "measured": {"timing": {"passed": False, "metrics": {
+                "speedup": None, "below_floor_paired_speedup": score,
+            }}}}, {"clean": i != 2}, None, None, 1.0))
+    assert arch._best(state).index == 1
+    assert state.best_round is None
 
 
 def test_solves_after_feedback_and_continues_the_thread(tmp_path):

@@ -148,10 +148,13 @@ def _baseline_domain(reference):
 
 
 def _case_floor(verdict, names, floor):
-    scores = verdict["metrics"]["speedup_by_program"]
-    current = verdict["metrics"]["cycles_by_program"]
-    baseline = verdict["metrics"]["baseline_cycles_by_program"]
+    metrics = verdict["metrics"]
+    scores = metrics["speedup_by_program"]
+    current = metrics["cycles_by_program"]
+    baseline = metrics["baseline_cycles_by_program"]
     misses = [name for name in names if name not in scores or baseline[name] < floor * current[name]]
+    if verdict["passed"] and misses and all(name in scores for name in names):
+        metrics["below_floor_paired_speedup"] = metrics["speedup"]
     verdict["passed"] &= not misses
     verdict["checks"].append({"name": "per-case-speedup", "passed": not misses,
                               "detail": f"{len(names) - len(misses)}/{len(names)} cases at {floor:g}x or better"
