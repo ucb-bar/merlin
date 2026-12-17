@@ -37,6 +37,10 @@ merlin cca verify-citation "$ANALYSIS_JSON" --broker-log "$AUTHOR_LOG" --citatio
 
 The citation identifies the input lift, expert evidence and exact hint row. It records whether the expert catalog came from the run's bindings. It establishes the observation shown to the author. Candidate legality, changed-shape coverage and paired performance still come from the compiler and grading checks.
 
+### Inspect a reusable strategy
+
+`merlin lib transforms SPEC --strategies systolic` lists the reviewed entry points, their required inputs, source digests, and refusal routes. The shared RHS panel strategy proves a full reduction for each output panel and emits a counted loop plus its remainder. The backend supplies the address encoder, storage layout, arithmetic contract, and completion law. A target with only synchronous completion may qualify the schedule and still run faster with its original policy. Inspect the emitted code and count both operand loads and completion fences before selecting it.
+
 An adjacent connected dispatch group can return an intermediate to the host
 while using the same value internally. Its ABI lists exported results in
 producer and result order. A result used exclusively within the group can
