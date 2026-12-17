@@ -40,6 +40,7 @@ class HostProfile:
     device_link_inputs: tuple[str | Path, ...] | None = None
     optimize_host_ir: bool = False
     contraction_lanes: int = 1
+    reuse_host_temporaries: bool = False
 
     @classmethod
     def load(cls, repo: Path) -> "HostProfile":
@@ -56,11 +57,12 @@ class HostProfile:
         compatible = record.get("compatible_triples", [])
         optimize_host_ir = record.get("optimize_host_ir", False)
         contraction_lanes = record.get("contraction_lanes", 1)
+        reuse_host_temporaries = record.get("reuse_host_temporaries", False)
         if (type(expand) is not bool or (triple is not None and (not isinstance(triple, str) or not triple))
                 or not _string_list(flags)
                 or not _string_list(compatible) or (compatible and triple is None)
                 or type(optimize_host_ir) is not bool or type(contraction_lanes) is not int
-                or not 1 <= contraction_lanes <= 8):
+                or not 1 <= contraction_lanes <= 8 or type(reuse_host_temporaries) is not bool):
             raise ValueError(f"{path}: invalid host profile options")
 
         def source(name):
@@ -111,7 +113,7 @@ class HostProfile:
         return cls(expand_bf16=expand, target_triple=triple, object_flags=tuple(flags), link_inputs=links("link_inputs"),
                    compatible_triples=tuple(compatible), toolchain=runtime, cycle_reader=cycle,
                    device_link_inputs=links("device_link_inputs"), optimize_host_ir=optimize_host_ir,
-                   contraction_lanes=contraction_lanes)
+                   contraction_lanes=contraction_lanes, reuse_host_temporaries=reuse_host_temporaries)
 
 
 def _string_list(values):
@@ -190,11 +192,12 @@ def outline_host(inputs, outputs, operations):
     return print_generic(module)
 
 
-def place_host_temporaries(function: FuncOp) -> int:
+def place_host_temporaries(function: FuncOp, *, reuse=False) -> int:
     """Replace fixed allocations in a bufferized phase with a caller-owned temporary arena."""
+    from .host_arena import allocate
+
     block = function.body.block
     allocations = []
-    size = 0
     alignment = HOST_TEMPORARY_ALIGNMENT
     for op in function.walk():
         if not isinstance(op, AllocOp):
@@ -207,17 +210,17 @@ def place_host_temporaries(function: FuncOp) -> int:
                 or not isinstance(element, CompileTimeFixedBitwidthType)
                 or required < 1 or alignment % required):
             raise ValueError("host temporary requires a static dense entry-block allocation")
-        size = -(-size // alignment) * alignment
-        allocations.append((op, size))
-        size += max(1, prod(typ.get_shape()) * element.compile_time_size)
+        allocations.append((op, max(1, prod(typ.get_shape()) * element.compile_time_size)))
     if not allocations:
         return 0
 
+    offsets, size = allocate(block, allocations, reuse=reuse)
     scratch = block.insert_arg(MemRefType(i8, (size,)), len(block.args))
     if function.arg_attrs is not None:
         function.arg_attrs = ArrayAttr([*function.arg_attrs, DictionaryAttr({})])
     function.update_function_type()
-    for op, offset in allocations:
+    for op, _ in allocations:
+        offset = offsets[op]
         displacement = ConstantOp.from_int_and_width(offset, IndexType())
         view = ViewOp(scratch, displacement, [], op.memref.type)
         Rewriter.replace_op(op, [displacement, view])

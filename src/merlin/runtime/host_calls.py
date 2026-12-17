@@ -40,7 +40,8 @@ def _reserve_globals(text):
     return globals_, "\n".join(other)
 
 
-def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes=1, timeout=300):
+def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes=1,
+              reuse_host_temporaries=False, timeout=300):
     """Keep fixed host temporaries in a caller-owned arena and lower all remaining host IR."""
     from merlin.infra.mlir import tensor_to_llvm
     from merlin.infra.processes import run
@@ -89,7 +90,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
                 raise ValueError("a native device call requires static, contiguous buffers")
     function = ir.entry_function(module)
     symbol, public = function.sym_name, function.sym_visibility
-    temporary_bytes = place_host_temporaries(function)
+    temporary_bytes = place_host_temporaries(function, reuse=reuse_host_temporaries)
     if temporary_bytes:
         function.properties["sym_name"] = builtin.StringAttr(f"{symbol.data}_with_scratch")
         function.properties["sym_visibility"] = builtin.StringAttr("private")
@@ -123,7 +124,8 @@ def compile_host_graph(module, directory: Path, tools, *, timeout=300):
     count = len(inputs) + len(outputs)
     profile = tools.profile or HostProfile()
     final, scratch = bufferize(module, directory / "host.mlir", directory, expand_bf16=profile.expand_bf16,
-                               contraction_lanes=profile.contraction_lanes, timeout=timeout)
+                               contraction_lanes=profile.contraction_lanes,
+                               reuse_host_temporaries=profile.reuse_host_temporaries, timeout=timeout)
     name = "forward_with_scratch" if scratch else "forward"
     host = assemble_llvm(final, directory / "host.o", parameter_count=count + bool(scratch), entry=name,
                          target_triple=profile.target_triple, object_flags=profile.object_flags,
@@ -195,4 +197,6 @@ def finish_host_graph(directory: Path, record, tools, *, source_text: str, timeo
         record["host_compilation"]["llvm_opt_pipeline"] = "default<O2>"
     if tools.profile and tools.profile.contraction_lanes > 1:
         record["host_compilation"]["contraction_lanes"] = tools.profile.contraction_lanes
+    if tools.profile and tools.profile.reuse_host_temporaries:
+        record["host_compilation"]["reuse_host_temporaries"] = True
     return record
