@@ -1,0 +1,6 @@
+{
+  "extends": "study-schedule-smoke.json",
+  "name": "gemmini-schedule-integration",
+  "authoring_seconds": 1200,
+  "grading_drain_seconds": 300
+}
