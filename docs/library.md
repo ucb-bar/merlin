@@ -68,4 +68,11 @@ The same dialect also expresses resource constraints, tiles and lifetimes inside
 
 Mandatory normalization removes equivalent work and binds stored weights to their expected layout. Optional global passes run in the order selected in the shared plan. Target passes run after conversion to their declared dialect level. Pass records name the scheduled transformations and their options. Keep checks for semantic equivalence separate from profitability measurements.
 
+Run `merlin lib transforms examples/designs/gemmini/spec` to list the selectable
+passes, their option types, defaults and minimums, and implementation digests.
+It also reports which schedule families the design's declared traits admit.
+Individual candidates still need checks for the actual operands, resources and
+target implementation. An agent can query the same catalog with the
+`transformations_list` action when granted `transformations` separately.
+
 [Scheduling notebook](../examples/tutorials/05-scheduling-dialect.ipynb) · [Transformation notebook](../examples/tutorials/06-transformations-lib.ipynb) · [Source provenance](library-sources.json)

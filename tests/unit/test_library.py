@@ -88,3 +88,34 @@ def test_library_selection_follows_each_designs_traits(name, present, absent):
     chosen = {p.id for p in library.select(derive(load_design(DESIGNS / name / "spec")))}
     assert present <= chosen and not absent & chosen
     assert {"method/evidence", "method/generalization"} <= chosen
+
+
+def test_transform_catalog_uses_real_passes_and_selected_design_traits(capsys):
+    import json
+
+    from merlin.cli import main
+    from merlin.common.digest import is_sha256
+    from merlin.compiler.pipeline import TRANSFORMS
+    from merlin.oot.repository.hooks import family_requirements
+
+    spec = DESIGNS / "gemmini" / "spec"
+    design = load_design(spec)
+    assert main(["lib", "transforms", str(spec)]) == 0
+    published = json.loads(capsys.readouterr().out)
+    assert published == library.transformations(design)
+    assert published["design_sha256"] == design.sha256
+    for row in published["global_transforms"]:
+        transform = TRANSFORMS[row["pass"]]
+        assert row["implementation"] == transform.source_record()
+        assert {key: item["default"] for key, item in row["options"].items()} == transform.options
+        assert {key: item["minimum"] for key, item in row["options"].items() if "minimum" in item} == transform.minimums
+    changed = load_design(DESIGNS / "atlas" / "spec")
+    observed = {row["family"]: row for row in published["target_families"]}
+    reduced = {row["family"]: row for row in library.transformations(changed)["target_families"]}
+    for name, requirements in family_requirements().items():
+        assert observed[name]["requires"] == list(requirements)
+        assert observed[name]["eligible"] is (not observed[name]["missing_traits"])
+        assert is_sha256(observed[name]["implementation"]["tree_sha256"])
+        assert reduced[name]["implementation"] == observed[name]["implementation"]
+    assert observed["systolic"]["eligible"] and not reduced["systolic"]["eligible"]
+    assert "accumulator" in reduced["systolic"]["missing_traits"]

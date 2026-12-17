@@ -1,4 +1,4 @@
-"""Select the library's optimization guidance for a design, and normalize programs for its passes.
+"""Inspect the library's transformations, select optimization guidance and normalize programs.
 
 Each optimization guide in ``lib/prompts`` starts with a frontmatter
 block whose values are JSON::
@@ -120,6 +120,36 @@ def stage(selected: list[Prompt], out: Path) -> dict:
     return {"schema": "merlin.prompt_selection", "prompts": files}
 
 
+def transformations(design) -> dict:
+    """Describe the shared pass registry and which target families the design traits admit."""
+    from merlin.common.digest import hash_tree
+    from merlin.compiler import target
+    from merlin.compiler.pipeline import TRANSFORMS
+    from merlin.contracts.hardware.traits import derive
+    from merlin.oot.repository.hooks import family_requirements
+
+    traits = derive(design)
+    global_passes = [
+        {"pass": name, "summary": transform.summary,
+         "options": {key: {"type": type(default).__name__, "default": default,
+                           **({"minimum": transform.minimums[key]} if key in transform.minimums else {})}
+                     for key, default in transform.options.items()},
+         "implementation": transform.source_record()}
+        for name, transform in TRANSFORMS.items()
+    ]
+    root = Path(target.__file__).resolve().parent
+    families = []
+    for name, requirements in family_requirements().items():
+        module = f"{target.__name__}.{name}"
+        families.append({"family": name, "requires": list(requirements),
+                         "eligible": traits.satisfies(requirements),
+                         "missing_traits": sorted(set(requirements) - traits.present),
+                         "implementation": {"module": module, "tree_sha256": hash_tree(root / name)["sha256"]}})
+    return {"schema": "merlin.lib.transformations.v1", "design_sha256": design.sha256, "traits": traits.record(),
+            "global_plan": "global-opt/plan.json", "global_transforms": global_passes,
+            "target_families": families}
+
+
 # ---- command line ------------------------------------------------------------------------------
 
 
@@ -130,6 +160,9 @@ def register(subparsers):
     prompts.add_argument("--json", action="store_true")
     prompts.add_argument("--out", type=Path, help="copy the selected prompts into this new directory")
     prompts.set_defaults(func=_prompts)
+    transforms = subparsers.add_parser("transforms", help="list selectable passes and design schedule families as JSON")
+    transforms.add_argument("spec", type=Path, help="design description directory")
+    transforms.set_defaults(func=_transforms)
     normalize = subparsers.add_parser("normalize", help="apply the required exact rewrites to a bundle's programs")
     normalize.add_argument("bundle", type=Path, help="m2m.bundle directory")
     normalize.add_argument("--check", action="store_true", help="compare each result bit for bit with its prepared program")
@@ -162,6 +195,13 @@ def _prompts(args) -> int:
     return 0
 
 
+def _transforms(args) -> int:
+    from merlin.contracts import load_design
+
+    print(json.dumps(transformations(load_design(args.spec)), indent=2))
+    return 0
+
+
 def _normalize(args) -> int:
     from merlin.api import normalize
 
@@ -177,4 +217,4 @@ def _normalize(args) -> int:
     return 0
 
 
-__all__ = ["Prompt", "load", "parse", "select", "stage"]
+__all__ = ["Prompt", "load", "parse", "select", "stage", "transformations"]

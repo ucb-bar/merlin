@@ -81,6 +81,41 @@ def test_broker_runs_a_granted_action_and_logs_it(tmp_path):
     assert entry["action"] == "design_inspect" and entry["exit_code"] == 0 and entry["argv"][0] == "inspect"
 
 
+def test_transformations_mcp_grant_is_separate_and_binds_the_selected_design(tmp_path):
+    from merlin import library
+    from merlin.agent.experiments import resolve
+    from merlin.contracts import load_design
+
+    spec = DESIGN.parent.parent / "atlas" / "spec"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    control = resolve(4, add=["schedule", "lower"])
+    treatment = resolve(4, add=["schedule", "lower", "transformations"])
+    assert set(treatment.names) - set(control.names) == {"transformations"}
+    launch = BrokerLaunch(workspace, (spec,), tmp_path / "calls.jsonl",
+                          bindings={"transformations": {"spec": spec}})
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "transformations_list", "arguments": {}}},
+    ]
+    wire = "".join(json.dumps(row) + "\n" for row in requests)
+    for grant in (control, treatment):
+        server, = toolset(grant.tools, launch).mcp
+        result = subprocess.run(server.command, input=wire, text=True, capture_output=True,
+                                cwd=workspace, env={**os.environ, **server.env}, timeout=30, check=True)
+        listing, response = (json.loads(row)["result"] for row in result.stdout.splitlines())
+        by_name = {entry["name"]: entry for entry in listing["tools"]}
+        assert "schedule_program" in by_name and "lower_bundle" in by_name
+        if grant == treatment:
+            assert by_name["transformations_list"]["inputSchema"]["properties"] == {}
+            assert not response["isError"] and json.loads(response["content"][0]["text"]) == (
+                library.transformations(load_design(spec))
+            )
+        else:
+            assert "transformations_list" not in by_name and response["isError"]
+
+
 def test_broker_refuses_hidden_inputs_outside_outputs_and_ungranted_actions(tmp_path):
     broker = _broker(tmp_path, "design")
     hidden = broker.call("design_inspect", {"spec": str(tmp_path / "hidden" / "spec")})
