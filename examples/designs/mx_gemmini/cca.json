@@ -394,7 +394,7 @@
   ]
  },
  "effect_sources": [
-  "spec/isa_encoding.py: VPU_OPS selectors 3 and 4",
+  "spec/isa_encoding.py: VPU_OPS selectors",
   "spec/sw.py: scalar_vpu_binding",
   "CIRCT: storage.ScratchpadBank.mem"
  ],
@@ -407,7 +407,7 @@
  },
  "command_effects": {
   "VPU_EXEC": {
-   "requires": "not broadcast and (op == 3 or op == 4)",
+   "requires": "not broadcast and (op == elementwise.scalar_bf16.add or op == elementwise.scalar_bf16.multiply)",
    "reads": [
     {
      "memory": "vpu_scratchpad",

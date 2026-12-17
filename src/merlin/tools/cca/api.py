@@ -95,7 +95,7 @@ def explore(*, target: Path, facts: Path, out: Path, elf: Path | None = None,
         assumptions = pending.popleft()
         result = lift_program(loaded, tgt, entry=entry, registers=registers, buffers=buffers,
                               budget=budget, max_events=max_events, objdump=objdump,
-                              assume_branches=assumptions, track_branch_visits=True)
+                              assume_branches=assumptions, explore_branches=True)
         result["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
         status = result["status"]
         branch = status.get("unresolved_branch")
@@ -111,7 +111,7 @@ def explore(*, target: Path, facts: Path, out: Path, elf: Path | None = None,
         (directory / "lifted.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
         runs.append({"artifact": f"{name}/lifted.json", "reason": status["reason"],
                      "assumptions": status["assumptions"], "unresolved_branch": branch,
-                     "commands": status["commands"]})
+                     "commands": status["commands"], "derived_branches": status.get("derived_branches", [])})
     receipt = {"schema": "merlin.cca_path_exploration.v1", "scope": "speculative_branch_paths",
                "max_runs": max_runs, "max_assumptions": max_assumptions, "steps_per_run": budget,
                "pending_paths": len(pending), "depth_limited_paths": depth_limited, "runs": runs}

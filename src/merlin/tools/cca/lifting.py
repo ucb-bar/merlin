@@ -40,6 +40,7 @@ from pathlib import Path
 from string import ascii_letters
 
 from merlin.common.text import identifier
+from merlin.tools.cca.branch_constraints import BranchConstraints
 from merlin.tools.cca.command_effects import CommandEffect, command_effects, effect_memories
 from merlin.tools.cca.effects import (
     EffectError,
@@ -815,7 +816,7 @@ def _entry_pc(program: Program, entry) -> int:
 def lift(program: Program, target: Target, *, entry: str | int | None = None, registers: dict | None = None,
          budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000,
          assume_branches: dict | None = None, assume_jumps: dict | None = None,
-         path: ExecutedPath | None = None, buffers: dict | None = None, track_branch_visits: bool = False) -> dict:
+         path: ExecutedPath | None = None, buffers: dict | None = None, explore_branches: bool = False) -> dict:
     """Run ``program`` from ``entry`` and return its commands, loops and operand provenance.
 
     ``buffers`` maps an argument register to ``(name, bytes, address or None)``: a buffer of unknown
@@ -827,11 +828,14 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     the target of an indirect jump through an unknown register. ``path`` decides the rest as one
     execution went (:class:`Decisions`), and the lift stops where a transfer it computes leaves that
     path. A branch with known operands runs as computed.
+
+    ``explore_branches`` relates comparisons of unchanged registers across assumed branches.
     """
     if type(max_events) is not int or max_events < 0:
         raise ValueError("max_events must be a nonnegative integer")
     m = target.machine
-    state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32, image=program.segments)
+    state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32,
+                  image=program.segments, reg_versions=[0] * 32 if explore_branches else None)
     stack_top = None
 
     def setup(reg: int, value: int, why: str, relative: bool = False) -> None:
@@ -862,7 +866,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     callees: dict[int, int] = defaultdict(int)  # function entry -> times entered
     events, sites, skipped, clobbers = [], {}, {}, {}
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
-    decisions = Decisions(assume_branches, assume_jumps, path, count_visits=track_branch_visits)
+    decisions = Decisions(assume_branches, assume_jumps, path, count_visits=explore_branches)
+    predicates = BranchConstraints() if explore_branches else None
+    implications = []
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
@@ -1044,12 +1050,24 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 break
             if result.unknown_branch:
                 taken = decisions.decide("branch direction", pc, visit)
+                if predicates is not None:
+                    key, fallthrough, redirect = predicates.split(state, inst)
+                    if taken is None and bool(fallthrough) != bool(redirect):
+                        taken = bool(redirect)
+                        if len(implications) < max_events:
+                            implications.append({"pc": pc, "visit": visit, "taken": taken})
+                    elif taken is not None:
+                        relations = redirect if taken else fallthrough
+                        if not relations:
+                            stop = {"reason": "contradictory branch assumption", "pc": pc}
+                            break
+                        predicates.assume(key, relations)
                 if taken is None:
                     roots = (state.reg_ids[inst.rs1], state.reg_ids[inst.rs2])
                     state.pinned.update(roots)
                     stop = {"reason": f"branch on an unknown value ({asm})", "pc": pc,
                             "writes": _chain(state, roots, 12), "unknown": _origins(state, roots)}
-                    if track_branch_visits:
+                    if explore_branches:
                         stop["unresolved_branch"] = {"pc": pc, "visit": visit}
                     break
                 result.next_pc = pc + (inst.imm if m.pc_unit == "byte" else inst.imm >> 1) if taken else nxt
@@ -1115,6 +1133,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                    "events_kept": len(events), "truncated": len(events) < commands, "skipped_calls": skipped,
                    "external_calls": external_calls,
                    "assumptions": decisions.rows(texts),
+                   **({"derived_branches": implications} if implications else {}),
                    "memory_writes": written, "hardware_loops": dict(launches)},
         "findings": list(outside.values()),
         "hardware_loops": operations,

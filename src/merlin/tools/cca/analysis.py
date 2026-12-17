@@ -251,6 +251,8 @@ def analyze(lifted):
     complete = _complete(lifted) and not lifted["status"].get("truncated") and len(events) == lifted["status"]["commands"]
     assumptions = lifted["status"].get("assumptions", [])
     status = {"complete": complete, "stop": lifted["status"]["reason"], "assumptions": assumptions}
+    if derived := lifted["status"].get("derived_branches"):
+        status["derived_branches"] = derived
     target = lifted["target"]
     result = {"program_sha256": lifted["program"]["sha256"], "target": {
         "spec_sha256": (target.get("spec") or {}).get("sha256"), **target.get("effect_identity", {}),

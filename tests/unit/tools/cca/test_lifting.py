@@ -591,14 +591,28 @@ def test_exploration_bounds_unknown_branch_visits_without_guessing_jump_targets(
                        max_runs=3, max_assumptions=2)
     root, fallthrough, taken = runs["runs"]
     assert root["unresolved_branch"] == {"pc": 1, "visit": 1}
-    assert fallthrough["commands"] == 1
+    assert fallthrough["commands"] == 3
     assert fallthrough["assumptions"][0]["taken"] is False
-    assert taken["unresolved_branch"] == {"pc": 1, "visit": 2}
     assert taken["assumptions"][0]["taken"] is True
-    assert runs["pending_paths"] == 4
+    for row, direction in ((fallthrough, False), (taken, True)):
+        assert row["derived_branches"] == [{"pc": 1, "visit": visit, "taken": direction} for visit in (2, 3)]
+        assert row["unresolved_branch"] is None
+    assert runs["pending_paths"] == 0
     words.write_text(f"{UNKNOWN_LOOP[5]:08x}\n")
     deeper = api.explore(target=target, facts=facts, words=words, out=tmp / "deeper")
     jump, = deeper["runs"]
     assert jump["reason"].startswith("indirect jump through unknown")
     assert jump["unresolved_branch"] is None
     assert deeper["pending_paths"] == 0
+
+
+def test_exploration_reopens_comparison_after_an_unknown_register_write(setup):
+    tmp, facts, _, target = setup
+    words = tmp / "fresh.hex"
+    fresh = [*UNKNOWN_LOOP[:3], i_type(0, 9, 0, 8, 0x03), *UNKNOWN_LOOP[3:]]
+    fresh[5] = b_type(-8, 0, 6, 1)  # next iteration returns to branch at word 1
+    words.write_text("".join(f"{word:08x}\n" for word in fresh))
+    runs = api.explore(target=target, facts=facts, words=words, out=tmp / "fresh", max_runs=3)
+    for row in runs["runs"][1:]:
+        assert row["unresolved_branch"] == {"pc": 1, "visit": 2}
+        assert not row["derived_branches"]

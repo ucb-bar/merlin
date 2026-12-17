@@ -396,6 +396,7 @@ class State:
     machine: Machine
     regs: list = field(default_factory=lambda: [0] * 32)
     reg_ids: list = field(default_factory=lambda: [0] * 32)  # write id of each register's value
+    reg_versions: list[int] | None = None  # dynamic identity for symbolic branch exploration
     fregs: list = field(default_factory=lambda: [None] * 32)  # raw bits; binary32 values are NaN-boxed
     freg_ids: list = field(default_factory=lambda: [0] * 32)
     frm: int = 0  # dynamic rounding mode: round to nearest, ties to even
@@ -470,6 +471,8 @@ class State:
         if r:
             self.regs[r] = None if value is None else value & self.machine.mask
             self.reg_ids[r] = wid
+            if self.reg_versions is not None:
+                self.reg_versions[r] += 1
 
     def read_byte(self, address: int):
         return self.memory.read(address, self)

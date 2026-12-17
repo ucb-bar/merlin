@@ -61,6 +61,19 @@ merlin cca verify-citation "$ANALYSIS_JSON" --broker-log "$AUTHOR_LOG" --citatio
 
 The citation identifies the input lift, expert evidence and exact hint row. It records whether the expert catalog came from the run's bindings. It establishes the observation shown to the author. Candidate legality, changed-shape coverage and paired performance still come from the compiler and grading checks.
 
+Use `merlin cca explore` for branches on unknown values. It records each
+chosen direction and derives repeated comparisons of unchanged registers from
+those choices. A new register write reopens the comparison. Indirect jumps on
+unknown addresses stop the lift. An execution trace is needed to establish
+which path actually ran.
+
+`merlin cca analyze` accepts `--transfer --destination-spec SPEC
+--destination-program PREPARED_MLIR` with a lift from another target as expert
+evidence. The expert contributes a data-movement hypothesis and its supporting
+command events. Merlin discovers destination candidates using the local IR
+and spec. The citation binds both stages, and an empty candidate list records
+that the destination compiler could not admit the requested family.
+
 ### Check the algebra behind a candidate
 
 Equality saturation can enumerate guarded variants of an ordered reduction, readout or layout while preserving the live result tuple. For example, mapping the same ordered dot over concatenated independent rows gives the concatenation of the original outputs. The arithmetic proof quantifies over the rows and weights. The physical schedule still has to show which input pointer supplies each row, where each result is stored and when all those stores complete. Check these layers with the emitted MLIR proof and a numerical and command replay of the linked object. [Row laws](../src/merlin/compiler/discovery/proofs/Dispatch.lean) · [Typed equality rewrites](equality-saturation.md) · [Translation-validation procedure](oot-repository-format.md)

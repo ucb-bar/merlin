@@ -255,6 +255,8 @@ def _analyze(args) -> int:
         marker = "Cross-target hypothesis" if row.get("status") == "cross_target_hypothesis" else "Inspect"
         print(f"{marker} {row['family']} using expert loads {row['expert_loads'][:2]}. "
               "Check applicability in placed MLIR.")
+        if destination := row.get("destination"):
+            print(f"  Destination {destination['status']}: {len(destination['candidates'])} legal candidates to inspect.")
         for example in row.get("examples", []):
             name = example["buffer"][:48]
             print(f"  {name!r}: {example['rows'][0]} → {example['rows'][1]} rows, {example['row_bytes']} bytes/row, "

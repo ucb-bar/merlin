@@ -46,6 +46,7 @@ def _witness(report, kind, *, positive=False):
         return {
             "kind": kind, "loads": row["loads"], "consumers": consumers,
             "ranges": ranges, "command_evidence": row["evidence"],
+            "completion_events": row.get("completion_events", []),
         }
     return None
 
