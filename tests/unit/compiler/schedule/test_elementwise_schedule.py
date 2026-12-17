@@ -123,6 +123,32 @@ def test_grouped_elementwise_call_has_exact_external_abi(spec):
         dispatch_checks.verify_grouped_program(source, unrelated, groups, {}, design=spec, device_ir=device)
 
 
+def test_grouped_device_abi_accepts_upstream_llvm_properties(spec):
+    from merlin.runtime.artifact import llvm_tool
+
+    try:
+        llvm_tool("mlir-opt")
+    except FileNotFoundError:
+        pytest.skip("requires upstream mlir-opt")
+    source = ir.print_generic(placed_chain(spec))
+    placed = PlacedProgram(source, spec)
+    placed.bind_group((0, 1), "vpu_chain")
+    host, _ = placed.host_graph()
+    device = """
+      module {
+        llvm.func @vpu_chain(%input: !llvm.ptr, %output: !llvm.ptr) attributes {dso_local} {
+          llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()
+          llvm.return
+        }
+      }
+    """
+    groups = {(0, 1): "vpu_chain"}
+    assert dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec, device_ir=device)
+    with pytest.raises(ValueError, match="mlir-opt could not read"):
+        dispatch_checks.verify_grouped_program(source, host, groups, {}, design=spec,
+                                               device_ir=device.replace("llvm.return", "llvm.unreachable\n llvm.return"))
+
+
 def test_grouped_schedule_checks_adjacent_singleton_device_abi(spec):
     module = placed_chain(spec)
     first, second = outlined.dispatches(module)

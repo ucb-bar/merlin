@@ -5,6 +5,7 @@ from dataclasses import asdict
 
 from xdsl.dialects import bufferization, func, llvm, memref
 from xdsl.ir import BlockArgument
+from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.digest import sha256_text
 from merlin.compiler.frontend import ir
@@ -222,7 +223,12 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
 
     expected = PlacedProgram(source, design, dialects=dialects)
     device = ir.parse_stage(device_ir)
-    device.verify()
+    try:
+        device.verify()
+    except VerifyException:
+        # The LLVM dialect in upstream MLIR can carry properties that the
+        # xDSL schema does not yet recognize. Verify the original with mlir-opt.
+        ir.generic_form(device_ir)
     definitions = {op.sym_name.data: op for op in device.ops if isinstance(op, llvm.FuncOp) and op.body.blocks}
     names = [*symbols.values(), *groups.values()]
     if (any(not isinstance(name, str) or name not in definitions for name in names)
@@ -276,6 +282,7 @@ def _check_grouped_device_abi(routine, arity):
     if (tuple(signature.inputs.data) != (llvm.LLVMPointerType(),) * arity
             or not isinstance(signature.output, llvm.LLVMVoidType) or signature.is_variadic
             or routine.CConv.cconv_name != "ccc" or routine.linkage.linkage.data != "external"
+            or (routine.sym_visibility is not None and routine.sym_visibility.data != "public")
             or any(attrs.data.keys() - pointer_attributes for attrs in routine.arg_attrs or ())):
         raise ValueError(f"{routine.sym_name.data}: device routine requires the exact bare-pointer ABI")
 
