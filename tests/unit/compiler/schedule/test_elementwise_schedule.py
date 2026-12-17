@@ -123,6 +123,45 @@ def test_grouped_elementwise_call_has_exact_external_abi(spec):
         dispatch_checks.verify_grouped_program(source, unrelated, groups, {}, design=spec, device_ir=device)
 
 
+def test_grouped_schedule_checks_adjacent_singleton_device_abi(spec):
+    module = placed_chain(spec)
+    first, second = outlined.dispatches(module)
+    extra = first.function.clone()
+    extra.properties["sym_name"] = builtin.StringAttr("third")
+    module.body.block.add_op(extra)
+    entry = ir.entry_function(module)
+    ret = entry.body.block.last_op
+    third = func.CallOp("third", second.call.results, second.call.result_types)
+    entry.body.block.insert_op_before(third, ret)
+    ret.operands = third.results
+    source = ir.print_generic(module)
+    placed = PlacedProgram(source, spec)
+    placed.bind(0, "device_single")
+    placed.bind_group((1, 2), "device_group")
+    host, symbols = placed.host_graph()
+    assert symbols == {"0": "device_single"}
+    command = 'llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()'
+    device = f"""module {{
+      llvm.func @device_single(%a: !llvm.ptr, %single_result: !llvm.ptr) {{
+        {command}
+        llvm.return
+      }}
+      llvm.func @device_group(%a: !llvm.ptr, %group_result: !llvm.ptr) {{
+        {command}
+        llvm.return
+      }}
+    }}"""
+    groups = {(1, 2): "device_group"}
+    singles = {0: "device_single"}
+    result = dispatch_checks.verify_grouped_program(source, host, groups, singles, design=spec, device_ir=device)
+    assert result["bindings"] == [{"index": 0, "symbol": "device_single"}]
+    assert result["groups"][0]["inputs"] == (1,)
+    with pytest.raises(ValueError, match="device_single: device routine requires the exact bare-pointer ABI"):
+        dispatch_checks.verify_grouped_program(
+            source, host, groups, singles, design=spec, device_ir=device.replace(", %single_result: !llvm.ptr", ""),
+        )
+
+
 @pytest.mark.parametrize("escape", ("host", "consumer", "return"))
 def test_grouped_elementwise_rejects_host_work_and_live_intermediate(spec, escape):
     from merlin.compiler.schedule import program
