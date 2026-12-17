@@ -246,7 +246,8 @@ def from_design(design, facts=None, commands=None) -> Machine:
             decoded, decode_provenance, target = _decoded(design, facts, commands)
             provenance.update(decode_provenance)
             def completion_field(effect, role):
-                if effect is None or effect.scope == "operand_only" or effect.unmodeled_register_files:
+                if (effect is None or effect.scope == "operand_only" or effect.unmodeled_register_files
+                        or effect.requires is not None):
                     return None
                 expression = getattr(effect, role)
                 return expression.text if expression is not None and expression.text.isidentifier() else None
