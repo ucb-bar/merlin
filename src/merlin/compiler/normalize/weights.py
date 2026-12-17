@@ -138,6 +138,22 @@ def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, s
     return layouts
 
 
+def compose_layouts(earlier: list[WeightLayout], later: list[WeightLayout]) -> list[WeightLayout]:
+    """One layout per argument after binding twice: ``later`` continues from ``earlier``'s bound shape.
+
+    A composed layout that changes nothing is dropped."""
+    layouts = {layout.argument: layout for layout in earlier}
+    for layout in later:
+        first = layouts.get(layout.argument)
+        if first is not None:
+            layout = WeightLayout(layout.argument, first.name or layout.name,
+                                  _simplify(first.steps + layout.steps, first.stored_shape),
+                                  first.stored_shape, layout.bound_shape)
+        layouts[layout.argument] = layout
+    return [layout for _, layout in sorted(layouts.items())
+            if layout.steps or layout.stored_shape != layout.bound_shape]
+
+
 def bind_layouts(layouts: list[WeightLayout], arguments: list[Any]) -> list[Any]:
     """Apply recorded layouts to the arguments of the prepared signature."""
     bound = list(arguments)

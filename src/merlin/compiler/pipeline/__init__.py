@@ -33,7 +33,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -340,6 +340,7 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
     from merlin.compiler.normalize import normalize
     from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
     from merlin.compiler.normalize.cse import eliminate_common
+    from merlin.compiler.normalize.weights import bind_weight_layouts, compose_layouts
     from merlin.compiler.placement import PlacementError, place
 
     auto = plan["placement"].get("automatic") or {}
@@ -401,14 +402,21 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         function = ir.entry_function(module)
         cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
                    "eliminate-dead": eliminate_dead(function)}
+        arguments = prepared.program.arguments if prepared.program is not None else ()
+        kinds = {a.index: a.kind for a in arguments}
+        if any(row["status"] == "applied" for row in applied):
+            # A transform can leave a permutation on a stored weight that nothing else reads. Bind
+            # it at load time, as normalization does, continuing the argument's normalized layout.
+            bound = bind_weight_layouts(function, kinds, {a.index: a.name for a in arguments})
+            if bound:
+                normalized = replace(normalized, layouts=compose_layouts(normalized.layouts, bound))
+            cleanup["bind-weight-layouts"] = len(bound)
         text = ir.print_generic(module)
         lap("cleanup")
         if keep_stages and applied:
             stages["transformed"] = text
         if keep_stages and plan["placement"].get("automatic") is not None:
             stages["placement-input"] = text
-        arguments = prepared.program.arguments if prepared.program is not None else ()
-        kinds = {a.index: a.kind for a in arguments}
         benchmark = None
         if dispatch_runner is not None:
             benchmark = _dispatch_benchmark(dispatch_runner, bundle, prepared, normalized, text, kinds, reference,

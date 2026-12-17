@@ -127,6 +127,50 @@ def test_a_stored_weight_reaches_its_bound_layout_through_reshapes():
     assert _same_values(prepared, normalized, [x, w])
 
 
+def test_a_permutation_moved_onto_a_bound_weight_continues_its_layout():
+    # Normalization binds the kernel's reshape and transpose; propagation then carries a later
+    # transpose up a pointwise op onto the bound weight, and binding again composes the two.
+    from dataclasses import replace
+
+    from merlin.compiler.global_opt.layout import propagation
+    from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
+    from merlin.compiler.normalize.cse import eliminate_common
+    from merlin.compiler.normalize.weights import bind_weight_layouts, compose_layouts
+
+    same = "affine_map<(d0, d1, d2) -> (d0, d1, d2)>"
+    body = f"""
+  %r = tensor.expand_shape %w [[0], [1, 2]] output_shape [4, 2, 3] : tensor<4x6xf32> into tensor<4x2x3xf32>
+  %e = tensor.empty() : tensor<4x3x2xf32>
+  %p = linalg.transpose ins(%r : tensor<4x2x3xf32>) outs(%e : tensor<4x3x2xf32>) permutation = [0, 2, 1]
+  %n = linalg.generic {{indexing_maps = [{same}, {same}], iterator_types = ["parallel", "parallel", "parallel"]}}
+      ins(%p : tensor<4x3x2xf32>) outs(%e : tensor<4x3x2xf32>) {{
+  ^bb0(%i: f32, %o: f32):
+    %v = arith.negf %i : f32
+    linalg.yield %v : f32
+  }} -> tensor<4x3x2xf32>
+  %et = tensor.empty() : tensor<2x4x3xf32>
+  %t = linalg.transpose ins(%n : tensor<4x3x2xf32>) outs(%et : tensor<2x4x3xf32>) permutation = [2, 0, 1]
+  return %t : tensor<2x4x3xf32>"""
+    prepared = _program(body, "%x: tensor<2x4x3xf32>, %w: tensor<4x6xf32>", "tensor<2x4x3xf32>",
+                        ["input", "parameter"])
+    normalized = normalize(prepared)
+    assert [layout.steps for layout in normalized.layouts] == [(("reshape", (4, 2, 3)), ("transpose", (0, 2, 1)))]
+    propagation.rewrite_module(normalized.module)
+    function = ir.entry_function(normalized.module)
+    for clean in (canonicalize, eliminate_common, eliminate_dead):  # the pipeline's cleanup
+        clean(function)
+    bound = bind_weight_layouts(function, {0: "input", 1: "parameter"}, {0: "a0", 1: "a1"})
+    layouts = compose_layouts(normalized.layouts, bound)
+    assert [layout.record() for layout in layouts] == [
+        {"argument": 1, "name": "a1", "steps": [{"reshape": [4, 2, 3]}, {"transpose": [1, 0, 2]}],
+         "stored_shape": [4, 6], "bound_shape": [2, 4, 3]}]
+    assert not _ops(normalized, "linalg.transpose")
+    rng = np.random.default_rng(3)
+    x, w = rng.standard_normal((2, 4, 3)).astype(np.float32), rng.standard_normal((4, 6)).astype(np.float32)
+    final = replace(normalized, text=ir.print_generic(normalized.module), layouts=layouts)
+    assert _same_values(prepared, final, [x, w])
+
+
 def test_pointwise_chains_fuse_except_a_contraction_exit():
     body = (
         "\n  %e = tensor.empty() : tensor<4x4xf32>"
