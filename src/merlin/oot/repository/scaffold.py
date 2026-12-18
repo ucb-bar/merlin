@@ -298,9 +298,9 @@ SCHEMES = {
     "bias_domain": ["accumulator", "float"],
     "families": ["contraction"],
 }
-PLAN = {"schema": "merlin.plan", "transforms": [],
+PLAN = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"}],
         "placement": {"prefer": "largest", "automatic": {"priority": "device_first", "unmatched": "default"}},
-        "why": "scaffold default: no library transforms; each site takes its largest legal region"}
+        "why": "scaffold default: the pipeline's default layout.propagate; each site takes its largest legal region"}
 
 FUSION = """# Fusion
 

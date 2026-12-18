@@ -53,7 +53,7 @@ A plan is data that an agent experiment or a person writes:
 - `placement.shared_operands`: replaces two bare products that retain one operand with one dispatch.
 - `placement.sites`: per-site overrides, either `"host"` or `{unit, variant}`. A variant indexes that site's legal alternatives on that unit, as `placement.json` lists them.
 
-Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. Without a plan, no transforms run and every site takes its largest legal region on the first unit.
+Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. A plan that names no transforms runs `layout.propagate`, which cannot make a program worse; `"transforms": []` runs none. Without a plan, that default applies and every site takes its largest legal region on the first unit.
 
 ## `merlin_iface`
 

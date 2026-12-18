@@ -105,6 +105,15 @@ def test_a_declined_transform_preserves_the_previous_module(monkeypatch, options
     assert candidate.stages["transform-01-layout.propagate"] == candidate.stages["normalized"]
 
 
+def test_a_plan_that_names_no_transforms_runs_layout_propagate():
+    assert [row["pass"] for row in load_plan(None)["transforms"]] == ["layout.propagate"]
+    assert load_plan({"schema": "merlin.plan", "transforms": []})["transforms"] == []
+    (result,) = lower(FIXTURES / "attention-int8", [GEMMINI])
+    (applied,) = result.record["transforms"]
+    assert applied["pass"] == "layout.propagate" and applied["status"] == "applied"
+    assert result.record["check"]["final"]["ok"]
+
+
 def test_propagation_leaves_a_convolution_its_direct_schedule():
     prefer = {"units": ["gemmini"], "automatic": {"fusion": {"prefer": ["direct_convolution"]}}}
     plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"}], "placement": prefer}

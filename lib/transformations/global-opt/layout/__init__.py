@@ -5,8 +5,8 @@ operations and never reorders arithmetic). A rewrite is kept only where a permut
 disappears: it cancels against another one, merges with it, becomes a view, or ends on
 a stored weight and is applied once at load. A transpose that would only move stays
 where it was, because what a moved transpose costs depends on the target. So the pass
-adds no permutation, no byte moved by one and no operation's work on any target. A
-plan names it; it is not applied by default.
+adds no permutation, no byte moved by one and no operation's work on any target. It
+is the transform a plan runs when it names none.
 
 ``propagation.rewrite_module(module, pointwise_only=..., reduction_channel_block=...)``
 carries each transpose through pointwise ops, static slices and ordered reductions

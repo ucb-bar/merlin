@@ -112,8 +112,13 @@ TRANSFORMS: dict[str, Transform] = {
 }
 
 
+#: What a plan that names no transforms runs; ``"transforms": []`` runs none. ``layout.propagate``
+#: keeps a rewrite only where a permutation disappears, so it cannot make a program worse.
+DEFAULT_TRANSFORMS = ({"pass": "layout.propagate"},)
+
+
 def load_plan(plan: dict[str, Any] | str | Path | None) -> dict[str, Any]:
-    """Read and check a plan; ``None`` is the default plan (no transforms, default placement)."""
+    """Read and check a plan; ``None`` is the default plan (``DEFAULT_TRANSFORMS``, default placement)."""
     if plan is None:
         plan = {"schema": SCHEMA}
     elif not isinstance(plan, dict):
@@ -126,7 +131,7 @@ def load_plan(plan: dict[str, Any] | str | Path | None) -> dict[str, Any]:
     unknown = set(plan) - {"schema", "transforms", "placement", "why"}
     if plan.get("schema") != SCHEMA or unknown:
         raise PlanError(f"a plan is {SCHEMA} with transforms, placement and why; got {sorted(plan)}")
-    transforms = plan.get("transforms", [])
+    transforms = plan.get("transforms", [dict(row) for row in DEFAULT_TRANSFORMS])
     if not isinstance(transforms, list):
         raise PlanError("transforms is a list")
     for row in transforms:
