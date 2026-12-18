@@ -131,6 +131,56 @@ def test_the_no_op_address_is_not_an_access(facts):
     assert statuses(trace, facts)["local_address_bounds"] == "pass"
 
 
+def test_operands_are_sliced_where_the_isa_puts_their_fields(facts):
+    # GemminiISA.scala: MvinRs2 holds 5 row bits and 7 column bits; ConfigMvinRs1 a 14-bit block stride.
+    assert GEMMINI.rows["MVIN", "rs2"] == R.Count(48, 5, 16)
+    assert GEMMINI.columns["MVIN", "rs2"] == R.Count(32, 7, 64)
+    assert GEMMINI.block_stride == R.Count(16, 14, (1 << 14) - 1)
+    assert (GEMMINI.shrink_bit, GEMMINI.request_bytes) == (2, 64)
+    trace = recorded("matmul_0_40x17x23")
+    for mvin in commands(trace, facts, "MVIN"):
+        mvin["rs2"] |= 1 << 60  # a spacer bit above the row count, which the RTL bundle drops
+    assert set(statuses(trace, facts).values()) == {"pass"}, failing(trace, facts)
+
+
+def test_a_move_of_more_rows_than_a_tile_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    mvin = commands(trace, facts, "MVIN")[0]
+    mvin["rs2"] = (mvin["rs2"] & ~(0x1F << 48)) | (17 << 48)  # the load controller counts 16 rows
+    bad = failing(trace, facts)
+    assert list(bad) == ["move_shape"]
+    assert bad["move_shape"].expected == {"largest": {"MVIN": {"rows": 16, "columns": 64}}}
+
+
+@pytest.mark.parametrize("columns, shrink, found", [(16, 0, False), (17, 0, True), (64, 0, True), (64, 1, False)])
+def test_a_full_width_accumulator_load_fits_one_dma_request(facts, columns, shrink, found):
+    trace = recorded("matmul_bias_0_2x5x5")
+    config = commands(trace, facts, "CONFIG_LD#0")[0]
+    config["rs1"] = (config["rs1"] & ~(1 << 2)) | (shrink << 2)
+    mvin = commands(trace, facts, "MVIN")[0]
+    mvin["rs2"] = (mvin["rs2"] & ~(0x7F << 32)) | (columns << 32) | (1 << 31)  # into the accumulator
+    bad = failing(trace, facts)
+    assert ("move_shape" in bad) == found
+    if found:
+        assert "more than 16 columns" in bad["move_shape"].message
+        assert bad["move_shape"].expected["full_width_accumulator_columns"] == 16
+
+
+def test_an_accumulator_load_before_its_configuration_is_not_sized(facts):
+    trace = recorded("matmul_bias_0_2x5x5")
+    trace.events.remove(commands(trace, facts, "CONFIG_LD#0")[0])  # the shrink bit of MVIN's load state is unknown
+    commands(trace, facts, "MVIN")[0]["rs2"] |= 1 << 31
+    assert statuses(trace, facts)["move_shape"] == "not_run"
+
+
+def test_the_loops_read_the_configurations_their_moves_use():
+    # LoopMatmul.scala issues LOAD_CMD, LOAD2_CMD, LOAD3_CMD and STORE_CMD without configuring them.
+    assert {"CONFIG_LD#0", "CONFIG_LD#1", "CONFIG_LD#2", "CONFIG_ST", "CONFIG_EX"} <= set(GEMMINI.uses["LOOP_WS"])
+    # LoopConv.scala writes its own load configurations and stores under the program's.
+    assert "CONFIG_ST" in GEMMINI.uses["LOOP_CONV_WS"]
+    assert not {"CONFIG_LD#0", "CONFIG_LD#1", "CONFIG_LD#2"} & set(GEMMINI.uses["LOOP_CONV_WS"])
+
+
 def test_a_missing_fence_is_found(facts):
     trace = recorded("matmul_0_40x17x23")
     trace.events = [e for e in trace.events if e["op"] != "fence"]

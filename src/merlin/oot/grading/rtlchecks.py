@@ -38,6 +38,9 @@ The checks, per program:
 ``funct_legal``           every funct is one the RTL decoder accepts (facts: the decoder's funct table)
 ``local_address_bounds``  every scratchpad/accumulator access, with the rows (and column blocks) it moves,
                           stays inside the memory its address selects (facts: memory depths, mesh size)
+``move_shape``            every move and mesh operand carries a shape the hardware can issue: at most the rows
+                          and columns the design's ISA allows, and a full-width accumulator load fits one DMA
+                          request (ISA: the fields' maxima and DMA request size; facts: the element width)
 ``preload_before_compute`` a compute that flips in preloaded weights comes after a preload
 ``config_before_use``     each command comes after the configuration it reads (a load after the load
                           configuration of its own state, a store after the store configuration, ...)
@@ -66,7 +69,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event, Timer
 
@@ -204,6 +207,21 @@ class Operand:
 
 
 @dataclass(frozen=True)
+class Count:
+    """A count one source register carries, as the design's ISA lays it out, with the largest value it allows."""
+
+    offset: int
+    width: int
+    maximum: int
+
+    def read(self, value: int) -> int:
+        return value >> self.offset & ((1 << self.width) - 1)
+
+
+LOAD_STATE = {"MVIN": 0, "MVIN2": 1, "MVIN3": 2}  # the load configuration each load command reads
+
+
+@dataclass(frozen=True)
 class Protocol:
     """How a RoCC accelerator's commands decode: declared per target (``rtl-checks.json``); bounds come from facts."""
 
@@ -224,9 +242,23 @@ class Protocol:
     scratchpad_path: str = "/spad_mems_"
     accumulator_path: str = "/acc_mems_"
     mesh_unit: str = "MacUnit"
+    # From the design's ISA (``spec/`` beside the protocol file, :func:`_with_isa`): where each transfer operand
+    # carries its columns and rows, and what a load configuration sets. Without a spec the checks read the whole
+    # 16-bit slots and ``move_shape`` does not run.
+    columns: dict[tuple[str, str], Count] = field(default_factory=dict)  # (class, register) -> field
+    rows: dict[tuple[str, str], Count] = field(default_factory=dict)
+    block_stride: Count = Count(16, 16, 0xFFFF)  # rows between a load's column blocks, in the configuration's rs1
+    shrink_bit: int | None = None  # the rs1 bit that narrows an accumulator load to operand width
+    request_bytes: int | None = None  # bytes one DMA request moves (the design's DMA_MAX_BYTES)
 
     def label(self, cls: str) -> str:
         return cls.replace("#", " state ")
+
+    def counts(self, cls: str, register: str, value: int) -> tuple[int, int]:
+        """The columns and rows the operand in ``register`` of a ``cls`` command carries."""
+        columns = self.columns.get((cls, register), Count(32, 16, 0xFFFF))
+        rows = self.rows.get((cls, register), Count(48, 16, 0xFFFF))
+        return columns.read(value), rows.read(value)
 
     @classmethod
     def read(cls, path: Path) -> Protocol:
@@ -257,7 +289,44 @@ def protocol_for(target: str, design: Path | None = None) -> Protocol:
     protocol = Protocol.read(found)
     if protocol.target != target:
         raise FactsMissing(f"RTL-check protocol {found} is for {protocol.target}, not {target}")
-    return protocol
+    return _with_isa(protocol, found.parent)
+
+
+def _with_isa(protocol: Protocol, design: Path) -> Protocol:
+    """``protocol`` with the operand fields of the design's ISA, so the checks slice operands where the spec does."""
+    spec = forbidden.spec_dir(design)
+    if spec is None:
+        return protocol
+    from merlin.contracts import load_design
+
+    loaded = load_design(spec)
+    forms = {row["id"]: row["payloads"] for row in loaded.isa["instructions"]}
+    columns: dict[tuple[str, str], Count] = {}
+    rows: dict[tuple[str, str], Count] = {}
+    for cls in protocol.transfers:
+        for form in forms.get(cls, ()):
+            for register in form["registers"]:
+                for part in register["fields"]:
+                    for suffix, counts in (("columns", columns), ("rows", rows)):
+                        if part["name"] == suffix or part["name"].endswith("_" + suffix):
+                            limit = part.get("maximum", (1 << part["width"]) - 1)
+                            counts[cls, register["register"]] = Count(part["offset"], part["width"], limit)
+    layout: dict = {"columns": columns, "rows": rows}
+    selected = {cls: value for value, cls in protocol.config_types.items()}
+    for form in forms.get(protocol.config_class, ()):
+        if (form.get("selector") or {}).get("value") != selected.get("CONFIG_LD"):
+            continue
+        parts = {part["name"]: part for register in form["registers"] if register["register"] == "rs1"
+                 for part in register["fields"]}  # fmt: skip
+        if "block_stride" in parts:
+            stride = parts["block_stride"]
+            layout["block_stride"] = Count(stride["offset"], stride["width"], (1 << stride["width"]) - 1)
+        if "shrink" in parts:
+            layout["shrink_bit"] = parts["shrink"]["offset"]
+    constants = (loaded.configuration or {}).get("constants") or {}
+    if isinstance(constants.get("DMA_MAX_BYTES"), int):
+        layout["request_bytes"] = constants["DMA_MAX_BYTES"]
+    return replace(protocol, **layout)
 
 
 # ---- recovering the command stream ------------------------------------------------------------
@@ -583,10 +652,10 @@ def check_local_address_bounds(commands: list[Command], facts: RtlFacts, protoco
     reach = {"scratchpad": 0, "accumulator": 0}
     for c in commands:
         if c.cls.startswith("CONFIG_LD#"):
-            block_stride[int(c.cls[-1])] = c.rs1 >> 16 & 0xFFFF
+            block_stride[int(c.cls[-1])] = protocol.block_stride.read(c.rs1)
         for operand in protocol.transfers.get(c.cls, ()):
             value = c.rs1 if operand.register == "rs1" else c.rs2
-            addr, cols, rows = value & 0xFFFFFFFF, value >> 32 & 0xFFFF, value >> 48 & 0xFFFF
+            addr, (cols, rows) = value & 0xFFFFFFFF, protocol.counts(c.cls, operand.register, value)
             if _garbage(addr, protocol, data_bits):
                 continue
             n += 1
@@ -597,7 +666,7 @@ def check_local_address_bounds(commands: list[Command], facts: RtlFacts, protoco
             extent = rows
             if operand.blocks and dim and cols > dim:
                 if operand.blocks == "load":
-                    state = {"MVIN": 0, "MVIN2": 1, "MVIN3": 2}.get(c.cls, 0)
+                    state = LOAD_STATE.get(c.cls, 0)
                     if state not in block_stride:
                         unresolved.append(c)
                         continue
@@ -642,6 +711,57 @@ def check_local_address_bounds(commands: list[Command], facts: RtlFacts, protoco
     return Check(cid, "error", "pass", f"all {n} local addresses stay inside their memory",
                  evidence={"scratchpad_max_row_exclusive": reach["scratchpad"],
                            "accumulator_max_row_exclusive": reach["accumulator"]})  # fmt: skip
+
+
+def check_move_shape(commands: list[Command], facts: RtlFacts, protocol: Protocol) -> Check:
+    cid = "move_shape"
+    if not protocol.columns or not protocol.rows:
+        return Check(cid, "error", "not_run", "the target's design gives no ISA fields for a move's rows and columns")
+    acc_bytes, request = facts.accumulator_bytes, protocol.request_bytes
+    shrunk: dict[int, bool] = {}
+    large, wide, undecided, n = [], [], [], 0
+    limits: dict[str, dict[str, int]] = {}
+    for c in commands:
+        if c.cls.startswith("CONFIG_LD#") and protocol.shrink_bit is not None:
+            shrunk[int(c.cls[-1])] = bool(c.rs1 >> protocol.shrink_bit & 1)
+        for operand in protocol.transfers.get(c.cls, ()):
+            key = c.cls, operand.register
+            if key not in protocol.columns or key not in protocol.rows:
+                continue
+            n += 1
+            value = c.rs1 if operand.register == "rs1" else c.rs2
+            cols, rows = protocol.counts(*key, value)
+            if cols > protocol.columns[key].maximum or rows > protocol.rows[key].maximum:
+                large.append(c)
+                limits[c.cls] = {"rows": protocol.rows[key].maximum, "columns": protocol.columns[key].maximum}
+            if operand.blocks != "load" or not value >> protocol.acc_bit & 1:
+                continue
+            # A load into the accumulator moves accumulator-width elements unless its load state is shrunk.
+            state = LOAD_STATE.get(c.cls, 0)
+            if not acc_bytes or not request or state not in shrunk:
+                undecided.append(c)
+            elif not shrunk[state] and cols * acc_bytes > request:
+                wide.append(c)
+    problems = []
+    if large:
+        problems.append(f"{len(large)} command(s) carry more rows or columns than the ISA allows")
+    if wide:
+        problems.append(f"{len(wide)} full-width accumulator load(s) carry more than {request // acc_bytes} columns: "
+                        f"one DMA request moves {request} bytes, and the RTL does not address a second block of "
+                        f"{acc_bytes * 8}-bit elements")  # fmt: skip
+    if problems:
+        return Check(cid, "error", "fail", "move shape the hardware cannot issue: " + "; ".join(problems),
+                     expected={"largest": limits, **({"full_width_accumulator_columns": request // acc_bytes}
+                                                     if wide else {})},
+                     got=_where(large + wide),
+                     fix_hint="keep every move within the ISA's largest rows and columns, and split a full-width "
+                              "accumulator load into loads of one DMA request each (or load it at operand width "
+                              "with the load configuration's shrink bit)")  # fmt: skip
+    if undecided:
+        return Check(cid, "error", "not_run", f"{len(undecided)} accumulator load(s) cannot be sized: the facts give "
+                     "no accumulator element width, the design no DMA request size or shrink bit, or no load "
+                     "configuration of their state came first", got=_where(undecided))  # fmt: skip
+    return Check(cid, "error", "pass", f"all {n} move and mesh operands carry a shape the hardware can issue")
 
 
 def check_preload_before_compute(commands: list[Command]) -> Check:
@@ -750,7 +870,7 @@ def check_output_store_coverage(trace: Trace, commands: list[Command], facts: Rt
             if stride is None:
                 unconfigured.append(c)
                 continue
-            local, cols, rows = c.rs2 & 0xFFFFFFFF, c.rs2 >> 32 & 0xFFFF, c.rs2 >> 48 & 0xFFFF
+            local, (cols, rows) = c.rs2 & 0xFFFFFFFF, protocol.counts(c.cls, "rs2", c.rs2)
             full = local >> protocol.acc_bit & 1 and local >> protocol.full_row_bit & 1
             width = cols * (facts.accumulator_bytes if full else facts.input_bytes)
             segments += [(e, f"#{c.index}", c.rs1 + r * stride, c.rs1 + r * stride + width) for r in range(rows)]
@@ -804,6 +924,7 @@ def screen(trace: Trace, facts: RtlFacts, protocol: Protocol, policy=None) -> li
         check_decode_clean(commands, facts, protocol),
         check_funct_legal(commands, facts),
         check_local_address_bounds(commands, facts, protocol),
+        check_move_shape(commands, facts, protocol),
         check_preload_before_compute(commands),
         check_config_before_use(commands, protocol),
         check_fence_before_return(trace, commands, protocol),
@@ -976,8 +1097,8 @@ def verdict(report: Report) -> dict:
 
 
 #: The rules :func:`screen` checks, by id: what ``--gate`` may name.
-RULES = ("decode_clean", "funct_legal", "local_address_bounds", "preload_before_compute", "config_before_use",
-         "fence_before_return", "output_store_coverage", "forbidden_instructions")  # fmt: skip
+RULES = ("decode_clean", "funct_legal", "local_address_bounds", "move_shape", "preload_before_compute",
+         "config_before_use", "fence_before_return", "output_store_coverage", "forbidden_instructions")  # fmt: skip
 
 
 def gated(result: dict, gate: tuple[str, ...], *, advisory: bool = True) -> dict:
