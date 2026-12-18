@@ -95,14 +95,6 @@ def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added
     return {"rewrites": report.requested, "detail": report.to_dict()}
 
 
-def _islands(module, *, connected, maximum_added_operations):
-    from merlin.compiler.global_opt.layout import islands
-
-    plan = islands.plan_islands(module, connected=connected)
-    realized = islands.rewrite_module(module, islands=plan, maximum_added_operations=maximum_added_operations)
-    return {"rewrites": len(realized.islands), "detail": realized.to_dict()}
-
-
 def _scalar_cse(module):
     from merlin.compiler.global_opt.transforms.structural_rewrites import eliminate_scalar_redundancy
 
@@ -126,11 +118,6 @@ TRANSFORMS: dict[str, Transform] = {
                                   "carry demanded permutations through pointwise ops, slices and reductions",
                                   {"reduction_channel_block": 0, "maximum_added_operations": 1},
                                   ("merlin.compiler.global_opt.layout.propagation",)),
-    "layout.islands": Transform(_islands, {"connected": False, "maximum_added_operations": 1 << 20},
-                                "choose one permutation per same-rank region and realize it",
-                                {"maximum_added_operations": 1},
-                                ("merlin.compiler.global_opt.layout.islands",
-                                 "merlin.compiler.global_opt.layout.propagation")),
     "scalar.cse": Transform(_scalar_cse, {}, "eliminate duplicate and unused total scalar integer operations", {},
                             (_SCALAR_REWRITES,)),
     "scalar.licm": Transform(_scalar_licm, {}, "hoist total loop-invariant scalar integer operations", {},
@@ -426,7 +413,6 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if keep_stages:
             stages["normalized"] = normalized.text
         module = normalized.module  # the transforms rewrite it in place; normalized.text keeps the original
-        from merlin.compiler.global_opt.layout.islands import GraphOptimizationUnavailable
         from merlin.compiler.global_opt.layout.propagation import LayoutBudgetExceeded
 
         applied, checks = [], []
@@ -443,7 +429,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             stage = f"transform-{index:02d}-{name}" if keep_stages else None
             try:
                 result = transform.apply(candidate, **options)
-            except (LayoutBudgetExceeded, GraphOptimizationUnavailable) as error:
+            except LayoutBudgetExceeded as error:
                 record.update(status="declined", reason=str(error), rewrites=0, net_operations=0)
             else:
                 candidate.verify()

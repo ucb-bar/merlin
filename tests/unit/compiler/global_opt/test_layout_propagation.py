@@ -55,7 +55,6 @@ def result_op(module):
 
 def test_observed_conversion_keeps_its_original_tensor_coordinates():
     from xdsl.dialects.builtin import IntegerAttr, i64
-    from merlin.compiler.global_opt.layout.islands import plan_islands
     from merlin.compiler.normalize.fusion import ANCHOR
 
     module = parse(BASE)
@@ -65,7 +64,6 @@ def test_observed_conversion_keeps_its_original_tensor_coordinates():
     rewrite_module(module)
     assert [op for op in module.walk() if ANCHOR in op.attributes] == [observed]
     assert observed.results[0].type == original_type
-    assert all(observed not in island.operations for island in plan_islands(module, connected=True))
 
 
 def test_broadcast_channel_axis_changes_and_scalar_order_stays_exact():

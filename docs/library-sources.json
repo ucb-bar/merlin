@@ -6,13 +6,6 @@
  },
  "files": [
   {
-   "path": "lib/transformations/global-opt/layout/islands.py",
-   "donor": "merlin-refactored@2451b8134",
-   "donor_path": "src/merlin/compiler/lower/host/layout.py",
-   "donor_sha256": "9ae3121ca4660cf79461d149d94563ed12c6deb45f477afd407bc2b852b0b7da",
-   "module": "merlin.compiler.global_opt.layout.islands"
-  },
-  {
    "path": "lib/transformations/global-opt/layout/propagation.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/lower/host/propagation.py",

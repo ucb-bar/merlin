@@ -40,14 +40,13 @@ A plan is data that an agent experiment or a person writes:
 
 ```json
 {"schema": "merlin.plan",
- "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}},
-                {"pass": "layout.islands"}],
+ "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
  "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false,
                "sites": {"matmul_7": "host", "matmul_9": {"unit": "gemmini", "variant": 0}}},
  "why": "free text, recorded"}
 ```
 
-- `transforms` lists passes in execution order. Both `layout.propagate` and `layout.islands` accept a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
+- `transforms` lists passes in execution order. `layout.propagate` accepts a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
 - `scalar.cse` removes duplicate and unused total scalar integer operations. `scalar.licm` moves loop-invariant scalar integer operations when their operands dominate the loop and speculation is safe. Their receipts record the changed operations, implementation digest, and before and after IR identities.
 - `placement.units`: the preference order among the given designs. An empty list keeps everything on the host.
 - `placement.prefer`: `largest` (the default) absorbs as many operations as a legal region allows; `smallest` takes the bare contraction.

@@ -68,14 +68,15 @@ def test_no_preferred_unit_leaves_everything_on_the_host():
 
 
 def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
-    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"},
-                                                       {"pass": "layout.islands", "options": {"connected": True}}]}
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": True}},
+                                                       {"pass": "layout.propagate"}]}
     (result,) = lower(FIXTURES / "attention-int8", [GEMMINI], plan, check_level="each", keep_stages=True)
-    assert [row["pass"] for row in result.record["transforms"]] == ["layout.propagate", "layout.islands"]
+    assert [(row["pass"], row["options"]["pointwise_only"]) for row in result.record["transforms"]] == [
+        ("layout.propagate", True), ("layout.propagate", False)]
     assert all(row["ok"] for row in result.record["check"]["transforms"]) and result.record["check"]["final"]["ok"]
     write([result], tmp_path, plan)
     assert list(result.stages) == [
-        "normalized", "transform-01-layout.propagate", "transform-02-layout.islands", "transformed"
+        "normalized", "transform-01-layout.propagate", "transform-02-layout.propagate", "transformed"
     ]
     for record in result.record["transforms"]:
         path = tmp_path / result.name / record["stage"]
@@ -83,9 +84,8 @@ def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
         assert record["output_sha256"] == sha256(path.read_bytes()).hexdigest()
         implementation = record["implementation"]
         assert implementation["origin"] == "merlin_library"
-        module = {"layout.propagate": "propagation", "layout.islands": "islands"}[record["pass"]]
-        path = ROOT / "lib" / "transformations" / "global-opt" / "layout" / f"{module}.py"
-        assert implementation["modules_sha256"][f"merlin.compiler.global_opt.layout.{module}"] == (
+        path = ROOT / "lib" / "transformations" / "global-opt" / "layout" / "propagation.py"
+        assert implementation["modules_sha256"]["merlin.compiler.global_opt.layout.propagation"] == (
             sha256(path.read_bytes()).hexdigest()
         )
     first, second = result.record["transforms"]
@@ -145,10 +145,10 @@ def test_layout_propagation_improves_and_abstains_with_the_same_contract_on_each
 
 @pytest.mark.parametrize("plan,error", [
     ({"schema": "merlin.plan", "transforms": [{"pass": "fuse-everything"}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": {"connected": 1}}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": ["layout.islands"]}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": None}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": {"maximum_added_operations": 0}}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": 1}}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": ["layout.propagate"]}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": None}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"maximum_added_operations": 0}}]}, PlanError),
     ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"reduction_channel_block": -1}}]}, PlanError),
     ({"schema": "merlin.plan", "phases": ["place"]}, PlanError),
     ({"schema": "merlin.plan", "placement": {"sites": {"no_such_site": "host"}}}, PlacementError),
