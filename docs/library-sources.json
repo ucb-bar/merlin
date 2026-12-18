@@ -517,13 +517,6 @@
    "module": "merlin.common.paths"
   },
   {
-   "path": "src/merlin/compiler/analysis/programs/physical_layout.py",
-   "donor": "merlin-refactored@2451b8134",
-   "donor_path": "src/merlin/analysis/programs/physical_layout.py",
-   "donor_sha256": "56a280730e7aa5e9ca2b4f6d98c42986ef5406977fc2e6f2a4a0f488f21f77b2",
-   "module": "merlin.compiler.analysis.programs.physical_layout"
-  },
-  {
    "path": "src/merlin/compiler/analysis/programs/storage_encoding.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/analysis/programs/storage_encoding.py",

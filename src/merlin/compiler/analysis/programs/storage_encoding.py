@@ -417,16 +417,3 @@ class FactoredTensorStorage:
 
     def unpack_bytes(self, physical, *, max_storage_bytes):
         return self._copy(physical, max_storage_bytes=max_storage_bytes, inverse=True)
-
-
-def column_panel_storage(rows, columns, panel_columns, dtype):
-    """Source [K,N] -> dense [N/P,K,P]; an indivisible N keeps its old route."""
-    if any(type(v) is not int or v <= 0 for v in (rows, columns, panel_columns)):
-        raise ValueError("column panels need explicit positive source extents and panel width")
-    if columns % panel_columns:
-        return None
-    result = FactoredTensorStorage(
-        (rows, columns), dtype, ((rows,), (columns // panel_columns, panel_columns)), (1, 0, 2)
-    )
-    result.validate()
-    return result
