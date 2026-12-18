@@ -92,20 +92,22 @@ class Transform:
                 raise PlanError(f"{name}: option {key} must be at least {minimum}, got {value}")
 
 
-def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added_operations):
+def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added_operations,
+               stored_arguments=frozenset()):
     from merlin.compiler.global_opt.layout import propagation
 
     report = propagation.rewrite_module(module, pointwise_only=pointwise_only,
                                         reduction_channel_block=reduction_channel_block,
-                                        maximum_added_operations=maximum_added_operations)
-    return {"rewrites": report.requested, "detail": report.to_dict()}
+                                        maximum_added_operations=maximum_added_operations,
+                                        stored_arguments=stored_arguments)
+    return {"rewrites": report.kept, "detail": report.to_dict()}
 
 
-#: The selectable passes. Each is exact; whether it pays depends on the target.
+#: The selectable passes. Each is exact.
 TRANSFORMS: dict[str, Transform] = {
     "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0,
                                               "maximum_added_operations": 8192},
-                                  "carry demanded permutations through pointwise ops, slices and reductions",
+                                  "carry a transpose through pointwise ops, slices and reductions where that removes one",
                                   {"reduction_channel_block": 0, "maximum_added_operations": 1}),
 }
 
@@ -340,7 +342,7 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
     from merlin.compiler.normalize import normalize
     from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
     from merlin.compiler.normalize.cse import eliminate_common
-    from merlin.compiler.normalize.weights import bind_weight_layouts, compose_layouts
+    from merlin.compiler.normalize.weights import STORED, bind_weight_layouts, compose_layouts
     from merlin.compiler.placement import PlacementError, place
 
     auto = plan["placement"].get("automatic") or {}
@@ -366,6 +368,9 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
 
         applied, checks = [], []
         reference = None
+        arguments = prepared.program.arguments if prepared.program is not None else ()
+        kinds = {a.index: a.kind for a in arguments}
+        stored = frozenset(index for index, kind in kinds.items() if kind in STORED)
         live = live_contractions(ir.entry_function(module)) if plan["transforms"] else None
         for index, row in enumerate(plan["transforms"], 1):
             options = {**TRANSFORMS[row["pass"]].options, **row.get("options", {})}
@@ -373,7 +378,7 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             before_count = sum(1 for _ in module.walk())
             stage = f"transform-{index:02d}-{row['pass']}" if keep_stages else None
             try:
-                result = TRANSFORMS[row["pass"]].apply(candidate, **options)
+                result = TRANSFORMS[row["pass"]].apply(candidate, stored_arguments=stored, **options)
                 after = _keep_contractions(live, candidate)
             except (LayoutBudgetExceeded, ContractionHidden) as error:
                 applied.append({"pass": row["pass"], "options": options, "rewrites": 0,
@@ -402,8 +407,6 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         function = ir.entry_function(module)
         cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
                    "eliminate-dead": eliminate_dead(function)}
-        arguments = prepared.program.arguments if prepared.program is not None else ()
-        kinds = {a.index: a.kind for a in arguments}
         if any(row["status"] == "applied" for row in applied):
             # A transform can leave a permutation on a stored weight that nothing else reads. Bind
             # it at load time, as normalization does, continuing the argument's normalized layout.

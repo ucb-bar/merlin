@@ -155,7 +155,8 @@ def test_a_permutation_moved_onto_a_bound_weight_continues_its_layout():
                         ["input", "parameter"])
     normalized = normalize(prepared)
     assert [layout.steps for layout in normalized.layouts] == [(("reshape", (4, 2, 3)), ("transpose", (0, 2, 1)))]
-    propagation.rewrite_module(normalized.module)
+    report = propagation.rewrite_module(normalized.module, stored_arguments=frozenset({1}))
+    assert report.kept == 1  # the transpose ends on the stored weight, so it counts as removed
     function = ir.entry_function(normalized.module)
     for clean in (canonicalize, eliminate_common, eliminate_dead):  # the pipeline's cleanup
         clean(function)

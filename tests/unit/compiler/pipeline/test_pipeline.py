@@ -105,6 +105,15 @@ def test_a_declined_transform_preserves_the_previous_module(monkeypatch, options
     assert candidate.stages["transform-01-layout.propagate"] == candidate.stages["normalized"]
 
 
+def test_propagation_leaves_a_convolution_its_direct_schedule():
+    prefer = {"units": ["gemmini"], "automatic": {"fusion": {"prefer": ["direct_convolution"]}}}
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"}], "placement": prefer}
+    (result,) = lower(FIXTURES / "int8", [GEMMINI], plan)
+    # The window transposes cancel against nothing, so they stay where discovery reads the convolution from.
+    assert result.text.count('schedule = "direct_convolution"') == 1
+    assert result.record["check"]["final"]["ok"]
+
+
 @pytest.mark.parametrize("plan,error", [
     ({"schema": "merlin.plan", "transforms": [{"pass": "fuse-everything"}]}, PlanError),
     ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": 1}}]}, PlanError),
