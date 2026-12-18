@@ -390,7 +390,12 @@
  "local_addresses": {
   "row": "_row",
   "select": "_is_accumulator",
-  "garbage": "_garbage",
+  "garbage": [
+   "_garbage",
+   "_is_accumulator",
+   "_accumulate",
+   "_read_full"
+  ],
   "memories": [
    [
     "scratchpad",

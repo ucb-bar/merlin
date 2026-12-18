@@ -15,19 +15,21 @@ class LocalAccess:
     rows: Expr
     columns: Expr
     select: Expr
-    garbage: Expr
+    garbage: tuple[Expr, ...]
+    local: LocalAddresses
 
     @classmethod
     def compile(cls, field, local, names):
-        return cls(field, *(Expr(field + suffix, names) for suffix in
-                            (local.row, "_rows", "_columns", local.select, local.garbage)))
+        term = lambda suffix: Expr(field + suffix, names)
+        return cls(field, *map(term, (local.row, "_rows", "_columns", local.select)),
+                   tuple(map(term, local.garbage)), local)
 
     def evaluate(self, env, memories, *, block_stride=None):
-        garbage = self.garbage(env)
-        if garbage == 1:
+        no_op = self.local.is_no_op(self.row(env), [flag(env) for flag in self.garbage])
+        if no_op:
             return []
         row, rows, columns, index = (expr(env) for expr in (self.row, self.rows, self.columns, self.select))
-        if (garbage != 0 or index is None or not 0 <= index < len(memories)
+        if (no_op is None or index is None or not 0 <= index < len(memories)
                 or row is None or rows is None or columns is None):
             raise EffectError(f"unknown storage operand {self.field}")
         memory = memories[index]

@@ -1,6 +1,7 @@
 from tests.assertions import raises
 
 from merlin.tools.cca.effects import EffectError, Expr, Footprint, LocalAddresses, LocalMemory, Region
+from merlin.contracts.isa.command_effects import LocalAccess
 from merlin.tools.cca.command_effects import RegionAccess
 
 NAMES = {"a", "b", "CFG.store.stride", "sw.line"}
@@ -80,14 +81,34 @@ def test_regions_repeat_apply_when_their_condition_holds_and_unite():
 
 
 def test_local_rows_decode_to_memory_bank_and_row():
-    local = LocalAddresses("_row", "_is_acc", "_garbage", (
+    local = LocalAddresses("_row", "_is_acc", ("_garbage", "_is_acc", "_full"), (
         LocalMemory("spad", 16384, 4, 4096, 16, 8, "storage.S"), LocalMemory("acc", 1024, 2, 512, 64, 32, "storage.A")))
     decoded, outside = local.decode({"d_row": 4100, "d_is_acc": 0, "s_row": 1030, "s_is_acc": 1,
-                                     "g_row": 0x3FFF, "g_is_acc": 1, "g_garbage": 1, "u_row": 3, "u_is_acc": None})
+                                     "g_row": 0x3FFF, "g_is_acc": 1, "g_garbage": 1, "g_full": 1,
+                                     "u_row": 3, "u_is_acc": None})
     assert decoded == {"d_row": {"memory": "spad", "bank": 1, "row": 4},
                        "s_row": {"memory": "acc", "bank": 2, "row": 6, "outside": True},
                        "g_row": {"garbage": True}}
     assert [(name, mem.name) for name, mem in outside] == [("s_row", "acc")]
+    # LocalAddr.is_garbage needs every flag and every row bit: the garbage bit alone still names a row
+    assert local.decode({"x_row": 5, "x_is_acc": 0, "x_garbage": 1, "x_full": 0})[0] == {
+        "x_row": {"memory": "spad", "bank": 0, "row": 5}}
+    assert local.decode({"y_row": 0x3FFF, "y_is_acc": 1, "y_garbage": 1, "y_full": 0})[0]["y_row"] == {
+        "memory": "acc", "bank": 31, "row": 511, "outside": True}
+    assert local.decode({"z_row": 7, "z_is_acc": 1, "z_garbage": 1, "z_full": 1})[0]["z_row"] == {
+        "memory": "acc", "bank": 0, "row": 7}
+
+
+def test_a_command_reaches_the_row_of_an_address_that_only_has_the_garbage_bit():
+    local = LocalAddresses("_row", "_is_acc", ("_garbage", "_is_acc"), (
+        LocalMemory("spad", 16384, 4, 4096, 16, 8, "storage.S"), LocalMemory("acc", 1024, 2, 512, 64, 32, "storage.A")))
+    fields = {"d_row": 5, "d_rows": 2, "d_columns": 16, "d_is_acc": 0, "d_garbage": 1}
+    access = LocalAccess.compile("d", local, set(fields))
+    assert access.evaluate(fields, local.memories) == [
+        {"field": "d", "memory": "spad", "rows": [5, 7], "columns": 16, "storage_fact": "storage.S"}]
+    assert access.evaluate({**fields, "d_row": 0x3FFF, "d_is_acc": 1}, local.memories) == []
+    with raises(EffectError, contains="unknown storage operand"):
+        access.evaluate({**fields, "d_row": 0x3FFF, "d_is_acc": 1, "d_garbage": None}, local.memories)
 
 
 def test_none_is_a_value_the_description_cannot_know():

@@ -292,12 +292,23 @@ class LocalMemory:
 
 @dataclass(frozen=True)
 class LocalAddresses:
-    """Fields ``<p>{row}`` name a row of memory ``memories[<p>{select}]``, unless ``<p>{garbage}`` is set."""
+    """Fields ``<p>{row}`` name a row of memory ``memories[<p>{select}]``, unless the address is the no-op one.
+
+    The no-op (garbage) address sets every field ``<p>{g}`` for ``g`` in ``garbage`` and every row bit, as the
+    RTL reads it (``LocalAddr.is_garbage``). One of those bits alone still names a row.
+    """
 
     row: str
     select: str
-    garbage: str | None
+    garbage: tuple[str, ...]
     memories: tuple[LocalMemory, ...]
+
+    def is_no_op(self, row: int | None, flags: list) -> bool | None:
+        """Whether an address with this row and these ``garbage`` fields is the no-op one; None if a value is unknown."""
+        every_row_bit = (1 << max((memory.rows - 1).bit_length() for memory in self.memories)) - 1
+        if not flags or 0 in flags or row not in (None, every_row_bit):
+            return False
+        return None if row is None or None in flags else True
 
     def decode(self, fields: dict) -> tuple[dict, list]:
         """Each known local row field as memory, bank and row, and ``(field, memory)`` for rows outside their memory."""
@@ -309,7 +320,7 @@ class LocalAddresses:
             select = fields.get(prefix + self.select)
             if select is None or select >= len(self.memories):
                 continue
-            if self.garbage and fields.get(prefix + self.garbage):
+            if self.is_no_op(value, [fields.get(prefix + flag) for flag in self.garbage]):
                 out[name] = {"garbage": True}
                 continue
             memory = self.memories[select]
@@ -343,4 +354,6 @@ def local_addresses(doc: dict, design, facts) -> LocalAddresses:
         if differ:
             raise EffectError(f"memory {name} and {fact_id} differ: " + "; ".join(differ))
         memories.append(LocalMemory(name, rows, banks, rows // banks, row_bytes, bits, fact_id))
-    return LocalAddresses(doc["row"], doc["select"], doc.get("garbage"), tuple(memories))
+    garbage = doc.get("garbage") or ()
+    return LocalAddresses(doc["row"], doc["select"], (garbage,) if isinstance(garbage, str) else tuple(garbage),
+                          tuple(memories))
