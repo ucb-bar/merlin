@@ -40,14 +40,13 @@ A plan is data that an agent experiment or a person writes:
 
 ```json
 {"schema": "merlin.plan",
- "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}},
-                {"pass": "layout.islands"}],
+ "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
  "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false,
                "sites": {"matmul_7": "host", "matmul_9": {"unit": "gemmini", "variant": 0}}},
  "why": "free text, recorded"}
 ```
 
-- `transforms` lists passes in execution order. Both `layout.propagate` and `layout.islands` accept a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
+- `transforms` lists passes in execution order. The one pass is `layout.propagate`; it accepts a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
 - `placement.units`: the preference order among the given designs. An empty list keeps everything on the host.
 - `placement.prefer`: `largest` (the default) absorbs as many operations as a legal region allows; `smallest` takes the bare contraction.
 - `placement.shared_operands`: replaces two bare products that retain one operand with one dispatch.

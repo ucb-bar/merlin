@@ -21,7 +21,7 @@ def test_catalog_uses_the_repositories_upstream_pass_order(tmp_path, capsys):
                  "--design", str(DESIGN), "--input", "merlin_iface", "--levels", "auto"]) == 0
     capsys.readouterr()
     plan = repo / "global-opt/plan.json"
-    transforms = [{"pass": "layout.propagate"}, {"pass": "layout.islands"}]
+    transforms = [{"pass": "layout.propagate", "options": {"pointwise_only": True}}, {"pass": "layout.propagate"}]
     plan.write_text(json.dumps(json.loads(plan.read_text()) | {"transforms": transforms}))
 
     assert main(["dispatch", str(repo), "fixture", "--design", str(DESIGN), "--publish", str(BUNDLE)]) == 0

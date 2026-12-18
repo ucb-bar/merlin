@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from merlin.compiler.frontend import ir, open_bundle, prepare
-from merlin.compiler.global_opt.layout import islands, propagation
+from merlin.compiler.global_opt.layout import propagation
 from merlin.compiler.normalize import normalize
 from merlin.compiler.normalize.check import _arguments
 from merlin.verification import reference
@@ -20,21 +20,15 @@ def _propagate(module, pointwise_only):
     return propagation.rewrite_module(module, pointwise_only=pointwise_only).requested
 
 
-def _islands(module, connected):
-    plan = islands.plan_islands(module, connected=connected)
-    islands.rewrite_module(module, islands=plan, maximum_added_operations=1 << 20)
-    return len(plan)
-
-
 @pytest.mark.parametrize("name", ["fp32", "attention-int8"])
-@pytest.mark.parametrize("apply,option", [(_propagate, False), (_propagate, True), (_islands, False), (_islands, True)])
-def test_layout_rewrites_are_exact(name, apply, option):
+@pytest.mark.parametrize("pointwise_only", [False, True])
+def test_layout_rewrites_are_exact(name, pointwise_only):
     bundle = open_bundle(FIXTURES / name)
     for program in prepare(bundle):
         normalized = normalize(program)
         arguments = normalized.bind(_arguments(bundle.path, program.name))
         module = ir.parse(normalized.text)
-        assert apply(module, option) > 0
+        assert _propagate(module, pointwise_only) > 0
         module.verify()
         before = reference.evaluate(reference.parse(normalized.text), arguments)
         after = reference.evaluate(reference.parse(ir.print_generic(module)), arguments)
