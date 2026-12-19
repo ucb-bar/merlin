@@ -46,9 +46,19 @@ def shared_weight_argument(text):
     return shared[0]
 
 
-def count_weight_commands(tools, artifact, directory, params, arrays, instruction, *, host=False, libraries=None,
-                          timeout=300, weight_arguments=(), load_instructions=()):
-    """Trace one invocation and count this weight-load encoding from the selected ISA."""
+def host_load_encodings(design):
+    instructions = tuple(row for row in design.isa["instructions"]
+                         if any(form["name"] == "move_in" for form in row.get("payloads", ())))
+    if not instructions:
+        raise ValueError("weight tracing requires declared host-to-local load encodings")
+    return instructions
+
+
+def count_weight_commands(tools, artifact, directory, params, arrays, *, weight_arguments, load_instructions,
+                          host=False, libraries=None, timeout=300):
+    """Trace loads whose source address belongs to a bound weight argument."""
+    if not weight_arguments or not load_instructions:
+        raise ValueError("weight tracing requires operand identities and load encodings")
     source, elf = directory / "trace.c", directory / "trace.elf"
     source.write_text(rtlchecks.trace_harness("forward", params, arrays))
     if error := tools.link([source, artifact], elf, host=host, link_inputs=libraries):
@@ -62,8 +72,6 @@ def count_weight_commands(tools, artifact, directory, params, arrays, instructio
     def weight_load(event):
         if event["op"] != "rocc":
             return False
-        if not weights:
-            return event["insn"] & instruction["mask"] == instruction["match"]
         return (any(base <= event["rs1"] < base + size for base, size in weights)
                 and any(event["insn"] & mode["mask"] == mode["match"] for mode in load_instructions))
 
@@ -243,17 +251,21 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
     if request.get("trace_weights"):
         from merlin.contracts import load_design
 
-        if manifest.target != "gemmini" or manifest.input not in PLACED_INPUTS:
-            raise ValueError("weight-load tracing requires a placed Gemmini interface")
+        if manifest.input not in PLACED_INPUTS:
+            raise ValueError("weight-load tracing requires placed input")
         design = load_design(design_path(manifest.target))
         units = module.attributes.get(UNITS, module.attributes.get("merlin_iface.units"))
         if design.sha256 != units.data[manifest.target].data:
             raise ValueError("trace ISA differs from the placed design")
-        instruction = next(row for row in design.isa["instructions"] if row["id"] == "MVIN2")
+        loads = host_load_encodings(design)
+        original = Path(request["prepared"])
+        if sha256_file(original) != request["prepared_sha256"]:
+            raise ValueError("weight trace source differs from the pinned prepared IR")
+        operand = shared_weight_argument(original.read_text())
         params = run.signature(text)
         artifact, libraries = run._grading_artifact(dest / "trial/compile", record, len(params), tools, repo)
-        trace = count_weight_commands(tools, artifact, dest, params, arrays, instruction,
-                                      libraries=libraries, timeout=timeout)
+        trace = count_weight_commands(tools, artifact, dest, params, arrays, weight_arguments=(operand,),
+                                      load_instructions=loads, libraries=libraries, timeout=timeout)
     return result, trace
 
 

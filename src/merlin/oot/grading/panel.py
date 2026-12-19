@@ -421,11 +421,10 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     policy = forbidden.load(target, design)
     move_instructions = ()
     if require_weight_reuse:
+        from merlin.oot.grading.dispatch_measurement import host_load_encodings
+
         selected_design = load_design(design_path(target, design))
-        move_instructions = tuple(row for row in selected_design.isa["instructions"]
-                                  if any(form["name"] == "move_in" for form in row["payloads"]))
-        if not move_instructions:
-            raise ValueError("the weight-reuse gate requires the ISA's host-to-local load encodings")
+        move_instructions = host_load_encodings(selected_design)
     # Only the per-case input IR is copied into the compiler's scratch directory.
     private = [panel if catalog_file else panel.parent, out]
     if dense is not None:
@@ -615,7 +614,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     artifact, libraries = run._grading_artifact(compiled, record, len(params), selected_tools, candidate)
                     result.profile["command_trace"] = count_weight_commands(
                         selected_tools, artifact, dest, params, bound,
-                        None, libraries=libraries, timeout=timeout_s, weight_arguments=(weight,),
+                        libraries=libraries, timeout=timeout_s, weight_arguments=(weight,),
                         load_instructions=move_instructions)
                 except (OSError, ValueError, RuntimeError) as exc:
                     result.profile["command_trace_error"] = str(exc)

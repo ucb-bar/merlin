@@ -365,7 +365,7 @@ def qualify_policy(repository, catalog, design, destination, runner, plan, *, bu
         arms = {"baseline": before, "policy": after}
         search = after.dispatch_search
         selected = set(search["selected"])
-        trace_weights = design.name == "gemmini" and any(row["signature"]["parameters"].get("retain") == "rhs"
+        trace_weights = any(row["signature"]["parameters"].get("retain") == "rhs"
                             for row in search["alternatives"] if row["id"] in selected)
 
         def measure(ids):
