@@ -197,7 +197,7 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
                 write_pretty_json(settings, context)
                 built = work / "build" / "compiled"
                 with cpu_pool.slot(label=f"compile {name} image"):
-                    probe.compile(repo, source, built, context=settings, timeout_s=timeout, sandbox=True,
+                    probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
                                   deny=protected, scratch=built.parent)
                 copied = destination / "compiled"
                 shutil.copytree(built, copied, symlinks=True)

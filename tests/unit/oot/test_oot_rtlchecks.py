@@ -363,3 +363,24 @@ def test_a_forbidden_command_is_a_policy_violation(tmp_path):
     mx = forbidden.load(design=Path(__file__).resolve().parents[3] / "examples" / "designs" / "mx_gemmini")
     assert mx is None  # MX-Gemmini allows its loops: nothing to screen a LOOP_WS for
     assert "forbidden_instructions" not in {c.id for c in R.screen(trace, rtl, GEMMINI, mx)}
+
+
+def test_forbidden_policy_uses_all_instruction_bits(facts):
+    from merlin.oot.grading.forbidden import Policy
+    from merlin.contracts.isa.policy import Rule
+
+    trace = recorded("matmul_0_40x17x23")
+    index = next(i for i, event in enumerate(trace.events) if event["op"] == "rocc")
+    word = trace.events[index]["insn"]
+    policy = Policy("test", {"RESTRICTED": Rule("RESTRICTED", "full encoding")},
+                    [{"id": "RESTRICTED", "width": 32, "mask": 0xFFFFFFFF, "match": word}], {})
+
+    def verdict():
+        return next(c.status for c in R.screen(trace, facts, GEMMINI, policy)
+                    if c.id == "forbidden_instructions")
+
+    assert verdict() == "fail"
+    for event in trace.events:
+        if event["op"] == "rocc" and event["insn"] == word:
+            event["insn"] ^= 1 << 7  # Same opcode and funct7, different rd.
+    assert verdict() == "pass"

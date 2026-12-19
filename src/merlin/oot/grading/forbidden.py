@@ -13,14 +13,13 @@ when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wr
 - every stage IR for operations of a forbidden instruction: ``<dialect>.<op>`` with the machine
   dialect's op name (:func:`merlin.contracts.dialects.machine.operations`, the instruction id in lower case),
   for each dialect of the chain and the design's generated ``<target>_isa``;
-- every stage IR and an assembly artifact for ``.insn r OPCODE, FUNCT3, FUNCT7`` lines and
-  ``.word`` constants, decoded with the design's instruction catalog.
+- inline assembly in stage IR for ``.insn r OPCODE, FUNCT3, FUNCT7`` and ``.word`` encodings;
+- supplied assembly, RISC-V objects and linked executables, at executable instruction boundaries.
 
 A finding is an error; a program the compiler could not compile is not checked (a warning) and is
 left to the ``probe`` tier. Whole-phase qualification scans the compile it already does
-(:func:`fail_outcome`). An object artifact is not read: the ``rtl-checks`` tier traces the commands
-``forward()`` issues and reports forbidden ones (:func:`rtl_check`), and ``merlin cca check`` lifts
-a linked program.
+(:func:`fail_outcome`). The ``rtl-checks`` tier independently traces the commands ``forward()``
+issues and reports forbidden ones (:func:`rtl_check`).
 """
 
 from __future__ import annotations
@@ -32,13 +31,20 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from subprocess import TimeoutExpired
+from typing import TYPE_CHECKING
 
+from xdsl.dialects.builtin import ModuleOp
 from xdsl.utils.exceptions import ParseError
 
 from merlin.compiler.frontend import ir
 from merlin.contracts.isa.policy import Rule, forbidden
+from merlin.infra.disassembly import instruction_line
+from merlin.infra.processes import ToolError, run
 from merlin.infra.riscv_assembly import r_operands, statements
 from merlin.infra.toolchains import ToolNotFound
+
+if TYPE_CHECKING:
+    from merlin.oot.repository.driver import CompileSandbox
 
 CODE = "forbidden-instructions"
 CUSTOM_OPCODES = {0: 0x0B, 1: 0x2B, 2: 0x5B, 3: 0x7B}
@@ -73,8 +79,7 @@ def spec_dir(path: Path | str | None) -> Path | None:
 
 
 def load(target: str | None = None, design: Path | str | None = None) -> Policy | None:
-    """The policy of ``design`` (a design directory or its ``spec/``), else of ``$MERLIN_OOT_DESIGN``, else,
-    with ``target``, of its shipped design. None when there is no design or it forbids nothing."""
+    """Resolve an explicit, configured or shipped design. A selected spec must match a supplied target."""
     from merlin.contracts import load_design
     from merlin.contracts.dialects.machine import operations
     from merlin.oot import designs
@@ -87,8 +92,12 @@ def load(target: str | None = None, design: Path | str | None = None) -> Policy 
         candidates = [os.environ[designs.ENV]] if os.environ.get(designs.ENV) else []
     spec = next((s for s in map(spec_dir, candidates) if s is not None), None)
     if spec is None:
+        if target is not None and design is not None:
+            raise ValueError(f"{design}: missing design spec for compiler target {target!r}")
         return None
     loaded = load_design(spec)
+    if target is not None and loaded.name != target:
+        raise ValueError(f"design {loaded.name!r} does not match compiler target {target!r}")
     rules = forbidden(loaded)
     if not rules:
         return None
@@ -133,9 +142,14 @@ def scan(text: str, policy: Policy, dialects: list[str], *, assembly: bool = Fal
     """Decode forbidden operations and inline assembly from MLIR, or scan an assembler artifact."""
     if assembly:
         return list(_assembly_instructions(text, policy))
+    return scan_module(ir.parse_stage(text), policy, dialects)
+
+
+def scan_module(module: ModuleOp, policy: Policy, dialects: list[str]) -> list[tuple[str, str]]:
+    """Inspect a parsed stage without reparsing it or loading candidate dialect code."""
     names = {f"{dialect}.{op}": instruction for dialect in dialects for op, instruction in policy.ops.items()}
     hits = []
-    for op in ir.parse_stage(text).walk():
+    for op in module.walk():
         name = ir.op_name(op)
         if name in names:
             hits.append((name, names[name]))
@@ -147,6 +161,65 @@ def scan(text: str, policy: Policy, dialects: list[str], *, assembly: bool = Fal
             for record in getattr(asm, "data", ()):
                 hits.extend(_assembly_instructions(record.data, policy))
     return hits
+
+
+def describe_hit(label: str, hit: tuple[str, str], policy: Policy) -> str:
+    what, instruction = hit
+    return f"{label} holds {what} ({instruction}), forbidden by {policy.rules[instruction].why()}"
+
+
+def check_binary(path: Path, policy: Policy | None, *, timeout_s: float = 120) -> str:
+    """Check executable RISC-V instruction boundaries, including mixed RVC code."""
+    if policy is None:
+        return ""
+    from merlin.common.text import hexadecimal
+    from merlin.runtime.artifact import llvm_tool
+
+    encodings = [(mode["mask"], mode["match"]) for mode in policy.modes if mode["id"] in policy.rules]
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(20)
+        if header[:4] != b"\x7fELF" or header[5:6] != b"\x01" or header[18:20] != b"\xf3\x00":
+            raise ValueError("expected a little-endian RISC-V ELF")
+        disassembly = run([llvm_tool("llvm-objdump"), "-d", path], timeout=timeout_s).output
+        for line in disassembly.splitlines():
+            if parsed := instruction_line(line):
+                address, body = parsed
+                raw = body.partition("\t")[0].split()
+                if len(raw) == 4 and all(len(byte) == 2 and hexadecimal(byte) for byte in raw):
+                    # LLVM prints undecoded/data directives as individual little-endian bytes.
+                    word = "".join(reversed(raw))
+                else:
+                    word = raw[0]
+                if len(word) == 8 and hexadecimal(word):
+                    encoded = int(word, 16)
+                    if any(encoded & mask == match for mask, match in encodings):
+                        if name := policy.instruction(encoded):
+                            return f"{path.name} at 0x{address:x} holds {name}, forbidden by {policy.rules[name].why()}"
+    except (OSError, ValueError, ToolError, ToolNotFound, TimeoutExpired) as exc:
+        return f"could not verify {path.name}: {exc}"
+    return ""
+
+
+def check_assembly(path: Path, policy: Policy, repo: Path, *, timeout_s: float,
+                   jail: CompileSandbox | None = None) -> str:
+    """Assemble with the target's linker driver so sections and preprocessor flags match execution."""
+    from merlin.oot.repository.driver import run_command
+    from merlin.runtime.toolchain import Tools, ToolsMissing
+
+    try:
+        tools = Tools.find(repo=repo)
+        with tempfile.TemporaryDirectory(prefix="merlin-oot-policy-") as scratch:
+            obj = Path(scratch) / path.with_suffix(".o").name
+            sandbox = jail.with_scratch(Path(scratch)) if jail is not None else None
+            argv = (str(tools.cc), *tools.cflags, "-c", "{assembly}", "-o", "{object}")
+            error = run_command(argv, repo, {"assembly": str(path), "object": str(obj)}, timeout_s,
+                                sandbox, tools.compile_env())
+            if error:
+                return f"could not assemble {path.name}: {error}"
+            return check_binary(obj, policy, timeout_s=timeout_s)
+    except (OSError, ValueError, ToolsMissing, TimeoutExpired) as exc:
+        return f"could not verify {path.name}: {exc}"
 
 
 def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float = 60.0, budget_s: float = 90.0,
@@ -183,7 +256,6 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
         jail = _jail(()) if os.environ.get("MERLIN_LOOP_DENY") else None
     except Exception as exc:  # noqa: BLE001 - a missing sandbox or chain is reported, not fatal here
         return [("warning", CODE, f"not checked against {rules}: {exc}")]
-    dialects = [*plan.dialects.values(), f"{policy.target}_isa"]
     deadline = time.monotonic() + budget_s
     findings = []
     for program in programs:
@@ -197,13 +269,11 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
             source, out = work / f"{program.name}.mlir", work / "out"
             out.mkdir()
             error = compile_case(_run, manifest.compile, repo, plan, program, source, out, left, jail)
-            stages = _stages(out)
-            if error or stages is None:
+            if error.startswith(f"{CODE}:"):
+                findings.append(("error", CODE, f"{program.name}: {error}"))
+            elif error:
                 findings.append(("warning", CODE, f"not checked against {rules}: compiling {program.name} failed "
-                                                  f"({error or 'no readable compile.json'}); the probe reports "
-                                                  "compile failures"))
-                continue
-            findings += [("error", CODE, message) for message in _violations(program.name, stages, policy, dialects)]
+                                                  f"({error}); the probe reports compile failures"))
         finally:
             shutil.rmtree(work, ignore_errors=True)
     return findings
@@ -218,8 +288,7 @@ def _violations(name: str, stages: list[tuple[str, Path]], policy: Policy, diale
         except (OSError, ValueError, ParseError, ToolNotFound, TimeoutExpired) as exc:
             messages.append(f"{name}: could not verify {label}: {exc}")
             continue
-        messages += [f"{name}: {label} holds {what} ({instruction}), forbidden by {policy.rules[instruction].why()}"
-                     for what, instruction in hits[:3]]
+        messages += [describe_hit(f"{name}: {label}", hit, policy) for hit in hits[:3]]
         if len(hits) > 3:
             messages.append(f"{name}: {label} holds {len(hits) - 3} more forbidden instruction(s)")
     return messages
@@ -238,7 +307,7 @@ def fail_outcome(outcome, compiled: Path, policy: Policy | None, plan) -> None:
 
 
 def _stages(out: Path) -> list[tuple[str, Path]] | None:
-    """``(label, path)`` of every stage IR and an assembly artifact a compile record names."""
+    """``(label, path)`` of every stage IR a compile record names."""
     import json
 
     try:
@@ -246,22 +315,19 @@ def _stages(out: Path) -> list[tuple[str, Path]] | None:
         rows = [(f"stage {s['level']} ({s['ir']})", out / str(s["ir"])) for s in record.get("stages") or ()]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    artifact = record.get("artifact")
-    if isinstance(artifact, str) and Path(artifact).suffix in (".s", ".S"):
-        rows.append((f"artifact {artifact}", out / artifact))
     return [(label, path) for label, path in rows if path.resolve().is_relative_to(out.resolve()) and path.is_file()]
 
 
 def rtl_check(commands: list, checks: list, policy: Policy):
     """The ``forbidden_instructions`` check of ``merlin oot rtl-checks`` on one traced command stream.
 
-    Each command's opcode and funct decode with the design's catalog. A forbidden command fails the
+    Each command word is decoded with the design's catalog. A forbidden command fails the
     check, and the store-coverage check it makes undecidable says why it was not run.
     """
     from merlin.oot.grading.rtlchecks import Check, _where
 
     cid = "forbidden_instructions"
-    bad = [(c, policy.instruction(c.opcode | c.funct << 25)) for c in commands]
+    bad = [(c, policy.instruction(c.instruction)) for c in commands]
     bad = [(c, instruction) for c, instruction in bad if instruction]
     if not bad:
         return Check(cid, "error", "pass", f"no command is one the design forbids ({len(policy.rules)} forbidden)")
@@ -276,4 +342,5 @@ def rtl_check(commands: list, checks: list, policy: Policy):
                  fix_hint=f"issue only instructions the design allows; {policy.rules[names[0]].reason}")
 
 
-__all__ = ["CODE", "Policy", "check_repository", "fail_outcome", "load", "rtl_check", "scan", "spec_dir"]
+__all__ = ["CODE", "Policy", "check_assembly", "check_binary", "check_repository", "describe_hit", "fail_outcome", "load",
+           "rtl_check", "scan", "scan_module", "spec_dir"]

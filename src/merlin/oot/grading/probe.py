@@ -384,11 +384,12 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     command = (*manifest.compile, "--through", through) if through else manifest.compile
     env = {"MERLIN_OOT_DESIGN": str(design.resolve())} if design else None
     writable = (scratch,) if scratch is not None else ()
-    error = _run(command, repo, values, timeout_s, _jail(deny, write=writable) if sandbox else None, env)
+    jail = _jail(deny, write=writable) if sandbox else None
+    error = _run(command, repo, values, timeout_s, jail, env)
     error = error or _check_record(plan, out, through=through,
                                    interface_text=interface_text, design=design, timeout_s=timeout_s,
                                    input_sha256=input_sha256, lowering=lowering,
-                                   lowering_source="saved_lowering" if lowering is not None else None)
+                                   lowering_source="saved_lowering" if lowering is not None else None, jail=jail)
     if error:
         raise RuntimeError(error)
     return json.loads((out / "compile.json").read_text())

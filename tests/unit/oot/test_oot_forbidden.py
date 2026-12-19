@@ -1,7 +1,10 @@
 """The format tier compiles one program and scans it for the design's forbidden instructions."""
 
 import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from oot_fixtures import make_compiler
 
@@ -23,6 +26,72 @@ def test_the_policy_names_the_machine_ops_of_the_forbidden_instructions():
     assert "mvin" not in p.ops and forbidden.load(design=GEMMINI.parent / "atlas") is None
     assert forbidden.load(design=GEMMINI).rules == p.rules  # the design directory or its spec/
     assert forbidden.load(design=MX) is None  # MX-Gemmini allows its loops
+
+
+def test_binary_policy_follows_executable_boundaries(tmp_path):
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.runtime.artifact import llvm_tool
+
+    try:
+        assemble = llvm_tool("llvm-mc")
+        llvm_tool("llvm-objdump")
+    except ToolNotFound as exc:
+        pytest.skip(str(exc))
+    obj = tmp_path / "forward.o"
+    assembly = ".text\n.globl forward\nforward:\n  c.nop\n  .word 0x1000307b\n  ret\n"
+    argv = [assemble, "-triple=riscv64", "-mattr=+c", "-filetype=obj", "-o", obj]
+    subprocess.run(argv, input=assembly, text=True, check=True)
+    assert "at 0x2 holds LOOP_WS" in forbidden.check_binary(obj, policy())
+    assert forbidden.check_binary(obj, forbidden.load(design=MX)) == ""
+    subprocess.run(argv, input=assembly.replace("  .word 0x1000307b\n", "")
+                   + '.section .rodata\n  .word 0x1000307b\n', text=True, check=True)
+    assert forbidden.check_binary(obj, policy()) == ""
+
+
+def test_public_compile_checks_parsed_stages_and_target_identity(tmp_path):
+    from merlin.oot.grading import probe
+
+    repo = make_compiler(tmp_path / "repo")
+    _emit_loops(repo)
+    source = tmp_path / "input.mlir"
+    source.write_text("module { func.func @forward() { return } }\n")
+    with pytest.raises(RuntimeError, match=r"stage isa .*gemmini_isa.loop_ws"):
+        probe.compile(repo, source, tmp_path / "filtered", design=GEMMINI / "spec")
+    with pytest.raises(RuntimeError, match="design 'mx_gemmini' does not match compiler target 'gemmini'"):
+        probe.compile(repo, source, tmp_path / "mismatch", design=MX / "spec")
+    with pytest.raises(RuntimeError, match="select an ordinary directory containing the four views"):
+        probe.compile(repo, source, tmp_path / "unbound", design=tmp_path / "missing")
+
+
+def test_public_compile_checks_executable_assembly_sections(tmp_path):
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.oot.grading import probe
+    from merlin.runtime.artifact import llvm_tool
+    from merlin.runtime.toolchain import Tools, ToolsMissing
+
+    try:
+        Tools.find()
+        llvm_tool("llvm-objdump")
+    except (ToolNotFound, ToolsMissing) as exc:
+        pytest.skip(str(exc))
+
+    repo = make_compiler(tmp_path / "repo")
+    source = tmp_path / "input.mlir"
+    source.write_text("module { func.func @forward() { return } }\n")
+    emitter = repo / "conversion" / "isa_to_llvm" / "__init__.py"
+    assembly = ".text\n.globl forward\nforward:\n c.nop\n ret\n.section .rodata\n .word 0x1000307b\n"
+
+    def emit(text):
+        emitter.write_text(original + "\ndef emit(text, out):\n"
+                           f"    (out / 'forward.S').write_text({text!r})\n"
+                           "    return 'forward.S'\n")
+
+    original = emitter.read_text()
+    emit(assembly)
+    assert probe.compile(repo, source, tmp_path / "allowed", design=GEMMINI / "spec")["artifact"] == "forward.S"
+    emit(assembly.replace(" ret", " .word 0x1000307b\n ret"))
+    with pytest.raises(RuntimeError, match="at 0x2 holds LOOP_WS"):
+        probe.compile(repo, source, tmp_path / "denied", design=GEMMINI / "spec")
 
 
 def test_a_compiler_emitting_loops_passes_under_mx_gemmini(tmp_path, monkeypatch):

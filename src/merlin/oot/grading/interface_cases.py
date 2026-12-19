@@ -87,7 +87,7 @@ def check_interfaces(repository, bundle, program, variants, out, *, mode, design
         destination = out / name
         if mode == "image":
             compiled = destination / "compiled"
-            probe.compile(repository, interface, compiled, context=context, timeout_s=timeout_s)
+            probe.compile(repository, interface, compiled, context=context, design=design_source, timeout_s=timeout_s)
             emit_image_call(interface, compiled / "compile.json", destination / "linked.mlir", design=selected)
             receipt = checker(compiled, inputs, goldens, destination / receipt_dir, **(platform or {}))
             if receipt.get("passed") is not True:

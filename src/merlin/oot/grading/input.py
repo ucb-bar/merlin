@@ -113,12 +113,13 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     error = invoke(command, repo, values, timeout_s, jail, env) if env is not None else invoke(
         command, repo, values, timeout_s, jail)
     if plan is not None and not error:
+        selected_design = program.design or (env or {}).get(designs.ENV)
         error = check_compile_record(plan, out, host_only=host_only,
                                      interface_text=text if manifest.input in PLACED_INPUTS else None,
                                      interface_dialects=getattr(program.captured, "dialects", ()),
-                                     design=design_path(manifest.target, program.design, env), timeout_s=timeout_s,
+                                     design=selected_design, timeout_s=timeout_s,
                                      input_sha256=sha256_text(text), lowering=lowered.record if lowered else None,
-                                     lowering_source="prepared_compilation" if lowered else None)
+                                     lowering_source="prepared_compilation" if lowered else None, jail=jail)
         if not error and manifest.host_compilation == "merlin":
             from merlin.infra.processes import ToolError
             from merlin.runtime.host_calls import finish_host_graph

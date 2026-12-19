@@ -176,16 +176,34 @@ def _kill_child(fd: int) -> None:
 def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False,
                          interface_text: str | None = None, interface_dialects=(), design=None, timeout_s=120,
                          input_sha256: str | None = None, lowering: dict | None = None,
-                         lowering_source: str | None = None, input_adapter: dict | None = None) -> str:
+                         lowering_source: str | None = None, input_adapter: dict | None = None,
+                         jail: CompileSandbox | None = None) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
+    from merlin.oot.grading import forbidden
     from merlin.oot.repository.hooks import PASS_PROVENANCE, check_record, pass_provenance, staged_pass_names
     from merlin.oot.repository.hooks import load as load_hooks
 
     receipt = out / PASS_PROVENANCE
     receipt.unlink(missing_ok=True)
+
+    try:
+        policy = forbidden.load(plan.manifest.target, design)
+    except ValueError as exc:
+        return f"{forbidden.CODE}: {exc}"
+
+    def artifact_problem(record):
+        if policy is None or "artifact" not in record:
+            return ""
+        artifact = out / record["artifact"]
+        if artifact.suffix == ".o":
+            problem = forbidden.check_binary(artifact, policy, timeout_s=timeout_s)
+        else:
+            problem = forbidden.check_assembly(artifact.resolve(), policy, plan.root, timeout_s=timeout_s, jail=jail)
+        return f"{forbidden.CODE}: {problem}" if problem else ""
+
     if os.environ.get("MERLIN_COMPILER_PROFILE") == "native":
         record = {"schema": COMPILE_SCHEMA, "artifact": "forward.o", "abi": "merlin.c"}
-        if problem := check_artifact(record, out):
+        if problem := check_artifact(record, out) or artifact_problem(record):
             return problem
         (out / "compile.json").write_text(json.dumps(record) + "\n")
         return ""
@@ -208,6 +226,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     if got != want:
         return f"stages {got} do not follow the chain {want}"
     names = plan.dialects
+    policy_dialects = [*names.values(), f"{policy.target}_isa"] if policy is not None else []
     for stage in stages:
         path = out / str(stage.get("ir", ""))
         if not path.resolve().is_relative_to(out.resolve()) or not path.is_file():
@@ -221,6 +240,9 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
             operations = {ir.op_name(op) for op in module.walk()}
         except (OSError, ValueError, ParseError, ToolNotFound, subprocess.TimeoutExpired) as exc:
             return f"stage {stage['level']}: {stage['ir']} is not readable MLIR: {exc}"
+        if policy is not None and (hits := forbidden.scan_module(module, policy, policy_dialects)):
+            label = f"stage {stage['level']} ({stage['ir']})"
+            return f"{forbidden.CODE}: {forbidden.describe_hit(label, hits[0], policy)}"
         if not any(op.startswith(prefix) for op in operations) and not (host_only and stage["level"] != OUTPUT):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
     final = text
@@ -322,7 +344,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                 return f"dispatch lowering: {exc}"
     elif "host_graph" in record or "dispatch_groups" in record:
         return "declare host_compilation: merlin to return a host graph"
-    if problem := check_record(hooks, record, plan) or check_artifact(record, out):
+    if problem := check_record(hooks, record, plan) or check_artifact(record, out) or artifact_problem(record):
         return problem
     write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
                                              lowering=lowering, lowering_source=lowering_source,

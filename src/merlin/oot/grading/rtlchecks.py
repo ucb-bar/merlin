@@ -473,6 +473,7 @@ class Command:
     index: int  # position among the commands forward() issued
     event: int  # position in the trace's events
     pc: int
+    instruction: int
     opcode: int
     funct: int
     xs1: bool
@@ -497,7 +498,8 @@ def decode(trace: Trace, facts: RtlFacts, protocol: Protocol) -> list[Command]:
             cls = protocol.config_types.get(rs1 & 3, cls)
             if cls == "CONFIG_LD":
                 cls = f"CONFIG_LD#{rs1 >> 3 & 3}"
-        commands.append(Command(len(commands), e, event["pc"], insn & 0x7F, funct, xs1, xs2, rs1, rs2, name, cls))
+        commands.append(Command(len(commands), e, event["pc"], insn, insn & 0x7F, funct, xs1, xs2, rs1, rs2,
+                                name, cls))
     return commands
 
 

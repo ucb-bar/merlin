@@ -33,7 +33,9 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from merlin.oot import designs
 from merlin.oot.engines import ToolsMissing
+from merlin.oot.grading import forbidden
 from merlin.oot.grading.input import compile_case
 from merlin.oot.grading.probe import (
     Program,
@@ -239,7 +241,13 @@ def _link(repo, command, plan, program: Program, index: int, seed: int, dest: Pa
     (dest / "offload.c").write_text(harness(program.name, params, inputs, expected))
     elf = dest / f"{program.name}.offload.elf"
     error = tools.link([dest / "offload.c", artifact], elf, link_inputs=libraries)
-    return f"link: {error}" if error else elf
+    if error:
+        return f"link: {error}"
+    target = plan.manifest.target
+    policy = forbidden.load(target, program.design or (env or {}).get(designs.ENV))
+    if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):
+        return f"{forbidden.CODE}: {problem}"
+    return elf
 
 
 def verdict(report: Report) -> dict:

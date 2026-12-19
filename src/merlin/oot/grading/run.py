@@ -725,6 +725,13 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     if error:
         outcome.detail = f"link: {error}"
         return outcome, None
+    from merlin.oot.grading import forbidden
+    from merlin.oot.grading.input import design_path
+
+    policy = forbidden.load(target, design_path(target, program.design, env))
+    if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):
+        outcome.detail = f"{forbidden.CODE}: {problem}"
+        return outcome, None
     outcome.elf, outcome.sha256 = str(elf.resolve()), sha256_file(elf)
     return outcome, Job(elf, dest, target, outcome, isa)
 

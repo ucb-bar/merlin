@@ -337,6 +337,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         assembly = _assembly(out, admitted, session, phases, placements, compilation, inputs)
         write_pretty_json(out / ASSEMBLY, assembly)
     elf, harness = session.elf, session.harness
+    if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):
+        raise ValueError(f"{forbidden.CODE}: {problem}")
     outcome = Outcome("session", "session", {}, False)
     with runner.hold(label="execute OOT graph"):
         runner.execute(tools, [Job(elf, out, target, outcome)], timeout_s)
