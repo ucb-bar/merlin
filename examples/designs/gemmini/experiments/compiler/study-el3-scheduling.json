@@ -1,0 +1,14 @@
+{
+  "extends": "study-development-el3.json",
+  "name": "gemmini-el3-scheduling",
+  "run": "run-el3-scheduling.json",
+  "repeats": 3,
+  "full_stages": true,
+  "authoring_seconds": 1200,
+  "grading_drain_seconds": 360,
+  "qualify_seed_before_authoring": true,
+  "arms": [
+    {"level": 3, "without": ["cca"]},
+    {"level": 3, "without": ["cca"], "with": ["schedule"]}
+  ]
+}

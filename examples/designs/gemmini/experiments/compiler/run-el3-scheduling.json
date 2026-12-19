@@ -1,0 +1,18 @@
+{
+  "extends": "run-optimization-pilot.json",
+  "name": "gemmini-el3-scheduling",
+  "task": {"prompt_file": "task-el3-scheduling.md"},
+  "stages": [
+    {
+      "name": "performance",
+      "arms": 1,
+      "assign_cases": true,
+      "focus": ["Optimize shared projections through reusable checked scheduling rules."],
+      "case_tiers": [["shared-projection-speed"]],
+      "tiers": ["functional-panel", "offload", "rtl-checks", "shared-projection-speed"],
+      "objective": {"tier": "shared-projection-speed"},
+      "budget": {"max_rounds": 5, "round_timeout_s": 420},
+      "repair": false
+    }
+  ]
+}
