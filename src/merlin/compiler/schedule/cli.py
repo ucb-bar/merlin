@@ -9,6 +9,11 @@ def register(commands):
     verify.add_argument("schedule", type=Path)
     verify.set_defaults(func=_verify)
 
+    commands_ir = commands.add_parser("commands", help="Check storage lifetimes and event dependencies in SCF commands")
+    commands_ir.add_argument("source", type=Path)
+    commands_ir.add_argument("--effects", action="store_true", help="show verified lexical event edges and storage ranges")
+    commands_ir.set_defaults(func=_commands)
+
     placed = commands.add_parser("program", help="Inspect the ordered schedule of a placed MLIR program")
     placed.add_argument("source", type=Path)
     placed.add_argument("--schedule", type=Path)
@@ -42,15 +47,23 @@ def _verify(args):
 def _program(args):
     from dataclasses import asdict
 
+    from xdsl.utils.exceptions import ParseError, VerifyException
+
     from merlin.common.digest import write_pretty_json
     from merlin.compiler.frontend import ir
     from merlin.compiler.schedule import program
 
-    module = ir.parse_stage(args.source.read_text())
-    checked = program.read(args.schedule.read_text(), module) if args.schedule else program.build(module)
+    try:
+        module = ir.parse_stage(args.source.read_text())
+        checked = program.read(args.schedule.read_text(), module) if args.schedule else program.build(module)
+    except (OSError, ValueError, ParseError, VerifyException) as exc:
+        raise SystemExit(f"schedule program: {exc}") from None
     record = checked.record()
     if args.group:
-        group = program.group(checked, args.group)
+        try:
+            group = program.group(checked, args.group)
+        except ValueError as exc:
+            raise SystemExit(f"schedule program: {exc}. Use --group-candidates to inspect admissible groups.") from None
         record["group"] = asdict(group)
         if args.group_ports:
             record["group_ports"] = program.group_ports(checked, group)
@@ -64,6 +77,23 @@ def _program(args):
         (args.out / program.FILENAME).write_text(checked.text)
         write_pretty_json(args.out / "program-schedule.json", record)
     print(json.dumps(record, indent=2))
+
+
+def _commands(args):
+    from xdsl.dialects.llvm import LLVM
+    from xdsl.utils.exceptions import ParseError, VerifyException
+
+    from merlin.compiler.dialects.runtime import get_dialect
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.target.common.loops.scf_commands import describe_scf_commands, verify_scf_commands
+
+    inspect = describe_scf_commands if args.effects else verify_scf_commands
+    try:
+        module = ir.parse(args.source.read_text(), dialects=(LLVM, get_dialect()))
+        report = inspect(module)
+    except (OSError, ValueError, ParseError, VerifyException) as exc:
+        raise SystemExit(f"schedule commands: {exc}") from None
+    print(json.dumps(report, indent=2))
 
 
 def _rolling(args):

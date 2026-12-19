@@ -430,6 +430,19 @@ def _overlap(left, right):
     )
 
 
+def _check_pending_stages(pending, names, stages):
+    for value, active in pending.items():
+        for earlier in active:
+            for later in stages:
+                if _overlap(earlier, later):
+                    first = max(earlier.row, later.row)
+                    end = min(earlier.row + earlier.rows * earlier.depth, later.row + later.rows * later.depth)
+                    raise ValueError(
+                        f"private rows reused before their actual event dependency: "
+                        f"{later.memory}[{first}, {end}) is still live until {names[value]}"
+                    )
+
+
 def _declared_state_summary(block):
     """Compose constant transfers once per static block, without unfolding loops.
 
@@ -488,7 +501,7 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
     declarations = {
         op.sym_name.data: op for op in module.body.block.ops if type(op) is func.FuncOp and not op.body.blocks
     }
-    known = set()
+    known = {}
 
     if CARRIED_EVENTS in module.attributes:
         from merlin.compiler.target.common.loops.completion_events import verify_carried_events
@@ -533,18 +546,14 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
                 ):
                     raise ValueError("command declaration and actual SSA call disagree")
                 for token_name, event in zip(metadata.awaits, events, strict=True):
-                    if (
-                        type(event.owner) is not func.CallOp
-                        or _command(event.owner, allow_persistent_state)[0].produces != token_name
-                    ):
-                        raise ValueError("event SSA edge differs from its original named producer")
                     if event not in known:
                         raise ValueError("unknown or non-dominating completion event")
+                    if known[event] != token_name:
+                        raise ValueError("event SSA edge differs from its original named producer")
                     pending.pop(event, None)
-                if any(_overlap(a, b) for stages in pending.values() for a in stages for b in metadata.stages):
-                    raise ValueError("private rows reused before their actual event dependency")
+                _check_pending_stages(pending, known, metadata.stages)
                 if metadata.produces:
-                    known.add(op.results[0])
+                    known[op.results[0]] = metadata.produces
                     pending[op.results[0]] = metadata.stages
             elif type(op) not in (
                 arith.ConstantOp,
@@ -587,6 +596,45 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
             "target_state_visibility_and_clobber_law": "NOT_ESTABLISHED",
         }
     return report
+
+
+def describe_scf_commands(module, *, max_operations=65536, allow_persistent_state=False):
+    """Inspect verified lexical calls, dependencies, and declared backing intervals.
+
+    A static call in a loop can issue more than once. Each loop block argument or
+    result is an SSA boundary for that event, not a single dynamic producer.
+    """
+    report = verify_scf_commands(
+        module, max_operations=max_operations, allow_persistent_state=allow_persistent_state
+    )
+    ops = tuple(_entry(module).walk())
+    numbers = {op: index for index, op in enumerate(ops)}
+
+    def origin(value):
+        owner = value.owner
+        if isinstance(owner, Block):
+            return {"loop": numbers[owner.parent_op()], "iter_arg": value.index - 1}
+        return {"operation": numbers[owner], "result": value.index}
+
+    commands = []
+    for op in ops:
+        if type(op) is not func.CallOp:
+            continue
+        call, _, events = _command(op, allow_persistent_state)
+        commands.append({
+            "operation": numbers[op],
+            "instruction": call.instr,
+            "engine": call.unit,
+            "awaits": [{"event": name, "ssa": origin(event)}
+                       for name, event in zip(call.awaits, events, strict=True)],
+            "produces": call.produces,
+            "intervals": [
+                {"backing": stage.memory, "first": stage.row, "end": stage.row + stage.rows * stage.depth,
+                 "access": "write" if stage.writes else "read", "bank": stage.bank}
+                for stage in call.stages
+            ],
+        })
+    return {**report, "commands": commands, "interval_scope": "declared backing coordinates, end exclusive"}
 
 
 def unroll_small_command_loops(

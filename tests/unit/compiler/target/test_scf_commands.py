@@ -280,6 +280,50 @@ def test_bad_async_lifetime_refuses_before_target_callbacks(options, message):
         materialize_scf_commands(async_kernel(**options))
 
 
+def test_joint_readiness_keeps_independent_last_reads():
+    from merlin.compiler.target.common.loops.scf_commands import describe_scf_commands
+
+    data = Stage("tile_storage", 32, 8)
+    metadata = Stage("metadata_storage", 0, 4)
+    write_data, write_metadata = replace(data, writes=True), replace(metadata, writes=True)
+    commands = (
+        Call("pack", (), unit="producer", produces="packed", stages=(write_data, write_metadata)),
+        Call("read_data", (), unit="compute", produces="data_done", awaits=("packed",), stages=(data,)),
+        Call("read_metadata", (), unit="consumer", produces="metadata_done", awaits=("packed",), stages=(metadata,)),
+        Call("reuse_data", (), unit="producer", awaits=("data_done",), stages=(write_data,)),
+        Call("reuse_metadata", (), unit="producer", awaits=("metadata_done",), stages=(write_metadata,)),
+    )
+    module = materialize_scf_commands(Kernel("packed", (), (Loop("i", 2, commands),)))
+    report = describe_scf_commands(module)
+    first, data_read, _, data_write, _ = report["commands"]
+    assert data_read["awaits"][0]["ssa"] == {"operation": first["operation"], "result": 0}
+    assert data_write["awaits"][0]["ssa"] == {"operation": data_read["operation"], "result": 0}
+    assert data_write["intervals"] == [
+        {"backing": "tile_storage", "first": 32, "end": 40, "access": "write", "bank": None}
+    ]
+    wrong = (*commands[:-1], replace(commands[-1], awaits=("data_done",)))
+    with raises(ValueError, contains="metadata_storage[0, 4) is still live until metadata_done"):
+        materialize_scf_commands(Kernel("packed", (), (Loop("i", 2, wrong),)))
+
+
+def test_inspection_follows_event_ssa_across_both_loop_boundaries():
+    from merlin.compiler.target.common.loops.scf_commands import describe_scf_commands
+
+    issue = Call("issue", (), unit="load", produces="seed")
+    repeat = Call("issue", (), unit="load", produces="next", awaits=("incoming",))
+    loop = Loop("i", 2, (repeat,), iter_args=(("incoming", "seed"),), yields=("next",), results=("final",))
+    wait = Call("wait", (), awaits=("final",))
+    report = describe_scf_commands(materialize_scf_commands(Kernel("carry", (), (issue, loop, wait))))
+
+    _, repeated, outside = report["commands"]
+    block_argument = repeated["awaits"][0]["ssa"]
+    loop_result = outside["awaits"][0]["ssa"]
+    assert block_argument == {"loop": loop_result["operation"], "iter_arg": 0}
+    assert loop_result["result"] == 0
+    assert report["loop_carried_completion"]["counted_loop_summaries"] == 1
+    assert report["target_execution"] == "NOT_ESTABLISHED"
+
+
 def test_event_callbacks_cannot_be_omitted_or_return_no_handle():
     module = materialize_scf_commands(async_kernel())
     calls = []

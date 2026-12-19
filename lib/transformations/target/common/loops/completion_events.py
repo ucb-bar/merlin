@@ -136,8 +136,7 @@ def verify_carried_events(module, *, max_operations, allow_persistent_state):
                         raise ValueError("event SSA edge differs from its dominating lexical binding")
                     pending.pop(event, None)
                     values[event] = None
-                if any(C._overlap(a, b) for stages in pending.values() for a in stages for b in metadata.stages):
-                    raise ValueError("private rows reused before their actual event dependency")
+                C._check_pending_stages(pending, names, metadata.stages)
                 if metadata.produces:
                     if metadata.produces in names.values():
                         raise ValueError("completion producer shadows a live lexical binding")
