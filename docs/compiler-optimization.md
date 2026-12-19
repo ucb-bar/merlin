@@ -97,7 +97,8 @@ producer and result order. A result used exclusively within the group can
 remain local if the target lowering proves its storage and completion. A
 host operation between two dispatches closes the group. Set `placement.conditional`
 to `true` to consider contraction and elementwise mappings inside `scf.if`.
-`schedule.if` carries the original predicate, typed captures and ordered yields.
+Current schedule artifacts preserve the predicate and ordered yields with
+upstream `scf.if` and record typed captures on the source-bound graph.
 The host compiler reserves separate static output storage and keeps each call in
 its owning branch. The command replay monitors every declared symbol and checks
 the path against the reference interpreter on the invocation's input. A group
@@ -116,7 +117,7 @@ using a group. Dispatch indices are lexical
 across the program. The group path identifies the block that owns those ports.
 
 Set `placement.loops` to `true` to consider a raw rank-two contraction in a
-host-driven `scf.for`. `schedule.for` binds the original index bounds and
+host-driven `scf.for`. The schedule binds the original index bounds and
 step, scalar initial values and yields, and typed captures. The call takes
 invariant matrices borrowed from the entry and writes one static scratch
 buffer. Every reader extracts a scalar after the call in the same block, so
@@ -146,6 +147,32 @@ separate output buffer. The host rewrite retains its arithmetic and the
 loop's typed backedge. If ownership cannot be proven, stock host lowering
 receives the original recurrence unchanged.
 
+## Schedule a transfer region
+
+`merlin schedule dma INPUT --pipeline --external-buffers-disjoint --out DIR`
+uses the stock Affine transfer pipeline. The compiler lowers the result to
+SCF and MemRef and checks every bounded byte interval and matching tag.
+For bounded SCF input, `--overlap` tries Merlin's local rewrite after stock
+`--lower-affine`. It moves an independent load ahead of an earlier wait
+after checking transfer ranges and their dependencies with scalar accesses.
+The search checks up to 16 candidates in lexical order. It continues after a
+conflict and records each refusal before the selected overlap. If no candidate
+passes, the compiler preserves source order.
+With `--host`, Merlin realizes the checked copies synchronously.
+
+The Atlas OOT consumes the same SCF and MemRef IR, allocates aligned VMEM
+buffers and binds each live tag to a hardware DMA channel. It verifies the
+raw image against the Atlas ISA and CIRCT-derived row and channel effects.
+The scheduling notebook shows serial and rewritten IR and executed commands
+under two transfer geometries, plus an overlap across wrapping i32 work.
+
+Atlas also uses the schedule's SSA edges to inspect a captured chain of
+matrix and vector operations. The input's ordinary Linalg specifies the
+exact BF16 sign test and E4M3 packing. Merlin matches the full lane body to
+a declared mapping. The backend places and times the device operations,
+returns any externally visible intermediate with its declared type, and
+checks the scale register at the native pack instruction.
+
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 
 ## Relationship to other scheduling systems
@@ -154,6 +181,10 @@ receives the original recurrence unchanged.
 | --- | --- | --- |
 | MLIR Affine | Affine bounds, integer sets, memory access maps, and tagged DMA completion. | Use affine reasoning for loop and storage accesses inside a region, such as deriving the input-row frontier of a strided convolution. [Affine reference](https://mlir.llvm.org/docs/Dialects/Affine/) |
 | MLIR Transform | Handles to payload operations and composable transformations. | An OOT can use it to implement passes on the payload. Merlin's program schedule binds the resulting placement to the host and device ABI. [Transform reference](https://mlir.llvm.org/docs/Dialects/Transform/) |
+| MLIR SCF and MemRef | Counted loops, loop-carried SSA values, storage layouts and tagged DMA. | Run the upstream Affine transfer pipeline with `merlin schedule dma` to check bounded lifetimes on the lowered loops. The optional host conversion produces executable, synchronous copies. A physical device realization supplies its own address and completion mapping. [Executed example](../examples/tutorials/05-scheduling-dialect.ipynb) |
+| MLIR Bufferization | Map tensor values to buffer views and reuse storage where in-place bufferization is legal. | Verify the hardware address space, physical ranges and ownership at target lowering. [Scheduling walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) |
+| MLIR Async | Use token and value dependencies to order tasks. | Bind device-facing completion to a qualified platform event and validate queue depth, visibility and storage lifetime. The walkthrough executes the CPU Async runtime. [Runtime bindings](runtime.md) |
+| MLIR Shard | Partition independent work or introduce collective communication across a mesh. | The walkthrough checks two compiled local tiles and runs a separate all-reduce using stock Shard-to-MPI lowering and two MPICH processes. An accelerator mesh needs a platform adapter for its transport and placement. [Scheduling walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) |
 | Exo 2 | Schedule libraries that locate, inspect, and transform a procedure through cursors and checked primitives. | Reuse the idea of small, composable transformations with documented obligations. An Exo binary can supply a CCA witness for a lowering strategy. [Exo 2 paper](https://arxiv.org/abs/2411.07211) |
 | Merlin | Typed placement of a complete entry with host effects, every live result, and the device completion boundary. | Route each region to a normal lowering. Use counted schedules and resource checks to implement eligible device regions. Check the bound host graph and the linked executable. |
 
@@ -189,6 +220,12 @@ The shared-projection development panel derives a three-tile reduction with a ta
 
 The spatial development panel also retains an application's convolution reduction while reducing its spatial extent. A separate witness crosses the number of full-filter weight tiles that fit after reserving the live activation tile. A compiler can exercise both the streaming and bounded-residency paths with independent input bytes before grading the larger application case.
 
+The matched direct-convolution study varies the schedule broker grant and
+withholds CCA from both arms. It checks the assigned convolution against the
+same qualified timing baseline and requires executed direct-convolution
+evidence. The shared-projection study answers a separate performance question
+under the same functional seed. [Direct-convolution study](../examples/designs/gemmini/experiments/compiler/study-el3-schedule-convolution.json) · [Shared-projection study](../examples/designs/gemmini/experiments/compiler/study-el3-scheduling.json)
+
 If a compiler passes every numerical and execution check and misses only the per-case speed floor, the run retains its paired ratio for ranking the review snapshot. Promotion still requires every floor to pass.
 
 Use `merlin oot sections grade` on captured connected blocks for fast development comparisons. Match the capture and engine across candidates and use several occurrences when weights or recurrent inputs differ. Each section has its own initial cache and device state and can cut a fusion edge. Use the complete linked model for the final cycle result.
@@ -219,10 +256,10 @@ own scope. Keep the launched engine pin and scope in each published result.
 
 Instruction lifting and native command grading share checked strided byte
 footprints and local tile extents. Schedule storage checks use the same
-local tile bounds. When the scheduler receives a joined CCA binding and
-RTL facts, a declared channel wait can discharge only a token issued by a
-qualified instruction on the same channel. A wait whose completion scope
-is unknown cannot provide a completion proof.
+local tile bounds. The scheduler loads the target command binding directly
+against the ISA and RTL facts. A channel wait must match a qualified
+producer on the same ISA-encodable channel. Unknown completion scope
+prevents a completion proof.
 
 Use `merlin cca explore` to bound the number of speculative replays, the number
 of branch assumptions per path, and steps per replay. Each path records the
@@ -244,3 +281,9 @@ POLICY.json` or use the matched drained baseline `direct`. The physical
 lowerer checks the selected strategy and falls back to the caller's direct
 baseline when its obligations fail. Each compilation records the preference
 and realized schedule.
+
+For a single raw INT8 dispatch, the Gemmini backend can also consume a
+frozen panel preference via `--dense-panel-policy POLICY.json`. The policy
+keys off semantic types, tile counts, tails, resource geometry and
+implementation identity. A matching preference still passes the base
+planner's fresh storage, arithmetic and completion checks. [Policy and replay](../examples/tutorials/05-scheduling-dialect.ipynb)

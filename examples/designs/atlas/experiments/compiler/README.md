@@ -26,6 +26,16 @@ with `NPU_CONFIG=atlas` and `--features rtl-numerics`. The Atlas backend's
 Both compilers use the same captured tensors, precision, hardware model and ABI.
 The resulting speedup covers the device image.
 
+For a direct check, run the grading command from the Merlin checkout.
+The checker and its Python dependencies belong to the evaluator snapshot,
+separate from the compiler being graded.
+
+```sh
+merlin oot grade-images "$ATLAS_OOT" --design examples/designs/atlas/spec \
+  --panel "$MERLIN_IMAGE_PANEL" --checker "$MERLIN_IMAGE_CHECKER" \
+  --runner "$MERLIN_IMAGE_RUNNER" --out out/atlas-image-grade --verdict
+```
+
 Set the named paths in the study through the environment or
 `merlin agent prepare study-pilot.json --input NAME=PATH --out DIR`. Review
 `doctor.log` and `prep.json`, then use

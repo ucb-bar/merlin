@@ -150,8 +150,9 @@ A standalone placed-input compiler can declare `"output": "device_image"` in its
 For a generated xDSL starter, pass `merlin oot new ... --output device_image` with
 placed input, or set `oot.output` to `device_image` in an xDSL experiment. The
 last conversion implements `emit_image(machine, context)` and returns bytes,
-the ABI object, and metadata containing the selected design mapping and encoding
-format. For `raw-le32`, include the word count. The driver publishes the files
+the ABI object, and metadata containing the encoding format and either one
+declared `mapping` or an ordered list of distinct `mappings`. For
+`raw-le32`, include the word count. The driver publishes the files
 and builds the receipt. The backend supplies the encoder and runtime adapter.
 
 Fresh authoring xDSL scaffolds for `merlin.placed` set `host_compilation` to `merlin`. The backend lowers device operations through every target stage. Its final conversion's `host_graph(source, device_llvm)` returns standard MLIR with a tensor-typed `forward` and synchronous calls to device routines. The compile receipt names that file in `host_graph` and can supply a device object in `artifact`. Otherwise Merlin assembles the final device LLVM dialect. Merlin compiles the common host entry, checks the bare-pointer ABI and links the two objects. [Host graph compiler](../src/merlin/runtime/host_calls.py) · [Host lowering pipeline](../src/merlin/infra/mlir.py)

@@ -5,11 +5,22 @@ One file per fidelity level. Each file lists every simulator for that level in p
 | level | file | options, in order | availability |
 |---|---|---|---|
 | functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declaration only |
-| cycle-approx | `cycle-approx.json` | `npu-model`: npu_model's tick-based performance model (`scripts/run.py --hardware_config DefaultHardwareConfig`) | declaration only |
+| cycle-approx | `cycle-approx.json` | Historical `npu-model` declaration. For native binaries, use Penguin with the image grader below. | Penguin qualified on checked native images |
 | cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` has a driver; `atlas-arc` is declaration only |
 | fpga-sim | `fpga-sim.json` | `firesim-atlas-tl100`: Penguin26 and its bring-up host on a shared F2 image. `firesim-atlas`: historical untethered recipe | TL100 requires the image owner’s manager or a compatible manager with image load permissions |
 
 `verilator-atlas` declares `"concurrency": 4, "cpus": 1` in its `run`: at most four of its runs at once on the host, across every Merlin process, each holding one slot of the host's CPU pool. The SoC is larger than Gemmini's, so the cap is lower (`docs/cpu-pool.md`).
+
+## Native image timing with Penguin
+
+The Atlas image compiler publishes raw `program.bin` and a typed DRAM ABI.
+`merlin oot grade-images` feeds the image directly to the pinned
+Penguin executable with the capture's original tensors. It checks the
+whole guarded memory frame and uses the device timing only after an exact
+result and halt. The checked mode enforces the compiler's issue spacing.
+`--interlocked` selects a distinct model mode and needs its own comparison
+baseline. See the [compiler pilot](../experiments/compiler/README.md) for
+the model build and how to pin and grade a panel.
 
 ## cycle-accurate: the Verilator simulation
 

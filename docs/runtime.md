@@ -153,6 +153,13 @@ Atlas uses this interface for the mixed regions of each phase, and for the prefi
 
 `emit_image_call` checks that an OOT compile receipt belongs to the original placed MLIR and selected spec. It writes a typed `func.call` whose declaration names the `.bin` and compile receipt using paths relative to the MLIR file. The declaration pins the receipt by SHA-256. The receipt pins the image and ABI hashes, the spec, and the ISA encoding. Keep the MLIR and compile directory together when moving the artifacts.
 
+Use `link_runtime_calls` to attach one or more compiled images to existing
+external declarations in a typed MLIR graph. Each binding identifies the
+placed source and compile receipt. Merlin checks the source identity and
+requires the declaration and compiled entry to have exactly the same
+argument and result types. Host declarations can be bound when the graph
+is loaded.
+
 `image_binder` reads `runtime/device-image.json` from the OOT repository. Its `adapter` is a repo-relative Python file defining `bind_image(image, signature, *, design, **options)`. The adapter checks the typed signature against the generated buffer layout and returns a synchronous call accepting live argument bytes and a runtime context.
 
 `link_image_calls` accepts a straight-line MLIR graph of calls to external
