@@ -106,6 +106,7 @@ def create(
     host_compilation: str | None = None,
     outlined_dispatches: bool = False,
     tile_mappings: tuple[str, ...] | None = None,
+    split_pipeline: bool = False,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -124,6 +125,8 @@ def create(
         raise ValueError(f"flavor {flavor!r} is not one of {FLAVORS}")
     if input not in INPUTS:
         raise ValueError(f"input {input!r} is not one of {INPUTS}")
+    if split_pipeline and input not in PLACED_INPUTS:
+        raise ValueError("a shared pipeline and placement policy require placed input")
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty")
     if levels is None and design is None:
@@ -199,7 +202,7 @@ def create(
     manifest = parse(raw)  # the scaffold's own manifest must be valid
     files: dict[str, str] = {
         MANIFEST: json.dumps(raw, indent=2) + "\n",
-        "README.md": _readme(raw),
+        "README.md": _readme(raw, split_pipeline=split_pipeline),
         ".gitignore": "build/\nout/\n__pycache__/\n*.egg-info/\n",
         TARGET_PIPELINE: _json({"schema": "merlin.oot.pipeline", "passes": []}),
         "global-opt/fusion/README.md": FUSION,
@@ -239,7 +242,19 @@ def create(
             "`merlin design capsules SPEC --oot .`. The index is written to `tests/capsules/README.md`.\n"
         )
     if input in PLACED_INPUTS:
-        files["global-opt/plan.json"] = _json(PLAN)
+        if split_pipeline:
+            from .hooks import GLOBAL_PIPELINE, GLOBAL_PIPELINE_SCHEMA, PLACEMENT_POLICY, PLACEMENT_POLICY_SCHEMA
+
+            files[GLOBAL_PIPELINE] = _json({"schema": GLOBAL_PIPELINE_SCHEMA, "passes": PLAN["transforms"]})
+            files[PLACEMENT_POLICY] = _json({"schema": PLACEMENT_POLICY_SCHEMA, "placement": PLAN["placement"],
+                                             "why": PLAN["why"]})
+        else:
+            files["global-opt/plan.json"] = _json(PLAN)
+    if split_pipeline:
+        for name in ("global-opt/fusion/README.md", "dialect/transforms/README.md"):
+            files[name] = files[name].replace("`../plan.json`", "`policy.json`").replace(
+                "`global-opt/plan.json`", "`global-opt/pipeline.json` and `global-opt/fusion/policy.json`",
+            )
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
     if manifest.outlined_dispatches and manifest.host_compilation == "merlin":
         files["tools/_host_abi.py"] = resources("merlin.runtime").joinpath("device_calls.py").read_text()
@@ -453,13 +468,16 @@ Run end-to-end compilation tests once the full conversion chain is implemented.
 """
 
 
-def _readme(raw: dict) -> str:
+def _readme(raw: dict, *, split_pipeline=False) -> str:
     levels = "\n".join(f"| `{d['level']}` | `{d['name']}` | {d['summary']} |" for d in raw["dialects"])
     chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), OUTPUT])
-    fusion = (
-        " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
-        if raw["input"] in PLACED_INPUTS else ""
-    )
+    fusion = ""
+    if raw["input"] in PLACED_INPUTS:
+        fusion = (
+            " Merlin reads the shared pass order from `global-opt/pipeline.json` and the placement policy from"
+            " `global-opt/fusion/policy.json`." if split_pipeline else
+            " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
+        )
     virtual = ""
     if raw.get("tile_mappings") and "extends" not in raw and raw["dialects"][0]["level"] == "tile":
         virtual = """

@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from tests.assertions import raises
 
 from merlin.common.digest import sha256_file
@@ -15,14 +17,19 @@ DESIGN = ROOT / "examples/designs/gemmini/spec"
 BUNDLE = ROOT / "tests/fixtures/frontend/int8"
 
 
-def test_catalog_uses_the_repositories_upstream_pass_order(tmp_path, capsys):
+@pytest.mark.parametrize("split", [False, True])
+def test_catalog_uses_the_repositories_upstream_pass_order(tmp_path, capsys, split):
+    from merlin.oot.repository.hooks import GLOBAL_PIPELINE, PLAN
+
     repo = tmp_path / "oot"
+    flags = ["--split-pipeline"] if split else []
     assert main(["new", str(repo), "--target", "gemmini", "--flavor", "xdsl",
-                 "--design", str(DESIGN), "--input", "merlin_iface", "--levels", "auto"]) == 0
+                 "--design", str(DESIGN), "--input", "merlin_iface", "--levels", "auto", *flags]) == 0
     capsys.readouterr()
-    plan = repo / "global-opt/plan.json"
+    plan = repo / (GLOBAL_PIPELINE if split else PLAN)
+    field = "passes" if split else "transforms"
     transforms = [{"pass": "layout.propagate"}, {"pass": "layout.islands"}]
-    plan.write_text(json.dumps(json.loads(plan.read_text()) | {"transforms": transforms}))
+    plan.write_text(json.dumps(json.loads(plan.read_text()) | {field: transforms}))
 
     assert main(["dispatch", str(repo), "fixture", "--design", str(DESIGN), "--publish", str(BUNDLE)]) == 0
     catalog = Path(json.loads(capsys.readouterr().out)["catalog"]).parent

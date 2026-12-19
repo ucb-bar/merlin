@@ -11,7 +11,7 @@ SPEC=examples/designs/gemmini/spec
 OOT=out/scratch/gemmini-compiler
 
 merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
-  --design "$SPEC" --input merlin.placed --author-lowering
+  --design "$SPEC" --input merlin.placed --author-lowering --split-pipeline
 merlin oot check "$OOT" --design "$SPEC" --input merlin.placed
 ```
 
@@ -24,7 +24,9 @@ The Gemmini study sets `oot.author_lowering` to generate these same empty conver
 | Path | Role |
 | --- | --- |
 | `merlin-oot.json` | Input form, accepted dispatches, dialect levels, conversion chain, build and compile commands |
-| `global-opt/plan.json` | Shared transformations in execution order and fusion and dispatch choices before `merlin.placed` |
+| `global-opt/pipeline.json` | Ordered shared passes and their options before `merlin.placed` |
+| `global-opt/fusion/policy.json` | Reusable fusion and placement policy applied to the resulting IR |
+| `global-opt/plan.json` | Combined form used by existing repositories. Select one complete form per repository. |
 | `global-opt/fusion/` | Published candidate indexes and placement guidance |
 | `global-opt/heuristics/knobs.json` | Knob types, domains, default values and supporting facts |
 | `global-opt/quantization/schemes.json` | Admitted numerical recipes |
@@ -38,7 +40,7 @@ The Gemmini study sets `oot.author_lowering` to generate these same empty conver
 Merlin applies the shared plan before invoking a `merlin.placed` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`; xDSL entries also name a Python module exposing `run(text)`. The driver records actual pass execution and the resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
 
 The checked compilation writes `pass-provenance.json` beside `compile.json`.
-`global` records unchanged library implementations selected by `global-opt/plan.json`,
+`global` records unchanged library implementations selected by the shared pipeline,
 their options, before and after MLIR digests, and whether each pass applied or declined.
 `merlin oot compile` joins a sibling `lowering.json` when its interface digest
 matches the compiled input. `target_reported` lists declared passes that the

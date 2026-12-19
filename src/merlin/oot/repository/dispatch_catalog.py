@@ -32,7 +32,10 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
     backend = load_backend(repository)
     if backend.target != design.name:
         raise ValueError(f"{repository} targets {backend.target}, expected {design.name}")
-    plan = load_plan(repository / hooks.PLAN if backend.input in PLACED_INPUTS else None)
+    controls = hooks.load(repository, backend)
+    if problems := [message for code, message in controls.problems if code == "plan"]:
+        raise hooks.HookRefusal(problems)
+    plan = load_plan(controls.plan)
     placement = plan["placement"]
     placement.setdefault("units", [design.name])
     automatic = placement.setdefault("automatic", {})

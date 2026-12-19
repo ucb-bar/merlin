@@ -297,6 +297,8 @@ def _overview(repository, root, evidence, count):
         ("Compiler manifest", "merlin-oot.json"), ("Spec snapshot", "spec/README.md"),
         ("Tile and ISA dialects", "dialect/"), ("Conversion passes", "conversion/"),
         ("Shared transforms and placement", "global-opt/plan.json"),
+        ("Shared pass order", "global-opt/pipeline.json"),
+        ("Fusion and placement policy", "global-opt/fusion/policy.json"),
         ("Target pass pipeline", load(repository).pipeline),
         ("Heuristics and knobs", "global-opt/heuristics/knobs.json"),
         ("Fusion and dispatch choices", "global-opt/fusion/candidates.py"),

@@ -224,6 +224,23 @@ def test_missing_hooks_are_errors_and_an_unused_plan_is_a_warning(tmp_path):
     assert report.ok and any(f.code == "plan" for f in report.findings)
 
 
+def test_separate_pipeline_and_policy_use_the_same_compile_contract(tmp_path):
+    repo = tmp_path / "r"
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], input=IFACE,
+                    split_pipeline=True)
+    manifest = load(repo)
+    actual = hooks.load(repo, manifest)
+    assert actual.problems == []
+    legacy = _iface_compiler(tmp_path / "legacy")
+    assert actual.plan == hooks.load(legacy, load(legacy)).plan
+
+    _write(repo / hooks.PLAN, {"schema": "merlin.plan"})
+    assert any(code == "plan" and "both" in message for code, message in hooks.load(repo, manifest).problems)
+    (repo / hooks.PLAN).unlink()
+    (repo / hooks.PLACEMENT_POLICY).unlink()
+    assert any(code == "plan" and "missing" in message for code, message in hooks.load(repo, manifest).problems)
+
+
 def _without_compute_bindings(tmp_path) -> Path:
     """Remove both the retained operand and the role of the stationary loop."""
     import shutil

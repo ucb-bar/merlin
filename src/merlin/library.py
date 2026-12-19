@@ -146,6 +146,7 @@ def transformations(design, *, strategies: str | None = None) -> dict:
                 "family": selected, "strategies": _schedule_strategies(selected["implementation"]["module"])}
 
     from merlin.compiler.pipeline import TRANSFORMS
+    from merlin.oot.repository.hooks import GLOBAL_PIPELINE, PLACEMENT_POLICY, PLAN
 
     global_passes = [
         {"pass": name, "summary": transform.summary,
@@ -156,7 +157,8 @@ def transformations(design, *, strategies: str | None = None) -> dict:
         for name, transform in TRANSFORMS.items()
     ]
     return {"schema": "merlin.lib.transformations.v1", "design_sha256": design.sha256, "traits": traits.record(),
-            "global_plan": "global-opt/plan.json", "global_transforms": global_passes,
+            "global_plan": PLAN, "shared_pipeline": GLOBAL_PIPELINE, "placement_policy": PLACEMENT_POLICY,
+            "global_transforms": global_passes,
             "target_families": [family(name) for name in requirements]}
 
 

@@ -27,6 +27,9 @@ repository declares                     schema                       Merlin
                                                                      form, knob values, quantization recipe
 ======================================  ===========================  ==========================================
 
+For a separate global pass order and fusion policy, use ``global-opt/pipeline.json``
+and ``global-opt/fusion/policy.json`` in place of the combined plan.
+
 Who decides what follows ``docs/lowering.md``: anything that decides what the program
 computes (numerics, legality, normalization) is fixed by model2MLIR and Merlin; the
 repository chooses among exact alternatives (plan), implements its own passes, and
@@ -53,6 +56,10 @@ from merlin.common.text import identifier
 from merlin.oot.repository.manifest import PLACED, PLACED_INPUTS, Manifest
 
 PLAN = "global-opt/plan.json"
+GLOBAL_PIPELINE = "global-opt/pipeline.json"
+PLACEMENT_POLICY = "global-opt/fusion/policy.json"
+GLOBAL_PIPELINE_SCHEMA = "merlin.oot.global_pipeline"
+PLACEMENT_POLICY_SCHEMA = "merlin.oot.placement"
 PASS_PROVENANCE = "pass-provenance.json"
 SCHEMES = "global-opt/quantization/schemes.json"
 KNOBS = "global-opt/heuristics/knobs.json"
@@ -247,36 +254,67 @@ def staged_pass_names(hooks: Hooks, through: str | None = None) -> list[str]:
 
 
 def _plan(hooks: Hooks) -> None:
-    path = hooks.root / PLAN
-    raw = _read(path, hooks, "plan")
+    legacy = (hooks.root / PLAN).exists()
+    split = any((hooks.root / name).exists() for name in (GLOBAL_PIPELINE, PLACEMENT_POLICY))
     if hooks.manifest.input not in PLACED_INPUTS:
-        if path.is_file():
-            hooks.warnings.append(("plan", f"{PLAN} is unused: Merlin lowers to {PLACED} only for repositories "
-                                           "that take it"))
+        if legacy or split:
+            hooks.warnings.append(("plan", f"shared passes and placement are unused for {hooks.manifest.input}"))
         return
-    if raw is None:
-        if not path.is_file():
-            hooks.problems.append(("plan", f"{PLAN} is missing: an {PLACED} repository states the plan Merlin "
-                                           "lowers with"))
+    if legacy and split:
+        hooks.problems.append(("plan", f"found both {PLAN} and the split pipeline and placement policy"))
+        return
+    if not (legacy or split):
+        hooks.problems.append(("plan", f"{PLAN} is missing: provide a combined plan or a split pipeline and policy"))
         return
     from merlin.compiler.pipeline import PlanError, load_plan
     from merlin.compiler.placement import PlacementError, _validate
 
+    source = PLAN if legacy else f"{GLOBAL_PIPELINE} and {PLACEMENT_POLICY}"
+    if legacy:
+        raw = _read(hooks.root / PLAN, hooks, "plan")
+    else:
+        pipeline = _plan_part(hooks, GLOBAL_PIPELINE, GLOBAL_PIPELINE_SCHEMA, "passes")
+        policy = _plan_part(hooks, PLACEMENT_POLICY, PLACEMENT_POLICY_SCHEMA, "placement")
+        if pipeline is None or policy is None:
+            return
+        raw = {"schema": "merlin.plan", "transforms": pipeline["passes"], "placement": policy["placement"]}
+        if "why" in policy:
+            raw["why"] = policy["why"]
+
+    if raw is None:
+        if not any(code == "plan" for code, _ in hooks.problems):
+            hooks.problems.append(("plan", f"{source} must be an object"))
+        return
     try:
         hooks.plan = load_plan(raw)
     except (PlanError, TypeError, AttributeError) as exc:
-        hooks.problems.append(("plan", f"{PLAN}: {exc}"))
+        hooks.problems.append(("plan", f"{source}: {exc}"))
         return
     units = {hooks.manifest.target, *hooks.manifest.units}
     named = hooks.plan["placement"].get("units", [])
     if isinstance(named, list) and set(named) - units:
-        hooks.problems.append(("plan", (f"{PLAN} places work on {sorted(set(named) - units)}, which this "
+        hooks.problems.append(("plan", (f"{source} places work on {sorted(set(named) - units)}, which this "
                                         f"repository does not have (target and units: {sorted(units)})")))
         return
     try:
         _validate(hooks.plan["placement"], sorted(units))
     except (PlacementError, TypeError) as exc:
-        hooks.problems.append(("plan", f"{PLAN}: {exc}"))
+        hooks.problems.append(("plan", f"{source}: {exc}"))
+
+
+def _plan_part(hooks: Hooks, path: str, schema: str, field: str) -> dict | None:
+    file = hooks.root / path
+    if not file.is_file():
+        hooks.problems.append(("plan", f"{path} is missing from the split plan"))
+        return None
+    part = _read(file, hooks, "plan")
+    required = {"schema", field}
+    optional = {"why"} if field == "placement" else set()
+    if (not isinstance(part, dict) or part.get("schema") != schema
+            or not required <= part.keys() or part.keys() - required - optional):
+        hooks.problems.append(("plan", f"{path} must declare {schema} with {field}"))
+        return None
+    return part
 
 
 def production_plan_problem(plan):

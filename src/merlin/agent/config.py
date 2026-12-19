@@ -243,6 +243,7 @@ class OotSpec:
     author_lowering: bool = False
     host_compilation: str | None = None
     outlined_dispatches: bool = False
+    split_pipeline: bool = False
 
 
 @dataclass(frozen=True)
@@ -476,6 +477,9 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
     outlined_dispatches = data.get("outlined_dispatches", data.get("input") == PLACED)
     if type(outlined_dispatches) is not bool or (outlined_dispatches and data.get("input") not in PLACED_INPUTS):
         raise ConfigError("oot.outlined_dispatches requires interface input")
+    split_pipeline = data.get("split_pipeline", False)
+    if type(split_pipeline) is not bool or (split_pipeline and data.get("input") not in PLACED_INPUTS):
+        raise ConfigError("oot.split_pipeline requires placed input and a boolean setting")
     if host_compilation not in ("backend", "merlin"):
         raise ConfigError("oot.host_compilation must be backend or merlin")
     if host_compilation == "merlin" and (data["flavor"] != "xdsl" or data.get("input") not in PLACED_INPUTS):
@@ -492,6 +496,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         author_lowering=author_lowering,
         host_compilation=host_compilation,
         outlined_dispatches=outlined_dispatches,
+        split_pipeline=split_pipeline,
     )
 
 
