@@ -214,7 +214,7 @@ def _check_tensor_body(block, *, allow_scalar_loops=False):
     from xdsl.traits import is_side_effect_free
 
     # xDSL does not yet attach memory-effect traits to these two scalar ops.
-    pure_without_traits = {"arith.extsi", "linalg.yield"}
+    pure_without_traits = {"arith.extsi", "arith.extui", "linalg.yield"}
     dialects = ("linalg.", "tensor.", "arith.", "math.")
     if allow_scalar_loops:
         pure_without_traits.update(("arith.extui", "arith.remui", "linalg.index", "scf.yield"))

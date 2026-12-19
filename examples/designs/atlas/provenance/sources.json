@@ -26,13 +26,13 @@
       "path": "spec/public/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
       "source_sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
-      "sha256": "c13b4a658f7b38fcb70fafa7ef631f20530438d3de01c2d6f7480b103f22186b"
+      "sha256": "cf8a550d1c1d9effc62b6787d6df469dc2677a69cba5f4dc4f6511c49f2e37bf"
     },
     {
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "sha256": "fec0ae1367aa42f503484231f0e17ab18ee42dc438f0fd1ea0699ec076ac3012"
+      "sha256": "ec9f86eb425c6529ae048ecef06a49f9e114133277fc8f7648c12982d5ad6d0b"
     }
   ],
   "notices": [
@@ -46,27 +46,30 @@
   "migration_sources": {
     "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
     "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",
-    "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping."
+    "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping.",
+    "vector_unary": "Portable ISA bindings for AtlasMath.elementwise ReLU and AtlasMath.vpu_pack. Runtime checks use the authored equations and the independent RTL-derived pack lane oracle."
   },
   "configuration_agreement": {
     "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
     "target": "atlas",
-    "design_sha256": "9fdd1188c14661126ec163449f41ffb8f63583f05fb3d616dfb672fb160d6340",
+    "design_sha256": "aafcaf382b143c4fe543a6745ce4c6f19c1d4e1a431253d2534038fc01c4afa9",
     "checked": {
       "constants": 11,
       "parameters": 4,
       "parameter_domains": 3,
       "instructions": 99,
-      "numerical_policy": false
+      "numerical_policy": false,
+      "unary_mappings": 2
     },
     "public_additions": [
-      "DMA_CONFIG_ANY.channel exposes ignored bits 14:12 for legacy encoding"
+      "DMA_CONFIG_ANY.channel exposes ignored bits 14:12 for legacy encoding",
+      "VRELU and VFP8PACK retain explicit portable unary lane semantics."
     ],
     "uncompared_merlin_annotations": [],
     "uncompared_private_payload_fields": [],
     "source_hashes": {
       "sw.py": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "nums.py": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
+      "nums.py": "e6a3626324e39a314aee5cdb4f322251e1a0bace4a6b6a5f93e5b2c1dbb3142a",
       "isa.py": "d2f3a7eab5124de00f5c825623bbc7b90f4cf81655fd9ca6d76f805fe40156b2",
       "app.py": "23726fd067accc9d67e8576bb960025e23b06935815e0c60f985612c54e7e8f1",
       "config.py": "bc4d7ec50e5852d77f3bef445215f4a81372eb0b0571fec6f2dd07bfb75c8d3f",
@@ -74,7 +77,8 @@
       "sys.py": "e70c397864ad921b5768fd12040a482ea816183db36b4db7ed1c9ce07ea7dd3c",
       "block/adder_tree.py": "7f1250102923fb7cd8527850d72f24f65d32f5ce667512044a18dd7cbcf8ba08",
       "block/sequencer.py": "0ea4f5beaa98d49958405ef50c798d1c0cb18e105aaae9fcea167a9a16a237f1",
-      "block/systolic_array.py": "c9048684d3f8e95c996e3bb3bf7f87ba4bb83b7fcaa0532936f2947865b05132"
+      "block/systolic_array.py": "c9048684d3f8e95c996e3bb3bf7f87ba4bb83b7fcaa0532936f2947865b05132",
+      "merlin/contracts/specir/atlas.py": "5b14e559cd2695eb59a9d3cdb3eb72b713049e246c84b6a49c13d025c1475f3f"
     },
     "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
     "checked_views": [

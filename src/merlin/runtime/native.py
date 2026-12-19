@@ -15,7 +15,7 @@ from xdsl.dialects.builtin import StringAttr, SymbolRefAttr
 from merlin.common import cpu_pool
 from merlin.common.digest import canonical_sha256, sha256_text, write_pretty_json
 from merlin.compiler.frontend import Bundle, ir, open_bundle, prepare
-from merlin.compiler.interface.tiles import verified_tile_values
+from merlin.compiler.interface.tiles import verified_contract_values
 from merlin.compiler.schedule import program as program_schedule
 from merlin.contracts import load_design
 from merlin.infra.artifacts import file_sha256
@@ -242,7 +242,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                                  elements=authored_elements, dialects=dialects, storage_type=storage_type)
             if not report["ok"]:
                 raise ValueError("OOT compiler does not accept all selected dispatches")
-            verify_tiles = partial(verified_tile_values, designs=[contract],
+            verify_tiles = partial(verified_contract_values, designs=[contract],
                                    recipe=recipe["recipe"] if recipe else None)
         if manifest is not None and manifest.build and (report is None or any(
                 row["forms"] for row in report["programs"].values())):

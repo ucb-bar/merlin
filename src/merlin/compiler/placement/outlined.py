@@ -62,9 +62,9 @@ class Dispatch:
             or any(product.scale is not None for product in self.projections())))
 
     def elementwise(self):
-        from merlin.compiler.interface.elementwise import scalar
+        from merlin.compiler.interface.elementwise import recognize
 
-        return scalar(self.block)
+        return recognize(self.block)
 
     def window(self) -> Convolution:
         return structured.window(self.call, block=self.block, attributes=self.attributes)
@@ -308,14 +308,19 @@ def _verify_dispatch(dispatch, design):
     attrs = dispatch.attributes
     mapping = attrs["mapping"].data
     if dispatch.is_elementwise:
-        from merlin.compiler.interface.elementwise import mapping as require_mapping
+        from merlin.compiler.interface.elementwise import mapping as require_mapping, recognize
 
         if (attrs.keys() - {"unit", "mapping", "sites", "kind", "resident", "resident_results"}
                 or any(attrs[key].get_values() for key in ("resident", "resident_results"))):
             raise InterfaceError("elementwise dispatch requires a materialized host boundary and no extra schedule metadata")
-        observed = dispatch.elementwise()
-        if design is not None:
-            require_mapping(design, mapping, observed)
+        if design is None:
+            dispatch.elementwise()
+        else:
+            declared = design.software.get("elementwise_mappings", {}).get(mapping)
+            if declared is None:
+                raise InterfaceError("elementwise dispatch requires a declared elementwise mapping")
+            operations = design.numerics["elementwise"][declared["semantics"]]["operations"]
+            require_mapping(design, mapping, recognize(dispatch.block, operations))
         return 0
     if attrs.get("kind") == builtin.StringAttr("tile"):
         from merlin.common.digest import is_sha256

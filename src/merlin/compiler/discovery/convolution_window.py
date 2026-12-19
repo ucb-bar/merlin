@@ -6,7 +6,7 @@ from math import prod
 from xdsl.dialects import tensor
 from xdsl.dialects.linalg.ops import GenericOp, TransposeOp
 from xdsl.ir import SSAValue
-from xdsl.ir.affine import AffineExpr, AffineMap
+from xdsl.ir.affine import AffineBinaryOpExpr, AffineBinaryOpKind, AffineDimExpr, AffineExpr, AffineMap, AffineSymExpr
 
 from merlin.compiler.discovery.padded_dot import has_raw_readout
 from merlin.compiler.frontend import ir
@@ -144,9 +144,21 @@ def _affine_windows(lhs, rhs, shape):
         return None
 
     def coefficients(term, spatial, tap):
+        if (not term.is_pure_affine() or any(
+                (isinstance(node, AffineDimExpr) and not 0 <= node.position < affine.num_dims)
+                or isinstance(node, AffineSymExpr)
+                or isinstance(node, AffineBinaryOpExpr) and node.kind not in (
+                    AffineBinaryOpKind.Add, AffineBinaryOpKind.Mul)
+                for node in term.dfs())):
+            return None
+        # Normalize both sides so commuted or distributed affine terms have
+        # the same identity. Samples only recover coefficients, never prove
+        # the indexing relation.
+        term = term.simplify(affine.num_dims, affine.num_symbols)
         step, dilation = (term.eval(dims, ()) for dims in (
             tuple(int(i == part.position) for i in range(6)) for part in (spatial, tap)))
-        return (step, dilation) if min(step, dilation) >= 1 and term == spatial * step + tap * dilation else None
+        expected = (spatial * step + tap * dilation).simplify(affine.num_dims, affine.num_symbols)
+        return (step, dilation) if min(step, dilation) >= 1 and term == expected else None
 
     vertical = coefficients(affine.results[2], y, ky)
     horizontal = coefficients(affine.results[3], x, kx)

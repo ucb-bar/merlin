@@ -14,6 +14,8 @@ from merlin.compiler.interface import InterfaceError
 SOURCE = "m2m_contract.tile"
 TILE = "merlin_iface.tile"
 PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
+RECIPE = "merlin.oot.tile_recipe.v1"
+RECIPE_SET = "merlin.oot.tile_recipe_set.v1"
 REUSE = "merlin_iface.tile_reuse"
 REUSE_FIELDS = ("id", "kind", "producer", "consumer", "unit", "mapping")
 REUSE_INDICES = ("producer", "consumer")
@@ -81,7 +83,32 @@ def reference_recipe(design, mapping):
         raise InterfaceError(f"{design.name}.{mapping} has no executable virtual tile")
     identity = _pins(design, mapping)
     del identity["unit"]
-    return {"schema": "merlin.oot.tile_recipe.v1", **identity, "precision_authorization": "raw_virtual_tile"}
+    return {"schema": RECIPE, **identity, "precision_authorization": "raw_virtual_tile"}
+
+
+def recipe_members(recipe):
+    """Return the individual authorization records of a tile recipe or set."""
+    if recipe is None:
+        return ()
+    if not isinstance(recipe, dict):
+        raise InterfaceError("a tile recipe must be an object")
+    if recipe.get("schema") != RECIPE_SET:
+        return (recipe,)
+    members = recipe.get("contracts")
+    if (set(recipe) != {"schema", "contracts"} or not isinstance(members, list)
+            or not 2 <= len(members) <= 256):
+        raise InterfaceError("a tile recipe set requires 2 to 256 distinct tile contracts")
+    keys = set()
+    for member in members:
+        if (not isinstance(member, dict) or member.get("schema") != RECIPE
+                or not all(is_sha256(member.get(key)) for key in ("design_sha256", "contract_sha256"))
+                or not isinstance(member.get("mapping"), str) or not member["mapping"]):
+            raise InterfaceError("a tile recipe set requires complete individual tile contracts")
+        key = tuple(member[name] for name in PINS[1:])
+        if key in keys:
+            raise InterfaceError("a tile recipe set cannot repeat a tile contract identity")
+        keys.add(key)
+    return tuple(members)
 
 
 def verify_tile(op, design, *, attributes=None):
@@ -243,6 +270,8 @@ def verify_reuse(module, designs, *, placed=None, attribute=REUSE):
 def source_tiles(module, designs, recipe, mappings=None):
     """Yield source tiles whose typed computation and capture recipe agree."""
     units = {d.name: d for d in designs}
+    pins = PINS[1:]
+    authorized = [tuple(row.get(k) for k in pins) for row in recipe_members(recipe)]
     for op in module.walk():
         if ir.op_name(op) != SOURCE:
             continue
@@ -253,7 +282,7 @@ def source_tiles(module, designs, recipe, mappings=None):
         verify_tile(op, design)
         if mappings is not None and attrs["mapping"] not in mappings:
             raise InterfaceError("source tile mapping is unavailable from the selected compiler")
-        if not recipe or any(recipe.get(k) != attrs[k] for k in ("design_sha256", "mapping", "contract_sha256")):
+        if tuple(attrs[k] for k in pins) not in authorized:
             raise InterfaceError("source tile requires its bound numerical recipe")
         yield op, design, attrs
 
@@ -262,6 +291,13 @@ def verified_tile_values(module, designs, recipe, mappings=None):
     """Extend admission only to the SSA values covered by a selected tile contract."""
     return frozenset(value for op, _, _ in source_tiles(module, designs, recipe, mappings)
                      for value in (*op.operands, *op.results))
+
+
+def verified_contract_values(module, designs, recipe):
+    """Admit nonstandard storage types through each verified numerical contract."""
+    from merlin.compiler.interface.unary import verified_values
+
+    return verified_tile_values(module, designs, recipe) | verified_values(module, designs)
 
 
 def materialize_tiles(module, designs, recipe, *, host=(), device=None):

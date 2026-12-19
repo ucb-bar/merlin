@@ -8,6 +8,7 @@ from merlin.api import load_bundle
 from merlin.common.digest import canonical_sha256, sha256_file, sha256_text, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.compiler.discovery.space import placement_space
+from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET
 from merlin.compiler.pipeline import load_plan, lower, write
 from merlin.oot.repository import hooks
 from merlin.oot.repository.forms import forms_of
@@ -49,7 +50,7 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
     recipe = hooks.recipe_of(bundle)
     capture = load_bundle(bundle)
     options = {}
-    if recipe and recipe["recipe"]["schema"] == "merlin.oot.tile_recipe.v1":
+    if recipe and recipe["recipe"]["schema"] in (RECIPE, RECIPE_SET):
         options.update(tile_recipe=recipe["recipe"], tile_mappings=backend.tile_mappings)
     options.update(_region_options(backend))
     admitted_elements = elements if capture.format == "as_authored" else frozenset()
@@ -209,7 +210,7 @@ def _region_options(backend):
 
 def _import_options(repository, source, record):
     recipe = hooks.recipe_of(source)
-    tile = recipe and recipe["recipe"]["schema"] == "merlin.oot.tile_recipe.v1"
+    tile = recipe and recipe["recipe"]["schema"] in (RECIPE, RECIPE_SET)
     elements = frozenset(record.get("elements", ()))
     if _json(source / "bundle.json")["format"] != "as_authored":
         elements = frozenset()

@@ -7,14 +7,17 @@ from random import Random
 
 from merlin.contracts import load_design
 from merlin.contracts.dialects.tile_runner import run
-from merlin.contracts.dialects.virtual import virtual_files
+from merlin.contracts.dialects.virtual import virtual_files, virtual_tile_signatures
 from merlin.testgen.eqsat import generate
 
 
 def verify(spec, directory, lean_project=None, lake="lake"):
     design = load_design(spec)
-    from merlin.contracts.dialects.virtual import virtual_tile_signatures
-    mapping, = virtual_tile_signatures(design)
+    supported = [name for name in virtual_tile_signatures(design)
+                 if design.reduction_policy(name).get("model", {}).get("engine") == "finite_binary_reference"]
+    if len(supported) != 1:
+        raise ValueError("this reassociation example needs one per-step finite BF16 matrix mapping")
+    mapping, = supported
     row = design.software["mappings"][mapping]
     m, n, k = row["tile"]
     directory.mkdir(parents=True, exist_ok=False)

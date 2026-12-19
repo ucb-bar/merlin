@@ -6,6 +6,14 @@ from .config import TILE
 FORMATS = {"operand": floating("fp8.e4m3.raw", 8), "partial_sum": floating("bf16.raw", 16),
            "accumulator": floating("bf16.raw", 16), "result": floating("bf16.raw", 16)}
 
+# Portable names for the lane equations in AtlasMath.elementwise and vpu_pack.
+ELEMENTWISE = {
+    "relu": {"format": "result", "rounding": "nearest_even",
+             "operations": ["clear_negative_bf16"]},
+    "pack_fp8": {"format": "result", "rounding": "nearest_even",
+                 "operations": ["scaled_e4m3_rne"]},
+}
+
 POLICY = {'model': {'engine': 'finite_binary_reference'},
  'operand_dtype': 'fp8_e4m3',
  'accumulator_dtype': 'bf16',
@@ -60,6 +68,6 @@ NUMERICS = {
                                    'accumulator': 'accumulator', 'result': 'result',
                                    'mac': None, 'add': None, 'readout': None, 'policy': ANCHORED,
                                    'unsupported': 'Uses the anchored instruction oracle supplied by the backend.'}},
-    "policy": POLICY,
-    "unresolved": ["Vector numerics and application quality limits are not migrated."],
+    "policy": POLICY, "elementwise": ELEMENTWISE,
+    "unresolved": ["Other vector numerics and application quality limits are not migrated."],
 }

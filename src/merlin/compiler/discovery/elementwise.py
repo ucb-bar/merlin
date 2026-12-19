@@ -1,14 +1,14 @@
-"""Discover isolated scalar BF16 regions before the host fuses pointwise work."""
+"""Discover strict BF16 scalar and unary regions before pointwise fusion."""
 
 from dataclasses import asdict
 
 from xdsl.dialects import arith, func, tensor
-from xdsl.dialects.builtin import TensorType, bf16
+from xdsl.dialects.builtin import Float8E4M3FNType, TensorType, bf16
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import Block, Region
 
 from merlin.compiler.interface import InterfaceError
-from merlin.compiler.interface.elementwise import mapping, scalar
+from merlin.compiler.interface.elementwise import mapping, recognize
 
 
 _SETUP = (arith.ConstantOp, tensor.SplatOp, tensor.EmptyOp)
@@ -66,12 +66,13 @@ def regions(design, ops, *, limit=256):
     matches = []
     for root in ops:
         if (not isinstance(root, GenericOp) or len(root.results) != 1 or not root.results[0].uses
-                or not isinstance(typ := root.results[0].type, TensorType) or typ.element_type != bf16
+                or not isinstance(typ := root.results[0].type, TensorType)
+                or typ.element_type not in (bf16, Float8E4M3FNType())
                 or len(typ.get_shape()) != 2):
             continue
         try:
             _, members, body = computation(root, positions)
-            decoded = scalar(body.block)
+            decoded = recognize(body.block)
         except InterfaceError:
             continue
         for name in mappings:
@@ -79,7 +80,8 @@ def regions(design, ops, *, limit=256):
                 mapping(design, name, decoded)
             except InterfaceError:
                 continue
-            matches.append({"ops": [positions[op] for op in members], "mapping": name, "exit": "bf16",
+            matches.append({"ops": [positions[op] for op in members], "mapping": name,
+                            "exit": str(typ.element_type),
                             "parameters": {"elementwise": asdict(decoded) | {"shape": list(decoded.shape)}},
                             "original_sites": list(dict.fromkeys(attr.data for op in members
                                 if (attr := op.attributes.get("prov.region_id")) is not None))})

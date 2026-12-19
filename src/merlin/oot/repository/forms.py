@@ -20,7 +20,7 @@ when Merlin lowers it: legality from the design description, the choice among le
 alternatives from the repository's plan (``global-opt/plan.json``). The semantics are
 ``merlin.compiler.interface`` and ``merlin.verification.interface``.
 
-``dispatch_elementwise`` identifies a strict scalar BF16 body on the outlined
+``dispatch_elementwise`` identifies a strict BF16 elementwise body on the outlined
 boundary. Its shape and arithmetic must match a declared elementwise mapping.
 """
 

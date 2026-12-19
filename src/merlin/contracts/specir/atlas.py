@@ -24,6 +24,18 @@ def bind_profile(record, source):
         "exponent_range": list(source.nums.MXU0_RAW_OPERAND_EXPONENT_RANGE),
         "signed_zero": source.nums.MXU0_PRESERVE_SIGNED_ZERO,
     }
+    # Check the portable view against the authored lane contracts before
+    # replacing the portable ISA with its SpecIR projection.
+    mappings = record["sw"].get("elementwise_mappings", {})
+    expected = source.nums.VECTOR_COMPILER_SEMANTICS
+    if set(mappings) != set(expected):
+        raise ValueError("Atlas portable unary mapping inventory differs from the authored spec")
+    for name, (operation, instruction) in expected.items():
+        mapping = mappings[name]
+        arithmetic = record["nums"]["elementwise"][mapping["semantics"]]
+        if (arithmetic["operations"] != [operation] or mapping["instruction"]["id"] != instruction
+                or (mapping["columns"], mapping["max_rows"]) != (cfg.tile, cfg.tile)):
+            raise ValueError(f"Atlas portable unary mapping {name} differs from its spec")
     return source.isa.ISA
 
 

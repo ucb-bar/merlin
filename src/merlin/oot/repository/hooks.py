@@ -521,6 +521,13 @@ def recipe_of(bundle: Path) -> dict[str, Any] | None:
             raise HookRefusal(["quantization recipe must be an object"])
         if recipe.get("schema") != schema:
             raise HookRefusal(["quantization recipe differs from its recorded schema"])
+        from merlin.compiler.interface.tiles import RECIPE_SET, recipe_members
+
+        if schema == RECIPE_SET:
+            try:
+                recipe_members(recipe)
+            except ValueError as error:
+                raise HookRefusal([str(error)]) from error
         # PT2E binds the canonical policy. Typed tiles bind the serialized bytes.
         digest = actual = hashlib.sha256(payload).hexdigest()
         if schema == "quant_recipe":
@@ -560,6 +567,15 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
     if recipe is None:
         return []
     body = recipe.get("recipe", recipe)
+    from merlin.compiler.interface.tiles import RECIPE_SET, recipe_members
+
+    if body.get("schema") == RECIPE_SET:
+        try:
+            members = recipe_members(body)
+        except ValueError as error:
+            return [str(error)]
+        return [f"{item['mapping']}: {problem}" for item in members for problem in admit_recipe(schemes, item)]
+
     from . import scheme_contracts
 
     if schemes.get("schema") == scheme_contracts.SCHEMA:

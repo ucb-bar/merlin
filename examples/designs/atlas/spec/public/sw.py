@@ -21,6 +21,10 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                     'scalar': {'unit': 'byte', 'bytes_per_unit': 1},
                     'vmem_word': {'unit': 'word', 'bytes_per_unit': 4},
                     'vector': {'unit': 'line', 'bytes_per_unit': VMEM_LINE_BYTES}},
+ 'elementwise_mappings': {
+     'relu': {'semantics': 'relu', 'columns': TILE, 'max_rows': TILE, 'instruction': {'id': 'VRELU'}},
+     'pack_fp8': {'semantics': 'pack_fp8', 'columns': TILE, 'max_rows': TILE, 'instruction': {'id': 'VFP8PACK'}},
+ },
  'mappings': {
      'mxu0_matmul': {
          'operation': 'matmul', 'tile': TILE_MNK, 'reduction': 'fp8_bf16_systolic',

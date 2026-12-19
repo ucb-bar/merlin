@@ -27,6 +27,13 @@ MXU0_FLUSH_SUBNORMAL_OPERANDS = True
 MXU0_PRESERVE_SIGNED_ZERO = True
 
 
+# The portable compiler view records these lane contracts and their ISA bindings.
+VECTOR_COMPILER_SEMANTICS = {
+    "relu": ("clear_negative_bf16", "VRELU"),
+    "pack_fp8": ("scaled_e4m3_rne", "VFP8PACK"),
+}
+
+
 # Q16 samples at the 128 BF16 significands in [1, 2).
 significands = tuple(1 + i / 128 for i in range(128))
 lut_reciprocal = bf16_lut.reciprocal_q16(round(65536 / x) for x in significands)

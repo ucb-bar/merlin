@@ -1,4 +1,4 @@
-"""Verify a BF16 scalar dispatch from its isolated typed tensor body."""
+"""Recognize exact BF16 elementwise dispatches from isolated typed tensor bodies."""
 
 from dataclasses import dataclass
 import struct
@@ -10,7 +10,7 @@ from xdsl.ir import Operation
 from xdsl.ir.affine import AffineMap
 
 from merlin.compiler.interface import InterfaceError
-from merlin.contracts.numerics.elementwise import PREDICATES
+from merlin.contracts.numerics.elementwise import PREDICATES, UNARY
 
 
 @dataclass(frozen=True)
@@ -154,9 +154,38 @@ def mapping(design, name, result):
     arithmetic = design.numerics["elementwise"][declared["semantics"]]
     rows, columns = result.shape
     _require(columns == declared["columns"] and rows <= declared["max_rows"]
-             and result.operation in arithmetic["operations"] and result.rounding == arithmetic["rounding"],
+             and result.operation in arithmetic["operations"]
+             and result.rounding == arithmetic["rounding"],
              "elementwise body exceeds the mapping's shape or numerical limits")
+    if result.operation in UNARY:
+        _require(rows == declared["max_rows"], "unary mapping requires the complete declared tile")
     return declared
+
+
+def recognize(block, operations=None):
+    """Recognize strict numerical semantics from the isolated computation."""
+    if operations is None:
+        operations = (*PREDICATES, *sorted(UNARY))
+    rejection = None
+    if set(operations) & PREDICATES.keys():
+        try:
+            result = scalar(block)
+            if result.operation in operations:
+                return result
+        except InterfaceError as error:
+            rejection = error
+    if set(operations) & UNARY:
+        from merlin.compiler.interface.unary import match
+
+        for operation in operations:
+            if operation in UNARY:
+                try:
+                    return match(block, operation)
+                except InterfaceError:
+                    pass
+    if rejection is not None:
+        raise rejection
+    raise InterfaceError("elementwise body does not match the selected numerical semantics")
 
 
 def witness(design, name, operation, rows):
@@ -165,7 +194,33 @@ def witness(design, name, operation, rows):
     from merlin.compiler.placement import outlined
 
     declared = design.software.get("elementwise_mappings", {}).get(name)
-    _require(declared is not None and operation in PREDICATES, "unknown elementwise probe mapping or operation")
+    _require(declared is not None and operation in PREDICATES.keys() | UNARY,
+             "unknown elementwise probe mapping or operation")
+    if operation in UNARY:
+        from xdsl.dialects import builtin
+        from xdsl.ir import Block, Region
+
+        from merlin.compiler.interface.unary import emit
+
+        typ = TensorType(bf16, (rows, declared["columns"]))
+        block = Block(arg_types=[typ])
+        empty, compute = emit(block.args[0], operation, scale_code=127 if operation == "scaled_e4m3_rne" else None)
+        result = compute.results[0]
+        block.add_ops([empty, compute, func.ReturnOp(result)])
+        module = builtin.ModuleOp([], {outlined.UNITS: builtin.DictionaryAttr({
+            design.name: builtin.StringAttr(design.sha256),
+        })})
+        entry = func.FuncOp("forward", ([typ], [result.type]))
+        module.body.block.add_op(entry)
+        attributes = {key: builtin.StringAttr(value) for key, value in
+                      {"unit": design.name, "mapping": name, "kind": "elementwise"}.items()}
+        attributes.update(sites=builtin.ArrayAttr([]),
+                          resident=builtin.DenseArrayBase.from_list(builtin.i64, []),
+                          resident_results=builtin.DenseArrayBase.from_list(builtin.i64, []))
+        call = outlined.insert(module, list(entry.args), [result.type], Region(block), attributes)
+        entry.body.block.add_ops((call, func.ReturnOp(*call.results)))
+        outlined.verify(module, [design])
+        return ir.print_generic(module)
     shape = f"tensor<{rows}x{declared['columns']}xbf16>"
     alu = PREDICATES[operation]
     direct_body = f"""

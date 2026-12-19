@@ -342,11 +342,9 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
           elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
           supports_region=None, structured=False, outlined=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
-    from functools import partial
-
     from merlin.api import _bundle
     from merlin.compiler.frontend import prepare
-    from merlin.compiler.interface.tiles import verified_tile_values
+    from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, verified_contract_values
 
     if outlined is None:
         outlined = not structured
@@ -357,13 +355,15 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         raise PlanError("a dispatch runner requires automatic placement")
     bundle = _bundle(bundle, dialects=dialects)
     recipe_ref = (bundle.manifest.get("quantization") or {}).get("recipe", {})
-    if tile_recipe is None and recipe_ref.get("schema") == "merlin.oot.tile_recipe.v1":
+    if tile_recipe is None and recipe_ref.get("schema") in (RECIPE, RECIPE_SET):
         from merlin.oot.repository.hooks import recipe_of
 
         tile_recipe = recipe_of(bundle.path)["recipe"]
     dialects = dialects or bundle.dialects
     start = time.perf_counter()
-    verify_tiles = partial(verified_tile_values, designs=designs, recipe=tile_recipe)
+    def verify_tiles(module):
+        return verified_contract_values(module, designs, tile_recipe)
+
     programs = prepare(bundle, elements=elements, verify_tiles=verify_tiles,
                        dialects=dialects, storage_type=storage_type)
     intake_s = time.perf_counter() - start

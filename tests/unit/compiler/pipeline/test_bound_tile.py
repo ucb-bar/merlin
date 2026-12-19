@@ -8,7 +8,7 @@ from xdsl.dialects.builtin import StringAttr
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError, verify
-from merlin.compiler.interface.tiles import SOURCE, TILE, materialize_tiles, reference_recipe, tile_program
+from merlin.compiler.interface.tiles import RECIPE_SET, SOURCE, TILE, materialize_tiles, reference_recipe, tile_program
 from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import PlacementError
 from merlin.contracts import load_design
@@ -37,6 +37,47 @@ def test_seeding_requires_an_instruction_for_loading_the_partial():
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     with raises(InterfaceError, contains="instruction bindings"):
         tile_program(design, "mxu0_matmul", seeded=True)
+
+
+def test_multiple_bound_tile_contracts_keep_distinct_placement_and_admission():
+    from xdsl.dialects import func
+
+    from merlin.compiler.interface.tiles import tile_op
+    from merlin.oot.repository.hooks import admit_recipe
+    from merlin.oot.repository.scheme_contracts import design_schemes
+
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
+    first_mapping, second_mapping = "mxu0_matmul", "mxu1_matmul"
+    module = ir.parse(tile_program(design, first_mapping))
+    entry = ir.entry_function(module)
+    block = entry.body.block
+    first, end = block.ops
+    second = tile_op(design, second_mapping, block.args)
+    block.insert_op_before(second, end)
+    block.erase_op(end)
+    block.add_op(func.ReturnOp(first.results[0], second.results[0]))
+    entry.update_function_type()
+    first_recipe = reference_recipe(design, first_mapping)
+    second_recipe = reference_recipe(design, second_mapping)
+    recipe = {"schema": RECIPE_SET, "contracts": [first_recipe, second_recipe]}
+    assert admit_recipe(design_schemes(design), recipe) == []
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    lowered = lower_prepared(prepared, [design], tile_recipe=recipe)
+    assert [row["mapping"] for row in lowered.placement["bound_tiles"]] == [first_mapping, second_mapping]
+    assert len(lowered.program_schedule.dispatch_symbols) == 2
+    assert not lowered.placement["tile_reuse_candidates"]
+    plan = {"schema": "merlin.plan", "placement": {"sites": {"op1": "host"}}}
+    mixed = lower_prepared(prepared, [design], plan, tile_recipe=recipe)
+    assert mixed.placement["sites_by_placement"] == {"atlas": 1, "host": 1}
+    with raises(InterfaceError, contains="bound numerical recipe"):
+        lower_prepared(prepared, [design], tile_recipe=first_recipe)
+    wrong = {**recipe, "contracts": [first_recipe, {**second_recipe, "contract_sha256": "0" * 64}]}
+    assert any(second_mapping in problem for problem in admit_recipe(design_schemes(design), wrong))
+    with raises(InterfaceError, contains="bound numerical recipe"):
+        lower_prepared(prepared, [design], tile_recipe=wrong)
+    duplicate = {**recipe, "contracts": [first_recipe, first_recipe]}
+    with raises(InterfaceError, contains="cannot repeat"):
+        lower_prepared(prepared, [design], tile_recipe=duplicate)
 
 
 @pytest.mark.parametrize(("target", "mapping"), [

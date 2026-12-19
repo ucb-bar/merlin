@@ -24,6 +24,7 @@ from merlin.verification.reference import evaluate, storage_dtype
 
 
 MX = Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec"
+ATLAS = MX.parent.parent / "atlas/spec"
 
 
 @pytest.fixture
@@ -52,6 +53,24 @@ def placed_chain(spec):
     entry.body.block.insert_op_before(add, return_)
     return_.operands = add.results
     return module
+
+
+def test_unary_dispatch_checks_the_lane_equation_and_instruction_policy():
+    design = load_design(ATLAS)
+    source = witness(design, "relu", "clear_negative_bf16", design.software["configuration"]["tile"])
+    module = ir.parse(source)
+    body = outlined.dispatches(module)[0].block
+    cmp = next(op for op in body.walk() if isinstance(op, arith.CmpiOp))
+    cmp.properties["predicate"] = builtin.IntegerAttr(4, builtin.i64)  # one changed signed comparison
+    with pytest.raises(ValueError, match="does not match"):
+        outlined.verify(module, [design])
+
+    isa = {**design.isa, "instructions": [
+        {**instruction, "compiler_use": {"policy": "forbidden", "reason": "disabled test profile"}}
+        if instruction["id"] == "VRELU" else instruction for instruction in design.isa["instructions"]
+    ]}
+    with pytest.raises(ValueError, match="VRELU.*forbidden"):
+        replace(design, isa=isa)
 
 
 def test_elementwise_schedule_preserves_rounding_and_host_boundary(spec):
