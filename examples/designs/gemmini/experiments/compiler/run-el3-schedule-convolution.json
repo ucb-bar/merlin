@@ -1,0 +1,32 @@
+{
+  "extends": "run-el3-scheduling.json",
+  "name": "gemmini-el3-schedule-convolution",
+  "task": {"prompt_file": "task-el3-schedule-convolution.md"},
+  "stages": [
+    {
+      "name": "performance",
+      "arms": 1,
+      "assign_cases": true,
+      "case_tiers": [["convolution-speed"]],
+      "tiers": ["functional-panel", "offload", "rtl-checks", "convolution-speed"],
+      "objective": {"tier": "convolution-speed", "minimums": {"convolution-speed": 0.99}},
+      "budget": {"max_rounds": 3, "round_timeout_s": 540},
+      "repair": false,
+      "focus": ["Optimize direct convolution input windows and completion on the assigned geometry."]
+    }
+  ],
+  "grader": {
+    "tiers": {
+      "convolution-speed": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance",
+          "--family", "convolution", "--case", "conv_matmul_502888c3f588",
+          "--fidelity", "cycle-approx",
+          "--qualified-baseline-env", "MERLIN_CONVOLUTION_TIMING_BASELINE",
+          "--require-reusable-plan", "--require-dispatch", "direct_convolution",
+          "--min-case-speedup", "0.99", "--timeout", "240", "--verdict"
+        ]
+      }
+    }
+  }
+}

@@ -165,6 +165,16 @@ def test_the_broker_ignores_bindings_of_tools_it_does_not_serve(tmp_path):
     assert broker.bindings == {} and "cca_lift" not in broker.actions
 
 
+def test_the_broker_returns_the_schedule_refusal(tmp_path):
+    broker = _broker(tmp_path, "schedule")
+    (tmp_path / "ws" / "wrong-stage.mlir").write_text("builtin.module {}\n")
+
+    text, error = broker.call("schedule_commands", {"source": "wrong-stage.mlir", "effects": True})
+
+    assert error
+    assert text == "schedule commands: SCF command program requires its explicit source binding"
+
+
 def test_circt_show_lists_bound_facts_through_the_broker_and_hides_where_they_are(tmp_path, facts):
     broker = _broker(tmp_path, "circt", bindings={"circt": {"facts": facts}}, deny=[facts])
     text, error = broker.call("circt_show", {"kind": "storage"})

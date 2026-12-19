@@ -1,0 +1,8 @@
+{
+  "extends": "study-el3-scheduling.json",
+  "name": "gemmini-el3-schedule-convolution",
+  "run": "run-el3-schedule-convolution.json",
+  "repeats": 1,
+  "authoring_seconds": 900,
+  "grading_drain_seconds": 600
+}

@@ -278,7 +278,13 @@ def _run(tool: ToolSpec, argv: list[str], *, evidence: dict | None = None) -> tu
             args.broker_evidence = evidence
             code = int(args.func(args) or 0)
         except SystemExit as exc:
-            code = exc.code if isinstance(exc.code, int) else 1
+            if exc.code is None:
+                code = 0
+            elif isinstance(exc.code, int):
+                code = exc.code
+            else:
+                print(exc.code, file=sys.stderr)
+                code = 1
         except Exception:  # noqa: BLE001 - report the tool's failure to the agent, keep serving
             traceback.print_exc(limit=5)
             code = 1

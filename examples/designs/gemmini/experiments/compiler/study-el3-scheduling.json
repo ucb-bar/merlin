@@ -5,7 +5,7 @@
   "repeats": 3,
   "full_stages": true,
   "authoring_seconds": 1200,
-  "grading_drain_seconds": 360,
+  "grading_drain_seconds": 1200,
   "qualify_seed_before_authoring": true,
   "arms": [
     {"level": 3, "without": ["cca"]},

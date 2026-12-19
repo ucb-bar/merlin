@@ -265,7 +265,7 @@
       {
         "name": "model-heldout",
         "cwd": "grader",
-        "timeout_s": 7200,
+        "timeout_s": 21600,
         "argv": [
           "{python}",
           "-m",
@@ -279,7 +279,7 @@
           "cycle-approx",
           "--sandbox",
           "--timeout",
-          "7200",
+          "18000",
           "--verdict"
         ],
         "final": true
