@@ -46,7 +46,7 @@ from string import Template
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
 from merlin.common.paths import env as config_env
-from merlin.oot.repository.manifest import INPUTS, PLACED, PLACED_INPUTS, PREPARED
+from merlin.oot.repository.manifest import DEVICE_IMAGE, INPUTS, OUTPUT, PLACED, PLACED_INPUTS, PREPARED
 
 __all__ = [
     "BoundInput",
@@ -244,6 +244,7 @@ class OotSpec:
     host_compilation: str | None = None
     outlined_dispatches: bool = False
     split_pipeline: bool = False
+    output: str = OUTPUT
 
 
 @dataclass(frozen=True)
@@ -484,6 +485,12 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         raise ConfigError("oot.host_compilation must be backend or merlin")
     if host_compilation == "merlin" and (data["flavor"] != "xdsl" or data.get("input") not in PLACED_INPUTS):
         raise ConfigError("oot.host_compilation: merlin requires an xDSL interface compiler")
+    output = data.get("output", OUTPUT)
+    if output not in (OUTPUT, DEVICE_IMAGE):
+        raise ConfigError("oot.output must be llvm or device_image")
+    if output == DEVICE_IMAGE and (data["flavor"] != "xdsl" or data.get("input") not in PLACED_INPUTS
+                                   or extends or host_compilation != "backend"):
+        raise ConfigError("oot.output: device_image requires a standalone xDSL compiler with placed input")
     return OotSpec(
         target=str(data["target"]),
         flavor=str(data["flavor"]),
@@ -497,6 +504,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         host_compilation=host_compilation,
         outlined_dispatches=outlined_dispatches,
         split_pipeline=split_pipeline,
+        output=output,
     )
 
 

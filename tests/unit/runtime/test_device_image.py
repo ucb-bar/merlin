@@ -81,6 +81,72 @@ def test_rejects_mismatched_or_changed_image(compiled, tmp_path):
         link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a changed image"))
 
 
+def test_link_predeclared_multiple_images_checks_source_and_leaves_host_external(compiled, tmp_path):
+    from merlin.compiler.frontend import ir
+
+    design, interface, receipt = compiled
+    module = ir.parse("""module {
+      func.func private @first(tensor<1xi8>) -> tensor<1xi8>
+      func.func private @host(tensor<1xi8>) -> tensor<1xi8>
+      func.func private @second(tensor<1xi8>) -> tensor<1xi8>
+      func.func @forward(%arg: tensor<1xi8>) -> tensor<1xi8> {
+        %a = func.call @first(%arg) : (tensor<1xi8>) -> tensor<1xi8>
+        %b = func.call @host(%a) : (tensor<1xi8>) -> tensor<1xi8>
+        %c = func.call @second(%b) : (tensor<1xi8>) -> tensor<1xi8>
+        return %c : tensor<1xi8>
+      }
+    }""")
+    destination = tmp_path / "linked.mlir"
+    bindings = {name: (interface, receipt) for name in ("first", "second")}
+    device_image.link_runtime_calls(module, bindings, destination, design=design)
+    assert destination.read_text().count('merlin_runtime.device_image = "compiled/program.bin"') == 2
+    assert "merlin_runtime" not in ir.print_custom(module)
+    with raises(ValueError, contains="unbound external declaration"):
+        device_image.link_runtime_calls(module, {"missing": (interface, receipt)}, destination, design=design)
+    interface.write_text(interface.read_text() + "\n")
+    with raises(ValueError, contains="different MLIR interface"):
+        device_image.link_runtime_calls(module, bindings, destination, design=design)
+
+
+def test_compiled_host_call_waits_for_image_and_preserves_result_order(compiled, tmp_path):
+    design, interface, receipt = compiled
+    linked = tmp_path / "linked.mlir"
+    emit_image_call(interface, receipt, linked, design=design)
+    text = linked.read_text()
+    text = text.replace("  func.func @forward(", """  func.func private @host(%arg: tensor<1xi8>)
+      -> (tensor<1xi8>, tensor<1xi8>)
+  func.func @forward(""")
+    text = text.replace("func.return %1 : tensor<1xi8>",
+                        "%a, %b = func.call @host(%1) : (tensor<1xi8>) -> (tensor<1xi8>, tensor<1xi8>)\n"
+                        "    func.return %b : tensor<1xi8>")
+    linked.write_text(text)
+    calls = []
+    queue = AsyncQueue(
+        QueueQualification("fixture", "a" * 64, 1),
+        wait=lambda event, _: calls.append("wait") or (event,),
+        release=lambda *_: None, abort=lambda _: True,
+    )
+
+    def bind(image, signature):
+        return AsyncRegion(queue, lambda args, _: Submission(args[0] + image.code[:1]))
+
+    def bind_host(symbol, signature):
+        assert symbol == "host"
+        assert len(signature.inputs) == 1 and len(signature.outputs) == 2
+        return lambda args, _: calls.append("host") or (args[0], args[0] + b"host")
+
+    program = link_image_calls(linked, design=design, bind=bind, bind_host=bind_host)
+    assert program([b"input"]) == (b"input\x01host",)
+    assert calls == ["wait", "host"]
+
+    linked.write_text(text.replace(
+        "-> (tensor<1xi8>, tensor<1xi8>)\n  func.func @forward",
+        '-> (tensor<1xi8>, tensor<1xi8>) attributes {merlin_runtime.device_image = "unbound.bin"}\n'
+        "  func.func @forward", 1))
+    with raises(ValueError, contains="incomplete device image declaration @host"):
+        link_image_calls(linked, design=design, bind=bind, bind_host=bind_host)
+
+
 def test_rejects_replaced_compile_receipt(compiled, tmp_path):
     design, interface, receipt = compiled
     linked = tmp_path / "linked.mlir"

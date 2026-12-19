@@ -380,6 +380,49 @@ module attributes {transform.with_named_sequence} {
     assert pass_record["source_sha256"] == sha256_file(sequence)
 
 
+def test_generated_device_image_driver_publishes_native_bytes_and_the_abi(tmp_path):
+    from merlin.contracts import load_design
+    from merlin.runtime.device_image import load_image
+
+    design_path = DESIGNS / "atlas" / "spec"
+    design = load_design(design_path)
+    repo = tmp_path / "atlas-oot"
+    scaffold.create(repo, target="atlas", flavor="xdsl", levels=["isa"], design=design_path,
+                    input=IFACE, output="device_image", author_lowering=True, split_pipeline=True)
+    assert layout.check(repo, design=design_path).ok
+    assert not (repo / "conversion/isa_to_llvm").exists()
+    conversion = repo / "conversion/input_to_isa/__init__.py"
+    conversion.write_text("""
+def convert(text):
+    assert "func.func" in text
+    return 'module {"atlas_isa.ECALL"() : () -> ()}'
+
+
+def emit_image(machine, context):
+    assert "atlas_isa.ECALL" in machine
+    return (0x73).to_bytes(4, "little"), {"entry": "forward"}, {
+        "mapping": "mxu1_matmul", "format": "raw-le32", "word_count": 1,
+    }
+""")
+    source = tmp_path / "input.mlir"
+    source.write_text(f"""module attributes {{merlin_iface.program = "forward",
+        merlin_iface.units = {{atlas = "{design.sha256}"}}}} {{
+      func.func @forward(%x: tensor<1xi8>) -> tensor<1xi8> {{
+        func.return %x : tensor<1xi8>
+      }}
+    }}""")
+    out = tmp_path / "compiled"
+    record = probe.compile(repo, source, out, design=design_path)
+    assert [stage["level"] for stage in record["stages"]] == ["isa"]
+    assert record["device_image"]["path"] == "program.bin"
+    image = load_image(out / "compile.json", design)
+    assert image.code == b"\x73\0\0\0"
+    assert image.abi == {"entry": "forward"}
+    conversion.write_text(conversion.read_text().replace('"word_count": 1', '"word_count": 20'))
+    with raises(RuntimeError, contains="word count differs"):
+        probe.compile(repo, source, tmp_path / "invalid", design=design_path)
+
+
 def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
     from merlin.compiler.frontend.bundle import open_bundle
     from merlin.compiler.frontend.prepare import prepare

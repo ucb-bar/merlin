@@ -147,6 +147,13 @@ The `merlin.c` entry `forward` takes one pointer per static, row-major argument,
 
 A standalone placed-input compiler can declare `"output": "device_image"` in its manifest. Its IR chain ends at the final target dialect. Its compile receipt names `program.bin`, the encoding format, a separate ABI file, and the digests of the input, design, ISA, image, and ABI. Atlas declares `raw-le32`. The bare-metal session runtime publishes an ELF as `program.bin` and declares the `merlin.c` phase ABI. The filename is shared and the format selects the loader.
 
+For a generated xDSL starter, pass `merlin oot new ... --output device_image` with
+placed input, or set `oot.output` to `device_image` in an xDSL experiment. The
+last conversion implements `emit_image(machine, context)` and returns bytes,
+the ABI object, and metadata containing the selected design mapping and encoding
+format. For `raw-le32`, include the word count. The driver publishes the files
+and builds the receipt. The backend supplies the encoder and runtime adapter.
+
 Fresh authoring xDSL scaffolds for `merlin.placed` set `host_compilation` to `merlin`. The backend lowers device operations through every target stage. Its final conversion's `host_graph(source, device_llvm)` returns standard MLIR with a tensor-typed `forward` and synchronous calls to device routines. The compile receipt names that file in `host_graph` and can supply a device object in `artifact`. Otherwise Merlin assembles the final device LLVM dialect. Merlin compiles the common host entry, checks the bare-pointer ABI and links the two objects. [Host graph compiler](../src/merlin/runtime/host_calls.py) · [Host lowering pipeline](../src/merlin/infra/mlir.py)
 
 Python clients can read placed MLIR through `PlacedProgram(source, design)`. `dispatch.window()` returns the checked geometry and layout. `dispatch.projections()` returns the ordered operand and result roles and exact readout arithmetic. The sandboxed compiler gets those same facts in `context["dispatches"]`, in entry-block order. The generated xDSL driver can pass the context to `convert_with_context` and `host_graph_with_context`. The backend emits device routines and supplies their symbols. The generated ABI helper links them to the tensor graph.

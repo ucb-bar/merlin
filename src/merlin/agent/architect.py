@@ -424,7 +424,7 @@ class Architect:
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
                 base=base, base_commit=pin, unit=o.unit, design=self.oot_design, input=o.input, accepts=o.accepts,
                 author_lowering=o.author_lowering, host_compilation=o.host_compilation,
-                outlined_dispatches=o.outlined_dispatches, split_pipeline=o.split_pipeline,
+                outlined_dispatches=o.outlined_dispatches, split_pipeline=o.split_pipeline, output=o.output,
             )
             if cfg.compiler_profile == "framework":
                 from merlin.oot.repository.hooks import PLACEMENT_POLICY, PLAN

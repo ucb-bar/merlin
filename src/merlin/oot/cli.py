@@ -25,7 +25,7 @@ from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
 from merlin.oot.grading import versions as grading_versions
 from merlin.oot.repository import layout, scaffold, versions
-from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED, ManifestError, refusal
+from merlin.oot.repository.manifest import DEVICE_IMAGE, FLAVORS, INPUTS, OUTPUT, PREPARED, ManifestError, refusal
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
@@ -952,7 +952,7 @@ def _new(args) -> int:
             base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
             input=args.input, specir_source=args.specir_source,
             author_lowering=args.author_lowering, outlined_dispatches=args.outlined_dispatches,
-            split_pipeline=args.split_pipeline,
+            split_pipeline=args.split_pipeline, output=args.output,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1352,6 +1352,8 @@ def register(commands) -> None:
     new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
     new.add_argument("--author-lowering", action="store_true", help="leave every target conversion for the author")
     new.add_argument("--outlined-dispatches", action="store_true", help="accept placed standard MLIR functions")
+    new.add_argument("--output", choices=(OUTPUT, DEVICE_IMAGE), default=OUTPUT,
+                     help="lower to LLVM or emit a native device image from the last target dialect")
     new.add_argument("--split-pipeline", action="store_true", help="write separate shared passes and placement policy")
     new.set_defaults(func=_new)
     export = commands.add_parser("export", help="clone a run's compiler history (every round and version)")

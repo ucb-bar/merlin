@@ -14,6 +14,7 @@ from importlib.resources import files as resources
 from pathlib import Path
 
 from merlin.oot.repository.manifest import (
+    DEVICE_IMAGE,
     FLAVORS,
     PLACED_INPUTS,
     INPUT,
@@ -38,8 +39,11 @@ COMPILE = ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--conte
 def manifest_for(
     target: str, flavor: str, levels: list[str], *, base: dict | None = None, unit: str | None = None,
     input: str = PREPARED,
+    output: str = OUTPUT,
 ) -> dict:
-    chain = [INPUT, *levels, OUTPUT]
+    chain = [INPUT, *levels]
+    if output == OUTPUT:
+        chain.append(OUTPUT)
     names = {level: f"{target}_{level}" for level in levels}
     conversions = []
     for a, b in zip(chain, chain[1:], strict=False):
@@ -75,6 +79,8 @@ def manifest_for(
     }
     if input in PLACED_INPUTS:
         raw["accepts"] = ["dispatch"]
+    if output != OUTPUT:
+        raw["output"] = output
     if base is not None:
         unit = unit or f"{target}_unit"
         # The base must handle what the extension leaves.
@@ -107,6 +113,7 @@ def create(
     outlined_dispatches: bool = False,
     tile_mappings: tuple[str, ...] | None = None,
     split_pipeline: bool = False,
+    output: str = OUTPUT,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -116,6 +123,8 @@ def create(
     Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
     Pass ``tile_mappings`` to admit only a backend-supported subset of the design's
     legal tile mappings. The dialect still describes the design's full vocabulary.
+    Select ``output="device_image"`` to end the chain at the target ISA and
+    provide a device encoder instead of a conversion to LLVM.
 
     With ``base``, the new repository extends that repository: the base is copied to
     ``base/<base target>-mlir/`` and pinned by commit (its git HEAD, or ``base_commit``)
@@ -133,6 +142,8 @@ def create(
         raise ValueError("automatic dialect levels require a design")
     if author_lowering and base is not None:
         raise ValueError("author-lowering scaffolds cannot inherit a compiler")
+    if output == DEVICE_IMAGE and (input not in PLACED_INPUTS or base is not None or flavor != "xdsl"):
+        raise ValueError("the device image scaffold requires a standalone xDSL compiler with placed input")
     generated = {}
     schemes = SCHEMES
     if specir_source is not None and design is None:
@@ -161,11 +172,12 @@ def create(
         if base_manifest.flavor != flavor:
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
-    raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
+    raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input, output=output)
     if accepts:
         raw["accepts"] = list(accepts)
     if host_compilation is None:
-        host_compilation = "merlin" if author_lowering and input in PLACED_INPUTS and flavor == "xdsl" else "backend"
+        host_compilation = ("merlin" if output == OUTPUT and author_lowering
+                            and input in PLACED_INPUTS and flavor == "xdsl" else "backend")
     if host_compilation != "backend":
         if flavor != "xdsl":
             raise ValueError("the generated host graph driver requires xDSL")
@@ -220,6 +232,13 @@ def create(
             "Return standard host MLIR from `host_graph(source, device_llvm)`. Keep the entry's tensor ABI "
             "and replace lowered dispatches with typed device calls. Define target routines in LLVM or a device object. "
             "Merlin lowers standard host operations and links the entry.\n"
+        )
+    if manifest.output == DEVICE_IMAGE:
+        files["README.md"] += (
+            "\n## Device image\n\n"
+            "Implement `emit_image(machine, context)` in the final conversion. Return the binary bytes, "
+            "the ABI object, and the encoding metadata. The generated driver writes `program.bin` "
+            "and its receipt. Provide the execution adapter in `runtime/device-image.json`.\n"
         )
     if manifest.outlined_dispatches:
         files["README.md"] += (
@@ -471,7 +490,7 @@ Run end-to-end compilation tests once the full conversion chain is implemented.
 
 def _readme(raw: dict, *, split_pipeline=False) -> str:
     levels = "\n".join(f"| `{d['level']}` | `{d['name']}` | {d['summary']} |" for d in raw["dialects"])
-    chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), OUTPUT])
+    chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), raw.get("output", OUTPUT)])
     fusion = ""
     if raw["input"] in PLACED_INPUTS:
         fusion = (
@@ -638,7 +657,8 @@ def main() -> int:
         parser.error("--through tile requires a non-composed compiler with a typed input-to-tile stage")
     context = json.loads(args.context.read_text()) if args.context else {}
     steps = plan(_repo.ROOT)
-    text = args.input.read_text()
+    source = args.input.read_bytes()
+    text = source.decode("utf-8")
     (args.out / "ir").mkdir(parents=True, exist_ok=True)
     passes, stages = [], []
     for index, (kind, package, entry) in enumerate(steps, start=1):
@@ -671,6 +691,12 @@ def main() -> int:
     if args.through:
         record["through"] = args.through
         record["physical_residency_claimed"] = False
+    elif manifest.get("output") == "device_image":
+        from merlin.runtime.device_image import publish_image
+
+        code, abi, metadata = module.emit_image(text, context)
+        record.update(publish_image(args.out, source, context, manifest["target"],
+                                    code=code, abi=abi, metadata=metadata))
     else:
         emit = getattr(module, "emit", None)  # the last step is this repository's conversion to LLVM
         artifact = emit(text, args.out) if emit is not None else None
@@ -680,8 +706,8 @@ def main() -> int:
         if manifest.get("host_compilation") == "merlin":
             graph = "host.graph.mlir"
             with_context = getattr(module, "host_graph_with_context", None)
-            source = args.input.read_text()
-            host = module.host_graph(source, text) if with_context is None else with_context(source, text, context)
+            input_text = source.decode("utf-8")
+            host = module.host_graph(input_text, text) if with_context is None else with_context(input_text, text, context)
             if isinstance(host, tuple):
                 host, bindings, *optional = host
                 if len(optional) > 2:
@@ -745,6 +771,13 @@ def host_graph(source: str, device_llvm: str) -> str | tuple[str, dict[str, str]
 ''' if last and manifest.host_compilation == "merlin" else ""
         codegen = (" Return final LLVM dialect defining the device routines."
                    if host else CODEGEN) if last else ""
+        if manifest.output == DEVICE_IMAGE and c == manifest.conversions[-1]:
+            host = '''
+
+def emit_image(machine: str, context: dict) -> tuple[bytes, dict, dict]:
+    """Encode the final IR and return bytes, ABI, and format/mapping metadata."""
+    raise NotImplementedError("provide the target device image encoder")
+'''
         files[f"{c.path}/__init__.py"] = f'''"""Conversion `{c.pass_name}`: {c.source} -> {c.target}.
 
 Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{codegen}
