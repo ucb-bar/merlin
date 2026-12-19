@@ -75,7 +75,7 @@ and numerical correctness require execution evidence.
 
 A reference replay repository can bind an existing target backend through `compiler-provider.json`. Merlin resolves that checkout through `MERLIN_<TARGET>_OOT_SOURCE` or the sibling backend checkout. Keep reference replay artifacts separate from agent inputs and grades.
 
-For Gemmini's raw tile path, validate the compiler output with the selected spec and the matching RTL facts.
+For Gemmini's raw tile path, validate the compiler output with the selected spec and matching RTL facts. The grader resolves `verification/translation.py` in the maintained backend checkout using `MERLIN_GEMMINI_OOT_SOURCE` or the sibling `gemmini-mlir` repository. The candidate compiler runs separately. Generated scaffolds need no verifier code.
 
 ```sh
 merlin oot compile "$OOT" "$INTERFACE" --out "$BUILD"
@@ -153,6 +153,20 @@ def host_graph_with_context(source, device_llvm, context):
 ```
 
 `parse_standard_mlir`, `device_symbols_for`, and `print_standard_mlir` are backend entry points in this example. The helper creates the synchronous buffer ABI and applies the verified input and output layout adapters. The third return value requests full-program binding verification. Merlin rebuilds the host graph from placed MLIR and those symbols, compares the ordered SSA edges, and writes `program-schedule-lowering.json`. Backends with custom host ABI adapters can return the host graph and specialized bindings. The backend defines the device routines, pass pipeline, and scheduling policy. [Placed program API](../src/merlin/oot/placement.py) · [Host ABI helper](../src/merlin/runtime/device_calls.py) · [Executable check](../tests/unit/oot/test_dispatch_lowering.py)
+
+A compiler with checked per-dispatch local schedules can add `input_sha256` and
+`command_scf` to the compile receipt. Each row identifies a lexical placed
+dispatch, the digest of its private function and its emitted routine. The
+`ports` permutation maps each command-plan tensor argument to an original
+operand or result in bare-pointer ABI order. `plan` and `ir` contain relative
+`path` and `sha256` fields for the counted plan and the SCF module consumed
+by the emitter. Merlin verifies the binding, tensors and access, parses the
+saved SCF, and rematerializes it from the plan before writing
+`command-scf-lowering.json`. The report also hashes the produced device
+artifact. Inspect the local dependencies with
+`merlin schedule commands DIR/command-scf/0/commands.mlir --effects`.
+This receipt establishes the local control and plan relationship. Actual
+command execution and numerical correctness are checked through runtime grading.
 
 Recipe admission accepts whole contracts keyed by design and recipe digest, or the supported fields of `merlin.oot.quantization`. A recipe controls numerical behavior before placement. The [TorchAO notebook](../examples/tutorials/01a-nums-to-torchao.ipynb) shows how the authored rules reach the framework quantizer. [Manifest parser](../src/merlin/oot/repository/manifest.py) · [Hook validation](../src/merlin/oot/repository/hooks.py)
 

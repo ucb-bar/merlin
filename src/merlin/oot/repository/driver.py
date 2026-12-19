@@ -180,11 +180,13 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                          jail: CompileSandbox | None = None) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
     from merlin.oot.grading import forbidden
+    from merlin.oot.repository import command_scf
     from merlin.oot.repository.hooks import PASS_PROVENANCE, check_record, pass_provenance, staged_pass_names
     from merlin.oot.repository.hooks import load as load_hooks
 
     receipt = out / PASS_PROVENANCE
     receipt.unlink(missing_ok=True)
+    (out / command_scf.FILENAME).unlink(missing_ok=True)
 
     try:
         policy = forbidden.load(plan.manifest.target, design)
@@ -217,7 +219,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return f"compile.json schema is not {COMPILE_SCHEMA}"
     if record.get("through") != through:
         return "compile.json reports a different stopping level than requested"
-    if through and (({"artifact", "abi", "device_image", "dispatch_groups"} & record.keys())
+    if through and (({"artifact", "abi", "device_image", "dispatch_groups", command_scf.FIELD} & record.keys())
                     or record.get("physical_residency_claimed") is not False):
         return "a virtual tile receipt cannot report a physical artifact, ABI or residency"
     stages = record.get("stages") or []
@@ -346,6 +348,21 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return "declare host_compilation: merlin to return a host graph"
     if problem := check_record(hooks, record, plan) or check_artifact(record, out) or artifact_problem(record):
         return problem
+    if command_scf.FIELD in record:
+        from merlin.contracts import load_design
+        from merlin.oot.grading.input import design_path
+        from xdsl.dialects.llvm import FuncOp
+
+        if plan.manifest.host_compilation != "merlin" or "artifact" in record:
+            return "command SCF publication requires a verified host graph and generated device LLVM stage"
+        try:
+            spec = load_design(design_path(plan.manifest.target, design))
+            defined = {op.sym_name.data for op in module.ops if isinstance(op, FuncOp) and op.body.blocks}
+            command_scf.verify_and_write(out, record, interface_text, spec, defined=defined,
+                                         emitted={"device_ir": stages[-1]["ir"]},
+                                         dialects=interface_dialects, input_sha256=payload)
+        except command_scf.ERRORS as exc:
+            return f"command SCF: {exc}"
     write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
                                              lowering=lowering, lowering_source=lowering_source,
                                              input_adapter=input_adapter))

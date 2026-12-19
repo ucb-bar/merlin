@@ -307,13 +307,18 @@ def test_joint_readiness_keeps_independent_last_reads():
 
 
 def test_inspection_follows_event_ssa_across_both_loop_boundaries():
-    from merlin.compiler.target.common.loops.scf_commands import describe_scf_commands
+    from merlin.compiler.target.common.loops.completion_events import CARRIED_EVENTS
+    from merlin.compiler.target.common.loops.scf_commands import describe_scf_commands, verify_scf_materialization
 
     issue = Call("issue", (), unit="load", produces="seed")
     repeat = Call("issue", (), unit="load", produces="next", awaits=("incoming",))
     loop = Loop("i", 2, (repeat,), iter_args=(("incoming", "seed"),), yields=("next",), results=("final",))
     wait = Call("wait", (), awaits=("final",))
-    report = describe_scf_commands(materialize_scf_commands(Kernel("carry", (), (issue, loop, wait))))
+    kernel = Kernel("carry", (), (issue, loop, wait))
+    module = materialize_scf_commands(kernel)
+    carried = next(op for op in module.walk() if isinstance(op, scf.ForOp))
+    assert isinstance(carried.attributes[CARRIED_EVENTS], builtin.DictionaryAttr)
+    report = describe_scf_commands(module)
 
     _, repeated, outside = report["commands"]
     block_argument = repeated["awaits"][0]["ssa"]
@@ -322,6 +327,47 @@ def test_inspection_follows_event_ssa_across_both_loop_boundaries():
     assert loop_result["result"] == 0
     assert report["loop_carried_completion"]["counted_loop_summaries"] == 1
     assert report["target_execution"] == "NOT_ESTABLISHED"
+    carried.attributes[CARRIED_EVENTS] = builtin.StringAttr('{"inputs":["incoming"],"results":["final"]}')
+    assert describe_scf_commands(module)["commands"] == report["commands"]
+    verify_scf_materialization(module, kernel)
+
+
+def test_qualified_completion_checks_the_seed_and_carried_launch():
+    from merlin.compiler.schedule.kernel_ir.ir import call
+    from merlin.compiler.schedule.kernel_ir.machine import Machine, Sync
+    from merlin.compiler.target.common.loops.scf_commands import verify_scf_completion
+
+    machine = Machine("device", "explicit", syncs=(
+        Sync("wait", "completion", scope="channel", producers=("copy",),
+             producer_requirements=(("copy", "size % quantum == 0", ("size", "quantum")),),
+             constants=(("quantum", 4),), scope_domains=(("wait", 0, 3, 1), ("copy", 0, 2, 1))),
+        Sync("delay", "issue"),
+    ))
+    seed = call("copy", channel=2, size=8, produces="seed")
+    wait = call("wait", channel=2, awaits="incoming")
+    launch = call("copy", channel=2, size=8, produces="next")
+    loop = Loop("i", 3, (wait, launch), (("incoming", "seed"),), ("next",), ("final",))
+    finish = call("wait", channel=2, awaits="final")
+
+    def check(*statements):
+        module = materialize_scf_commands(Kernel("transfer", (), statements))
+        return verify_scf_completion(module, machine)["completion_binding"]
+
+    report = check(seed, loop, finish)
+    assert len(report["checked_launch_wait_pairs"]) == 4
+    assert {row["scope_value"] for row in report["checked_launch_wait_pairs"]} == {2}
+    assert report["visibility"] == "NOT_ESTABLISHED"
+    with raises(ValueError, contains="same qualified channel"):
+        check(seed, replace(loop, body=(wait, call("copy", channel=3, size=8, produces="next"))), finish)
+    with raises(ValueError, contains="no qualified launch"):
+        check(seed, replace(loop, body=(wait, call("copy", channel=2, size=7, produces="next"))), finish)
+    with raises(ValueError, contains="no qualified full completion"):
+        check(seed, loop, replace(finish, instr="delay"))
+    for channel, rejected in ((3, "copy"), (4, "wait")):
+        invalid = call("copy", channel=channel, size=8, produces="seed")
+        matching_wait = call("wait", channel=channel, awaits="seed")
+        with raises(ValueError, contains=f"{rejected}: channel is outside"):
+            check(invalid, matching_wait)
 
 
 def test_event_callbacks_cannot_be_omitted_or_return_no_handle():
@@ -355,11 +401,10 @@ def test_unknown_semantics_and_missing_dependencies_refuse(mutation):
                 for op in module.walk()
                 if type(op) is func.CallOp and op.arguments and op.arguments[-1].type.name == "runtime.event"
             )
-            import json
-
-            data = json.loads(consumer.attributes[SCHEMA].data)
-            data["awaits"] = ["other"]
-            consumer.attributes[SCHEMA] = builtin.StringAttr(json.dumps(data))
+            data = consumer.attributes[SCHEMA].data
+            consumer.attributes[SCHEMA] = builtin.DictionaryAttr(
+                dict(data, awaits=builtin.ArrayAttr((builtin.StringAttr("other"),)))
+            )
         with pytest.raises(ValueError):
             verify_scf_commands(module)
         return
@@ -513,8 +558,6 @@ def test_issue_group_selection_and_contract_cannot_drift(control):
 
 @pytest.mark.parametrize("order", [("group", "unroll"), ("unroll", "group")])
 def test_real_transform_orders_preserve_commands_and_completion_regions(order):
-    import json
-
     from merlin.compiler.target.common.loops.scf_commands import group_scf_command_loops
 
     kernel = Kernel("ordered", (), (
@@ -526,7 +569,7 @@ def test_real_transform_orders_preserve_commands_and_completion_regions(order):
 
     def compute_loop(loop):
         return any(type(op) is func.CallOp and
-                   json.loads(op.attributes[SCHEMA].data)["instruction"] == "paired_compute"
+                   op.attributes[SCHEMA].data["instruction"].data == "paired_compute"
                    for op in loop.body.block.ops)
 
     for transform in order:

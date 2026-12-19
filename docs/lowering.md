@@ -106,9 +106,12 @@ SSA values. A device step has a checked unit, mapping, and ordered argument and
 result ports. Every outlined device function has one lexical call site.
 
 Opt-in structured placement admits checked operations inside `scf.if` and
-eligible `scf.for` loops. The schedule binds each predicate or bound to its
-original SSA value, records the lexical device path, and preserves ordered
-yields and loop-carried values. Later program replays can observe zero or many
+eligible `scf.for` loops. New schedule artifacts use the same upstream SCF
+operations and `scf.yield`. Lexical SSA captures and native loop arguments
+carry the values. Schedule attributes record the source operation index, the
+capture order in the graph report, and any owned tensor carry. The reader
+rederives these from the placed program and verifies saved schedules in either
+encoding against that payload. Later program replays can observe zero or many
 dynamic invocations of the same lexical site. Ineligible control flow stays with
 the original host operations. [Structured scheduling checks](compiler-optimization.md#inspect-a-reusable-strategy)
 

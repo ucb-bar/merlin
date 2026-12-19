@@ -175,6 +175,18 @@ def test_the_broker_returns_the_schedule_refusal(tmp_path):
     assert text == "schedule commands: SCF command program requires its explicit source binding"
 
 
+def test_qualified_schedule_completion_requires_evaluator_bindings(tmp_path):
+    hidden = _inputs(tmp_path)
+    qualified = {"design": hidden, "facts": hidden / "facts", "commands": hidden / "cca.json"}
+    assert "schedule_completion" not in _listing(_broker(tmp_path, "schedule"))
+    broker = _broker(tmp_path, "schedule", bindings={"schedule": qualified}, deny=[hidden])
+    assert set(_listing(broker)["schedule_completion"]["properties"]) == {
+        "source", "receipt", "dispatch", "physical_storage",
+    }
+    text, error = broker.call("schedule_completion", {"source": "calls.mlir", "commands": "substitute.json"})
+    assert error and "supplied by the run" in text
+
+
 def test_circt_show_lists_bound_facts_through_the_broker_and_hides_where_they_are(tmp_path, facts):
     broker = _broker(tmp_path, "circt", bindings={"circt": {"facts": facts}}, deny=[facts])
     text, error = broker.call("circt_show", {"kind": "storage"})

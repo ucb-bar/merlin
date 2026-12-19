@@ -323,6 +323,9 @@ class Sync:
     depth: int | None = None
     source: str = ""
     producers: tuple[str, ...] | None = None
+    producer_requirements: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    constants: tuple[tuple[str, int], ...] = ()
+    scope_domains: tuple[tuple[str, int, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.instr:
@@ -336,6 +339,25 @@ class Sync:
     def discharges_dependence(self) -> bool:
         """Whether waiting on this establishes that a producer's result exists."""
         return self.orders in DISCHARGES_DEPENDENCE
+
+    def accepts(self, instruction: str, fields: Mapping[str, int]) -> bool:
+        """Check the target's operand preconditions before crediting an issue."""
+        from merlin.contracts.isa.effect_expression import Expr
+
+        if self.producers is not None and instruction not in self.producers:
+            return False
+        for producer, expression, operands in self.producer_requirements:
+            if producer == instruction:
+                result = Expr(expression, set(operands))({**dict(self.constants), **fields})
+                return result is not None and result != 0
+        return True
+
+    def valid_scope(self, instruction: str, value: int) -> bool:
+        """Check known ISA bounds on a constant issue or wait selector."""
+        for member, first, last, step in self.scope_domains:
+            if member == instruction:
+                return first <= value <= last and value % step == 0
+        return not self.scope_domains
 
 
 @dataclass(frozen=True)
@@ -537,7 +559,9 @@ class Machine:
             "hierarchy": [asdict(l) for l in self.hierarchy.levels],
             "latencies": [asdict(l) for l in self.latencies],
             "syncs": [{key: value for key, value in asdict(sync).items()
-                       if key != "producers" or value is not None} for sync in self.syncs],
+                       if (key != "producers" or value is not None)
+                       and (key not in ("producer_requirements", "constants", "scope_domains") or value)}
+                      for sync in self.syncs],
             "delay_instruction": self.delay_instruction,
             "array_edge": self.array_edge,
             "decoded": dict(self.decoded),

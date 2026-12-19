@@ -78,7 +78,7 @@ Use translation validation to extend this through the backend. Check that the tr
 
 ### Gemmini raw tiles
 
-`merlin oot validate-translation` takes a placed interface, the corresponding `merlin oot compile` output, and the selected CIRCT facts and command bindings. It checks tile operand and result order, decodes the ISA fields, checks the LLVM command sequence, and traces the actual RV64 object's register operands. Lean checks the modeled scratchpad writes, preload and accumulation, output stores, fences, and exact signed arithmetic. The receipt pins the stages and the object tested. [Validation procedure](oot-repository-format.md)
+`merlin oot validate-translation` takes a placed interface, the corresponding `merlin oot compile` output, and the selected CIRCT facts and command bindings. The maintained Gemmini verifier checks tile operand and result order, decodes the ISA fields, checks the LLVM command sequence, and traces the actual RV64 object's register operands. Lean checks the modeled scratchpad writes, preload and accumulation, output stores, fences, and exact signed arithmetic. The receipt pins the stages and the object tested. [Validation procedure](oot-repository-format.md)
 
 The current proof domain covers straight-line DIM16 raw signed products and adjacent shared-weight products. Its ABI assumes disjoint output buffers and stable input buffers. The command semantics and fence behavior are premises checked separately by simulator execution. Generated proofs for this path do not qualify convolution, tail schedules, scaled exits, or the mixed host/device model path.
 

@@ -300,10 +300,31 @@ def test_loop_placement_binds_actual_recurrence_and_checks_each_call():
     assert step["completion"] == "host"
     assert program.read(placed.schedule.text, ir.parse(lowered.text)).sha256 == schedule["sha256"]
     edited = placed.schedule.module.clone()
-    loop_op = next(op for op in edited.walk() if op.name == "schedule.for")
-    loop_op.operands = (loop_op.upper, loop_op.lower, *loop_op.operands[2:])
+    loop_op = next(op for op in edited.walk() if isinstance(op, scf.ForOp))
+    loop_op.operands = (loop_op.ub, loop_op.lb, *loop_op.operands[2:])
     with pytest.raises(ValueError, match="SSA ports"):
         program.read(ir.print_generic(edited), ir.parse(lowered.text))
+
+    edited = placed.schedule.module.clone()
+    conditional = next(op for op in edited.walk() if isinstance(op, scf.IfOp))
+    captures = conditional.attributes[program.CAPTURES]
+    conditional.attributes[program.CAPTURES] = builtin.DenseArrayBase.from_list(
+        builtin.i64, list(reversed(tuple(captures.get_values()))))
+    with pytest.raises(ValueError, match="SSA ports"):
+        program.read(ir.print_generic(edited), ir.parse(lowered.text))
+
+    legacy = program._build(ir.parse(lowered.text), verified=False, legacy=True)
+    assert '"schedule.for"' in legacy.text and '"schedule.if"' in legacy.text
+    assert '"scf.for"' in placed.schedule.text and '"scf.if"' in placed.schedule.text
+    assert program.read(legacy.text, ir.parse(lowered.text)).sha256 == legacy.sha256
+    assert legacy.sha256 != placed.schedule.sha256
+    assert {**legacy.record(), "sha256": placed.schedule.sha256} == schedule
+
+    changed = ir.parse(lowered.text)
+    ir.entry_function(changed).attributes["test.changed"] = builtin.UnitAttr()
+    for document in (legacy, placed.schedule):
+        with pytest.raises(ValueError, match="placed source"):
+            program.read(document.text, changed)
 
     placed.bind(0, "native_dot")
     host, _ = placed.host_graph()

@@ -33,18 +33,35 @@ from merlin.compiler.target.common.loops.configuration import ConfigurationEffec
 CARRIED_EVENTS = "merlin.scf_commands.carried_events"
 
 
+def loop_event_bindings(inputs, results):
+    return builtin.DictionaryAttr({
+        key: builtin.ArrayAttr(builtin.StringAttr(name) for name in names)
+        for key, names in (("inputs", inputs), ("results", results))
+    })
+
+
+def _loop_event_lists(marker):
+    if type(marker) is builtin.StringAttr:
+        data = json.loads(marker.data)
+    elif type(marker) is builtin.DictionaryAttr and all(
+        type(value) is builtin.ArrayAttr and all(type(name) is builtin.StringAttr for name in value)
+        for value in marker.data.values()
+    ):
+        data = {key: [name.data for name in names] for key, names in marker.data.items()}
+    else:
+        raise ValueError("malformed lexical completion loop bindings")
+    if type(data) is not dict or set(data) != {"inputs", "results"}:
+        raise ValueError("unknown lexical completion loop binding fields")
+    return data["inputs"], data["results"]
+
+
 def loop_event_names(op):
     marker = op.attributes.get(CARRIED_EVENTS)
     if marker is None:
         if op.iter_args or op.results or len(op.body.block.args) != 1:
             raise ValueError("carried completion requires its explicit lexical loop bindings")
         return (), ()
-    if type(marker) is not builtin.StringAttr:
-        raise ValueError("malformed lexical completion loop bindings")
-    data = json.loads(marker.data)
-    if type(data) is not dict or set(data) != {"inputs", "results"}:
-        raise ValueError("unknown lexical completion loop binding fields")
-    inputs, results = data["inputs"], data["results"]
+    inputs, results = _loop_event_lists(marker)
     if (
         type(inputs) is not list
         or type(results) is not list
@@ -206,22 +223,20 @@ def rename_ssa_events(module):
                 body(op.body.block, dict(zip(op.body.block.args[1:], local, strict=True)))
                 results = tuple(fresh() for _ in op.results)
                 if local:
-                    op.attributes[CARRIED_EVENTS] = builtin.StringAttr(
-                        json.dumps({"inputs": local, "results": results}, sort_keys=True)
-                    )
+                    op.attributes[CARRIED_EVENTS] = loop_event_bindings(local, results)
                 for value in op.iter_args:
                     names.pop(value, None)
                 names.update(zip(op.results, results, strict=True))
             elif type(op) is func.CallOp:
-                data = json.loads(op.attributes[C.SCHEMA].data)
                 try:
-                    data["awaits"] = [names[v] for v in C._command(op, True)[2]]
+                    awaited = [names[v] for v in C._command(op, True)[2]]
                 except KeyError as error:
                     raise ValueError("cloned completion edge escaped its lexical scope") from error
+                produced = None
                 if op.results:
-                    data["produces"] = fresh()
-                    names[op.results[0]] = data["produces"]
-                op.attributes[C.SCHEMA] = builtin.StringAttr(json.dumps(data, sort_keys=True, separators=(",", ":")))
+                    produced = fresh()
+                    names[op.results[0]] = produced
+                C._rename_events(op, awaited, produced)
 
     body(C._entry(module).body.block, {})
 

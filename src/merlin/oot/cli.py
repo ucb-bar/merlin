@@ -144,7 +144,8 @@ def _compile(args) -> int:
               file=sys.stderr)
         return 2
     try:
-        record = probe.compile(_repo(args), args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
+        repo = _repo(args)
+        record = probe.compile(repo, args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
                                bundle=args.bundle, context=args.context, through=args.through, design=args.design)
     except (RuntimeError, ManifestError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -152,17 +153,17 @@ def _compile(args) -> int:
     for stage in record["stages"]:
         print(f"{stage['level']:<12} {args.out / stage['ir']}")
     if args.validate:
-        return _validate_translation(args, build=args.out, destination=args.out / "validated")
+        return _validate_translation(args, build=args.out, destination=args.out / "validated", candidate=repo)
     return 0
 
 
-def _validate_translation(args, *, build=None, destination=None) -> int:
+def _validate_translation(args, *, build=None, destination=None, candidate=None) -> int:
     from merlin.oot.repository.translation_validation import validate
 
     try:
         print(validate(args.design, args.facts, args.commands, args.input, build or args.build, destination or args.out,
-                       lean_project=args.lean_project, lake=args.lake))
-    except (OSError, ValueError, KeyError, TypeError) as error:
+                       lean_project=args.lean_project, lake=args.lake, candidate=candidate))
+    except (OSError, ValueError, KeyError, TypeError, ImportError) as error:
         print(f"translation validation: {error}", file=sys.stderr)
         return 1
     return 0
@@ -176,14 +177,14 @@ def _prove_raw_tile(args) -> int:
     from xdsl.utils.exceptions import ParseError, VerifyException
 
     from merlin.common.digest import sha256_file
-    from merlin.compiler.interface.tiles import tile_program
     from merlin.contracts import load_design
     from merlin.oot import designs
     from merlin.oot.grading.input import design_path
     from merlin.oot.repository.manifest import load
-    from merlin.oot.repository.translation_validation import validate
+    from merlin.oot.repository.translation_validation import evaluator
 
     receipt = None
+    check = "raw-tile-translation"
     try:
         repo = _repo(args)
         manifest = load(repo)
@@ -193,9 +194,16 @@ def _prove_raw_tile(args) -> int:
             raise ValueError(f"no design found for {target}")
         view = design_path(target, view)
         design = load_design(view)
-        if design.name != "gemmini":
-            raise ValueError("the raw tile proof currently supports Gemmini DIM16")
-        facts = args.facts or paths.env("MERLIN_RTL_FACTS") or paths.env("MERLIN_GEMMINI_FACTS")
+        if design.name != target:
+            raise ValueError("the selected design differs from the compiler target")
+        verifier = evaluator(design, candidate=repo)
+        check = getattr(verifier, "VERDICT_NAME", check)
+        proof_input = getattr(verifier, "proof_input", None)
+        if not callable(proof_input):
+            raise ValueError(f"the {target} verifier does not declare a raw tile proof input")
+        facts = args.facts or paths.env("MERLIN_RTL_FACTS")
+        if not facts and (default_facts := getattr(verifier, "default_facts", None)) is not None:
+            facts = default_facts()
         lean = args.lean_project or paths.env("MERLIN_LEAN_PROJECT")
         if not facts or not lean:
             raise ValueError("set MERLIN_RTL_FACTS and MERLIN_LEAN_PROJECT or pass --facts and --lean-project")
@@ -213,7 +221,7 @@ def _prove_raw_tile(args) -> int:
             out = args.out.resolve()
             out.mkdir(parents=True, exist_ok=False)
         source = out / "interface.mlir"
-        expected = tile_program(design, "matmul", outlined=manifest.outlined_dispatches)
+        expected = proof_input(design, outlined=manifest.outlined_dispatches)
         source.write_text(expected)
         build = out / "compile"
         scratch = TemporaryDirectory(prefix="merlin-raw-tile-") if args.sandbox else nullcontext(str(out))
@@ -230,16 +238,16 @@ def _prove_raw_tile(args) -> int:
                 if compiled.is_symlink() or any(path.is_symlink() for path in compiled.rglob("*")):
                     raise ValueError("the proof requires regular compiler outputs")
                 copytree(compiled, build)
-        receipt = validate(view, facts, commands, source, build, out / "validated",
-                           lean_project=Path(lean), lake=args.lake or paths.env("MERLIN_LAKE") or "lake")
-        detail = "Lean checked the raw DIM16 schedule and the emitted RV64 command trace."
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, ParseError, VerifyException) as error:
+        receipt = verifier.validate(view, facts, commands, source, build, out / "validated",
+                                    lean_project=Path(lean), lake=args.lake or paths.env("MERLIN_LAKE") or "lake")
+        detail = getattr(verifier, "VERDICT_SUCCESS", "The target verifier checked the raw tile compilation.")
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError, ParseError, VerifyException) as error:
         detail = str(error)
     passed = receipt is not None
     if args.verdict:
         artifacts = [{"path": str(receipt.resolve()), "sha256": sha256_file(receipt)}] if receipt else []
         print(json.dumps({"passed": passed, "summary": detail,
-                          "checks": [{"name": "raw-dim16-translation", "passed": passed, "detail": detail}],
+                          "checks": [{"name": check, "passed": passed, "detail": detail}],
                           "artifacts": artifacts}))
         return 0
     print(receipt if passed else detail, file=sys.stdout if passed else sys.stderr)
@@ -1315,7 +1323,7 @@ def register(commands) -> None:
         comp.add_argument(f"--{option}", type=Path)
     comp.add_argument("--lake", default="lake")
     comp.set_defaults(func=_compile)
-    validate = commands.add_parser("validate-translation", help="check a raw Gemmini tile compilation through RV64")
+    validate = commands.add_parser("validate-translation", help="check a raw tile compilation with its maintained target verifier")
     validate.add_argument("input", type=Path, help="the original placed MLIR program")
     for option in ("design", "facts", "commands", "build", "out", "lean-project"):
         validate.add_argument(f"--{option}", required=True, type=Path)

@@ -513,13 +513,14 @@ def schedule_dense_pipeline(
     input_pipeline_row_offset=None,
     input_pipeline_placement=None,
     array_prefix_admission=None,
+    automatic_panels=None,
 ):
     """Consume one source-bound decision through its original checked owner.
 
-    A compact backend can keep the same problem/resources/storage/adapter and
-    lowering callback while trying panel or segmented decisions. None retains
-    the ordinary compact planner. Explicit plans never silently choose another
-    block/family on a capacity, tail, proof or execution-law refusal.
+    Pass automatic_panels as a proof-attempt budget to compare two-window
+    schedules when the target supplies an independently qualified overlap law.
+    Missing qualification or no verified overlap keeps the compact planner.
+    An explicit schedule_plan instead fails on an unsupported decision.
 
     The caller supplies independently selected target premises, never inferred
     from capacity or the plan: panel/retained/segmented pipeline_admission and,
@@ -543,6 +544,13 @@ def schedule_dense_pipeline(
     existing pure K-prefix fresh/STAY law. Final-K pairs remain fresh and
     their original stores consume the same causal law. No store/STAY
     conjunction, extra ACC window or implicit execution permission is added.
+
+    ``automatic_panels`` opts a raw dense source into bounded two-window
+    selection. Its positive value caps proof attempts. Capacity and traffic
+    rank the eligible geometries, then the existing physical verifier checks
+    the actual emitted schedule. This switch makes no timing claim. Missing
+    qualification or an exhausted search leaves the ordinary compact route.
+    Explicit author plans keep their strict apply-or-refuse behavior.
 
     ``epoch_law`` (a ``dense_panel_epochs.DensePanelEpochLaw``) selects fact-backed
     epochs for a two-window decision: drains inside each output block's K stream
@@ -579,6 +587,30 @@ def schedule_dense_pipeline(
         schedule_plan=schedule_plan,
         **boundary,
     )
+    panel_feedback = None
+    if automatic_panels is not None:
+        from merlin.compiler.target.systolic.panels.pipeline import _plan_dense_panel_overlap
+
+        if (schedule_plan is not None or output_readout is not None
+                or readout_qualification_identity is not None or batch_readouts
+                or readout_mode != "separate" or epoch_law is not None
+                or input_pipeline_row_offset is not None or input_pipeline_placement is not None
+                or array_prefix_admission is not None):
+            raise ValueError("automatic two-window selection requires a raw source and no explicit schedule options")
+        if external_buffers_disjoint is not True:
+            raise ValueError("automatic dense planning requires disjoint external buffers")
+        result, panel_feedback = _plan_dense_panel_overlap(
+            problem, resources, storage, adapter, pipeline_admission,
+            name=name, dtypes=dtypes, source_identity=source_identity, external_buffers_disjoint=True,
+            static_budget=static_budget, timeout_ms=timeout_ms, proof_attempts=automatic_panels,
+            bias_source=bias_source,
+        )
+        if result is not None:
+            result.realization["automatic_panels"] = panel_feedback
+            return result
+        # Compact sees only its original source/resource contract.
+        pipeline_admission = None
+        common["source_identity"] = None
     decision = (
         None
         if schedule_plan is None
@@ -610,7 +642,7 @@ def schedule_dense_pipeline(
             raise ValueError("compact decision cannot consume asynchronous pipeline or readout laws")
         from merlin.compiler.target.systolic.dense.compact import schedule_compact_dense
 
-        return schedule_compact_dense(
+        result = schedule_compact_dense(
             problem,
             resources,
             storage,
@@ -619,6 +651,9 @@ def schedule_dense_pipeline(
             max_repairs=0 if decision is not None else 1,
             **common,
         )
+        if result is not None and panel_feedback is not None:
+            result.realization["automatic_panels"] = panel_feedback
+        return result
     if pipeline_admission is None:
         raise ValueError("advanced dense decision requires its independently selected pipeline law")
     # Layout decisions may relocate the original assigned windows. Every later

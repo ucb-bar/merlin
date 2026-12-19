@@ -317,6 +317,116 @@ def schedule_dense_panel_pipeline(
     return result
 
 
+def _plan_dense_panel_overlap(
+    problem,
+    resources,
+    storage,
+    adapter,
+    admission,
+    *,
+    name,
+    dtypes,
+    source_identity,
+    external_buffers_disjoint,
+    static_budget,
+    timeout_ms,
+    proof_attempts,
+    bias_source,
+):
+    """Try a bounded number of ordinary two-window realizations in traffic order."""
+    from time import monotonic
+
+    from xdsl.utils.exceptions import VerifyException
+
+    from merlin.common.digest import is_sha256
+    from merlin.compiler.target.systolic.dense.plans import make_dense_schedule_plan
+    from merlin.compiler.target.systolic.planning import dense_blocks
+
+    if not is_sha256(source_identity):
+        raise ValueError("automatic panel selection needs its original source digest")
+    if type(proof_attempts) is not int or not 1 <= proof_attempts <= 64:
+        raise ValueError("automatic panel proof attempts must be between 1 and 64")
+    if type(timeout_ms) is not int or timeout_ms < 1:
+        raise ValueError("automatic panel search requires a positive verification time budget")
+    feedback = {
+        "selected": "compact",
+        "ranking": "requested_operand_bytes_then_loads",
+        "candidate_count": 0,
+        "proof_attempts": 0,
+        "refusals": [],
+        "profitability": "not_measured",
+    }
+    if admission is None or (
+        type(admission) is DensePanelOverlapAdmission
+        and (admission.hardware_identity != adapter.configuration_identity
+             or admission.numerical_policy_identity != adapter.numerical_policy_identity)
+    ):
+        feedback["reason"] = "overlap qualification unavailable for the selected execution and numerics"
+        return None, feedback
+    if type(admission) is not DensePanelOverlapAdmission:
+        raise ValueError("automatic panel selection requires a two-window overlap qualification")
+    admission.__post_init__()
+    if problem.tiles[1] < 2:
+        feedback["reason"] = "a single reduction panel has no next-panel load"
+        return None, feedback
+    try:
+        blocks = dense_blocks(problem, resources, k_choices=(1,))
+    except ValueError as exc:
+        feedback["reason"] = str(exc)
+        return None, feedback
+    eligible = []
+    for block in blocks:
+        lhs_rows = block.m * problem.tile_m
+        rhs_rows = block.n * problem.tile_k
+        padded_bytes = lhs_rows * storage.lhs.unit_bytes + rhs_rows * storage.rhs.unit_bytes
+        if (
+            2 * lhs_rows <= storage.lhs.capacity
+            and 2 * rhs_rows <= storage.rhs.capacity
+            and 2 * padded_bytes <= resources.operand_bytes
+            and storage.admits(problem, block, resources)
+            and block.m * block.n <= admission.max_issued_compute_pairs
+            and block.m + block.n <= admission.max_issued_loads
+        ):
+            eligible.append(block)
+    feedback["candidate_count"] = len(eligible)
+    if not eligible:
+        feedback["reason"] = "no two-window block fits the assigned storage, tails and issue bounds"
+        return None, feedback
+
+    deadline = monotonic() + timeout_ms / 1000
+    for block in sorted(eligible, key=lambda b: (b.requested_operand_bytes, b.loads, b.m, b.n))[:proof_attempts]:
+        tiles = (block.m, block.k, block.n)
+        if monotonic() >= deadline:
+            break
+        feedback["proof_attempts"] += 1
+        try:
+            plan = make_dense_schedule_plan(
+                problem, resources, storage, adapter, source_identity=source_identity, dtypes=dtypes,
+                static_budget=static_budget, block_tiles=tiles, pipeline_kind="two_window",
+                pipeline_prefetch=True, bias_source=bias_source,
+            )
+            remaining = int((deadline - monotonic()) * 1000)
+            if remaining <= 0:
+                break
+            candidate = schedule_dense_panel_pipeline(
+                problem, resources, storage, adapter, admission, name=name, dtypes=dtypes, schedule_plan=plan,
+                source_identity=source_identity, external_buffers_disjoint=external_buffers_disjoint,
+                static_budget=static_budget, timeout_ms=remaining, bias_source=bias_source,
+            )
+        except (ValueError, VerifyException) as exc:
+            feedback["refusals"].append({"block_tiles": tiles, "reason": str(exc)})
+            continue
+        if monotonic() > deadline:
+            feedback["refusals"].append({"block_tiles": tiles, "reason": "verification deadline elapsed"})
+            break
+        if candidate.realization["overlapped_compute_pairs"]:
+            feedback.update(selected="two_window", block_tiles=tiles)
+            return candidate, feedback
+        feedback["refusals"].append({"block_tiles": tiles, "reason": "no overlapping compute survived realization"})
+    feedback["reason"] = "no overlapping candidate passed within the automatic proof budget"
+    return None, feedback
+
+
 def schedule_source_dense_panel(
     module,
     operation,

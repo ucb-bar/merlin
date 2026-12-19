@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from dataclasses import asdict
 
 from xdsl.dialects import arith, builtin, func, llvm, scf
 from xdsl.ir import Block, Region
@@ -31,7 +30,7 @@ from merlin.compiler.schedule.kernel_ir.ir import (
     check_integer_domain,
     check_structure,
 )
-from merlin.compiler.target.common.loops.completion_events import CARRIED_EVENTS
+from merlin.compiler.target.common.loops.completion_events import CARRIED_EVENTS, loop_event_bindings, loop_event_names
 
 # ---- scf_commands ------------------------------------------------------------------------------
 
@@ -75,21 +74,108 @@ def _constant(value):
 def _metadata(call, allow_persistent_state=False):
     if (call.sets or call.assumes) and not allow_persistent_state:
         raise ValueError("SCF command bridge does not yet lower persistent configuration annotations")
-    return builtin.StringAttr(
-        json.dumps(
-            {
-                "instruction": call.instr,
-                "operands": [n for n, _ in call.args],
-                "pointers": {n: v.tensor for n, v in call.args if type(v) is Ptr},
-                "unit": call.unit,
-                "produces": call.produces,
-                "awaits": call.awaits,
-                "stages": [asdict(s) for s in call.stages],
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-    )
+    return _effect_metadata(call, {n: v.tensor for n, v in call.args if type(v) is Ptr})
+
+
+def _effect_metadata(call, pointers):
+    fields = {
+        "instruction": builtin.StringAttr(call.instr),
+        "operands": _names(n for n, _ in call.args),
+        "pointers": builtin.DictionaryAttr({n: builtin.StringAttr(tensor) for n, tensor in pointers.items()}),
+        "awaits": _names(call.awaits),
+        "stages": builtin.ArrayAttr(_stage_attr(stage) for stage in call.stages),
+    }
+    for key, value in (("unit", call.unit), ("produces", call.produces)):
+        if value is not None:
+            fields[key] = builtin.StringAttr(value)
+    return builtin.DictionaryAttr(fields)
+
+
+def _names(values):
+    return builtin.ArrayAttr(builtin.StringAttr(value) for value in values)
+
+
+def _stage_attr(stage):
+    fields = {
+        "memory": builtin.StringAttr(stage.memory),
+        "row": _coordinate(stage.row),
+        "rows": _coordinate(stage.rows),
+        "depth": _coordinate(stage.depth),
+        "writes": builtin.BoolAttr.from_bool(stage.writes),
+    }
+    if stage.bank is not None:
+        fields["bank"] = _coordinate(stage.bank)
+    return builtin.DictionaryAttr(fields)
+
+
+def _typed_value(value, expected):
+    if type(value) is not expected:
+        raise ValueError("unexpected SCF command attribute type")
+    return value.data
+
+
+def _typed_names(value):
+    return [_typed_value(name, builtin.StringAttr) for name in _typed_value(value, builtin.ArrayAttr)]
+
+
+def _typed_integer(value, width):
+    if type(value) is not builtin.IntegerAttr or value.type != width:
+        raise ValueError("unexpected SCF command integer type")
+    return value.value.data
+
+
+def _coordinate(value):
+    if type(value) is not int or not 0 <= value < 1 << 63:
+        raise ValueError("command storage coordinates require nonnegative signed i64 integers")
+    return builtin.IntegerAttr(value, builtin.i64)
+
+
+def _stage_data(attr):
+    fields = _typed_value(attr, builtin.DictionaryAttr)
+    required = {"memory", "row", "rows", "depth", "writes"}
+    if not required <= fields.keys() <= required | {"bank"}:
+        raise ValueError("unknown SCF command stage metadata")
+    return {
+        "memory": _typed_value(fields["memory"], builtin.StringAttr),
+        "row": _typed_integer(fields["row"], builtin.i64),
+        "rows": _typed_integer(fields["rows"], builtin.i64),
+        "depth": _typed_integer(fields["depth"], builtin.i64),
+        "writes": bool(_typed_integer(fields["writes"], builtin.i1)),
+        "bank": _typed_integer(fields["bank"], builtin.i64) if "bank" in fields else None,
+    }
+
+
+def _command_data(raw):
+    if type(raw) is builtin.StringAttr:
+        # Read previously emitted scheduling artifacts.
+        return json.loads(raw.data)
+    fields = _typed_value(raw, builtin.DictionaryAttr)
+    required = {"instruction", "operands", "pointers", "awaits", "stages"}
+    if not required <= fields.keys() <= required | {"unit", "produces"}:
+        raise ValueError("unknown SCF command metadata")
+    return {
+        "instruction": _typed_value(fields["instruction"], builtin.StringAttr),
+        "operands": _typed_names(fields["operands"]),
+        "pointers": {name: _typed_value(ref, builtin.StringAttr)
+                     for name, ref in _typed_value(fields["pointers"], builtin.DictionaryAttr).items()},
+        "unit": _typed_value(fields["unit"], builtin.StringAttr) if "unit" in fields else None,
+        "produces": _typed_value(fields["produces"], builtin.StringAttr) if "produces" in fields else None,
+        "awaits": _typed_names(fields["awaits"]),
+        "stages": [_stage_data(stage) for stage in _typed_value(fields["stages"], builtin.ArrayAttr)],
+    }
+
+
+def _rename_events(op, awaited, produced):
+    raw = op.attributes[SCHEMA]
+    if type(raw) is builtin.StringAttr:
+        data = _command_data(raw)
+        data.update(awaits=awaited, produces=produced)
+        op.attributes[SCHEMA] = builtin.StringAttr(json.dumps(data, sort_keys=True, separators=(",", ":")))
+        return
+    fields = dict(raw.data, awaits=_names(awaited))
+    if produced is not None:
+        fields["produces"] = builtin.StringAttr(produced)
+    op.attributes[SCHEMA] = builtin.DictionaryAttr(fields)
 
 
 def _state_pairs(pairs):
@@ -182,17 +268,17 @@ def _command(op, allow_persistent_state=False):
     for an index, so a target callback knows which operands address a buffer.
     """
     raw = op.attributes.get(SCHEMA)
-    if type(raw) is not builtin.StringAttr:
+    if raw is None:
         raise ValueError("every command call requires its explicit payload")
-    data = json.loads(raw.data)
-    if set(data) != {"instruction", "operands", "pointers", "unit", "produces", "awaits", "stages"}:
+    data = _command_data(raw)
+    if type(data) is not dict or set(data) != {"instruction", "operands", "pointers", "unit", "produces", "awaits", "stages"}:
         raise ValueError("unknown SCF command metadata")
     if (
         type(data["instruction"]) is not str
         or not data["instruction"]
         or type(data["operands"]) is not list
-        or len(set(data["operands"])) != len(data["operands"])
         or any(type(n) is not str or not n for n in data["operands"])
+        or len(set(data["operands"])) != len(data["operands"])
         or type(data["pointers"]) is not dict
         or not set(data["pointers"]) <= set(data["operands"])
         or any(type(t) is not str or not t for t in data["pointers"].values())
@@ -205,7 +291,10 @@ def _command(op, allow_persistent_state=False):
         or len(set(data["awaits"])) != len(data["awaits"])
     ):
         raise ValueError("malformed command identity or event annotations")
-    stages = tuple(Stage(**s) for s in data["stages"])
+    stage_fields = {"memory", "row", "rows", "depth", "writes", "bank"}
+    if type(data["stages"]) is not list or any(type(s) is not dict or s.keys() != stage_fields for s in data["stages"]):
+        raise ValueError("unknown SCF command stage metadata")
+    stages = tuple(Stage(**stage) for stage in data["stages"])
     for stage in stages:
         if (
             type(stage.memory) is not str
@@ -331,11 +420,8 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
                 inner.add_op(scf.YieldOp(*(local_events[name] for name in statement.yields)))
                 op = scf.ForOp(lb.result, ub.result, step.result, initial, Region(inner))
                 if initial:
-                    op.attributes[CARRIED_EVENTS] = builtin.StringAttr(
-                        json.dumps(
-                            {"inputs": [n for n, _ in statement.iter_args], "results": statement.results},
-                            sort_keys=True,
-                        )
+                    op.attributes[CARRIED_EVENTS] = loop_event_bindings(
+                        (name for name, _ in statement.iter_args), statement.results,
                     )
                 out.add_op(op)
                 for _, name in statement.iter_args:
@@ -598,6 +684,26 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
     return report
 
 
+def verify_scf_materialization(module, kernel):
+    """Compare exact counted-plan replay, allowing legacy command metadata spelling."""
+    report = verify_scf_commands(module)
+    canonical = module
+    if any(type(op.attributes.get(key)) is builtin.StringAttr
+           for op in module.walk() for key in (SCHEMA, CARRIED_EVENTS)):
+        canonical = module.clone()
+        for op in canonical.walk():
+            if type(op) is func.CallOp and type(op.attributes.get(SCHEMA)) is builtin.StringAttr:
+                call, _, _ = _command(op)
+                # Use the original literal payload types rather than reconstructing fake SSA values.
+                data = _command_data(op.attributes[SCHEMA])
+                op.attributes[SCHEMA] = _effect_metadata(call, data["pointers"])
+            elif type(op) is scf.ForOp and type(op.attributes.get(CARRIED_EVENTS)) is builtin.StringAttr:
+                op.attributes[CARRIED_EVENTS] = loop_event_bindings(*loop_event_names(op))
+    if _digest(canonical) != _digest(materialize_scf_commands(kernel)):
+        raise ValueError("command SCF differs from replay of the emitted counted plan")
+    return report
+
+
 def describe_scf_commands(module, *, max_operations=65536, allow_persistent_state=False):
     """Inspect verified lexical calls, dependencies, and declared backing intervals.
 
@@ -635,6 +741,86 @@ def describe_scf_commands(module, *, max_operations=65536, allow_persistent_stat
             ],
         })
     return {**report, "commands": commands, "interval_scope": "declared backing coordinates, end exclusive"}
+
+
+def verify_scf_completion(module, machine, *, max_operations=65536, allow_persistent_state=False):
+    """Bind explicit SCF waits to a target's qualified completion instructions.
+
+    Every possible origin of a carried event must satisfy the same wait. The
+    check covers constant scopes and full completion. Dynamic scopes, partial
+    drains and visibility across address spaces need a separate target proof.
+    """
+    report = verify_scf_commands(
+        module, max_operations=max_operations, allow_persistent_state=allow_persistent_state
+    )
+    entry = _entry(module)
+    syncs = {sync.instr: sync for sync in machine.syncs}
+    launches, sources, waits = {}, {}, []
+    for op in entry.walk():
+        if type(op) is scf.ForOp:
+            if not op.iter_args:
+                continue
+            for local, initial, yielded, final in zip(op.body.block.args[1:], op.iter_args,
+                                                      op.body.block.last_op.arguments, op.results, strict=True):
+                sources[local] = (initial, yielded)
+                sources[final] = (initial, yielded)
+        elif type(op) is func.CallOp:
+            call, operands, events = _command(op, allow_persistent_state)
+            if call.instr in machine.forbidden:
+                raise ValueError(f"{call.instr} is forbidden by {machine.forbidden[call.instr]}")
+            if machine.decodes(call.instr) is False:
+                raise ValueError(f"{call.instr} has no RTL decode")
+            if call.unit is not None:
+                machine.unit(call.unit)
+            command = call.instr, {
+                name: values[0].owner.value.value.data
+                for name, tensor, values in operands
+                if tensor is None and type(values[0].owner) is arith.ConstantOp
+            }
+            if call.produces:
+                launches[op.results[0]] = command
+            if events:
+                waits.append((command, events))
+
+    checked, work = [], 0
+    for (instruction, fields), events in waits:
+        wait = syncs.get(instruction)
+        if wait is None or not wait.discharges_dependence or wait.depth not in (None, 0):
+            raise ValueError(f"{instruction}: wait has no qualified full completion")
+        scope = wait.scope
+        if scope is not None and (wait.producers is None or scope not in fields):
+            raise ValueError(f"{instruction}: wait needs a qualified constant {scope}")
+        if scope is not None and not wait.valid_scope(instruction, fields[scope]):
+            raise ValueError(f"{instruction}: {scope} is outside the qualified ISA scope")
+        todo, seen = list(events), set()
+        while todo:
+            value = todo.pop()
+            if value in seen:
+                continue
+            seen.add(value)
+            work += 1
+            if work > max_operations:
+                raise ValueError("SCF target completion proof exceeds its explicit operation budget")
+            if value in sources:
+                todo.extend(sources[value])
+                continue
+            producer, produced_fields = launches[value]
+            if scope is not None and produced_fields.get(scope) != fields[scope]:
+                raise ValueError(f"{instruction}: {producer} does not issue on the same qualified {scope}")
+            if not wait.accepts(producer, produced_fields):
+                raise ValueError(f"{instruction}: {producer} has no qualified launch at these operands")
+            if scope is not None and not wait.valid_scope(producer, produced_fields[scope]):
+                raise ValueError(f"{producer}: {scope} is outside the qualified ISA scope")
+            checked.append({
+                "producer": producer, "wait": instruction,
+                "scope": scope, "scope_value": fields.get(scope),
+            })
+    report["completion_binding"] = {
+        "machine_sha256": machine.digest(),
+        "checked_launch_wait_pairs": checked,
+        "visibility": "NOT_ESTABLISHED",
+    }
+    return report
 
 
 def unroll_small_command_loops(
@@ -744,7 +930,7 @@ def emit_scf_commands(
     if type(tensors) not in (dict, type(None)) or set(tensors or ()) != set(bases):
         raise ValueError("SCF emission needs one actual base for every tensor argument")
     if any(
-        type(op) is func.CallOp and json.loads(op.attributes[SCHEMA].data)["pointers"] for op in module.walk()
+        type(op) is func.CallOp and _command_data(op.attributes[SCHEMA])["pointers"] for op in module.walk()
     ) and not callable(getattr(builder, "pointer", None)):
         raise ValueError("pointer operands require the builder's actual base-plus-byte-offset lowering")
     if any(_event(v) for op in module.walk() for v in op.results) and not callable(await_events):

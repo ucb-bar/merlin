@@ -12,6 +12,14 @@ def register(commands):
     commands_ir = commands.add_parser("commands", help="Check storage lifetimes and event dependencies in SCF commands")
     commands_ir.add_argument("source", type=Path)
     commands_ir.add_argument("--effects", action="store_true", help="show verified lexical event edges and storage ranges")
+    commands_ir.add_argument("--physical-storage", action="store_true",
+                             help="check exact local Stage ranges from constant command operands and bound RTL")
+    commands_ir.add_argument("--design", type=Path, help="also check explicit waits against the target spec")
+    commands_ir.add_argument("--facts", type=Path, help="CIRCT facts for the selected target")
+    commands_ir.add_argument("--commands", type=Path, help="target command bindings for those CIRCT facts")
+    commands_ir.add_argument("--receipt", action="store_true",
+                             help="read an OOT command-SCF verification receipt and verify its published IR")
+    commands_ir.add_argument("--dispatch", type=int, help="lexical dispatch index in an OOT command-SCF receipt")
     commands_ir.set_defaults(func=_commands)
 
     placed = commands.add_parser("program", help="Inspect the ordered schedule of a placed MLIR program")
@@ -85,12 +93,44 @@ def _commands(args):
 
     from merlin.compiler.dialects.runtime import get_dialect
     from merlin.compiler.frontend import ir
-    from merlin.compiler.target.common.loops.scf_commands import describe_scf_commands, verify_scf_commands
+    from merlin.compiler.target.common.loops.scf_commands import (
+        describe_scf_commands,
+        verify_scf_commands,
+        verify_scf_completion,
+    )
 
     inspect = describe_scf_commands if args.effects else verify_scf_commands
     try:
-        module = ir.parse(args.source.read_text(), dialects=(LLVM, get_dialect()))
+        source = args.source
+        if args.receipt:
+            from merlin.oot.repository.command_scf import read_published
+
+            command_text = read_published(source, dispatch=args.dispatch)
+        else:
+            if args.dispatch is not None:
+                raise ValueError("--dispatch requires --receipt")
+            command_text = source.read_text()
+        module = ir.parse(command_text, dialects=(LLVM, get_dialect()))
         report = inspect(module)
+        options = (args.design, args.facts, args.commands)
+        if any(options) or args.physical_storage:
+            if not all(options):
+                raise ValueError("target effect checks require --design, --facts and --commands together")
+            from merlin.compiler.schedule.derive import from_design
+            from merlin.contracts import load_design
+
+            design = load_design(args.design)
+            if args.physical_storage:
+                from merlin.compiler.target.common.loops.physical_storage import verify_scf_command_storage
+
+                checked = verify_scf_command_storage(module, design, args.facts, args.commands)
+                report["physical_storage_binding"] = checked["physical_storage_binding"]
+            else:
+                machine = from_design(design, args.facts, args.commands)
+                if not machine.syncs:
+                    raise ValueError("target command bindings provide no qualified completion instructions")
+                checked = verify_scf_completion(module, machine)
+            report["completion_binding"] = checked["completion_binding"]
     except (OSError, ValueError, ParseError, VerifyException) as exc:
         raise SystemExit(f"schedule commands: {exc}") from None
     print(json.dumps(report, indent=2))

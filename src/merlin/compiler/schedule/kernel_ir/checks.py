@@ -599,6 +599,10 @@ def _wrong_kind_of_wait(calls, machine) -> tuple[list[str], tuple[str, ...]]:
                             or dict(producer.args).get(declared.scope) != channel):
                         problems.append(f"{call.instr}: {token!r} does not name a producer on the same "
                                         f"qualified {declared.scope}")
+                    elif not declared.accepts(producer.instr, {
+                        name: value.value for name, value in producer.args if isinstance(value, Const)
+                    }):
+                        problems.append(f"{call.instr}: {producer.instr} has no qualified launch at these operands")
         elif declared is None:
             scoped = [token for token in call.awaits if token in producers and producers[token].instr in scoped_producers]
             if scoped:

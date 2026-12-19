@@ -727,13 +727,6 @@
    "module": "merlin.compiler.schedule.kernel_ir.counted_loops"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/expressiveness.py",
-   "donor": "merlin-refactored@2451b8134",
-   "donor_path": "src/merlin/compiler/kernel_ir/expressiveness.py",
-   "donor_sha256": "54983bd6db5b92000129ddc2f930c3728d52a2131f54b40c24f7b7820e1fe487",
-   "module": "merlin.compiler.schedule.kernel_ir.expressiveness"
-  },
-  {
    "path": "src/merlin/compiler/schedule/kernel_ir/ir.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/ir.py",

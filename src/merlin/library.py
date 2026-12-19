@@ -178,11 +178,12 @@ def _schedule_strategies(family_module: str) -> list[dict]:
                 continue
             summary, _, details = (getdoc(function) or "").partition("\n\n")
             premise, _, _ = details.partition("\n\n")
-            params = signature(function).parameters.values()
-            required = [p.name for p in params if p.default is Parameter.empty
-                        and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
+            params = [p for p in signature(function).parameters.values()
+                      if p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
             entries.append({"entrypoint": f"{module}.{name}", "summary": " ".join(summary.split()),
-                            "required_arguments": required, "fallback": function.admission_fallback_route,
+                            "required_arguments": [p.name for p in params if p.default is Parameter.empty],
+                            "optional_arguments": [p.name for p in params if p.default is not Parameter.empty],
+                            "fallback": function.admission_fallback_route,
                             "implementation_sha256": sha256_file(owner.__file__),
                             "contract": " ".join(premise.split()),
                             "admission_event": function.admission_api})

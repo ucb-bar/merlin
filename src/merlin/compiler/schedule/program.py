@@ -21,6 +21,9 @@ from merlin.compiler.placement import outlined
 from merlin.runtime.graph import assemble_regions
 
 FILENAME = "program-schedule.mlir"
+OPERATION = "schedule.operation"
+CAPTURES = "schedule.captures"
+OWNED_CARRY = "schedule.owned_carry"
 
 
 @dataclass(frozen=True)
@@ -60,20 +63,40 @@ class ProgramSchedule:
                 **graph}
 
     @staticmethod
-    def _graph_record(body, path):
-        indices = {value: index for index, value in enumerate(body.args)}
+    def _graph_record(body, path, captures=()):
+        arguments = (*body.args, *captures)
+        indices = {value: index for index, value in enumerate(arguments)}
         steps, tiles = [], []
         lifetimes = [{"value": index, "type": str(value.type), "producer": None, "consumers": [], "return_ports": []}
-                     for index, value in enumerate(body.args)]
+                     for index, value in enumerate(arguments)]
         for step in tuple(body.ops)[:-1]:
             reads = [indices[value] for value in step.operands]
+            captures = ()
+            if isinstance(step, (scf.IfOp, scf.ForOp)):
+                # Capture metadata projects native SSA references into graph port order.
+                capture_slots = list(step.attributes[CAPTURES].get_values())
+                by_slot = dict(enumerate(indices))
+                captures = tuple(by_slot[index] for index in capture_slots)
+                reads.extend(capture_slots)
             first = len(indices)
             writes = list(range(first, first + len(step.results)))
             indices.update(zip(step.results, writes, strict=True))
             current = len(steps)
             for port, value in enumerate(reads):
                 lifetimes[value]["consumers"].append([current, port])
-            if isinstance(step, DispatchOp):
+            if isinstance(step, (scf.IfOp, scf.ForOp)):
+                operation = step.attributes[OPERATION].value.data
+                placement = {"operation": operation}
+                if isinstance(step, scf.ForOp):
+                    placement.update(loop=ProgramSchedule._graph_record(
+                        step.body.block, (*path, operation, 0), captures)[0], initial_count=len(step.iter_args))
+                    if OWNED_CARRY in step.attributes:
+                        placement["owned_carry"] = step.attributes[OWNED_CARRY].value.data
+                else:
+                    placement["branches"] = [ProgramSchedule._graph_record(
+                        branch.block, (*path, operation, index), captures)[0]
+                        for index, branch in enumerate(step.regions)]
+            elif isinstance(step, DispatchOp):
                 placement = {"operation": step.operation.value.data, "callee": step.callee.data,
                              "unit": step.unit.data, "mapping": step.mapping.data,
                              "eligible_results": list(step.eligible_results.get_values()), "completion": "host"}
@@ -100,7 +123,7 @@ class ProgramSchedule:
         returns = [indices[value] for value in body.last_op.operands]
         for port, value in enumerate(returns):
             lifetimes[value]["return_ports"].append(port)
-        return {"input_count": len(body.args), "steps": steps, "returns": returns, "values": lifetimes}, tiles
+        return {"input_count": len(arguments), "steps": steps, "returns": returns, "values": lifetimes}, tiles
 
 
 def dispatch_steps(graph):
@@ -269,6 +292,10 @@ def _block_graph(block, captures, dispatches, conditionals):
 
 def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
     """Derive executable region order and boundary SSA values from placed IR."""
+    return _build(placed, verified=verified, legacy=False)
+
+
+def _build(placed, *, verified, legacy):
     if not verified:
         outlined.verify(placed)
     entry = ir.entry_function(placed)
@@ -285,7 +312,7 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
     requests = placed.attributes.get(outlined.REUSE, builtin.ArrayAttr([]))
     if conditionals and requests:
         raise ValueError("residency requests require an unconditional program schedule")
-    body = _schedule_block(block, block.args, dispatches, conditionals)
+    body = _schedule_block(block, block.args, dispatches, conditionals, legacy=legacy)
     program = ProgramOp.create(
         properties={"entry": entry.sym_name,
                     "source_sha256": builtin.StringAttr(sha256_text(ir.print_generic(placed))),
@@ -297,13 +324,16 @@ def build(placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
     return ProgramSchedule(result)
 
 
-def _schedule_block(block, captures, dispatches, conditionals):
+def _schedule_block(block, captures, dispatches, conditionals, *, legacy, external=(), nested=False):
     body = Block(arg_types=[value.type for value in captures])
+    terminator = ScheduleReturnOp if legacy or not nested else scf.YieldOp
     if block is None:
-        body.add_op(ScheduleReturnOp.create())
+        body.add_op(terminator.create())
         return body
-    operations, values, slots, returns, regions = _block_graph(block, captures, dispatches, conditionals)
-    scheduled = dict(enumerate(body.args))
+    originals = (*captures, *(value for value, _ in external))
+    operations, values, slots, returns, regions = _block_graph(block, originals, dispatches, conditionals)
+    scheduled = dict(enumerate((*body.args, *(value for _, value in external))))
+    graph_slots = {value: index for index, value in enumerate(scheduled.values())} if not legacy else None
     for row in regions:
         keys = row["operations"]
         if row["target"] == "device":
@@ -335,30 +365,51 @@ def _schedule_block(block, captures, dispatches, conditionals):
             for index, value in enumerate(initial):
                 if isinstance(value.type, builtin.TensorType):
                     properties["owned_carry"] = builtin.IntegerAttr(index, builtin.i64)
-            step = ScheduleForOp.build(
-                operands=[*(scheduled[slots[value]] for value in bounds),
-                          [scheduled[slots[value]] for value in initial],
-                          [scheduled[slots[value]] for value in loop_captures]],
-                result_types=[[values[slot].type for slot in writes]],
-                properties=properties,
-                regions=[Region(_schedule_block(loop.body.block, (*loop.body.block.args, *loop_captures),
-                                                dispatches, conditionals))],
-            )
+            if legacy:
+                step = ScheduleForOp.build(
+                    operands=[*(scheduled[slots[value]] for value in bounds),
+                              [scheduled[slots[value]] for value in initial],
+                              [scheduled[slots[value]] for value in loop_captures]],
+                    result_types=[[values[slot].type for slot in writes]],
+                    properties=properties,
+                    regions=[Region(_schedule_block(loop.body.block, (*loop.body.block.args, *loop_captures),
+                                                    dispatches, conditionals, legacy=True, nested=True))],
+                )
+            else:
+                external_values = tuple((value, scheduled[slots[value]]) for value in loop_captures)
+                step = scf.ForOp(*(scheduled[slots[value]] for value in bounds),
+                                 [scheduled[slots[value]] for value in initial],
+                                 _schedule_block(loop.body.block, loop.body.block.args, dispatches,
+                                                 conditionals, legacy=False, external=external_values, nested=True))
+                step.attributes.update({OPERATION: properties["operation"],
+                                        CAPTURES: _capture_slots(external_values, graph_slots)})
+                if "owned_carry" in properties:
+                    step.attributes[OWNED_CARRY] = properties["owned_carry"]
         elif len(keys) == 1 and (conditional := operations[keys[0]]) in conditionals:
             condition = conditional.operands[0]
             inputs = [values[slot] for slot in row["inputs"] if values[slot] is not condition]
-            # Include the condition as a capture too if its SSA value is read
-            # inside the branch independently of controlling the branch.
+            # Include the condition as a capture too when used inside the branch.
             if any(condition in nested.operands for region in conditional.regions for nested in region.walk()):
                 inputs.insert(0, condition)
             writes = [slots[value] for value in conditional.results]
-            step = ScheduleIfOp.create(
-                operands=[scheduled[slots[value]] for value in (condition, *inputs)],
-                result_types=[values[slot].type for slot in writes],
-                properties={"operation": builtin.IntegerAttr(keys[0], builtin.i64)},
-                regions=[Region(_schedule_block(region.blocks.first, inputs, dispatches, conditionals))
-                         for region in conditional.regions],
-            )
+            result_types = [values[slot].type for slot in writes]
+            operation = builtin.IntegerAttr(keys[0], builtin.i64)
+            if legacy:
+                step = ScheduleIfOp.create(
+                    operands=[scheduled[slots[value]] for value in (condition, *inputs)],
+                    result_types=result_types,
+                    properties={"operation": operation},
+                    regions=[Region(_schedule_block(region.blocks.first, inputs, dispatches, conditionals,
+                                                    legacy=True, nested=True)) for region in conditional.regions],
+                )
+            else:
+                external_values = tuple((value, scheduled[slots[value]]) for value in inputs)
+                step = scf.IfOp(
+                    scheduled[slots[condition]], result_types,
+                    *[Region(_schedule_block(region.blocks.first, (), dispatches, conditionals, legacy=False,
+                                             external=external_values, nested=True)) for region in conditional.regions],
+                    attr_dict={OPERATION: operation, CAPTURES: _capture_slots(external_values, graph_slots)},
+                )
         else:
             reads, writes = row["inputs"], row["outputs"]
             step = HostOp.create(
@@ -368,18 +419,26 @@ def _schedule_block(block, captures, dispatches, conditionals):
             )
         body.add_op(step)
         scheduled.update(zip(writes, step.results, strict=True))
-    body.add_op(ScheduleReturnOp.create(operands=[scheduled[slot] for slot in returns]))
+        if graph_slots is not None:
+            first = len(graph_slots)
+            graph_slots.update((value, first + index) for index, value in enumerate(step.results))
+    body.add_op(terminator.create(operands=[scheduled[slot] for slot in returns]))
     return body
 
 
+def _capture_slots(external, graph_slots):
+    return builtin.DenseArrayBase.from_list(builtin.i64, [graph_slots[value] for _, value in external])
+
+
 def read(text: str, placed: builtin.ModuleOp, *, verified=False) -> ProgramSchedule:
-    """Verify a schedule's structure and bindings against its actual payload."""
+    """Verify either schedule encoding against its payload and retain its original digest."""
     module = ir.parse(text, dialects=(get_dialect(),))
     try:
         module.verify()
     except VerifyException as exc:
         raise ValueError("invalid program schedule IR") from exc
-    expected = build(placed, verified=verified)
+    legacy = any(isinstance(op, (ScheduleIfOp, ScheduleForOp)) for op in module.walk())
+    expected = _build(placed, verified=verified, legacy=legacy)
     if not ir.same_typed_graph(module, expected.module):
         raise ValueError("program schedule disagrees with placed source, ordered steps or SSA ports")
     return expected

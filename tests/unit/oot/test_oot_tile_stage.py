@@ -77,7 +77,9 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
 
 def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeypatch):
     import tempfile
+    from types import SimpleNamespace
 
+    from merlin.compiler.interface.tiles import tile_program
     from merlin.oot import cli
     from merlin.oot.grading import probe
     from merlin.oot.repository import translation_validation
@@ -103,7 +105,14 @@ def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeyp
         return receipt
 
     monkeypatch.setattr(probe, "compile", compile_in_scratch)
-    monkeypatch.setattr(translation_validation, "validate", validate)
+    def evaluator(design, *, candidate):
+        assert candidate == repo and design.name == "gemmini"
+        return SimpleNamespace(
+            validate=validate,
+            proof_input=lambda design, *, outlined: tile_program(design, "matmul", outlined=outlined),
+        )
+
+    monkeypatch.setattr(translation_validation, "evaluator", evaluator)
     assert cli.main(["prove-raw-tile", str(repo), "--design", str(spec), "--facts", str(tmp_path / "facts.json"),
                      "--lean-project", str(tmp_path), "--sandbox", "--out", str(out)]) == 0
 
@@ -255,3 +264,27 @@ def test_generated_import_accepts_raw_aligned_dispatch_and_refuses_epilogue(tmp_
         compile(repo, write_dispatch("dispatch_scale", m), tmp_path / "scaled", through="tile")
     with pytest.raises(RuntimeError):
         compile(repo, write_dispatch("dispatch", 1), tmp_path / "tail", through="tile")
+
+
+def test_translation_dispatches_only_to_the_evaluator_backend(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.oot.repository import translation_validation as validation
+
+    candidate = tmp_path / "candidate"
+    trusted = tmp_path / "maintained"
+    for root in (candidate, trusted):
+        (root / "verification").mkdir(parents=True)
+    (candidate / "verification/translation.py").write_text("raise AssertionError('candidate verifier ran')\n")
+    (trusted / "verification/translation.py").write_text("def validate(*_args): return 'trusted'\n")
+    monkeypatch.setattr(validation.designs, "backend_source", lambda _: trusted)
+    design = SimpleNamespace(name="selected")
+    assert validation.evaluator(design, candidate=candidate).validate() == "trusted"
+
+    monkeypatch.setattr(validation.designs, "backend_source", lambda _: candidate)
+    with pytest.raises(ValueError, match="separate evaluator backend"):
+        validation.evaluator(design, candidate=candidate)
+
+    monkeypatch.setattr(validation.designs, "backend_source", lambda _: tmp_path / "absent")
+    with pytest.raises(ValueError, match="no maintained translation verifier"):
+        validation.evaluator(design, candidate=candidate)

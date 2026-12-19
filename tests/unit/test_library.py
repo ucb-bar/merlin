@@ -150,6 +150,9 @@ def test_strategy_catalog_reports_checked_family_entry_points_and_fallbacks(monk
         assert row["required_arguments"] == [p.name for p in signature(function).parameters.values()
                                               if p.default is Parameter.empty
                                               and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
+        assert row["optional_arguments"] == [p.name for p in signature(function).parameters.values()
+                                              if p.default is not Parameter.empty
+                                              and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
         assert row["admission_event"] == function.admission_api
         assert row["fallback"] == function.admission_fallback_route
         by_name[name] = row
@@ -164,6 +167,10 @@ def test_strategy_catalog_reports_checked_family_entry_points_and_fallbacks(monk
     assert {"dispatch", "storage", "epoch_law", "transfers", "external_buffers_disjoint"} <= set(
         joined["required_arguments"]
     )
+    pipeline = by_name["schedule_dense_pipeline"]
+    assert {"automatic_panels", "pipeline_admission", "source_identity"} <= set(pipeline["optional_arguments"])
+    assert "independently qualified overlap law" in pipeline["contract"]
+    assert "keeps the compact planner" in pipeline["contract"]
     assert "original readout" in by_name["schedule_dense_ready_readout"]["fallback"]
     assert "materializer emits nothing on refusal" in by_name["materialize_grouped_rolling_window"]["fallback"]
     assert "issue/progress laws" in by_name["materialize_grouped_rolling_window"]["contract"]

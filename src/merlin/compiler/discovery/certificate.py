@@ -63,10 +63,12 @@ def projected_certificate(sources, terms, *, open_namespace="Merlin.EqSat"):
     # Emit a single portable certificate whose only external import is the pinned library.
     imports = []
     body = []
+    modules = {Path(file).name for file in sources}
     for file in sources:
-        for line in (PROOFS / file).read_text().splitlines():
+        source = file if isinstance(file, Path) else PROOFS / file
+        for line in source.read_text().splitlines():
             if line.startswith("import "):
-                if line.removeprefix("import ") + ".lean" not in sources and line not in imports:
+                if line.removeprefix("import ") + ".lean" not in modules and line not in imports:
                     imports.append(line)
             else:
                 body.append(line)

@@ -248,24 +248,48 @@ def from_design(design, facts=None, commands=None) -> Machine:
         else:
             decoded, decode_provenance, target = _decoded(design, facts, commands)
             provenance.update(decode_provenance)
+            instructions = {ins["id"]: ins for ins in design.isa["instructions"]}
+
             def completion_field(effect, role):
                 if (effect is None or effect.scope == "operand_only" or effect.unmodeled_register_files
-                        or effect.requires is not None):
+                        or (role == "completes" and effect.requires is not None)):
                     return None
                 expression = getattr(effect, role)
                 return expression.text if expression is not None and expression.text.isidentifier() else None
 
-            issued = {
-                name: completion_field(target.effects.get(command), "issues")
-                for name, command in decoded.items() if command is not None
-            }
+            def scope_domain(instruction, name):
+                spec = instructions[instruction]
+                if any(reg["field"] == name for reg in spec.get("register_operands", ())):
+                    return None
+                field = next((operand for operand in spec["operands"] if operand["name"] == name), None)
+                if field is None:
+                    return None
+                return (instruction, field.get("minimum", 0), field.get("maximum", (1 << field["width"]) - 1),
+                        field.get("step", 1))
+
+            issued = {name: target.effects[command] for name, command in decoded.items()
+                      if command in target.effects and completion_field(target.effects[command], "issues")}
             for instr in waits:
                 channel = completion_field(target.effects.get(decoded[instr]), "completes")
                 if channel is None:
                     unknowns.append(Unknown("sync.completion", "no qualified completion scope", instr))
                     continue
-                producers = tuple(sorted(name for name, field in issued.items() if field == channel))
-                syncs.append(Sync(instr, "completion", scope=channel, source="command effects", producers=producers))
+                domain = scope_domain(instr, channel)
+                sources = {name: source for name, effect in issued.items()
+                           if effect.issues.text == channel and (source := scope_domain(name, channel)) is not None}
+                if domain is None or not sources:
+                    unknowns.append(Unknown("sync.completion", "no ISA domain for a matched constant completion scope", instr))
+                    continue
+                producers = tuple(sorted(sources))
+                requirements = tuple(
+                    (name, expr.text, tuple(sorted(expr.names)))
+                    for name in producers if (expr := issued[name].requires) is not None
+                )
+                operands = {operand for _, _, names in requirements for operand in names}
+                constants = tuple(sorted((name, value) for name, value in target.constants.items() if name in operands))
+                syncs.append(Sync(instr, "completion", scope=channel, source="command effects", producers=producers,
+                                  producer_requirements=requirements, constants=constants,
+                                  scope_domains=(domain, *(sources[name] for name in producers))))
     if commands is None:
         unknowns.extend(Unknown("sync.completion", "no RTL command effects binding", instr) for instr in waits)
     try:

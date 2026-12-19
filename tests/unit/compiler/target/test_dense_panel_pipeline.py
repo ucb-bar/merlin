@@ -264,7 +264,8 @@ def test_pointer_operand_abi_and_refusals():
     assert tuple(str(t) for t in entry.function_type.inputs) == ("!llvm.ptr", "!llvm.ptr")
     assert [str(v.type) for v in call.arguments] == ["!llvm.ptr", "i64", "i64", "!llvm.ptr", "i64"]
     assert call.arguments[0] is entry.body.block.args[0] and call.arguments[3] is entry.body.block.args[1]
-    assert '"pointers":{"dst":"b","src":"a"}' in call.attributes[SCHEMA].data
+    pointers = call.attributes[SCHEMA].data["pointers"].data
+    assert {name: tensor.data for name, tensor in pointers.items()} == {"src": "a", "dst": "b"}
     # A pointer whose base is another tensor's argument is not the retained payload.
     call.operands[3] = entry.body.block.args[0]
     with raises(ValueError, contains="pointers differ"):
