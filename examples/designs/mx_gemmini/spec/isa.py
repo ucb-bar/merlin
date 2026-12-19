@@ -1,32 +1,38 @@
 """MX-Gemmini RoCC instructions, with explicit mixed-precision extensions."""
 
-from functools import lru_cache
+from copy import deepcopy
 
-from spec.dsl.intent.isa import InstructionCatalog
+from merlin.contracts.isa.encoding import validate_modes
 
-from .isa_encoding import MxGemminiEncoding
+from .isa_encoding import MxGemminiEncoding, payload
 
 
-class MxGemminiISA(InstructionCatalog):
+class MxGemminiISA:
     """Gemmini command families and MX extensions in the native catalog order."""
 
     def __init__(self, *, row_bits=14, opcode=0x7B):
-        super().__init__()
-        encoding = MxGemminiEncoding(row_bits, opcode)
-        self.rocc_commands = self.family(encoding.rocc_word)
+        self.encoding = encoding = MxGemminiEncoding(row_bits, opcode)
+        self._instructions = []
 
-        self.config_and_tiles(encoding.Config, encoding.Tiles)
+        self.config_and_tiles(encoding.Config, encoding.tiles)
         self.command("FLUSH", 7, encoding.Control.flush, "Flush translation state.")
         self.matrix_loop(encoding.MatrixLoop)
         self.convolution_loop(encoding.ConvolutionLoop)
         self.command("CLKGATE_EN", 22, encoding.Control.clock_gate, "Select clock gating.")
-        self.scratchpad_commands(encoding.Tiles)
+        self.scratchpad_commands(encoding.tiles)
 
         # Keep the upstream first-match order across the MX extensions.
         self.scale_memory(encoding.ScaleMemory)
         self.mixed_precision_loop(encoding.MixedPrecisionLoop, encoding.ScaleMemory)
         self.control(encoding.Control)
         self.vector_commands(encoding.vector)
+
+    def add(self, mnemonic, funct, forms):
+        self._instructions.append(self.encoding.instruction(mnemonic, funct, forms, len(self._instructions)))
+
+    def build(self):
+        validate_modes(self._instructions)
+        return deepcopy(self._instructions)
 
     def config_and_tiles(self, config, tiles):
         forms = (
@@ -35,12 +41,13 @@ class MxGemminiISA(InstructionCatalog):
             config.store("Configure output layout, pooling and scale."),
             config.normalization("Configure normalization statistics."),
         )
-        self.rocc_commands("CONFIG", funct=0, payloads=forms)
+        self.add("CONFIG", 0, forms)
         for mnemonic, funct in (("MVIN2", 1), ("MVIN", 2), ("MVOUT", 3), ("MVIN3", 14)):
-            self.command(mnemonic, funct, tiles.transfer, "Transfer a tile using the configured load or store stream.")
+            layout = tiles.move_out if mnemonic == "MVOUT" else tiles.move_in
+            self.command(mnemonic, funct, layout, "Transfer a tile using the configured load or store stream.")
         self.command("COMPUTE_PRELOADED", 4, tiles.compute, "Compute with newly preloaded operands.")
         self.command("COMPUTE_ACCUMULATE", 5, tiles.compute, "Compute with the resident operands.")
-        self.command("PRELOAD", 6, tiles.compute, "Preload mesh operands and select output.")
+        self.command("PRELOAD", 6, tiles.preload, "Preload mesh operands and select output.")
 
     def matrix_loop(self, encoding):
         self.command("LOOP_WS", 8, encoding.launch, "Launch the configured weight-stationary loop.")
@@ -68,7 +75,10 @@ class MxGemminiISA(InstructionCatalog):
     def scale_memory(self, encoding):
         self.command("CONFIG_SCALE_MEM", 26, encoding.configure, "Select scale windows, tile bounds and LUT granularity.")
         self.command("MX_LOAD_SCALES", 27, encoding.load_scales, "DMA scale rows into the selected scale window.")
-        self.command("MX_READ_SMEM", 28, encoding.read_bf16, "Drain BF16 values to host memory.")
+        self.command("MX_READ_SMEM", 28, encoding.read_bf16, "Drain BF16 values to host memory.",
+                     availability="disabled",
+                     requirement="The selected RTL decodes no funct 28: GemminiISA.scala names it, but no controller "
+                                 "compares against it and the reservation station accepts no such command.")
         self.command("MX_LOAD_LUT", 29, encoding.load_lut, "Load little-endian packed 16-entry codebooks.")
         self.command("MX_LUT_DISABLE", 30, {}, "Disable runtime LUT use.")
 
@@ -95,15 +105,13 @@ class MxGemminiISA(InstructionCatalog):
 
     def command(self, mnemonic, funct, layout, effect, **profile):
         """Match a RoCC funct selector and describe its rs1/rs2 payload."""
-        payload = MxGemminiEncoding.host_registers(mnemonic.lower(), effect, registers=layout, **profile)
-        self.rocc_commands(mnemonic, funct=funct, payloads=(payload,))
+        self.add(mnemonic, funct, (payload(mnemonic.lower(), effect, registers=layout, **profile),))
 
     def register_pair_command(self, mnemonic, funct, rs1_field, rs2_field, effect):
         layout = MxGemminiEncoding.host_register_pair(rs1_field, rs2_field)
         self.command(mnemonic, funct, layout, effect)
 
 
-@lru_cache
 def catalog(row_bits=14, opcode=0x7B):
     return MxGemminiISA(row_bits=row_bits, opcode=opcode).build()
 

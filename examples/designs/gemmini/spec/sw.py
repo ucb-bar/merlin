@@ -179,7 +179,7 @@ def software(cfg, parameters):
                                                                         'reason': 'Bind the final host memory write '
                                                                                   'and its visibility to the '
                                                                                   'software completion event.'}},
-                                        'engine': {'region': 'examples.designs.gemmini.spec.block.issue.Issue.retire',
+                                        'engine': {'region': 'issue.retire',
                                                    'load': 'local rows written',
                                                    'store': 'local rows dispatched'}}},
          'unresolved': ['Bind the platform host-memory visibility event before claiming completed device execution.']}

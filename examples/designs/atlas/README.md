@@ -1,6 +1,6 @@
 # Atlas
 
-The [authored ISA](spec/isa.py) and [encoding declarations](spec/isa_encoding.py) describe the instruction words. Merlin reads the portable compiler views in `spec/public/`, including the scalar, DMA, vector and matrix instructions for the selected design.
+Merlin reads the compiler views in `spec/` directly. [isa.py](spec/isa.py) describes the scalar, DMA, vector and matrix instruction words of the selected design.
 
 The virtual tile dialect models MXU0's ordered FP8-to-BF16 multiply-add and MXU1's anchored reduction. Their numerical contracts specify where rounding happens and when a continuation consumes a BF16 partial. The machine dialect describes encoded instructions and operand constraints. A backend supplies tile allocation, scheduling and executable code generation.
 

@@ -264,12 +264,16 @@ def test_native_image_stops_at_the_target_isa(tmp_path):
 
 def _without_compute_bindings(tmp_path) -> Path:
     """Remove both the retained operand and the role of the stationary loop."""
-    import shutil
-    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec" / "public", tmp_path / "spec")
-    text = (spec / "sw.py").read_text()
-    sw = text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):]
-    (spec / "sw.py").write_text(sw.replace('"role": "compute"', '"role": "matmul_command"'))
-    return spec
+    from merlin.contracts import load_design, write_design
+
+    design = load_design(DESIGNS / "mx_gemmini" / "spec")
+    projection = design.software["mappings"]["projection"]
+    del projection["indexing"], projection["retained_inputs"]
+    for mapping in design.software["mappings"].values():
+        for stage in mapping["stages"]:
+            if stage["role"] == "compute":
+                stage["role"] = "matmul_command"
+    return write_design(design, tmp_path / "spec")
 
 
 def test_families_are_checked_against_the_design_traits(tmp_path):

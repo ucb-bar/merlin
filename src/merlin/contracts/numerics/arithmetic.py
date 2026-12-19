@@ -1,4 +1,4 @@
-"""Portable scalar integer expressions, also accepted by SpecIR's scalar reader.
+"""Portable scalar integer expressions.
 
 Expressions use the existing ScalarFunction record: name, arguments, result,
 and expression. Intermediate binary operations wrap to signed i64, and the

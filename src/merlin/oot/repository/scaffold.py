@@ -105,7 +105,6 @@ def create(
     unit: str | None = None,
     design: Path | None = None,
     input: str = PREPARED,
-    specir_source: Path | None = None,
     accepts: tuple[str, ...] = (),
     dispatch_schedules: tuple[str, ...] = (),
     author_lowering: bool = False,
@@ -146,14 +145,12 @@ def create(
         raise ValueError("the device image scaffold requires a standalone xDSL compiler with placed input")
     generated = {}
     schemes = SCHEMES
-    if specir_source is not None and design is None:
-        raise ValueError("--specir-source requires a design")
     if design is not None:
-        from merlin.contracts.authored import load_for_generation
+        from merlin.contracts import load_design
         from merlin.contracts.dialects.machine import machine_files
         from .scheme_contracts import design_schemes
 
-        spec = load_for_generation(design, specir_source)
+        spec = load_design(design)
         if spec.name != target or flavor != "xdsl" or (levels is not None and "isa" not in levels):
             raise ValueError("the design needs a matching target and an xDSL isa level")
         schemes = design_schemes(spec)

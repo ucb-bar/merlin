@@ -20,17 +20,16 @@ DESIGNS = ROOT / "examples" / "designs"
 
 
 @pytest.mark.parametrize("name,count", [("gemmini", 27), ("atlas", 99), ("mx_gemmini", 42)])
-def test_shared_views_and_all_instruction_layouts(name, count):
+def test_shared_views_and_all_instruction_layouts(name, count, tmp_path):
     root = DESIGNS / name / "spec"
     design = load_design(root)
     assert design.name == name and len(design.isa["instructions"]) == count
-    source = root if name == "gemmini" else root / "public"
-    assert set(design.source_hashes) == {path.name for path in source.glob("*.py")}
+    assert set(design.source_hashes) == {path.name for path in root.glob("*.py")}
     assert design.source_hashes == {
-        name: sha256((source / name).read_bytes()).hexdigest()
+        name: sha256((root / name).read_bytes()).hexdigest()
         for name in design.source_hashes
     }
-    assert load_design(source).sha256 == design.sha256
+    assert load_design(write_design(design, tmp_path / "snapshot")).sha256 == design.sha256
     for mode in design.isa["instructions"]:
         operands = {field["name"]: field.get("minimum", 0) for field in mode["operands"]}
         word = encode(design.isa["instructions"], mode["id"], operands)
@@ -155,9 +154,9 @@ def test_conflicting_views_and_equation_types_are_rejected(tmp_path):
         design.validate()
 
 
-def test_no_site_packages_or_specir_are_needed(tmp_path):
-    # Copy the reader, reference, generator and both layouts of the design views.
-    # The isolated interpreter can read the public views without importing SpecIR.
+def test_no_site_packages_are_needed(tmp_path):
+    # Copy the reader, reference, generator and the bundled design packages.
+    # The isolated interpreter reads every bundled design with the standard library alone.
     source_root = tmp_path / "src"
     package = source_root / "merlin"
     package.mkdir(parents=True)

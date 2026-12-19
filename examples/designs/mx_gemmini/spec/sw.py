@@ -1,14 +1,14 @@
 """Host-side lowering for native contiguous MX projection loops."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
 
-from lib.protocols.rocc import command
-from spec.dsl.intent.isa import InstructionSet
-from spec.dsl.intent.workloads import Matmul, TensorInput, TensorOperation
+from merlin.contracts.isa import encode_payload
+from merlin.contracts.model import canonical
 
-from .isa_encoding import FULL_PRECISION, VPU_OPS, VectorRowLength
 from .config import MxGemminiConfig
-from .nums import SCALE_BLOCK, ProjectionFormat
+from .isa_encoding import FULL_PRECISION, VECTOR_ROW_LENGTH_BITS, VPU_OPS
+from .nums import BF16, SCALAR_VPU_ARITHMETIC, SCALE_BLOCK, ProjectionFormat
 
 # region 1. Geometry and host buffers
 
@@ -22,6 +22,45 @@ class Buffers:
     b_scale: int
     a_lut: int = 0
     b_lut: int = 0
+
+
+@dataclass(frozen=True)
+class RoCCCommand:
+    instruction: dict
+    rs1: int
+    rs2: int
+
+    @property
+    def mnemonic(self):
+        return self.instruction["id"]
+
+
+def command(catalog, mnemonic, *, form=None, rs1=None, rs2=None):
+    """Pack fields with the architectural catalog. Unspecified control bits are zero."""
+    instruction = next((row for row in catalog if row["id"] == mnemonic), None)
+    if instruction is None:
+        raise ValueError(f"unknown MX-Gemmini instruction {mnemonic!r}")
+    forms = instruction["payloads"]
+    if form is None and len(forms) != 1:
+        raise ValueError(f"{mnemonic} requires a payload form")
+    payload = next((row for row in forms if row["name"] == form), None) if form else forms[0]
+    if payload is None:
+        raise ValueError(f"{mnemonic}: unknown form {form!r}")
+    if payload.get("availability") in ("disabled", "reserved", "unresolved"):
+        raise ValueError(f"{mnemonic}: {payload.get('requirement') or payload['availability']}")
+    supplied = {name: value for name, value in (("rs1", rs1), ("rs2", rs2)) if value is not None}
+    operands = {}
+    for register in payload["registers"]:
+        name = register["register"]
+        values = {field["name"]: 0 for field in register["fields"]}
+        selector = payload.get("selector")
+        if selector and selector["register"] == name:
+            values.pop(selector["field"])
+        operands[name] = values | supplied.pop(name, {})
+    if supplied:
+        raise ValueError(f"{mnemonic} does not consume {', '.join(supplied)}")
+    values = encode_payload(instruction, payload["name"], operands)
+    return RoCCCommand(instruction, values.get("rs1", 0), values.get("rs2", 0))
 
 
 # endregion
@@ -44,7 +83,7 @@ class DecoderSchedule:
             if (layer.hidden % columns == 0
                     and columns * input_bytes <= mesh.bank_bytes
                     and columns * output_bytes + 16 * mesh.dim <= mesh.bank_bytes
-                    and columns // lanes <= (1 << VectorRowLength.bits)):
+                    and columns // lanes <= (1 << VECTOR_ROW_LENGTH_BITS)):
                 break
         else:
             raise ValueError("no RMS reduction chunk fits the banks and VPU row counter")
@@ -53,23 +92,30 @@ class DecoderSchedule:
             raise ValueError("unsupported cached-prefix and query lengths for the decoder mapping")
         return cls(columns, (keys,) * (layer.past // keys) + (layer.tokens,))
 
+    def record(self):
+        return {"rms_columns_per_sum": self.rms_columns_per_sum,
+                "attention_key_blocks": list(self.attention_key_blocks)}
+
 # endregion
 
 # region 3. Matmul loop mapping
+
+CANDIDATE_BLOCKS = (512, 256, 128, 64, 32, 16, 8)
+SCALE_ELEMENTS_PER_HALF = 4096
+
 
 @dataclass(frozen=True)
 class NativeProjection:
     mesh: MxGemminiConfig
     projection: ProjectionFormat
-    instruction_set: InstructionSet
-    operation: TensorOperation = TensorOperation.MATMUL
+    instruction_set: list
 
     def tiling(self, m, k, n):
         dim = self.mesh.dim
         tile = dim * self.projection.elements_per_byte
         if min(m, k, n) <= 0 or m % tile or n % tile or k % SCALE_BLOCK or m % 8 or n % 8:
             raise ValueError("shape violates native projection tile or scale-plane alignment")
-        candidates = (512, 256, 128, 64, 32, 16, 8)
+        candidates = CANDIDATE_BLOCKS
         for nc in candidates:
             if nc < tile or n % nc or m * nc > self.mesh.accumulator_rows // 2 * (4 * dim):
                 continue
@@ -81,18 +127,13 @@ class NativeProjection:
             for kt in candidates:
                 if (kt >= SCALE_BLOCK and k % kt == 0
                     and (m + nc) * kt <= self.mesh.scratchpad_rows // 2 * tile
-                    and kt // SCALE_BLOCK * max(m, nc) <= 4096):
+                    and kt // SCALE_BLOCK * max(m, nc) <= SCALE_ELEMENTS_PER_HALF):
                     return nc, kt
         raise ValueError("no tiling fits the accumulator, scratchpad and scale/codebook windows")
 
     def lower(self, workload, buffers, *, first_loop=0):
         """Configure streams and emit ordered loop commands for C = A @ B with dense row pitches."""
-        op = workload.output
-        if (not isinstance(op, Matmul) or op.transpose_right or not isinstance(op.left, TensorInput)
-                or not isinstance(op.right, TensorInput)):
-            raise ValueError("native projection requires an untransposed matrix product")
-        m, k = op.left.shape
-        _, n = op.right.shape
+        m, k, n = workload.m, workload.k, workload.n
         nc, kt = self.tiling(m, k, n)
         if type(first_loop) is not int or first_loop < 0:
             raise ValueError("first_loop must count preceding submissions")
@@ -138,6 +179,23 @@ class NativeProjection:
                 first_loop += 1
         return tuple(cmds)
 
+    def parameters(self):
+        """The loop shapes and buffer layout lower() accepts."""
+        return {
+            "contiguous_operands": True,
+            "m_and_n_multiple": self.mesh.dim * self.projection.elements_per_byte,
+            "m_and_n_multiple_of_eight": True,
+            "k_multiple": SCALE_BLOCK,
+            "candidate_blocks": list(CANDIDATE_BLOCKS),
+            "scale_layouts": {"a": f"[K/{SCALE_BLOCK}][M]", "b": f"[K/{SCALE_BLOCK}][N]"},
+            "double_buffering": "alternate half 1/2 using preceding loop count",
+            "buffer_alignment": {"scales_and_luts_bytes": 8, "bf16_output_bytes": 2},
+            "loop_storage": {"scratchpad_halves": 2, "accumulator_halves": 2,
+                             "scale_elements_per_half": SCALE_ELEMENTS_PER_HALF,
+                             "codebook_tables_per_half": self.mesh.codebooks_per_half},
+            "row_pitch_bytes": {"a": "K", "b": "N // elements_per_byte", "store": "2 * elements_per_byte * N"},
+        }
+
 
 @dataclass(frozen=True)
 class MxGemminiSoftware:
@@ -166,5 +224,164 @@ def scalar_vpu_binding():
         "live_buffers": 2,
     }
 
+
+# endregion
+
+# region 4. Compiler-visible software view
+
+NATIVE_STAGES = [{"role": role, "instruction": instruction, "controls": []} for role, instruction in (
+    ("configure", "CONFIG"), ("bind_scales", "LOOP_WS_CONFIG_SCALES"),
+    ("bind_scale_strides", "LOOP_WS_CONFIG_SCALE_STRIDES"), ("bounds", "LOOP_WS_CONFIG_BOUNDS"),
+    ("operands", "LOOP_WS_CONFIG_ADDRS_AB"), ("result", "LOOP_WS_CONFIG_ADDRS_DC"),
+    ("operand_strides", "LOOP_WS_CONFIG_STRIDES_AB"), ("result_stride", "LOOP_WS_CONFIG_STRIDES_DC"),
+    ("compute", "LOOP_WS"),
+)]
+CODEBOOK_STAGES = [
+    {"role": "load_activation_codebooks", "instruction": "MX_LOAD_LUT", "controls": []},
+    {"role": "bind_weight_codebooks", "instruction": "LOOP_WS_CONFIG_LUTS", "controls": []},
+]
+INDEXING = {"loops": ["m", "n", "k"], "reduce": "k", "lhs": ["m", "k"], "rhs": ["k", "n"], "out": ["m", "n"]}
+BF16_RESULT = {"readout": {"dtype": "bf16.raw", "bits": 16}, "application": {"dtype": "fp32.raw", "bits": 32}}
+
+
+def _matmul(tile, reduction, retained, stages):
+    return {"operation": "matmul", "tile": tile, "reduction": reduction, "indexing": INDEXING,
+            "retained_inputs": retained, "operand_storage": "scratchpad", "result_storage": "accumulator",
+            "transpose_weights": False, "weight_slots": None, "result": BF16_RESULT, "stages": stages}
+
+
+def software(cfg, parameters):
+    dim, packed = cfg.dim, [2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK]
+    return {
+        "schema": "merlin.design.sw",
+        "target": "mx_gemmini",
+        "configuration": parameters,
+        "memories": {
+            "scratchpad": {"bytes": cfg.scratchpad_bytes, "banks": cfg.scratchpad_banks, "row_elements": dim,
+                           "format": "packed_byte", "address_unit": {"kind": "local_row", "bytes": dim}},
+            "accumulator": {"bytes": cfg.accumulator_bytes, "banks": None,
+                            "row_elements": cfg.bf16_results_per_row, "format": "bf16",
+                            "address_unit": {"kind": "local_row", "bytes": cfg.accumulator_row_bytes}},
+        },
+        # DIM=16 RTL configuration (ConfigsFP.scala and ScaleFactorMem.scala).
+        # The loop owns placement within this storage. This describes physical banks.
+        "storage_resources": {"scale_memory": {"bytes": 16 * 1024, "banks": 8, "row_bytes": 16,
+                                               "rtl_fact": "storage.ScalingFactorMem.subs"}},
+        "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1},
+                           "scratchpad": {"unit": "local_row", "bytes_per_unit": dim},
+                           "accumulator": {"unit": "local_row", "bytes_per_unit": cfg.accumulator_row_bytes}},
+        "mappings": {
+            "projection": _matmul([dim, dim, dim], "mx_fp8", ["rhs"], NATIVE_STAGES),
+            "matmul_fp4": _matmul(packed, "mx_fp4", [], NATIVE_STAGES),
+            "matmul_fp6_lut": _matmul(packed, "mx_fp6_lut", [], NATIVE_STAGES[:1] + CODEBOOK_STAGES + NATIVE_STAGES[1:]),
+        },
+        "programming": {"ingress": "rocc_ready_valid",
+                        "issue_order": "dependency_ready_per_queue",
+                        "hazard_policy": "reservation_station",
+                        "wait_instructions": [],
+                        "retirement": "fence_before_host_observation",
+                        "completion": {"unresolved": "Fence before host observation. Bind the selected MX "
+                                                     "hardware and platform completion event."}},
+        "unresolved": ["The source host profile specifies accumulator row capacity but not its bank partition.",
+                       "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
+                       "Native projection uses separate scale and codebook windows per loop half. See "
+                       "config.py for limits. The physical scale banks do not define the logical window mapping "
+                       "or arbitration. The minimum tile-storage check covers the matrix data tiles.",
+                       "The native projection uses hardware-loop instructions. These are description data, not a "
+                       "new Merlin backend.",
+                       "Bind the selected MX hardware implementation and memory visibility before claiming device "
+                       "execution."],
+    }
+
+# endregion
+
+# region 5. Rocket VPU profile
+
+PROFILE_SCHEMA = "mx_gemmini.target_profile.v2"
+PINNED_SOURCES = ("src/main/scala/gemmini/GemminiISA.scala", "src/main/scala/gemmini/vpu/Vpu.scala")
+
+
+def _is_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _maximum(field):
+    return field.get("maximum", (1 << field["width"]) - 1)
+
+
+def bind_scalar_vpu(record, cfg, profile):
+    """Select the DIM16 Rocket VPU ABI supported by the placed backend."""
+    if (not isinstance(profile, dict) or profile.get("schema") != PROFILE_SCHEMA
+            or profile.get("transport") != "rocket_rocc"
+            or profile.get("qualification") != "structural_unqualified"
+            or not isinstance(profile.get("name"), str) or not profile["name"]):
+        raise ValueError("expected a source-bound MX Rocket VPU profile v2")
+    geometry, resources = (profile.get(name, {}) for name in ("geometry", "resources"))
+    if not isinstance(geometry, dict) or not isinstance(resources, dict):
+        raise ValueError("MX VPU profile requires geometry and resource records")
+    expected = {"mesh_rows": cfg.dim, "mesh_columns": cfg.dim, "tile_rows": 1, "tile_columns": 1}
+    if cfg.dim != 16 or geometry != expected or resources.get("vpu") is not True:
+        raise ValueError("MX scalar compiler requires the DIM16 Rocket VPU geometry")
+    scratchpad = record["sw"]["memories"]["scratchpad"]
+    vpu = resources.get("vpu_config")
+    if (not isinstance(vpu, dict) or type(vpu.get("units")) is not int or vpu["units"] < 1
+            or resources.get("scratchpad_bytes") != scratchpad["bytes"]
+            or resources.get("scratchpad_banks") != scratchpad["banks"]
+            or resources.get("accumulator_bytes") != record["sw"]["memories"]["accumulator"]["bytes"]):
+        raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
+    provenance = profile.get("source")
+    if (not isinstance(provenance, dict) or not all(
+        isinstance(revision := provenance.get(name), str) and len(revision) == 40
+        and all(char in "0123456789abcdef" for char in revision)
+        for name in ("gemmini_revision", "mxgen_revision")
+    )):
+        raise ValueError("MX VPU profile requires pinned Gemmini and MxGen revisions")
+    hashes = provenance.get("sha256")
+    if not isinstance(hashes, dict) or any(not _is_sha256(hashes.get(path)) for path in PINNED_SOURCES):
+        raise ValueError("MX VPU profile lacks pinned RTL decoder and VPU sources")
+
+    arithmetic = SCALAR_VPU_ARITHMETIC
+    if arithmetic["format"] != BF16:
+        raise ValueError("MX scalar VPU arithmetic requires BF16")
+    binding = scalar_vpu_binding()
+    payload = next((form for row in record["isa"]["instructions"] if row["id"] == binding["command"]
+                    for form in row.get("payloads", ()) if form["name"] == binding["payload"]), None)
+    if payload is None:
+        raise ValueError("MX scalar VPU binding requires the selected instruction payload")
+    fields = {(reg["register"], field["name"]): field
+              for reg in payload["registers"] for field in reg["fields"]}
+    addr_register, _ = binding["row_count"]
+    limits = [1 + _maximum(fields[addr_register, address]) for address in binding["addresses"]]
+    row_bytes = cfg.vector_lanes * (BF16.bits // 8)
+    if row_bytes != cfg.dim or row_bytes * cfg.scratchpad_rows != scratchpad["bytes"]:
+        raise ValueError("BF16 vector lanes do not occupy exactly one selected scratchpad row")
+    # A transfer covers one mesh tile or a final partial tile, starting at a
+    # tile-aligned local row. Bank sizes must be integral tiles, so no DMA
+    # command straddles a bank. Two disjoint tile-aligned buffers cover both
+    # independent materialization and ping-pong through the grouped chain.
+    capacity = min(resources["scratchpad_bytes"] // row_bytes, *limits)
+    bank_rows, leftover = divmod(capacity, resources["scratchpad_banks"])
+    if leftover or bank_rows % cfg.dim:
+        raise ValueError("scratchpad banks do not contain whole scalar DMA tiles")
+    max_rows = min(_maximum(fields[binding["row_count"]]),
+                   capacity // (cfg.dim * binding["live_buffers"]) * cfg.dim)
+    if max_rows < 1:
+        raise ValueError("MX scalar buffers do not fit the selected scratchpad")
+    record["nums"]["elementwise"] = {"scalar_bf16": {
+        "format": "bf16", "rounding": arithmetic["rounding"], "operations": list(arithmetic["operations"]),
+    }}
+    record["sw"]["elementwise_mappings"] = {"vpu_scalar": {
+        "semantics": "scalar_bf16", "columns": cfg.vector_lanes, "max_rows": max_rows,
+        "instruction": {
+            "id": binding["command"], "payload": binding["payload"], "register": binding["register"],
+            "selector": binding["selector"], "immediate": binding["immediate"],
+            "rows": list(binding["row_count"]), "opcodes": binding["opcodes"],
+        },
+    }}
+    config = record["config"]
+    config["parameters"] = {**config["parameters"], "mx_vpu_profile": {
+        "name": profile["name"], "sha256": hashlib.sha256(canonical(profile) + b"\n").hexdigest(),
+    }}
+    record["sw"]["configuration"] = config["parameters"]
 
 # endregion

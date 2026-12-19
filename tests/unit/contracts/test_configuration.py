@@ -2,9 +2,7 @@
 
 from copy import deepcopy
 import hashlib
-import importlib.util
 from pathlib import Path
-import shutil
 
 import pytest
 
@@ -61,10 +59,10 @@ def test_out_of_domain_selection_is_rejected():
 
 
 def test_derived_configuration_assertions_run_in_the_reader(tmp_path):
-    path = tmp_path / "spec"
-    shutil.copytree(DESIGNS / "atlas/spec", path)
-    config = path / "public/config.py"
-    config.write_text(config.read_text().replace("VMEM_BANK_BYTES = 256 * 1024", "VMEM_BANK_BYTES = 262143"))
+    path = write_design(load_design(DESIGNS / "atlas/spec"), tmp_path / "spec")
+    config = path / "config.py"
+    derived = "VMEM_BANK_BYTES = 262143\nassert VMEM_BANK_BYTES & (VMEM_BANK_BYTES - 1) == 0\n"
+    config.write_text(derived + config.read_text())
     with raises(ValueError, contains="configuration assertion failed"):
         load_design(path)
 
@@ -89,23 +87,3 @@ def test_configuration_does_not_execute_arbitrary_python(source, tmp_path):
     with pytest.raises(ValueError):
         load_design(path)
     assert not (tmp_path / "SENTINEL").exists()
-
-
-def test_source_comparison_rejects_real_drift_without_needing_specir():
-    module = importlib.util.spec_from_file_location("source_check", ROOT / "tests/integration/contracts/check_source.py")
-    checker = importlib.util.module_from_spec(module)
-    module.loader.exec_module(checker)
-    design = load_design(DESIGNS / "gemmini/spec")
-    source = {key: deepcopy(design.configuration[key]) for key in ("constants", "parameters", "domains")}
-    # The authored source declares no compiler_use: that is Merlin's annotation, reported, not compared.
-    native = [{k: v for k, v in row.items() if k != "compiler_use"} for row in deepcopy(design.isa["instructions"])]
-    source.update(instructions=native, policy=design.numerics["policy"], omitted=[], source_hashes={})
-    report = checker.compare(design, source)
-    assert report["checked"]["instructions"] == 27
-    assert len(report["uncompared_merlin_annotations"]) == 15
-    assert "LOOP_WS.compiler_use" in report["uncompared_merlin_annotations"]
-    loop = next(row for row in design.isa["instructions"] if row["id"] == "LOOP_WS")
-    assert loop["compiler_use"]["policy"] == "forbidden"
-    source["instructions"][0]["payloads"][0]["registers"][0]["fields"][0]["width"] += 1
-    with raises(ValueError, contains="CONFIG differs"):
-        checker.compare(design, source)

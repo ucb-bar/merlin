@@ -2,6 +2,10 @@
 
 from dataclasses import dataclass
 
+# The selected projection format and decoder layer.
+PROJECTION = "fp8"
+MODEL = "tiny"
+
 
 @dataclass(frozen=True)
 class MxGemminiConfig:
@@ -31,16 +35,33 @@ class MxGemminiConfig:
         return 3 if self.mixed_products else 2
 
     @property
+    def scratchpad_bytes(self):
+        return (128 if self.dim == 4 else 256) * 1024
+
+    @property
     def scratchpad_rows(self):
-        return (128 if self.dim == 4 else 256) * 1024 // self.dim
+        return self.scratchpad_bytes // self.dim
 
     @property
     def row_bits(self):
         return max(14, self.scratchpad_address_bits)
 
     @property
+    def accumulator_bytes(self):
+        return 64 * 1024
+
+    @property
+    def accumulator_row_bytes(self):
+        # One 8-byte accumulator entry per lane.
+        return 8 * self.dim
+
+    @property
     def accumulator_rows(self):
-        return 64 * 1024 // (8 * self.dim)
+        return self.accumulator_bytes // self.accumulator_row_bytes
+
+    @property
+    def bf16_results_per_row(self):
+        return self.accumulator_row_bytes // 2
 
     @property
     def scratchpad_address_bits(self):
@@ -57,3 +78,32 @@ class MxGemminiConfig:
     @property
     def bank_bytes(self):
         return self.scratchpad_rows * self.dim // self.scratchpad_banks
+
+
+def configuration(cfg, *, xlen, opcode, scale_block, decoder_schedule, native_projection):
+    """Selected parameters, named constants and the source parameter domain."""
+    return {
+        "schema": "merlin.design.config",
+        "target": "mx_gemmini",
+        "parameters": {
+            "mesh_dim": cfg.dim, "projection": PROJECTION, "model": MODEL, "scale_block": scale_block,
+            "scratchpad_rows": cfg.scratchpad_rows, "row_address_bits": cfg.row_bits,
+            "accumulator_rows": cfg.accumulator_rows, "decoder_schedule": decoder_schedule,
+            "native_projection": native_projection,
+        },
+        "constants": {
+            "MESH_DIM": cfg.dim, "XLEN": xlen, "ROCC_OPCODE": opcode, "SCALE_BLOCK": scale_block,
+            "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "SCRATCHPAD_BANKS": cfg.scratchpad_banks,
+            "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "SCRATCHPAD_BANK_BYTES": cfg.bank_bytes,
+            "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes,
+            "SCRATCHPAD_ADDRESS_BITS": cfg.scratchpad_address_bits, "CODEBOOK_TABLES": cfg.codebook_tables,
+            "CODEBOOKS_PER_HALF": cfg.codebooks_per_half, "MIXED_PRODUCTS": cfg.mixed_products,
+            "SIGNIFICAND_FRAGMENT_BITS": cfg.significand_fragment_bits,
+            "ACCUMULATOR_BYTES": cfg.accumulator_bytes, "ACCUMULATOR_ROWS": cfg.accumulator_rows,
+            "ACCUMULATOR_ROW_BYTES": cfg.accumulator_row_bytes, "BF16_RESULTS_PER_ROW": cfg.bf16_results_per_row,
+            "PROJECTION": PROJECTION, "MODEL": MODEL,
+        },
+        "domains": {"mesh_dim": {"role": "architectural", "values": [4, 8, 16, 32]}},
+        "unresolved": ["Instruction field widths describe this selected snapshot. "
+                       "Regenerate and qualify the catalog before selecting another configuration."],
+    }

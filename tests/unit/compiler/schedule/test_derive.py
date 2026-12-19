@@ -8,7 +8,7 @@ from tests.assertions import raises
 from merlin.compiler.schedule import (BlockScheduleError, DecodeDisagreement, from_design, geometry_from_machine,
                                       load_facts)
 from merlin.compiler.schedule.kernel_ir.machine import GeometryDisagreement
-from merlin.contracts import load_design
+from merlin.contracts import load_design, write_design
 from merlin.tools.circt.facts import Fact, FactSet
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
@@ -45,14 +45,15 @@ def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
     assert (m.array_edge, [(u.quantity, u.where) for u in m.unknowns]) == (16, [("memory.banks", "accumulator")])
     assert geometry_from_machine(m).block == 16
     # A native weight-stationary loop is still evidence when the frontend exposes no retained operand.
-    import shutil
-    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec" / "public", tmp_path / "spec")
-    text = (spec / "sw.py").read_text()
-    without_retained = text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):]
-    (spec / "sw.py").write_text(without_retained)
-    assert from_design(load_design(spec), None).array_edge == 16
-    (spec / "sw.py").write_text(without_retained.replace('"role": "compute"', '"role": "matmul_command"'))
-    m = from_design(load_design(spec), None)
+    design = load_design(DESIGNS / "mx_gemmini" / "spec")
+    projection = design.software["mappings"]["projection"]
+    del projection["indexing"], projection["retained_inputs"]
+    assert from_design(load_design(write_design(design, tmp_path / "spec")), None).array_edge == 16
+    for mapping in design.software["mappings"].values():
+        for stage in mapping["stages"]:
+            if stage["role"] == "compute":
+                stage["role"] = "matmul_command"
+    m = from_design(load_design(write_design(design, tmp_path / "renamed")), None)
     assert m.array_edge is None
     assert {(u.quantity, u.where) for u in m.unknowns} == {("memory.banks", "accumulator"), ("unit.kind", "compute")}
     with raises(BlockScheduleError, contains="no square array edge"):

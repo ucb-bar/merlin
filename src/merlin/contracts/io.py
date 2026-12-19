@@ -1,4 +1,4 @@
-"""Load Merlin's bundled Gemmini spec and declarative design snapshots."""
+"""Load Merlin's bundled design specs and declarative design snapshots."""
 
 from __future__ import annotations
 
@@ -22,10 +22,7 @@ _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
 
 
 def load_design(directory: str | Path) -> Design:
-    """Load the bundled Gemmini spec or read portable compiler views.
-
-    Other authored designs can keep their portable views in public/.
-    Flat directories are also supported, including exported design snapshots.
+    """Load a bundled design package or read a flat design snapshot.
 
     Allowed source consists of a docstring, assignments, public constructor
     imports, and imports between the selected files. Config assertions and
@@ -36,15 +33,10 @@ def load_design(directory: str | Path) -> Design:
     root = Path(directory)
     if root.is_symlink() or not root.is_dir():
         raise ValueError("select an ordinary directory containing the four views")
-    from .authored import bundled_gemmini, _load_gemmini
+    from .authored import bundled, _load_bundled
 
-    if bundled_gemmini(root):
-        return _load_gemmini(root)
-    public = root / "public"
-    if public.exists() or public.is_symlink():
-        if public.is_symlink() or not public.is_dir():
-            raise ValueError(f"{public}: expected an ordinary directory")
-        root = public
+    if bundled(root):
+        return _load_bundled(root)
     source, hashes = {}, {}
     modules = [*VIEWS]
     if (root / "config.py").exists() or (root / "config.py").is_symlink():

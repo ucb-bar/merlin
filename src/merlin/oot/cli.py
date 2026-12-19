@@ -950,7 +950,7 @@ def _new(args) -> int:
         files = scaffold.create(
             args.dest, target=args.target, flavor=args.flavor, levels=levels,
             base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
-            input=args.input, specir_source=args.specir_source,
+            input=args.input,
             author_lowering=args.author_lowering, outlined_dispatches=args.outlined_dispatches,
             split_pipeline=args.split_pipeline, output=args.output,
         )
@@ -1348,7 +1348,6 @@ def register(commands) -> None:
     new.add_argument("--base-commit", help="the base's commit, when it is not a git checkout")
     new.add_argument("--unit", help="the hardware unit the extension adds (default <target>_unit)")
     new.add_argument("--design", type=Path, help="generate the ISA and supported tile operations from these design views")
-    new.add_argument("--specir-source", type=Path, help="trusted SpecIR checkout used to assemble --design")
     new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
     new.add_argument("--author-lowering", action="store_true", help="leave every target conversion for the author")
     new.add_argument("--outlined-dispatches", action="store_true", help="accept placed standard MLIR functions")

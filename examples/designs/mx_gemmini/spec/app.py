@@ -1,13 +1,37 @@
 """Decoder-layer workloads and mathematical projection kernels."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from math import exp, fsum, isfinite
 
-from spec import FP32_FORMAT, application
-from spec.dsl.intent.workloads import GeneratedInputs, attention, matrix_product
-
 # region 1. Decoder layer inputs and projection shapes
+
+@dataclass(frozen=True)
+class GeneratedInputs:
+    seed: int
+    algorithm: str = "shake256-small-integers-v1"
+
+
+@dataclass(frozen=True)
+class Matmul:
+    """FP32 C = A @ B with generated inputs."""
+    m: int
+    k: int
+    n: int
+    generator: GeneratedInputs
+    dtype: str = "fp32.raw"
+
+
+@dataclass(frozen=True)
+class Attention:
+    """FP32 causal attention over a cached prefix and the new query tokens."""
+    queries: int
+    keys: int
+    head_dim: int
+    cached_keys: int
+    generator: GeneratedInputs
+    dtype: str = "fp32.raw"
+
 
 @dataclass(frozen=True)
 class DecoderLayer:
@@ -32,8 +56,7 @@ class DecoderLayer:
                   "gate": (self.hidden, self.intermediate), "up": (self.hidden, self.intermediate),
                   "down": (self.intermediate, self.hidden)}
         k, n = widths[name]
-        return matrix_product(m=self.tokens, k=k, n=n, inputs=FP32_FORMAT.dtype,
-                              result=FP32_FORMAT.dtype, generator=GeneratedInputs(1))
+        return Matmul(m=self.tokens, k=k, n=n, generator=GeneratedInputs(1))
 
     def kv_head(self, query_head):
         if not 0 <= query_head < self.heads:
@@ -41,10 +64,8 @@ class DecoderLayer:
         return query_head // (self.heads // self.kv_heads)
 
     def attention_head(self):
-        dtype = FP32_FORMAT.dtype
-        return attention(queries=self.tokens, keys=self.past + self.tokens, head_dim=self.head_size,
-                         inputs=dtype, scores=dtype, result=dtype, cached_keys=self.past,
-                         generator=GeneratedInputs(1))
+        return Attention(queries=self.tokens, keys=self.past + self.tokens, head_dim=self.head_size,
+                         cached_keys=self.past, generator=GeneratedInputs(1))
 
 
 DECODERS = (
@@ -95,7 +116,6 @@ def application_spec(model="tiny"):
     if decoder is None:
         raise ValueError(f"unknown decoder layer {model!r}")
 
-    @application
     class DecoderApplications:
         decoder_layers = DECODERS
         selected_decoder = decoder
@@ -116,5 +136,40 @@ def application_spec(model="tiny"):
 
 
 Applications = application_spec()
+
+# endregion
+
+# region 3. Compiler-visible workloads
+
+QUALITY_BOUND = {"unresolved": "Supply checkpoint, corpus, token policy and perplexity-ratio acceptance bound."}
+
+
+def application(applications, quality_metric):
+    query = applications.query_projection
+    expert = applications.mixture_of_experts
+    decoders = [{
+        "id": layer.name, "phases": list(applications.phases), "decoder": asdict(layer),
+        "quality": {"metric": quality_metric, "bound": dict(QUALITY_BOUND)},
+        "revision": {"unresolved": "Pin model checkpoint and revision."},
+        "dataset": {"unresolved": "Pin corpus, preprocessing and token policy."},
+    } for layer in applications.decoder_layers]
+    return {
+        "schema": "merlin.design.app", "target": "mx_gemmini",
+        "matmuls": [{"name": "query_projection", "mapping": "projection", "m": query.m, "k": query.k,
+                     "n": query.n, "input_bound": None, "seed": query.generator.seed}],
+        "workloads": [*decoders, {
+            "id": expert.name, "phases": ["router", "top_k", "expert_swiglu", "weighted_sum"],
+            "expert": asdict(expert),
+            "routing": "Top four biased logits; ties by expert index; normalize exponentials over selected experts.",
+            "activation": "Clamp gate above 7 and up to [-7,7]; gate * sigmoid(1.702*gate) * (up+1).",
+        }],
+        "acceptance": {"kind": "unresolved",
+                       "scope": "Exact BF16 kernel bits require the selected independent golden. Whole-model "
+                                "perplexity acceptance remains unbound."},
+        "unresolved": ["FP32 mathematical workload definitions do not establish equivalence to the MX quantized "
+                       "implementation.",
+                       "No native FP4/FP6/FP8 numerical test is generated without an independently checked MX "
+                       "arithmetic evaluator."],
+    }
 
 # endregion

@@ -38,10 +38,10 @@ def test_program_and_proof_coverage(case):
             assert link["definition"] in record["checked_definitions"]
     if spec := os.environ.get("MERLIN_DESIGN_SPEC"):
         from merlin.compiler.discovery import discover
-        from merlin.contracts.authored import load_for_generation
+        from merlin.contracts import load_design
 
         # JSON normalizes tuples in the in-memory result.
-        design = load_for_generation(spec, os.environ.get("MERLIN_DESIGN_SPECIR_SOURCE"))
+        design = load_design(spec)
         assert json.loads(json.dumps(discover(design, program.read_text()))) == report
 
 

@@ -1,4 +1,5 @@
 {
+  "status": "Standalone compiler declarations and Rocket LLVM lowering for selected E4M3FN, FP4 E2M1 and FP6 E3M2 LUT K32 tiles.",
   "hardware": {
     "repository": "https://github.com/ucb-bar/gemmini",
     "branch": "gemmini-mx-cleanup-mixed-prec",
@@ -55,179 +56,15 @@
     ]
   },
   "public_format": "merlin.design",
-  "source_commit": "863dd4458ed2629100765a4f3e9b72e3ef36923b",
-  "status": "Standalone compiler views and Rocket LLVM lowering for selected E4M3FN, FP4 E2M1 and FP6 E3M2 LUT K32 tiles.",
-  "files": [
-    {
-      "path": "spec/public/app.py",
-      "source_path": "examples/designs/mx_gemmini/spec/app.py",
-      "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6",
-      "sha256": "551d31a5cc1faa4a09b1e4ef2fe818f461a267cd6eaa888fa85c55d5c00cf404"
-    },
-    {
-      "path": "spec/public/config.py",
-      "source_path": "examples/designs/mx_gemmini/spec/config.py",
-      "source_sha256": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870",
-      "sha256": "9fc9656cab04153d93898ab0dd71c00af1703d26bce7464023e27c59085fe836"
-    },
-    {
-      "path": "spec/public/isa.py",
-      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
-      "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
-      "sha256": "b3d902673178eb53f139d7733269ef79c1ae13e09d105b378fed513b2ec9babf"
-    },
-    {
-      "path": "spec/public/nums.py",
-      "source_path": "examples/designs/mx_gemmini/spec/nums.py",
-      "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
-      "sha256": "d36971b58614d303c4a4de6f5c8d80e9bd63367700a9d2582f2520294c68ffe5",
-      "adaptation": "FP4 E2M1 and FP6 E3M2 LUT expose typed packed K32 references. FP6 product saturation follows MxPEOutToRaw in the pinned mxgen/src/main/scala/mxgen/MxFPMul.scala."
-    },
-    {
-      "path": "spec/public/sw.py",
-      "source_path": "examples/designs/mx_gemmini/spec/sw.py",
-      "source_sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
-      "sha256": "48cba093ec52191dcbf3a149344ee999153087c290f1c5ce879602a288b5b8d9",
-      "adaptation": "The selected DIM=16 scale memory geometry is bound to storage.ScalingFactorMem.subs. ConfigsFP.scala selects 16 KiB and eight banks; Scratchpad.scala instantiates ScalingFactorMem; ScaleFactorMem.scala gives each bank 16-byte rows in this configuration."
-    }
-  ],
   "interpretation_scope": {
-    "loading": "standalone public reader",
+    "loading": "bundled design package",
     "instruction_layouts": 42,
     "numerical_execution": "Exact independent references for finite E4M3FN/E8M0, packed FP4 E2M1 and FP6 E3M2 LUT K32 tiles, checked on the selected simulator.",
     "hardware_binding": "Selected scale memory geometry is checked against CIRCT. Logical scale-window timing follows the target schedule and simulator timing."
   },
-  "configuration_agreement": {
-    "source_commit": "863dd4458ed2629100765a4f3e9b72e3ef36923b",
-    "target": "mx_gemmini",
-    "design_sha256": "17aeabeaf0c0ad9a46a1d116be0a1d998781579811b5d012d4d31175cf1115cd",
-    "checked": {
-      "constants": 21,
-      "parameters": 7,
-      "parameter_domains": 1,
-      "instructions": 42,
-      "numerical_policy": false
-    },
-    "public_additions": [
-      "MVIN2 has selected RTL payload subfields",
-      "MVIN has selected RTL payload subfields",
-      "MVOUT has selected RTL payload subfields",
-      "MVIN3 has selected RTL payload subfields",
-      "COMPUTE_PRELOADED has selected RTL payload subfields",
-      "COMPUTE_ACCUMULATE has selected RTL payload subfields",
-      "PRELOAD has selected RTL payload subfields",
-      "LOOP_WS_CONFIG_BOUNDS has selected RTL payload subfields",
-      "STORE_SPAD has selected RTL payload subfields",
-      "MX_READ_SMEM is disabled for the selected RTL"
-    ],
-    "uncompared_merlin_annotations": [
-      "LOOP_WS.compiler_use",
-      "LOOP_WS_CONFIG_BOUNDS.compiler_use",
-      "LOOP_WS_CONFIG_ADDRS_AB.compiler_use",
-      "LOOP_WS_CONFIG_ADDRS_DC.compiler_use",
-      "LOOP_WS_CONFIG_STRIDES_AB.compiler_use",
-      "LOOP_WS_CONFIG_STRIDES_DC.compiler_use",
-      "LOOP_CONV_WS.compiler_use",
-      "LOOP_CONV_WS_CONFIG_1.compiler_use",
-      "LOOP_CONV_WS_CONFIG_2.compiler_use",
-      "LOOP_CONV_WS_CONFIG_3.compiler_use",
-      "LOOP_CONV_WS_CONFIG_4.compiler_use",
-      "LOOP_CONV_WS_CONFIG_5.compiler_use",
-      "LOOP_CONV_WS_CONFIG_6.compiler_use",
-      "LOOP_WS_CONFIG_SPAD_AB.compiler_use",
-      "LOOP_WS_CONFIG_SPAD_C.compiler_use",
-      "LOOP_WS_CONFIG_SCALES.compiler_use",
-      "LOOP_WS_CONFIG_SCALE_STRIDES.compiler_use",
-      "LOOP_WS_CONFIG_LUTS.compiler_use",
-      "LOOP_WS_CONFIG_KMIX.compiler_use",
-      "LOOP_WS_CONFIG_KMASK.compiler_use",
-      "LOOP_WS_CONFIG_KMIX_A.compiler_use"
-    ],
-    "uncompared_private_payload_fields": [],
-    "source_hashes": {
-      "sw.py": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
-      "nums.py": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
-      "isa.py": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
-      "app.py": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6",
-      "config.py": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870",
-      "sys.py": "dfb71c91c385e90987e5edd2f6bcbcc39f4449795f8aa1545f7b87f46a0ee544"
-    },
-    "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
-    "checked_views": [
-      "decoder schedule",
-      "decoder and expert profiles",
-      "query projection",
-      "operand quantization rules"
-    ],
-    "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py"
-  },
-  "source_selection": "MX-Gemmini authored declarations from 6b3ad220b2685583fd84bd3ff2c3bda1c748c657, adapted to the current SpecIR API used by Atlas and Gemmini. The older assembly remains the independent reference for instruction and packet checks.",
-  "source_dependencies": [
-    {
-      "source_path": "examples/designs/mx_gemmini/spec/sys.py",
-      "source_sha256": "dfb71c91c385e90987e5edd2f6bcbcc39f4449795f8aa1545f7b87f46a0ee544"
-    },
-    {
-      "source_path": "lib/numerics/bf16_vector.py",
-      "source_sha256": "dafbbccf8ab060425face8b3381a46afc2d8989cb4c6e8618ded3f07358f4b6e",
-      "used_by": "spec/nums.py"
-    }
-  ],
-  "derived_instruction_catalog_sha256": "8da2d39a988d1f07552018af921d56ea7e4924397877f893b0867ab854de628e",
-  "public_isa_sha256": "9936554587ac768a8051f175cc4efb7063cb32dad9df8ae524b111a5b13e2f8c",
-  "authored_files": [
-    {
-      "path": "spec/__init__.py",
-      "source_path": "examples/designs/mx_gemmini/spec/__init__.py",
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    },
-    {
-      "path": "spec/app.py",
-      "sha256": "6f1ccf34e2297a17da88435c74e5361296e7654d3b388ef7fa542d9f84f813f9",
-      "source_path": "examples/designs/mx_gemmini/spec/app.py",
-      "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6",
-      "adaptation": "Current SpecIR DSL and class layout."
-    },
-    {
-      "path": "spec/config.py",
-      "sha256": "fbead817abef4bd9ef9134a03d018041beaea2d3a2dbe7747d3d8df69c53d841",
-      "source_path": "examples/designs/mx_gemmini/spec/config.py",
-      "source_sha256": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870",
-      "adaptation": "Current SpecIR DSL and class layout."
-    },
-    {
-      "path": "spec/isa.py",
-      "sha256": "d31aa06bcd9c7c28b7081a7abb03b94a5bd4eafa22462efcf0f32b3b9f57ed75",
-      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
-      "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
-      "adaptation": "Command families and MX extension declarations in the current SpecIR DSL."
-    },
-    {
-      "path": "spec/isa_encoding.py",
-      "sha256": "12305827ff294099323451088c7387e4267968218f7434aefaa8cf42b61f4edf",
-      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
-      "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
-      "adaptation": "RoCC word form and register payload layouts."
-    },
-    {
-      "path": "spec/nums.py",
-      "sha256": "66c74134c37b523453b530f30d08119d0f898fc3a3364f1781563824c9246bcc",
-      "source_path": "examples/designs/mx_gemmini/spec/nums.py",
-      "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
-      "adaptation": "Current SpecIR DSL and class layout. Product floor and saturation checked against MxGen and libgemmini. Scalar BF16 rounding from gemmini/vpu/VpuMath.scala."
-    },
-    {
-      "path": "spec/sw.py",
-      "sha256": "7b21ff44696019bc8e8c6df1d1767f0158eaa652890bc94baa69b49d69ec96b6",
-      "source_path": "examples/designs/mx_gemmini/spec/sw.py",
-      "source_sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
-      "adaptation": "Current SpecIR DSL and class layout. Scalar VPU binding uses the authored selector order and two disjoint scratchpad buffers."
-    }
-  ],
   "notices": [
     "licenses/gemmini.txt",
     "licenses/mxgen.txt",
     "licenses/npu-exploration.txt"
-  ],
-  "compiler_binding": "src/merlin/contracts/specir/mx_gemmini.py"
+  ]
 }
