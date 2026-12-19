@@ -143,7 +143,7 @@ def test_transformations_mcp_grant_is_separate_and_binds_the_selected_design(tmp
                                 cwd=workspace, env={**os.environ, **server.env}, timeout=30, check=True)
         listing, response, details = (json.loads(row)["result"] for row in result.stdout.splitlines())
         by_name = {entry["name"]: entry for entry in listing["tools"]}
-        assert "schedule_program" in by_name and "lower_bundle" in by_name
+        assert {"schedule_program", "schedule_dma", "lower_bundle"} <= set(by_name)
         if grant == treatment:
             assert set(by_name["transformations_list"]["inputSchema"]["properties"]) == {"strategies"}
             assert not response["isError"] and json.loads(response["content"][0]["text"]) == (

@@ -732,11 +732,28 @@ def verify_compact_dense(
     ):
         raise ValueError("actual dense padded storage exceeds the selected resource budget")
 
+    # Address and domain expressions depend on the static site, independent of
+    # the reader or candidate writer that refers to it. These occurrences use
+    # one symbol family per role. The local existentials bind each use before
+    # it can share a surrounding formula with another candidate.
+    def scoped_sites(rows, tag):
+        result = {}
+        for site in rows:
+            values, conditions = domain(site, f"{tag}{site.ordinal}")
+            result[site.ordinal] = values, conditions, facts(site, values)
+        return result
+
+    writing_sites = (*loads, *initializers, *computes)
+    writers = scoped_sites(writing_sites, "writer")
+    overwriters = scoped_sites(writing_sites, "overwriter")
+
+    order_between_writes = {}
+
     def prior_value(reader, renv, candidates, desired_owner, interval):
         witnesses, preferred = [], []
+        before_reader = {}
         for writer in candidates:
-            we, wc = domain(writer, f"w{reader.ordinal}_{writer.ordinal}")
-            wf = facts(writer, we)
+            we, wc, wf = writers[writer.ordinal]
             # Simplify only exact formulas. In particular, an initializer at
             # reduction -1 cannot witness a final K>=0 value. Excluding a
             # statically false witness avoids constructing its nested overwrite
@@ -752,15 +769,19 @@ def verify_compact_dense(
                 continue
             no_overwrites = []
             for other in candidates:
-                oe, oc = domain(other, f"o{reader.ordinal}_{writer.ordinal}_{other.ordinal}")
-                of = facts(other, oe)
+                oe, oc, of = overwriters[other.ordinal]
                 if of["view"].backing != wf["view"].backing:
                     continue
+                pair = writer.ordinal, other.ordinal
+                if pair not in order_between_writes:
+                    order_between_writes[pair] = z3.simplify(before(writer, we, other, oe))
+                if other.ordinal not in before_reader:
+                    before_reader[other.ordinal] = z3.simplify(before(other, oe, reader, renv))
                 intervenes = z3.simplify(
                     z3.And(
                         *oc,
-                        before(writer, we, other, oe),
-                        before(other, oe, reader, renv),
+                        order_between_writes[pair],
+                        before_reader[other.ordinal],
                         overlap(of["interval"], interval),
                     )
                 )
@@ -788,8 +809,8 @@ def verify_compact_dense(
         rf = facts(reader, re)
         m, k, n = rf["owner"]
         for role, owner, interval in (("lhs", (m, k), rf["lhs"]), ("weight", (k, n), rf["rhs"])):
-            writers = [site for site in loads if site.operation.role == role]
-            available, witness = prior_value(reader, re, writers, owner, interval)
+            producers = [site for site in loads if site.operation.role == role]
+            available, witness = prior_value(reader, re, producers, owner, interval)
             prove(rc, available, role + " residency and last completed load", witness=witness)
         available, witness = prior_value(reader, re, [*initializers, *computes], (m, k - 1, n), rf["interval"])
         prove(

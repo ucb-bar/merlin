@@ -22,6 +22,16 @@ TOOLS = (
                    Param("commands", "path", "evaluator-bound command contract", required=True),
                    Param("physical_storage", "bool", "check exact local row effects of constant SSA operands"),
                ), requires_bound=("design", "facts", "commands")),
+        Action("schedule_dma", "Verify contiguous tagged transfers lowered by upstream Affine into SCF and MemRef.",
+               ("dma",), (
+                   Param("source", "path", "Affine or SCF/MemRef DMA input", positional=True, required=True),
+                   Param("out", "out", "Directory for verified DMA IR and ownership receipt", required=True),
+                   Param("pipeline", "bool", "first apply upstream affine-pipeline-data-transfer"),
+                   Param("overlap", "bool", "try overlapping reads while preserving checked DMA and scalar memory effects"),
+                   Param("external_buffers_disjoint", "bool", "caller provides pairwise disjoint argument buffers"),
+                   Param("max_operations", "int", "limit bounded compile-time ownership checks"),
+                   Param("host", "bool", "also emit the checked eager host fallback"),
+               )),
         Action("schedule_program", "Check a placed program's schedule and optionally inspect a dispatch group.",
                ("program",), (
                    Param("source", "path", "Placed MLIR with outlined dispatches", positional=True, required=True),

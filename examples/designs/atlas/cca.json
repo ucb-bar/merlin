@@ -114,6 +114,7 @@
    "requires": "bits(size_register, 0, 13) % sw.system_bytes == 0 and host_address_register % sw.system_bytes == 0"
   },
   "DMA_STORE_ANY": {
+   "issues": "channel",
    "reads": [
     {"memory": "vmem", "row": "bits(local_address_register, 3, 16)",
      "rows": "bits(size_register, 0, 13) // sw.system_bytes", "columns": "sw.vmem_line_bytes"}

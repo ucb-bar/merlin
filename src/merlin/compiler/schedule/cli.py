@@ -22,6 +22,18 @@ def register(commands):
     commands_ir.add_argument("--dispatch", type=int, help="lexical dispatch index in an OOT command-SCF receipt")
     commands_ir.set_defaults(func=_commands)
 
+    dma = commands.add_parser("dma", help="Lower native Affine and verify tagged SCF/MemRef transfers")
+    dma.add_argument("source", type=Path, help="Affine DMA input or SCF/MemRef after lower-affine")
+    dma.add_argument("--out", required=True, type=Path)
+    pipeline = dma.add_mutually_exclusive_group()
+    pipeline.add_argument("--pipeline", action="store_true", help="first run upstream affine-pipeline-data-transfer")
+    pipeline.add_argument("--overlap", action="store_true", help="try overlapping checked static SCF DMA transfers")
+    dma.add_argument("--external-buffers-disjoint", action="store_true",
+                     help="declare pairwise disjoint caller buffers")
+    dma.add_argument("--max-operations", type=int, default=100_000)
+    dma.add_argument("--host", action="store_true", help="emit the verified eager host fallback")
+    dma.set_defaults(func=_dma)
+
     placed = commands.add_parser("program", help="Inspect the ordered schedule of a placed MLIR program")
     placed.add_argument("source", type=Path)
     placed.add_argument("--schedule", type=Path)
@@ -134,6 +146,62 @@ def _commands(args):
     except (OSError, ValueError, ParseError, VerifyException) as exc:
         raise SystemExit(f"schedule commands: {exc}") from None
     print(json.dumps(report, indent=2))
+
+
+def _dma(args):
+    import tempfile
+
+    from xdsl.utils.exceptions import ParseError, VerifyException
+
+    from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
+    from merlin.compiler.frontend.ir import print_custom
+    from merlin.compiler.schedule import dma
+    from merlin.infra.processes import run
+    from merlin.runtime.artifact import llvm_tool
+
+    try:
+        if args.out.exists():
+            raise ValueError("DMA output directory must be new")
+        source = args.source.read_text()
+        tool = llvm_tool("mlir-opt")
+        options = ("--affine-pipeline-data-transfer",) if args.pipeline else ()
+        with tempfile.TemporaryDirectory(prefix="merlin-dma-") as scratch:
+            path = Path(scratch) / "input.mlir"
+            path.write_text(source)
+            lowered = run([tool, path, *options, "--lower-affine", "--mlir-print-op-generic"],
+                          timeout=120).output
+        module = dma.parse_native_dma(lowered)
+        bounds = dict(external_buffers_disjoint=args.external_buffers_disjoint, max_operations=args.max_operations)
+        optimization = None
+        if args.overlap:
+            from merlin.compiler.frontend.ir import print_generic
+            from merlin.compiler.schedule.dma_pipeline import overlap_transfers
+
+            module, optimization = overlap_transfers(module, **bounds)
+            if optimization["status"] == "applied":
+                lowered = print_generic(module)
+        host = None
+        if args.host:
+            host, proof = dma.lower_host(module, **bounds)
+            host = print_custom(host)
+        else:
+            proof = dma.verify(module, **bounds)
+        report = proof | {
+            "input_sha256": sha256_text(source), "mlir_opt_sha256": sha256_file(tool),
+            "passes": [*options, "--lower-affine"], "checked_ir": "dma.mlir",
+        }
+        if optimization is not None:
+            report["optimization"] = optimization
+        if host is not None:
+            report["host_ir"] = "host.mlir"
+        args.out.mkdir(parents=True, exist_ok=False)
+        (args.out / "dma.mlir").write_text(lowered)
+        if host is not None:
+            (args.out / "host.mlir").write_text(host)
+        write_pretty_json(args.out / "dma-proof.json", report)
+    except (OSError, RuntimeError, ValueError, ParseError, VerifyException) as exc:
+        raise SystemExit(f"schedule dma: {exc}") from None
+    print(json.dumps({key: value for key, value in report.items() if key != "events"}, indent=2))
 
 
 def _rolling(args):
