@@ -6,13 +6,6 @@
  },
  "files": [
   {
-   "path": "lib/transformations/global-opt/layout/islands.py",
-   "donor": "merlin-refactored@2451b8134",
-   "donor_path": "src/merlin/compiler/lower/host/layout.py",
-   "donor_sha256": "9ae3121ca4660cf79461d149d94563ed12c6deb45f477afd407bc2b852b0b7da",
-   "module": "merlin.compiler.global_opt.layout.islands"
-  },
-  {
    "path": "lib/transformations/global-opt/layout/propagation.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/lower/host/propagation.py",
@@ -522,13 +515,6 @@
    "donor_path": "src/merlin/common/paths.py",
    "donor_sha256": "0f2b9c4c8573ea2f12099e3d672809316bd8769f14faeefe128c9f11b74e64f5",
    "module": "merlin.common.paths"
-  },
-  {
-   "path": "src/merlin/compiler/analysis/programs/physical_layout.py",
-   "donor": "merlin-refactored@2451b8134",
-   "donor_path": "src/merlin/analysis/programs/physical_layout.py",
-   "donor_sha256": "56a280730e7aa5e9ca2b4f6d98c42986ef5406977fc2e6f2a4a0f488f21f77b2",
-   "module": "merlin.compiler.analysis.programs.physical_layout"
   },
   {
    "path": "src/merlin/compiler/analysis/programs/storage_encoding.py",

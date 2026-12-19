@@ -40,6 +40,7 @@ from typing import Any
 import numpy as np
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.normalize.fusion import live_contractions
 
 SCHEMA = "merlin.plan"
 PHASES = ("intake", "normalize", "transform", "cleanup", "place", "materialize", "emit", "check")
@@ -48,6 +49,27 @@ CHECKS = ("final", "each", "none")
 
 class PlanError(ValueError):
     """A plan that names something the pipeline does not offer."""
+
+
+class ContractionHidden(ValueError):
+    """A transform result in which fewer contractions are recognized than before it ran."""
+
+
+def _keep_contractions(before, module):
+    """The live contractions of a transform result; refuse it if any of ``before`` is gone.
+
+    Transforms do not see the target, so they keep contractions recognizable and leave
+    adjacent permutations to placement (rule and cost heuristic:
+    ``merlin.compiler.normalize.fusion.contraction``). This check holds every transform,
+    including future ones, to that rule; a refused transform is declined like one over
+    budget and the previous module is kept."""
+    after = live_contractions(ir.entry_function(module))
+    lost = before - after
+    if lost:
+        names = sorted(str(name) for name in lost if name is not None)
+        listed = f": {', '.join(names[:5])}{', ...' if len(names) > 5 else ''}" if names else ""
+        raise ContractionHidden(f"hides {sum(lost.values())} contraction(s) from placement{listed}")
+    return after
 
 
 @dataclass(frozen=True)
@@ -79,23 +101,12 @@ def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added
     return {"rewrites": report.requested, "detail": report.to_dict()}
 
 
-def _islands(module, *, connected, maximum_added_operations):
-    from merlin.compiler.global_opt.layout import islands
-
-    plan = islands.plan_islands(module, connected=connected)
-    realized = islands.rewrite_module(module, islands=plan, maximum_added_operations=maximum_added_operations)
-    return {"rewrites": len(realized.islands), "detail": realized.to_dict()}
-
-
 #: The selectable passes. Each is exact; whether it pays depends on the target.
 TRANSFORMS: dict[str, Transform] = {
     "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0,
                                               "maximum_added_operations": 8192},
                                   "carry demanded permutations through pointwise ops, slices and reductions",
                                   {"reduction_channel_block": 0, "maximum_added_operations": 1}),
-    "layout.islands": Transform(_islands, {"connected": False, "maximum_added_operations": 1 << 20},
-                                "choose one permutation per same-rank region and realize it",
-                                {"maximum_added_operations": 1}),
 }
 
 
@@ -350,11 +361,11 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
         if keep_stages:
             stages["normalized"] = normalized.text
         module = normalized.module  # the transforms rewrite it in place; normalized.text keeps the original
-        from merlin.compiler.global_opt.layout.islands import GraphOptimizationUnavailable
         from merlin.compiler.global_opt.layout.propagation import LayoutBudgetExceeded
 
         applied, checks = [], []
         reference = None
+        live = live_contractions(ir.entry_function(module)) if plan["transforms"] else None
         for index, row in enumerate(plan["transforms"], 1):
             options = {**TRANSFORMS[row["pass"]].options, **row.get("options", {})}
             candidate = module.clone()
@@ -362,12 +373,13 @@ def _lower_programs(programs, bundle, designs, tile_designs, plan, *, intake_s, 
             stage = f"transform-{index:02d}-{row['pass']}" if keep_stages else None
             try:
                 result = TRANSFORMS[row["pass"]].apply(candidate, **options)
-            except (LayoutBudgetExceeded, GraphOptimizationUnavailable) as error:
+                after = _keep_contractions(live, candidate)
+            except (LayoutBudgetExceeded, ContractionHidden) as error:
                 applied.append({"pass": row["pass"], "options": options, "rewrites": 0,
                                 "status": "declined", "reason": str(error), "net_operations": 0})
             else:
                 candidate.verify()
-                module = candidate
+                module, live = candidate, after
                 applied.append({"pass": row["pass"], "options": options, **result,
                                 "status": "applied" if result["rewrites"] else "unchanged",
                                 "net_operations": sum(1 for _ in module.walk()) - before_count})

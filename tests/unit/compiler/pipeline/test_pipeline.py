@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,8 @@ import pytest
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, verify
-from merlin.compiler.pipeline import PlanError, load_plan, lower, write
+from merlin.compiler.normalize.fusion import contraction
+from merlin.compiler.pipeline import TRANSFORMS, PlanError, load_plan, lower, write
 from merlin.compiler.placement import PlacementError
 from merlin.contracts import load_design
 from merlin.verification import reference
@@ -64,39 +66,51 @@ def test_no_preferred_unit_leaves_everything_on_the_host():
 
 
 def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
-    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"},
-                                                       {"pass": "layout.islands", "options": {"connected": True}}]}
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": True}},
+                                                       {"pass": "layout.propagate"}]}
     (result,) = lower(FIXTURES / "attention-int8", [GEMMINI], plan, check_level="each", keep_stages=True)
-    assert [row["pass"] for row in result.record["transforms"]] == ["layout.propagate", "layout.islands"]
+    assert [(row["pass"], row["options"]["pointwise_only"]) for row in result.record["transforms"]] == [
+        ("layout.propagate", True), ("layout.propagate", False)]
     assert all(row["ok"] for row in result.record["check"]["transforms"]) and result.record["check"]["final"]["ok"]
     write([result], tmp_path, plan)
     assert list(result.stages) == [
-        "normalized", "transform-01-layout.propagate", "transform-02-layout.islands", "transformed"
+        "normalized", "transform-01-layout.propagate", "transform-02-layout.propagate", "transformed"
     ]
     for record in result.record["transforms"]:
         path = tmp_path / result.name / record["stage"]
         assert path.read_text() == result.stages[path.stem]
 
 
-def test_budget_refusal_preserves_the_previous_module():
-    plan = {"schema": "merlin.plan", "transforms": [
-        {"pass": "layout.propagate", "options": {"maximum_added_operations": 1}},
-    ]}
+def _hide_a_contraction(module, **options):
+    """Stands in for a transform that breaks the rule at ``fusion.contraction``."""
+    product = next(op for op in module.walk() if contraction(op))
+    product.results[0].replace_all_uses_with(product.outputs[0])
+    return {"rewrites": 1}
+
+
+@pytest.mark.parametrize("options,apply,reason", [
+    ({"maximum_added_operations": 1}, None, "budget"),
+    ({}, _hide_a_contraction, "hides 1 contraction"),
+])
+def test_a_declined_transform_preserves_the_previous_module(monkeypatch, options, apply, reason):
+    if apply is not None:
+        monkeypatch.setitem(TRANSFORMS, "layout.propagate", replace(TRANSFORMS["layout.propagate"], apply=apply))
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": options}]}
     (baseline,) = lower(FIXTURES / "fp32", [GEMMINI])
     (candidate,) = lower(FIXTURES / "fp32", [GEMMINI], plan, check_level="each", keep_stages=True)
     (applied,) = candidate.record["transforms"]
     assert applied["status"] == "declined"
-    assert applied["net_operations"] == 0 and "budget" in applied["reason"]
+    assert applied["net_operations"] == 0 and reason in applied["reason"]
     assert baseline.text == candidate.text
     assert candidate.stages["transform-01-layout.propagate"] == candidate.stages["normalized"]
 
 
 @pytest.mark.parametrize("plan,error", [
     ({"schema": "merlin.plan", "transforms": [{"pass": "fuse-everything"}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": {"connected": 1}}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": ["layout.islands"]}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": None}]}, PlanError),
-    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": {"maximum_added_operations": 0}}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": 1}}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": ["layout.propagate"]}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": None}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"maximum_added_operations": 0}}]}, PlanError),
     ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"reduction_channel_block": -1}}]}, PlanError),
     ({"schema": "merlin.plan", "phases": ["place"]}, PlanError),
     ({"schema": "merlin.plan", "placement": {"sites": {"no_such_site": "host"}}}, PlacementError),
