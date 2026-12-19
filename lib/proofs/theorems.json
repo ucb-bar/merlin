@@ -1,0 +1,16 @@
+{
+  "MerlinLib.Target.Common.Loops.Configuration": [
+    "Merlin.Lib.Configuration.eliminate_correct",
+    "Merlin.Lib.Configuration.verify_sound",
+    "Merlin.Lib.Configuration.eliminate_accepted",
+    "Merlin.Lib.Configuration.verify_state_sound",
+    "Merlin.Lib.Configuration.plan_preserves",
+    "Merlin.Lib.Configuration.across_barriers_wrong",
+    "Merlin.Lib.Configuration.known_field_wrong",
+    "Merlin.Lib.Configuration.keep_clobbered_wrong",
+    "Merlin.Lib.Configuration.Counterexample.removes",
+    "Merlin.Lib.Configuration.Counterexample.rejects_across_barriers",
+    "Merlin.Lib.Configuration.Counterexample.rejects_known_field",
+    "Merlin.Lib.Configuration.Counterexample.rejects_keep_clobbered"
+  ]
+}

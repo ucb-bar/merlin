@@ -1,0 +1,9 @@
+name = "merlinlib"
+defaultTargets = ["MerlinLib", "merlinlib-model"]
+
+[[lean_lib]]
+name = "MerlinLib"
+
+[[lean_exe]]
+name = "merlinlib-model"
+root = "Main"
