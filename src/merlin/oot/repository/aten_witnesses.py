@@ -104,7 +104,7 @@ def test_aten_witness(case):
     bound = witness.arguments
     if "lowering" in case:
         receipt = json.loads((ROOT / case["lowering"]).read_text())
-        layouts = [WeightLayout(**{**row, "stored_shape": tuple(row["stored_shape"])})
+        layouts = [WeightLayout.from_record(row)
                    for row in receipt["normalized"]["weight_layouts"]]
         bound = bind_layouts(layouts, bound)
     compiled = reference.evaluate(reference.parse((ROOT / case["interface"]).read_text()), bound)

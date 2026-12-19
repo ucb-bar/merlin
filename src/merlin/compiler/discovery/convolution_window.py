@@ -203,27 +203,31 @@ def _window_slice(value):
     return value, starts, steps
 
 
-def _packed_windows(packed, rhs, shape):
-    """Recognize concat of flattened NHWC windows times flattened OHWI weights."""
-    positions, filters = shape
+def _ohwi_source(rhs, shape):
+    """Recognize the weight matrix as flattened OHWI weights of the given shape, transposed."""
     flattened = transpose_source(rhs, (1, 0))
     weights = _flattened_source(flattened) if flattened is not None else None
-    if weights is None or len(_shape(weights)) != 4:
-        return None
-    f, kh, kw, ci = _shape(weights)
-    if min(f, kh, kw, ci) <= 0 or f != filters or _shape(rhs) != (kh * kw * ci, f):
-        return None
+    return weights if weights is not None and _shape(weights) == shape else None
+
+
+def _packed_windows(packed, rhs, shape):
+    """Recognize concat of flattened NHWC windows times a weight matrix in window order.
+
+    The windows alone fix the kernel. They are its taps in row-major order, so the taps before the
+    first one that starts on a lower row make up a kernel row. Row ``tap * channels + channel`` of
+    the weight matrix then holds that tap's filter weights, whatever produced the matrix: a reshape
+    and transpose of OHWI weights in the program, or the same layout bound to a stored weight at load.
+    """
+    positions, filters = shape
     concat = packed.owner
     pieces = tuple(concat.operands) if isinstance(concat, tensor.ConcatOp) and concat.dim.value.data == 1 else (packed,)
-    if len(pieces) != kh * kw:
-        return None
     slices = []
     for piece in pieces:
         nhwc = _flattened_source(piece)
-        if nhwc is None or len(_shape(nhwc)) != 4 or _shape(piece) != (positions, ci):
+        if nhwc is None or len(_shape(nhwc)) != 4:
             return None
         n, oh, ow, c = _shape(nhwc)
-        if c != ci or positions != n * oh * ow:
+        if _shape(piece) != (positions, c) or positions != n * oh * ow:
             return None
         nchw = transpose_source(nhwc, (0, 2, 3, 1))
         slice_ = _window_slice(nchw) if nchw is not None else None
@@ -233,6 +237,11 @@ def _packed_windows(packed, rhs, shape):
     image, start, strides, shape = slices[0]
     if start != (0, 0) or any(base is not image or steps != strides or dims != shape
                                for base, _, steps, dims in slices):
+        return None
+    ci = shape[3]
+    kw = next((tap for tap, (_, (top, _), _, _) in enumerate(slices) if top), len(slices))
+    kh = len(slices) // kw
+    if kh * kw != len(slices) or min(filters, ci) <= 0 or _shape(rhs) != (kh * kw * ci, filters):
         return None
     dh = slices[kw][1][0] if kh > 1 else 1
     dw = slices[1][1][1] if kw > 1 else 1
@@ -251,4 +260,7 @@ def _packed_windows(packed, rhs, shape):
         return None
     if window.output_spatial != (oh, ow):
         return None
+    weights = _ohwi_source(rhs, (filters, kh, kw, ci))
+    if weights is None:  # the matrix itself is the flattened HWIO kernel
+        return Convolution(window, image, rhs, (0, 2, 3, 1), None, filters, False)
     return Convolution(window, image, weights, (0, 2, 3, 1), (1, 2, 3, 0), filters, False)

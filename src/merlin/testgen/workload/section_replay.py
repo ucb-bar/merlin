@@ -177,9 +177,7 @@ def replay_interfaces(parent, folder):
         data = load_program(bundle.path, name, io_only=True)
         for position, source in zip(input_indices, activation_sources, strict=True):
             data.arguments[position] = value(source)
-        layouts = [WeightLayout(row["argument"], row["name"], tuple(row["permutation"]),
-                                tuple(row["stored_shape"]), tuple(row["bound_shape"]))
-                   for row in receipt["normalized"]["weight_layouts"]]
+        layouts = [WeightLayout.from_record(row) for row in receipt["normalized"]["weight_layouts"]]
         module = reference.parse(interface.read_text(), dialects=bundle.dialects)
         live[index] = reference.evaluate(module, bind_layouts(layouts, data.arguments))
         sections.append({"index": index, "interface_sha256": sha256,

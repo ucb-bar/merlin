@@ -101,13 +101,25 @@ def test_static_padding_offsets_sizes_and_destination_follow_axes():
     assert op.operands[1].type.get_shape() == (1, 4, 5, 4)
 
 
-def test_index_observing_region_keeps_explicit_boundary_transpose():
+def test_transposes_around_an_index_observing_region_stay_where_they_were():
     source = BASE.replace("    %sum = arith.addf", "    %idx = linalg.index 1 : index\n    %sum = arith.addf")
     m = parse(source)
+    before = str(m)
     report = rewrite_module(m)
-    assert result_op(m).name == "linalg.transpose"
-    assert report.scalar_regions == 0
-    assert report.boundary_transposes == 2
+    # Neither transpose can cross the region, so carrying one would only move it: both rewrites are undone.
+    assert str(m) == before and result_op(m).name == "linalg.transpose"
+    assert report.requested == 2 and report.kept == 0 and report.boundary_transposes == 0
+
+
+def test_a_carry_that_would_copy_an_operation_with_another_reader_is_undone():
+    # The function also returns %a, so carrying the last transpose through %a would run its arithmetic twice.
+    source = BASE.replace(") -> tensor<1x2x3x4xf32> {", ") -> (tensor<1x2x3x4xf32>, tensor<1x4x2x3xf32>) {")
+    source = source.replace("func.return %r : tensor<1x2x3x4xf32>",
+                            "func.return %r, %a : tensor<1x2x3x4xf32>, tensor<1x4x2x3xf32>")
+    m = parse(source)
+    before = str(m)
+    report = rewrite_module(m)
+    assert str(m) == before and report.kept == 0
 
 
 def test_coordinate_and_work_checks_share_producers_without_stale_metadata():

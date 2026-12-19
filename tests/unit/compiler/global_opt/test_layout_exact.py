@@ -1,4 +1,4 @@
-"""Layout passes leave every value unchanged and every contraction recognizable."""
+"""Layout passes leave every value unchanged, every contraction recognizable, and add no permutation."""
 
 from __future__ import annotations
 
@@ -17,6 +17,12 @@ from merlin.verification import reference
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "frontend"
 
 
+def _permutations(module):
+    """How many operations only reorder a tensor, and the bytes they write."""
+    found = [op for op in module.walk() if propagation._permutation(op) is not None]
+    return len(found), sum(map(propagation._bytes_moved, found))
+
+
 def _propagate(module, pointwise_only):
     return propagation.rewrite_module(module, pointwise_only=pointwise_only).requested
 
@@ -32,6 +38,8 @@ def test_layout_rewrites_are_exact(name, pointwise_only):
         assert _propagate(module, pointwise_only) > 0
         module.verify()
         assert live_contractions(ir.entry_function(module)) == live_contractions(ir.entry_function(normalized.module))
+        # A rewrite is kept only where a permutation disappears, so neither their number nor their bytes grow.
+        assert all(after <= before for after, before in zip(_permutations(module), _permutations(normalized.module)))
         before = reference.evaluate(reference.parse(normalized.text), arguments)
         after = reference.evaluate(reference.parse(ir.print_generic(module)), arguments)
         assert all(np.array_equal(a, b) for a, b in zip(before, after, strict=True))

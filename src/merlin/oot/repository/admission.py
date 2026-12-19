@@ -61,22 +61,32 @@ def _original_sites(operation):
 
 
 def _normalized_origins(bundle, program, candidate, lowering):
-    """Replay normalization with provenance, and prove it matches the catalog's SSA."""
+    """Replay normalization and the lowering's transforms with provenance; prove the result is the catalog's SSA."""
     from merlin.compiler.frontend import open_bundle
     from merlin.compiler.frontend.prepare import prepare_program
     from merlin.compiler.normalize import normalize
     from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
     from merlin.compiler.normalize.cse import eliminate_common
+    from merlin.compiler.normalize.weights import STORED, bind_weight_layouts
+    from merlin.compiler.pipeline import TRANSFORMS
 
-    if lowering.get("transforms"):
-        raise ValueError(f"{program}: catalog origin tracing requires the default normalization pipeline")
     admitted = open_bundle(bundle)
     prepared = prepare_program(admitted.program(program), admitted.format)
     traced = normalize(prepared, trace_origins=True)
+    arguments = prepared.program.arguments if prepared.program is not None else ()
+    kinds = {a.index: a.kind for a in arguments}
+    # The pipeline's transform and cleanup phases, on the traced module. A recreated operation keeps
+    # its attributes, so its origins follow it; the equivalence check below catches any difference.
+    applied = [row for row in lowering.get("transforms", ()) if row["status"] == "applied"]
+    for row in applied:
+        TRANSFORMS[row["pass"]].apply(traced.module, **row["options"],
+                                      stored_arguments=frozenset(i for i, kind in kinds.items() if kind in STORED))
     function = ir.entry_function(traced.module)
     canonicalize(function)
     eliminate_common(function, trace_origins=True)
     eliminate_dead(function)
+    if applied:
+        bind_weight_layouts(function, kinds, {a.index: a.name for a in arguments})
     origins = {position: _original_sites(op) for position, op in enumerate(function.body.block.ops)}
     baseline = candidate.clone()
     for module in (traced.module, baseline):

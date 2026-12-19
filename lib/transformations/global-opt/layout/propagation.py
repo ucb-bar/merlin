@@ -1,11 +1,18 @@
 # Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/host/propagation.py
-"""Carry demanded tensor permutations through exact scalar operations.
+"""Carry demanded tensor permutations through exact scalar operations, where one disappears.
 
 Transpose cancellation is proved from permutations and affine maps, without
 changing scalar arithmetic. Static slices and padding follow the same axis
 permutation. Unknown operations retain an explicit transpose at their boundary,
 and so do recognized contractions, whose indexing maps never change (see
 ``merlin.compiler.normalize.fusion.contraction``).
+
+A transpose is carried only when that removes a permutation: it cancels against
+another one, merges with it, becomes a view, or ends on a stored weight, where
+the weight binder applies it once at load. A carry that would only move the
+transpose, or copy an operation that still has another reader, is undone, and
+the transpose stays where it was. So the pass never adds a permutation, a byte
+moved by one, or an operation's work, on any target.
 The pass is opt-in; catalog binding must happen after this rewrite.
 Optional reduction channel blocking is an explicit scheduling choice, disabled
 by default. It changes only independent-channel interleaving, never reduction
@@ -57,6 +64,7 @@ class LayoutReport:
     blocked_reductions: int = 0
     boundary_transposes: int = 0
     added_operations: int = 0
+    kept: int = 0
 
     def to_dict(self):
         return asdict(self)
@@ -168,6 +176,15 @@ def _input_layout(value, block):
     return candidates[0] if candidates and all(x == candidates[0] for x in candidates) else None
 
 
+#: The operations the weight binder replays on a stored tensor at load.
+LAYOUT_STEPS = ("linalg.transpose", "tensor.collapse_shape", "tensor.expand_shape")
+
+
+def _bytes_moved(op):
+    ty = op.results[0].type
+    return prod(ty.get_shape()) * getattr(ty.get_element_type(), "size", 1)
+
+
 def rewrite_module(
     module,
     *,
@@ -175,7 +192,14 @@ def rewrite_module(
     pointwise_only: bool = False,
     maximum_added_operations: int = 8192,
     selected_transposes=None,
+    stored_arguments=frozenset(),
 ) -> LayoutReport:
+    """Carry each transpose toward its source and keep the rewrite only where a permutation disappears.
+
+    ``stored_arguments`` are the indices of the function arguments that hold stored weights. A
+    permutation left on one of them, with no other reader, counts as removed: the caller binds it
+    at load (``merlin.compiler.normalize.weights.bind_weight_layouts``).
+    """
 
     if type(reduction_channel_block) is not int or reduction_channel_block < 0:
         raise ValueError("reduction_channel_block must be a nonnegative integer")
@@ -190,6 +214,12 @@ def rewrite_module(
     cache = {}
     segments = {}
     added = 0
+    # The rewrite being tried: its operations, the originals it recreated, and its boundary transposes.
+    fresh, recreated, boundaries = [], [], []
+    stored = set()
+    if stored_arguments:
+        (entry,) = (op for op in module.ops if op.name == "func.func" and op.body.blocks)
+        stored = {value for index, value in enumerate(entry.body.block.args) if index in stored_arguments}
     if pointwise_only:
         for region in (region for op in module.walk() for region in op.regions):
             for block in region.blocks:
@@ -211,6 +241,7 @@ def rewrite_module(
             raise LayoutBudgetExceeded("layout propagation exceeds its added-operation budget")
         report.added_operations = added
         anchor.parent.insert_op_before(op, anchor)
+        fresh.append(op)
         if pointwise_only:
             segments[op] = segments[anchor]
         return op.results[0]
@@ -267,6 +298,8 @@ def rewrite_module(
                 ),
                 anchor,
             )
+            if op.name == "tensor.splat":  # a fill writes its tensor; an empty buffer writes nothing
+                recreated.append(op)
         elif same_block and per_tensor_quantization(op):
             result = add(
                 type(op).create(
@@ -277,6 +310,7 @@ def rewrite_module(
                 ),
                 anchor,
             )
+            recreated.append(op)
             report.scalar_regions += 1
         elif not pointwise_only and same_block and op.name in ("tensor.extract_slice", "tensor.insert_slice"):
             expected = 1 if op.name == "tensor.extract_slice" else 2
@@ -298,6 +332,7 @@ def rewrite_module(
                         ),
                         anchor,
                     )
+                    recreated.append(op)
                     report.static_slices += 1
         elif (
             same_block
@@ -364,23 +399,86 @@ def rewrite_module(
                     ),
                     anchor,
                 )
+                recreated.append(op)
                 report.scalar_regions += 1
         if result is None:
             empty = add(tensor.EmptyOp([], out_ty), anchor)
             result = add(TransposeOp(value, empty, DenseArrayBase.from_list(i64, permutation), out_ty), anchor)
+            boundaries.append(result.owner)
             report.boundary_transposes += 1
         cache[key] = result
         return result
 
-    originals = [
-        (op, _permutation(op) if eligible(op) else None)
-        for op in (module.walk() if selected_transposes is None else selected_transposes)
-    ]
-    for op, permutation in originals:
-        if (not eligible(op) or ANCHOR in op.attributes or permutation is None
-                or not op.results[0].uses or _static_type(op.results[0]) is None):
-            continue
-        report.requested += 1
+    def dying(request, result):
+        """The operations left without a reader once ``result`` replaces ``request``, readers first."""
+        dead, seen, pending = [request], {request}, [request]
+        while pending:
+            for operand in pending.pop().operands:
+                producer = operand.owner
+                if (isinstance(producer, Operation) and producer not in seen and result not in producer.results
+                        and all(use.operation in seen for value in producer.results for use in value.uses)):
+                    dead.append(producer)
+                    seen.add(producer)
+                    pending.append(producer)
+        return dead
+
+    def loaded(transpose, absent):
+        """Whether the weight binder moves ``transpose`` to load time, in the program without ``absent``.
+
+        It does when the transpose ends a path of layout steps from a stored argument and nothing
+        else reads a value on that path."""
+        reader, value = transpose, transpose.operands[0]
+        while all(use.operation is reader or use.operation in absent for use in value.uses):
+            if value in stored:
+                return True
+            reader = value.owner
+            if not isinstance(reader, Operation) or reader.name not in LAYOUT_STEPS:
+                return False
+            value = reader.operands[0]
+        return False
+
+    def attempt(request, build):
+        """Try one rewrite of ``request`` and keep it only if a permutation disappears at no cost.
+
+        A kept rewrite leaves strictly fewer permutations, moving no more bytes, and copies no work:
+        every operation it recreated in the new layout lost its last reader. A permutation the weight
+        binder applies at load does not count. Any other rewrite is undone, so the program is left
+        exactly as it was.
+        """
+        nonlocal added
+        for state in (cache, fresh, recreated, boundaries):
+            state.clear()
+        counters, budget = asdict(report), added
+        result = build()
+        if result is not None:
+            dead = dying(request, result)
+            gone = set(dead)
+            if all(op in gone for op in recreated):
+                left = [op for op in boundaries if not loaded(op, gone)]
+                added_here = set(fresh)
+                removed = [op for op in dead if _permutation(op) is not None and not loaded(op, added_here)]
+                if len(left) < len(removed) and sum(map(_bytes_moved, left)) <= sum(map(_bytes_moved, removed)):
+                    request.results[0].replace_all_uses_with(result)
+                    for op in dead:
+                        op.parent.erase_op(op)
+                    report.kept += 1
+                    return True
+        for op in reversed(fresh):
+            op.parent.erase_op(op)
+        for name, count in counters.items():
+            setattr(report, name, count)
+        added = budget
+        return False
+
+    def requests():
+        for op in list(module.walk() if selected_transposes is None else selected_transposes):
+            if op.parent is None or not eligible(op) or ANCHOR in op.attributes:
+                continue  # erased by an earlier rewrite, or not this pass's to move
+            permutation = _permutation(op)
+            if permutation is not None and op.results[0].uses and _static_type(op.results[0]) is not None:
+                yield op, permutation
+
+    def carry(op, permutation):
         result = demand(op.operands[0], permutation, op)
         if pointwise_only:
             # Cancellation may expose an alias rather than a fresh snapshot.
@@ -401,14 +499,17 @@ def rewrite_module(
                 use.operation.parent is not op.parent or segments.get(use.operation) != segments[op]
                 for use in op.results[0].uses
             ):
-                continue
-        op.results[0].replace_all_uses_with(result)
-        for key, cached in list(cache.items()):
-            if cached is op.results[0]:
-                cache[key] = result
-            if key[1] is op.results[0]:
-                cache.setdefault((key[0], result, key[2], key[3]), cache.pop(key))
-        op.parent.erase_op(op)
+                return None
+        return result
+
+    # A kept rewrite can make another one possible, so repeat until none is kept.
+    first, progress = True, True
+    while progress:
+        progress = False
+        for op, permutation in requests():
+            report.requested += first
+            progress |= attempt(op, lambda: carry(op, permutation))
+        first = False
     if pointwise_only:
         # Remove only known, unused tensor computations. Scalar region order and
         # opaque operations remain intact; the independent checker sees the result.
@@ -428,9 +529,9 @@ def rewrite_module(
     # Consume a preferred input layout at a reduction boundary. Only move
     # parallel axes across reduction axes; preserve both subsequences exactly.
     # In particular floating-point reductions retain their original scalar order.
-    cache.clear()  # Earlier demands may have been inserted after this reduction.
     for op in list(module.walk()):
-        if op.name != "linalg.reduce" or len(op.operands) != 2 or len(op.results) != 1 or len(op.regions) != 1:
+        if (op.parent is None or op.name != "linalg.reduce" or len(op.operands) != 2 or len(op.results) != 1
+                or len(op.regions) != 1):
             continue
         source, init = op.operands
         ty = _static_type(source)
@@ -455,71 +556,72 @@ def rewrite_module(
             for x in region.walk()
         ):
             continue
-        transformed = demand(source, permutation, op)
-        # Explicit parallel-then-reduction loop order keeps one accumulator
-        # hot while retaining the original reduction-axis lexicographic order.
-        # A named reduce over interleaved physical axes otherwise streams every
-        # accumulator through memory on each reduction iteration.
-        loop_axes = (*parallel, *reduced)
-        input_map = AffineMap(rank, 0, tuple(AffineExpr.dimension(loop_axes.index(i)) for i in permutation))
-        output_map = AffineMap(rank, 0, tuple(AffineExpr.dimension(i) for i in range(len(parallel))))
-        block = reduction_channel_block
-        if block and parallel and permutation[-1] == parallel[-1] and ty.get_shape()[parallel[-1]] % block == 0:
+        def consume():
+            transformed = demand(source, permutation, op)
+            # Explicit parallel-then-reduction loop order keeps one accumulator
+            # hot while retaining the original reduction-axis lexicographic order.
+            # A named reduce over interleaved physical axes otherwise streams every
+            # accumulator through memory on each reduction iteration.
+            loop_axes = (*parallel, *reduced)
+            input_map = AffineMap(rank, 0, tuple(AffineExpr.dimension(loop_axes.index(i)) for i in permutation))
+            output_map = AffineMap(rank, 0, tuple(AffineExpr.dimension(i) for i in range(len(parallel))))
+            block = reduction_channel_block
+            if block and parallel and permutation[-1] == parallel[-1] and ty.get_shape()[parallel[-1]] % block == 0:
 
-            def split_last(value):
-                old = value.type
-                shape = old.get_shape()
-                reassociation = ArrayAttr(
-                    [ArrayAttr([IntegerAttr(i, i64)]) for i in range(len(shape) - 1)]
-                    + [ArrayAttr([IntegerAttr(len(shape) - 1, i64), IntegerAttr(len(shape), i64)])]
+                def split_last(value):
+                    old = value.type
+                    shape = old.get_shape()
+                    reassociation = ArrayAttr(
+                        [ArrayAttr([IntegerAttr(i, i64)]) for i in range(len(shape) - 1)]
+                        + [ArrayAttr([IntegerAttr(len(shape) - 1, i64), IntegerAttr(len(shape), i64)])]
+                    )
+                    expanded = TensorType(old.get_element_type(), [*shape[:-1], shape[-1] // block, block])
+                    result = add(tensor.ExpandShapeOp(value, [], reassociation, expanded.get_shape(), expanded), op)
+                    return result, reassociation
+
+                split_source, _ = split_last(transformed)
+                split_init, output_reassociation = split_last(init)
+                input_dims = [AffineExpr.dimension(loop_axes.index(i)) for i in permutation[:-1]]
+                input_dims += [AffineExpr.dimension(len(parallel) - 1), AffineExpr.dimension(rank)]
+                output_dims = [AffineExpr.dimension(i) for i in range(len(parallel))] + [AffineExpr.dimension(rank)]
+                replacement = GenericOp(
+                    [split_source],
+                    [split_init],
+                    op.regions[0].clone(),
+                    [
+                        AffineMapAttr(AffineMap(rank + 1, 0, tuple(input_dims))),
+                        AffineMapAttr(AffineMap(rank + 1, 0, tuple(output_dims))),
+                    ],
+                    [IteratorTypeAttr.parallel()] * len(parallel)
+                    + [IteratorTypeAttr.reduction()] * len(reduced)
+                    + [IteratorTypeAttr.parallel()],
+                    [split_init.type],
                 )
-                expanded = TensorType(old.get_element_type(), [*shape[:-1], shape[-1] // block, block])
-                result = add(tensor.ExpandShapeOp(value, [], reassociation, expanded.get_shape(), expanded), op)
-                return result, reassociation
+                replacement.attributes.update(op.attributes)
+                expanded_result = add(replacement, op)
+                result = add(
+                    tensor.CollapseShapeOp.create(
+                        operands=[expanded_result],
+                        result_types=[op.results[0].type],
+                        properties={"reassociation": output_reassociation},
+                    ),
+                    op,
+                )
+                report.blocked_reductions += 1
+            else:
+                replacement = GenericOp(
+                    [transformed],
+                    [init],
+                    op.regions[0].clone(),
+                    [AffineMapAttr(input_map), AffineMapAttr(output_map)],
+                    [IteratorTypeAttr.parallel()] * len(parallel) + [IteratorTypeAttr.reduction()] * len(reduced),
+                    [op.results[0].type],
+                )
+                replacement.attributes.update(op.attributes)
+                result = add(replacement, op)
+            return result
 
-            split_source, _ = split_last(transformed)
-            split_init, output_reassociation = split_last(init)
-            input_dims = [AffineExpr.dimension(loop_axes.index(i)) for i in permutation[:-1]]
-            input_dims += [AffineExpr.dimension(len(parallel) - 1), AffineExpr.dimension(rank)]
-            output_dims = [AffineExpr.dimension(i) for i in range(len(parallel))] + [AffineExpr.dimension(rank)]
-            replacement = GenericOp(
-                [split_source],
-                [split_init],
-                op.regions[0].clone(),
-                [
-                    AffineMapAttr(AffineMap(rank + 1, 0, tuple(input_dims))),
-                    AffineMapAttr(AffineMap(rank + 1, 0, tuple(output_dims))),
-                ],
-                [IteratorTypeAttr.parallel()] * len(parallel)
-                + [IteratorTypeAttr.reduction()] * len(reduced)
-                + [IteratorTypeAttr.parallel()],
-                [split_init.type],
-            )
-            replacement.attributes.update(op.attributes)
-            expanded_result = add(replacement, op)
-            result = add(
-                tensor.CollapseShapeOp.create(
-                    operands=[expanded_result],
-                    result_types=[op.results[0].type],
-                    properties={"reassociation": output_reassociation},
-                ),
-                op,
-            )
-            report.blocked_reductions += 1
-        else:
-            replacement = GenericOp(
-                [transformed],
-                [init],
-                op.regions[0].clone(),
-                [AffineMapAttr(input_map), AffineMapAttr(output_map)],
-                [IteratorTypeAttr.parallel()] * len(parallel) + [IteratorTypeAttr.reduction()] * len(reduced),
-                [op.results[0].type],
-            )
-            replacement.attributes.update(op.attributes)
-            result = add(replacement, op)
-        op.results[0].replace_all_uses_with(result)
-        op.parent.erase_op(op)
-        report.ordered_reductions += 1
+        report.ordered_reductions += attempt(op, consume)
     module.verify()
     return report
 

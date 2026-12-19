@@ -46,14 +46,14 @@ A plan is data that an agent experiment or a person writes:
  "why": "free text, recorded"}
 ```
 
-- `transforms` lists passes in execution order. The one pass is `layout.propagate`; it accepts a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
+- `transforms` lists passes in execution order. The one pass is `layout.propagate`; it accepts a positive integer `maximum_added_operations`. It carries a transpose through pointwise operations, slices and reductions and keeps the rewrite only where a permutation disappears: it cancels against another one, merges with it, becomes a view, or ends on a stored weight and is bound at load. A transpose that would only move, or whose move would copy an operation another reader still needs, stays where it was. The transform is recorded as `unchanged` when it keeps nothing. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
 - A transform keeps every contraction recognizable. A permutation beside a contraction stays its own operation and is not folded into the contraction's indexing maps. Transforms do not see the target. A unit may read the operand permuted, a transpose or vector unit may run the permutation, or the host may run it, and discovery and placement choose among these from the design description. A folded permutation would hide the contraction from every unit. The rule rests on a cost heuristic: a permutation moves each element of one tensor once, which is less work than the M×N×K multiply-adds of the contraction it would cost. If a transform leaves fewer contractions than it found, Merlin declines it and records the reason. See `merlin.compiler.normalize.fusion.contraction`.
 - `placement.units`: the preference order among the given designs. An empty list keeps everything on the host.
 - `placement.prefer`: `largest` (the default) absorbs as many operations as a legal region allows; `smallest` takes the bare contraction.
 - `placement.shared_operands`: replaces two bare products that retain one operand with one dispatch.
 - `placement.sites`: per-site overrides, either `"host"` or `{unit, variant}`. A variant indexes that site's legal alternatives on that unit, as `placement.json` lists them.
 
-Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. Without a plan, no transforms run and every site takes its largest legal region on the first unit.
+Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. A plan that names no transforms runs `layout.propagate`, which cannot make a program worse; `"transforms": []` runs none. Without a plan, that default applies and every site takes its largest legal region on the first unit.
 
 ## `merlin_iface`
 
@@ -85,7 +85,7 @@ There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow
 | `merlin_iface.tile` | Bound tile calculation with a design and mapping contract, including its typed inputs and results |
 | `merlin_iface.yield(values...)` | The body's results |
 
-Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
+Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). A transform can leave a permutation on a stored weight that nothing else reads; after the transforms the pipeline binds it too, and records one layout per argument that continues the normalized one. A layout is a `permutation` of the stored tensor or, when its path also regroups axes, a list of `steps` (`transpose` permutations and row-major `reshape` shapes) applied in order; `merlin.compiler.normalize.weights.WeightLayout` reads and applies both. Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
 
 ## Outlining rules (materialize)
 
