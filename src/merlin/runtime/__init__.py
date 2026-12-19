@@ -2,4 +2,9 @@
 
 from .graph import LinkedGraph, assemble_regions, link_calls, link_regions
 
-__all__ = ["LinkedGraph", "assemble_regions", "link_calls", "link_regions"]
+from .ownership import AsyncQueue, AsyncRegion, BufferRange, DeviceDependency, QueueQualification, Submission
+
+__all__ = [
+    "AsyncQueue", "AsyncRegion", "BufferRange", "DeviceDependency", "LinkedGraph", "QueueQualification", "Submission",
+    "assemble_regions", "link_calls", "link_regions",
+]

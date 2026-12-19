@@ -155,6 +155,32 @@ Atlas uses this interface for the mixed regions of each phase, and for the prefi
 
 `image_binder` reads `runtime/device-image.json` from the OOT repository. Its `adapter` is a repo-relative Python file defining `bind_image(image, signature, *, design, **options)`. The adapter checks the typed signature against the generated buffer layout and returns a synchronous call accepting live argument bytes and a runtime context. `link_image_calls` uses the graph runtime to bind those calls, pass their actual results to consumers, and return the final outputs. This entry point supports straight-line MLIR containing device calls. Use the existing mixed-region API when the graph also contains host operations.
 
+A platform integration can explicitly pass a qualified `AsyncQueue` to
+`image_binder`. An adapter that implements `bind_image_async` can return an
+`AsyncRegion` for a supported image. The default binding remains synchronous.
+Queue depth limits independent submissions. With device forwarding enabled,
+the platform qualifies whole-dispatch device visibility and stable host results.
+The adapter reserves every output before issue. Merlin checks the reservations
+against outstanding device readers and host values using half-open physical
+ranges supplied by the adapter. Device consumers receive the buffer handle and
+its producer event. All ports share the dispatch event. Each buffer keeps its
+own lifetime through its last queued reader. Merlin drains at a host boundary
+and waits for host-visible values at the graph return.
+An adapter can supply `wait_selected(event, ports, context)` to skip copying
+results whose graph values have no remaining host use. It still completes all
+effects of the submission, including when the requested port list is empty.
+If a launch or wait fails, the queue retains outstanding buffers until its
+platform callback establishes quiescence. The caller can invoke `queue.recover()`
+to retry that confirmation.
+
+The queue qualification is supplied by the execution platform. It records
+the platform identity, the qualification evidence digest and which adapter
+features the graph may use. Atlas's Arc and Penguin adapters currently provide
+synchronous completion. Its bare-metal C runtime separately exposes start,
+poll and wait, with a single active launch per host and a host visibility check
+before giving up buffer ownership. Python image binding continues to use
+synchronous completion on those platforms.
+
 The Atlas example compares the binary's register geometry, formats and buffer sizes with its selected spec and native encoder. The OOT adapter runs the binary through CIRCT Arc and reads back BF16 tensors. The notebook swaps two live inputs and checks that the outputs swap. [Atlas binary execution](../examples/tutorials/02b-dispatch-and-native-validation.ipynb#link-the-binary-to-a-typed-mlir-call)
 
 The [host/device assembly notebook](../examples/tutorials/08-host-device-ensamble.ipynb) emits

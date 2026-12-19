@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,7 +9,9 @@ from tests.assertions import raises
 from merlin.common.digest import sha256_bytes
 from merlin.contracts import load_design
 from merlin.contracts.machine import isa_digest
-from merlin.runtime.device_image import emit_image_call, link_image_calls, load_image
+from merlin.runtime import AsyncQueue, AsyncRegion, QueueQualification, Submission
+from merlin.runtime import device_image
+from merlin.runtime.device_image import emit_image_call, image_binder, link_image_calls, load_image
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -107,3 +110,40 @@ def test_rejects_an_image_path_that_disagrees_with_the_receipt(compiled, tmp_pat
     linked.write_text(linked.read_text().replace("compiled/program.bin", "other.bin"))
     with raises(ValueError, contains="differs from the path in the compile receipt"):
         link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a different image path"))
+
+
+def test_image_binder_requires_explicit_async_and_falls_back_for_unsupported_images(compiled, tmp_path, monkeypatch):
+    design, interface, receipt = compiled
+    linked = tmp_path / "linked.mlir"
+    emit_image_call(interface, receipt, linked, design=design)
+    trace = []
+    queue = AsyncQueue(QueueQualification("fixture", "a" * 64, 1),
+                       wait=lambda event, _: (event,), release=lambda *_: None, abort=lambda _: True)
+
+    def sync(image, signature, **_):
+        trace.append(("bind-sync", str(signature)))
+        return lambda args, _: (args[0] + image.code[:1],)
+
+    def async_bind(image, signature, *, queue, enabled, **_):
+        trace.append(("bind-async", str(signature)))
+        if enabled:
+            return AsyncRegion(queue, lambda args, _: Submission(args[0] + image.code[:1]))
+
+    adapter = SimpleNamespace(bind_image=sync)
+    monkeypatch.setattr(device_image, "image_adapter", lambda *_: adapter)
+    bind = image_binder("unused", design=design, async_queue=queue)
+    assert link_image_calls(linked, design=design, bind=bind)([b"input"]) == (b"input\x01",)
+
+    adapter.bind_image_async = async_bind
+    for opted_in, enabled in ((False, False), (True, False), (True, True)):
+        trace.clear()
+        bind = image_binder("unused", design=design, async_queue=queue if opted_in else None, enabled=enabled)
+        assert link_image_calls(linked, design=design, bind=bind)([b"input"]) == (b"input\x01",)
+        expected = (["bind-async"] if opted_in else []) + ([] if enabled else ["bind-sync"])
+        assert [kind for kind, _ in trace] == expected
+
+    other = AsyncQueue(queue.qualification, wait=queue.wait, release=queue.release, abort=queue.abort)
+    adapter.bind_image_async = lambda *_args, **_opts: AsyncRegion(other, lambda *_: None)
+    bind = image_binder("unused", design=design, async_queue=queue)
+    with raises(ValueError, contains="different queue"):
+        link_image_calls(linked, design=design, bind=bind)

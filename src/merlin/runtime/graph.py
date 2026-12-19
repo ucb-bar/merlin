@@ -9,6 +9,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import groupby
 
+from .ownership import AsyncRegion
+
 
 def _check_edges(rows, returns, inputs, read_key, write_key):
     """Verify SSA before invoking a binder or running a region with device effects."""
@@ -66,7 +68,7 @@ def assemble_regions(commands, returns, *, inputs=None):
 
 @dataclass(frozen=True)
 class _Step:
-    invoke: Callable[[list, object], Iterable]
+    invoke: Callable[[list, object], Iterable] | AsyncRegion
     target: str
     inputs: tuple
     outputs: tuple
@@ -88,11 +90,19 @@ class LinkedGraph:
             release = tuple(slot for slot in dict.fromkeys(args + results) if last[slot] == i and slot not in keep)
             steps.append(_Step(bind(row), row["target"], args, results, release))
         self.steps = tuple(steps)
+        queues = {step.invoke.queue for step in steps if isinstance(step.invoke, AsyncRegion)}
+        if len(queues) > 1:
+            raise ValueError("an asynchronous graph requires one shared qualified queue")
+        if any(isinstance(step.invoke, AsyncRegion) and step.target != "device" for step in steps):
+            raise ValueError("only device regions can issue asynchronously")
+        self._queue = next(iter(queues), None)
 
     def run(self, frame, runtime):
         """Invoke each bound region in order. Region results must be ready for their next reader."""
         if missing := self._required.difference(frame):
             raise ValueError(f"missing graph inputs {sorted(missing)}")
+        if self._queue is not None:
+            return self._queue.run(self.steps, frame, runtime)
         for step in self.steps:
             values = step.invoke([frame[key] for key in step.inputs], runtime)
             # Check arity before installing any part of the result in the live frame.
@@ -103,7 +113,11 @@ class LinkedGraph:
 
 
 def link_regions(regions, returns, bind, *, inputs=None):
-    """Bind each region once and validate its external edges against the complete program."""
+    """Bind each region once and validate its external edges against the complete program.
+
+    Device binders may explicitly return an AsyncRegion on a qualified shared queue.
+    Ordinary region callables remain synchronous.
+    """
     return LinkedGraph(regions, returns, bind, inputs)
 
 

@@ -15,6 +15,7 @@ from merlin.compiler.interface import verify
 from merlin.contracts.machine import isa_digest
 
 from .graph import link_regions
+from .ownership import AsyncQueue, AsyncRegion
 
 
 IMAGE = "merlin_runtime.device_image"
@@ -88,14 +89,24 @@ def image_adapter(repository, design):
     return module
 
 
-def image_binder(repository, *, design, **options):
-    """Bind the selected OOT's device images to a configured execution platform."""
+def image_binder(repository, *, design, async_queue=None, **options):
+    """Bind device images, using a qualified queue only when the adapter supports it."""
+    if async_queue is not None and not isinstance(async_queue, AsyncQueue):
+        raise ValueError("image async opt-in requires a qualified queue")
     module = image_adapter(repository, design)
     binder = getattr(module, "bind_image", None)
     if not callable(binder):
         raise ValueError(f"{module.__file__} must define bind_image")
 
+    bind_async = getattr(module, "bind_image_async", None)
+
     def bind(image, signature):
+        if async_queue is not None and callable(bind_async):
+            binding = bind_async(image, signature, design=design, queue=async_queue, **options)
+            if binding is not None:
+                if not isinstance(binding, AsyncRegion) or binding.queue is not async_queue:
+                    raise ValueError("image async adapter returned a binding for a different queue")
+                return binding
         return binder(image, signature, design=design, **options)
 
     return bind
@@ -140,9 +151,10 @@ def emit_image_call(interface, receipt, destination, *, design):
 
 
 def link_image_calls(source, *, design, bind):
-    """Bind image declarations in a straight-line MLIR function to synchronous backend calls.
+    """Bind image declarations in a straight-line MLIR function.
 
-    ``bind(image, signature)`` validates the OOT ABI and returns ``invoke(values, context)``.
+    The adapter validates each image's ABI and returns a synchronous callable
+    or an asynchronous binding on the qualified graph queue.
     """
     source = Path(source).resolve()
     module = ir.parse(source.read_text())
