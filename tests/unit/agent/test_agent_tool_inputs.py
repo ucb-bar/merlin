@@ -187,6 +187,42 @@ def test_qualified_schedule_completion_requires_evaluator_bindings(tmp_path):
     assert error and "supplied by the run" in text
 
 
+def test_schedule_broker_applies_a_native_transform_sequence(tmp_path):
+    from merlin.common.digest import sha256_file
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.runtime.artifact import llvm_tool
+
+    try:
+        llvm_tool("mlir-opt")
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    broker = _broker(tmp_path, "schedule")
+    source = broker.workspace / "source.mlir"
+    sequence = broker.workspace / "schedule.mlir"
+    source.write_text("""func.func @fold(%a: index) -> index {
+      %c0 = arith.constant 0 : index
+      %r = arith.addi %a, %c0 : index
+      return %r : index
+    }""")
+    sequence.write_text("""module attributes {transform.with_named_sequence} {
+      transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+        transform.apply_patterns to %root { transform.apply_patterns.canonicalization } : !transform.any_op
+        transform.yield
+      }
+    }""")
+    text, error = broker.call("schedule_transform", {"source": source.name, "sequence": sequence.name, "out": "out"})
+    assert not error, text
+    report = json.loads(text)
+    rewritten = broker.workspace / "out" / report["payload"]
+    assert "arith.addi" not in rewritten.read_text()
+    assert report["sequence_sha256"] == sha256_file(sequence)
+    assert report["output_sha256"] == sha256_file(rewritten)
+    sequence.write_text("module {}")
+    text, error = broker.call("schedule_transform", {"source": source.name, "sequence": sequence.name, "out": "refused"})
+    assert error and "__transform_main" in text
+    assert not (broker.workspace / "refused").exists()
+
+
 def test_circt_show_lists_bound_facts_through_the_broker_and_hides_where_they_are(tmp_path, facts):
     broker = _broker(tmp_path, "circt", bindings={"circt": {"facts": facts}}, deny=[facts])
     text, error = broker.call("circt_show", {"kind": "storage"})

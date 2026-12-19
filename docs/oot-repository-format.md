@@ -37,7 +37,11 @@ The Gemmini study sets `oot.author_lowering` to generate these same empty conver
 | `runtime/` | Optional host toolchain profile or device image adapter |
 | `tests/` | Dialect, conversion, and functional verification |
 
-Merlin applies the shared plan before invoking a `merlin.placed` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`; xDSL entries also name a Python module exposing `run(text)`. The driver records actual pass execution and the resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
+Merlin applies the shared plan before invoking a `merlin.placed` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`. In the generated xDSL driver, an entry can name a Python `module` exposing `run(text)` or a `transform` file in `dialect/transforms/passes/`. A Transform file defines `@__transform_main` and the driver applies it with stock `mlir-opt` to the preceding stage's payload. Write target operations in generic form when a stage also contains them. Use upstream Transform for rewrites on registered dialects such as Linalg, Tensor and SCF. Use the target passes and Merlin's command checks for physical effects and completion. The driver records pass order and resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
+
+```json
+{"name": "tile-pointwise", "after": "tile", "transform": "tile_pointwise.mlir"}
+```
 
 The checked compilation writes `pass-provenance.json` beside `compile.json`.
 `global` records unchanged library implementations selected by the shared pipeline,
@@ -45,6 +49,12 @@ their options, before and after MLIR digests, and whether each pass applied or d
 `merlin oot compile` joins a sibling `lowering.json` when its interface digest
 matches the compiled input. `target_reported` lists declared passes that the
 driver reported in order, with the relative entry-point path and digest for xDSL.
+Transform sequences carry `implementation: mlir_transform`.
+Use `merlin schedule transform PAYLOAD --sequence PASS --out DIR` to try a
+sequence on an actual stage before adding it to the target pipeline. The
+trial publishes the rewritten payload and a receipt with input, sequence,
+tool and output digests. The scheduling broker exposes this as
+`schedule_transform`.
 Native sessions retain this link when they rename a phase entry for the host
 ABI. The receipt includes both the placed and native input digests.
 

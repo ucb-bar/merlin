@@ -34,6 +34,12 @@ def register(commands):
     dma.add_argument("--host", action="store_true", help="emit the verified eager host fallback")
     dma.set_defaults(func=_dma)
 
+    transform = commands.add_parser("transform", help="Apply a named MLIR Transform sequence to a payload")
+    transform.add_argument("source", type=Path)
+    transform.add_argument("--sequence", required=True, type=Path)
+    transform.add_argument("--out", required=True, type=Path)
+    transform.set_defaults(func=_transform)
+
     placed = commands.add_parser("program", help="Inspect the ordered schedule of a placed MLIR program")
     placed.add_argument("source", type=Path)
     placed.add_argument("--schedule", type=Path)
@@ -202,6 +208,35 @@ def _dma(args):
     except (OSError, RuntimeError, ValueError, ParseError, VerifyException) as exc:
         raise SystemExit(f"schedule dma: {exc}") from None
     print(json.dumps({key: value for key, value in report.items() if key != "events"}, indent=2))
+
+
+def _transform(args):
+    from subprocess import TimeoutExpired
+
+    from merlin.common.digest import sha256_bytes, sha256_file, sha256_text, write_pretty_json
+    from merlin.compiler.schedule.transform import apply_sequence
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.runtime.artifact import llvm_tool
+
+    try:
+        if args.out.exists():
+            raise ValueError("Transform output directory must be new")
+        source = args.source.read_bytes()
+        sequence = sha256_file(args.sequence)
+        tool = llvm_tool("mlir-opt")
+        compiler = sha256_file(tool)
+        transformed = apply_sequence(source.decode("utf-8"), args.sequence, tool=tool)
+        if sha256_file(args.sequence) != sequence or sha256_file(tool) != compiler:
+            raise ValueError("Transform sequence or tool changed during application")
+        report = {"schema": "merlin.schedule.transform.v1", "input_sha256": sha256_bytes(source),
+                  "sequence_sha256": sequence, "mlir_opt_sha256": compiler,
+                  "output_sha256": sha256_text(transformed), "payload": "payload.mlir"}
+        args.out.mkdir(parents=True, exist_ok=False)
+        (args.out / report["payload"]).write_bytes(transformed.encode("utf-8"))
+        write_pretty_json(args.out / "transform.json", report)
+    except (OSError, ValueError, TimeoutExpired, ToolNotFound) as exc:
+        raise SystemExit(f"schedule transform: {exc}") from None
+    print(json.dumps(report, indent=2))
 
 
 def _rolling(args):

@@ -399,7 +399,8 @@ PASSES = """# Target dialect transformations
 Declare each pass in `pipeline.json` with `name` and `after`. The `after` value
 names the dialect level whose IR the pass consumes. For example, a `tile` pass
 runs after `input_to_tile` and before `tile_to_isa`. Passes at the same level run
-in list order. For xDSL, supply a `module` in `passes/` that exposes `run(text)`.
+in list order. For xDSL, supply a `module` in `passes/` that exposes `run(text)`,
+or a `transform` filename in `passes/` with an upstream MLIR named sequence.
 For C++, register the pass in the driver's optimizer. The compile receipt
 records the executed pass and conversion names in order.
 
@@ -607,8 +608,12 @@ def plan(root: Path) -> list:
     staged = "target_pipeline" in manifest
     pipeline = manifest["target_pipeline"] if staged else manifest["global_opt"]["pipeline"]
     namespace = "dialect.transforms.passes" if staged else "global_opt.passes"
-    passes = [("pass", f"{package}.{namespace}", entry | {"level": entry.get("after")})
-              for entry in json.loads((root / pipeline).read_text())["passes"]]
+    passes = []
+    for entry in json.loads((root / pipeline).read_text())["passes"]:
+        execution = {"level": entry.get("after")}
+        if "transform" in entry:
+            execution["sequence_path"] = (root / pipeline).parent / "passes" / entry["transform"]
+        passes.append(("pass", f"{package}.{namespace}", entry | execution))
     base = manifest.get("extends")
     steps = [] if staged else list(passes)
     for entry in manifest["conversions"]:
@@ -638,7 +643,12 @@ def main() -> int:
     passes, stages = [], []
     for index, (kind, package, entry) in enumerate(steps, start=1):
         if kind == "pass":
-            text = importlib.import_module(f"{package}.{entry['module']}").run(text)
+            if "sequence_path" in entry:
+                from merlin.compiler.schedule.transform import apply_sequence
+
+                text = apply_sequence(text, entry["sequence_path"])
+            else:
+                text = importlib.import_module(f"{package}.{entry['module']}").run(text)
             passes.append(entry["name"])
             level = entry["level"]
         else:
@@ -707,7 +717,7 @@ def _xdsl(target: str, manifest) -> dict[str, str]:
         "tools/compile.py": XDSL_DRIVER,
         "global-opt/__init__.py": '"""Global optimization above the dialect levels."""\n',
         "dialect/transforms/__init__.py": '"""Target dialect transformations."""\n',
-        "dialect/transforms/passes/__init__.py": '"""Target passes; each module exposes run(text)."""\n',
+        "dialect/transforms/passes/__init__.py": '"""Target passes: Python run(text) or named MLIR Transform sequences."""\n',
         "dialect/__init__.py": '"""Dialect levels, from the input side down to the machine."""\n',
         "conversion/__init__.py": '"""One module per step of the conversion chain."""\n',
         "pyproject.toml": _pyproject(target, manifest),

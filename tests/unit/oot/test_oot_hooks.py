@@ -190,6 +190,12 @@ def test_a_scaffold_has_every_hook_and_they_are_valid(tmp_path, flavor, source):
         {"name": "convert-input-to-gemmini-tile", "module": "x", "after": "tile"}), "pipeline", "reuse conversion"),
     ("dialect/transforms/pipeline.json", lambda p: p["passes"].append(
         {"name": "fold", "module": "fold", "after": "input"}), "pipeline", "target dialect level"),
+    ("dialect/transforms/pipeline.json", lambda p: p["passes"].append(
+        {"name": "tile", "module": "tile", "transform": "tile.mlir", "after": "tile"}), "pipeline", "an entry is"),
+    ("dialect/transforms/pipeline.json", lambda p: p["passes"].append(
+        {"name": "tile", "transform": "../tile.mlir", "after": "tile"}), "pipeline", "one .mlir file"),
+    ("dialect/transforms/pipeline.json", lambda p: p["passes"].append(
+        {"name": "tile", "transform": "absent.mlir", "after": "tile"}), "pipeline", "missing local Transform"),
     ("global-opt/heuristics/knobs.json", lambda k: k["knobs"].append(
         {"name": "tile", "type": "int", "default": 99, "max": 64, "facts": ["mesh rows"]}), "knobs",
      "outside its domain"),
@@ -308,6 +314,70 @@ def test_the_record_reports_passes_after_their_dialects_and_the_knobs_handed_ove
     # The scaffold driver reads {context}, runs the passes and reports the knobs: the probe passes.
     result = probe.probe(repo, count=4, seed=3)
     assert result.passed, result.to_dict()
+
+
+def test_oot_pipeline_runs_named_transform_on_native_payload(tmp_path):
+    from merlin.common.digest import sha256_file
+    from merlin.compiler.frontend import ir
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.runtime.artifact import llvm_tool
+
+    try:
+        llvm_tool("mlir-opt")
+    except ToolNotFound as exc:
+        pytest.skip(str(exc))
+    repo = _iface_compiler(tmp_path / "oot with spaces")
+    path = repo / "conversion/input_to_tile/__init__.py"
+    path.write_text(r"""
+def convert(text):
+    assert "func.func" in text
+    return '''
+    module {
+    "gemmini_tile.op"() {shape = "12x16xi8,16x12xi8,12x12xi32"} : () -> ()
+    func.func @copy(%in: tensor<12xi32>, %out: tensor<12xi32>)
+        -> tensor<12xi32> {
+      %r = linalg.generic {
+        indexing_maps = [affine_map<(i) -> (i)>, affine_map<(i) -> (i)>],
+        iterator_types = ["parallel"]
+      } ins(%in : tensor<12xi32>) outs(%out : tensor<12xi32>) {
+      ^bb0(%x: i32, %unused: i32):
+        linalg.yield %x : i32
+      } -> tensor<12xi32>
+      return %r : tensor<12xi32>
+    }
+    }
+    '''
+""")
+    sequence = repo / "dialect/transforms/passes/tile_copy.mlir"
+    sequence.write_text("""
+module attributes {transform.with_named_sequence} {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %copy = transform.structured.match ops{["linalg.generic"]} in %root
+      : (!transform.any_op) -> !transform.any_op
+    %tiled, %loop = transform.structured.tile_using_for %copy tile_sizes [5]
+      : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    transform.yield
+  }
+}
+""")
+    _edit(repo / "dialect/transforms/pipeline.json", lambda p: p.update(passes=[
+        {"name": "tile-copy", "transform": sequence.name, "after": "tile"},
+    ]))
+    assert layout.check(repo).ok
+    source = tmp_path / "placed.mlir"
+    source.write_text(forms.program("dispatch", 12, 16, 12, unit="gemmini"))
+    out = tmp_path / "compiled"
+    probe.compile(repo, source, out)
+    record = json.loads((out / "compile.json").read_text())
+    assert record["passes"][1] == "tile-copy"
+    tile = ir.parse_stage((out / record["stages"][0]["ir"]).read_text())
+    assert {"scf.for", "gemmini_tile.op", "linalg.generic"} <= {ir.op_name(op) for op in tile.walk()}
+    assert not any(ir.op_name(op).startswith("transform.") for op in tile.walk())
+    pass_record, = json.loads((out / hooks.PASS_PROVENANCE).read_text())["target_reported"]
+
+    assert pass_record["implementation"] == "mlir_transform"
+    assert pass_record["source"] == "dialect/transforms/passes/tile_copy.mlir"
+    assert pass_record["source_sha256"] == sha256_file(sequence)
 
 
 def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):

@@ -98,6 +98,7 @@ class Pass:
     source: str | None = None
     source_sha256: str | None = None
     derived_from: dict[str, str] | None = None
+    transform: str | None = None
 
 
 @dataclass(frozen=True)
@@ -175,13 +176,17 @@ def _pipeline(hooks: Hooks) -> None:
     stages = {dialect.level for dialect in hooks.manifest.dialects}
     if staged:
         allowed.add("after")
+        if xdsl:
+            allowed.add("transform")
     passes = []
     for i, entry in enumerate(raw.get("passes", [])):
         where = f"{hooks.manifest.pipeline} passes[{i}]"
-        required = {"name", "module"} if xdsl else {"name"}
+        required = {"name"}
         if staged:
             required.add("after")
-        if not isinstance(entry, dict) or set(entry) - allowed or not required <= set(entry):
+        if (not isinstance(entry, dict) or set(entry) - allowed or not required <= set(entry)
+                or xdsl and len(entry.keys() & {"module", "transform"}) != 1
+                or "transform" in entry and "derived_from" in entry):
             keys = "{" + ", ".join(sorted(allowed)) + "}"
             hooks.problems.append(("pipeline", f"{where}: an entry is {keys}"))
             continue
@@ -190,7 +195,23 @@ def _pipeline(hooks: Hooks) -> None:
             hooks.problems.append(("pipeline", f"{where}: after must name a target dialect level: {sorted(stages)}"))
             continue
         source = source_sha256 = derived_from = None
-        if xdsl:
+        transform = entry.get("transform")
+        if "transform" in entry:
+            from merlin.compiler.schedule.transform import is_sequence_file
+
+            directory = path.parent / "passes"
+            if not isinstance(transform, str) or not is_sequence_file(transform):
+                hooks.problems.append(("pipeline", f"{where}: transform must name one .mlir file in passes/"))
+                continue
+            location = directory / transform
+            resolved = location.resolve()
+            if (not location.is_file() or not resolved.is_relative_to(directory.resolve())
+                    or not resolved.is_relative_to(hooks.root.resolve())):
+                hooks.problems.append(("pipeline", f"{where}: missing local Transform sequence {transform}"))
+                continue
+            source = location.relative_to(hooks.root).as_posix()
+            source_sha256 = sha256_file(location)
+        elif xdsl:
             module = str(entry["module"])
             directory = path.parent / "passes" if staged else hooks.root / "global-opt/passes"
             location = directory / f"{module}.py"
@@ -212,7 +233,7 @@ def _pipeline(hooks: Hooks) -> None:
                                            "implementation with pass, module and sha256"))
                     derived_from = None
         passes.append(Pass(str(entry["name"]), entry.get("module"), str(entry.get("summary", "")), after,
-                           source, source_sha256, derived_from))
+                           source, source_sha256, derived_from, transform))
     names = [p.name for p in passes]
     if len(set(names)) != len(names):
         hooks.problems.append(("pipeline", f"{hooks.manifest.pipeline}: pass names must be unique"))
@@ -666,6 +687,8 @@ def pass_provenance(hooks: Hooks, record: dict[str, Any], composition: Any, inpu
                    "position": reported.index(entry.name), "origin": "repository"}
             if entry.source:
                 row.update(source=entry.source, source_sha256=entry.source_sha256)
+            if entry.transform is not None:
+                row["implementation"] = "mlir_transform"
             if entry.derived_from:
                 row["derived_from"] = entry.derived_from
                 row["origin"] = ("byte_identical" if entry.source_sha256 == entry.derived_from["sha256"]

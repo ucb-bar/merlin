@@ -32,6 +32,12 @@ TOOLS = (
                    Param("max_operations", "int", "limit bounded compile-time ownership checks"),
                    Param("host", "bool", "also emit the checked eager host fallback"),
                )),
+        Action("schedule_transform", "Apply a named upstream MLIR Transform sequence to a workspace payload.",
+               ("transform",), (
+                   Param("source", "path", "MLIR payload", positional=True, required=True),
+                   Param("sequence", "path", "MLIR file defining @__transform_main", required=True),
+                   Param("out", "out", "Directory for the rewritten payload and receipt", required=True),
+               )),
         Action("schedule_program", "Check a placed program's schedule and optionally inspect a dispatch group.",
                ("program",), (
                    Param("source", "path", "Placed MLIR with outlined dispatches", positional=True, required=True),
