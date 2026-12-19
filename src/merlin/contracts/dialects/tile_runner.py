@@ -9,7 +9,8 @@ from xdsl.dialects.builtin import Builtin
 from xdsl.dialects.func import Func
 from xdsl.interpreter import Interpreter
 from xdsl.interpreters.func import FuncFunctions
-from xdsl.parser import Parser
+
+from merlin.common.xdsl_parse import parse_module
 
 
 def run_program(directory, program, entry, arguments):
@@ -19,7 +20,7 @@ def run_program(directory, program, entry, arguments):
     ctx = Context()
     for dialect in (Builtin, Func, tile.Tile):
         ctx.load_dialect(dialect)
-    module = Parser(ctx, program.read_text()).parse_module()
+    module = parse_module(ctx, program.read_text())
     module.verify()
     interpreter = Interpreter(module)
     interpreter.register_implementations(FuncFunctions())

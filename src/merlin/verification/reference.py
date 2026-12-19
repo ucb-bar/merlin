@@ -1171,7 +1171,7 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
 
 
 def parse(text: str, *, dialects=()):
-    """Parse MLIR with this module's own upstream dialect context."""
+    """Parse with the evaluator's upstream context under the common xDSL lock."""
     from xdsl.context import Context
     from xdsl.dialects.arith import Arith
     from xdsl.dialects.builtin import Builtin
@@ -1181,12 +1181,13 @@ def parse(text: str, *, dialects=()):
     from xdsl.dialects.math import Math
     from xdsl.dialects.scf import Scf
     from xdsl.dialects.tensor import Tensor
-    from xdsl.parser import Parser
+
+    from merlin.common.xdsl_parse import parse_module
 
     context = Context(allow_unregistered=True)
     for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, *dialects):
         context.load_dialect(dialect)
-    return Parser(context, text).parse_module()
+    return parse_module(context, text)
 
 
 __all__ = ["QUANTIZE", "ReferenceError", "evaluate", "evaluate_op", "parse", "quantize_per_tensor", "storage_dtype"]

@@ -370,11 +370,10 @@ def _digest(module):
 def _normalized(module):
     # Ordinary parsing may move inherent loop annotations from attributes to
     # properties. Normalize both actual and independently regenerated modules.
-    from xdsl.parser import Parser
-
     from merlin.compiler.ir.llvm_context import make_llvm_context
+    from merlin.common.xdsl_parse import parse_module
 
-    return text(Parser(make_llvm_context(), text(module)).parse_module(), generic=True)
+    return text(parse_module(make_llvm_context(), text(module)), generic=True)
 
 
 @dataclass(frozen=True)

@@ -434,6 +434,7 @@ def test_run_limits_are_declared_per_option_checked_and_held_host_wide(tmp_path,
     assert a.limits == (2, 3) and b.limits == (None, 1)
     monkeypatch.setenv(cpu_pool.CPUS_ENV, "8")
     monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "cpu-pool"))
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     with a.hold(priority=cpu_pool.GRADE, label="fake-a p0"):
         found = cpu_pool.status()
         assert found["held_cpus"] == 3 and found["limits"] == {"t-fake-a": {"held": 1, "queued": 0}}
