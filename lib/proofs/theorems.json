@@ -12,5 +12,11 @@
     "Merlin.Lib.Configuration.Counterexample.rejects_across_barriers",
     "Merlin.Lib.Configuration.Counterexample.rejects_known_field",
     "Merlin.Lib.Configuration.Counterexample.rejects_keep_clobbered"
+  ],
+  "MerlinLib.KernelIR.Primitives": [
+    "Merlin.KernelIR.Primitives.hoist_config_misses_nested_setters",
+    "Merlin.KernelIR.Primitives.hoist_config_moves_past_earlier_uses",
+    "Merlin.KernelIR.Primitives.Counterexample.lifts",
+    "Merlin.KernelIR.Primitives.Counterexample.refuses_direct_clash"
   ]
 }

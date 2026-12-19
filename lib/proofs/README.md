@@ -1,6 +1,7 @@
 # lib/proofs
 
-Lean 4 proofs about the passes in `lib/transformations`. Paths mirror that tree. Toolchain:
+Lean 4 proofs about the passes in `lib/transformations` and the kernel IR they rewrite
+(`src/merlin/compiler/schedule/kernel_ir`, as `MerlinLib/KernelIR`). Paths mirror those trees. Toolchain:
 `leanprover/lean4:v4.37.1` (`lean-toolchain`); no Mathlib, no other dependencies.
 
 | Lean | Python |
@@ -8,6 +9,7 @@ Lean 4 proofs about the passes in `lib/transformations`. Paths mirror that tree.
 | `MerlinLib/KernelIR/Syntax.lean` | `kernel_ir/ir.py`: `Expr`, `Call`, `Stage`, `Loop`, `Kernel`, `TensorArg`, `evaluate`, `free_vars`, `check_structure`, `instances`, the `Kernel.text` failures |
 | `MerlinLib/KernelIR/Semantics.lean` | what a kernel does to a configuration state (new; Python has no executable semantics) |
 | `MerlinLib/KernelIR/Json.lean` | the JSON that `py/kernel_json.py` writes |
+| `MerlinLib/KernelIR/Primitives.lean` | `kernel_ir/primitives.py`: `hoist_config` and the path helpers it uses |
 | `MerlinLib/Target/Common/Loops/Configuration.lean` | `target/common/loops/configuration.py`: `ConfigurationEffects`, `_advance`, `_effects`, `eliminate_redundant_configuration`, `verify_configuration_rewrite`, `verify_configuration_state`; then the proofs |
 | `Main.lean` | `lake exe merlinlib-model <pass> <json-in>`: run the model on exported cases |
 
@@ -83,6 +85,22 @@ Three wrong variants are refuted with a concrete kernel, adapter and world:
 dropped when its field is known, whatever the value), `keep_clobbered_wrong` (clobbered fields
 stay known). `Counterexample.removes` shows the real pass removes a write and is accepted;
 `rejects_*` show the checker rejects each wrong variant's output.
+
+## hoist_config does not preserve behaviour
+
+Under the IR's own configuration vocabulary (`IR.effect`: a call that only `sets` integer
+configuration is a pure write, which is what `hoist_config` requires of the call it moves;
+other calls read their `assumes` and write their `sets`), two theorems refute it:
+
+- `hoist_config_misses_nested_setters`: the clash check looks only at calls directly in the
+  loop body. In `for i in 0..2: config_a sets s=1; mm needs s=1; for j in 0..1: config_b sets s=2`,
+  hoisting `config_a` makes the second `mm` run with `s=2`.
+- `hoist_config_moves_past_earlier_uses`: statements before the hoisted call saw the pre-loop
+  value on the first iteration. In `config_0 sets s=0; for i in 0..1: mm needs s=0; config_a sets s=1`,
+  hoisting `config_a` makes `mm` run with `s=1`.
+
+`check_config` accepts both inputs and rejects both outputs. The Python is unchanged.
+`Counterexample.lifts` and `refuses_direct_clash` check the model against the Python tests.
 
 ## Trusted
 
