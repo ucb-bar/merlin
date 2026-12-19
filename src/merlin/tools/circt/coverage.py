@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from merlin.compiler.schedule.kernel_ir.machine import Machine
     from merlin.contracts.hardware.facts import HardwareFacts
     from merlin.contracts.model import Design
-    from merlin.tools.cca.lifting import Target
+    from merlin.contracts.isa.command_binding import Target
     from merlin.tools.circt.facts import FactSet
 
 
@@ -27,7 +27,7 @@ def rtl_coverage(
 ) -> dict:
     """Inventory cross-checked values and physical observations that still need bindings."""
     if (target.spec or {}).get("sha256") != design.sha256:
-        raise ValueError("the CCA target must be bound to the selected spec")
+        raise ValueError("the target command catalog must be bound to the selected spec")
     memory_sources = {
         name: hardware.source(("facts", "memories", name, "bytes"))
         for name in design.software["memories"]

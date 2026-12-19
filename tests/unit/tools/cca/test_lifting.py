@@ -637,3 +637,28 @@ def test_exploration_reopens_comparison_after_an_unknown_register_write(setup):
     for row in runs["runs"][1:]:
         assert row["unresolved_branch"] == {"pc": 1, "visit": 2}
         assert not row["derived_branches"]
+
+
+@pytest.mark.parametrize("copy", [i_type(0, 8, 0, 7, 0x13), (8 << 20) | (7 << 7) | 0x33])
+def test_exploration_tracks_an_unknown_value_across_exact_register_copies(setup, copy):
+    tmp, facts, _, target = setup
+    words = tmp / "copied.hex"
+    program = [
+        i_type(0, 9, 0, 8, 0x03),  # x8 = unknown load
+        b_type(2, 0, 8, 4),        # blt x8, x0, next
+        copy,                     # mv x7, x8
+        i_type(1, 0, 0, 8, 0x13),  # x8 = 1, x7 still holds the original value
+        b_type(2, 7, 0, 5),        # bge x0, x7, next
+        b_type(2, 0, 7, 4),        # blt x7, x0, next
+        0x73,
+    ]
+    words.write_text("".join(f"{word:08x}\n" for word in program))
+    runs = api.explore(target=target, facts=facts, words=words, out=tmp / "copied", max_runs=5)
+    root, fallthrough, taken, *zero_paths = runs["runs"]
+    assert root["unresolved_branch"] == {"pc": 1, "visit": 1}
+    assert fallthrough["unresolved_branch"] == {"pc": 4, "visit": 1}
+    assert taken["derived_branches"] == [{"pc": pc, "visit": 1, "taken": True} for pc in (4, 5)]
+    assert len(zero_paths) == 2
+    for row in zero_paths:
+        assert row["derived_branches"] == [{"pc": 5, "visit": 1, "taken": False}]
+    assert all(row["reason"] == "ecall" for row in (taken, *zero_paths))

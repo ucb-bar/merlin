@@ -1,4 +1,4 @@
-"""Bounded symbolic comparison of unchanged scalar register values."""
+"""Bounded symbolic comparison of scalar values across exact register copies."""
 
 # Each relation is (signed order, unsigned order). Different orderings are
 # possible when the two values have different sign bits.
@@ -16,9 +16,9 @@ _TAKEN = {name: frozenset(pair for pair in _RELATIONS if predicate(*pair))
 
 
 class BranchConstraints:
-    """Refine predicates of a value pair with a fresh identity after each write.
+    """Refine predicates of a value pair across comparisons and exact copies.
 
-    Unrelated pairs and newly written values start independently. This may
+    Other writes and unrelated pairs start independently. This may
     leave infeasible paths, but never rules them out based on shared write
     provenance, arithmetic guesses, or results of unobserved device commands.
     """
@@ -29,7 +29,7 @@ class BranchConstraints:
     def split(self, state, branch):
         def value(reg):
             concrete = state.regs[reg]
-            return (0, concrete) if concrete is not None else (1, reg, state.reg_versions[reg])
+            return (0, concrete) if concrete is not None else (1, state.reg_identities[reg])
 
         left, right = value(branch.rs1), value(branch.rs2)
         key = tuple(sorted((left, right)))

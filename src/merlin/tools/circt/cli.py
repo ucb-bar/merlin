@@ -34,7 +34,8 @@ def register(commands) -> None:
     p = commands.add_parser("coverage", help="compare extracted RTL facts with the spec")
     p.add_argument("facts", type=Path, help="directory written by extract")
     p.add_argument("--design", type=Path, required=True)
-    p.add_argument("--cca-target", type=Path, required=True, help="CCA machine and command bindings")
+    p.add_argument("--commands", "--cca-target", type=Path, required=True,
+                   help="Target command binding for the ISA and RTL catalog")
     p.add_argument("--out", type=Path, required=True, help="JSON report path")
     p.set_defaults(func=_coverage)
 
@@ -76,12 +77,12 @@ def _coverage(args) -> int:
     from merlin.compiler.schedule import from_design
     from merlin.contracts import load_design
     from merlin.contracts.hardware.facts import derive
-    from merlin.tools.cca.lifting import load_target
+    from merlin.contracts.isa.command_binding import load_command_binding
     from merlin.tools.circt.coverage import rtl_coverage
 
     facts, _ = api.load(args.facts)
     design = load_design(args.design)
-    target = load_target(args.cca_target, args.facts)
+    target = load_command_binding(args.commands, args.facts)
     machine = from_design(design, facts, commands=target)
     hardware = derive(design, facts)
     write_pretty_json(args.out, rtl_coverage(design, facts, target, machine, hardware), mkdir=True)

@@ -32,7 +32,6 @@ the primitive commands it unrolls into, and which values are unknown or never co
 from __future__ import annotations
 
 import hashlib
-import json
 import struct
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
@@ -40,16 +39,19 @@ from pathlib import Path
 from string import ascii_letters
 
 from merlin.common.text import identifier
-from merlin.tools.cca.branch_constraints import BranchConstraints
-from merlin.tools.cca.command_effects import CommandEffect, command_effects, effect_memories
-from merlin.tools.cca.effects import (
-    EffectError,
-    Expr,
-    constants,
-    footprints,
-    local_addresses,
-    write_note,
+from merlin.contracts.isa.command_binding import (
+    CommandBindingError as LiftError,
+    HardwareLoop,
+    Layout,
+    Pattern,
+    Target,
+    _bank_names as _bank_names,
+    _hardware_loops as _hardware_loops,
+    _spec_layout as _spec_layout,
+    load_command_binding as load_target,
 )
+from merlin.tools.cca.branch_constraints import BranchConstraints
+from merlin.tools.cca.effects import write_note
 from merlin.tools.cca.loops import natural_loops
 from merlin.tools.cca.riscv import (
     CALLER_SAVED,
@@ -65,364 +67,9 @@ from merlin.tools.cca.riscv import (
     text,
     written_registers,
 )
-from merlin.tools.cca.roles import bind_roles
-from merlin.tools.circt.facts import FactSet
 
 SCHEMA = "merlin.cca_lift"
 RETURN_SENTINEL = 0xFFFF_FFF0
-
-
-class LiftError(ValueError):
-    pass
-
-
-# ---- target -----------------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class Pattern:
-    name: str
-    mask: int
-    match: int
-    fact: str
-    defined_at: str | None
-
-
-@dataclass(frozen=True)
-class Layout:
-    """Where one command carries its operands.
-
-    ``registers`` are the host registers the command reads, as the bits of their index in the word
-    and the word bit that enables each (``None`` when always read); ``writes`` are the host registers
-    it writes. ``fields`` are named bit ranges of the word or of a register value. A field with a
-    ``form`` belongs to one payload form; ``forms`` lists the forms in order with the field value
-    that selects each (``None`` for a form without a selector). ``register_operands`` retains the
-    non-host register access, group size and operand domain from the joined ISA.
-    """
-
-    registers: dict[str, tuple[int, int, int | None]] = field(default_factory=dict)
-    writes: tuple[tuple[int, int, int | None], ...] = ()
-    fields: tuple[dict, ...] = ()
-    forms: tuple[tuple[str, tuple | None], ...] = ()
-    spec: str | None = None
-    register_operands: tuple[dict, ...] = ()
-
-
-@dataclass(frozen=True)
-class HardwareLoop:
-    """A command the accelerator unrolls from the configuration in one of ``slots`` banks.
-
-    ``values`` are named expressions, in order, over the launch's fields, its bank's configuration
-    (``<command>.<field>``, and ``<command>``, 1 once that command configured the bank) and the
-    target's constants; ``shape``, ``addresses`` and ``strides`` name the values a loop operation
-    shows. ``unrolls_to`` counts primitive commands by name, when ``unrolls_when`` holds. ``resets``
-    gives the bank values the RTL sets when a loop retires and at reset; a bank holds them before its
-    first launch and again after each. After a launch, the latest values of each ``overwrites``
-    prefix are unknown when its condition holds or is unknown.
-    """
-
-    name: str
-    configured_by: tuple[str, ...]
-    slots: int
-    values: tuple[tuple[str, Expr], ...]
-    shape: tuple[str, ...] = ()
-    addresses: tuple[str, ...] = ()
-    strides: tuple[str, ...] = ()
-    unrolls_to: tuple[tuple[str, Expr], ...] = ()
-    unrolls_when: Expr | None = None
-    overwrites: tuple[tuple[str, Expr], ...] = ()
-    resets: tuple[tuple[str, int], ...] = ()
-    source: str = ""
-
-
-def _bank_names(banks: dict, layouts: dict) -> set[str]:
-    """``<command>.<form>.<selector><value>.<field>`` for each selector value of each banked form."""
-    out = set()
-    for prefix, selector in banks.items():
-        name, _, form = prefix.partition(".")
-        fields = [f for f in layouts.get(name, Layout()).fields if f["name"].startswith(form + ".")]
-        sel = next((f for f in fields if f["name"] == f"{form}.{selector}"), None)
-        if sel is None:
-            raise LiftError(f"config_banks: {prefix} has no field {selector!r}")
-        out |= {f"{prefix}.{selector}{v}.{f['name'][len(form) + 1:]}" for v in range(1 << sel["bits"][1]) for f in fields}
-    return out
-
-
-def _hardware_loops(doc: dict, layouts: dict, names: set[str], common: set[str]) -> dict[str, HardwareLoop]:
-    out = {}
-    for name, d in doc.items():
-        where = f"hardware_loops.{name}"
-        for n in [name, *d["configured_by"], *d.get("unrolls_to", {})]:
-            if n not in names:
-                raise LiftError(f"{where} names {n!r}, which the RTL catalog does not decode")
-        own = {f["name"] for f in layouts[name].fields} | set(layouts[name].registers)
-        scope, values = own | common | set(d["configured_by"]), []
-        resets = d.get("resets", {})
-        for key, value in resets.items():
-            if key.split(".", 1)[0] not in d["configured_by"] or key not in scope or type(value) is not int:
-                raise LiftError(f"{where}: resets {key!r} is not an integer value of a configuring command")
-        for key, text in d.get("values", {}).items():
-            if key in own:
-                raise LiftError(f"{where}: value {key!r} is also a field of {name}")
-            values.append((key, Expr(text, scope)))
-            scope = scope | {key}
-        shown = {k: tuple(d.get(k, ())) for k in ("shape", "addresses", "strides")}
-        for key in (k for keys in shown.values() for k in keys):
-            if key not in scope:
-                raise LiftError(f"{where} shows {key!r}, which is not one of its values")
-        out[name] = HardwareLoop(name, tuple(d["configured_by"]), d.get("slots", 1), tuple(values), **shown,
-                                 unrolls_to=tuple((k, Expr(t, scope)) for k, t in d.get("unrolls_to", {}).items()),
-                                 unrolls_when=Expr(d["unrolls_when"], scope) if "unrolls_when" in d else None,
-                                 overwrites=tuple((k, Expr(t, scope)) for k, t in d.get("overwrites", {}).items()),
-                                 resets=tuple(resets.items()), source=d.get("source", ""))
-    return out
-
-
-@dataclass
-class Target:
-    """A design's machine, command catalog, operand layouts and roles."""
-
-    design: str
-    machine: Machine
-    patterns: list[Pattern]
-    layouts: dict[str, Layout]  # command name -> where its operands are
-    sources: dict[str, str]  # "word" or a register name -> the RTL command source it arrives on
-    roles: dict[str, str]
-    skip_calls: tuple[str, ...]
-    stop_calls: tuple[str, ...]
-    slices: dict[str, list[dict]]  # RTL source port -> operand facts
-    description: str
-    facts_dir: str
-    spec: dict | None = None  # the design description the layouts came from, and where it and the RTL differ
-    memory_writes: dict = field(default_factory=dict)  # command name -> effects.Footprint
-    local: object = None  # effects.LocalAddresses
-    constants: dict = field(default_factory=dict)  # "sw.<key>", "config.<KEY>", "bytes.<format>" -> value
-    memory_reads: dict = field(default_factory=dict)  # command name -> effects.Footprint
-    hardware_loops: dict = field(default_factory=dict)  # command name -> HardwareLoop
-    banks: dict = field(default_factory=dict)  # "<command>.<form>" -> the field whose value keys its latest values
-    object_base: int = 0  # origin for relocatable ELF sections in the platform's address map
-    effects: dict[str, CommandEffect] = field(default_factory=dict)
-    effect_identity: dict = field(default_factory=dict)
-    host_address_bits: int | None = None
-    effect_sources: tuple[str, ...] = ()
-    facts_sha256: str | None = None
-
-    def classify(self, word: int) -> Pattern | None:
-        hits = [p for p in self.patterns if word & p.mask == p.match]
-        return max(hits, key=lambda p: bin(p.mask).count("1")) if hits else None
-
-    @property
-    def formats(self) -> dict[str, list[dict]]:
-        return {name: list(layout.fields) for name, layout in self.layouts.items() if layout.fields}
-
-
-def _pattern_bits(pattern: str) -> tuple[int, int]:
-    mask = match = 0
-    for i, c in enumerate(reversed(pattern[1:])):
-        if c != "?":
-            mask |= 1 << i
-            match |= int(c) << i
-    return mask, match
-
-
-def _declared_layouts(doc: dict, names: set[str], catalog: str) -> dict[str, Layout]:
-    """Layouts written in the target description: one register set for every command."""
-    registers = {k: (v[0], v[1], None) for k, v in doc.get("registers", {}).items()}
-    bit = doc["commands"].get("writes_rd_bit")
-    writes = ((7, 5, bit),) if bit is not None else ()
-    formats: dict[str, list[dict]] = {}
-    for fmt in doc.get("formats", []):
-        for name in fmt["names"]:
-            if name not in names:
-                raise LiftError(f"format names {name!r}, which the RTL catalog {catalog} does not decode")
-            formats[name] = [{"name": f["name"], "form": None, "from": f.get("from", "word"), "bits": f.get("bits")}
-                             for f in fmt["fields"]]
-    layouts = {}
-    for name in names:
-        fields = formats.get(name, [])
-        used = {f["from"] for f in fields} - {"word"}
-        layouts[name] = Layout({r: b for r, b in registers.items() if not fields or r in used}, writes, tuple(fields))
-    return layouts
-
-
-def _spec_layout(instruction: dict, host: str) -> Layout:
-    """A layout from one instruction of a design description (``merlin.contracts``)."""
-    registers, writes, own = {}, [], set()
-    for ro in instruction.get("register_operands", ()):
-        if ro["register_file"] != host:
-            continue
-        own.add(ro["field"])
-        enable = ro["enable"]["offset"] if ro.get("enable") else None
-        if "read" in ro["access"]:
-            registers[ro["field"]] = (ro["offset"], ro["width"], enable)
-        if "write" in ro["access"]:
-            writes.append((ro["offset"], ro["width"], enable))
-    enables = {ro["enable"]["field"] for ro in instruction.get("register_operands", ()) if ro.get("enable")}
-    fields = [{"name": o["name"], "form": None, "from": "word", "bits": [o["offset"], o["width"]]}
-              for o in instruction["operands"] if o["name"] not in own | enables]
-    payloads = instruction.get("payloads", ())
-    forms = []
-    for payload in payloads:
-        prefix = payload["name"] + "." if len(payloads) > 1 else ""
-        for register in payload["registers"]:
-            if register["register"] not in registers:
-                raise LiftError(f"{instruction['id']}: payload {payload['name']!r} reads {register['register']!r}, "
-                                f"which is not a {host} operand of the instruction")
-            fields += [{"name": prefix + f["name"], "form": payload["name"], "from": register["register"],
-                        "bits": [f["offset"], f["width"]]} for f in register["fields"]]
-        selector = payload.get("selector")
-        if selector:
-            reg = next(r for r in payload["registers"] if r["register"] == selector["register"])
-            f = next(f for f in reg["fields"] if f["name"] == selector["field"])
-            selector = (selector["register"], f["offset"], f["width"], selector["value"])
-        forms.append((payload["name"], selector))
-    by_name = {op["name"]: op for op in instruction["operands"]}
-    register_operands = tuple({**op, "domain": by_name.get(op["field"])}
-                              for op in instruction.get("register_operands", ())
-                              if op["register_file"] != host)
-    return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"], register_operands)
-
-
-def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int):
-    """Layouts, the word bits outside the RTL catalog, and the host register width, from a description.
-
-    A description's instruction joins the RTL commands with the same mask and match once the bits
-    the RTL catalog does not cover are fixed; those bits must be the same in every instruction.
-    """
-    from merlin.contracts.io import load_design
-
-    design = load_design(description.parent / spec["path"])
-    instructions = design.isa["instructions"]
-    fixed = ~field_mask & 0xFFFF_FFFF
-    for ins in instructions:
-        fixed &= ins["mask"]
-    matches = {ins["match"] & fixed for ins in instructions}
-    if len(matches) != 1:
-        raise LiftError(f"{spec['path']}: instructions differ in the bits the RTL catalog leaves out (mask 0x{fixed:x})")
-    fixed_match = matches.pop()
-    patterns = [replace(p, mask=p.mask | fixed, match=p.match | fixed_match) for p in patterns]
-    by_bits = defaultdict(list)
-    for ins in instructions:
-        by_bits[(ins["mask"], ins["match"])].append(ins)
-    layouts, joined = {}, set()
-    for p in patterns:
-        for ins in by_bits.get((p.mask, p.match), ()):
-            if p.name in layouts:
-                raise LiftError(f"{p.name}: the description gives two instructions with its encoding")
-            layouts[p.name] = _spec_layout(ins, spec["host_registers"])
-            joined.add(ins["id"])
-    info = {"path": str(description.parent / spec["path"]), "target": design.name, "sha256": design.sha256,
-            "host_registers": spec["host_registers"],
-            "described_not_decoded": [i["id"] for i in instructions if i["id"] not in joined],
-            "decoded_not_described": sorted({p.name for p in patterns} - set(layouts)),
-            "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
-    if "stream" in design.isa:
-        info["delay_slots"] = design.isa["stream"]["delay_slots"]
-    for p in patterns:
-        layouts.setdefault(p.name, Layout())
-    return layouts, patterns, design, info
-
-
-def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
-    """A design's target description, joined with its RTL facts and, when it names one, its design description.
-
-    With ``spec``, the description's instructions give the host register width, the word bits the RTL
-    catalog leaves out (such as Gemmini's RoCC opcode, decoded outside the accelerator), the registers
-    each command reads and writes, and its operand fields and payload forms. ``facts_dir`` may be an
-    already loaded :class:`FactSet`; the target then records no facts directory.
-    """
-    description = Path(description)
-    doc = json.loads(description.read_text())
-    if doc.get("schema") != "merlin.cca_target":
-        raise LiftError(f"{description}: expected schema merlin.cca_target")
-    facts = facts_dir if isinstance(facts_dir, FactSet) else FactSet.read(Path(facts_dir) / "facts.json")
-    m = doc["machine"]
-    cmd = doc["commands"]
-    catalog = facts.get(cmd["catalog"])
-    low, width = cmd["field"]
-    fixed_mask = fixed_match = 0
-    if cmd.get("opcode") is not None:
-        fixed_mask, fixed_match = 0x7F, cmd["opcode"]
-    patterns = []
-    decoded_in = set(cmd.get("decoded_in", ()))
-    for entry in catalog.value["entries"]:
-        if entry["compare"] != "==" or not entry["name"]:
-            continue
-        if decoded_in and not decoded_in & set(entry["decoded_in"]):
-            continue
-        mask, match = _pattern_bits(entry["pattern"])
-        patterns.append(Pattern(entry["name"], (mask << low) | fixed_mask, (match << low) | fixed_match,
-                                catalog.id, entry["defined_at"]))
-    # values the RTL accepts only through a range compare, such as Gemmini's LOOP_WS_CONFIG_SPAD_C
-    field_mask = ((1 << catalog.value.get("field_width", width)) - 1) << low
-    where = {e["name"].split()[-1]: e["defined_at"] for e in catalog.value["entries"] if e["name"]}
-    for row in catalog.value.get("accepted", ()):
-        word = row["value"] << low
-        modules = {how.rpartition(" in ")[2] for how in row["how"]}
-        if (not row["name"] or (decoded_in and not decoded_in & modules)
-                or any(word & p.mask & field_mask == p.match & field_mask for p in patterns)):
-            continue
-        patterns.append(Pattern(row["name"], field_mask | fixed_mask, word | fixed_match, catalog.id, where.get(row["name"])))
-    names = {p.name for p in patterns}
-    spec_info, xlen, design = None, m.get("xlen"), None
-    if "spec" in doc:
-        if "formats" in doc or "registers" in doc or cmd.get("opcode") is not None or "writes_rd_bit" in cmd:
-            raise LiftError(f"{description}: with a spec, formats, registers, opcode and writes_rd_bit come from it")
-        layouts, patterns, design, spec_info = _spec_layouts(doc["spec"], description, patterns,
-                                                             ((1 << width) - 1) << low)
-        if xlen is not None and xlen != design.isa["xlen"]:
-            raise LiftError(f"{description}: machine xlen {xlen} differs from the description's {design.isa['xlen']}")
-        xlen = design.isa["xlen"]
-    else:
-        layouts = _declared_layouts(doc, names, catalog.id)
-    try:
-        banks = doc.get("config_banks", {})
-        banked = _bank_names(banks, layouts)
-        common = ({f"{n}.{f['name']}" for n, layout in layouts.items() for f in layout.fields}
-                  | {f"{n}.{register}" for n, layout in layouts.items() for register in layout.registers}
-                  | set(constants(design)) | banked)
-        loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
-        values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
-        writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
-        reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
-        local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
-        named_memories = effect_memories(doc.get("effect_memories", {}), design, facts)
-        operand_slices = {(fact.value["low"], fact.value["width"]): fact.id for fact in facts.of_kind("operand")
-                          if fact.value["source"].rpartition(":")[2] == doc.get("sources", {}).get("word")}
-        effects = command_effects(doc.get("command_effects", {}), local, layouts, common, reads, writes,
-                                  named_memories, operand_slices=operand_slices, spec_constants=constants(design))
-    except (EffectError, KeyError) as error:
-        raise LiftError(f"{description}: {error}") from None
-    if local is not None:
-        spec_info["local_memories"] = {mem.name: mem.to_json() for mem in local.memories}
-    csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
-                                                             for r in m.get("csr_storage", ())))
-    slots = m.get("delay_slots", (spec_info or {}).get("delay_slots", 0))
-    if slots not in (0, 1):
-        raise LiftError(f"{description}: scalar lifting supports zero or one branch delay slot")
-    machine = Machine(xlen, m.get("pc_unit", "byte"), slots, m.get("extensions", ""),
-                      m.get("reset_zero", False), csrs)
-    host_address_bits = doc.get("host_address_bits", xlen)
-    if type(host_address_bits) is not int or not xlen <= host_address_bits <= 64:
-        raise LiftError(f"{description}: host_address_bits must be between XLEN and 64")
-    object_base = m.get("object_base", 0)
-    if type(object_base) is not int or not 0 <= object_base < (1 << xlen):
-        raise LiftError(f"{description}: machine.object_base must be an unsigned {xlen}-bit byte address")
-    slices: dict[str, list[dict]] = {}
-    for fact in facts.of_kind("operand"):
-        port = fact.value["source"].rpartition(":")[2]
-        slices.setdefault(port, []).append({"id": fact.id, "low": fact.value["low"], "width": fact.value["width"],
-                                            "names": fact.value["names"]})
-    facts_sha256 = facts.digest()
-    effect_identity = ({"binding_sha256": _sha256(json.dumps(doc, sort_keys=True).encode()),
-                        "facts_sha256": facts_sha256} if effects else {})
-    effect_sources = doc.get("effect_sources", ())
-    if not isinstance(effect_sources, (list, tuple)) or any(not isinstance(source, str) for source in effect_sources):
-        raise LiftError(f"{description}: effect_sources must list source references")
-    return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
-                  tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
-                  str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
-                  writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity,
-                  host_address_bits, tuple(effect_sources), facts_sha256)
 
 
 # ---- programs ---------------------------------------------------------------------------------
@@ -831,13 +478,13 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     execution went (:class:`Decisions`), and the lift stops where a transfer it computes leaves that
     path. A branch with known operands runs as computed.
 
-    ``explore_branches`` relates comparisons of unchanged registers across assumed branches.
+    ``explore_branches`` relates comparisons of unchanged or copied values across assumed branches.
     """
     if type(max_events) is not int or max_events < 0:
         raise ValueError("max_events must be a nonnegative integer")
     m = target.machine
     state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32,
-                  image=program.segments, reg_versions=[0] * 32 if explore_branches else None)
+                  image=program.segments, reg_identities=list(range(32)) if explore_branches else None)
     stack_top = None
 
     def setup(reg: int, value: int, why: str, relative: bool = False) -> None:

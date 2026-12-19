@@ -14,8 +14,8 @@ wherever both speak:
 - The square stationary tile joins the two-dimensional square RTL compute arrays.
 - Explicit storage resources are checked against their named RTL facts. Resources do not
   enter the allocatable memory list.
-- With a command binding (a ``merlin cca`` target description), each instruction of the design
-  joins the RTL command of equal mask and match (:func:`merlin.tools.cca.lifting.load_target`).
+- With a target command binding, each instruction of the design
+  joins the RTL command of equal mask and match (:func:`merlin.contracts.isa.command_binding.load_command_binding`).
   The machine records which instructions the RTL decodes; one a mapping, a readout or a wait
   names must be decoded.
 
@@ -42,6 +42,7 @@ from merlin.compiler.schedule.kernel_ir.machine import (
 )
 from merlin.contracts.hardware.facts import FactDisagreement, storage_resource_provenance
 from merlin.contracts.hardware.traits import derive as derive_traits
+from merlin.contracts.isa.command_binding import Target, load_command_binding
 from merlin.contracts.isa.policy import ForbiddenInstruction, forbidden, instruction_uses, refuse
 from merlin.tools.circt.facts import FactSet
 
@@ -153,9 +154,7 @@ def _named_instructions(design) -> set[str]:
 
 def _decoded(design, facts: FactSet, commands):
     """Each instruction of ``design`` -> the RTL command decoding its encoding, or None."""
-    from merlin.tools.cca.lifting import Target, load_target
-
-    target = commands if isinstance(commands, Target) else load_target(Path(commands), facts)
+    target = commands if isinstance(commands, Target) else load_command_binding(commands, facts)
     if target.design != facts.design:
         raise ValueError(f"the command binding was loaded with RTL facts of {target.design!r}, not {facts.design!r}")
     if isinstance(commands, Target) and target.facts_sha256 != facts.digest():
@@ -190,8 +189,8 @@ def from_design(design, facts=None, commands=None) -> Machine:
 
     ``facts`` is a :class:`merlin.tools.circt.facts.FactSet` for the same hardware, or a path that
     :func:`load_facts` reads. ``commands`` binds the RTL command catalog to instruction words: a
-    ``merlin cca`` target description (``cca.json``) or a loaded
-    :class:`merlin.tools.cca.lifting.Target`; it needs ``facts``.
+    target command description or a loaded
+    :class:`merlin.contracts.isa.command_binding.Target`; it needs ``facts``.
     """
     facts = load_facts(facts)
     if commands is not None and facts is None:
@@ -243,8 +242,8 @@ def from_design(design, facts=None, commands=None) -> Machine:
     if facts is not None:
         provenance["facts"] = f"{facts.design}:{facts.top}"
         if commands is None:
-            unknowns.append(Unknown("instructions.decoded", "RTL facts came without a command binding (a merlin cca "
-                                    "target description), so instruction encodings were not joined with RTL commands"))
+            unknowns.append(Unknown("instructions.decoded", "RTL facts came without a command binding, "
+                                    "so instruction encodings were not joined with RTL commands"))
         else:
             decoded, decode_provenance, target = _decoded(design, facts, commands)
             provenance.update(decode_provenance)

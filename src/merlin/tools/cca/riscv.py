@@ -17,6 +17,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass, field
 
+from merlin.contracts.isa.host import HostMachine as Machine
 from merlin.tools.cca import fp
 
 REG_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
@@ -42,24 +43,6 @@ def sext(value: int, bits: int) -> int:
 
 def field_of(word: int, low: int, width: int) -> int:
     return (word >> low) & ((1 << width) - 1)
-
-
-@dataclass(frozen=True)
-class Machine:
-    xlen: int = 64
-    pc_unit: str = "byte"  # "byte": RISC-V; "word": the PC counts 32-bit instructions
-    delay_slots: int = 0
-    extensions: str = "imafdc"  # standard extensions executed besides the base integer set
-    reset_zero: bool = False  # registers and storage CSRs hold zero at entry (a program run from reset)
-    csr_storage: tuple = ()  # (first, last) CSR numbers that read back what was written
-
-    @property
-    def compressed(self) -> bool:
-        return "c" in self.extensions
-
-    @property
-    def mask(self) -> int:
-        return (1 << self.xlen) - 1
 
 
 @dataclass(frozen=True)
@@ -396,7 +379,7 @@ class State:
     machine: Machine
     regs: list = field(default_factory=lambda: [0] * 32)
     reg_ids: list = field(default_factory=lambda: [0] * 32)  # write id of each register's value
-    reg_versions: list[int] | None = None  # dynamic identity for symbolic branch exploration
+    reg_identities: list[int] | None = None  # dynamic identity for symbolic branch exploration
     fregs: list = field(default_factory=lambda: [None] * 32)  # raw bits; binary32 values are NaN-boxed
     freg_ids: list = field(default_factory=lambda: [0] * 32)
     frm: int = 0  # dynamic rounding mode: round to nearest, ties to even
@@ -409,6 +392,7 @@ class State:
     _interned: dict = field(default_factory=dict)  # Write -> id
     _image_ids: dict = field(default_factory=dict)
     _next: int = 1
+    _next_reg_identity: int = 32
     _memory: Memory | None = None
 
     @property
@@ -467,12 +451,16 @@ class State:
         entry = self.log.get(wid)
         return entry is not None and entry.relative
 
-    def set_reg(self, r: int, value, wid: int) -> None:
+    def set_reg(self, r: int, value, wid: int, *, copy_from: int | None = None) -> None:
         if r:
             self.regs[r] = None if value is None else value & self.machine.mask
             self.reg_ids[r] = wid
-            if self.reg_versions is not None:
-                self.reg_versions[r] += 1
+            if self.reg_identities is not None:
+                if copy_from is None:
+                    self.reg_identities[r] = self._next_reg_identity
+                    self._next_reg_identity += 1
+                else:
+                    self.reg_identities[r] = self.reg_identities[copy_from]
 
     def read_byte(self, address: int):
         return self.memory.read(address, self)
@@ -551,17 +539,24 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
     nxt = pc + step_bytes
     offset = (lambda imm: imm) if m.pc_unit == "byte" else (lambda imm: imm >> 1)
 
-    def write(value, *sources, note=""):
-        state.set_reg(inst.rd, value, state.new_write(pc, sources, value, note))
+    def write(value, *sources, note="", copy_from=None):
+        state.set_reg(inst.rd, value, state.new_write(pc, sources, value, note), copy_from=copy_from)
 
     k = inst.kind
     if k == "op":
         a, b = regs[inst.rs1], regs[inst.rs2]
-        write(None if a is None or b is None else _alu(inst.name, a, b, m.xlen), ids[inst.rs1], ids[inst.rs2])
+        copied = None
+        if inst.name == "add" and 0 in (inst.rs1, inst.rs2):
+            # This also covers c.mv after expansion.
+            copied = inst.rs1 or inst.rs2
+        write(None if a is None or b is None else _alu(inst.name, a, b, m.xlen),
+              ids[inst.rs1], ids[inst.rs2], copy_from=copied)
     elif k == "op_imm":
         a = regs[inst.rs1]
         b = inst.imm & m.mask
-        write(None if a is None else _alu(_IMM_OPS[inst.name], a, b, m.xlen), ids[inst.rs1])
+        # A register move preserves the value even when its bits are unknown.
+        copied = inst.rs1 if inst.name == "addi" and inst.imm == 0 else None
+        write(None if a is None else _alu(_IMM_OPS[inst.name], a, b, m.xlen), ids[inst.rs1], copy_from=copied)
     elif k == "lui":
         write(inst.imm & m.mask)
     elif k == "auipc":

@@ -150,11 +150,14 @@ def test_decoded_instructions_agree_disagree_or_stay_unknown(tmp_path):
 
 
 def test_preloaded_commands_are_tied_to_the_exact_rtl_facts(tmp_path):
-    from merlin.tools.cca.lifting import load_target
+    from merlin.contracts.isa.command_binding import load_command_binding
 
     gemmini = load_design(DESIGNS / "gemmini" / "spec")
     original, description = binding(tmp_path, "gemmini")
-    commands = load_target(description, original)
+    document = json.loads(description.read_text())
+    document["schema"] = "merlin.command_binding"
+    description.write_text(json.dumps(document))
+    commands = load_command_binding(description, original)
     reloaded = FactSet.from_json(original.to_json())
     machine = from_design(gemmini, reloaded, commands)
     assert machine.provenance["instructions.rtl_facts_sha256"] == original.digest()
