@@ -320,6 +320,8 @@ def probe(
     if manifest.kind != "compiler":
         raise RuntimeError("only compiler repositories are probed; a kernels repository has no compile command")
     plan = resolve(repo)
+    if plan.problems:
+        raise RuntimeError("; ".join(plan.problems))
     seed = eval_seed(seed)
     programs = draw(count, seed, kinds=tuple(families or manifest.accepts), unit=manifest.target,
                     manifest=manifest, design=design)
@@ -357,6 +359,8 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     """
     manifest = load(repo)
     plan = resolve(repo)
+    if plan.problems:
+        raise RuntimeError("; ".join(plan.problems))
     if through is not None and (through != "tile" or manifest.flavor != "xdsl" or plan.base is not None
                                 or not manifest.tile_mappings or plan.levels[0] != through):
         raise RuntimeError("--through tile requires a non-composed xDSL compiler with a typed input-to-tile stage")

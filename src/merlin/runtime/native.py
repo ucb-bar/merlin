@@ -348,9 +348,12 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     arrays = read_outputs(out / f"{runner.name}.log", admitted.programs[-1])
     np.savez(out / "outputs.npz", **{f"result{i}": value for i, value in enumerate(arrays)})
     timing = _session_timing(out, outcome, elf_digest) if runner.driver == "annotated-spike" else None
+    binary = out / "program.bin"
+    binary.hardlink_to(elf)
     (out / "session.json").write_text(json.dumps({
         "schema": "merlin.runtime.native_session.v1", "engine": runner.name, "fidelity": runner.fidelity,
         "engine_build": choice.engine_build, "elf_sha256": elf_digest, "cycles": outcome.cycles,
+        "program": {"path": binary.name, "format": "elf", "abi": "merlin.c", "sha256": elf_digest},
         "assembly": _artifact(out, out / ASSEMBLY),
         "argument_layout": "far" if harness.far_arguments else "near",
         "phases": placements, "timing": timing,

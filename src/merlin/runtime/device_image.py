@@ -59,7 +59,14 @@ def load_image(receipt, design, *, binary=None, digest=None):
     abi = _file(receipt.parent, image["abi"]).read_bytes()
     if not code or sha256_bytes(code) != image["sha256"] or sha256_bytes(abi) != image["abi_sha256"]:
         raise ValueError("the device image or ABI differs from the compile receipt")
-    return DeviceImage(record, json.loads(abi), code, actual)
+    if image.get("format") == "raw-le32" and (
+        type(image.get("word_count")) is not int or image["word_count"] * 4 != len(code)
+    ):
+        raise ValueError("the declared instruction word count differs from the image")
+    abi = json.loads(abi)
+    if not isinstance(abi, dict):
+        raise ValueError("a device image requires an ABI object")
+    return DeviceImage(record, abi, code, actual)
 
 
 def image_adapter(repository, design):

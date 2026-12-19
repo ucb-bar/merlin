@@ -241,6 +241,21 @@ def test_separate_pipeline_and_policy_use_the_same_compile_contract(tmp_path):
     assert any(code == "plan" and "missing" in message for code, message in hooks.load(repo, manifest).problems)
 
 
+def test_native_image_stops_at_the_target_isa(tmp_path):
+    from merlin.oot.repository.composition import resolve
+
+    repo = _iface_compiler(tmp_path / "r")
+    path = repo / "merlin-oot.json"
+    raw = json.loads(path.read_text())
+    raw["output"] = "device_image"
+    raw["conversions"] = raw["conversions"][:-1]
+    _write(path, raw)
+    assert resolve(repo).levels == ["tile", "isa"]
+    raw["host_compilation"] = "merlin"
+    _write(path, raw)
+    assert any("device-image ABI" in message for message in _codes(repo)["manifest"])
+
+
 def _without_compute_bindings(tmp_path) -> Path:
     """Remove both the retained operand and the role of the stationary loop."""
     import shutil

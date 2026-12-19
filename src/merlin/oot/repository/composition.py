@@ -31,7 +31,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from merlin.oot.repository.manifest import OUTPUT, Conversion, Manifest, ManifestError, load
+from merlin.oot.repository.manifest import DEVICE_IMAGE, Conversion, Manifest, ManifestError, load
 from merlin.oot.repository.provenance import digest
 
 
@@ -55,8 +55,9 @@ class Composition:
     @property
     def levels(self) -> list[str]:
         """Stage levels, in the order the compile record must list them."""
-        own = [d.level for d in self.manifest.dialects]
-        return own + (self.base.levels if self.base else [OUTPUT])
+        if self.base is None:
+            return self.manifest.chain[1:]
+        return [*(d.level for d in self.manifest.dialects), *self.base.levels]
 
     @property
     def dialects(self) -> dict[str, str]:
@@ -102,6 +103,8 @@ def resolve(repo: Path, *, _seen: frozenset[Path] = frozenset()) -> Composition:
     if comp.base is None:
         return comp
     base = comp.base
+    if base.manifest.output == DEVICE_IMAGE:
+        comp.problems.append("an extension cannot use a standalone device-image compiler as its base")
     comp.problems += [f"base {ext.target}: {p}" for p in base.problems]
     if base.manifest.target != ext.target:
         comp.problems.append(f"extends.target is {ext.target!r} but the base declares {base.manifest.target!r}")

@@ -120,6 +120,8 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     assert assembly["schema"] == "merlin.runtime.native_session_assembly.v1"
     assert checked_path(assembly["elf"]) == output / "session.elf"
     assert assembly["elf"]["sha256"] == receipt["elf_sha256"]
+    assert receipt["program"]["format"] == "elf" and receipt["program"]["abi"] == "merlin.c"
+    assert checked_path(receipt["program"]).samefile(output / "session.elf")
     for key in ("harness", "argument_data", "argument_assembly"):
         checked_path(assembly[key])
     capture = open_bundle(bundle)

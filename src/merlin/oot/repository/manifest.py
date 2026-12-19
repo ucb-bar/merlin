@@ -24,6 +24,8 @@ the same process interface for both flavors (see :mod:`merlin.oot.grading.probe`
 
 Optional fields:
 
+- ``output``: ``"llvm"`` (default) or ``"device_image"``. An image compiler ends its
+  IR chain at the final target dialect and publishes the image and its ABI separately.
 - ``kind``: ``"compiler"`` (default; the dialect chain above) or ``"kernels"`` (a
   declared kernel library: ``kernels`` lists each kernel, no chain is required).
 - ``accepts``: what the compiler takes, and what the probe draws. For ``merlin.prepared``,
@@ -73,10 +75,11 @@ INPUTS = (PREPARED, *PLACED_INPUTS)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
         "families", "tile_mappings", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
         "extends", "units", "operations", "kernels", "summary",
-        "target_pipeline", "host_compilation"}
+        "target_pipeline", "host_compilation", "output"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
+DEVICE_IMAGE = "device_image"
 KINDS = ("compiler", "kernels")
 ACTIONS = ("add", "replace", "alternative", "disable")
 
@@ -158,12 +161,14 @@ class Manifest:
     host_compilation: str = "backend"
     structured_dispatches: bool = False
     outlined_dispatches: bool = False
+    output: str = OUTPUT
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
     @property
     def chain(self) -> list[str]:
-        """``input``, every dialect level in order, then ``llvm``."""
-        return [INPUT, *(d.level for d in self.dialects), OUTPUT]
+        """Ordered IR chain. A device image is emitted from the last declared dialect."""
+        levels = [INPUT, *(d.level for d in self.dialects)]
+        return levels if self.output == DEVICE_IMAGE else [*levels, OUTPUT]
 
     @property
     def staged_pipeline(self) -> bool:
@@ -224,7 +229,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
     for d in dialects:
         if not _name(d.level) or not _name(d.name):
             raise ManifestError(f"dialect {d.name!r} / level {d.level!r}: use lower_snake_case")
-        if d.level in (INPUT, OUTPUT):
+        if d.level in (INPUT, OUTPUT, DEVICE_IMAGE):
             raise ManifestError(f"level name {d.level!r} is reserved")
     if len({d.level for d in dialects}) != len(dialects) or len({d.name for d in dialects}) != len(dialects):
         raise ManifestError("dialect levels and names must be unique")
@@ -272,6 +277,11 @@ def parse(raw: dict[str, Any]) -> Manifest:
     host_compilation = raw.get("host_compilation", "backend")
     if host_compilation not in ("backend", "merlin") or (host_compilation == "merlin" and source not in PLACED_INPUTS):
         raise ManifestError("host_compilation must be backend, or merlin for interface input")
+    output = raw.get("output", OUTPUT)
+    if output not in (OUTPUT, DEVICE_IMAGE):
+        raise ManifestError("output must be llvm or device_image")
+    if output == DEVICE_IMAGE and (source not in PLACED_INPUTS or raw.get("extends") or host_compilation != "backend"):
+        raise ManifestError("device_image output requires placed input, a standalone chain and a device-image ABI")
     structured = raw.get("structured_dispatches", False)
     if not isinstance(structured, bool) or (structured and source != IFACE):
         raise ManifestError("structured_dispatches can be enabled for interface input")
@@ -296,6 +306,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         host_compilation=host_compilation,
         structured_dispatches=structured,
         outlined_dispatches=outlined,
+        output=output,
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
         operations=_operations(raw.get("operations", ()), need),

@@ -8,7 +8,7 @@ from tests.assertions import raises
 from merlin.common.digest import sha256_bytes
 from merlin.contracts import load_design
 from merlin.contracts.machine import isa_digest
-from merlin.runtime.device_image import emit_image_call, link_image_calls
+from merlin.runtime.device_image import emit_image_call, link_image_calls, load_image
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -85,6 +85,18 @@ def test_rejects_replaced_compile_receipt(compiled, tmp_path):
     receipt.write_text(receipt.read_text() + "\n")
     with raises(ValueError, contains="differs from the linked MLIR"):
         link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a changed receipt"))
+
+
+def test_raw_word_format_checks_instruction_count(compiled):
+    design, _, receipt = compiled
+    record = json.loads(receipt.read_text())
+    record["device_image"].update(format="raw-le32", word_count=1)
+    receipt.write_text(json.dumps(record))
+    assert len(load_image(receipt, design).code) == 4
+    record["device_image"]["word_count"] = 2
+    receipt.write_text(json.dumps(record))
+    with raises(ValueError, contains="word count differs"):
+        load_image(receipt, design)
 
 
 def test_rejects_an_image_path_that_disagrees_with_the_receipt(compiled, tmp_path):

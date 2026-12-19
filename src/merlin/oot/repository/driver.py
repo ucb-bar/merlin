@@ -19,7 +19,7 @@ from merlin.common import cpu_pool
 from merlin.common.digest import sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.infra.toolchains import ToolNotFound
-from merlin.oot.repository.manifest import PLACED_INPUTS, MANIFEST, OUTPUT, load
+from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED_INPUTS, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
@@ -199,7 +199,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return f"compile.json schema is not {COMPILE_SCHEMA}"
     if record.get("through") != through:
         return "compile.json reports a different stopping level than requested"
-    if through and (({"artifact", "abi", "dispatch_groups"} & record.keys())
+    if through and (({"artifact", "abi", "device_image", "dispatch_groups"} & record.keys())
                     or record.get("physical_residency_claimed") is not False):
         return "a virtual tile receipt cannot report a physical artifact, ABI or residency"
     stages = record.get("stages") or []
@@ -236,7 +236,9 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                                                  lowering=lowering, lowering_source=lowering_source,
                                                  input_adapter=input_adapter))
         return ""
-    leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in names.values()))
+    image_output = plan.manifest.output == DEVICE_IMAGE
+    remaining = {level: name for level, name in names.items() if not image_output or level != want[-1]}
+    leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in remaining.values()))
                 if any(op.startswith(p) for op in operations)]
     if leftover:
         return f"the final stage is not fully lowered: it still holds {', '.join(x + '*' for x in leftover)} operations"
@@ -244,6 +246,23 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
+    if image_output:
+        from merlin.contracts import load_design
+        from merlin.oot.grading.input import design_path
+        from merlin.runtime.device_image import load_image
+
+        if {"artifact", "abi", "host_graph", "dispatch_groups", "program_bindings"} & record.keys():
+            return "a device image must use its image ABI"
+        try:
+            spec = load_design(design_path(plan.manifest.target, design))
+            if spec.name != plan.manifest.target or record.get("input_sha256") != payload or payload is None:
+                raise ValueError("device image design or input digest differs from the compile request")
+            image = load_image(out / "compile.json", spec)
+            artifact = image.record["device_image"]
+            if artifact["path"] != "program.bin" or not isinstance(artifact.get("format"), str) or not artifact["format"]:
+                raise ValueError("a device image must publish program.bin and declare its encoding format")
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            return f"device image: {exc}"
     if "dispatch_groups" in record and interface_text is None:
         return "grouped lowering requires the placed source to verify its ABI"
     if plan.manifest.host_compilation == "merlin":
