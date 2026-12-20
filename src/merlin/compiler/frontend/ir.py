@@ -94,20 +94,32 @@ def is_zero_splat(value: Any) -> bool:
 
 def fp32_matmul(op: Any) -> bool:
     """Recognize a zero-initialized, rank-two FP32 matrix product from maps, scalar body and SSA edges."""
-    if (op.name != "linalg.matmul" or len(op.inputs) != 2 or len(op.outputs) != 1
+    return op.name == "linalg.matmul" and _fp32_product(op, rank=2)
+
+
+def fp32_batched_matmul(op: Any) -> bool:
+    """Recognize independent FP32 products over a common batch axis."""
+    return (op.name == "linalg.generic"
+            and _iterators(op) == ["parallel", "parallel", "parallel", "reduction"]
+            and _fp32_product(op, rank=3))
+
+
+def _fp32_product(op, *, rank):
+    if (len(op.inputs) != 2 or len(op.outputs) != 1
             or len(op.results) != 1 or op.results[0].type != op.outputs[0].type
-            or any(element_type(v.type) != "f32" or len(v.type.get_shape()) != 2 for v in op.operands)
+            or any(element_type(v.type) != "f32" or len(v.type.get_shape()) != rank for v in op.operands)
             or not is_zero_splat(op.outputs[0])):
         return False
     maps = op.properties.get("indexing_maps")
-    if maps is not None and _maps(op) != _MATMUL_MAPS[0]:
+    if maps is not None and _maps(op) != _MATMUL_MAPS[rank - 2]:
         return False
     block = op.body.block
     if [step.name for step in block.ops] != ["arith.mulf", "arith.addf", "linalg.yield"]:
         return False
     mul, add, end = block.ops
+    add_terms = (mul.result, block.args[2])
     return (tuple(mul.operands) == tuple(block.args[:2])
-            and tuple(add.operands) == (mul.result, block.args[2])
+            and (tuple(add.operands) == add_terms or rank == 3 and tuple(add.operands) == add_terms[::-1])
             and tuple(end.operands) == (add.result,))
 
 

@@ -77,6 +77,17 @@ def test_duplicates_merge_across_provenance_but_anchors_stay():
     assert _same_values(prepared, normalized, [x])
 
 
+def test_ordered_mode_keeps_independent_host_fusion():
+    body = ("\n  %e = tensor.empty() : tensor<4x4xf32>"
+            + _pointwise("%a", "%x", "math.exp", "exp")
+            + _pointwise("%b", "%a", "math.floor", "floor")
+            + "\n  return %b, %w : tensor<4x4xf32>, tensor<4x4xf8E4M3FN>")
+    prepared = _program(body, "%x: tensor<4x4xf32>, %w: tensor<4x4xf8E4M3FN>",
+                        "tensor<4x4xf32>, tensor<4x4xf8E4M3FN>", ["input", "input"])
+    normalized = normalize(prepared, preserve_ordered=True)
+    assert len(_ops(normalized, "linalg.generic")) == 1
+
+
 def test_stored_weight_transposes_move_to_the_binding():
     body = """
   %e = tensor.empty() : tensor<4x4xf32>

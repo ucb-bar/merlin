@@ -135,7 +135,8 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     kept = [
         p for p in dict.fromkeys(Path(p).resolve() for p in paths) if not (workspace == p or p in workspace.parents)
     ]
-    return tuple(kept)
+    kept_set = set(kept)
+    return tuple(path for path in kept if not kept_set.intersection(path.parents))
 
 
 def resolve_grant(config: RunConfig) -> Grant:

@@ -2,9 +2,9 @@
 
 The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_encoding.py) to build the instruction catalog. `spec/public/` contains the [compiler views](../../../docs/design-format.md), including all 99 selected encodings and the MXU0 and MXU1 matrix mappings.
 
-`merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The integer capsule generator accepts integer reductions. The tile dialect generator implements the selected FP8/BF16 MXU0 contract.
+`merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The tile dialect generator derives the FP8/BF16 MXU0 and MXU1 operations. MXU0 rounds every multiply-accumulate. MXU1 reduces 32 terms in a tree and can take a BF16 partial from the preceding tile.
 
-The [single-tile compiler experiment](experiments/compiler/README.md) prepares empty xDSL conversions and checks a compiler's encoded MXU0 program in Penguin.
+Use the [synthetic performance checks](experiments/compiler/README.md#synthetic-performance-checks) for selected `merlin_iface` programs, independent goldens, strict Penguin and optional AtlasCore replay. The [single MXU0 product](experiments/compiler/README.md#one-atlas-mxu0-product) covers the original pilot. [SmolVLA](experiments/compiler/README.md#smolvla-evaluation) can be evaluated on the frozen compiler.
 
 `provenance/sources.json` records the source identities and current description hashes. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
 
@@ -19,6 +19,7 @@ cmake --build build
 build/machine-opt --encode tests/machine/stream.mlir
 build/machine-opt --encode-words tests/machine/all.mlir
 build/tile-opt tests/tile/mxu0_matmul.mlir
+build/tile-opt tests/tile/mxu1_matmul.mlir
 MACHINE_OPT="$PWD/build/machine-opt" python -m pytest tests/machine tests/tile
 ```
 
@@ -50,9 +51,11 @@ The locators in this elaboration are absolute paths without the leading `/`, hen
 Atlas programs are hand-assembled with the atlas-npu assembler. `merlin cca lift --words` takes the words, and `--source` takes the assembly to show each instruction's source line. The scalar emulator runs Atlas's RV32I subset with its word-addressed program counter and one branch delay slot, as `spec/public/isa.py` defines them. The test programs `branch_delay`, `jalr_word_target` and `branch_two_positions_loop` in atlas-mlir end in the register values their comments require. Every other word is classified against the `ScalarDecoder` patterns in the RTL facts. Its scalar register operands (for `DMA.LOAD`, the local address, host address and size registers) and its other operand fields come from `spec/public/isa.py`, whose instruction names and encodings match the RTL's. `cca.json` adds the roles and the CSRs that act as storage.
 
 ```sh
-python3 $ATLAS_NPU/baremetal/assembler.py $ATLAS_MLIR/test/examples/mxu0_k2.S --out-hex mxu0_k2.hex
-merlin cca lift --words mxu0_k2.hex --source $ATLAS_MLIR/test/examples/mxu0_k2.S \
-  --target examples/designs/atlas/cca.json --facts out/tools/circt/atlas --out out/tools/cca/atlas/mxu0_k2
+for name in mxu0_k2 mxu1_k2; do
+  atlas-emit "$ATLAS_MLIR/test/examples/$name.mlir" > "$TMPDIR/$name.hex"
+  merlin cca lift --words "$TMPDIR/$name.hex" --source "$ATLAS_MLIR/test/examples/$name.S" \
+    --target examples/designs/atlas/cca.json --facts out/tools/circt/atlas --out "out/tools/cca/atlas/$name"
+done
 merlin cca show out/tools/cca/atlas/mxu0_k2 --event 1
 merlin cca compare out/tools/cca/atlas/mxu0_k2 out/tools/cca/atlas/mxu1_k2
 ```
@@ -61,12 +64,12 @@ Scalar `LW` and `SW` address VMEM bytes (`spec/public/isa.py`), so a command tha
 
 Programs run from reset: scalar registers start at zero. The debug CSRs (0xC10–0xC11) and the scale CSRs (0x860–0x87F) are storage; the cycle counter and status read as unknown. Of the 155 Atlas programs here (atlas-npu `baremetal/assembly` and atlas-mlir `test/examples`), 145 lift to their halt. The other 10 stop at a branch on data the emulator cannot know. The stop names where that data came from. In 6 programs, a `VSTORE` or `DMA_LOAD_ANY` wrote it. In 2, it is memory the program did not write. One reads the cycle counter. In one, `scalar_isa`, the value's recorded history was cut after 48 writes.
 
-Compiled kernels lift the same way. atlas-mlir lowers a virtual-SSA kernel to machine IR, and `atlas-emit` prints its words:
+Compiled kernels lift the same way. Run atlas-mlir's full pipeline to assign registers and schedule the virtual kernel before emitting words.
 
 ```sh
-atlas-opt --lower-atlas-virtual-to-machine $ATLAS_MLIR/test/examples/virtual_fp8_two_layer_mlp_bias.mlir -o mlp.mlir
-atlas-emit mlp.mlir > mlp.hex
-merlin cca lift --words mlp.hex --target examples/designs/atlas/cca.json --facts out/tools/circt/atlas --out out/tools/cca/atlas/mlp
+atlas-opt --atlas-compile "$ATLAS_MLIR/test/examples/virtual_fp8_two_layer_mlp_bias.mlir" -o "$TMPDIR/mlp.mlir"
+atlas-emit "$TMPDIR/mlp.mlir" > "$TMPDIR/mlp.hex"
+merlin cca lift --words "$TMPDIR/mlp.hex" --target examples/designs/atlas/cca.json --facts out/tools/circt/atlas --out out/tools/cca/atlas/mlp
 ```
 
 The 56 atlas-mlir kernels that compile to words are `test/examples/*.mlir` and the handoff MLP and attention tiles; the virtual ones are lowered first. 54 lift to their halt. One has no halt and runs past its last instruction. One stops at a branch on memory a `VSTORE` wrote. The set covers the 32×32 MLP and attention tiles and the FP8 two-layer MLP with bias.

@@ -62,6 +62,7 @@ def test_lift_recovers_operands_fields_loops_and_rtl_links(setup):
     tmp, facts, words, target = setup
     lifted = api.lift(target=target, facts=facts, out=tmp / "out", words=words)
     assert lifted["status"]["reason"] == "ecall" and lifted["status"]["commands"] == 4
+    assert [event["step"] for event in lifted["events"]] == [3, 8, 13, 17]
     load = next(s for s in lifted["sites"] if s["name"] == "LOAD_CMD")
     assert load["count"] == 3 and load["role"] == "load" and load["loops"] == [0]
     assert load["operands"]["rs2"]["values"] == [0x40, 0x50, 0x60] and load["operands"]["rs2"]["step"] == 16

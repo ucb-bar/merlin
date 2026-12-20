@@ -1,16 +1,19 @@
 """Replay a private, previously qualified image without supplying its lowering to the agent."""
 
+import json
 import os
 import shutil
+import struct
 from pathlib import Path
 
 import grade
 import pytest
+import speed
 
 from merlin.common.digest import sha256_file
 from merlin.contracts import load_design
-from merlin.contracts.dialects.machine import encode_word_stream
 from merlin.contracts.io import write_design
+from merlin.contracts.isa import decode, encode
 from merlin.verification.design_reference import ordered_fp8
 
 
@@ -22,10 +25,30 @@ def design(monkeypatch):
 
 
 @pytest.fixture
-def artifact():
+def artifact(design):
     if "MERLIN_ATLAS_MXU0_FIXTURE" not in os.environ:
-        pytest.skip("provide a private MXU0 capture with program.bin and stages/isa.mlir")
-    return Path(os.environ["MERLIN_ATLAS_MXU0_FIXTURE"])
+        pytest.skip("provide a qualified single-product compilation")
+    path = Path(os.environ["MERLIN_ATLAS_MXU0_FIXTURE"])
+    # The bare product region of a placed run uses the same three physical slots.
+    stage = "stages/isa.mlir"
+    if (path / "compile.json").is_file():
+        stage = json.loads((path / "compile.json").read_text())["stages"][-1]["ir"]
+    record = {"abi": grade.ABI, "artifact": "program.bin", "stages": [{"ir": stage}]}
+    return grade.verified_image(design, path, record)
+
+
+@pytest.fixture
+def word(design):
+    def instruction(name, **fields):
+        return encode(design.isa["instructions"], name, fields).to_bytes(4, "little")
+    return instruction
+
+
+@pytest.fixture
+def penguin(design):
+    if not os.environ.get("MERLIN_PENGUIN_MODEL"):
+        pytest.skip("set MERLIN_PENGUIN_MODEL and MERLIN_EXT_PENGUIN to the pinned simulator")
+    return design
 
 
 @pytest.fixture
@@ -48,49 +71,116 @@ def test_host_answer_is_not_a_device_artifact(design, tmp_path):
         grade.verified_image(design, tmp_path, record)
 
 
-def test_one_image_passes_public_and_fresh_operands(prepared_design, artifact):
-    design = prepared_design
-    record = {"abi": grade.ABI, "artifact": "program.bin", "stages": [{"ir": "stages/isa.mlir"}]}
-    image = grade.verified_image(design, artifact, record)
-    result = grade.grade_image(design, image)
-    assert result["image_sha256"] == sha256_file(artifact / "program.bin")
+def test_device_frame_is_independent_of_golden(design):
+    from placed import frame
+    from xdsl.dialects.builtin import FunctionType, TensorType, bf16
+
+    tile = TensorType(bf16, (32, 32))
+    signature = FunctionType.from_lists([tile], [tile])
+    slot = {"index": 0, "address": grade.A_BASE, "bytes": 2048, "dtype": "bf16", "layout": "bf16_column_halves"}
+    abi = {"inputs": [slot], "outputs": [dict(slot, address=grade.A_BASE + 2048)]}
+    zeros, ones = bytes(2048), b"\x80\x3f" * 1024
+    start, initial, expected = frame([ones], [ones], abi, signature, design)
+    _, other, changed = frame([ones], [zeros], abi, signature, design)
+    offset = abi["outputs"][0]["address"] - start
+    assert initial == other and initial[offset:offset + 2048] == b"\xff" * 2048
+    assert expected[offset:offset + 2048] == ones and changed[offset:offset + 2048] == zeros
+
+
+def test_one_image_passes_public_and_fresh_operands(prepared_design, artifact, tmp_path):
+    result = grade.grade_image(prepared_design, artifact)
+    fixture = Path(os.environ["MERLIN_ATLAS_MXU0_FIXTURE"])
+    assert result["image_sha256"] == sha256_file(fixture / "program.bin")
     assert result["public_words"] == result["held_out_words"] == 1024
     assert result["fidelity"] == "functional" and result["engine_build"]["pinned"]
     assert result["cycles_by_program"][grade.MAPPING] > 0
     profile = result["profile_by_program"][grade.MAPPING]
     assert profile["retired_instructions"] > 0 and profile["modeled_utilization"]["DMA0"] > 0
     assert "speedup" not in result
+    traffic = speed.write_case(tmp_path, artifact, prepared_design, 0)["cca"]
+    assert traffic["dma_read_bytes"] == traffic["dma_write_bytes"] == 2048
+    assert traffic["vloads"] == traffic["vstores"] == 2
+    assert traffic["dma_waits"] and traffic["programmed_delay_cycles"]
 
 
-@pytest.mark.parametrize(("before", "after", "reason"), [
-    ("word_cycles = 95 ", "word_cycles = 0 ", "RAW on mxu0.acc"),
-    ('delay"(%11) {word_cycles = 35 : ui64}',
-     'vload"(%11) {word_destination = 1 : ui64, word_rs1 = 5 : ui64, word_immediate = 0 : ui64}', "MrfBankWrite(1) taken"),
-    ('dma_load_any"(%7) {word_local_address_register = 0 : ui64, word_channel = 1',
-     'dma_load_any"(%7) {word_local_address_register = 0 : ui64, word_channel = 0', "DmaChannel(0) taken"),
-    ('dma_wait_any"(%27) {word_channel = 0', 'dma_wait_any"(%27) {word_channel = 1', "DMA completion"),
-], ids=["early-accumulator-read", "overlapping-register-writes", "channel-reuse", "halt-before-retirement"])
-def test_schedule_feedback(prepared_design, artifact, before, after, reason):
-    source = (artifact / "stages/isa.mlir").read_text()
-    assert before in source
-    image = encode_word_stream(prepared_design, source.replace(before, after, 1))
-    with pytest.raises(ValueError) as error:
-        grade.grade_image(prepared_design, image, public_only=True)
-    assert reason in str(error.value)
+def test_product_frame_protects_inputs_and_padding(design):
+    a, w = grade.operands(design, 0)
+    initial, expected = grade.buffers(design, 0)
+    weight = grade.W_BASE - grade.A_BASE
+    output = grade.C_BASE - grade.A_BASE
+    assert initial[:a.size] == a.tobytes()
+    assert initial[weight:weight + w.size] == w.T.tobytes()
+    assert initial[:output] == expected[:output]
+    assert initial[output:output + 2048] == b"\xff\x7f" * 1024
+    assert initial[output + 2048:] == expected[output + 2048:] == b"\xa5" * 32
 
 
-def test_independent_final_waits_can_be_reordered(prepared_design, artifact):
-    source = (artifact / "stages/isa.mlir").read_text()
-    for op, old, new in ((26, 1, 0), (27, 0, 1)):
-        wait = f'dma_wait_any"(%{op}) {{word_channel = '
-        assert wait + str(old) in source
-        source = source.replace(wait + str(old), wait + str(new))
-    result = grade.grade_image(prepared_design, encode_word_stream(prepared_design, source))
-    assert result["held_out_words"] == 1024
+def test_schedule_feedback(penguin, word):
+    push = word("VMATPUSH_W_MXU0", source=2, weight_slot=0)
+    mul = word("VMATMUL_MXU0", activation=1, weight_slot=0, accumulator=0)
+    pop = word("VMATPOP_BF16_MXU0", destination=0, accumulator=0)
+    load = word("VLOAD", destination=1, rs1=0, immediate=0)
+    product = push + word("DELAY", cycles=33) + mul
+    for seq, reason in ((product + pop, "RAW on mxu0.acc"),
+                        (product + word("DELAY", cycles=95) + pop + load, "MrfBankWrite(1) taken")):
+        with pytest.raises(ValueError) as error:
+            grade.grade_image(penguin, seq + word("ECALL"), public_only=True)
+        assert reason in str(error.value)
 
 
-def test_matching_digest_cannot_substitute_a_host_result(design, artifact, tmp_path):
-    shutil.copyfile(artifact / "stages/isa.mlir", tmp_path / "isa.mlir")
+def test_dma_retirement_past_the_default_trace_limit(prepared_design, tmp_path, word):
+    prefix = word("DELAY", cycles=0) * 5001
+    halt = word("ECALL")
+    events = grade.issued_events(prepared_design, prefix + halt, tmp_path)
+    assert sum(event["name"] == "DELAY" for event in events) == 5001
+    load = word("DMA_LOAD_ANY", channel=0, local_address_register=0, host_address_register=2, size_register=3)
+    with pytest.raises(ValueError, match="DMA completion"):
+        grade.issued_events(prepared_design, prefix + load + halt, tmp_path)
+
+
+def test_lsu_drain_holds_the_last_plane_of_a_pair(prepared_design, tmp_path, word):
+    load = word("VLOAD", destination=29, rs1=0, immediate=0)
+    store = word("VSTORE", source=29, rs1=0, immediate=8)
+    pop = word("VMATPOP_BF16_MXU1", destination=28, accumulator=0)
+    unrelated = word("VMATPOP_BF16_MXU1", destination=26, accumulator=0)
+    halt = word("ECALL")
+    # DELAY issues at +1, then holds issue for 32 more cycles. The last response is still pending at +34.
+    short = word("DELAY", cycles=32)
+    for producer, consumer in ((load, store), (store, pop), (load, load), (store, store)):
+        with pytest.raises(ValueError, match="LSU.*35"):
+            grade.issued_events(prepared_design, producer + short + consumer + halt, tmp_path)
+        nop = word("ADDI", rd=0, rs1=0, immediate=0)
+        grade.issued_events(prepared_design, producer + short + nop + consumer + halt, tmp_path)
+    grade.issued_events(prepared_design, store + short + unrelated + halt, tmp_path)
+    # VLOAD does not wait for readers in ScalarCore's register tracker.
+    grade.issued_events(prepared_design, store + short + load + halt, tmp_path)
+
+
+def test_independent_final_waits_and_aperture(prepared_design, tmp_path, word):
+    def pair(offset):
+        return (word("LUI", rd=1, upper_immediate=grade.A_BASE >> 12)
+                + word("ADDI", rd=1, rs1=1, immediate=offset)
+                + word("ADDI", rd=2, rs1=0, immediate=1024)
+                + word("ADDI", rd=3, rs1=0, immediate=1024)
+                + b"".join(word("DMA_LOAD_ANY", channel=i, local_address_register=reg, host_address_register=1,
+                                size_register=2) for i, reg in enumerate((0, 3))))
+
+    def waits(*channels):
+        return b"".join(word("DMA_WAIT_ANY", channel=i) for i in channels) + word("ECALL")
+
+    for order in ((0, 1), (1, 0)):
+        report = speed.write_case(tmp_path, pair(0) + waits(*order), prepared_design, 0)
+        assert report["cca"]["dma_waits"] == 2
+    with pytest.raises(ValueError, match="DMA completion"):
+        speed.write_case(tmp_path, pair(0) + waits(1), prepared_design, 0)
+    for offset, reason in ((4096 - 32, "aperture"), (1, "aligned beats")):
+        with pytest.raises(ValueError, match=reason):
+            speed.write_case(tmp_path, pair(offset) + waits(1, 0), prepared_design, 0)
+
+
+def test_matching_digest_cannot_substitute_a_host_result(design, tmp_path):
+    (tmp_path / "isa.mlir").write_text('builtin.module { %0 = "atlas_isa.start"() : () -> !atlas_isa.state '
+                                      '"atlas_isa.ecall"(%0) : (!atlas_isa.state) -> !atlas_isa.state }')
     answer = ordered_fp8(*grade.operands(design, grade.PUBLIC_SEED))
     image = tmp_path / "program.bin"
     image.write_bytes(answer.tobytes())
@@ -100,41 +190,56 @@ def test_matching_digest_cannot_substitute_a_host_result(design, artifact, tmp_p
         grade.verified_image(design, tmp_path, record)
 
 
-@pytest.mark.parametrize(("before", "after"), [
-    ("word_activation = 0", "word_activation = 1"),
-    ("atlas_isa.dma_store_any", "atlas_isa.dma_load_any"),
-], ids=["wrong-activation", "no-writeback"])
-def test_valid_instructions_with_wrong_results_fail(design, artifact, before, after):
-    text = (artifact / "stages/isa.mlir").read_text()
-    assert before in text
-    wrong = encode_word_stream(design, text.replace(before, after))
+def test_valid_instructions_with_wrong_results_fail(design, artifact, word):
+    ops = [decode(design.isa["instructions"], value) for value, in struct.iter_unpack("<I", artifact)]
+    for name in ("VMATMUL_MXU0", "DMA_STORE_ANY"):
+        i = next(i for i, (op, _) in enumerate(ops) if op == name)
+        _, fields = ops[i]
+        if name == "VMATMUL_MXU0":
+            wrong = word(name, **{**fields, "activation": fields["activation"] ^ 1})
+        else:
+            wrong = word("DMA_LOAD_ANY", **fields)
+        with pytest.raises(ValueError, match="bytes differ"):
+            grade.grade_image(design, artifact[:4 * i] + wrong + artifact[4 * i + 4:])
+
+
+def test_extra_store_cannot_overwrite_input_padding(penguin, artifact, tmp_path, word):
+    """An exact product is insufficient if a later transfer corrupts the rest of the frame."""
+    extra = (word("LUI", rd=1, upper_immediate=grade.A_BASE >> 12)
+             + word("ADDI", rd=1, rs1=1, immediate=1024)
+             + word("ADDI", rd=2, rs1=0, immediate=32)
+             + word("DMA_STORE_ANY", channel=0, local_address_register=0, host_address_register=1, size_register=2)
+             + word("DMA_WAIT_ANY", channel=0))
+    image = tmp_path / "program.bin"
+    assert artifact[-4:] == word("ECALL")
+    image.write_bytes(artifact[:-4] + extra + artifact[-4:])
+    work = tmp_path / "case"
     with pytest.raises(ValueError, match="bytes differ"):
-        grade.grade_image(design, wrong)
+        grade.execute(penguin, image, work, grade.PUBLIC_SEED)
+    actual = (work / "actual.bin").read_bytes()
+    expected = (work / "expected.bin").read_bytes()
+    assert actual[1024:1056] != expected[1024:1056] and actual[1056:] == expected[1056:]
 
 
-@pytest.mark.parametrize(("before", "after", "reason"), [
-    ("word_immediate = 2048", "word_immediate = 2049", "aligned to a beat"),
-    ("word_immediate = 1024", "word_immediate = 1023", "whole number of beats"),
-    ("word_upper_immediate = 16 ", "word_upper_immediate = 96 ", "past the end of VMEM"),
-    ('dma_wait_any"(%9) {word_channel = 0', 'dma_wait_any"(%9) {word_channel = 2', "RAW on vmem"),
-], ids=["unaligned-dram", "partial-beat", "vmem-bound", "read-before-retirement"])
-def test_matmul_dma_contract(design, artifact, before, after, reason):
-    source = (artifact / "stages/isa.mlir").read_text()
-    assert before in source
-    image = encode_word_stream(design, source.replace(before, after, 1))
-    with pytest.raises(ValueError, match=reason):
-        grade.grade_image(design, image)
+def test_matmul_dma_contract(penguin, word):
+    constants = penguin.configuration["constants"]
+    burst = constants["DMA_MAX_BYTES"] + constants["DMA_BEAT_BYTES"]
 
+    def init(reg, value):
+        return (word("LUI", rd=reg, upper_immediate=(value + 0x800) >> 12)
+                + word("ADDI", rd=reg, rs1=reg, immediate=value & 0xfff))
 
-def test_matmul_transfer_one_beat_past_limit(design, artifact):
-    constants = design.configuration["constants"]
-    size = constants["DMA_MAX_BYTES"] + constants["DMA_BEAT_BYTES"]
-    # Keep the length representable in the ISA's 13-bit transfer field.
-    assert size < 1 << 13
-    source = (artifact / "stages/isa.mlir").read_text()
-    page, offset = (size + 0x800) >> 12, size & 0xfff  # ADDI sign-extends the low 12 bits.
-    source = source.replace("word_upper_immediate = 16 ", f"word_upper_immediate = {page} ", 1)
-    source = source.replace("word_rs1 = 0 : ui64, word_immediate = 1024",
-                            f"word_rs1 = 5 : ui64, word_immediate = {offset}", 1)
-    with pytest.raises(ValueError, match=f"{size} bytes is over the DMA's limit"):
-        grade.grade_image(design, encode_word_stream(design, source))
+    load = word("DMA_LOAD_ANY", channel=0, local_address_register=2, host_address_register=1, size_register=3)
+    read = word("VLOAD", destination=0, rs1=0, immediate=0)
+    for offset, local, size, suffix, reason in [
+        (1, 0, 1024, b"", "aligned to a beat"),
+        (0, 0, 1023, b"", "whole number of beats"),
+        (0, constants["VMEM_BYTES"] // 4, 1024, b"", "past the end of VMEM"),
+        (0, 0, burst, b"", f"{burst} bytes is over the DMA's limit"),
+        (0, 0, 1024, read, "RAW on vmem"),
+        (0, 0, 1024, load, "DmaChannel(0) taken"),
+    ]:
+        setup = init(1, grade.A_BASE + offset) + init(2, local) + init(3, size)
+        with pytest.raises(ValueError) as error:
+            grade.grade_image(penguin, setup + load + suffix + word("ECALL"), public_only=True)
+        assert reason in str(error.value)

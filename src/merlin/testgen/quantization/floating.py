@@ -40,6 +40,75 @@ def ordered_inputs(shape, recipe, seed):
     return draw(m, k), draw(k, n)
 
 
+def tile_shape(lhs, rhs, seed=None):
+    import torch
+
+    return lhs.new_empty((lhs.shape[0], rhs.shape[0]), dtype=torch.bfloat16)
+
+
+def _tile_reference(lhs, rhs, seed=None):
+    import torch
+
+    if seed is not None:
+        raise ValueError("ordered FP8 requires a zero initial accumulator")
+    product = ordered_fp8(lhs.view(torch.uint8).numpy(), rhs.view(torch.uint8).numpy().T)
+    return torch.from_numpy(product).to(torch.bfloat16)
+
+
+def capture_shared_rhs(design, mapping, directory, seed):
+    """Export two independent products sharing one physical weight argument."""
+    import numpy as np
+    import torch
+    from m2m.api import convert
+    from m2m.contract_tile import register_implementation, tile
+
+    from merlin.compiler.interface.tiles import reference_recipe
+
+    contract = ordered_matrix_recipe(design, mapping)
+    if not contract or not design.software["mappings"][mapping]["transpose_weights"]:
+        raise ValueError("shared RHS capture requires ordered FP8 with physical W[N,K]")
+    m, n, k = contract["tile_mnk"]
+    lhs, rhs = ordered_inputs((2 * m, k, n), contract, seed)
+    recipe = reference_recipe(design, mapping)
+    identity = design.name, mapping, design.sha256, recipe["contract_sha256"]
+    register_implementation(*identity, _tile_reference, fake=tile_shape)
+
+    class SharedRHS(torch.nn.Module):
+        def forward(self, left, right, weight):
+            return tile(left, weight, *identity), tile(right, weight, *identity)
+
+    inputs = tuple(torch.from_numpy(x.view(np.uint8).copy()).view(torch.float8_e4m3fn)
+                   for x in (lhs[:m], lhs[m:], rhs.T))
+    export = torch.export.export(SharedRHS().eval(), inputs)
+    converted = convert(export, inputs)
+    converted.module.verify()
+    write_capture(directory, "shared_rhs", converted, export.module()(*inputs), recipe=recipe)
+
+
+def write_capture(directory, name, converted, outputs, *, recipe=None):
+    """Keep typed arguments and independent CPU results in the standard frontend bundle."""
+    from m2m.bundle import validate_bundle, write_manifest, write_program
+    from m2m.inspect import census
+
+    from merlin.common.digest import sha256_file, write_pretty_json
+
+    entry = write_program(directory / "programs" / name, mlir_text=converted.mlir_text,
+                          arguments=converted.arguments, outputs=outputs)
+    manifest = {
+        "format": "as_authored", "workload": {"name": name},
+        "programs": [{"name": name, "dir": f"programs/{name}", **entry,
+                      "census": census(converted.module), "aten_ops": converted.aten_ops,
+                      "original_aten_sites": converted.original_aten_sites,
+                      "deployed_aten_sites": converted.original_aten_sites}],
+    }
+    if recipe:
+        write_pretty_json(directory / "recipe.json", recipe)
+        manifest["quantization"] = {"recipe": {"path": "recipe.json", "schema": recipe["schema"],
+                                               "sha256": sha256_file(directory / "recipe.json")}}
+    write_manifest(directory, manifest)
+    validate_bundle(directory)
+
+
 def floating_witness(design, mapping, form, shape, seed):
     """Recreate typed inputs, their lossless NPZ storage and the independent application outputs."""
     import ml_dtypes

@@ -1,4 +1,8 @@
-# One Atlas MXU0 product
+# Atlas compiler experiments
+
+Start with the [synthetic performance checks](#synthetic-performance-checks) for a staged run on MXU0, MXU1 and the vector unit. Use the smaller [placement experiment](#generate-a-compiler-for-selected-atlas-dispatches) to compare MXU0 fusion and reuse. Both take selected operations in `merlin_iface`. [SmolVLA evaluation](#smolvla-evaluation) is optional and runs after compiler selection.
+
+## One Atlas MXU0 product
 
 This experiment asks a compiler agent to lower one captured 32×32 FP8 matmul to a device image. Both xDSL conversions start empty. The single-round `run.json` grades correctness in Penguin. Preparation also emits an optional `staged.json` for optimization on the Atlas SoC RTL. The arithmetic, DRAM layout and compiler interface are in the [compiler task](task.md).
 
@@ -16,16 +20,30 @@ python -m pytest -q "$kit/starter/tests"
 
 Preparation exports the design, checks it against RTL facts and generates a starter for inspection. The compiler loop creates its own workspace from the same configuration. The ordered FP8 support probe publishes the capture, physical candidates, virtual dispatch search, pinned virtual plan and public operands in `public/`. Both the agent and the OOT driver can read these files alongside the public source. The independent golden stays with the evaluator.
 
+## Optional shared scheduler
+
+Add `--shared-schedule` to any Atlas `prepare.py` command. Fresh functional and staged runs then start from the supplied xDSL template. The default leaves scheduling entirely to the compiler author. Both conditions get the same [hardware guidance](scheduling.md), placements and grading rules.
+
+After physical allocation the backend describes register and memory accesses, ports, latencies and issue costs. It can use `schedule_fixed_block` to overlap independent instructions in source order or propose a different order with `make_timing_plan`. Merlin checks the proposal against the original instructions. `materialize_timing_plan` emits the selected order and fills idle slots using the backend's delay encoder. Fixed blocks must end at a drain. Asynchronous DMA needs actual completion events. The optional `apply_completion_plan` helper waits immediately after each launch. A backend that overlaps transfers must track them through their real waits.
+
+The following check uses Python 3.12 and the project's xDSL pin. It loads the isolated starter, schedules a load and store with independent arithmetic, then checks the encoded delay words. It needs no agent or simulator.
+
+```sh
+python -m pytest -q examples/designs/atlas/experiments/compiler/test_prepare.py -k shared_schedule
+```
+
+For a paired comparison, freeze the inputs, placements, starting compiler, timing guidance and budget. A run seeded from an existing compiler uses that repository in place of `starter/`. Include the scheduling files in the treatment seed before starting a seeded comparison. Check their hashes against `scheduling.json` and trace the materialized calls through to the submitted ISA. A file import alone cannot establish use. Record time through the first verified 10% gain separately from the existing 2% promotion gate. Keep final device cycles and host-inclusive latency separate.
+
 ## Check privately
 
-Keep saved images, simulator checkouts, reference repositories and prior runs outside the experiment. Set `MERLIN_AGENT_DENY` to their colon-separated absolute paths. The kit's private `.env` records the pinned Penguin locations for the public-check broker. For the optional regression controls, set `MERLIN_RTL_FACTS` to the extracted facts directory and point the fixture variable at a private validated capture containing `program.bin` and `stages/isa.mlir`.
+Keep saved images, simulator checkouts, reference repositories and prior runs outside the experiment. Set `MERLIN_AGENT_DENY` to their colon-separated absolute paths. The kit's private `.env` records the pinned Penguin locations for the public-check broker. For the optional regression controls, set `MERLIN_RTL_FACTS` to the extracted facts directory and point the fixture variable at a private single-product compilation with `program.bin` and either its `compile.json` and ISA stage or the earlier `stages/isa.mlir`.
 
 ```sh
 MERLIN_ATLAS_MXU0_FIXTURE=/private/control python -m pytest -q "$src/grader/test_grade.py"
 python -m merlin.agent doctor "$kit/run.json"
 ```
 
-Require both sandbox checks to pass before launching. A missing sandbox is a setup error (exit 2). During the round the agent can call `oot_check_public` for a Penguin verdict on the public operands. The submission grader compiles once, independently re-encodes the ISA and chooses fresh operands after compilation. Each execution must use MXU0, write all 1,024 BF16 words exactly and preserve both guard lines. The golden comes from Merlin's independent numerical reference. Both checks follow the issued instructions to verify channel and command-slot ownership through halt.
+Require both sandbox checks to pass before launching. A missing sandbox is a setup error (exit 2). During the round the agent can call `oot_check_public` for a Penguin verdict on the public operands. The submission grader compiles once, independently re-encodes the ISA and chooses fresh operands after compilation. Each execution must use MXU0, write all 1,024 BF16 words exactly and preserve the inputs, slot padding and both guard lines. The golden comes from Merlin's independent numerical reference. Both checks follow the issued instructions to verify channel and command-slot ownership through halt.
 
 ## Launch separately
 
@@ -33,7 +51,102 @@ Require both sandbox checks to pass before launching. A missing sandbox is a set
 python -m merlin.agent run "$kit/run.json" --run-dir "$TMPDIR/runs/first"
 ```
 
-## Staged optimization
+## Generate a compiler for selected Atlas dispatches
+
+Use the frontend environment with Torch, model2MLIR (including `m2m.contract_tile`), Merlin, and the Atlas facts above. The placed experiment uses strict Penguin at `2bfb6b41e91940bfbea4ce596a665b2ccf669636`, built in release mode with `rtl-numerics`. Set the same two Penguin environment variables and keep the handwritten compiler and old runs in `MERLIN_AGENT_DENY`. Check the Codex version in the prepared `run.json` against the available CLI before running.
+
+```sh
+src=examples/designs/atlas/experiments/compiler
+kit="$TMPDIR/atlas-placed"
+run="$TMPDIR/atlas-generation"
+python "$src/prepare.py" --out "$kit" --facts out/tools/circt/atlas --shared-rhs --ordered
+python -m merlin.agent doctor "$kit/run.json"
+python -m merlin.agent run "$kit/run.json" --run-dir "$run"
+```
+
+- `--shared-rhs` exports two independent FP8 products with the same weight argument and two BF16 outputs. Optionally pass two existing bound bundles after the flag, development first. Merlin compiles the separate and retained selections for the same data. The grader checks the latest weight push consumed by each product, including repeated writes to a slot. Both selections run two logical tiles in one launch.
+- `--ordered` adds one 32×32×32 product with column bias and ReLU. The existing support generator captures the source and CPU golden. Merlin outlines each of the four all-device covers. The grader compiles one image per selected region and checks the actual BF16 value passed to the next image. The host transposes the input weight, links the calls and widens the result to FP32.
+- The OOT input is `merlin_iface`. The generated compiler owns both conversions and the static schedule. The final stage is the branch's `encoded_isa`. The evaluator validates the input and image hashes, re-encodes ISA, checks DMA retirement and compares guarded memory. Qualification uses different operand data. Keep it private.
+
+After a successful run, use its accepted tag to compare covers without another author round. The following example uses `version-1`.
+
+```sh
+git clone -q --branch version-1 "$run/oot.git" "$TMPDIR/atlas-qualified"
+export MERLIN_LOOP_WORKSPACE="$TMPDIR/atlas-qualified"
+export MERLIN_LOOP_DENY="$kit/grader:$kit/sims:$run${MERLIN_AGENT_DENY:+:$MERLIN_AGENT_DENY}"
+python "$kit/grader/placed.py" --compare --out "$TMPDIR/atlas-public"
+python "$kit/grader/placed.py" --qualification --compare --out "$TMPDIR/atlas-held"
+
+# Replay the two independently selected plans against their matching bundles.
+merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" \
+  --bundle "$kit/grader/qualification/ordered" --selected-plan "$TMPDIR/atlas-held/selected-plan.json" \
+  --out "$TMPDIR/atlas-ordered-replay"
+merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" \
+  --bundle "$kit/grader/qualification/bundle" --selected-plan "$TMPDIR/atlas-held/weights/selected-plan.json" \
+  --out "$TMPDIR/atlas-weight-replay"
+```
+
+The comparison reuses Merlin's `compare_choices` on the qualified images. Each alternative runs three times against the split baseline in alternating order. The winner must improve again in three fresh pairs. See `dispatch-search.json` for fusion samples, `weights/shared_rhs/dispatch-search.json` for retention samples and each `verification.json` for launches and cycles. The plan files are bound to the corresponding inputs. The OOT receives selected operations through SSA. The candidate catalog stays with Merlin. Only the four all-device covers have comparable device timings. The counts exclude host work and are Penguin predictions. This experiment does not run the staged RTL optimization flow.
+
+## Synthetic performance checks
+
+Use this for a new staged compiler experiment. Preparation takes the RTL facts and the design. It needs the frontend above plus model2MLIR `f19f492` and the reference functions from Atlas-TorchAO `6400f1258dadc7c14ce623320062adda42cd826f`. Set `ATLAS_TORCHAO_ROOT` to that checkout. No checkpoint or application capture is required.
+
+```sh
+src=examples/designs/atlas/experiments/compiler
+kit="$TMPDIR/atlas-performance"
+run="$TMPDIR/runs/atlas-performance"
+python "$src/prepare.py" --out "$kit" --facts out/tools/circt/atlas \
+  --performance --atlas-core path/to/AtlasCore.fir
+python -m merlin.agent doctor "$kit/staged.json"
+python -m pytest -q "$kit/starter/tests"
+```
+
+For AtlasCore, supply the exact FIRRTL from fact extraction and make firtool and Verilator available. Preparation checks the FIRRTL hash, builds the core with assertions enabled and pins the executable. Omit `--atlas-core` for a Penguin-only check. Add [`--shared-schedule`](#optional-shared-scheduler) to include the scheduler. For matched runs, supply the same private `MERLIN_EVAL_SEED` to both preparation commands. Use separate kit and run directories. Keep earlier experiments, other kits, the reference compiler and private data in `MERLIN_AGENT_DENY`.
+
+All 11 cases are required. Each of the five scored kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
+
+| Kernel | Cases | Purpose | Scored choice |
+| --- | ---: | --- | --- |
+| MXU0 pair sharing one weight | 2 | Compare separate pushes with one retained push | Retained |
+| MXU0 product, bias and ReLU | 4 | Check all four legal device partitions, including the intermediate BF16 results | Fully fused |
+| MXU1 32×1056×32 | 1 | Carry a rounded partial through 33 steps, one input pair beyond the register file | Yes |
+| MXU1 32×256×64 | 1 | Reuse activations across output columns | Yes |
+| MXU1 63×225×31 | 1 | Reuse weights across rows with tails in all three dimensions | Yes |
+| MXU1 128×64×288 | 1 | Exercise repeated DMA command slot use across independent outputs | No |
+| MXU1 32×8224×32 | 1 | Require staging space reuse past one VMEM bank | No |
+
+The [shape rules](performance.py) use the tile, register file, accumulators, weight slots, DMA channels and bank size. The shared planner checks storage and rejects duplicate padded grids. The host pads the tiles. A numerical boundary inside the long products makes a missed BF16 rounding step observable after cancellation. Preparation compares raw BF16 values against independent integer arithmetic and verifies each selected plan reproduces its interface.
+
+Launch separately after the checks pass.
+
+```sh
+python -m merlin.agent run "$kit/staged.json" --stage functional --run-dir "$run"
+python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$run" --resume
+```
+
+1. Development supplies the public MLIR. Qualification checks the same placements with independent operands. Both check the complete guarded frame and the issued commands.
+2. The performance stage compares against the frozen functional compiler on fixed placements. Promotion requires at least 1.02× geometric mean speedup on strict Penguin at confirmation, with no scored group regressing. With AtlasCore enabled each scored group must also match or beat the baseline there. The separate `--compare` experiment above measures which placement wins.
+3. After the last stage, the runner grades two new padded grids with private data once. These results cannot affect selection or promotion. Inspect `stages.json` and `final/<commit>.json` for the frozen result. Report Penguin predictions and AtlasCore device cycles separately. Neither includes host work or full SoC memory timing.
+
+## SmolVLA evaluation
+
+To measure transfer to an application, add a private FP32 capture to a fresh performance kit. With the checkpoint available locally, use a reserved observation.
+
+```sh
+revision=5e8d12a6e2975b0e5e5fce7c8caf47c371d257b6
+bundle="$TMPDIR/smolvla-evaluation"
+python -m m2m.cli capture smolvla --format fp32 --seed 47 --keep-exports \
+  --set checkpoint.revision="$revision" --out "$bundle"
+python "$src/prepare.py" --out "$TMPDIR/atlas-evaluation" --facts out/tools/circt/atlas \
+  --performance --atlas-core path/to/AtlasCore.fir --workload "$bundle"
+```
+
+Use this kit's `staged.json` for both stages. The workload adds a final tier alongside the two unseen shapes. It changes no public program, performance weight or promotion check. The pinned capture yields five device programs in four groups. The two sides of attention share one group, with the mask, scaling and softmax computed by the host reference during preparation. These windows cover selected products. End-to-end policy accuracy and latency require separate measurements.
+
+`grader/workload/performance/study.json` records sites, shapes and selection. `timing.json` records the windows, FP32 replay and reference versions. The [earlier SmolVLA experiment](../../../../../docs/atlas-smolvla-performance.md) used application windows during optimization. Keep its results separate.
+
+## Staged RTL optimization for the single product
 
 The functional stage retains the format and Penguin gates. Its winning image must also pass on the pinned `verilator-atlas` with private inputs before the performance stage can begin. Merlin uses this compiler as the fixed baseline for stage selection and confirmation. The three arms explore data movement and tiling, scheduling and synchronization, and fusion and residency. Each keeps both correctness gates. Merlin can integrate changes across arms, repair a failed confirmation and fall back to the functional compiler.
 
@@ -45,7 +158,7 @@ The public objective is baseline cycles divided by candidate cycles for the same
 | Requested DMA bytes per direction, wait and vector load/store counts, encoded delay cycles | Merlin CCA follows the image's resolved control flow. A wait count describes synchronization instructions. Actual stall duration, DMA overlap and bytes attributable to spilled intermediates require additional RTL signals. |
 | Host `rdcycle` on EE290SimConfig with `mm_magic` | The scored window includes launch, synchronization and polling until normal halt. Input initialization, IMEM load/readback and guarded output comparison are outside it. The host owns the timer. |
 
-Timing admission currently requires resolved, whole-beat DMA within the ABI aperture and evidence that every active channel was waited on before halt. An image with unresolved control flow or outstanding DMA cannot establish this measurement boundary. The host checks both guard lines and all 1,024 BF16 output words after the timer stops.
+Timing admission currently requires resolved, whole-beat DMA within the ABI aperture and evidence that every active channel was waited on before halt. An image with unresolved control flow or outstanding DMA cannot establish this measurement boundary. The host checks the complete DRAM frame after the timer stops.
 
 Use the RISC-V toolchain and riscv-tests from `MERLIN_EXT_CHIPYARD` together with the pinned simulator from `MERLIN_EXT_ATLAS_CHIPYARD` or `MERLIN_ATLAS_VERILATOR`. Check the engine pin and both sandbox probes before starting stages. Keep the same prepared kit and run directory when resuming. [Atlas simulator setup](../../sims/README.md)
 
@@ -72,8 +185,8 @@ jq -r '.programs[] | select(.origin.mapping == "mxu0_matmul") |
 | Two tiled products sharing one weight argument | Compare separate products with a packed product and retain weights | Physical operands and checked assembly of the selected rows. The distinct-weight rejection is a discovery regression. The inventory has no separate paired distinct-weight execution capsule. |
 | Ordered matmul with bias and ReLU, one tile or two K panels | Retain BF16 intermediates and delay the epilogue until reduction completes | A checked physical bias layout and baseline writeback for the full result |
 
-Only the single product has the physical grader ABI in this kit. Admit each larger workload after its baseline passes both functional and RTL output checks on the same contract. Keep optimization inputs public and reserve separate inputs for confirmation.
+The single-product path is the only kit here with SoC RTL grading. Admit each larger workload after its baseline passes both functional and RTL output checks on the same contract. Keep optimization inputs public and reserve separate inputs for confirmation.
 
-For an eventual atlas-mlir comparison, compile the identical ordered recurrence with `atlas-opt` and `atlas-emit`. Check the emitted binary and layout manifest against the same A, transposed W, two-plane BF16 output and guard addresses, then pass its image through the same numerical checks and RTL harness. Record both compiler revisions and use the same kit, SoC binary, memory model, initialization and timing window.
+For a full SoC comparison with atlas-mlir, compile the identical ordered recurrence with `atlas-opt` and `atlas-emit`. Check the emitted binary and layout manifest against the same A, transposed W, two-plane BF16 output and guard addresses, then pass its image through the same numerical checks and RTL harness. Record both compiler revisions and use the same kit, SoC binary, memory model, initialization and timing window.
 
 For the 21-capsule backend, the [dispatch experiments](../dispatches/README.md) include the published OOT, measured fusion and weight reuse, and the TinyLlama layer replay.

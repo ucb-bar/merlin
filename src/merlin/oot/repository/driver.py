@@ -14,19 +14,19 @@ from pathlib import Path
 
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
-from merlin.oot.repository.manifest import ENCODED_ISA, OUTPUT, load
+from merlin.oot.repository.manifest import ENCODED_ISA, IFACE, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
 
 
 @contextlib.contextmanager
-def _compile_env(values, env):
+def _compile_env(repo, values, env):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
     design = environment.get("MERLIN_OOT_DESIGN")
     environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
-    if not design or "input" not in values:
+    if not design or "input" not in values or ((repo / MANIFEST).is_file() and load(repo).input == IFACE):
         yield environment
         return
     from merlin.compiler.discovery import discover
@@ -69,7 +69,7 @@ def run_command(
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
     try:
-        with _compile_env(values, env) as environment, _context(argv, repo, values, environment) as values:
+        with _compile_env(repo, values, env) as environment, _context(argv, repo, values, environment) as values:
             command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
             proc = subprocess.run(
                 command, check=False, cwd=repo, capture_output=True, text=True, timeout=timeout_s, env=environment

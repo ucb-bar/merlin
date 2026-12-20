@@ -46,6 +46,16 @@ def _name(op: Any) -> str:
 
 def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.ndarray]:
     """The dispatch's results; ``observe(body_op, value)`` sees every commit."""
+    ordered = "contract_sha256" in op.attributes
+    if ordered:
+        import ml_dtypes
+
+        from merlin.verification.design_reference import (
+            bf16_bias,
+            bf16_relu,
+            ordered_fp8,
+        )
+
     block = op.regions[0].blocks[0]
     local = {id(arg): env[id(value)] for arg, value in zip(block.args, op.operands, strict=True)}
     for inner in block.ops:
@@ -54,11 +64,22 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
         if name == PREFIX + "yield":
             return args
         if name == PREFIX + "matmul":
-            result = matmul(*args)
+            if ordered:
+                result = ordered_fp8(args[0].view(np.uint8), args[1].T.view(np.uint8)).astype(ml_dtypes.bfloat16)
+            else:
+                result = matmul(*args)
         elif name == PREFIX + "commit":
             epilogue = [a.data for a in inner.attributes["epilogue"].data]
             scale = inner.attributes["scale"].value.data if "scale" in inner.attributes else None
-            result = commit(args[0], epilogue, scale)
+            if ordered:
+                result = args[0]
+                for stage in epilogue:
+                    if stage not in ("bias", "relu"):
+                        raise ValueError(f"unsupported ordered exit {stage}")
+                    result = bf16_bias(result, args[1]) if stage == "bias" else bf16_relu(result)
+                result = result.astype(ml_dtypes.bfloat16)
+            else:
+                result = commit(args[0], epilogue, scale)
             if observe is not None:
                 observe(inner, result)
         else:

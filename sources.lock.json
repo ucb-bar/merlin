@@ -145,6 +145,13 @@
       "commit": "b97b2f5a97e432141c4ef8504bec396651d77a8f",
       "tree": "dbc20dff9df7a45bcfeb6cb7af1ced11c2e4c451",
       "role": "Physical instruction definitions and functional model used by the qualified Atlas execution backend"
+    },
+    "merlin-scheduling": {
+      "repository": "https://github.com/ucb-bar/merlin.git",
+      "branch": "backup/atlas-target-before-incremental-20261208",
+      "commit": "06d11f6e6ed9ade14fe0366e7b4a973166318d44",
+      "tree": "4203a8fab54b863748c33d48721daebf531ff469",
+      "role": "instruction timing and completion decisions before the incremental migration"
     }
   },
   "integration_status": "The model2MLIR frontend and Atlas OOT compiler are integrated locally. The complete TinyLlama prefill and decode, SmolVLA action trajectory and ResNet-50 classification runs reproduce independent quantized outputs on their recorded inputs. Dataset-level quality and board performance require separate evaluation."

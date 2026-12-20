@@ -12,7 +12,7 @@
         {
           "name": "penguin-perfmodel",
           "repo": "https://github.com/ucb-ee194-tapeout/penguin-perfmodel.git",
-          "commit": "bb2d5cdfb085a46ea533e5635ebd7a55ce44b532",
+          "commit": "2bfb6b41e91940bfbea4ce596a665b2ccf669636",
           "env": "MERLIN_EXT_PENGUIN"
         }
       ],
@@ -27,7 +27,7 @@
         "simulator": {
           "env": "MERLIN_PENGUIN_MODEL",
           "path": "",
-          "sha256": "bd1197e2ea3b394d069947eee9e0aa6f2b63f1654d6cc64420705119b394e5f4"
+          "sha256": "0219b6be585a53db05ce30cb8a0d54496e6643968011dbba52f838f61b3f0c61"
         }
       },
       "run": {
@@ -36,7 +36,7 @@
           "--json",
           "simulator.json",
           "--max-cycles",
-          "10000"
+          "50000000"
         ],
         "report": "simulator.json",
         "expected_report": {

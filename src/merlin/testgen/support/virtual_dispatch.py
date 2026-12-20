@@ -104,3 +104,24 @@ def replay(design, text, inputs, plan=None):
             if last.get(id(operand)) == i:
                 env.pop(id(operand), None)
     raise ValueError("capsule has no return")
+
+
+def ordered_covers(design, bundle, mappings):
+    """Replay each all-device selection through the same checked bundle lowering."""
+    from merlin.compiler.pipeline import lower
+
+    plan = {"schema": "merlin.plan", "placement": {"execution": "ordered", "automatic": {}}}
+    options = {design.name: mappings}
+    baseline, = lower(bundle, [design], plan, ordered_mappings=options)
+    search = baseline.dispatch_search
+    if len(search["components"]) != 1 or not search["components"][0]["complete_for_candidates"]:
+        raise ValueError("expected one completely enumerated ordered component")
+    alternatives = {a["id"]: a for a in search["alternatives"]}
+    for ids in search["components"][0]["options"].values():
+        if any(alternatives[key]["unit"] != design.name for key in ids):
+            continue
+        pin = selected_plan(plan, [dict(search, selected=ids)])
+        placed, = lower(bundle, [design], pin, ordered_mappings=options)
+        if placed.placement["dispatches"] != len(ids):
+            raise ValueError("selected cover differs from its outlined dispatches")
+        yield placed.dispatch_search, pin, ir.parse(placed.text)

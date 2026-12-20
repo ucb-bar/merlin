@@ -150,6 +150,16 @@ def create(
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
     raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input, output=output)
+    if input == IFACE and output == ENCODED_ISA and "dialect/tile/tile.py" in generated and base is None:
+        from merlin.contracts.dialects.virtual import virtual_tile_signatures
+        from merlin.contracts.isa.policy import forbidden, instruction_uses
+
+        prohibited = forbidden(spec)
+        mappings = sorted(name for name in virtual_tile_signatures(spec)
+                          if not prohibited.keys() & instruction_uses(spec, name).keys())
+        if mappings:
+            raw["accepts"] = ["dispatch_tile"]
+            raw["tile_mappings"] = mappings
     for dialect in raw["dialects"]:
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
             dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
@@ -485,6 +495,9 @@ def main() -> int:
         record["image_sha256"] = hashlib.sha256((args.out / artifact).read_bytes()).hexdigest()
     else:
         record["abi"] = "merlin.c"
+    finalize = getattr(module, "finalize", None)
+    if finalize is not None:
+        finalize(args.input, args.out, record)
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 

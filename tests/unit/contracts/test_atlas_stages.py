@@ -74,7 +74,26 @@ def test_numeric_witnesses_and_typed_ssa(generated):
             run(generated, path, "mxu0_matmul", bytes(a), bytes(w))
 
 
+def test_seeded_dot_rounds_once_per_instruction(generated, tmp_path):
+    # Per-MAC rounding would lose both 1/256 terms. The anchored dot retains the sum.
+    tile = generated / "tests/tile/mxu1_matmul.mlir"
+    row = bytes([0x38, 0x18, 0x18]) + bytes(29)
+    actual = run(generated, tile, "mxu1_matmul", row * 32, row * 32)
+    assert actual == (0x3f81).to_bytes(2, "little") * 1024
+    source = tile.read_text()
+    body = next(line for line in source.splitlines() if "atlas_tile.mxu1_matmul" in line)
+    continuation = body.replace("%v =", "%next =").replace("(%a, %w)", "(%a, %w, %v)")
+    continuation = continuation.replace(") ->", ", tensor<32x32xbf16>) ->")
+    path = tmp_path / "continued.mlir"
+    path.write_text(source.replace("    func.return %v", continuation + "\n    func.return %next"))
+    assert run(generated, path, "mxu1_matmul", row * 32, row * 32) == (0x4001).to_bytes(2, "little") * 1024
+
+
 def test_virtual_derivation_requires_the_numeric_contract():
     design = deepcopy(load_design(SPEC))
     design.numerics["policy"]["reduction_cadence"] = "end"
+    files = virtual_files(design)
+    assert "tests/tile/mxu0_matmul.mlir" not in files
+    assert "tests/tile/mxu1_matmul.mlir" in files
+    design.reduction_policy("mxu1_matmul")["reduction_cadence"] = "end"
     assert not virtual_files(design)

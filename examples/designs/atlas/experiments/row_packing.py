@@ -13,8 +13,7 @@ from merlin.testgen.eqsat import generate
 
 def verify(spec, directory, lean_project=None, lake="lake"):
     design = load_design(spec)
-    from merlin.contracts.dialects.virtual import virtual_tile_signatures
-    mapping, = virtual_tile_signatures(design)
+    mapping = "mxu0_matmul"  # The K permutation below depends on sequential BF16 rounding.
     row = design.software["mappings"][mapping]
     m, n, k = row["tile"]
     directory.mkdir(parents=True, exist_ok=False)

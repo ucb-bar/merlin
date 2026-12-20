@@ -34,6 +34,11 @@ Operations (only inside a dispatch body, which reads nothing from outside it):
   ``scale`` the result is ``i32``. A commit may carry ``prov.int8_conversion``.
 * ``merlin_iface.yield``: the body's results, in the dispatch's result order.
 
+Ordered dispatches carry a verified ``contract_sha256``. The product consumes
+FP8 A[M,K] and W[N,K], rounding the accumulator to BF16 after each term.
+The commit optionally adds a BF16 column bias, then optionally applies ReLU.
+A vector-only region consumes the previous region's BF16 output directly.
+
 Dispatch attributes: ``unit`` (a design in ``merlin_iface.units``), ``mapping`` (that design's
 mapping the region was matched to), ``sites`` (the contractions' ``prov.region_id``),
 ``resident`` (operands stored in the bundle, invariant across invocations: they may be
@@ -72,6 +77,10 @@ def _ints(attribute: Any) -> list[int]:
 
 
 def _strings(attribute: Any) -> list[str]:
+    from xdsl.dialects.builtin import ArrayAttr, StringAttr
+
+    if not isinstance(attribute, ArrayAttr) or any(not isinstance(a, StringAttr) for a in attribute):
+        raise InterfaceError("expected an array of strings")
     return [a.data for a in attribute.data]
 
 
@@ -103,7 +112,64 @@ def _check_commit(op: Any) -> None:
         raise InterfaceError(f"commit result {result}")
 
 
-def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
+def _check_ordered(op, block, inner, designs, pins):
+    from merlin.compiler.discovery.finite_dot import ordered_tile_resources
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.numerics.recipes import (
+        bf16_vector_recipes,
+        ordered_matrix_recipe,
+    )
+
+    from .tiles import contract_digest
+
+    names = [op_name(o) for o in inner]
+    product = names[0] == MATMUL
+    if names not in ([MATMUL, COMMIT, YIELD], [COMMIT, YIELD]) or len(op.results) != 1:
+        raise InterfaceError("ordered dispatch requires one optional product and one commit")
+    commit, end = inner[-2:]
+    if (len(commit.results) != 1 or tuple(end.operands) != tuple(commit.results)
+            or set(commit.attributes) - {"epilogue", "op_name__"} or "epilogue" not in commit.attributes
+            or any(o.regions or o.successors for o in inner)):
+        raise InterfaceError("ordered dispatch must yield the exact BF16 commit")
+    epilogue = _strings(commit.attributes["epilogue"])
+    if (epilogue not in ([], ["bias"], ["relu"], ["bias", "relu"]) or not (product or epilogue)
+            or len(_strings(op.attributes["sites"])) != int(product) + len(epilogue)):
+        raise InterfaceError("ordered dispatch has an invalid exit or site count")
+    out = op.results[0].type
+    shape = _shape(out)
+    if (len(shape) != 2 or min(shape) <= 0 or _element(out) != "bf16"
+            or len(block.args) != 1 + int(product) + int("bias" in epilogue)):
+        raise InterfaceError("expected an ordered rank-two BF16 result and matching inputs")
+    value = block.args[0]
+    if product:
+        mul = inner[0]
+        left, right = block.args[:2]
+        a, w = _shape(left.type), _shape(right.type)
+        if (tuple(mul.operands) != block.args[:2] or len(mul.results) != 1 or mul.results[0].type != out
+                or set(mul.attributes) - {"op_name__"} or len(a) != 2 or len(w) != 2 or a[1] <= 0 or a[1] != w[1]
+                or shape != (a[0], w[0]) or any(_element(v.type) != "f8E4M3FN" for v in (left, right))):
+            raise InterfaceError("ordered product requires FP8 A[M,K], W[N,K] and BF16 C[M,N]")
+        value = mul.results[0]
+    expected = [value]
+    if "bias" in epilogue:
+        bias = block.args[-1]
+        if _element(bias.type) != "bf16" or _shape(bias.type) != (shape[1],):
+            raise InterfaceError("ordered bias must be BF16 with one value per column")
+        expected.append(bias)
+    if value.type != out or list(commit.operands) != expected:
+        raise InterfaceError("ordered commit must consume the selected BF16 value and bias")
+    unit, mapping = (op.attributes[k].data for k in ("unit", "mapping"))
+    design = next((d for d in designs or () if d.name == unit), None)
+    if (design is None or pins[unit].data != design.sha256 or mapping not in virtual_tile_signatures(design)
+            or not ordered_tile_resources(design, mapping, a[1] if product else 1, column="bias" in epilogue)
+            or not ordered_matrix_recipe(design, mapping)
+            or op.attributes["contract_sha256"].data != contract_digest(design, mapping)
+            or (epilogue and "_".join(epilogue) not in bf16_vector_recipes(design, mapping))):
+        raise InterfaceError("ordered dispatch requires the selected design, product and vector recipe")
+    return {"unit": unit, "matmuls": int(product)}
+
+
+def _check_dispatch(op: Any, units: set[str], designs, pins) -> dict[str, Any]:
     for key in ("unit", "mapping", "sites", "resident", "resident_results"):
         if key not in op.attributes:
             raise InterfaceError(f"dispatch without {key}")
@@ -123,6 +189,8 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
         raise InterfaceError("a dispatch body ends with merlin_iface.yield")
     if [v.type for v in inner[-1].operands] != [r.type for r in op.results]:
         raise InterfaceError("yield types must match the dispatch results")
+    if "contract_sha256" in op.attributes:
+        return _check_ordered(op, block, inner, designs, pins)
     defined = {id(a) for a in block.args}
     matmuls = 0
     for body_op in inner:
@@ -156,6 +224,7 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
         name = op_name(op)
         if name == "merlin_iface.tile":
             from merlin.common.digest import is_sha256
+
             from .tiles import PINS, verify_tile
 
             attrs = {k: getattr(op.attributes.get(k), "data", None) for k in PINS}
@@ -174,13 +243,16 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
             contractions[unit] = contractions.get(unit, 0) + 1
             continue
         if name == DISPATCH:
-            row = _check_dispatch(op, units)
+            row = _check_dispatch(op, units, designs, attributes[f"{DIALECT}.units"].data)
             dispatches[row["unit"]] = dispatches.get(row["unit"], 0) + 1
             contractions[row["unit"]] = contractions.get(row["unit"], 0) + row["matmuls"]
             continue
         if any(op_name(inner).startswith(f"{DIALECT}.") for inner in op.walk()):
             raise InterfaceError(f"{name}: {DIALECT} operations other than dispatch belong inside a dispatch")
         host += 1
+    from .tiles import verify_reuse
+
+    verify_reuse(module, designs)
     return {"dispatches": dispatches, "contractions": contractions, "host_ops": host - 1}
 
 

@@ -1,0 +1,478 @@
+"""Check selected Atlas tiles and dispatches with strict Penguin and optional AtlasCore replay."""
+
+import argparse
+import json
+import os
+from collections import Counter
+from dataclasses import replace
+from itertools import count
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from merlin.common.digest import sha256_file, write_pretty_json
+from merlin.compiler.frontend import ir
+from merlin.compiler.interface import DISPATCH, MATMUL, verify
+from merlin.compiler.interface.tiles import REUSE, TILE
+from merlin.oot import engines
+from merlin.oot.engines import declarations
+from merlin.oot.grading import image_panel
+from merlin.oot.grading.run import baseline_repo
+from merlin.runtime.graph import link_calls
+from merlin.verification import reference
+
+if __package__:
+    from . import grade
+else:
+    import grade
+
+ROOT = Path(__file__).resolve().parents[1]
+ABI = "atlas.oot.tile-abi.v1"
+SEEDED = "mxu1_matmul"
+
+
+def check_pushes(module, design, events):
+    """In this two-tile experiment each product must use its selected dynamic push."""
+    verify(module, [design])
+    block = ir.entry_function(module).body.block
+    tiles = [op for op in block.ops if ir.op_name(op) == TILE]
+    if (len(tiles) != 2 or len(block.args) != 3 or len(block.ops) != 3
+            or any(op.attributes["mapping"].data != grade.MAPPING or
+                   tuple(op.operands) != (block.args[i], block.args[2]) for i, op in enumerate(tiles))
+            or tuple(block.last_op.operands) != tuple(op.results[0] for op in tiles)):
+        raise ValueError("expected two ordered MXU0 results sharing one weight")
+    retain = bool(module.attributes.get(REUSE))
+    stages = design.software["mappings"][grade.MAPPING]["stages"]
+    roles = {stage["instruction"]: stage["role"] for stage in stages}
+    slots, pushes, consumed = {}, [], []
+    for event in events:
+        role = roles.get(event["name"])
+        if role == "load_weights":
+            slot = event["fields"]["weight_slot"]
+            slots[slot] = event["seq"]
+            pushes.append(event["seq"])
+        elif role == "first_product":
+            slot = event["fields"]["weight_slot"]
+            if slot not in slots:
+                raise ValueError("MXU0 product has no weight push")
+            consumed.append(slots[slot])
+        elif role == "next_product":
+            raise ValueError("unexpected continuation in two independent MXU0 products")
+    count = 1 if retain else 2
+    if len(consumed) != 2 or len(pushes) != count or set(consumed) != set(pushes):
+        raise ValueError(f"expected two products consuming {count} distinct push(es), got {pushes=} {consumed=}")
+    return {"logical_tiles": len(tiles), "weight_pushes": len(pushes), "consumed_pushes": consumed}
+
+
+def check_chains(module, design, events):
+    """Match retained SSA chains to dynamic accumulator lifetimes, allowing independent interleaving."""
+    verify(module, [design])
+    block = ir.entry_function(module).body.block
+    tiles = [op for op in block.ops if ir.op_name(op) == TILE]
+    depths = {}
+    for op in tiles:
+        if op.attributes["mapping"].data != SEEDED:
+            raise ValueError("expected a uniform seeded tile program")
+        depth = 1
+        if len(op.operands) == 3:
+            seed = op.operands[2]
+            if seed not in depths or not seed.has_one_use():
+                raise ValueError("expected a linear chain of rounded BF16 partials")
+            depth += depths.pop(seed)
+        depths[op.results[0]] = depth
+    edges = module.attributes.get(REUSE, ())
+    if (not depths or len(block.last_op.operands) != len(depths) or set(block.last_op.operands) != set(depths)
+            or len(edges) != len(tiles) - len(depths)
+            or any(edge.data["kind"].data != "retain_rounded_partial" for edge in edges)):
+        raise ValueError("expected every internal rounded partial to be retained")
+    roles = {stage["instruction"]: stage["role"] for stage in design.software["mappings"][SEEDED]["stages"]}
+    slots, live, completed = set(), {}, []
+    for event in events:
+        name = event["name"]
+        if not name.startswith("VMAT"):
+            continue
+        fields = event["fields"]
+        role = roles.get(name)
+        if role == "load_weights":
+            slots.add(fields["weight_slot"])
+            continue
+        bank = fields.get("accumulator")
+        if role == "readout" and bank in live:
+            completed.append(live.pop(bank))
+        elif role in ("first_product", "next_product") and fields["weight_slot"] in slots:
+            if (role == "next_product") != (bank in live):
+                raise ValueError("product resets a live partial or continues an empty accumulator")
+            live[bank] = live.get(bank, 0) + 1
+        else:
+            raise ValueError(f"unexpected {name} or missing weight/accumulator")
+    if live or sorted(completed) != sorted(depths.values()):
+        raise ValueError("issued K chains differ from selected rounded continuations")
+    return {"logical_tiles": len(tiles), "chains": completed, "retained_partials": len(edges)}
+
+
+def dma_wait_cycles(trace):
+    """Penguin counts blocked issue, including any preceding delay. Do not add this to DELAY."""
+    now, total = 0, 0
+    waits, started = set(), {}
+    with trace.open() as stream:
+        for line in stream:
+            kind, *fields = line.rstrip().split("\t")
+            if kind == "C=":
+                now = int(fields[0])
+            elif kind == "C":
+                now += int(fields[0])
+            elif kind == "L" and ": dma.wait " in fields[2]:
+                waits.add(fields[0])
+            elif kind in ("S", "E") and fields[-1] == "wait" and fields[0] in waits:
+                if kind == "S":
+                    started[fields[0]] = now
+                elif fields[0] in started:
+                    total += now - started.pop(fields[0])
+                else:
+                    raise ValueError("unmatched DMA wait in trace")
+    if started:
+        raise ValueError("incomplete DMA wait trace")
+    return total
+
+
+def frame(arguments, goldens, abi, signature, design, mapping=grade.MAPPING):
+    """Place ordered arguments and poisoned results between two guarded lines."""
+    m, n, k = design.software["mappings"][mapping]["tile"]
+    line = design.software["configuration"]["vmem_line_bytes"]
+    stride = max(k * max(m, n), 2 * m * n)
+    start = grade.A_BASE - line
+    memory = bytearray([0x5A]) * ((len(arguments) + len(goldens)) * stride + 2 * line)
+    expected = memory.copy()
+    for group, values, types, offset in (("inputs", arguments, signature.inputs, 0),
+                                          ("outputs", goldens, signature.outputs, len(arguments))):
+        for i, (data, tensor, slot) in enumerate(zip(values, types, abi[group], strict=True)):
+            address = grade.A_BASE + (offset + i) * stride
+            if group == "inputs" and len(tensor.get_shape()) == 1:
+                from merlin.testgen.quantization.floating import bias_planes
+
+                shape, element, dtype, layout = (n,), "bf16", "bf16", "bf16_column_broadcast"
+                stored = bias_planes(np.frombuffer(data, "<u2"), m, n // 2).tobytes()
+            elif group == "inputs" and str(tensor.element_type) == "f8E4M3FN":
+                shape, element, dtype, layout = tensor.get_shape(), "f8E4M3FN", "fp8_e4m3fn", "row_major"
+                if shape not in ((m, k), (n, k)):
+                    raise ValueError("unexpected FP8 tile shape")
+                stored = data
+            else:
+                shape, element, dtype, layout = (m, n), "bf16", "bf16", "bf16_column_halves"
+                stored = np.frombuffer(data, "<u2").reshape(m, 2, n // 2).transpose(1, 0, 2).tobytes()
+            if (tensor.get_shape() != shape or str(tensor.element_type) != element
+                    or slot != {"index": i, "address": address, "bytes": len(stored), "dtype": dtype, "layout": layout}):
+                raise ValueError(f"wrong {group} layout at index {i}")
+            window = slice(address - start, address - start + len(stored))
+            expected[window] = stored
+            # 0xffff is a BF16 NaN. No byte of the initial frame may depend on the golden.
+            memory[window] = stored if group == "inputs" else b"\xff" * len(stored)
+    return start, memory, expected
+
+
+def check(image, arguments, goldens, destination, *, runner, runner_sha256, interlocked, timeout,
+          design, signature, interface):
+    mapping = image.record["mapping"]
+    if interlocked or mapping not in (grade.MAPPING, SEEDED) or image.abi.get("schema") != ABI:
+        raise ValueError("expected the strict Atlas tile ABI")
+    destination.mkdir()
+    events = grade.issued_events(design, image.code, destination)
+    module = ir.parse(interface.read_text())
+    op = ir.entry_function(module).body.block.first_op
+    if mapping == SEEDED:
+        evidence = check_chains(module, design, events)
+    elif ir.op_name(op) == DISPATCH:
+        from merlin.contracts.numerics.recipes import bf16_vector_recipes
+
+        body = list(op.regions[0].block.ops)
+        product = ir.op_name(body[0]) == MATMUL
+        stages = [item.data for item in body[-2].attributes["epilogue"]]
+        bindings = bf16_vector_recipes(design, grade.MAPPING)
+        names = [event["name"] for event in events]
+        products = [name for name in names if name.startswith("VMATMUL")]
+        if products != (["VMATMUL_MXU0"] if product else []):
+            raise ValueError("the issued product differs from the selected dispatch")
+        # VADD_BF16 and VRELU each read and write a *pair* of matrix registers.
+        vector = {bindings[stage]["instruction"] for stage in ("bias", "relu")}
+        issued = [name for name in names if name in vector]
+        expected = [bindings[stage]["instruction"] for stage in stages]
+        if issued != expected:
+            raise ValueError(f"expected BF16 register-pair operations {expected}, got {issued}")
+        evidence = {"stages": (["product"] if product else []) + stages}
+    else:
+        evidence = check_pushes(module, design, events)
+    start, memory, expected = frame(arguments, goldens, image.abi, signature, design, mapping)
+    profile = grade.transfers(design, events, start, start + len(memory), track_reads=True)
+    binary = destination / "program.bin"
+    binary.write_bytes(image.code)
+    (destination / "initial.bin").write_bytes(memory)
+    (destination / "expected.bin").write_bytes(expected)
+    option = declarations.option(ROOT / "sims", "penguin-functional")
+    if option.locate("simulator").resolve() != runner or declarations.sha256(runner) != runner_sha256:
+        raise ValueError("image panel requires its pinned Penguin runner")
+    args = [*option.run["args"], "--output", "trace.log", "--dram", f"initial.bin@{start:#x}",
+            "--dump-dram", f"final.bin@{start:#x}:{len(memory)}"]
+    outputs = [{"actual": "final.bin", "expected": "expected.bin"}]
+    engine = engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
+    declarations.check(engine, None)
+    outcome = engines.Outcome(mapping, "matmul", {}, False)
+    with engine.hold():
+        engine.execute(None, [engines.Job(binary, destination, design.name, outcome)], timeout_s=timeout)
+    if not outcome.passed:
+        raise ValueError(outcome.detail)
+    model = outcome.profile["simulator"]
+    needs_mxu = "logical_tiles" in evidence or "product" in evidence.get("stages", ())
+    unit = "Matrix1" if mapping == SEEDED else "Matrix0"
+    if model["halt"] != "ecall" or (needs_mxu and model["utilization"].get(unit, 0) <= 0):
+        raise ValueError(f"expected {unit} execution through ECALL")
+    # Replay the same guarded frame. Keep this correctness gate separate from the Penguin score.
+    for option in declarations.level(ROOT / "sims", "cycle-accurate").options:
+        if option.name != "atlas-core":
+            continue
+        rtl = engines.build(option)
+        evidence["rtl_build"] = declarations.check(rtl, None)
+        replay = engines.Outcome(mapping, "matmul", {}, False)
+        with rtl.hold():
+            rtl.execute(None, [engines.Job(binary, destination, design.name, replay)], timeout_s=timeout)
+        if not replay.passed or not replay.cycles:
+            raise ValueError(f"AtlasCore replay failed: {replay.detail}")
+        profile["rtl_cycles"] = replay.cycles
+    profile.update(instructions=model["instructions"], launches=1,
+                   dma_wait_cycles=dma_wait_cycles(destination / "trace.log"))
+    result = {**evidence, "profile": profile, "utilization": model["utilization"],
+              "passed": True, "summary": outcome.detail, "cycles": outcome.cycles,
+              "launches": 1, "retired_instructions": model["instructions"], "compile_sha256": image.compile_sha256}
+    write_pretty_json(destination / "verification.json", result)
+    return result
+
+
+def bind_cover(repo, design, source, data, out, runner, pin, context, protected, timeout):
+    """Compile each selected boundary and pass the actual readback to the next invocation."""
+    from merlin.compiler.interface.materialize import dispatch_program
+    from merlin.verification.interface import evaluate_dispatch
+
+    module = ir.parse(source.read_text())
+    module.verify()
+    verify(module, [design])
+    block = ir.entry_function(module).body.block
+    arguments = {id(v): value for v, value in zip(block.args, data.arguments, strict=True)}
+    expected, = data.goldens
+    oracle = dict(arguments)
+    calls = []
+
+    def bind(op, path):
+        path.mkdir(parents=True)
+        interface = path / "interface.mlir"
+        interface.write_text(dispatch_program(design, op))
+        image, signature = image_panel.compile_image(repo, interface, design, path, context, protected, timeout)
+        golden, = evaluate_dispatch(op, oracle)
+
+        def invoke(values, run):
+            directory, reports = run
+            dest = directory / path.name / "execution"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            reports.append(check(image, [v.tobytes() for v in values], [golden.tobytes()], dest,
+                                 runner=runner, runner_sha256=pin, interlocked=False, timeout=timeout,
+                                 design=design, signature=signature, interface=interface))
+            start = image.abi["outputs"][0]["address"] - grade.A_BASE + design.software["configuration"]["vmem_line_bytes"]
+            m, n = golden.shape
+            words = np.fromfile(dest / "final.bin", "<u2", count=m*n, offset=start)
+            return [words.reshape(2, m, n//2).transpose(1, 0, 2).reshape(m, n).view(golden.dtype)]
+
+        oracle[id(op.results[0])] = golden
+        return invoke
+
+    for i, op in enumerate(list(block.ops)[:-1]):
+        reads, writes = [id(v) for v in op.operands], [id(v) for v in op.results]
+        if ir.op_name(op) == DISPATCH:
+            invoke = bind(op, out / str(i))
+        else:
+            def invoke(values, _, op=op, reads=reads):
+                return reference.evaluate_op(op, dict(zip(reads, values, strict=True)))
+
+            oracle.update(zip(writes, invoke([oracle[key] for key in reads], None), strict=True))
+        calls.append((i, reads, writes, invoke))
+    result, = [id(v) for v in block.last_op.operands]
+    graph = link_calls(calls, inputs=arguments, returns=[result])
+
+    def run(directory):
+        reports = []
+        actual = graph.run(arguments.copy(), (directory, reports))[result]
+        if not reports or actual.tobytes() != expected.tobytes():
+            raise ValueError("linked output differs from the captured golden")
+        profile = Counter()
+        for report in reports:
+            profile.update(report["profile"])
+        summary = {"passed": True, "summary": f"all {len(reports)} dispatch boundaries exact",
+                   "logical_regions": len(reports), "launches": profile["launches"], "profile": dict(profile),
+                   "cycles": sum(r["cycles"] for r in reports), "regions": reports}
+        write_pretty_json(directory / "verification.json", summary)
+        return summary
+
+    return run
+
+
+def compare_covers(design, root, runs, output):
+    """Remeasure qualified images in alternating order and confirm the winning cover."""
+    from merlin.compiler.placement.experiment import compare_choices
+    from merlin.testgen.support.virtual_dispatch import ordered_covers
+
+    choices = {}
+    for i, (search, plan, module) in enumerate(ordered_covers(design, root / "ordered", [grade.MAPPING])):
+        name = f"cover-{i}"
+        if (ir.print_generic(module) != (root / name / "interface.mlir").read_text()
+                or plan != json.loads((root / name / "selected-plan.json").read_text())):
+            raise ValueError("the tested interface differs from the replayed placement")
+        choices[frozenset(search["selected"])] = name, plan
+    if not choices or {name for name, _ in choices.values()} != set(runs):
+        raise ValueError("incomplete set of qualified device covers")
+    component, = search["components"]
+    # Mixed host/device choices cannot be ranked with a device-only clock.
+    options = {k: ids for k, ids in component["options"].items() if frozenset(ids) in choices}
+    component = {**component, "options": options}
+    trials = count(1)
+
+    def measure(ids):
+        name, _ = choices[frozenset(ids)]
+        trial = output / "trials" / str(next(trials))
+        receipt = runs[name](trial)
+        return {"cover": name, "cycles": receipt["cycles"], "launches": receipt["launches"]}
+
+    selected, report = compare_choices([component], search["baseline"], measure, len(options) - 1, 3)
+    name, plan = choices[frozenset(selected)]
+    write_pretty_json(output / "selected-plan.json", plan)
+    write_pretty_json(output / "dispatch-search.json", {
+        **report, "selected": selected, "program_key": search["program_key"], "cover": name,
+        "timing_scope": "device", "runner_sha256": json.loads((root / "panel.json").read_text())["runner_sha256"],
+    })
+    return name
+
+
+def compare_weights(design, root, output, runner, pin, receipts):
+    """Time the two exact images through the shared pipeline's residency search."""
+    from merlin.compiler.pipeline import lower, write
+    from merlin.runtime.device_image import load_image
+    from merlin.verification.numerical import load_program
+
+    trials = count(1)
+
+    class Meter:
+        budget, repeats = 1, 3
+
+        def measure(self, bundle, program, units, text, *args, tile_reuse):
+            name = "retained" if tile_reuse else "separate"
+            interface = root / name / program / "interface.mlir"
+            if interface.read_text() != text:
+                raise ValueError("weight trial differs from the qualified interface")
+            folder = output / name
+            image = load_image(folder / "compiled/compile.json", design, digest=receipts[name]["compile_sha256"])
+            data = load_program(bundle, program, io_only=True)
+            return check(image, [v.tobytes() for v in data.arguments], [v.tobytes() for v in data.goldens],
+                         folder / f"trial-{next(trials)}", runner=runner, runner_sha256=pin, interlocked=False,
+                         timeout=30, design=design, signature=ir.entry_function(ir.parse(text)).function_type,
+                         interface=interface)
+
+    bundle = root / "bundle"
+    recipe = json.loads((bundle / "recipe.json").read_text())
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+    result, = lower(bundle, [design], plan, tile_recipe=recipe, dispatch_runner=Meter())
+    write([result], output / "weights", plan)
+    return "retained" if result.dispatch_search["selected_tile_reuse"] else "separate"
+
+
+def confirm_gain(result, baseline):
+    """Confirm the predicted gain and veto regressions on the same held-out RTL frames."""
+    metrics = result["metrics"]
+    gains = metrics["speedup_by_program"]
+    passed = metrics["speedup"] >= 1.02 and min(gains.values()) >= 1
+    detail = f"held-out speedup {metrics['speedup']:.4f}x, require 1.02x with no graph regression"
+    if any("rtl_cycles" in case["profile"] for case in baseline["cases"].values()):
+        def cycles(report, group):
+            return sum(report["cases"][name]["profile"]["rtl_cycles"] for name in group)
+
+        rtl = {key: cycles(baseline, group) / cycles(result, group)
+               for key, group in metrics["scored_programs"].items()}
+        metrics["rtl_speedup_by_program"] = rtl
+        passed &= min(rtl.values()) >= 1
+        detail += f", minimum AtlasCore speedup {min(rtl.values()):.4f}x (require 1.0x)"
+    result["checks"].append({"name": "held-out-gain", "passed": passed, "detail": detail})
+    result["summary"] += ". " + detail
+    result["passed"] = result["passed"] and passed
+
+
+def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False):
+    runner = declarations.option(ROOT / "sims", "penguin-functional").locate("simulator")
+    design = grade.load_design(ROOT / "spec")
+    pin = sha256_file(runner)
+    runs = {}
+
+    def run(compiler, destination, baseline=None):
+        def graph(name, interface, data, path, context, protected, timeout):
+            runs[name] = bind_cover(compiler, design, interface, data, path, runner, pin, context, protected, timeout)
+            return runs[name](path)
+
+        return image_panel.grade(compiler, panel, ROOT / "spec", Path(__file__), runner, destination,
+                                 baseline=baseline, graph=graph, publish=False)
+
+    baseline = None
+    if speed or confirm:
+        seed = baseline_repo(None, True)
+        if seed is None:
+            raise ValueError("placed timing requires the qualified compiler in MERLIN_BASELINE")
+        base = output.with_name(output.name + "-baseline")
+        qualified = run(seed, base)
+        if not qualified["passed"]:
+            raise ValueError("the baseline compiler did not qualify on the complete panel")
+        baseline = base / "verification.json"
+        write_pretty_json(baseline, qualified)
+        runs.clear()
+    result = run(repo, output, baseline)
+    metrics = result["metrics"]
+    metrics.update(engine="penguin-functional", fidelity="functional", panel_sha256=result["panel_sha256"])
+    # The stage runner saves metrics and discards the grader's temporary directory.
+    metrics["launches_by_case"] = {name: row["launches"] for name, row in result["cases"].items() if row["passed"]}
+    rtl = {name: row["profile"]["rtl_cycles"] for name, row in result["cases"].items()
+           if "rtl_cycles" in row.get("profile", {})}
+    if rtl:
+        metrics["rtl_cycles_by_case"] = rtl
+    if result["passed"] and compare:
+        if runs:
+            metrics["selected_cover"] = compare_covers(design, panel.parent, runs, output)
+        metrics["selected_weight"] = compare_weights(design, panel.parent, output, runner, pin, result["cases"])
+    if result["passed"] and confirm:
+        confirm_gain(result, qualified)
+    write_pretty_json(output / "verification.json", result)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument("--public", action="store_true")
+    split.add_argument("--qualification", action="store_true")
+    split.add_argument("--heldout", dest="evaluation", action="store_const", const="heldout")
+    split.add_argument("--workload", dest="evaluation", action="store_const", const="workload")
+    parser.add_argument("--out", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare", action="store_true", help="compare qualified choices on frozen images")
+    mode.add_argument("--speed", action="store_true", help="measure a compiler against the qualified seed")
+    args = parser.parse_args()
+    if args.compare and not args.out:
+        parser.error("--compare requires --out")
+    if args.evaluation and (args.compare or args.speed):
+        parser.error("frozen evaluations cannot select placements or promote compilers")
+    tier = args.evaluation or ("qualification" if args.qualification else "development")
+    panel = ROOT / "grader" / tier / "panel.json"
+    pins = json.loads((ROOT / "grader/held-out.json").read_text())
+    if sha256_file(panel) != pins[tier]:
+        raise ValueError("image panel differs from its prepared roster")
+    repo = Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve()
+    with TemporaryDirectory(dir=ROOT / "sims") as work:
+        result = evaluate(repo, panel, args.out or Path(work) / "out", speed=args.speed,
+                          confirm=args.speed and args.qualification, compare=args.compare)
+    print(json.dumps({k: result[k] for k in ("passed", "summary", "checks", "metrics")}))
+
+
+if __name__ == "__main__":
+    main()

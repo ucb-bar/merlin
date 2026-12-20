@@ -183,7 +183,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
     rng = random.Random(seed)
     programs = []
     selected = None
-    if "dispatch_tile" in kinds:
+    if set(kinds) & {"dispatch_tile", "dispatch_ordered"}:
         from merlin.contracts import load_design
 
         path = design or os.environ.get("MERLIN_OOT_DESIGN")
@@ -192,6 +192,12 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         selected = load_design(path)
         if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
             raise ValueError("tile probe targets a mapping outside the selected design")
+        if "dispatch_ordered" in kinds:
+            from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+
+            ordered = [name for name in tile_mappings if ordered_matrix_recipe(selected, name)]
+            if not ordered:
+                raise ValueError("dispatch_ordered requires an ordered matrix mapping")
     if set(kinds) & families.FAMILIES.keys():
         from merlin.common.digest import canonical_sha256
         from merlin.testgen.workload.families import grading_profile
@@ -201,6 +207,14 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         sampling_sha = canonical_sha256(profile) if profile else None
     for i in range(count):
         kind = kinds[i % len(kinds)]
+        if kind == "dispatch_ordered":
+            from merlin.compiler.interface.materialize import ordered_program
+
+            mapping = ordered[(i // len(kinds)) % len(ordered)]
+            dims = selected.software["mappings"][mapping]["tile"]
+            text = ordered_program(selected, mapping)
+            programs.append(Program(f"{kind}_{mapping}_{i}", text, dict(zip("mnk", dims, strict=True)), kind))
+            continue
         if kind == "dispatch_tile":
             from merlin.compiler.interface.tiles import tile_program
 
@@ -303,7 +317,8 @@ def _require_input_dependence(report: ProbeReport) -> None:
 
 
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
-            bundle: Path | None = None, context: Path | None = None) -> dict:
+            bundle: Path | None = None, context: Path | None = None,
+            deny: tuple[Path, ...] = (), scratch: Path | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
@@ -319,7 +334,10 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
         values["context"] = str(Path(context).resolve())
     if bundle is not None:
         values["bundle"] = str(Path(bundle).resolve())
-    error = _run(manifest.compile, repo, values, timeout_s, _jail(()) if sandbox else None)
+    writable = (scratch,) if scratch is not None else ()
+    error = _run(manifest.compile, repo, values, timeout_s, _jail(deny, write=writable) if sandbox else None)
+    if scratch is not None and (out.is_symlink() or any(path.is_symlink() for path in out.rglob("*"))):
+        raise RuntimeError("a sandboxed image compilation must produce regular files")
     error = error or _check_record(plan, out)
     if error:
         raise RuntimeError(error)
@@ -343,14 +361,17 @@ def _compile(repo: Path, manifest: Manifest, plan, program: Program, timeout_s: 
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _jail(deny: tuple[Path, ...]) -> list[str]:
-    """The ``codex sandbox`` prefix for running code under test: repository and /tmp writable, hidden paths denied."""
+def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> list[str]:
+    """Confine candidate code and allow writes to the specified compile output directories."""
     if shutil.which("codex") is None:
         raise RuntimeError("sandboxed grading needs the codex CLI on PATH")
     paths = [*deny, *(Path(p) for p in os.environ.get("MERLIN_LOOP_DENY", "").split(os.pathsep) if p)]
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     paths += sorted(home.glob("auth.json*")) + [home / n for n in ("sessions", "archived_sessions", "history.jsonl")]
-    entries = ", ".join(f'{json.dumps(str(p.resolve()))}="deny"' for p in dict.fromkeys(paths))
+    access = {p.resolve(): "write" for p in write}
+    denied = {p.resolve() for p in paths}
+    access.update((p, "deny") for p in sorted(denied) if not denied.intersection(p.parents))
+    entries = ", ".join(f'{json.dumps(str(p))}="{mode}"' for p, mode in access.items())
     profile = f'{{extends=":workspace", filesystem={{{entries}}}, network={{enabled=false}}}}'
     return [
         "codex",

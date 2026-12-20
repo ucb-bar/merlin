@@ -27,7 +27,13 @@ def contract_digest(body):
 
 
 def design_schemes(design):
+    from merlin.compiler.interface.tiles import reference_recipe
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+
     contracts = {}
+    for mapping in virtual_tile_signatures(design):
+        body = reference_recipe(design, mapping)
+        contracts[contract_digest(body)] = f"{mapping} / raw virtual tile"
     runtime_workloads = [w["id"] for w in design.application["workloads"]
                          if w.get("quantization", {}).get("runtime_products")]
     for mapping in design.software["mappings"]:

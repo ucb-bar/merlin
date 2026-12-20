@@ -586,8 +586,7 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     pytest.importorskip("ml_dtypes")
     pytest.importorskip("torchao.float8.float8_utils")
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
-    from merlin.contracts.virtual import virtual_tile_signatures
-    mapping, = virtual_tile_signatures(design)
+    mapping = "mxu0_matmul"
     report = capture(design, mapping, tmp_path / "capsule")
     assert report["checked_operand_bytes"] == 2048 and report["checked_result_words"] == 1024
     import numpy as np
@@ -611,3 +610,113 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
         assert not finite_dot_candidates(design, parsed)
         with pytest.raises(ValueError, match="does not match"):
             finite_dot_graph(design, parsed, candidate)
+
+
+@pytest.mark.parametrize("geometry", ["tile", "two_panels", "tail"])
+def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
+    pytest.importorskip("m2m.api")
+    import numpy as np
+    from xdsl.dialects.builtin import StringAttr
+
+    from merlin.compiler.interface import DISPATCH, MATMUL, InterfaceError, verify
+    from merlin.testgen.support.generate import _probe
+    from merlin.testgen.support.virtual_dispatch import ordered_covers
+    from merlin.verification import reference
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    shape = {"tile": (32, 32, 32), "two_panels": (32, 64, 32), "tail": (33, 34, 35)}[geometry]
+    bundle = tmp_path / "bundle"
+    row = _probe(tmp_path, design, "mxu0_matmul", "ordered-fp8", False, shape, False,
+                 "ordered_bias_relu", "fp32.raw", 0, bundle=bundle)
+    assert row["status"] == "checked"
+    with np.load(tmp_path / row["directory"] / "tensors.npz") as tensors:
+        inputs = [tensors[f"arg{i}"] for i in range(3)]
+        golden = tensors["out0"]
+    cuts = set()
+    for search, _, module in ordered_covers(design, bundle, ["mxu0_matmul"]):
+        checked = ir.parse(ir.print_generic(module))
+        verify(checked, [design])
+        block = ir.entry_function(checked).body.block
+        args = [a.view(reference.storage_dtype(str(v.type.element_type)))
+                for a, v in zip(inputs, block.args, strict=True)]
+        actual, = reference.evaluate(checked, args)
+        assert actual.tobytes() == golden.tobytes()
+        dispatches = [op for op in block.ops if ir.op_name(op) == DISPATCH]
+        assert len(dispatches) == len(search["selected"])
+        stages = []
+        for dispatch in dispatches:
+            body = list(dispatch.regions[0].block.ops)
+            product = ("product",) if ir.op_name(body[0]) == MATMUL else ()
+            stages.append(product + tuple(s.data for s in body[-2].attributes["epilogue"]))
+        cuts.add(tuple(stages))
+        dispatches[0].attributes["contract_sha256"] = StringAttr("0" * 64)
+        with pytest.raises(InterfaceError, match="selected design"):
+            verify(checked, [design])
+    assert cuts == BIAS_RELU_CUTS
+
+
+def test_shared_weight_bundle_comparison_and_replay(tmp_path):
+    pytest.importorskip("m2m.contract_tile")
+
+    from merlin.common.digest import write_pretty_json
+    from merlin.compiler.interface.tiles import REUSE, reference_recipe
+    from merlin.compiler.pipeline import lower, selected_plan
+    from merlin.oot.grading.image_panel import (
+        IMAGE_PANEL,
+        check_split,
+        load_panel,
+        write_panel,
+    )
+    from merlin.testgen.quantization.floating import capture_shared_rhs
+
+    class Meter:
+        budget, repeats = 1, 3
+
+        def __init__(self, cost):
+            self.cost, self.samples = cost, []
+
+        def measure(self, bundle, program, units, text, *args, tile_reuse):
+            assert bool(tile_reuse) == (REUSE in ir.parse(text).attributes)
+            self.samples.append(bool(tile_reuse))
+            return {"cycles": self.cost if tile_reuse else 50}
+
+    spec = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    design = load_design(spec)
+    recipe = reference_recipe(design, "mxu0_matmul")
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+    panels = []
+    for i, cost in enumerate((50, 40)):
+        bundle = tmp_path / str(i)
+        capture_shared_rhs(design, "mxu0_matmul", bundle, seed=i)
+        meter = Meter(cost)
+        result, = lower(bundle, [design], plan, tile_recipe=recipe, dispatch_runner=meter)
+        assert meter.samples == [False, True, True, False, False, True] * (i + 1)
+        assert (REUSE in ir.parse(result.text).attributes) == (cost < 50)
+        replay = selected_plan(plan, [result.dispatch_search])
+        pinned, = lower(bundle, [design], replay, tile_recipe=recipe)
+        assert pinned.text == result.text
+        interface = bundle / "interface.mlir"
+        interface.write_text(pinned.text)
+        other, = lower(bundle, [design], plan, tile_recipe=recipe)
+        baseline = bundle / "baseline.mlir"
+        baseline.write_text(other.text)
+        choice = bundle / "choice.json"
+        write_pretty_json(choice, selected_plan(plan, [other.dispatch_search]))
+        panels.append(bundle / "panel.json")
+        write_panel(IMAGE_PANEL, spec, [("test", baseline, bundle, result.name, {"plan": choice})], panels[-1])
+    check_split(*panels)
+    with pytest.raises(ValueError, match="share a capture"):
+        check_split(panels[0], panels[0])
+    changed = bundle / "changed.json"
+    with pytest.raises(ValueError, match="differs from the selected placement"):
+        write_panel(IMAGE_PANEL, spec, [("test", interface, bundle, result.name, {"plan": choice})], changed)
+    write_pretty_json(choice, plan)
+    with pytest.raises(ValueError, match="fully selected"):
+        write_panel(IMAGE_PANEL, spec, [("test", baseline, bundle, result.name, {"plan": choice})], changed)
+    write_pretty_json(choice, replay)
+    write_panel(IMAGE_PANEL, spec, [("test", interface, bundle, result.name, {"plan": choice})], changed)
+    with pytest.raises(ValueError, match="differ in required cases"):
+        check_split(panels[0], changed)
+    choice.write_text("changed")
+    with pytest.raises(ValueError, match="input changed"):
+        load_panel(panels[1])

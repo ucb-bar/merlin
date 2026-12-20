@@ -43,15 +43,16 @@ def operands(design, seed):
 
 
 def buffers(design, seed):
-    """Return wire operands, poisoned output and independent guarded expectation for both engines."""
+    """Give Penguin and the SoC the same complete DRAM frame, including the gaps between slots."""
     a, b = operands(design, seed)
     words = (ordered_fp8(a, b).view(np.uint32) >> 16).astype("<u2")
     line = design.software["configuration"]["vmem_line_bytes"]
     lanes = line // words.itemsize
     physical = words.reshape(len(a), -1, lanes).transpose(1, 0, 2).tobytes()
     guard = b"\xa5" * line
-    initial = guard + b"\xff\x7f" * words.size + guard
-    return a.tobytes(), b.T.tobytes(), C_BASE - line, initial, guard + physical + guard
+    prefix = a.tobytes().ljust(W_BASE - A_BASE, b"\0") + b.T.tobytes()
+    prefix = prefix.ljust(C_BASE - A_BASE - line, b"\0") + guard
+    return prefix + b"\xff\x7f" * words.size + guard, prefix + physical + guard
 
 
 def verified_image(design, build, record):
@@ -70,17 +71,15 @@ def verified_image(design, build, record):
 
 
 def execute(design, image, directory, seed):
-    """Run a fixed image with new inputs and compare the entire guarded output in DRAM."""
-    a, w, start, initial, expected = buffers(design, seed)
+    """Run a fixed image with new inputs and check the entire guarded DRAM frame."""
+    initial, expected = buffers(design, seed)
     directory.mkdir()
-    (directory / "a.bin").write_bytes(a)
-    (directory / "w.bin").write_bytes(w)
     (directory / "expected.bin").write_bytes(expected)
     # No valid result on the finite domain can equal a BF16 NaN.
     (directory / "initial.bin").write_bytes(initial)
     option = declarations.option(ROOT / "sims", "penguin-functional")
-    args = [*option.run["args"], "--dram", f"a.bin@{A_BASE:#x}", "--dram", f"w.bin@{W_BASE:#x}",
-            "--dram", f"initial.bin@{start:#x}", "--dump-dram", f"actual.bin@{start:#x}:{len(expected)}"]
+    args = [*option.run["args"], "--dram", f"initial.bin@{A_BASE:#x}",
+            "--dump-dram", f"actual.bin@{A_BASE:#x}:{len(expected)}"]
     outputs = [{"actual": "actual.bin", "expected": "expected.bin"}]
     engine = engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
     build = declarations.check(engine, None)
@@ -95,15 +94,50 @@ def execute(design, image, directory, seed):
         raise ValueError("Penguin recorded no MXU0 activity")
     outcome.profile = {"retired_instructions": simulator["instructions"],
                        "modeled_utilization": simulator["utilization"]}
-    return RunReport(engine.name, seed, results=[outcome], engine_build=build, fidelity=engine.fidelity)
+    report = RunReport(engine.name, seed, results=[outcome], engine_build=build, fidelity=engine.fidelity)
+    return report, len(initial)
+
+
+def check_lsu_drain(design, events):
+    """Check the two vector paths and their MREG reservations in final issue order."""
+    # LSU.scala holds activeMreg{Read,Write} through the two response stages after the last row.
+    gap = design.configuration["constants"]["TILE"] + 3
+    modes = {mode["id"]: mode for mode in design.isa["instructions"]}
+    pending = {}
+    delay = 0
+    for event in events:
+        name, fields = event["name"], event["fields"]
+        issue = event["step"] + delay  # A DMA wait has no guaranteed extra stall.
+        if name == "DELAY":
+            delay += fields["cycles"]
+        for path, (start, reg) in pending.items():
+            if issue - start >= gap:
+                continue
+            conflict = path == name
+            for operand in modes[name].get("register_operands", ()):
+                if operand["register_file"] != "mreg":
+                    continue
+                if path == "VSTORE" and (operand["access"] != "write" or not operand["wait_for_readers"]):
+                    continue
+                first = fields[operand["field"]]
+                conflict |= first <= reg < first + operand["span"]
+            if conflict:
+                raise ValueError(f"LSU drain at pc {event['pc']}: {name} issued {issue - start} cycles "
+                                 f"after {path} m{reg}, minimum gap {gap}")
+        if name == "VLOAD":
+            pending[name] = issue, fields["destination"]
+        elif name == "VSTORE":
+            pending[name] = issue, fields["source"]
 
 
 def issued_events(design, image, directory):
-    """Lift the raw image once and establish DMA ownership through normal halt."""
+    """Check the final LSU schedule and DMA ownership through normal halt."""
     words = directory / "program.hex"
     words.write_text("".join(f"{word:08x}\n" for word in np.frombuffer(image, "<u4")))
     target = load_target(ROOT / "cca.json", ROOT / "facts")
-    path = lift(load_words(words), target, budget=100_000)
+    # DMA retirement needs every issued command, including long unrolled reductions.
+    budget = 100_000
+    path = lift(load_words(words), target, budget=budget, max_events=budget)
     status = path["status"]
     if status["reason"] not in ("ebreak", "ecall") or status["truncated"] or status["assumptions"]:
         raise ValueError(f"incomplete DMA execution path: {status['reason']}")
@@ -114,7 +148,41 @@ def issued_events(design, image, directory):
         raise ValueError(f"{ABI} requires DMA launches and a channel completion instruction")
     check_channel_retirement(path["events"], launches=launches, waits=waits, channel_field="channel",
                              ring_slots=design.configuration["constants"]["DMA_CHANNELS"])
+    check_lsu_drain(design, path["events"])
     return path["events"]
+
+
+def transfers(design, events, start, end, *, track_reads=False):
+    """Require resolved DMA within the case's DRAM aperture and retirement before timing stops."""
+    constants = design.configuration["constants"]
+    beat = constants["DMA_BEAT_BYTES"]
+    totals = {"dma_read_bytes": 0, "dma_write_bytes": 0, "dma_waits": 0,
+              "programmed_delay_cycles": 0, "vloads": 0, "vstores": 0}
+    upper = 0
+    reads = set()
+    for event in events:
+        name, operands = event["name"], event["operands"]
+        if name == "DELAY":
+            totals["programmed_delay_cycles"] += event["fields"]["cycles"]
+        elif name in ("VLOAD", "VSTORE"):
+            totals["vloads" if name == "VLOAD" else "vstores"] += 1
+        elif name == "DMA_CONFIG_ANY":
+            upper = operands["host_base_register"]["value"]
+        elif name == "DMA_WAIT_ANY":
+            totals["dma_waits"] += 1
+        elif name in ("DMA_LOAD_ANY", "DMA_STORE_ANY"):
+            address = operands["host_address_register"]["value"]
+            size = operands["size_register"]["value"]
+            if upper != 0 or address is None or size is None or not start <= address < address + size <= end:
+                raise ValueError("unresolved DMA or transfer outside the graded DRAM aperture")
+            if address % beat or size % beat or size > constants["DMA_MAX_BYTES"]:
+                raise ValueError("timed DMA requires whole aligned beats within the declared transfer limit")
+            totals["dma_read_bytes" if name == "DMA_LOAD_ANY" else "dma_write_bytes"] += size
+            if track_reads and name == "DMA_LOAD_ANY":
+                reads.update(range(address, address + size, beat))
+    if track_reads:
+        totals["dma_reread_bytes"] = totals["dma_read_bytes"] - len(reads) * beat
+    return totals
 
 
 def grade_image(design, encoded, *, scratch=None, public_only=False):
@@ -123,11 +191,12 @@ def grade_image(design, encoded, *, scratch=None, public_only=False):
         root = Path(work)
         image = root / "program.bin"
         image.write_bytes(encoded)
-        public = execute(design, image, root / "public", PUBLIC_SEED)
-        issued_events(design, encoded, root)
+        public, size = execute(design, image, root / "public", PUBLIC_SEED)
+        events = issued_events(design, encoded, root)
+        transfers(design, events, A_BASE, A_BASE + size)
         if public_only:
             return verdict(public)["metrics"]
-        held_out = execute(design, image, root / "held-out", secrets.randbits(63) + 1)
+        held_out, _ = execute(design, image, root / "held-out", secrets.randbits(63) + 1)
         shape = public.results[0].shape
         return {**verdict(public)["metrics"], "image_sha256": declarations.sha256(image),
                 "public_words": shape["m"] * shape["n"],

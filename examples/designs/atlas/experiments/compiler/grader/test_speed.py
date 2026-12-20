@@ -1,6 +1,5 @@
 """Scoring and transfer-admission regressions. These tests never launch Verilator."""
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,7 +7,6 @@ import grade
 import pytest
 import speed
 
-from merlin.contracts.io import write_design
 from merlin.oot.engines import Outcome
 from merlin.oot.grading.run import RunReport
 
@@ -77,26 +75,104 @@ def test_functional_and_unpaired_results_cannot_supply_an_objective():
             speed.comparison(report(cycles), report(100), confirm=True)
 
 
-def test_qualified_image_traffic_and_incomplete_retirement(monkeypatch, tmp_path):
-    if not (os.getenv("MERLIN_ATLAS_MXU0_FIXTURE") and os.getenv("MERLIN_RTL_FACTS")):
-        pytest.skip("requires the private qualified image and extracted Atlas RTL facts")
-    atlas = Path(__file__).resolve().parents[3]
-    design = grade.load_design(atlas / "spec")
-    write_design(design, tmp_path / "spec")
-    (tmp_path / "cca.json").write_bytes((atlas / "cca.json").read_bytes())
-    (tmp_path / "facts").symlink_to(Path(os.environ["MERLIN_RTL_FACTS"]).resolve())
-    monkeypatch.setattr(grade, "ROOT", tmp_path)
-    fixture = Path(os.environ["MERLIN_ATLAS_MXU0_FIXTURE"])
-    actual = speed.write_case(tmp_path, (fixture / "program.bin").read_bytes(), design, 0)
-    assert actual["cca"] == {"dma_read_bytes": 2048, "dma_write_bytes": 2048, "dma_waits": 4,
-                             "programmed_delay_cycles": 268, "vloads": 2, "vstores": 2}
-    text = (fixture / "stages/isa.mlir").read_text()
-    before = 'dma_wait_any"(%27) {word_channel = 0'
-    assert before in text
-    wrong = grade.encode_word_stream(design, text.replace(before, before[:-1] + "1"))
-    with pytest.raises(ValueError, match="DMA completion"):
-        speed.write_case(tmp_path, wrong, design, 0)
-    for offset, reason in ((2016, "aperture"), (2049, "aligned beats")):
-        moved = text.replace("word_immediate = 2048 ", f"word_immediate = {offset} ")
-        with pytest.raises(ValueError, match=reason):
-            speed.write_case(tmp_path, grade.encode_word_stream(design, moved), design, 0)
+def test_placed_speed_scores_each_graph_once_and_keeps_all_gates():
+    from placed import confirm_gain
+
+    from merlin.oot.grading.image_panel import _speedup
+
+    entries = {"control": {}, "qk": {"score_group": "attention"}, "pv": {"score_group": "attention"},
+               "mlp": {"score_group": "mlp"}}
+    cases = dict.fromkeys(entries, (None, "bundle", "test"))
+
+    def report(cycles):
+        timings = dict(zip(entries, cycles, strict=True))
+        return {"passed": True, "checks": [], "summary": "", "cases": {name: {"profile": {}} for name in entries},
+                "panel_sha256": "inputs", "checker_sha256": "check",
+                "runner_sha256": "model", "metrics": {"timing_scope": "device", "interlocked": False,
+                 "cycles": sum(cycles), "cycles_by_case": timings, "profile_by_program": {name: {} for name in entries}}}
+
+    baseline = report((100, 90, 10, 100))
+    for cycles, expected, confirmed in [((1, 90, 10, 100), 1, False),
+                                         ((100, 25, 25, 100), 2**.5, True),
+                                         ((100, 25, 25, 110), (2 * 100 / 110)**.5, False)]:
+        candidate = report(cycles)
+        metrics = candidate["metrics"]
+        metrics["speedup"] = _speedup(baseline, candidate, cases, entries)
+        assert metrics["speedup"] == pytest.approx(expected)
+        assert metrics["total_cycles"] == sum(cycles[1:])
+        assert metrics["cycles"] == round(((cycles[1] + cycles[2]) * cycles[3])**.5, 3)
+        assert metrics["cycles_by_program"] == {"attention": cycles[1] + cycles[2], "mlp": cycles[3]}
+        assert set(metrics["profile_by_program"]["attention"]) == {"qk", "pv"}
+        confirm_gain(candidate, baseline)
+        assert candidate["passed"] is confirmed
+    # The two sides of attention count together. An unrelated control has no timing vote.
+    for pv, passed in [(75, True), (76, False)]:
+        candidate = report((100, 25, 25, 100))
+        candidate["metrics"]["speedup"] = _speedup(baseline, candidate, cases, entries)
+        for row, times in ((baseline, (1, 90, 10, 100)), (candidate, (100, 25, pv, 100))):
+            for case, cycles in zip(row["cases"].values(), times, strict=True):
+                case["profile"]["rtl_cycles"] = cycles
+        confirm_gain(candidate, baseline)
+        assert candidate["metrics"]["rtl_speedup_by_program"] == {"attention": 100 / (25 + pv), "mlp": 1}
+        assert candidate["passed"] is passed
+    candidate["passed"] = False
+    assert _speedup(baseline, candidate, cases, entries) is None
+    bad = report((100, 90, 10, 0))
+    with pytest.raises(ValueError, match="positive timings"):
+        _speedup(baseline, bad, cases, entries)
+    del bad["metrics"]["cycles_by_case"]["mlp"]
+    with pytest.raises(ValueError, match="positive timings"):
+        _speedup(bad, baseline, cases, entries)
+    for field in ("panel_sha256", "runner_sha256", "checker_sha256"):
+        with pytest.raises(ValueError, match=field):
+            _speedup({**baseline, field: "other"}, baseline, cases, entries)
+    for ticks, expected in [(10_199, False), (10_200, True)]:
+        prior = report((1, ticks - 10, 10, ticks))
+        candidate = report((1, 9_990, 10, 10_000))
+        candidate["metrics"]["speedup"] = _speedup(prior, candidate, cases, entries)
+        confirm_gain(candidate, prior)
+        assert candidate["passed"] is expected
+
+
+def test_placement_score_freezes_the_baseline_choice():
+    from merlin.oot.grading.image_panel import _speedup
+
+    def record(first, second):
+        return {"passed": True, "panel_sha256": "inputs", "checker_sha256": "check", "runner_sha256": "model",
+                "metrics": {"interlocked": False, "timing_scope": "device", "profile_by_program": {},
+                            "cycles_by_case": {"split": first, "fused": second}, "cycles": first + second}}
+
+    cases = dict.fromkeys(("split", "fused"), (None, "bundle", "test"))
+    candidate = record(10, 60)
+    assert _speedup(record(70, 45), candidate, cases, {name: {} for name in cases}) == pytest.approx(.75)
+    assert candidate["metrics"]["scored_programs"] == {"fused": ["fused"]}
+
+
+def test_wait_profile_counts_dynamic_occurrences_only(tmp_path):
+    from placed import dma_wait_cycles
+
+    trace = tmp_path / "trace.log"
+    trace.write_text("C=\t4\nL\t0\t0\t12: dma.wait ch0\nS\t0\t0\twait\nC\t7\nE\t0\t0\twait\n"
+                     "L\t1\t0\t13: vload\nS\t1\t0\twait\nC\t5\nE\t1\t0\twait\n"
+                     "L\t2\t0\t12: dma.wait ch0\nS\t2\t0\twait\nC\t2\nE\t2\t0\twait\n")
+    assert dma_wait_cycles(trace) == 9
+    trace.write_text(trace.read_text().rsplit("E", 1)[0])
+    with pytest.raises(ValueError, match="incomplete DMA wait trace"):
+        dma_wait_cycles(trace)
+
+
+def test_timing_profile_counts_repeated_beats_in_partial_reads():
+    design = grade.load_design(Path(__file__).resolve().parents[3] / "spec")
+    beat = design.configuration["constants"]["DMA_BEAT_BYTES"]
+
+    def transfer(name, start, size):
+        return {"name": name, "operands": {"host_address_register": {"value": start},
+                                           "size_register": {"value": size}}}
+
+    events = [transfer("DMA_LOAD_ANY", 0, 2 * beat), transfer("DMA_LOAD_ANY", beat, 2 * beat),
+              transfer("DMA_STORE_ANY", 3 * beat, beat)]
+    profile = grade.transfers(design, events, 0, 4 * beat, track_reads=True)
+    assert profile["dma_read_bytes"] == 4 * beat and profile["dma_reread_bytes"] == beat
+    assert profile["dma_write_bytes"] == beat
+    with pytest.raises(ValueError, match="outside"):
+        grade.transfers(design, events, 0, 3 * beat, track_reads=True)

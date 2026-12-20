@@ -335,3 +335,24 @@ def test_malformed_int8_recipe_reference(tmp_path, malformed):
         hooks.recipe_of(tmp_path)
     assert refusal.value.problems == [
         "bundle requires a complete quantization recipe reference (path, schema, sha256)"]
+
+
+def test_placed_compiler_can_replay_a_merlin_plan_without_a_candidate_side_channel(tmp_path):
+    from merlin.contracts import load_design
+
+    design = load_design(DESIGNS / "gemmini/spec")
+    repo = _iface_compiler(tmp_path / "repo")
+    bundle = FIXTURES / "int8"
+    _write(repo / hooks.PLAN, {"schema": "merlin.plan", "placement": {"automatic": {}}})
+    first = hooks.lower(repo, bundle, [design], tmp_path / "first")
+    pin = tmp_path / "first/selected-plan.json"
+    _write(repo / hooks.PLAN, {"schema": "merlin.plan", "placement": {"units": []}})
+    replay = hooks.lower(repo, bundle, [design], tmp_path / "replay", selected_plan=pin)
+    assert replay["programs"] == first["programs"]
+    for name in first["programs"]:
+        expected = tmp_path / "first" / name / "interface.mlir"
+        folder = tmp_path / "replay" / name
+        assert (folder / "interface.mlir").read_bytes() == expected.read_bytes()
+        assert json.loads((folder / "context.json").read_text())["dispatch_candidates"] is None
+    with pytest.raises(hooks.HookRefusal, match="pinned dispatch"):
+        hooks.lower(repo, bundle, [design], tmp_path / "missing", selected_plan=repo / hooks.PLAN)

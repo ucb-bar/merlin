@@ -57,6 +57,7 @@ PUBLIC_MODULES = (
     "merlin.compiler.target.systolic.convolution.windows",
     "merlin.compiler.lower.options.nonlinear",
     "merlin.compiler.schedule.kernel_ir.ir",
+    "merlin.compiler.schedule.kernel_ir.timing",
     "merlin.compiler.schedule.kernel_ir.parse",
     "merlin.compiler.semantic.allocation_types",
     "merlin.compiler.hardware.isa.dialect_generation",
@@ -72,6 +73,7 @@ PUBLIC_MODULES = (
     "merlin.compiler.lower.host.borrowed_effects",
     "merlin.compiler.target.systolic.dense.plans",
     "merlin.compiler.dialects.schedule",
+    "merlin.compiler.dialects.timing",
     "merlin.compiler.target.systolic.panels.pipeline",
     "merlin.compiler.target.systolic.panels.construction",
     "merlin.compiler.target.systolic.panels.retained",
@@ -329,6 +331,39 @@ def export_shared_scheduling(
     manifest["library_sha256"] = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
     (directory / "shared-library.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
+
+
+def export_instruction_timing(starter: Path) -> dict:
+    """Vendor the checked instruction scheduler in an xDSL OOT's existing packages.
+
+    Only the kernel and event definitions are needed from the IR module. Leave
+    the host registry and unrelated instruction declarations outside the OOT.
+    """
+    def source(name):
+        return module_source_path("merlin.compiler." + name).read_bytes()
+
+    kernel = source("schedule.kernel_ir.ir")
+    end = next((node.end_lineno for node in ast.parse(kernel).body
+                if isinstance(node, ast.FunctionDef) and node.name == "lexical_event_errors"), None)
+    timing = source("schedule.kernel_ir.timing")
+    dialect_import = b"from merlin.compiler.dialects.timing import "
+    if not end or timing.count(dialect_import) != 1:
+        raise ValueError("review the standalone instruction scheduler's source dependencies")
+    license_root = _license_root(python_source_dir().resolve())
+    files = {
+        "dialect/timing.py": source("dialects.timing"),
+        "conversion/ir.py": b"".join(kernel.splitlines(keepends=True)[:end]),
+        "conversion/timing.py": timing.replace(dialect_import, b"from ..dialect.timing import "),
+        "LICENSE": (license_root / "LICENSE").read_bytes(),
+        "NOTICE": (license_root / "NOTICE").read_bytes(),
+    }
+    for name, data in files.items():
+        with (starter / name).open("xb") as f:
+            f.write(data)
+    return {
+        "schema": "merlin.instruction_timing",
+        "files_sha256": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+    }
 
 
 def export_dense_planner(directory: Path, *, include_block_schedule: bool = False) -> dict:

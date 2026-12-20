@@ -19,9 +19,7 @@ def capture():
     convert = pytest.importorskip("m2m.api").convert
     pytest.importorskip("torchao.float8.float8_utils")
     design = load_design(Path(__file__).resolve().parents[1] / "spec")
-    from merlin.contracts.dialects.virtual import virtual_tile_signatures
-    mapping, = virtual_tile_signatures(design)
-    recipe = floating_recipe(design, mapping)
+    recipe = floating_recipe(design, "mxu0_matmul")
     module = _model(recipe)
     lhs, rhs = (torch.from_numpy(a) for a in _inputs(recipe))
     captured = convert(torch.export.export(module, (lhs, rhs)), (lhs, rhs))

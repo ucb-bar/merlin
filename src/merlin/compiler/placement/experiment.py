@@ -104,6 +104,27 @@ class TrialUnavailable(ValueError):
     """The backend could not execute this candidate exactly within the measurement protocol."""
 
 
+def compare_residency(options, measure, budget, repeats):
+    """Compare each legal retention edge, then confirm the combined requests."""
+    baseline = [f"separate:{row['id']}" for row in options]
+    components = [
+        {"class": row["id"], "baseline": old, "sites": [row["producer"], row["consumer"]],
+         "options": {old: [old], row["id"]: [row["id"]]}, "complete_for_candidates": True}
+        for row, old in zip(options, baseline, strict=True)
+    ]
+    ids = {row["id"] for row in options}
+
+    def selected(choices):
+        return [key for key in choices if key in ids]
+
+    def run(choices):
+        return measure(selected(choices))
+
+    choices, report = compare_choices(components, baseline, run if measure is not None else None,
+                                      budget, repeats)
+    return selected(choices), report
+
+
 class DispatchRunner:
     """Adapter protocol: executable REQUEST.json -> one JSON measurement on stdout."""
 
@@ -113,7 +134,7 @@ class DispatchRunner:
         self.budget, self.repeats, self.timeout = budget, repeats, timeout
         self.context = None
 
-    def measure(self, bundle, program, units, text, normalized, prepared_text, regions):
+    def measure(self, bundle, program, units, text, normalized, prepared_text, regions, *, tile_reuse=None):
         with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temp:
             directory = Path(temp)
             interface = directory / "interface.mlir"
@@ -135,6 +156,7 @@ class DispatchRunner:
                 "prepared": str(prepared),
                 "prepared_sha256": sha256_text(prepared_text),
                 "regions": selected,
+                **({"tile_reuse": tile_reuse} if tile_reuse is not None else {}),
             }
             request["trial_sha256"] = canonical_sha256(
                 {k: v for k, v in request.items() if k not in ("bundle", "interface", "prepared")}

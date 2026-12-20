@@ -7,13 +7,16 @@ from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
-from merlin.common.digest import canonical_sha256
+from merlin.common.digest import canonical_sha256, is_sha256
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
 
 SOURCE = "m2m_contract.tile"
 TILE = "merlin_iface.tile"
 PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
+REUSE = "merlin_iface.tile_reuse"
+REUSE_FIELDS = ("id", "kind", "producer", "consumer", "unit", "mapping")
+REUSE_INDICES = ("producer", "consumer")
 
 
 def contract_digest(design, mapping):
@@ -59,6 +62,17 @@ def _types(design, mapping, seeded):
 
 def _pins(design, mapping):
     return dict(zip(PINS, (design.name, mapping, design.sha256, contract_digest(design, mapping)), strict=True))
+
+
+def reference_recipe(design, mapping):
+    """Identity of a raw tile whose executable semantics the selected spec defines."""
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+
+    if mapping not in virtual_tile_signatures(design):
+        raise InterfaceError(f"{design.name}.{mapping} has no executable virtual tile")
+    identity = _pins(design, mapping)
+    del identity["unit"]
+    return {"schema": "merlin.oot.tile_recipe.v1", **identity, "precision_authorization": "raw_virtual_tile"}
 
 
 def verify_tile(op, design):
@@ -129,6 +143,72 @@ def reuse_candidates(function, designs):
         partials[op.results[0]] = (group, site)
         site += 1
     return candidates
+
+
+def reuse_options(function, designs, program_key):
+    """Give each legal residency edge an identity tied to this exact program."""
+    return [{"id": canonical_sha256([program_key, row]), **row}
+            for row in reuse_candidates(function, designs)]
+
+
+def select_reuse(module, options, selection):
+    """Record backend residency requests without changing the ordered tile computations."""
+    from merlin.compiler.placement import PlacementError
+
+    ids = {row["id"]: row for row in options}
+    if (not isinstance(selection, list) or any(not isinstance(key, str) or key not in ids for key in selection)
+            or len(set(selection)) != len(selection)):
+        raise PlacementError("tile reuse selection references unknown or duplicate candidates")
+    rows = [ids[key] for key in selection]
+    module.attributes.pop(REUSE, None)
+    if rows:
+        module.attributes[REUSE] = builtin.ArrayAttr([
+            builtin.DictionaryAttr({
+                key: builtin.IntegerAttr(value, 64) if type(value) is int else builtin.StringAttr(value)
+                for key, value in row.items()
+            })
+            for row in rows
+        ])
+    return rows
+
+
+def verify_reuse(module, designs):
+    """Recheck every explicit request against the selected design and actual SSA edges."""
+    if REUSE not in module.attributes:
+        return
+    value = module.attributes[REUSE]
+    if not isinstance(value, builtin.ArrayAttr) or not value.data:
+        raise InterfaceError("tile reuse requires an array of residency requests")
+    tiles = [op for op in ir.entry_function(module).body.block.ops if ir.op_name(op) == TILE]
+    rows = []
+    for row in value:
+        if not isinstance(row, builtin.DictionaryAttr) or set(row.data) != set(REUSE_FIELDS):
+            raise InterfaceError("malformed tile reuse request")
+        record = {}
+        for key, field in row.data.items():
+            if key in REUSE_INDICES and isinstance(field, builtin.IntegerAttr) and field.type == builtin.i64:
+                record[key] = field.value.data
+            elif key not in REUSE_INDICES and isinstance(field, builtin.StringAttr):
+                record[key] = field.data
+            else:
+                raise InterfaceError("malformed tile reuse request")
+        if (record["kind"] not in {"retain_weight", "retain_rounded_partial"}
+                or not 0 <= record["producer"] < record["consumer"] < len(tiles)):
+            raise InterfaceError("invalid tile reuse kind or tile indices")
+        for index in REUSE_INDICES:
+            attrs = tiles[record[index]].attributes
+            if any(attrs[key].data != record[key] for key in ("unit", "mapping")):
+                raise InterfaceError("tile reuse request crosses units or mappings")
+        rows.append(record)
+
+    if len({tuple(row[k] for k in REUSE_FIELDS[1:]) for row in rows}) != len(rows):
+        raise InterfaceError("duplicate tile reuse edge")
+    if len({row["id"] for row in rows}) != len(rows) or any(not is_sha256(row["id"]) for row in rows):
+        raise InterfaceError("tile reuse requests need distinct candidate IDs")
+    if designs is not None:
+        legal = reuse_candidates(ir.entry_function(module), designs)
+        if any({key: row[key] for key in REUSE_FIELDS if key != "id"} not in legal for row in rows):
+            raise InterfaceError("tile reuse request does not match a legal residency edge")
 
 
 def _source_tiles(module, designs, recipe, mappings=None):

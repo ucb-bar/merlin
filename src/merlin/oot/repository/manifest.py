@@ -249,8 +249,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
         operations=_operations(raw.get("operations", ()), need),
         raw=raw,
     )
-    if bool(manifest.tile_mappings) != ("dispatch_tile" in manifest.accepts):
-        raise ManifestError("dispatch_tile requires the supported tile_mappings")
+    typed = {"dispatch_tile", "dispatch_ordered"}.intersection(manifest.accepts)
+    if bool(manifest.tile_mappings) != bool(typed):
+        raise ManifestError("dispatch_tile and dispatch_ordered require the supported tile_mappings")
     _check_chain(manifest)
     return manifest
 

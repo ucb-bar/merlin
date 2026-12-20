@@ -577,7 +577,8 @@ def _lower(args) -> int:
         print("error: give --design (repeatable) or set $MERLIN_OOT_DESIGN", file=sys.stderr)
         return 2
     try:
-        record = lower(_repo(args), args.bundle, [load_design(d) for d in designs], args.out, check_level=args.check)
+        record = lower(_repo(args), args.bundle, [load_design(d) for d in designs], args.out,
+                       check_level=args.check, selected_plan=args.selected_plan)
     except HookRefusal as exc:
         for problem in exc.problems:
             print(f"refused: {problem}", file=sys.stderr)
@@ -614,6 +615,7 @@ def register(commands) -> None:
     lo.add_argument("--bundle", type=Path, required=True, help="an m2m.bundle directory")
     lo.add_argument("--design", type=Path, action="append",
                     help="a unit's design (repeatable; default $MERLIN_OOT_DESIGN)")
+    lo.add_argument("--selected-plan", type=Path, help="replay Merlin's pinned selections for this exact bundle")
     lo.add_argument("--out", type=Path, required=True)
     lo.add_argument("--check", choices=("final", "each", "none"), default="final",
                     help="the bit-exact check against the prepared program")

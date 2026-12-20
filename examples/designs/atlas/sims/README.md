@@ -97,7 +97,7 @@ guest cycles and FireSim timing.
 | `MERLIN_EXT_ATLAS_CHIPYARD` | `verilator-atlas`, `firesim-atlas` (source check) | the bringup-chipyard checkout above |
 | `MERLIN_ATLAS_VERILATOR` | `verilator-atlas` (optional) | the simulator binary itself, overriding the checkout's `sims/verilator/simulator-chipyard.harness-EE290SimConfig` |
 | `MERLIN_EXT_NPU_MODEL` | `npu-model-functional`, `npu-model` | an npu_model checkout at the pinned commit |
-| `MERLIN_EXT_PENGUIN` | `penguin-functional` | clean Penguin checkout at `bb2d5cdf` |
+| `MERLIN_EXT_PENGUIN` | `penguin-functional` | clean Penguin checkout at `2bfb6b41` |
 | `MERLIN_PENGUIN_MODEL` | `penguin-functional` | pinned `npu-model-rs` binary built with `rtl-numerics` |
 | `MERLIN_EXT_ATLAS_ARC` | `atlas-arc` | the arc build directory (`mlc-overlay/runs/circt-arc/atlas/native_run/` holds the model) |
 

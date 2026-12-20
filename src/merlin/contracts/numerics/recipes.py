@@ -130,7 +130,7 @@ def floating_recipe(design, mapping):
     from ..dialects.virtual import virtual_tile_signatures
 
     signature = virtual_tile_signatures(design).get(mapping)
-    if (signature is None or signature.element != "f8E4M3FN" or signature.result != "bf16"
+    if (signature is None or signature.seeded or signature.element != "f8E4M3FN" or signature.result != "bf16"
             or design.software["mappings"][mapping]["operation"] != "matmul"
             or not design.tile_storage(mapping)["fits"]):
         return None

@@ -15,35 +15,9 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 
+from merlin.compiler.schedule.kernel_ir.ir import AddressWindow, EncodedAccess
+
 # ---- program_limits ----------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class AddressWindow:
-    space: str
-    start: int
-    size: int
-
-    def __post_init__(self):
-        if not isinstance(self.space, str) or not self.space:
-            raise ValueError("address windows require an explicit space")
-        if type(self.start) is not int or self.start < 0 or type(self.size) is not int or self.size <= 0:
-            raise ValueError("address windows require a nonnegative base and positive byte size")
-
-
-@dataclass(frozen=True)
-class EncodedAccess:
-    """An exact byte interval read or written by one decoded instruction."""
-
-    space: str
-    start: int
-    size: int
-    writes: bool = False
-
-    def __post_init__(self):
-        AddressWindow(self.space, self.start, self.size)
-        if type(self.writes) is not bool:
-            raise ValueError("encoded access direction must be explicit")
 
 
 @dataclass(frozen=True)

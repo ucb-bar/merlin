@@ -96,7 +96,7 @@ def _exact(actual, expected):
     )
 
 
-def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index, *, seed=0):
+def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index, *, seed=0, bundle=None):
     import torch
     from m2m.api import convert
 
@@ -178,6 +178,10 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
 
     folder = root / "tests" / f"case-{index:03d}"
     folder.mkdir(parents=True)
+    if bundle is not None:
+        from merlin.testgen.quantization.floating import write_capture
+
+        write_capture(bundle, form, converted, wanted)
     torch.export.save(exported, folder / "program.pt2")
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)

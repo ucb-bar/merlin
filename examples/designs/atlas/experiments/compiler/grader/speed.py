@@ -17,44 +17,16 @@ from merlin.oot.grading.run import RunReport, baseline_repo, verdict
 from merlin.runtime.toolchain import Tools
 
 
-def transfers(design, image, directory, start, end):
-    """Require resolved DMA within the case's DRAM aperture and retirement before timing stops."""
-    constants = design.configuration["constants"]
-    beat = constants["DMA_BEAT_BYTES"]
-    totals = {"dma_read_bytes": 0, "dma_write_bytes": 0, "dma_waits": 0,
-              "programmed_delay_cycles": 0, "vloads": 0, "vstores": 0}
-    upper = 0
-    for event in grade.issued_events(design, image, directory):
-        name, operands = event["name"], event["operands"]
-        if name == "DELAY":
-            totals["programmed_delay_cycles"] += event["fields"]["cycles"]
-        elif name in ("VLOAD", "VSTORE"):
-            totals["vloads" if name == "VLOAD" else "vstores"] += 1
-        elif name == "DMA_CONFIG_ANY":
-            upper = operands["host_base_register"]["value"]
-        elif name == "DMA_WAIT_ANY":
-            totals["dma_waits"] += 1
-        elif name in ("DMA_LOAD_ANY", "DMA_STORE_ANY"):
-            address = operands["host_address_register"]["value"]
-            size = operands["size_register"]["value"]
-            if upper != 0 or address is None or size is None or not start <= address < address + size <= end:
-                raise ValueError("unresolved DMA or transfer outside the graded DRAM aperture")
-            if address % beat or size % beat or size > constants["DMA_MAX_BYTES"]:
-                raise ValueError("timed DMA requires whole aligned beats within the declared transfer limit")
-            totals["dma_read_bytes" if name == "DMA_LOAD_ANY" else "dma_write_bytes"] += size
-    return totals
-
-
 def write_case(directory, image, design, seed):
-    a, w, start, initial, expected = grade.buffers(design, seed)
-    profile = transfers(design, image, directory, min(start, grade.A_BASE, grade.W_BASE), start + len(expected))
+    initial, expected = grade.buffers(design, seed)
+    events = grade.issued_events(design, image, directory)
+    profile = grade.transfers(design, events, grade.A_BASE, grade.A_BASE + len(expected))
     with (directory / "case.h").open("w") as source:
-        for name, addr in (("A_START", grade.A_BASE), ("W_START", grade.W_BASE), ("OUTPUT_START", start)):
-            print(f"#define {name} {addr:#x}UL", file=source)
-        for name, data in (("program", image), ("a_words", a), ("w_words", w), ("initial", initial), ("expected", expected)):
+        print(f"#define FRAME_START {grade.A_BASE:#x}UL", file=source)
+        for name, data in (("program", image), ("initial", initial), ("expected", expected)):
             values = ",".join(hex(int(word)) for word in np.frombuffer(data, "<u4"))
             print(f"static const uint32_t {name}[] = {{{values}}};", file=source)
-    return {"cca": profile, "operands_sha256": sha256_bytes(a + w), "guarded_golden_sha256": sha256_bytes(expected)}
+    return {"cca": profile, "operands_sha256": sha256_bytes(initial), "guarded_golden_sha256": sha256_bytes(expected)}
 
 
 def measure(design, image, choice, tools, seed, directory):

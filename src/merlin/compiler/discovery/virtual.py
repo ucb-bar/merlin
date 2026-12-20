@@ -112,7 +112,7 @@ def virtual_regions(design, module, inputs):
     block = ir.entry_function(module).body.block
     storage = {"bf16": np.dtype(np.uint16), "f8E4M3FN": np.dtype(np.uint8)}
     if len(inputs) != len(block.args) or any(
-        x.dtype != storage.get(ir.element_type(arg.type)) or x.shape != arg.type.get_shape()
+        x.dtype != storage.get(ir.element_type(arg.type), x.dtype) or x.shape != arg.type.get_shape()
         for x, arg in zip(inputs, block.args, strict=True)
     ):
         raise ValueError("virtual capsule storage differs from the captured FP8/BF16 signature")
@@ -156,3 +156,27 @@ def virtual_regions(design, module, inputs):
     if len(matrices) > 1 and not any("pack" in r["parameters"] for r in groups):
         refusals.append({"reason": "row or column packing requires independent products with an identical SSA operand"})
     return {"regions": [*regions, *groups], "refusals": refusals}
+
+
+def ordered_regions(design, module, inputs, mappings):
+    """Expose checked rank-two stages to an ordered backend, leaving blocking to that backend."""
+    from merlin.compiler.interface.tiles import contract_digest
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+
+    found = virtual_regions(design, module, inputs)
+    eligible = virtual_tile_signatures(design).keys() & set(mappings)
+    regions = {}
+    for row in found["regions"]:
+        matrix = row.get("matrix")
+        if (not matrix or row["mapping"] not in eligible or matrix.get("operand_bindings")
+                or matrix.get("epilogue", "") not in ("", "bias", "relu", "bias_relu")):
+            continue
+        stages = row["parameters"]["stages"]
+        regions[row["mapping"], tuple(row["roots"])] = {
+            "execution": "ordered", "mapping": row["mapping"], "exit": row["exit"],
+            "contract_sha256": contract_digest(design, row["mapping"]),
+            "requirements": row["requirements"], "roots": row["roots"], "ops": row["ops"],
+            "parameters": {"stages": stages}, "input_root": row["input_root"],
+            **({"bias_argument": matrix["bias_argument"]} if "bias" in stages else {}),
+        }
+    return {"regions": list(regions.values()), "refusals": found["refusals"]}

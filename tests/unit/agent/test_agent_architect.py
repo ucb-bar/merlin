@@ -240,7 +240,7 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     monkeypatch.setenv("MERLIN_AGENT_DENY", f"{reference}{os.pathsep}{tmp_path}")  # tmp_path holds the workspace
     config = load_config(EXAMPLE, run_dir=tmp_path / "run")
     future = tmp_path / "study" / "EL3" / "rep-0"
-    hidden = hidden_paths(config, [future])
+    hidden = hidden_paths(config, [future, reference / "grader", sibling / "state.json"])
     run = (tmp_path / "run").resolve()
     for path in (
         run / "rounds",
@@ -253,6 +253,8 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     ):
         assert path in hidden
     assert (tmp_path / "not-a-run").resolve() not in hidden
+    assert (reference / "grader").resolve() not in hidden
+    assert (sibling / "state.json").resolve() not in hidden
     assert tmp_path.resolve() not in hidden  # would hide the workspace itself
     arch = Architect(config, runners={"author": ScriptedRunner(config.workspace, [])})
     grading = arch.grader.graders[0].env["MERLIN_LOOP_DENY"].split(os.pathsep)

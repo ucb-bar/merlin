@@ -2,7 +2,8 @@
  "schema": "merlin.library_sources",
  "donors": {
   "merlin-refactored@2451b8134": "sources.lock.json#merlin-refactored",
-  "merlin-full-model@e7df771e8": "sources.lock.json#merlin-full-model"
+  "merlin-full-model@e7df771e8": "sources.lock.json#merlin-full-model",
+  "merlin-scheduling@06d11f6e6": "sources.lock.json#merlin-scheduling"
  },
  "files": [
   {
@@ -844,6 +845,30 @@
    "donor_path": "src/merlin/compiler/semantic/view_descriptors.py",
    "donor_sha256": "b7778514c78b695be508a084ffed344ddff99a60ca4b37d4ef008d5f4a2f4912",
    "module": "merlin.compiler.semantic.view_descriptors"
+  },
+  {
+   "path": "src/merlin/compiler/dialects/timing.py",
+   "donor": "merlin-scheduling@06d11f6e6",
+   "donor_path": "src/merlin/xdsl_dialects/schedule.py",
+   "donor_sha256": "1e968a9558186cb2e23702d365bdaf68fe8d5e54451a43b5be914f15b1c1c547",
+   "module": "merlin.compiler.dialects.timing"
+  },
+  {
+   "path": "src/merlin/compiler/schedule/kernel_ir/timing.py",
+   "donor": "merlin-scheduling@06d11f6e6",
+   "donor_path": "src/merlin/compile/scheduling/timed_schedule.py",
+   "donor_sha256": "22a0425137eafd57dbfd41e41a64e3b880e3e262f3da4a78ba03d982d16cfb4e",
+   "module": "merlin.compiler.schedule.kernel_ir.timing",
+   "additional_sources": [
+    {
+     "donor_path": "src/merlin/compile/scheduling/static_schedule.py",
+     "donor_sha256": "1d7a11fcc9d1b43c982f3747d121cceb9dc320891d2819bee7b0c94f1a46b831"
+    },
+    {
+     "donor_path": "src/merlin/compile/scheduling/completion_schedule.py",
+     "donor_sha256": "54fee06274317a1d0c52eebf6935304f3b2e75ec119b45da6469bde3c26873f7"
+    }
+   ]
   }
  ],
  "tests": [
@@ -1201,6 +1226,11 @@
    "path": "tests/unit/compiler/target/test_spatial_readout_cache.py",
    "donor": "merlin-full-model@e7df771e8",
    "donor_path": "merlin/tests/ir/test_spatial_readout_cache.py"
+  },
+  {
+   "path": "tests/unit/compiler/schedule/test_timing.py",
+   "donor": "merlin-scheduling@06d11f6e6",
+   "donor_path": "merlin/tests/infra/test_static_schedule.py"
   }
  ]
 }

@@ -15,7 +15,8 @@ scale      the commit scales in ``f32``, rounds half to even, clamps, narrows to
 =========  ===================================================================
 
 ``dispatch`` is a bare 2-D product committed in ``i32``; ``dispatch_bias_relu_scale``
-absorbs a whole quantized epilogue. Which form a model's dispatches take is decided
+absorbs a whole quantized epilogue. ``dispatch_tile`` denotes a bound tile and
+``dispatch_ordered`` an ordered BF16 region. Both require a declared mapping. Which form a model's dispatches take is decided
 when Merlin lowers it: legality from the design description, the choice among legal
 alternatives from the repository's plan (``global-opt/plan.json``). The semantics are
 ``merlin.compiler.interface`` and ``merlin.verification.interface``.
@@ -37,8 +38,8 @@ class FormError(ValueError):
 
 def parse_form(name: str) -> frozenset[str]:
     """The features of a form name; raises :class:`FormError` for a name outside the grammar."""
-    if name == "dispatch_tile":
-        return frozenset({"tile"})
+    if name in ("dispatch_tile", "dispatch_ordered"):
+        return frozenset({name.removeprefix("dispatch_")})
     head, *features = name.split("_")
     if head != PREFIX or any(f not in FEATURES for f in features) or len(set(features)) != len(features):
         raise FormError(f"{name!r} is not a dispatch form: dispatch[_feature...] with features from {FEATURES}")
@@ -63,6 +64,8 @@ def _name(op: Any) -> str:
 
 def form_of(dispatch: Any) -> str:
     """The form of one parsed ``merlin_iface.dispatch`` operation."""
+    if "contract_sha256" in dispatch.attributes:
+        return "dispatch_ordered"
     body = list(dispatch.regions[0].blocks[0].ops)
     matmuls = [op for op in body if _name(op) == f"{DIALECT}.matmul"]
     commits = [op for op in body if _name(op) == f"{DIALECT}.commit"]
@@ -88,8 +91,10 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
             rows.append({"form": "dispatch_tile", "sites": [], "unit": op.attributes["unit"].data,
                          "mapping": op.attributes["mapping"].data})
         elif _name(op) == f"{DIALECT}.dispatch":
-            rows.append({"form": form_of(op), "sites": [s.data for s in op.attributes["sites"].data],
-                         "unit": op.attributes["unit"].data})
+            form = form_of(op)
+            rows.append({"form": form, "sites": [s.data for s in op.attributes["sites"].data],
+                         "unit": op.attributes["unit"].data,
+                         **({"mapping": op.attributes["mapping"].data} if form == "dispatch_ordered" else {})})
     return rows
 
 
@@ -103,7 +108,7 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
     Arguments are the left operand(s), the right operand and the bias, in that order;
     the results are the committed values. ``unit`` names the dispatch's unit.
     """
-    if form == "dispatch_tile":
+    if form in ("dispatch_tile", "dispatch_ordered"):
         raise FormError("generate typed tile programs from a bound design and mapping")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()

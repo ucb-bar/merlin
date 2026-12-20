@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from grader.grade import MAPPING, PUBLIC_SEED, operands
 
+from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts import load_design
 from merlin.oot import designs
 from merlin.oot.engines import build, declarations
@@ -46,25 +47,308 @@ def staged_config(functional):
             ]}
 
 
-def prepare(out, facts):
-    """Use the tutorial snapshot, starter and support probe with a single physical product."""
+def placed_stages(functional, *, evaluation=()):
+    """Keep the exact panels as gates while measuring the same cuts against a frozen compiler."""
+    tiers = functional["grader"]["tiers"]
+    gates = [tier["name"] for tier in tiers if not tier.get("final")]
+    timed = {"name": "speed", "cwd": "grader", "timeout_s": 1800, "measure": True,
+             "argv": ["{python}", "placed.py", "--speed"]}
+    confirm = {"name": "confirm", "cwd": "grader", "timeout_s": 1800, "final": True,
+               "argv": [*timed["argv"], "--qualification"]}
+    # Only the staged runner grades these, once, after the final compiler has been selected.
+    final = [dict(confirm, name=name, argv=["{python}", "placed.py", f"--{name}"]) for name in evaluation]
+    return {**functional, "grader": {**functional["grader"], "tiers": [*tiers, timed, confirm, *final]},
+            "stages": [
+                {"name": "functional", "tiers": gates, "confirm": ["qualification"], "budget": {"max_rounds": 4}},
+                {"name": "performance", "tiers": [*gates, "speed"], "confirm": ["confirm"],
+                 "objective": {"tier": "speed", "metric": "speedup", "min_gain": 0.02},
+                 "arms": 2, "generations": 2, "experiment": {"feedback_level": "profile"},
+                 "focus": ["Overlap independent operations and derive the shortest safe issue gaps.",
+                           "Reduce transfers and keep live operands resident within the selected boundaries."],
+                 "budget": {"max_rounds": 4, "plateau_rounds": 2}},
+            ]}
+
+
+def shared_capture(design, root, public, seed, source, *, score=False):
+    from merlin.compiler.pipeline import lower, selected_plan, write
+
+    bundle = root / "bundle"
+    if source is None:
+        from merlin.testgen.quantization.floating import capture_shared_rhs
+
+        capture_shared_rhs(design, MAPPING, bundle, seed)
+    else:
+        shutil.copytree(source, bundle)
+    recipe = json.loads((bundle / "recipe.json").read_text())
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+    baseline, = lower(bundle, [design], plan, tile_recipe=recipe)
+    search = baseline.dispatch_search
+    edge, = search["tile_reuse_candidates"]
+    if edge["kind"] != "retain_weight" or search["bound_tile_count"] != 2:
+        raise ValueError("expected one shared-weight edge between two bound tiles")
+    replay = selected_plan(plan, [search])
+    replay["placement"]["automatic"]["tile_reuse"][search["program_key"]] = [edge["id"]]
+    retained, = lower(bundle, [design], replay, tile_recipe=recipe)
+    cases = []
+    for name, result, selection in (("separate", baseline, plan), ("retained", retained, replay)):
+        write([result], root / name, selection)
+        interface = root / name / result.name / "interface.mlir"
+        options = {"plan": root / name / "selected-plan.json"}
+        if score and result is retained:
+            options["score_group"] = "retained_weight"
+        cases.append((name, interface, bundle, result.name, options))
+        if public:
+            shutil.copyfile(interface, public / f"{name}.mlir")
+    return cases
+
+
+def ordered_capture(design, root, public, seed, *, score=False):
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface import DISPATCH
+    from merlin.compiler.interface.materialize import dispatch_program
+    from merlin.testgen.support.virtual_dispatch import ordered_covers
+
+    mapping = design.software["mappings"][MAPPING]
+    m, n, k = mapping["tile"]
+    row = _probe(root, design, MAPPING, "ordered-fp8", False, (m, k, n), False,
+                 "ordered_bias_relu", mapping["result"]["application"]["dtype"], 0, seed=seed, bundle=root / "ordered")
+    if row["status"] != "checked":
+        raise ValueError(f"ordered capture did not verify: {row['status']}")
+    cases = []
+    for i, (_, plan, module) in enumerate(ordered_covers(design, root / "ordered", [MAPPING])):
+        block = ir.entry_function(module).body.block
+        cover = root / f"cover-{i}"
+        cover.mkdir()
+        (cover / "interface.mlir").write_text(ir.print_generic(module))
+        write_pretty_json(cover / "selected-plan.json", plan)
+        if public:
+            for op in block.ops:
+                if ir.op_name(op) == DISPATCH:
+                    part = dispatch_program(design, op)
+                    sites = "-".join(s.data for s in op.attributes["sites"])
+                    (public / f"{sites}.mlir").write_text(part)
+        options = {"plan": cover / "selected-plan.json", "graph": True}
+        if score and sum(ir.op_name(op) == DISPATCH for op in block.ops) == 1:
+            options["score_group"] = "fused_bias_relu"
+        cases.append((cover.name, cover / "interface.mlir", root / "ordered", "ordered_bias_relu", options))
+    if len(cases) != 4:
+        raise ValueError(f"expected four ordered product, bias and ReLU covers, found {len(cases)}")
+    return cases
+
+
+def paired(out, spec, public, functional, bundles, penguin, ordered, performance, workload):
+    from merlin.oot.grading.image_panel import IMAGE_PANEL, check_split, write_panel
+    from merlin.oot.grading.probe import eval_seed
+
+    design = load_design(spec)
+    # Freeze the private draws at preparation. The same MERLIN_EVAL_SEED pairs study arms.
+    private_seed = eval_seed(None)
+    if private_seed < 0:
+        raise ValueError("MERLIN_EVAL_SEED must be nonnegative")
+    pins = {}
+    runner = sha256_file(penguin.locate("simulator"))
+
+    def seal(root, cases):
+        evidence = [out / name for name in ("facts/facts.json", "cca.json", "grader/grade.py", "grader/placed.py",
+                                             "sims/functional.json", "sims/cycle-accurate.json")]
+        if (root / "performance").is_dir():
+            evidence.extend(root / "performance" / file for file in ("study.json", "timing.json"))
+        panel = root / "panel.json"
+        write_panel(IMAGE_PANEL, spec, cases, panel, runner_sha256=runner, evidence=evidence)
+        pins[root.name] = sha256_file(panel)
+        return panel
+
+    panels = []
+    for tier, source in zip(("development", "qualification"), bundles or (None, None), strict=True):
+        root = out / "grader" / tier
+        seed = PUBLIC_SEED if tier == "development" else private_seed + 1
+        examples = public if tier == "development" else None
+        cases = shared_capture(design, root, examples, seed, source, score=performance)
+        if ordered:
+            cases.extend(ordered_capture(design, root, examples, seed, score=performance))
+        if performance:
+            from performance import emit_synthetic
+
+            probes = emit_synthetic(design, out / "facts", root / "performance", seed)
+            cases.extend(probes)
+            if tier == "development":
+                for name, interface, *_ in probes:
+                    shutil.copyfile(interface, public / f"{name}.mlir")
+        panels.append(seal(root, cases))
+    check_split(*panels)
+    evaluation = []
+    if performance:
+        root = out / "grader/heldout"
+        seal(root, emit_synthetic(design, out / "facts", root / "performance", private_seed + 2, heldout=True))
+        evaluation.append("heldout")
+    if workload:
+        from performance import emit_workload
+
+        root = out / "grader/workload"
+        seal(root, emit_workload(design, out / "facts", workload, root / "performance"))
+        evaluation.append("workload")
+        functional["codex"]["deny_read"].append(str(workload.resolve()))
+    write_pretty_json(out / "grader/held-out.json", pins)
+    task = (HERE / "placed.md").read_text()
+    functional["name"] = "atlas-ordered-covers" if ordered else "atlas-shared-rhs"
+    functional["oot"]["input"] = "merlin_iface"
+    functional["codex"]["deny_read"].extend(str(path.resolve()) for path in bundles)
+    functional["task"]["tool_inputs"]["oot"]["public_check"] = "grader/placed.py"
+    tiers = functional["grader"]["tiers"]
+    gate = next(tier for tier in tiers if tier["name"] == "penguin")
+    gate["argv"] = ["{python}", "placed.py"]
+    functional["workspace_template"] = "starter"
+    if ordered:
+        manifest = out / "starter/merlin-oot.json"
+        raw = json.loads(manifest.read_text())
+        if "dispatch_ordered" not in raw["accepts"]:
+            raw["accepts"].append("dispatch_ordered")
+        write_pretty_json(manifest, raw)
+        task += ORDERED_TASK
+    if performance:
+        functional["name"] = "atlas-performance"
+        gate["timeout_s"] = 1200
+        task += PERFORMANCE_TASK
+    tiers.append({**gate, "name": "qualification", "final": True, "argv": [*gate["argv"], "--qualification"]})
+    (out / "task.md").write_text(task + (HERE / "scheduling.md").read_text())
+    write_pretty_json(out / "run.json", functional)
+    write_pretty_json(out / "staged.json", placed_stages(functional, evaluation=evaluation))
+
+
+ORDERED_TASK = """
+## Additional required ordered dispatches
+
+Also compile each single merlin_iface.dispatch in $PUBLIC, including the vector-only suffixes.
+Preserve the exact supplied boundary. These cases use 32x32 matrices. Inside the region,
+matmul takes FP8 A[M,K] and W[N,K] and yields the ordered BF16 product. Commit consumes
+that result or an input BF16 matrix. Commit with empty epilogue exports the product.
+Bias uses VADD_BF16 after the product and ReLU uses VRELU in the declared order.
+Each is a single instruction on a register pair spanning both BF16 planes.
+Use actual target tile IR for vector operations too. Define additional typed ops in
+the conversion package as needed. Use the same mapping, image format, slots and ABI.
+BF16 matrix inputs use the output layout. The optional BF16 column argument is supplied
+expanded into two 32x16 planes, one copy per row. Its ABI slot uses dtype bf16, layout
+bf16_column_broadcast and bytes 2048. Every region returns one BF16 matrix.
+
+The grader links actual results across every legal cut, checks intermediate and final
+values and counts launches. It also repeats the original two weight selections. Test
+all forms with oot_check_public and the starter tests. Use no external compiler.
+"""
+
+
+PERFORMANCE_TASK = """
+## Full reductions on MXU1
+
+Compile every supplied tile program as one device invocation. The mapping on the tile
+selects the arithmetic. For mxu1_matmul use the declared inner-product tree, including
+the rounded BF16 seed from the third SSA operand. Preserve K order and the selected
+retain_rounded_partial edges. Continue those products in the same accumulator without
+spilling or reloading the seed. Leave independently returned chains free to interleave.
+The layout and slot rules above apply to every argument and result in signature order.
+The host has already encoded and padded the operands. Return the raw unscaled BF16
+results. A host operation between programs is a hard boundary.
+
+Every check must pass. Five kernels contribute equally to the geometric mean of strict
+Penguin device speedups. They are the retained MXU0 pair, fully fused bias and ReLU,
+a long MXU1 reduction, shared activations and shared weights. The other placements,
+DMA wrap and bank capacity are correctness checks. Optimize movement, operand residency
+and issue order. Never choose a schedule from tensor values or hard-code grid sizes.
+
+The DRAM slot stride is not the required VMEM footprint. Reductions can outlive
+a bank's worth of operands. Recycle staging space after the last use and DMA
+completion, including when a later consumer needs the same input again.
+"""
+
+
+def build_core(out, fir):
+    """Bind the AtlasCore from RTL fact extraction to the placed grader's Verilator checks."""
+    from merlin.infra.processes import run
+    from merlin.infra.toolchains import resolve
+
+    facts = json.loads((out / "facts/facts.json").read_text())
+    digest = sha256_file(fir)
+    if facts["top"] != "AtlasCore" or digest != facts["inputs"]["firrtl"]["sha256"]:
+        raise ValueError("AtlasCore FIRRTL differs from the extracted RTL facts")
+    firtool, verilator = resolve("firtool"), resolve("verilator")
+    sims = out / "sims"
+    harness = HERE / "grader/atlas_core.cc"
+    binary = sims / "atlas-core"
+    with TemporaryDirectory(dir=sims) as work:
+        run([firtool.path, fir, "--disable-annotation-unknown", "--split-verilog", "-o", work],
+            log=sims / "firtool.log")
+        subprocess.run([verilator.path, "--cc", "--exe", "--build", "--assert", "-Wno-fatal",
+                        "--top-module", "AtlasCore", "-j", "4", "-f", "filelist.f", harness,
+                        "-o", binary], cwd=work, check=True)
+    path = sims / "cycle-accurate.json"
+    level = declarations.Level.read(path)
+    core = declarations.Option(
+        "atlas-core", "verilator", level.fidelity, level.target, path,
+        build={"firrtl_sha256": digest, "harness_sha256": sha256_file(harness),
+               "verilator": verilator.version(), "firtool": firtool.version()},
+        binaries={"simulator": {"path": str(binary), "sha256": sha256_file(binary)}},
+        run={"args": ["{elf}"], "cpus": 1, "concurrency": 4},
+    )
+    write_pretty_json(path, {**level.to_dict(), "options": [o.to_dict() for o in (*level.options, core)]})
+
+
+SHARED_SCHEDULE = """
+## Shared instruction scheduling
+
+Use the supplied `atlas_mlir.conversion.timing` for fixed-latency blocks in
+tile-to-ISA lowering. Keep these shared files intact. After allocating physical
+operands, build a `Kernel` with `call(...)` from `atlas_mlir.conversion.ir`. Project
+each call to `TimedEffects` with its actual byte ranges, port usage and completion.
+Supply resource capacities, the issue advance, clock and timing model identity.
+
+Use `schedule_fixed_block` or propose your own order with `make_timing_plan`
+(issue cycles indexed by the original calls, with an explicit drain). Use
+`materialize_timing_plan` with your DELAY encoder and emit the returned kernel.
+Keep branches and DMA outside fixed blocks. Use real completion waits, including
+for overlapping transfers. The immediate-wait helper is a conservative fallback.
+Test a schedule that reaches the actual ISA and explain which decisions it changes.
+"""
+
+
+def add_shared_schedule(out, functional):
+    """Give the isolated compiler the same timing IR and checks as the host."""
+    from merlin.compiler.target.common.export import export_instruction_timing
+
+    manifest = export_instruction_timing(out / "starter")
+    write_pretty_json(out / "scheduling.json", manifest)
+    with (out / "instructions.md").open("a") as instructions:
+        instructions.write(SHARED_SCHEDULE)
+    functional["workspace_template"] = "starter"
+
+
+def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workload=None, atlas_core=None,
+            shared_schedule=False):
+    """Prepare the original product or the placed programs from the same design and facts."""
+    if performance:
+        bundles, ordered = bundles or [], True
+    if workload and not performance:
+        raise ValueError("--workload requires --performance")
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
-    for name in ("instructions.md", "task.md", "run.json"):
-        shutil.copyfile(HERE / name, out / name)
+    shutil.copyfile(HERE / "instructions.md", out / "instructions.md")
     for name in ("grader", "sims", "facts"):
         (out / name).mkdir()
-    for name in ("grade.py", "speed.py", "mxu0_host.c"):
+    graders = ("grade.py", "speed.py", "mxu0_host.c") if bundles is None else ("grade.py", "placed.py")
+    for name in graders:
         shutil.copyfile(HERE / "grader" / name, out / "grader" / name)
-    seeds = {tier: secrets.randbits(63) + 1 for tier in ("admit", "confirm")}
-    (out / "grader/held-out.json").write_text(json.dumps(seeds) + "\n")
     for name in ("functional.json", "cycle-accurate.json"):
         shutil.copyfile(ATLAS / "sims" / name, out / "sims" / name)
-    functional = json.loads((out / "run.json").read_text())
-    (out / "staged.json").write_text(json.dumps(staged_config(functional), indent=2) + "\n")
+    functional = json.loads((HERE / "run.json").read_text())
+    functional["codex"]["deny_read"].append(str(HERE))
+    if bundles is None:
+        seeds = {tier: secrets.randbits(63) + 1 for tier in ("admit", "confirm")}
+        write_pretty_json(out / "grader/held-out.json", seeds)
+        (out / "task.md").write_text((HERE / "task.md").read_text() + (HERE / "scheduling.md").read_text())
     shutil.copyfile(ATLAS / "cca.json", out / "cca.json")
     shutil.copyfile(facts / "facts.json", out / "facts/facts.json")
+    if atlas_core:
+        build_core(out, atlas_core)
+        functional["codex"]["deny_read"].append(str(atlas_core.resolve()))
     # The public-check broker can start without the operator's simulator environment.
     penguin = declarations.option(out / "sims", "penguin-functional")
     write_env(out / ".env", {key: str(Path(value).resolve()) for key in penguin.variables()
@@ -75,9 +359,18 @@ def prepare(out, facts):
     subprocess.run([*cli, "design", "export", ATLAS / "spec", "--out", spec], check=True)
     with (out / "inspection.json").open("w") as report:
         subprocess.run([*cli, "design", "inspect", spec, "--facts", out / "facts"], stdout=report, check=True)
+    interface = ["--input", "merlin_iface"] if bundles is not None else []
     subprocess.run([*cli, "oot", "new", starter, "--target", "atlas", "--flavor", "xdsl",
-                    "--levels", "tile,isa", "--output", "encoded_isa", "--design", spec], check=True)
+                    "--levels", "tile,isa", *interface, "--output", "encoded_isa", "--design", spec], check=True)
+    if shared_schedule:
+        add_shared_schedule(out, functional)
     subprocess.run([*cli, "oot", "check", starter, "--design", spec], check=True)
+    if bundles is not None:
+        public = out / "public"
+        public.mkdir()
+        return paired(out, spec, public, functional, bundles, penguin, ordered, performance, workload)
+    write_pretty_json(out / "run.json", functional)
+    write_pretty_json(out / "staged.json", staged_config(functional))
     design = load_design(spec)
     mapping = design.software["mappings"][MAPPING]
     m, n, k = mapping["tile"]
@@ -106,5 +399,23 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--facts", type=Path, required=True)
+    parser.add_argument("--shared-schedule", action="store_true",
+                        help="include Merlin's checked instruction scheduler in the isolated starter")
+    parser.add_argument("--shared-rhs", type=Path, nargs="*", metavar="BUNDLE",
+                        help="generate shared weights or reuse two captures (development, qualification)")
+    parser.add_argument("--ordered", action="store_true", help="also grade ordered bias and ReLU covers")
+    parser.add_argument("--atlas-core", type=Path, metavar="FIR",
+                        help="also run the placed images on the AtlasCore FIRRTL used for --facts")
+    parser.add_argument("--performance", action="store_true",
+                        help="grade hardware-sized synthetic kernels, including shared weights and ordered covers")
+    parser.add_argument("--workload", type=Path, metavar="BUNDLE",
+                        help="add a private FP32 workload evaluation after the staged compiler is frozen")
     args = parser.parse_args()
-    prepare(args.out.resolve(), args.facts.resolve())
+    if args.shared_rhs and len(args.shared_rhs) != 2:
+        parser.error("--shared-rhs requires zero or two bundles")
+    if args.workload and not args.performance:
+        parser.error("--workload requires --performance")
+    if (args.ordered or args.atlas_core) and args.shared_rhs is None and not args.performance:
+        parser.error("--ordered and --atlas-core require --shared-rhs or --performance")
+    prepare(args.out.resolve(), args.facts.resolve(), args.shared_rhs, args.ordered, performance=args.performance,
+            workload=args.workload, atlas_core=args.atlas_core, shared_schedule=args.shared_schedule)

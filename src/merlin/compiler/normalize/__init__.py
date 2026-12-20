@@ -64,7 +64,7 @@ class Normalized:
                 "weight_layouts": [layout.record() for layout in self.layouts]}
 
 
-def normalize(prepared: Any) -> Normalized:
+def normalize(prepared: Any, *, preserve_ordered: bool = False) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified."""
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
@@ -83,7 +83,7 @@ def normalize(prepared: Any) -> Normalized:
             layouts = bind_weight_layouts(function, kinds, names)
             count = len(layouts)
         elif name == "fuse-pointwise":
-            count = fuse_pointwise(function)
+            count = fuse_pointwise(function, preserve_ordered=preserve_ordered)
         else:
             count = eliminate_dead(function)
         rewrites[name] = rewrites.get(name, 0) + count

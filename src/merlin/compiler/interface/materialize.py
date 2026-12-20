@@ -60,6 +60,8 @@ def _strings(values: list[str]) -> ArrayAttr:
 def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]], list[Any], list[Any]]:
     """Per product (lhs, rhs, bias or None, epilogue, scale, anchor), the region's outputs, and its operations."""
     members = [ops[i] for i in region["ops"]]
+    if region.get("execution") == "ordered":
+        return [], [ops[region["roots"][-1]].results[0]], members
     parameters = region["parameters"]
     if parameters.keys() & {"retain", "row_stack", "batch_products"}:  # raw products with independent output tensors
         products = [[m.inputs[0], m.inputs[1], None, [], None, None] for m in members]
@@ -93,13 +95,84 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
         block.add_ops([matmul, commit])
         yielded.append(commit.results[0])
     block.add_op(_op(YIELD, operands=yielded))
+    return _region(unit, region, sites, operands, output_types, kinds, block)
+
+
+def _ordered(unit, region, sites, args, previous, output, kinds, point):
+    from xdsl.dialects.linalg.ops import TransposeOp
+    from xdsl.dialects.tensor import EmptyOp
+
+    stages = region["parameters"]["stages"]
+    product = stages[0] == "product"
+    if product:
+        lhs, rhs = args[:2]
+        # The capture is A[M,K] @ B[K,N]. The physical interface carries W[N,K].
+        shape = tuple(reversed(rhs.type.get_shape()))
+        init = EmptyOp([], TensorType(rhs.type.element_type, shape))
+        weight = TransposeOp(rhs, init.results[0], DenseArrayBase.from_list(i64, [1, 0]))
+        Rewriter.insert_op([init, weight], point)
+        operands = [lhs, weight.results[0]]
+    else:
+        operands = [previous]
+    if "bias" in stages:
+        operands.append(args[region["bias_argument"]])
+    block = Block(arg_types=[v.type for v in operands])
+    value = block.args[0]
+    if product:
+        mul = _op(MATMUL, operands=block.args[:2], result_types=[output.type])
+        block.add_op(mul)
+        value = mul.results[0]
+    epilogue = stages[1:] if product else stages
+    commit = _op(COMMIT, operands=[value, *([block.args[-1]] if "bias" in stages else [])],
+                 result_types=[output.type], attributes={"epilogue": _strings(epilogue)})
+    block.add_ops([commit, _op(YIELD, operands=commit.results)])
+    return _region(unit, region, sites, operands, [output.type], kinds, block)
+
+
+def _region(unit, region, sites, operands, output_types, kinds, block):
     resident = [i for i, v in enumerate(operands) if kinds.get(_argument_index(v)) in STORED]
     attributes = {"unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "sites": _strings(sites),
                   "resident": DenseArrayBase.from_list(i64, resident),
                   "resident_results": DenseArrayBase.from_list(i64, []),
-                  "prov.original_sites": _strings(region["original_sites"])}
+                  "prov.original_sites": _strings(region.get("original_sites", sites))}
+    if region.get("execution") == "ordered":
+        attributes["contract_sha256"] = StringAttr(region["contract_sha256"])
     return _op(DISPATCH, operands=operands, result_types=output_types, attributes=attributes,
                regions=[Region(block)])
+
+
+def dispatch_program(design, dispatch):
+    """Give one selected dispatch its own entry function with the exact boundary types."""
+    from xdsl.dialects import builtin, func
+
+    from merlin.compiler.interface import verify
+
+    inputs = [v.type for v in dispatch.operands]
+    outputs = [v.type for v in dispatch.results]
+    block = Block(arg_types=inputs)
+    copy = dispatch.clone()
+    copy.operands = block.args
+    block.add_ops([copy, func.ReturnOp(*copy.results)])
+    module = builtin.ModuleOp([func.FuncOp("forward", (inputs, outputs), Region(block))])
+    stamp(module, "forward", {design.name: design.sha256})
+    module.verify()
+    verify(module, [design])
+    return ir.print_generic(module)
+
+
+def ordered_program(design, mapping):
+    """Draw a single checked ordered-product probe using the same interface as placement."""
+    from merlin.compiler.interface.tiles import contract_digest, tile_program
+
+    op = ir.entry_function(ir.parse(tile_program(design, mapping))).body.block.first_op
+    block = Block(arg_types=[v.type for v in op.operands])
+    mul = _op(MATMUL, operands=block.args, result_types=[op.results[0].type])
+    commit = _op(COMMIT, operands=mul.results, result_types=[op.results[0].type],
+                 attributes={"epilogue": _strings([])})
+    block.add_ops([mul, commit, _op(YIELD, operands=commit.results)])
+    row = {"mapping": mapping, "execution": "ordered", "contract_sha256": contract_digest(design, mapping)}
+    dispatch = _region(design.name, row, ["product"], op.operands, [op.results[0].type], {}, block)
+    return dispatch_program(design, dispatch)
 
 
 def _group_products(unit, region, sites, products, outputs, kinds, point):
@@ -175,11 +248,23 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                     raise OutlineError(f"{sites}: a result is read before the region's last operation")
         plans.append((unit, region, sites))
     dispatches = []
+    live = {}
+    if any(region.get("execution") == "ordered" for _, region, _ in plans):
+        plans.sort(key=lambda p: max(p[1]["ops"]))
     for unit, region, sites in plans:
         # Earlier dispatches may have replaced inputs of this region.
         products, outputs, members = _computation(ops, region)
         point = InsertPoint.before(max(members, key=lambda m: position[id(m)]))
-        if region["parameters"].keys() & {"row_stack", "batch_products"}:
+        if region.get("execution") == "ordered":
+            index = region["input_root"]
+            previous = live.get(index) if index is not None else None
+            if index is not None and previous is None:
+                previous = ops[index].results[0]
+            dispatch = _ordered(unit, region, sites, function.body.block.args, previous, outputs[0], kinds, point)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+            live[region["roots"][-1]] = results[0]
+        elif region["parameters"].keys() & {"row_stack", "batch_products"}:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point)
         else:
             dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds)

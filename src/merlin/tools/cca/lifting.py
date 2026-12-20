@@ -843,6 +843,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 break
             event, values, fields, relative = _record(state, target, program, pc, word, pattern, asm, inst is not None,
                                                       sites, events, max_events)
+            if event is not None:
+                # Unlike the command sequence number, the dynamic instruction index includes scalar work.
+                event["step"] = steps - 1
             if inst is None and pattern is not None:
                 name = pattern.name
                 env = {**target.constants, **latest, **{r: v[0] for r, v in values.items()}, **fields}

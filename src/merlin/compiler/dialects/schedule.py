@@ -3,7 +3,8 @@
 
 ``schedule`` says which decision was selected: layout preservation, pack hoisting,
 memory placement, accumulator lifetime, dispatch grouping, vector strategy, interface
-selection. It is not a runtime dialect; it never submits work or encodes target commands.
+selection, instruction timing and completion. Runtime submission and target commands
+live in the backend.
 See docs/core_dialects.md and docs/dialects.md.
 """
 
@@ -31,6 +32,10 @@ DIALECT_NAME = "schedule"
 OPS = [
     "plan",
     "bind",
+    "time_annotation",
+    "overlap",
+    "drain",
+    "await_completion",
     "apply_policy",
     "preserve_layout",
     "hoist_pack",
@@ -62,7 +67,8 @@ KNOWN_INTERFACES = {
 
 if HAS_XDSL:
     from xdsl.dialects.builtin import ArrayAttr, BoolAttr, DenseArrayBase, IntegerAttr, StringAttr, i64
-    from xdsl.ir import Dialect, EnumAttribute, ParametrizedAttribute, SpacedOpaqueSyntaxAttribute, TypeAttribute
+    from xdsl.dialects.utils import EnumAttribute
+    from xdsl.ir import Dialect, ParametrizedAttribute, SpacedOpaqueSyntaxAttribute, TypeAttribute
     from xdsl.irdl import (
         IRDLOperation,
         irdl_attr_definition,
@@ -71,7 +77,6 @@ if HAS_XDSL:
         opt_operand_def,
         opt_prop_def,
         prop_def,
-        region_def,
         result_def,
         traits_def,
         var_operand_def,
@@ -82,6 +87,17 @@ if HAS_XDSL:
 
     from merlin.compiler.dialects.contract import CapabilityType
     from merlin.compiler.dialects.dense_schedule import DenseScheduleOp
+    from merlin.compiler.dialects.timing import (
+        AwaitCompletionOp,
+        BindOp,
+        DrainOp,
+        HandleType,
+        OverlapOp,
+        PlanOp,
+        PolicySource,
+        PolicySourceAttr,
+        TimeAnnotationOp,
+    )
 
     # -- enums ---------------------------------------------------------------
 
@@ -108,14 +124,6 @@ if HAS_XDSL:
         MASKED_TAIL = "masked_tail"
         SCALAR_CLEANUP = "scalar_cleanup"
 
-    class PolicySource(StrEnum):
-        MANUAL = "manual"
-        KERNEL_MINING = "kernel_mining"
-        GRID_SEARCH = "grid_search"
-        EVOLUTIONARY_SEARCH = "evolutionary_search"
-        MAP_ELITES = "map_elites"
-        ORACLE = "oracle"
-
     @irdl_attr_definition
     class MemoryStateAttr(EnumAttribute[MemoryState], SpacedOpaqueSyntaxAttribute):
         """#schedule.memory_state — the memory state assigned to an object."""
@@ -135,24 +143,12 @@ if HAS_XDSL:
         name = "schedule.vector_strategy"
 
     @irdl_attr_definition
-    class PolicySourceAttr(EnumAttribute[PolicySource], SpacedOpaqueSyntaxAttribute):
-        """#schedule.policy_source — provenance of a schedule decision."""
-
-        name = "schedule.policy_source"
-
-    @irdl_attr_definition
     class VisibilityAttr(EnumAttribute[Visibility], SpacedOpaqueSyntaxAttribute):
         """#schedule.visibility — DSE variant requested for the selected interface."""
 
         name = "schedule.visibility"
 
     # -- types ---------------------------------------------------------------
-
-    @irdl_attr_definition
-    class HandleType(ParametrizedAttribute, TypeAttribute):
-        """!schedule.handle — a handle to payload IR or a logical workload object."""
-
-        name = "schedule.handle"
 
     @irdl_attr_definition
     class PlanType(ParametrizedAttribute, TypeAttribute):
@@ -167,32 +163,6 @@ if HAS_XDSL:
         name = "schedule.policy"
 
     # -- ops -----------------------------------------------------------------
-
-    @irdl_op_definition
-    class PlanOp(IRDLOperation):
-        """schedule.plan — a named schedule plan holding decision ops."""
-
-        name = "schedule.plan"
-        sym_name = prop_def(StringAttr)
-        source = opt_prop_def(PolicySourceAttr)
-        body = region_def()
-        traits = traits_def(NoTerminator())
-
-        def verify_(self) -> None:
-            if not self.sym_name.data:
-                raise VerifyException("schedule.plan must be named")
-
-    @irdl_op_definition
-    class BindOp(IRDLOperation):
-        """schedule.bind — binds a schedule handle to payload IR (symbolic ref for MVP)."""
-
-        name = "schedule.bind"
-        target = prop_def(StringAttr)
-        handle = result_def(HandleType)
-
-        def verify_(self) -> None:
-            if not self.target.data:
-                raise VerifyException("schedule.bind target reference must be non-empty")
 
     @irdl_op_definition
     class PanelPipelineOp(IRDLOperation):
@@ -409,6 +379,10 @@ if HAS_XDSL:
         PanelPipelineOp,
         PlanOp,
         BindOp,
+        TimeAnnotationOp,
+        OverlapOp,
+        DrainOp,
+        AwaitCompletionOp,
         ApplyPolicyOp,
         PreserveLayoutOp,
         HoistPackOp,

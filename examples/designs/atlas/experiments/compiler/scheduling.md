@@ -1,0 +1,23 @@
+
+## Scheduling the selected hardware
+
+The scalar core issues in order. Result readiness is the compiler's responsibility. Read `config.py` for capacities, `isa.py` for encodings, register groups and control flow, and `sw.py` for address units and mapping stages. Use `circt_show` for RTL storage ports, hierarchy and operand slices. These structural facts leave inter-instruction issue gaps unresolved.
+
+For the pinned 32-row configuration, the following are timing bounds and obligations for constructing a schedule. Cycles are relative to the producer's issue. Penguin models row streams and separately checks register, bank and execution-port conflicts.
+
+| Resource | Scheduling information |
+| --- | --- |
+| Tensor LSU | VLOAD reads VMEM and VSTORE reads an MREG at cycles 1–32. Both paths drain through cycle 34. The next same-direction issue and any consumer of a loaded register must wait until cycle 35. A VSTORE source stays busy through drain too. A writer with `wait_for_readers` must wait until cycle 35 even if only the second register of a pair overlaps. VLOAD is exempt from that reader check. A tensor covers 1 KiB aligned within one VMEM bank. |
+| MREG | Registers `i` and `i + 32` share a physical bank. Allow at most one read and one write per bank per cycle and respect dependencies on pending rows. BF16 readout uses an even register and its successor. Each register supplies one 32×16 plane in DRAM as defined above. |
+| MXU0 | Activation rows use the compute read port over cycles 0–31. The first accumulator row is written at cycle 63 in Penguin and the remaining 31 follow in order. Weight columns stream in and stay live through their last use. Track the two weight slots and the two accumulator banks independently. A free bank alone does not imply an available read port or tracker. |
+| MXU1 | Each product reads its activation and any live accumulator rows at cycles 0–31. Weight columns are all used from cycle 1. The first accumulator row is written at cycle 3 and the remaining 31 follow in order. Schedule successive K panels using the row dependencies, occupied read ports and live weight slots. |
+| DMA | Host addresses and lengths are in bytes. DMA and vector base registers address VMEM in 4-byte words. Transfers must use aligned 32-byte beats within the 4 KiB command limit. A channel wait releases its earlier transfer. Keep its buffer and command-ring slot live until completion, including the last output store. |
+| Scalar control | DELAY holds issue for its unsigned cycle immediate after its own issue. A branch has one delay-slot instruction and redirects in instruction words. Keep control transfers out of the slot. ECALL and EBREAK halt the scalar core without draining DMA. The IMEM limit is 128 KiB of 32-bit words. |
+
+After assigning registers and banks, track the earliest safe issue cycle and limiting resource for each operation. Fill a gap with independent work when possible. For a remaining gap of `g > 0` idle slots, a DELAY consumes one slot and encodes `g - 1` extra cycles. Split gaps larger than 4096 slots and omit the instruction for a zero gap. Check DMA commands in **final issue order**. Each load or store takes the next command slot modulo DMA_CHANNELS, regardless of its channel number. A wait frees the channel and the slot owned by that transfer. Before issuing a transfer, wait for any live owner of the next slot as well as any live user of the requested channel. Drain outstanding transfers before halt. A fixed delay cannot prove DMA completion. Keep a VMEM bank reserved until the last outstanding vector access has finished, even after the DMA channel becomes free.
+
+Compare elapsed device cycles. The profile reports programmed delays and time blocked at DMA waits. A preceding DELAY can overlap the wait stage. Adding the two counters would double count cycles. Use strict mode for every result.
+
+The row timings above come from Penguin `bb2d5cdf` and `2bfb6b41` (`hardware/lsu.rs` and `hardware/mxu.rs`). The RTL constraints come from Atlas `0079c054` (`ScalarCore.scala`, `LSU.scala`, `MregParams.scala`, `SystolicArraySequencer.scala` and `DMA.scala`). The model can permit some issue gaps before the RTL sequencer is ready. When AtlasCore replay is enabled, every frame must also pass there. Only the single-product SoC check measures host launch and polling.
+
+During the round, run the starter tests and call `oot_check_public` from the compiler workspace. It compiles the current conversions in the grading sandbox, re-encodes their ISA and checks the public operands in Penguin. Its verdict includes schedule diagnostics and the numerical result. Recheck after changing the compiler. The submission grader also uses fresh private operands.

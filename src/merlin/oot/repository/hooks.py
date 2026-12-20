@@ -493,17 +493,17 @@ def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | Non
 
 
 def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_level: str = "final",
-          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None) -> dict[str, Any]:
+          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None, selected_plan=None) -> dict[str, Any]:
     """Lower ``bundle`` the way this repository asked, and check that it can take the result.
 
     The recipe must be within ``schemes.json`` (else :class:`HookRefusal` before any work), the
-    repository's ``plan.json`` steers ``merlin.compiler.pipeline.lower``, and every dispatch
+    selected plan or repository default steers ``merlin.compiler.pipeline.lower``, and every dispatch
     must have a form the manifest accepts. Writes the lowering (``interface.mlir``,
     ``placement.json``, ``lowering.json`` per program), each program's ``context.json`` and
     ``hooks.json`` (``merlin.oot.lowering``); returns that record, ``ok`` false on a refused
     dispatch.
     """
-    from merlin.compiler.pipeline import digest, write
+    from merlin.compiler.pipeline import digest, load_plan, write
     from merlin.compiler.pipeline import lower as pipeline_lower
     from merlin.oot.repository.manifest import load as load_manifest
 
@@ -517,10 +517,17 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     problems = admit_recipe(hooks.schemes, recipe)
     if problems:
         raise HookRefusal(problems)
-    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level,
+    plan = hooks.plan if selected_plan is None else load_plan(selected_plan)
+    if selected_plan is not None:
+        automatic = plan["placement"].get("automatic")
+        if not isinstance(automatic, dict) or not automatic.get("selections"):
+            raise HookRefusal(["expected a selected plan with pinned dispatch choices"])
+    lowered = pipeline_lower(bundle, designs, plan, check_level=check_level,
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
-                             tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type)
-    write(lowered, out, hooks.plan)
+                             tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,
+                             ordered_mappings=({manifest.target: manifest.tile_mappings}
+                                               if "dispatch_ordered" in manifest.accepts else None))
+    write(lowered, out, plan)
     from merlin.contracts import load_design, write_design
 
     paths = {}
@@ -540,16 +547,15 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         for row in rows:
             census[row["form"]] = census.get(row["form"], 0) + 1
         refused = [row for row in rows if row["form"] not in manifest.accepts or
-                   row["form"] == "dispatch_tile" and row["mapping"] not in manifest.tile_mappings]
+                   "mapping" in row and row["mapping"] not in manifest.tile_mappings]
         directory = out / result.name
-        candidates = str((directory / "dispatch-search.json").resolve()) if result.dispatch_search is not None else None
-        driver_context = context(hooks, recipe=recipe, designs=paths, candidates=candidates)
+        driver_context = context(hooks, recipe=recipe, designs=paths)
         (directory / "context.json").write_text(json.dumps(driver_context, indent=1) + "\n")
         programs[result.name] = {"forms": census, "refused": refused,
                                  "check": result.record.get("check", {}).get("final", {}).get("ok")}
     record = {"schema": LOWERING_SCHEMA, "repo": str(repo), "target": manifest.target,
               "accepts": list(manifest.accepts),
-              "plan_sha256": digest(hooks.plan), "knobs": hooks.knob_values(),
+              "plan_sha256": digest(plan), "knobs": hooks.knob_values(),
               "quantization": None if recipe is None else {"path": recipe["path"], "sha256": recipe["sha256"],
                                                            "admitted": True},
               "programs": programs, "ok": not any(p["refused"] for p in programs.values())}

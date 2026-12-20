@@ -7,6 +7,7 @@ capacities) arrives as data derived from that target's own sources and is passed
 - :mod:`.ir` -- the kernel IR (index expressions, kernels, stages, completion events, instructions).
 - :mod:`.parse` -- read a kernel back from its canonical text.
 - :mod:`.primitives` and :mod:`.loops` -- the scheduling language: semantics-preserving rewrites.
+- :mod:`.timing` -- check issue order, overlap, timing and completion against target effects.
 - :mod:`.machine` -- the machine a schedule is written against, derived from target declarations.
 - :mod:`.checks` -- simulator-free correctness checks, numerics contracts and cost kinds.
 - :mod:`.codegen` -- emit a kernel as C; reroll encoded command runs into counted loops.

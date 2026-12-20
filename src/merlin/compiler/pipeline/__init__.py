@@ -131,9 +131,12 @@ def selected_plan(plan, searches):
     """Pin the exact alternatives selected by automatic placement for each program."""
     resolved = load_plan(plan)
     placement = resolved["placement"]
+    searches = list(searches)
     selections = {search["program_key"]: search["selected"] for search in searches}
+    reuse = {s["program_key"]: [row["id"] for row in s["selected_tile_reuse"]]
+             for s in searches if s.get("tile_reuse_candidates")}
     return {**resolved, "placement": {**placement, "automatic": {
-        **placement.get("automatic", {}), "selections": selections}}}
+        **placement.get("automatic", {}), "selections": selections, **({"tile_reuse": reuse} if reuse else {})}}}
 
 
 def digest(value: Any) -> str:
@@ -160,7 +163,9 @@ class Lowered:
     dispatch_search: dict[str, Any] | None = None
 
 
-def _run(text: str, arguments: list[np.ndarray], *, dialects=()) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
+def _run(
+    text: str, arguments: list[np.ndarray], *, dialects=(), evaluate_bound=None
+) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Outputs and every recorded int8 conversion, including those committed inside dispatches."""
     from merlin.verification import reference
     from merlin.verification.interface import evaluate_dispatch
@@ -178,27 +183,46 @@ def _run(text: str, arguments: list[np.ndarray], *, dialects=()) -> tuple[list[n
         elif results:
             record(op, results[0])
 
-    return reference.evaluate(reference.parse(text, dialects=dialects), arguments, substitute=substitute), conversions
+    return reference.evaluate(reference.parse(text, dialects=dialects), arguments, substitute=substitute,
+                              evaluate_bound=evaluate_bound), conversions
 
 
-def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None) -> dict[str, Any]:
+def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
+          evaluate_bound=None) -> dict[str, Any]:
     """``text`` (on the normalized signature) against the prepared program, bit for bit."""
     from merlin.compiler.normalize.check import _arguments, read_conversions
 
-    arguments = _arguments(bundle_dir, prepared.name)
-    before = before or _run(prepared.prepared_text, arguments, dialects=prepared.dialects)
-    after = _run(text, normalized.bind(arguments), dialects=prepared.dialects)
-    outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
-               for a, b in zip(before[0], after[0], strict=True)]
+    if evaluate_bound is None:
+        arguments = _arguments(bundle_dir, prepared.name)
+    else:
+        from merlin.verification.numerical import load_program
+        from merlin.verification.tile import exact_words
+
+        golden = load_program(bundle_dir, prepared.name, io_only=True)
+        arguments = golden.arguments
+    options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
+    before = before or _run(prepared.prepared_text, arguments, **options)
+    after = _run(text, normalized.bind(arguments), **options)
+    if evaluate_bound is None:
+        outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
+                   for a, b in zip(before[0], after[0], strict=True)]
+        against_golden = None
+    else:
+        outputs = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]
+        against_golden = [exact_words(a, b) and exact_words(a, c)
+                          for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)]
     read = read_conversions(prepared.prepared_text, dialects=prepared.dialects)
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
-    return {"ok": all(outputs) and not differing, "outputs_bit_exact": outputs,
+    return {"ok": all(outputs) and not differing and (against_golden is None or all(against_golden)),
+            "outputs_bit_exact": outputs,
+            **({"cpu_golden_bit_exact": against_golden} if against_golden is not None else {}),
             "conversions_compared": len(read | (set(after[1]) & set(before[1]))),
             "differing_conversions": differing[:20]}
 
 
-def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference):
+def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
+                        evaluate_bound=None, designs=(), tile_recipe=None):
     from merlin.compiler.interface import verify
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.normalize.check import _arguments
@@ -209,21 +233,48 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
         nonlocal reference
         trial = ir.parse(text, dialects=prepared.dialects)
         outline(ir.entry_function(trial), candidate.regions, kinds)
+        if evaluate_bound is not None:
+            from merlin.compiler.interface.tiles import materialize_tiles
+
+            materialize_tiles(trial, designs, tile_recipe)
         stamp(trial, prepared.name, candidate.units)
         trial.verify()
-        verify(trial)
+        verify(trial, designs)
         trial_text = ir.print_generic(trial)
         pin = hashlib.sha256(trial_text.encode()).hexdigest()
         if pin not in verified:
             reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
-                                          dialects=prepared.dialects)
-            if not check(bundle.path, prepared, normalized, trial_text, before=reference)["ok"]:
+                                          dialects=prepared.dialects, evaluate_bound=evaluate_bound)
+            if not check(bundle.path, prepared, normalized, trial_text, before=reference,
+                         evaluate_bound=evaluate_bound)["ok"]:
                 raise ValueError("dispatch alternative failed the independent interface check")
             verified.add(pin)
         return runner.measure(bundle.path, prepared.name, candidate.units, trial_text,
                               normalized.record(), text, candidate.regions)
 
     return measure, runner.budget, runner.repeats
+
+
+def _measure_tile_reuse(runner, bundle, prepared, normalized, source, module, placement, options,
+                        designs, evaluate_bound):
+    from merlin.compiler.interface import verify
+    from merlin.compiler.interface.tiles import select_reuse
+    from merlin.compiler.placement.experiment import compare_residency
+
+    def measure(ids):
+        candidate = module.clone()
+        edges = select_reuse(candidate, options, ids)
+        verify(candidate, designs)
+        text = ir.print_generic(candidate)
+        receipt = check(bundle.path, prepared, normalized, text, evaluate_bound=evaluate_bound)
+        if not receipt["ok"]:
+            raise ValueError(f"{prepared.name}: tile residency changed the CPU golden: {receipt}")
+        return runner.measure(bundle.path, prepared.name, placement.units, text, normalized.record(),
+                              source, placement.regions, tile_reuse=edges)
+
+    # The cover and residency searches share one per-program experiment budget.
+    budget = max(0, runner.budget - len(placement.search["comparisons"]))
+    return compare_residency(options, measure, budget, runner.repeats)
 
 
 def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
@@ -233,13 +284,15 @@ def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
     by_name = {d.name: d for d in designs}
     for unit, region, sites in placement.regions:
         design = by_name[unit]
-        refuse(forbidden(design), instruction_uses(design, region["mapping"], region["exit"]),
+        exit_name = None if region.get("execution") == "ordered" else region["exit"]
+        refuse(forbidden(design), instruction_uses(design, region["mapping"], exit_name),
                f"the dispatch of {', '.join(sites)} to {unit} (mapping {region['mapping']}, exit {region['exit']})")
 
 
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
-          elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None) -> list[Lowered]:
+          elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
+          ordered_mappings=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from functools import partial
 
@@ -247,7 +300,13 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     from merlin.compiler.frontend import prepare
     from merlin.compiler.interface import verify as verify_interface
     from merlin.compiler.interface.materialize import outline, stamp
-    from merlin.compiler.interface.tiles import materialize_tiles, reuse_candidates, verified_tile_values
+    from merlin.compiler.interface.tiles import (
+        SOURCE,
+        materialize_tiles,
+        reuse_options,
+        select_reuse,
+        verified_tile_values,
+    )
     from merlin.compiler.normalize import normalize
     from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
     from merlin.compiler.normalize.cse import eliminate_common
@@ -265,19 +324,37 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     allowed_units = plan["placement"].get("units")
     tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
     verify_tiles = partial(verified_tile_values, designs=tile_designs, recipe=tile_recipe, mappings=tile_mappings)
+    reuse = (plan["placement"].get("automatic") or {}).get("tile_reuse", {})
+    if not isinstance(reuse, dict) or (reuse and dispatch_runner):
+        raise PlanError("tile reuse replay requires a program mapping and no benchmark runner")
+    reuse = reuse.copy()
+    ordered = plan["placement"].get("execution") == "ordered"
+    if ordered:
+        if not ordered_mappings:
+            raise PlanError("ordered placement requires declared dispatch_ordered mappings")
+        elements = elements | {"f8E4M3FN", "bf16"}
     programs = prepare(bundle, elements=elements, verify_tiles=verify_tiles,
                        dialects=dialects, storage_type=storage_type)
     intake_s = time.perf_counter() - start
     for prepared in programs:
+        evaluate_bound = None
+        if (check_level != "none" or dispatch_runner is not None) and (
+            ordered or any(ir.op_name(op) == SOURCE for op in prepared.module.walk())
+        ):
+            from merlin.verification.tile import evaluator
+
+            evaluate_bound = evaluator(tile_designs)
         clock = _Clock({"intake_s": round(intake_s, 3)})
         lap, timing = clock.lap, clock.timing
         stages: dict[str, str] = {}
-        normalized = normalize(prepared)
+        normalized = normalize(prepared, preserve_ordered=ordered)
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text
         module = normalized.module  # the transforms rewrite it in place; normalized.text keeps the original
-        from merlin.compiler.global_opt.layout.islands import GraphOptimizationUnavailable
+        from merlin.compiler.global_opt.layout.islands import (
+            GraphOptimizationUnavailable,
+        )
         from merlin.compiler.global_opt.layout.propagation import LayoutBudgetExceeded
 
         applied, checks = [], []
@@ -306,8 +383,9 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
                 from merlin.compiler.normalize.check import _arguments
 
                 reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
-                                              dialects=dialects)
-                report = check(bundle.path, prepared, normalized, stage_text, before=reference)
+                                              dialects=dialects, evaluate_bound=evaluate_bound)
+                report = check(bundle.path, prepared, normalized, stage_text, before=reference,
+                               evaluate_bound=evaluate_bound)
                 checks.append({"after": row["pass"], **report})
                 if not report["ok"]:
                     raise ValueError(f"{prepared.name}: {row['pass']} changed a value: {report}")
@@ -322,25 +400,54 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         kinds = {a.index: a.kind for a in prepared.program.arguments}
         benchmark = None
         if dispatch_runner is not None:
-            benchmark = _dispatch_benchmark(dispatch_runner, bundle, prepared, normalized, text, kinds, reference)
+            benchmark = _dispatch_benchmark(dispatch_runner, bundle, prepared, normalized, text, kinds, reference,
+                                            evaluate_bound=evaluate_bound, designs=tile_designs, tile_recipe=tile_recipe)
         identity = None
         if plan["placement"].get("automatic") is not None:
             from merlin.common.digest import sha256_file
             identity = [sha256_file(bundle.path / "bundle.json"), prepared.name, normalized.record()["weight_layouts"]]
-        placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity, dialects=dialects)
+        inputs = None
+        if ordered:
+            from merlin.verification.numerical import load_program
+
+            arguments = load_program(bundle.path, prepared.name, io_only=True).arguments
+            storage = {"bfloat16": np.uint16, "float8_e4m3fn": np.uint8}
+            inputs = [x.view(storage.get(x.dtype.name, x.dtype)) for x in normalized.bind(arguments)]
+        placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity,
+                          dialects=dialects, virtual_inputs=inputs, ordered_mappings=ordered_mappings)
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds)
         tiles = materialize_tiles(module, tile_designs, tile_recipe)
+        stamp(module, prepared.name, placement.units)
         placed = placement.record()
         if tiles:
+            from merlin.common.digest import sha256_text
+            from merlin.compiler.placement.experiment import compare_residency
+            key = placement.search["program_key"] if placement.search is not None else sha256_text(text)
+            options = reuse_options(function, tile_designs, key)
+            explicit = key in reuse
+            requested = reuse.pop(key, [])
+            study = None
+            if options and dispatch_runner is not None:
+                requested, study = _measure_tile_reuse(
+                    dispatch_runner, bundle, prepared, normalized, text, module, placement,
+                    options, tile_designs, evaluate_bound,
+                )
+            elif options:
+                _, study = compare_residency(options, None, 0, 3)
+                if explicit:
+                    study["status"] = "replayed"
+            selected_reuse = select_reuse(module, options, requested)
             placed["bound_tiles"] = tiles
             placed["dispatches"] += len(tiles)
-            placed["tile_reuse_candidates"] = reuse_candidates(function, designs)
+            placed["tile_reuse_candidates"] = options
+            placed["selected_tile_reuse"] = selected_reuse
             if placement.search is not None:
                 placement.search["bound_tile_count"] = len(tiles)
-                placement.search["tile_reuse_candidates"] = placed["tile_reuse_candidates"]
-        stamp(module, prepared.name, placement.units)
+                placement.search["tile_reuse_candidates"] = options
+                placement.search["selected_tile_reuse"] = selected_reuse
+                placement.search["tile_reuse_search"] = study
         module.verify()
         lap("materialize")
         census = verify_interface(module, designs)
@@ -354,13 +461,15 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
             "placement": {k: v for k, v in placed.items() if k != "sites"},
         }
         if check_level != "none":
-            report = check(bundle.path, prepared, normalized, text, before=reference)
+            report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound)
             record["check"] = {"transforms": checks, "final": report}
             if not report["ok"]:
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")
         lap("check")
         record["timing"] = timing
         results.append(Lowered(prepared.name, text, placed, record, stages, placement.search))
+    if reuse:
+        raise PlanError("tile reuse replay requires matching pinned programs with bound tiles")
     return results
 
 

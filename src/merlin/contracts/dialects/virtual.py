@@ -1,8 +1,9 @@
 """Generate typed, pre-allocation contraction ops from a mapping and its numerical contract."""
 
-from dataclasses import dataclass
 import inspect
+from dataclasses import dataclass
 
+from ..numerics import anchored
 from ..numerics.arithmetic import bounded_signed_dot
 
 
@@ -90,6 +91,7 @@ class VirtualTileSignature:
     transposed: bool
     element: str
     result: str
+    seeded: bool = False
 
     @property
     def shapes(self):
@@ -101,55 +103,121 @@ def virtual_tile_signatures(design):
     """Derive the set of pure reduction ops eligible for virtual dialect generation."""
     signatures = {}
     for name, mapping in design.software["mappings"].items():
-        policy = design.reduction_policy(name)
-        integer = policy.get("model") == {"engine": "integer_reference"}
-        if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
-                or policy.get("internal_arithmetic") != {
-                    "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
-                    "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
-                or policy.get("subnormal_operand_flush") is not True
-                or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
-                                                "rounding", "reduction_order", "reduction_cadence")]
-                != ["fp8_e4m3", "bf16", "bf16", "accumulator_format", "rne", "index_sequential", "per_step"]
-                or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
-            continue
-        element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
-        reduction = design.numerics["reductions"][mapping["reduction"]]
-        formats = [design.numerics["formats"][reduction[r]] for r in ("operand", "partial_sum", "accumulator", "result")]
-        if integer:
-            if (mapping["result"].get("readout") != {"dtype": "sint", "bits": 32}
-                    or not bounded_signed_dot(design, name, mapping["tile"][2])):
-                continue
-        elif ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
-              [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
-              or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-              or [s["role"] for s in mapping["stages"]] !=
-                 ["load_weights", "first_product", "next_product", "readout"]):
+        signature = (_anchored_signature(design, name, mapping) or _dense_tile_signature(design, name, mapping))
+        if signature is None:
             continue
         if not name.isascii() or not name.isidentifier():
             raise ValueError("invalid virtual mapping identifier")
-        signatures[name] = VirtualTileSignature(tuple(mapping["tile"]), mapping["transpose_weights"], element, result)
+        signatures[name] = signature
     return signatures
+
+
+def _anchored_signature(design, name, mapping):
+    policy = design.reduction_policy(name)
+    if policy.get("model") != {"engine": "anchored_integer_dot", "version": 47}:
+        return None
+    reduction = design.numerics["reductions"][mapping["reduction"]]
+    formats = [design.numerics["formats"][reduction[role]]
+               for role in ("operand", "partial_sum", "accumulator", "result")]
+    if (mapping["operation"] != "matmul" or mapping["tile"] != [32, 32, 32]
+            or not mapping["transpose_weights"]
+            or [(item["kind"], item.get("name"), item["bits"]) for item in formats]
+                != [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
+            or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
+            or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype",
+                                            "reduction_cadence", "reduction_order")]
+                != ["fp8_e4m3", "bf16", "bf16", "per_instruction", "index_sequential"]
+            or [stage["role"] for stage in mapping["stages"]]
+                != ["load_weights", "load_seed", "first_product", "next_product", "readout"]
+            or policy.get("accumulation") != {
+                "alignment": "truncating", "continuation": "seed_previous_bf16", "instruction_k": 32,
+                "normalization": "short_sum", "overflow": "wrap_i32", "readout": "bf16_rne", "tail": "positive_zero",
+            }
+            or policy.get("encoding") != {
+                "admitted_codes": [[0, 0], [8, 126], [136, 254]], "finite_max": 448, "rounding": "rne",
+                "underflow": "flush_after_rounding", "zero": "positive",
+            }
+            or policy.get("scale") != {
+                "kind": "power_of_two", "exponent": [-127, 127], "sum": [-133, 127],
+                "constant_over": "reduction", "restore": "after_last_readout",
+                "restored_domain": "finite_normal_or_zero", "bias": "after_output_cast",
+            }):
+        return None
+    return VirtualTileSignature((32, 32, 32), True, "f8E4M3FN", "bf16", seeded=True)
+
+
+def _dense_tile_signature(design, name, mapping):
+    """Admit signed integer and ordered finite FP8/BF16 tensor products."""
+    policy = design.reduction_policy(name)
+    integer = policy.get("model") == {"engine": "integer_reference"}
+    if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
+            or policy.get("internal_arithmetic") != {
+                "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
+                "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
+            or policy.get("subnormal_operand_flush") is not True
+            or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
+                                            "rounding", "reduction_order", "reduction_cadence")]
+            != ["fp8_e4m3", "bf16", "bf16", "accumulator_format", "rne", "index_sequential", "per_step"]
+            or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
+        return None
+    element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
+    reduction = design.numerics["reductions"][mapping["reduction"]]
+    formats = [design.numerics["formats"][reduction[r]] for r in ("operand", "partial_sum", "accumulator", "result")]
+    if integer:
+        if (mapping["result"].get("readout") != {"dtype": "sint", "bits": 32}
+                or not bounded_signed_dot(design, name, mapping["tile"][2])):
+            return None
+    elif ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
+          [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
+          or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
+          or [s["role"] for s in mapping["stages"]] !=
+             ["load_weights", "first_product", "next_product", "readout"]):
+        return None
+    return VirtualTileSignature(tuple(mapping["tile"]), mapping["transpose_weights"], element, result)
+
+
+def _implementation(signature):
+    m, n, k = signature.mnk
+    function = integer_tile_product if signature.element == "i8" else tile_product
+    return function, (m, n, k, signature.transposed)
+
+
+def evaluate_virtual_tile(design, mapping, left: bytes, right: bytes, *seed: bytes) -> bytes:
+    """Evaluate bytes using the executable virtual contract selected by the design."""
+    signature = virtual_tile_signatures(design).get(mapping)
+    if signature is None:
+        raise ValueError(f"no executable virtual tile for {design.name}/{mapping}")
+    if signature.seeded:
+        m, n, k = signature.mnk
+        return anchored.anchored_tile(left, right, *seed, m=m, n=n, k=k)
+    if seed:
+        raise ValueError(f"{design.name}/{mapping} has no seeded virtual tile")
+    evaluate, configuration = _implementation(signature)
+    return evaluate(left, right, *configuration)
 
 
 def virtual_files(design):
     signatures = virtual_tile_signatures(design)
     if not signatures:
         return {}
-    first = next(iter(signatures.values()))
-    element, result = first.element, first.result
-    integer = element == "i8"
     dialect = design.name + "_tile"
-    impl = integer_tile_product if integer else tile_product
-    helpers = (integer_tile_product,) if integer else (_fp8_units, _round_acc, _bf16_word, tile_product)
+    implementations = {_implementation(signature)[0] for signature in signatures.values() if not signature.seeded}
+    helpers = []
+    if integer_tile_product in implementations:
+        helpers.append(integer_tile_product)
+    if tile_product in implementations:
+        helpers.extend((_fp8_units, _round_acc, _bf16_word, tile_product))
+    elements = {dtype for signature in signatures.values() for dtype in (signature.element, signature.result)}
     module = [
-        f'from xdsl.dialects.builtin import TensorType, {element}, {result}',
+        f'from xdsl.dialects.builtin import TensorType, {", ".join(sorted(elements))}',
         'from xdsl.ir import Dialect',
-        'from xdsl.irdl import IRDLOperation, irdl_op_definition, operand_def, result_def, traits_def',
+        'from xdsl.irdl import IRDLOperation, irdl_op_definition, operand_def, opt_operand_def, result_def, traits_def',
         'from xdsl.traits import Pure',
         'from xdsl.interpreter import InterpreterFunctions, impl, register_impls',
         *(inspect.getsource(f) for f in helpers),
     ]
+    if any(signature.seeded for signature in signatures.values()):
+        module.append(inspect.getsource(anchored))
     td = [
         'include "mlir/IR/OpBase.td"',
         'include "mlir/Interfaces/SideEffectInterfaces.td"',
@@ -159,15 +227,24 @@ def virtual_files(design):
     for name, signature in signatures.items():
         m, n, k = signature.mnk
         transposed = signature.transposed
+        integer = signature.result == "i32"
+        element, result = signature.element, signature.result
         shapes = signature.shapes
         cls = "Tile_" + name
         classes.append(cls)
         module.extend(["@irdl_op_definition", f"class {cls}(IRDLOperation):", f'    name = "{dialect}.{name}"',
                        f'    lhs = operand_def(TensorType({element}, {shapes[0]}))',
-                       f'    rhs = operand_def(TensorType({element}, {shapes[1]}))',
-                       f'    value = result_def(TensorType({result}, {shapes[2]}))', '    traits = traits_def(Pure())'])
+                       f'    rhs = operand_def(TensorType({element}, {shapes[1]}))'])
+        if signature.seeded:
+            module.append(f'    seed = opt_operand_def(TensorType({result}, {shapes[2]}))')
+        module.extend([f'    value = result_def(TensorType({result}, {shapes[2]}))', '    traits = traits_def(Pure())'])
+        if signature.seeded:
+            expression = f"anchored_tile(*args, m={m}, n={n}, k={k})"
+        else:
+            evaluate, configuration = _implementation(signature)
+            expression = f"{evaluate.__name__}(*args, *{configuration!r})"
         impls.extend([f"    @impl({cls})", f"    def eval_{name}(self, interpreter, op, args):",
-                      f"        return ({impl.__name__}(*args, {m}, {n}, {k}, {transposed}),)"])
+                      f"        return ({expression},)"])
         types = []
         for index, ((rows, cols), dtype) in enumerate(zip(shapes, [element.upper(), element.upper(), result.upper()], strict=True)):
             ty = f"{cls}_T{index}"
@@ -175,8 +252,9 @@ def virtual_files(design):
             constraint = f"!{ranked}.getEncoding() && {ranked}.getShape() == ::llvm::ArrayRef<int64_t>({{{rows}, {cols}}})"
             td.append(f'def {ty} : RankedTensorOf<[{dtype}], [CPred<"{constraint}">]>;')
             types.append(ty)
+        seed_td = f", Optional<{types[2]}>:$seed" if signature.seeded else ""
         td.extend([f'def {cls} : Op<Tile, "{name}", [Pure]> {{',
-                   f'  let arguments = (ins {types[0]}:$lhs, {types[1]}:$rhs);',
+                   f'  let arguments = (ins {types[0]}:$lhs, {types[1]}:$rhs{seed_td});',
                    f'  let results = (outs {types[2]}:$value);', '}'])
         lhs, rhs, out = [f'tensor<{r}x{c}x{t}>' for (r, c), t in zip(shapes, [element, element, result], strict=True)]
         files[f"tests/tile/{name}.mlir"] = (

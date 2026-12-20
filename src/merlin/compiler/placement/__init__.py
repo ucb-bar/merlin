@@ -65,7 +65,7 @@ class Placement:
         for site in self.sites:
             placed[site.unit] = placed.get(site.unit, 0) + 1
         return {"schema": "merlin.placement", "units": self.units, "sites_by_placement": placed,
-                **({"execution": "virtual", "device_execution": "unverified"} if self.execution == "virtual" else {}),
+                **({"execution": self.execution, "device_execution": "unverified"} if self.execution != "device" else {}),
                 "dispatches": len(self.regions),
                 "shared_operand_dispatches": sum("retain" in r or "row_stack" in r for r in self.shared),
                 **({"grouped_dispatches": self.shared} if self.shared else {}),
@@ -103,8 +103,10 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
     auto = plan.get("automatic")
     if auto is not None:
-        if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "cost_models"}:
-            raise PlacementError("automatic accepts limit, selections and cost_models")
+        if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "cost_models", "tile_reuse"}:
+            raise PlacementError("automatic accepts limit, selections, cost_models and tile_reuse")
+        if not isinstance(auto.get("tile_reuse", {}), dict):
+            raise PlacementError("tile_reuse must map a program key to a list of residency choices")
         if not isinstance(auto.get("cost_models", {}), dict):
             raise PlacementError("cost_models must map a program key to its cycle model")
         limit = auto.get("limit", 64)
@@ -115,7 +117,7 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
 
 
 def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None, identity=None,
-          dialects=(), virtual_inputs=None) -> Placement:
+          dialects=(), virtual_inputs=None, ordered_mappings=None) -> Placement:
     """Place every contraction site of a normalized (and transformed) program."""
     from merlin.compiler.discovery import discover
 
@@ -123,17 +125,19 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     if len(set(names)) != len(names) or HOST in names:
         raise PlacementError(f"units must have distinct names other than {HOST!r}: {names}")
     execution = (plan or {}).get("execution", "device")
-    if execution not in ("device", "virtual") or (execution == "virtual") != (virtual_inputs is not None):
-        raise PlacementError("virtual placement requires the virtual execution scope and concrete inputs")
-    if execution == "virtual":
+    if execution == "ordered" and not ordered_mappings:
+        raise PlacementError("ordered placement requires declared dispatch_ordered mappings")
+    if execution not in ("device", "virtual", "ordered") or (execution != "device") != (virtual_inputs is not None):
+        raise PlacementError("virtual or ordered placement requires concrete inputs")
+    if execution != "device":
         from merlin.common.digest import sha256_bytes
 
-        if benchmark is not None:
+        if execution == "virtual" and benchmark is not None:
             raise PlacementError("virtual placement has no device timing runner")
         identity = [execution, identity, [(str(x.dtype), x.shape, sha256_bytes(x.tobytes())) for x in virtual_inputs]]
     plan = _validate(plan or {}, names)
     module = ir.parse(text, dialects=dialects)
-    if execution == "virtual":
+    if execution != "device":
         module.verify()
     ops = list(ir.entry_function(module).body.block.ops)
     indices = [i for i, op in enumerate(ops) if ir.integer_contraction(op) or ir.float_contraction(op)]
@@ -145,10 +149,14 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     stacks = []
     refusals = []
     for design in designs:
-        if execution == "virtual":
-            from merlin.compiler.discovery.virtual import virtual_regions
+        if execution != "device":
+            from merlin.compiler.discovery.virtual import (
+                ordered_regions,
+                virtual_regions,
+            )
 
-            found = virtual_regions(design, module, virtual_inputs)
+            found = (virtual_regions(design, module, virtual_inputs) if execution == "virtual" else
+                     ordered_regions(design, module, virtual_inputs, ordered_mappings.get(design.name, ())))
             refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
             for region in found["regions"]:
                 for root in region["roots"]:
@@ -235,7 +243,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
 
     from .automatic import select
     result = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
-    if execution == "virtual":
+    if execution != "device":
         result.search.update(execution=execution, device_execution="unverified")
     return result
 
