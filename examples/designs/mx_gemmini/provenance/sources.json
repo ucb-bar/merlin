@@ -1,40 +1,53 @@
 {
   "status": "Standalone compiler declarations and Rocket LLVM lowering for selected E4M3FN, FP4 E2M1 and FP6 E3M2 LUT K32 tiles.",
   "hardware": {
-    "repository": "https://github.com/ucb-bar/gemmini",
-    "branch": "gemmini-mx-cleanup-mixed-prec",
-    "revision": "573c801c6ce103ef65b686331927d59d23400b56",
+    "repository": "https://github.com/grammy117/gemmini",
+    "branch": "mx-bugfix",
+    "revision": "87f80e7a8d26fe562ab2b9c255bf6cf8ca0766e0",
+    "config": "MxGemminiRocketConfig",
+    "note": "ucb-bar/gemmini master 27e74cd9 plus four commits: mxgen bumped to 0fe52bc6, and each store reads the output format and scale-output state of its own program point (MxStoreCtx.scala). Not on ucb-bar/gemmini yet; when it lands there, use the commit that contains it. MxGemminiRocketConfig (chipyard/GemminiConfigs.scala) is ConfigsMx.scala's mxDefault: the DIM-16 mesh with the codebook LUT and two vector units. spec/ and cca.json still describe the previous revision, 573c801c with MxGen 646707ec.",
     "paths": [
       "src/main/scala/gemmini/GemminiISA.scala",
-      "src/main/scala/gemmini/ConfigsFP.scala",
+      "src/main/scala/gemmini/ConfigsMx.scala",
+      "src/main/scala/gemmini/MxConfigFragments.scala",
       "src/main/scala/gemmini/LoopMatmul.scala",
       "src/main/scala/gemmini/ExecuteController.scala",
       "src/main/scala/gemmini/LocalAddr.scala",
       "src/main/scala/gemmini/MxRequantizer.scala",
       "src/main/scala/gemmini/MxScaleFmt.scala",
+      "src/main/scala/gemmini/MxStoreCtx.scala",
       "src/main/scala/gemmini/ScaleFactorMem.scala",
       "src/main/scala/gemmini/Scratchpad.scala",
+      "src/main/scala/gemmini/SpadRequant.scala",
       "src/main/scala/gemmini/vpu/Vpu.scala",
       "src/main/scala/gemmini/vpu/VpuMath.scala",
-      "src/main/scala/gemmini/QuantLut.scala"
+      "src/main/scala/gemmini/QuantLut.scala",
+      "chipyard/GemminiConfigs.scala"
     ],
     "submodules": {
-      "software/gemmini-rocc-tests": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
-      "npu-exploration": "25d381485454c2c91b458bf1d65df65759294f5d",
-      "mxgen": "646707ecda04f1222e6ce1c673db635da12ee30b"
+      "mxgen": "0fe52bc659d42352cd3893b389cae33bd44af662",
+      "software/libgemmini": "0b6b830027c71491e5b357c5fcf578801f75b9db",
+      "software/gemmini-rocc-tests": "a8e1f335b223085c8438c61d2f5b7351068df7c2"
     }
   },
   "host_abi": {
-    "repository": "https://github.com/Rakanic/gemmini-rocc-tests",
-    "revision": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
+    "repository": "https://github.com/ucb-bar/gemmini-rocc-tests",
+    "branch": "dev",
+    "revision": "a8e1f335b223085c8438c61d2f5b7351068df7c2",
     "paths": [
       "include/gemmini.h",
       "include/gemmini_counter.h",
-      "include/gemmini_params_dim32_e4m3_vpu.h",
-      "include/gemmini_params_dim4_fp4_e3m2_vpu.h",
-      "include/gemmini_params_dim8_fp4_e3m2_e4m3_vpu.h",
-      "include/gemmini_params_fp4_e3m2_e4m3_vpu.h"
-    ]
+      "mx/include/mx_host.h",
+      "mx/mxtests.py"
+    ],
+    "parameters": {
+      "repository": "https://github.com/ucb-bar/libgemmini",
+      "revision": "0b6b830027c71491e5b357c5fcf578801f75b9db",
+      "paths": [
+        "params/mx_d16_fp4_e3m2x2_e4m3_lut_vpu.yaml"
+      ],
+      "adaptation": "This revision has no per-configuration include/gemmini_params_*.h headers, and the RTL generator writes none for MX configurations (headerFileName is empty). mx/mxtests.py writes include/gemmini_params.h from a libgemmini parameter file; this one describes MxGemminiRocketConfig (DIM 16, 4 scratchpad banks of 4096 rows, 512 accumulator rows, 64 weight codebooks)."
+    }
   },
   "workloads": {
     "repository": "https://github.com/ucb-bar/npu-exploration",
