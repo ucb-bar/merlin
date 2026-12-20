@@ -1,90 +1,132 @@
-"""Gemmini custom-3 instruction word and RV64 operand layouts."""
+"""Gemmini instruction layouts grouped by the commands that use them."""
 
-from functools import partial
+from dataclasses import dataclass, replace
 
-XLEN = 64
-COMPUTE_PRELOADED, COMPUTE_ACCUMULATE, PRELOAD = 4, 5, 6
-
-
-def field(name, offset, width, **constraints):
-    return {"name": name, "offset": offset, "width": width, "step": 1, **constraints}
+from .config import POOL_BITS, ROCC_OPCODE, XLEN
 
 
-def bits(**slices):
-    """Build fields from inclusive high and low bits."""
-    result = []
-    for name, region in slices.items():
-        high, low = (region, region) if isinstance(region, int) else region
-        result.append(field(name, low, high - low + 1))
-    return tuple(result)
+@dataclass(frozen=True)
+class OperandField:
+    """One contiguous field of the instruction word or a source register."""
+    name: str
+    offset: int
+    width: int
+    unit: str | None = None
+    maximum: int | None = None
+
+    @classmethod
+    def bits(cls, name, high, low=None, *, unit=None, maximum=None):
+        """Inclusive (high, low) bits. A single bit omits low."""
+        low = high if low is None else low
+        return cls(name, low, high - low + 1, unit, maximum)
+
+    def renamed(self, name):
+        return replace(self, name=name)
+
+    def record(self):
+        extra = {key: value for key, value in (("unit", self.unit), ("maximum", self.maximum)) if value is not None}
+        return {"name": self.name, "offset": self.offset, "width": self.width, "step": 1, **extra}
+
+
+bits = OperandField.bits
 
 
 def packed(*names, width=None, offset=0, **widths):
-    """Lay out adjacent fields from low to high bits."""
-    result = []
+    """Adjacent fields from low to high bits: equal-width names, then named widths."""
+    fields = []
     for name, size in [*((name, width) for name in names), *widths.items()]:
-        result.append(field(name, offset, size))
+        fields.append(OperandField(name, offset, size))
         offset += size
-    return tuple(result)
+    return tuple(fields)
 
 
 def prefixed(prefix, layout):
-    return tuple({**part, "name": f"{prefix}_{part['name']}"} for part in layout)
+    return tuple(field.renamed(f"{prefix}_{field.name}") for field in layout)
 
 
-def payload(name, effect, *, registers, selector=None, availability=None, requirement=None):
-    result = {
-        "name": name,
-        "effect": effect,
-        "registers": [
-            {"register": register, "fields": [part.copy() for part in layout], "width": XLEN}
-            for register, layout in registers.items()
-        ],
-        "selector": selector.copy() if selector is not None else None,
-        "requirement": requirement,
-    }
-    if availability:
-        result["availability"] = availability
-    return result
+def whole(name):
+    """A field spanning the whole source register."""
+    return (OperandField(name, 0, XLEN),)
 
 
-def config_payload(name, config_type, *, rs1, rs2):
-    selector = {"register": "rs1", "field": "config_type", "value": config_type}
-    return partial(payload, name, registers={"rs1": bits(config_type=(1, 0)) + rs1, "rs2": rs2},
-                   selector=selector)
+@dataclass(frozen=True)
+class SourceRegisters:
+    """The fields a command reads from rs1 and rs2. A register left as None is not read.
+
+    A command with several forms tells them apart by a `selector` field of rs1.
+    """
+    rs1: tuple | None = None
+    rs2: tuple | None = None
+    selector: tuple | None = None
+
+    @classmethod
+    def selected(cls, field, value, *, rs1, rs2):
+        return cls((field, *rs1), rs2, (field.name, value))
+
+    def records(self):
+        return [{"register": name, "fields": [field.record() for field in layout], "width": XLEN}
+                for name, layout in (("rs1", self.rs1), ("rs2", self.rs2)) if layout is not None]
+
+    def selector_record(self):
+        return None if self.selector is None else {"register": "rs1", "field": self.selector[0],
+                                                   "value": self.selector[1]}
 
 
-flags = partial(packed, width=1)
-halfwords = partial(packed, width=16)
-words = partial(packed, width=32)
+@dataclass(frozen=True)
+class HostRegister:
+    """A host register named by the word, read or written when its enable bit is set."""
+    field: OperandField
+    access: str
+    enable: OperandField
+
+    def record(self):
+        return {"field": self.field.name, "register_file": "host_gpr", "offset": self.field.offset,
+                "width": self.field.width, "access": self.access, "span": 1, "hardwired_zero": True,
+                "wait_for_readers": True, "enable": {"field": self.enable.name, "offset": self.enable.offset}}
+
+
+@dataclass(frozen=True)
+class InstructionForm:
+    """A RoCC word: the opcode, the funct selector, and the host registers it names."""
+    opcode: int
+    selector: OperandField
+    registers: tuple
+
+    def operands(self):
+        fields = [field for register in self.registers for field in (register.field, register.enable)]
+        return sorted(fields, key=lambda field: field.offset)
+
+    def word(self, funct):
+        """Mask and match for one funct value."""
+        field = self.selector
+        if not 0 <= funct < 1 << field.width:
+            raise ValueError(f"funct {funct} does not fit its field")
+        return ((1 << field.width) - 1) << field.offset | 0x7F, funct << field.offset | self.opcode
+
+
+def flags(*names):
+    return packed(*names, width=1)
+
+
+def halfwords(*names):
+    return packed(*names, width=16)
+
+
+def words(*names):
+    return packed(*names, width=32)
+
+
 scratchpad_ids = packed("b_scratchpad", "a_scratchpad", width=2, offset=16)
+config_type = bits("config_type", 1, 0)
 
 
 class GemminiEncoding:
-    custom_3 = 0x7B
-    funct_shift = 25
-    word_mask = (0x7F << funct_shift) | 0x7F
-    word_operands = bits(rd=(11, 7), xs2=12, xs1=13, xd=14, rs1=(19, 15), rs2=(24, 20))
-
-    @classmethod
-    def instruction(cls, mnemonic, funct, forms, priority):
-        """Combine the custom-3 instruction word with host register payloads."""
-        operands = [part.copy() for part in cls.word_operands]
-        word_fields = {part["name"]: part for part in operands}
-        registers = []
-        for name, flag, access in (("rd", "xd", "write"), ("rs1", "xs1", "read"), ("rs2", "xs2", "read")):
-            part = word_fields[name]
-            registers.append({
-                "field": name, "register_file": "host_gpr", "offset": part["offset"], "width": part["width"],
-                "access": access, "span": 1, "hardwired_zero": True, "wait_for_readers": True,
-                "enable": {"field": flag, "offset": word_fields[flag]["offset"]},
-            })
-        return {
-            "id": mnemonic, "encoding": "word", "width": 32,
-            "mask": cls.word_mask, "match": (funct << cls.funct_shift) | cls.custom_3,
-            "operands": operands, "operand_domains": [], "priority": priority,
-            "register_operands": registers, "payloads": list(forms),
-        }
+    rocc = InstructionForm(ROCC_OPCODE, bits("funct", 31, 25), (
+        HostRegister(bits("rd", 11, 7), "write", bits("xd", 14)),
+        HostRegister(bits("rs1", 19, 15), "read", bits("xs1", 13)),
+        HostRegister(bits("rs2", 24, 20), "read", bits("xs2", 12)),
+    ))
+    none = SourceRegisters()
 
     def __init__(self, tile_extent, scratchpad_rows, accumulator_rows):
         if min(tile_extent, scratchpad_rows, accumulator_rows) < 1:
@@ -96,83 +138,88 @@ class GemminiEncoding:
         self.matrix = self.MatrixLoop(scratchpad_rows)
 
     @staticmethod
-    def host_register_pair(rs1_field, rs2_field):
-        return dict(rs1=packed(rs1_field, width=XLEN), rs2=packed(rs2_field, width=XLEN))
+    def host_pair(rs1, rs2):
+        """A whole host register in each of rs1 and rs2."""
+        return SourceRegisters(whole(rs1), whole(rs2))
 
     class Config:
-        execute = config_payload("execute", 0,
-            rs1=bits(dataflow=2, activation=(4, 3), strides_only=7, transpose_a=8, transpose_b=9,
-                     a_stride=(31, 16), accumulator_scale_bits=(63, 32)),
+        """CONFIG forms, selected by the low two bits of rs1."""
+        execute = SourceRegisters.selected(config_type, 0,
+            rs1=(bits("dataflow", 2), bits("activation", 4, 3), bits("strides_only", 7), bits("transpose_a", 8),
+                 bits("transpose_b", 9), bits("a_stride", 31, 16), bits("accumulator_scale_bits", 63, 32)),
             rs2=packed(input_shift=32, relu6_shift=16, c_stride=16))
+        pool = packed("activation", "pool_stride", "pool_size", "upper_padding", "left_padding",
+                      width=POOL_BITS, offset=2)
+        shape = packed("pool_out_dim", "pool_out_rows", "pool_out_columns", "out_rows", "out_columns",
+                       width=8, offset=24)
+        store = SourceRegisters.selected(config_type, 2, rs1=pool + shape,
+                                         rs2=words("host_stride_bytes", "accumulator_scale_bits"))
+        normalization = SourceRegisters.selected(config_type, 3,
+            rs1=(bits("statistics_id", 15, 8), bits("activation_msb", 16), bits("statistics_id_only", 17),
+                 bits("constant_type", 18), bits("constant", 63, 32)),
+            rs2=words("qb", "qc"))
 
         def __init__(self, row_bits, count_bits):
-            state = field("state", 3, 2, maximum=2)
-            repeats = field("pixel_repeats", 8, count_bits)
-            stride = field("block_stride", 16, row_bits)
-            self.load = config_payload("load", 1,
-                rs1=bits(shrink=2) + (state, repeats, stride) + bits(scale_bits=(63, 32)),
-                rs2=bits(host_stride_bytes=(63, 0)))
-
-        pool = packed("activation", "pool_stride", "pool_size", "upper_padding", "left_padding", width=2, offset=2)
-        shape = packed("pool_out_dim", "pool_out_rows", "pool_out_columns", "out_rows", "out_columns", width=8, offset=24)
-        store = config_payload("store", 2, rs1=pool + shape, rs2=words("host_stride_bytes", "accumulator_scale_bits"))
-
-        normalization = config_payload("normalization", 3,
-            rs1=bits(statistics_id=(15, 8), activation_msb=16, statistics_id_only=17, constant_type=18, constant=(63, 32)),
-            rs2=words("qb", "qc"))
+            self.load = SourceRegisters.selected(config_type, 1,
+                rs1=(bits("shrink", 2), OperandField("state", 3, 2, maximum=2),
+                     OperandField("pixel_repeats", 8, count_bits), OperandField("block_stride", 16, row_bits),
+                     bits("scale_bits", 63, 32)),
+                rs2=(bits("host_stride_bytes", 63, 0),))
 
     class Tiles:
         def __init__(self, tile_extent, row_bits, count_bits):
-            address = bits(row=(row_bits - 1, 0), garbage=row_bits, norm_command=(28, 26),
-                           read_full=29, accumulate=30, is_accumulator=31)
+            address = (bits("row", row_bits - 1, 0), bits("garbage", row_bits), bits("norm_command", 28, 26),
+                       bits("read_full", 29), bits("accumulate", 30), bits("is_accumulator", 31))
 
             # Moves have seven column bits. Mesh dimensions are bounded by the tile.
-            move_shape = bits(columns=(38, 32)) + packed(rows=count_bits, offset=48)
-            move = address + move_shape
-            columns = field("columns", 32, count_bits, maximum=tile_extent)
-            rows = field("rows", 48, count_bits, maximum=tile_extent)
-            mesh = address + (columns, rows)
+            move = (*address, bits("columns", 38, 32), OperandField("rows", 48, count_bits))
+            mesh = (*address, OperandField("columns", 32, count_bits, maximum=tile_extent),
+                    OperandField("rows", 48, count_bits, maximum=tile_extent))
 
-            host = bits(host_address=(63, 0))
+            host = (bits("host_address", 63, 0),)
             source = prefixed("source", move)
-            self.move_in = dict(rs1=host, rs2=prefixed("destination", move))
-            self.move_out = dict(rs1=host, rs2=source)
-            stride = field("stride", 32, 32, unit="scratchpad_row")
-            self.store_scratchpad = dict(rs1=prefixed("destination", address) + (stride,), rs2=source)
-            self.compute = dict(rs1=prefixed("a", mesh), rs2=prefixed("b", mesh))
-            self.preload = dict(rs1=prefixed("preload", mesh), rs2=prefixed("destination", mesh))
+            self.move_in = SourceRegisters(host, prefixed("destination", move))
+            self.move_out = SourceRegisters(host, source)
+            stride = OperandField("stride", 32, 32, unit="scratchpad_row")
+            self.store_scratchpad = SourceRegisters((*prefixed("destination", address), stride), source)
+            self.compute = SourceRegisters(prefixed("a", mesh), prefixed("b", mesh))
+            self.preload = SourceRegisters(prefixed("preload", mesh), prefixed("destination", mesh))
 
     class MatrixLoop:
-        options = flags("accumulate", "full_c", "low_d") + bits(activation=(10, 8))
+        options = (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8))
         control = flags("transpose_a", "transpose_b", "residual_add", "skip_load_a", "skip_load_b",
                         "skip_load_d", "skip_execute", "skip_store", "advance_accumulator", "scratchpad_only")
-        launch = dict(rs1=options + scratchpad_ids, rs2=control + bits(c_scratchpad_address=(63, 32)))
-        bounds = dict(rs1=halfwords("pad_i", "pad_j", "pad_k"), rs2=halfwords("max_i", "max_j", "max_k"))
+        launch = SourceRegisters(options + scratchpad_ids, (*control, bits("c_scratchpad_address", 63, 32)))
+        bounds = SourceRegisters(halfwords("pad_i", "pad_j", "pad_k"), halfwords("max_i", "max_j", "max_k"))
 
         def __init__(self, scratchpad_rows):
             # A names a row. B's exclusive end may equal scratchpad_rows.
-            first = field("a_start", 0, max(1, (scratchpad_rows - 1).bit_length()), unit="scratchpad_row")
-            end = field("b_end", 0, scratchpad_rows.bit_length(), unit="scratchpad_row")
-            self.scratchpad_bounds = dict(rs1=(first,), rs2=(end,))
+            first = OperandField("a_start", 0, max(1, (scratchpad_rows - 1).bit_length()), unit="scratchpad_row")
+            end = OperandField("b_end", 0, scratchpad_rows.bit_length(), unit="scratchpad_row")
+            self.scratchpad_bounds = SourceRegisters((first,), (end,))
 
     class ConvolutionLoop:
         transforms = flags("no_bias", "rotate_weights", "transpose_output_1203", "transpose_weight_1203",
                            "transpose_weight_0132", "transpose_input_3120", "depthwise")
-        launch = dict(rs1=transforms + bits(max_pixels_per_row=(15, 8)) + scratchpad_ids,
-                      rs2=flags("no_pool", "downsample", "input_dilated") + bits(activation=(4, 3)))
+        launch = SourceRegisters((*transforms, bits("max_pixels_per_row", 15, 8), *scratchpad_ids),
+                                 (*flags("no_pool", "downsample", "input_dilated"), bits("activation", 4, 3)))
 
-        tensor_shape = dict(rs1=halfwords("batch", "input_rows", "input_channels", "output_channels"),
-                            rs2=packed(output_rows=16, pool_output_rows=16, output_columns=16, stride=8, padding=8))
-        pool_bounds = dict(rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_dim=16),
-                           rs2=halfwords("channels", "columns", "rows", "batches"))
-        kernel_bounds = dict(rs1=halfwords("left_padding", "kernel_channels", "kernel_columns", "kernel_rows"),
-                             rs2=packed(input_columns=16, pool_left_padding=8, down_padding=8, up_padding=16, right_padding=16))
-        tensor_strides = dict(rs1=packed(kernel_dilation=10, pool_down_padding=11, pool_up_padding=11,
-                                         pool_right_padding=16, output_rows=16),
-                              rs2=halfwords("output_columns", "output_stride", "weight_stride", "input_stride"))
+        tensor_shape = SourceRegisters(
+            halfwords("batch", "input_rows", "input_channels", "output_channels"),
+            packed(output_rows=16, pool_output_rows=16, output_columns=16, stride=8, padding=8))
+        pool_bounds = SourceRegisters(
+            packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_dim=16),
+            halfwords("channels", "columns", "rows", "batches"))
+        kernel_bounds = SourceRegisters(
+            halfwords("left_padding", "kernel_channels", "kernel_columns", "kernel_rows"),
+            packed(input_columns=16, pool_left_padding=8, down_padding=8, up_padding=16, right_padding=16))
+        tensor_strides = SourceRegisters(
+            packed(kernel_dilation=10, pool_down_padding=11, pool_up_padding=11, pool_right_padding=16,
+                   output_rows=16),
+            halfwords("output_columns", "output_stride", "weight_stride", "input_stride"))
 
     class Control:
-        flush = dict(rs1=bits(skip=0))
-        clock_gate = dict(rs1=bits(enable=0))
-        counter = dict(rs1=flags("reset_counters", "reset_snapshot", "snapshot", "configure")
-                           + bits(index=(6, 4), event=(17, 12), external=31))
+        flush = SourceRegisters((bits("skip", 0),))
+        clock_gate = SourceRegisters((bits("enable", 0),))
+        counter = SourceRegisters((*flags("reset_counters", "reset_snapshot", "snapshot", "configure"),
+                                   bits("index", 6, 4), bits("event", 17, 12), bits("external", 31)))

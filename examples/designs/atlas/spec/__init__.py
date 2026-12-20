@@ -10,14 +10,11 @@ def build():
 
     cfg = config.AtlasConfig()
     configuration = config.configuration(cfg)
-    geometry = {key: configuration[key] for key in ("constants", "parameters", "domains")}
-    return {
+    record = {
         "config": configuration,
         "isa": {
-            # The instruction layouts below were derived from this configuration.
-            "configuration_sha256": hashlib.sha256(canonical(geometry)).hexdigest(),
-            "schema": "merlin.design.isa", "target": "atlas", "xlen": isa.XLEN,
-            "stream": isa.STREAM, "instructions": isa.ISA,
+            "schema": "merlin.design.isa", "target": "atlas", "xlen": isa.XLEN, "instructions": isa.ISA,
+            "stream": isa.STREAM,
             "unresolved": ["Command lifetime and state-effect equations are not yet bound in this public format. "
                            "Encoding checks do not prove legal scheduling."],
         },
@@ -25,3 +22,7 @@ def build():
         "sw": sw.AtlasTarget(cfg).software(configuration["parameters"]),
         "app": app.application(),
     }
+    # The instruction layouts above were derived from this configuration.
+    geometry = {key: configuration[key] for key in ("constants", "parameters", "domains")}
+    record["isa"]["configuration_sha256"] = hashlib.sha256(canonical(geometry)).hexdigest()
+    return record

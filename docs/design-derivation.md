@@ -1,6 +1,6 @@
 # Derive compiler artifacts from a design
 
-Merlin uses four authored views. `isa.py` supplies instruction semantics and encodings, `nums.py` supplies formats and rounding, `sw.py` supplies mappings, storage and synchronization, and `app.py` names workloads and numerical conditions. An elaborated RTL fact can corroborate a declared property such as a memory bank count or instruction decoder. See [design format](design-format.md).
+Merlin uses five authored views. `config.py` selects the build, `isa.py` supplies instruction semantics and encodings, `nums.py` supplies formats and rounding, `sw.py` supplies mappings, storage and synchronization, and `app.py` names workloads and numerical conditions. An elaborated RTL fact can corroborate a declared property such as a memory bank count or instruction decoder. See [design format](design-format.md).
 
 | Artifact | Inputs | Check |
 | --- | --- | --- |

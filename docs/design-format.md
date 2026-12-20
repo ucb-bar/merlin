@@ -18,13 +18,29 @@ Address units carry byte sizes. Gemmini local rows contain 16 operand bytes or 6
 
 The enclosing schema is `merlin.design`. Each view carries its own schema (`merlin.design.sw`, `merlin.design.nums`, `merlin.design.isa`, `merlin.design.app`, and `merlin.design.config` for `config.py`) and the same target identity. `merlin.contracts.Design.validate()` checks the cross-references, instruction fields, controls, memory geometry, numerical signatures and test mappings. This is description validation, not a proof of correspondence with RTL.
 
+## Bundled design packages
+
+The three bundled packages share one layout. Each file holds the same kind of declaration in every design:
+
+| File | Declares |
+| --- | --- |
+| `config.py` | The selected build as a frozen `<Design>Config` dataclass, and `configuration(cfg, ...)` |
+| `isa_encoding.py` | Typed fields (`OperandField`, `bits`) and `<Design>Encoding`, with one nested class per command group |
+| `isa.py` | `<Design>ISA(InstructionCatalog)`, with one method per command group in decode order; `ISA` is the built catalog |
+| `nums.py` | Formats and lane arithmetic, and `numerics(...)` |
+| `sw.py` | `<Design>Target`, whose `software(parameters)` binds operation mappings to instructions and memories |
+| `app.py` | Workloads and reference cases, and `application(...)` |
+| `__init__.py` | `build()`, which assembles the five views and pins the configuration their layouts were derived from |
+
+Atlas families select on RV32 fields such as `funct3` and `funct7` and name the registers each instruction uses. Gemmini and MX-Gemmini declare RoCC commands: each one selects a `funct` value and names the `rs1` and `rs2` fields it reads (`SourceRegisters`).
+
 ## Authoring
 
 The files can contain a docstring, assignments, lists, dictionaries, bounded integer arithmetic and imports between the views and `config.py`. Integer `min`, `max`, `bit_length`, scalar comparisons and conditional constants are also interpreted as data. Configuration assertions check boolean expressions without executing Python statements. The only other permitted imports are the public constructors `signed`, `unsigned`, `floating`, `scalar` and `fields` from `merlin.contracts`. Unsigned formats also describe raw storage words and packed operand bytes without asserting integer arithmetic. A scalar constructor captures a restricted integer expression into a record. It does not execute that expression as Python.
 
 `CONFIG` uses `merlin.design.config`. Its `parameters` dictionary is the selected software configuration, imported directly by `sw.py`. Its `constants` dictionary records named source facts, including derived row counts and address widths. `domains` distinguishes architectural, microarchitectural, derived and fixed parameters. A finite `values` list describes source-supported choices, not a claim that Merlin has qualified every choice. For example, Gemmini declares mesh dimensions 8 and 16, but the shipped instruction layout is the selected 16-lane snapshot.
 
-The ISA contains a fixed `configuration_sha256` over the canonical `constants`, `parameters` and `domains` dictionaries. The reader rejects changed configuration data paired with that old catalog. Selecting a different hardware configuration requires regenerating the instruction fields and checking the resulting description against its source. Recomputing the hash alone is not qualification. The hash must not be calculated dynamically inside `isa.py`, since that would hide stale layouts. Existing four-file descriptions remain readable when they have neither a configuration file nor an ISA configuration binding.
+The ISA contains a fixed `configuration_sha256` over the canonical `constants`, `parameters` and `domains` dictionaries. The reader rejects changed configuration data paired with that old catalog. Selecting a different hardware configuration requires regenerating the instruction fields and checking the resulting description against its source. Recomputing the hash alone is not qualification. In a flat description the hash is fixed data; calculating it inside `isa.py` would hide stale layouts. A bundled package's `build()` derives the instruction layouts and the hash from the same configuration object. A description without `config.py` must also omit the ISA configuration binding.
 
 For example, Gemmini's `nums.py` declares the operand and intermediate widths once and captures its MAC equation:
 
@@ -40,7 +56,7 @@ The emitted scalar record has `name`, `arguments`, `result` and `expression`. Bi
 
 `isa.py` uses `fields` for rows of `(name, low bit, width, optional constraints)`. Shared layouts are declared once and referenced by instruction records. The public codec validates layout, bounds, alignment, selector consistency and decoder priority. It does not evaluate the hardware's command preconditions or completion events.
 
-`load_design(path)` assembles the Gemmini spec shipped with the checkout and parses portable declarations as data. `write_design(design, fresh_path)` exports the public format as a flat directory, including configuration when present. The semantic digest covers all resolved views and configuration data. The file hashes identify the public inputs used by the compiler.
+`load_design(path)` assembles a design package shipped with the checkout and parses any other directory as flat declarations. `write_design(design, fresh_path)` exports the public format as a flat directory, including configuration when present. The semantic digest covers all resolved views and configuration data. The file hashes identify the public inputs used by the compiler.
 
 ## Inspect and generate a test
 
@@ -62,7 +78,7 @@ The Gemmini description additionally includes a partial-tile case and the origin
 
 | Consumer | Gemmini | Atlas | MX-Gemmini |
 | --- | --- | --- | --- |
-| Four-view loading and validation | Supported | Supported | Supported |
+| Loading and validation of all views | Supported | Supported | Supported |
 | Instruction/payload records | 27 instructions | 99 instructions | 42 instructions |
 | Raw bounded integer matrix tests | Supported | Not applicable | Not applicable |
 | Floating-point tile checks | — | Ordered E4M3FN to BF16 on MXU1 | Block-scaled E4M3FN, packed FP4 and FP6 LUT to BF16 |

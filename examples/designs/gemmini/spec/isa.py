@@ -1,87 +1,170 @@
-"""Gemmini RoCC instructions, register payloads and software-visible effects."""
+"""Gemmini RoCC instructions in decode order. Each declaration adds one command to its family."""
 
-from copy import deepcopy
+from dataclasses import dataclass
 
 from merlin.contracts.isa.encoding import validate_modes
 
-from .isa_encoding import COMPUTE_ACCUMULATE, COMPUTE_PRELOADED, PRELOAD, XLEN, GemminiEncoding, payload
+from .config import GemminiConfig
+from .isa_encoding import GemminiEncoding, SourceRegisters
+
+# Whether a compiler for this design may emit the hardware loops.
+HARDWARE_LOOP = {
+    "policy": "forbidden",
+    "reason": "LOOP_WS and LOOP_CONV_WS hand tiling, local addressing and command order to the "
+              "accelerator's own loop unrollers, which then issue MVIN, PRELOAD, COMPUTE and MVOUT "
+              "commands no compiler planned or checked. A compiler for this design issues those "
+              "commands itself. The loop instructions and their configuration commands stay in the ISA "
+              "so programs that use them can be recognized.",
+}
 
 
-class GemminiISA:
-    """RoCC commands in decode order for the advertised tile and memory sizes."""
+@dataclass(frozen=True)
+class Form:
+    """One interpretation of the source registers."""
+    name: str
+    effect: str
+    registers: SourceRegisters
+    availability: str | None = None
+    requirement: str | None = None
 
-    def __init__(self, *, tile_extent=16, scratchpad_rows=16384, accumulator_rows=1024):
-        encoding = GemminiEncoding(tile_extent, scratchpad_rows, accumulator_rows)
-        self._instructions = []
+    def record(self):
+        row = {"name": self.name, "effect": self.effect, "registers": self.registers.records(),
+               "selector": self.registers.selector_record(), "requirement": self.requirement}
+        if self.availability:
+            row["availability"] = self.availability
+        return row
 
+
+@dataclass(frozen=True)
+class Instruction:
+    name: str
+    form: object
+    funct: int
+    payloads: tuple
+
+    def record(self, priority, compiler_use=None):
+        mask, match = self.form.word(self.funct)
+        row = {
+            "id": self.name, "priority": priority, "encoding": "word", "width": 32, "mask": mask, "match": match,
+            "operands": [field.record() for field in self.form.operands()], "operand_domains": [],
+            "register_operands": [register.record() for register in self.form.registers],
+            "payloads": [payload.record() for payload in self.payloads],
+        }
+        if compiler_use is not None:
+            row["compiler_use"] = dict(compiler_use)
+        return row
+
+
+class InstructionFamily:
+    """Commands sharing one word layout. Calling the family declares the next one."""
+
+    def __init__(self, form, *, catalog):
+        self.form, self.catalog = form, catalog
+
+    def __call__(self, mnemonic, effect, *, funct, operands, payload=None, availability=None, requirement=None):
+        """A command with one form, named after the mnemonic unless `payload` names it."""
+        return self.forms(mnemonic, Form(payload or mnemonic.lower(), effect, operands, availability, requirement),
+                          funct=funct)
+
+    def forms(self, mnemonic, *forms, funct):
+        """A command whose forms are told apart by a selector field."""
+        instruction = Instruction(mnemonic, self.form, funct, forms)
+        self.catalog.append(instruction)
+        return instruction
+
+
+class InstructionCatalog:
+    """Instructions in first-match decode order."""
+
+    def __init__(self):
+        self.instructions, self.compiler_use = [], {}
+
+    def family(self, form):
+        return InstructionFamily(form, catalog=self.instructions)
+
+    def compiler_policy(self, policy, *mnemonics):
+        """Whether compilers may emit these instructions. They stay decodable either way."""
+        for mnemonic in mnemonics:
+            self.compiler_use[mnemonic] = policy
+
+    def build(self):
+        rows = [instruction.record(priority, self.compiler_use.get(instruction.name))
+                for priority, instruction in enumerate(self.instructions)]
+        validate_modes(rows)
+        return rows
+
+
+class GemminiISA(InstructionCatalog):
+    """RoCC commands in decode order for the selected tile and memory sizes."""
+
+    def __init__(self, cfg):
+        super().__init__()
+        encoding = GemminiEncoding(cfg.mesh_dim, cfg.scratchpad_rows, cfg.accumulator_rows)
+        self.command = self.family(encoding.rocc)
         self.config_and_tiles(encoding.config, encoding.tiles)
         self.matrix_loop(encoding.matrix)
         self.convolution_loop(encoding.ConvolutionLoop)
         self.control(encoding.Control)
+        self.compiler_policy(HARDWARE_LOOP, *(i.name for i in self.instructions if i.name.startswith("LOOP_")))
 
-    def add(self, mnemonic, funct, forms):
-        self._instructions.append(GemminiEncoding.instruction(mnemonic, funct, forms, len(self._instructions)))
-
-    def build(self):
-        validate_modes(self._instructions)
-        return deepcopy(self._instructions)
+    def register_pair(self, mnemonic, funct, rs1, rs2):
+        self.command(mnemonic, f"Set {rs1} and {rs2}.", funct=funct, operands=GemminiEncoding.host_pair(rs1, rs2))
 
     def config_and_tiles(self, config, tiles):
-        forms = (
-            config.execute("Set dataflow, transpose, shifts and row strides."),
-            config.load("Configure one of three move-in contexts."),
-            config.store("Set store stride, scale and pooling window."),
-            config.normalization("Set normalization constants.", availability="disabled",
-                                 requirement="Normalization is unavailable in this ISA profile."),
+        command = self.command
+        command.forms(
+            "CONFIG",
+            Form("execute", "Set dataflow, transpose, shifts and row strides.", config.execute),
+            Form("load", "Configure one of three move-in contexts.", config.load),
+            Form("store", "Set store stride, scale and pooling window.", config.store),
+            Form("normalization", "Set normalization constants.", config.normalization, availability="disabled",
+                 requirement="Normalization is unavailable in this ISA profile."),
+            funct=0,
         )
-        self.add("CONFIG", 0, forms)
         for mnemonic, funct in {"MVIN2": 1, "MVIN": 2, "MVIN3": 14}.items():
-            self.command(mnemonic, funct, tiles.move_in, "Load a host tile into local rows.", payload_name="move_in")
-        self.command("MVOUT", 3, tiles.move_out, "Store local rows to host.")
-        self.command("STORE_SPAD", 23, tiles.store_scratchpad, "Store to local scratchpad.", availability="disabled",
-                requirement="STORE_SPAD is unavailable in this ISA profile.")
-        self.command("COMPUTE_PRELOADED", COMPUTE_PRELOADED, tiles.compute, "Compute with newly loaded state.", payload_name="compute")
-        self.command("COMPUTE_ACCUMULATE", COMPUTE_ACCUMULATE, tiles.compute, "Compute with resident state.")
-        self.command("PRELOAD", PRELOAD, tiles.preload, "Set the stationary operand and result window.")
+            command(mnemonic, "Load a host tile into local rows.", funct=funct, operands=tiles.move_in,
+                    payload="move_in")
+        command("MVOUT", "Store local rows to host.", funct=3, operands=tiles.move_out)
+        command("STORE_SPAD", "Store to local scratchpad.", funct=23, operands=tiles.store_scratchpad,
+                availability="disabled", requirement="STORE_SPAD is unavailable in this ISA profile.")
+        command("COMPUTE_PRELOADED", "Compute with newly loaded state.", funct=4, operands=tiles.compute,
+                payload="compute")
+        command("COMPUTE_ACCUMULATE", "Compute with resident state.", funct=5, operands=tiles.compute)
+        command("PRELOAD", "Set the stationary operand and result window.", funct=6, operands=tiles.preload)
 
     def matrix_loop(self, encoding):
-        self.command("LOOP_WS", 8, encoding.launch, "Launch a weight-stationary matrix or residual loop.")
-        self.command("LOOP_WS_CONFIG_BOUNDS", 9, encoding.bounds, "Set matrix tile counts and padding.")
-        self.register_pair_command("LOOP_WS_CONFIG_ADDRS_AB", 10, "a_address", "b_address")
-        self.register_pair_command("LOOP_WS_CONFIG_ADDRS_DC", 11, "d_address", "c_address")
-        self.register_pair_command("LOOP_WS_CONFIG_STRIDES_AB", 12, "a_stride", "b_stride")
-        self.register_pair_command("LOOP_WS_CONFIG_STRIDES_DC", 13, "d_stride", "c_stride")
-        self.command("LOOP_WS_CONFIG_SPAD_AB", 24, encoding.scratchpad_bounds, "Set local A start and exclusive B end.")
-        self.command("LOOP_WS_CONFIG_SPAD_C", 25, {}, "Consume the selector.", availability="reserved",
-                requirement="This selector has no payload or configuration update.")
+        command = self.command
+        command("LOOP_WS", "Launch a weight-stationary matrix or residual loop.", funct=8, operands=encoding.launch)
+        command("LOOP_WS_CONFIG_BOUNDS", "Set matrix tile counts and padding.", funct=9, operands=encoding.bounds)
+        self.register_pair("LOOP_WS_CONFIG_ADDRS_AB", 10, "a_address", "b_address")
+        self.register_pair("LOOP_WS_CONFIG_ADDRS_DC", 11, "d_address", "c_address")
+        self.register_pair("LOOP_WS_CONFIG_STRIDES_AB", 12, "a_stride", "b_stride")
+        self.register_pair("LOOP_WS_CONFIG_STRIDES_DC", 13, "d_stride", "c_stride")
+        command("LOOP_WS_CONFIG_SPAD_AB", "Set local A start and exclusive B end.", funct=24,
+                operands=encoding.scratchpad_bounds)
+        command("LOOP_WS_CONFIG_SPAD_C", "Consume the selector.", funct=25, operands=GemminiEncoding.none,
+                availability="reserved", requirement="This selector has no payload or configuration update.")
 
     def convolution_loop(self, encoding):
-        self.command("LOOP_CONV_WS", 15, encoding.launch, "Launch a weight-stationary convolution.")
-        self.command("LOOP_CONV_WS_CONFIG_1", 16, encoding.tensor_shape, "Set tensor geometry.")
-        self.command("LOOP_CONV_WS_CONFIG_2", 17, encoding.pool_bounds, "Set pooling geometry and loop bounds.")
-        self.command("LOOP_CONV_WS_CONFIG_3", 18, encoding.kernel_bounds, "Set kernel bounds and input padding.")
-        self.command("LOOP_CONV_WS_CONFIG_4", 19, encoding.tensor_strides, "Set bounds, dilation and tensor strides.")
-        self.register_pair_command("LOOP_CONV_WS_CONFIG_5", 20, "weight_address", "output_address")
-        self.register_pair_command("LOOP_CONV_WS_CONFIG_6", 21, "bias_address", "input_address")
+        command = self.command
+        command("LOOP_CONV_WS", "Launch a weight-stationary convolution.", funct=15, operands=encoding.launch)
+        command("LOOP_CONV_WS_CONFIG_1", "Set tensor geometry.", funct=16, operands=encoding.tensor_shape)
+        command("LOOP_CONV_WS_CONFIG_2", "Set pooling geometry and loop bounds.", funct=17,
+                operands=encoding.pool_bounds)
+        command("LOOP_CONV_WS_CONFIG_3", "Set kernel bounds and input padding.", funct=18,
+                operands=encoding.kernel_bounds)
+        command("LOOP_CONV_WS_CONFIG_4", "Set bounds, dilation and tensor strides.", funct=19,
+                operands=encoding.tensor_strides)
+        self.register_pair("LOOP_CONV_WS_CONFIG_5", 20, "weight_address", "output_address")
+        self.register_pair("LOOP_CONV_WS_CONFIG_6", 21, "bias_address", "input_address")
 
     def control(self, encoding):
-        self.command("FLUSH", 7, encoding.flush, "Invalidate frontend translations.")
-        self.command("CLKGATE_EN", 22, encoding.clock_gate, "Set clock enable while idle.", availability="disabled",
-                requirement="Clock control is unavailable in this ISA profile.")
-        self.command("COUNTER_OP", 126, encoding.counter, "Read and update a selected counter.")
-
-    def command(self, mnemonic, funct, layout, effect, *, payload_name=None, **profile):
-        """Match the RoCC funct field and interpret rs1/rs2 using this register layout."""
-        form = payload(payload_name or mnemonic.lower(), effect, registers=layout, **profile)
-        self.add(mnemonic, funct, (form,))
-
-    def register_pair_command(self, mnemonic, funct, rs1_field, rs2_field):
-        layout = GemminiEncoding.host_register_pair(rs1_field, rs2_field)
-        self.command(mnemonic, funct, layout, f"Set {rs1_field} and {rs2_field}.")
+        command = self.command
+        command("FLUSH", "Invalidate frontend translations.", funct=7, operands=encoding.flush)
+        command("CLKGATE_EN", "Set clock enable while idle.", funct=22, operands=encoding.clock_gate,
+                availability="disabled", requirement="Clock control is unavailable in this ISA profile.")
+        command("COUNTER_OP", "Read and update a selected counter.", funct=126, operands=encoding.counter)
 
 
-def catalog(**geometry):
-    return GemminiISA(**geometry).build()
-
-
-ISA = catalog()
+gemmini = GemminiISA(GemminiConfig())
+ISA = gemmini.build()

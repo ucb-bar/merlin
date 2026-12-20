@@ -5,6 +5,7 @@ from math import frexp, isfinite, ldexp
 
 from merlin.contracts import floating, unsigned
 
+from .config import SCALE_BLOCK
 from .isa_encoding import MX_FP4, MX_FP6, MX_FP8
 
 
@@ -77,7 +78,7 @@ FP6_LUT = ProjectionFormat("fp6", E3M2, MX_FP6, 2, (4, 8, 16), codebook_entries=
 FP4_QUAD = ProjectionFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16))
 PROJECTIONS = (FP8_SINGLE, FP6_LUT, FP4_QUAD)
 PRODUCT_FORMAT = E4M3
-SCALE_BLOCK = 32
+
 
 @dataclass(frozen=True)
 class BlockScale:

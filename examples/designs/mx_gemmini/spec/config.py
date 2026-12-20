@@ -2,6 +2,12 @@
 
 from dataclasses import dataclass
 
+# Rocket's RoCC interface: 64-bit source registers and the custom-3 opcode.
+XLEN = 64
+ROCC_OPCODE = 0x7B
+# Elements that share one E8M0 scale.
+SCALE_BLOCK = 32
+
 # The selected projection format and decoder layer.
 PROJECTION = "fp8"
 MODEL = "tiny"
@@ -80,19 +86,19 @@ class MxGemminiConfig:
         return self.scratchpad_rows * self.dim // self.scratchpad_banks
 
 
-def configuration(cfg, *, xlen, opcode, scale_block, decoder_schedule, native_projection):
+def configuration(cfg, *, decoder_schedule, native_projection):
     """Selected parameters, named constants and the source parameter domain."""
     return {
         "schema": "merlin.design.config",
         "target": "mx_gemmini",
         "parameters": {
-            "mesh_dim": cfg.dim, "projection": PROJECTION, "model": MODEL, "scale_block": scale_block,
+            "mesh_dim": cfg.dim, "projection": PROJECTION, "model": MODEL, "scale_block": SCALE_BLOCK,
             "scratchpad_rows": cfg.scratchpad_rows, "row_address_bits": cfg.row_bits,
             "accumulator_rows": cfg.accumulator_rows, "decoder_schedule": decoder_schedule,
             "native_projection": native_projection,
         },
         "constants": {
-            "MESH_DIM": cfg.dim, "XLEN": xlen, "ROCC_OPCODE": opcode, "SCALE_BLOCK": scale_block,
+            "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,
             "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "SCRATCHPAD_BANKS": cfg.scratchpad_banks,
             "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "SCRATCHPAD_BANK_BYTES": cfg.bank_bytes,
             "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes,

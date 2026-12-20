@@ -66,12 +66,12 @@ def test_native_projection_packets_are_unchanged():
         spec.loader.exec_module(sys.modules[spec.name])
         from _mx_gemmini_spec.app import Applications
         from _mx_gemmini_spec.config import MxGemminiConfig
-        from _mx_gemmini_spec.isa import catalog
+        from _mx_gemmini_spec.isa import ISA
         from _mx_gemmini_spec.nums import FP8_SINGLE
-        from _mx_gemmini_spec.sw import Buffers, MxGemminiSoftware
+        from _mx_gemmini_spec.sw import Buffers, MxGemminiTarget
 
         config = MxGemminiConfig()
-        software = MxGemminiSoftware.for_profile(config, FP8_SINGLE, catalog(config.row_bits), Applications)
+        software = MxGemminiTarget(config, FP8_SINGLE, ISA, Applications)
         buffers = Buffers(0x100000, 0x200000, 0x300000, 0x400000, 0x500000)
         commands = software.mapping.lower(Applications.query_projection, buffers, first_loop=1)
     finally:

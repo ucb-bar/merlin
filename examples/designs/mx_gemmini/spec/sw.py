@@ -1,14 +1,14 @@
 """Host-side lowering for native contiguous MX projection loops."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import hashlib
 
 from merlin.contracts.isa import encode_payload
 from merlin.contracts.model import canonical
 
-from .config import MxGemminiConfig
+from .config import SCALE_BLOCK, MxGemminiConfig
 from .isa_encoding import FULL_PRECISION, VECTOR_ROW_LENGTH_BITS, VPU_OPS
-from .nums import BF16, SCALAR_VPU_ARITHMETIC, SCALE_BLOCK, ProjectionFormat
+from .nums import BF16, SCALAR_VPU_ARITHMETIC, ProjectionFormat
 
 # region 1. Geometry and host buffers
 
@@ -197,19 +197,6 @@ class NativeProjection:
         }
 
 
-@dataclass(frozen=True)
-class MxGemminiSoftware:
-    """Compiler-facing schedule and projection bindings for a selected profile."""
-
-    mapping: NativeProjection
-    decoder_schedule: DecoderSchedule
-
-    @classmethod
-    def for_profile(cls, config, projection, catalog, application):
-        return cls(NativeProjection(config, projection, catalog),
-                   DecoderSchedule.derive(application.selected_decoder, config, projection))
-
-
 def scalar_vpu_binding():
     """Bind one BF16 immediate operation per VPU_EXEC, with two live DMA buffers."""
     return {
@@ -250,48 +237,58 @@ def _matmul(tile, reduction, retained, stages):
             "transpose_weights": False, "weight_slots": None, "result": BF16_RESULT, "stages": stages}
 
 
-def software(cfg, parameters):
-    dim, packed = cfg.dim, [2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK]
-    return {
-        "schema": "merlin.design.sw",
-        "target": "mx_gemmini",
-        "configuration": parameters,
-        "memories": {
-            "scratchpad": {"bytes": cfg.scratchpad_bytes, "banks": cfg.scratchpad_banks, "row_elements": dim,
-                           "format": "packed_byte", "address_unit": {"kind": "local_row", "bytes": dim}},
-            "accumulator": {"bytes": cfg.accumulator_bytes, "banks": None,
-                            "row_elements": cfg.bf16_results_per_row, "format": "bf16",
-                            "address_unit": {"kind": "local_row", "bytes": cfg.accumulator_row_bytes}},
-        },
-        # DIM=16 RTL configuration (ConfigsFP.scala and ScaleFactorMem.scala).
-        # The loop owns placement within this storage. This describes physical banks.
-        "storage_resources": {"scale_memory": {"bytes": 16 * 1024, "banks": 8, "row_bytes": 16,
-                                               "rtl_fact": "storage.ScalingFactorMem.subs"}},
-        "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1},
-                           "scratchpad": {"unit": "local_row", "bytes_per_unit": dim},
-                           "accumulator": {"unit": "local_row", "bytes_per_unit": cfg.accumulator_row_bytes}},
-        "mappings": {
-            "projection": _matmul([dim, dim, dim], "mx_fp8", ["rhs"], NATIVE_STAGES),
-            "matmul_fp4": _matmul(packed, "mx_fp4", [], NATIVE_STAGES),
-            "matmul_fp6_lut": _matmul(packed, "mx_fp6_lut", [], NATIVE_STAGES[:1] + CODEBOOK_STAGES + NATIVE_STAGES[1:]),
-        },
-        "programming": {"ingress": "rocc_ready_valid",
-                        "issue_order": "dependency_ready_per_queue",
-                        "hazard_policy": "reservation_station",
-                        "wait_instructions": [],
-                        "retirement": "fence_before_host_observation",
-                        "completion": {"unresolved": "Fence before host observation. Bind the selected MX "
-                                                     "hardware and platform completion event."}},
-        "unresolved": ["The source host profile specifies accumulator row capacity but not its bank partition.",
-                       "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
-                       "Native projection uses separate scale and codebook windows per loop half. See "
-                       "config.py for limits. The physical scale banks do not define the logical window mapping "
-                       "or arbitration. The minimum tile-storage check covers the matrix data tiles.",
-                       "The native projection uses hardware-loop instructions. These are description data, not a "
-                       "new Merlin backend.",
-                       "Bind the selected MX hardware implementation and memory visibility before claiming device "
-                       "execution."],
-    }
+class MxGemminiTarget:
+    """Compiler-facing schedule and projection bindings for the selected projection and decoder layer."""
+
+    def __init__(self, cfg, projection, catalog, application):
+        self.cfg = cfg
+        self.mapping = NativeProjection(cfg, projection, catalog)
+        self.decoder_schedule = DecoderSchedule.derive(application.selected_decoder, cfg, projection)
+
+    def software(self, parameters):
+        cfg = self.cfg
+        dim, packed = cfg.dim, [2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK]
+        return {
+            "schema": "merlin.design.sw",
+            "target": "mx_gemmini",
+            "configuration": parameters,
+            "memories": {
+                "scratchpad": {"bytes": cfg.scratchpad_bytes, "banks": cfg.scratchpad_banks, "row_elements": dim,
+                               "format": "packed_byte", "address_unit": {"kind": "local_row", "bytes": dim}},
+                "accumulator": {"bytes": cfg.accumulator_bytes, "banks": None,
+                                "row_elements": cfg.bf16_results_per_row, "format": "bf16",
+                                "address_unit": {"kind": "local_row", "bytes": cfg.accumulator_row_bytes}},
+            },
+            # DIM=16 RTL configuration (ConfigsFP.scala and ScaleFactorMem.scala).
+            # The loop owns placement within this storage. This describes physical banks.
+            "storage_resources": {"scale_memory": {"bytes": 16 * 1024, "banks": 8, "row_bytes": 16,
+                                                   "rtl_fact": "storage.ScalingFactorMem.subs"}},
+            "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1},
+                               "scratchpad": {"unit": "local_row", "bytes_per_unit": dim},
+                               "accumulator": {"unit": "local_row", "bytes_per_unit": cfg.accumulator_row_bytes}},
+            "mappings": {
+                "projection": _matmul([dim, dim, dim], "mx_fp8", ["rhs"], NATIVE_STAGES),
+                "matmul_fp4": _matmul(packed, "mx_fp4", [], NATIVE_STAGES),
+                "matmul_fp6_lut": _matmul(packed, "mx_fp6_lut", [],
+                                          NATIVE_STAGES[:1] + CODEBOOK_STAGES + NATIVE_STAGES[1:]),
+            },
+            "programming": {"ingress": "rocc_ready_valid",
+                            "issue_order": "dependency_ready_per_queue",
+                            "hazard_policy": "reservation_station",
+                            "wait_instructions": [],
+                            "retirement": "fence_before_host_observation",
+                            "completion": {"unresolved": "Fence before host observation. Bind the selected MX "
+                                                         "hardware and platform completion event."}},
+            "unresolved": ["The source host profile specifies accumulator row capacity but not its bank partition.",
+                           "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
+                           "Native projection uses separate scale and codebook windows per loop half. See "
+                           "config.py for limits. The physical scale banks do not define the logical window mapping "
+                           "or arbitration. The minimum tile-storage check covers the matrix data tiles.",
+                           "The native projection uses hardware-loop instructions. These are description data, not a "
+                           "new Merlin backend.",
+                           "Bind the selected MX hardware implementation and memory visibility before claiming device "
+                           "execution."],
+        }
 
 # endregion
 
