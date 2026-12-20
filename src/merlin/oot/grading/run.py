@@ -209,6 +209,8 @@ def _float_literal(value: float, ctype: str) -> str:
 
 def _array(ctype: str, name: str, values: np.ndarray, *, const: bool = True) -> str:
     values = np.asarray(values)
+    if values.dtype.kind == "V":  # a storage-only float (bf16, f8E4M3FN): the C ABI carries its raw words
+        values = values.view(f"<u{values.dtype.itemsize}")
     if values.dtype.kind == "f":  # hexadecimal literals: exact, whatever the value
         numbers = [_float_literal(float(v), ctype) for v in values.ravel()]
     else:

@@ -73,6 +73,12 @@ def test_the_harness_embeds_inputs_and_expected_outputs():
     assert "0x5a5a5a5a" in source  # outputs start as a sentinel, not zeros
 
 
+def test_the_harness_embeds_a_storage_only_float_as_its_raw_words():
+    ml_dtypes = pytest.importorskip("ml_dtypes")
+    values = np.array([35.5, -1.0], dtype=ml_dtypes.bfloat16)
+    assert "= {\n  16910, 49024\n}" in execution._array("uint16_t", "out_expected", values)
+
+
 @pytest.mark.parametrize(
     ("record", "message"),
     [
