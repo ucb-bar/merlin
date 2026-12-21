@@ -181,8 +181,7 @@ REDUCTIONS = {
                    "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"},
     },
     "mx_fp4": packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
-    "mx_fp6_lut": packed_block("fp6_lut", "fp6", FP6_LUT,
-                               "truncate_to_3_fraction_bits_saturate_to_448_at_magnitude_256"),
+    "mx_fp6_lut": packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
 }
 
 

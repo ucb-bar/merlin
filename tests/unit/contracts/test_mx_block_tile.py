@@ -81,7 +81,11 @@ def test_changed_scale_abi_disables_this_evaluator(selected):
     assert mx_fp8_tile_signature(changed, mapping) is None
 
 
-def test_fp6_lut_uses_selected_product_saturation(selected):
+@pytest.mark.parametrize(("second", "expected"), [
+    (24, "80436043"),  # +8: 28 x 10 = 280 truncates to 256; 28 x 8 = 224
+    (31, "8043e043"),  # +28: 280 truncates to 256; 28 x 28 = 784 saturates to 448
+])
+def test_fp6_lut_products_saturate_at_448(selected, second, expected):
     design, _ = selected
     mapping = "matmul_fp6_lut"
     assert virtual_tile_signatures(design)[mapping].shapes == ((1, 736), (1, 736), (32, 32))
@@ -90,9 +94,8 @@ def test_fp6_lut_uses_selected_product_saturation(selected):
     a[15] = 1  # Use the final lane of the first reduction window.
     b[15 * 16] = 0x21
     a[544:556] = (31 << 6).to_bytes(12, "little")  # +28
-    b[544:556] = ((25 << 6) | (24 << 12)).to_bytes(12, "little")  # +10, +8
-    expected = bytes.fromhex("e0436043") + bytes(2044)  # 448 (280 saturates), 224
-    assert evaluate_virtual_tile(design, mapping, bytes(a), bytes(b)) == expected
+    b[544:556] = ((25 << 6) | (second << 12)).to_bytes(12, "little")  # +10, then `second`
+    assert evaluate_virtual_tile(design, mapping, bytes(a), bytes(b)) == bytes.fromhex(expected) + bytes(2044)
 
 
 @pytest.mark.parametrize(("mapping", "codebook"), [("matmul_fp4", False), ("matmul_fp6_lut", True)])

@@ -65,7 +65,8 @@ def _rne(significand, exponent, exponent_bits, fraction_bits):
     return (-magnitude if significand < 0 else magnitude, quantum) if magnitude else (0, 0)
 
 
-def _mx_product(left, right, saturate_at):
+def _mx_product(left, right):
+    # Every operand format shares one product format, whose largest finite value is 448.
     product = left[0] * right[0]
     exponent = left[1] + right[1]
     magnitude = abs(product)
@@ -74,8 +75,8 @@ def _mx_product(left, right, saturate_at):
     exponent += shift
     if magnitude.bit_length() - 1 + exponent < -16:
         return 0, 0
-    reaches_limit = ((magnitude << exponent) >= saturate_at if exponent >= 0
-                     else magnitude >= (saturate_at << -exponent))
+    reaches_limit = ((magnitude << exponent) >= 448 if exponent >= 0
+                     else magnitude >= (448 << -exponent))
     if reaches_limit:
         magnitude, exponent = 14, 5
     return (-magnitude if product < 0 else magnitude), exponent
@@ -118,7 +119,7 @@ def mx_fp8_block_product(left, right, m, n, lane_precision):
 
     a = [[_e4m3(x) for x in left[i * (block + 1):i * (block + 1) + block]] for i in range(m)]
     b = [[_e4m3(right[k * n + j]) for k in range(block)] for j in range(n)]
-    return _dot(a, b, left[block::block + 1], right[block * n:], lane_precision, 448)
+    return _dot(a, b, left[block::block + 1], right[block * n:], lane_precision)
 
 
 def mx_packed_block_product(left, right, m, n, lane_precision, fmt, depth=None):
@@ -132,9 +133,7 @@ def mx_packed_block_product(left, right, m, n, lane_precision, fmt, depth=None):
         raise ValueError("packed MX depth must cover whole scale blocks")
     a, scales_a = _unpack(left, m, depth, block, fmt, activation=True)
     b, scales_b = _unpack(right, n, depth, block, fmt, activation=False)
-    # The selected FP6 multiplier marks product exponent 15 (unbiased 8) special and
-    # recodes its fraction to the finite saturation value in MxPEOutToRaw.
-    return _dot(a, b, scales_a, scales_b, lane_precision, 256 if fmt == "fp6_lut" else 448)
+    return _dot(a, b, scales_a, scales_b, lane_precision)
 
 
 def _operand_limit(lane_precision):
@@ -214,7 +213,7 @@ def mx_packed_block_operands(rng, m, n, lane_precision, fmt, depth, scale_bias):
     return operands
 
 
-def _dot(a, b, scales_a, scales_b, lane_precision, saturate_at):
+def _dot(a, b, scales_a, scales_b, lane_precision):
     if 255 in scales_a or 255 in scales_b:
         raise ValueError("nonfinite E8M0 scale")
     window = len(lane_precision)
@@ -230,7 +229,7 @@ def _dot(a, b, scales_a, scales_b, lane_precision, saturate_at):
                     raise ValueError("combined E8M0 scale is outside the normal exponent domain")
                 partial = (0, 0)
                 for k, (exp_bits, frac_bits) in enumerate(lane_precision, start):
-                    term = _mx_product(row[k], column[k], saturate_at)
+                    term = _mx_product(row[k], column[k])
                     partial = _add_rne(_rne(*partial, exp_bits, frac_bits),
                                        _rne(*term, exp_bits, frac_bits), exp_bits, frac_bits)
                 scaled = _rne(partial[0], partial[1] + scale, 8, 7)
