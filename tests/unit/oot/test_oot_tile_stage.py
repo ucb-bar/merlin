@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
     ("atlas", "mxu0_matmul", False),
     ("atlas", "mxu1_matmul", True),
     ("mx_gemmini", "projection", False),
+    ("mx_gemmini", "matmul_fp8", False),
     ("mx_gemmini", "matmul_fp4", False),
     ("mx_gemmini", "matmul_fp6_lut", False),
 ])

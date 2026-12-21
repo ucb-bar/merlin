@@ -3,13 +3,14 @@
 from copy import deepcopy
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from tests.assertions import raises
 
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import (
-    evaluate_virtual_tile, mx_fp8_tile_signature, virtual_tile_signatures, with_tile_reduction,
+    evaluate_virtual_tile, mx_fp8_tile_signature, sample_virtual_tile, virtual_tile_signatures, with_tile_reduction,
 )
 
 
@@ -56,6 +57,16 @@ def test_each_lane_rounds_its_sum_before_the_next_lane_reads_it(selected):
     expected[0:2] = bytes.fromhex("803f")  # BF16 1.0, not 1.03125
     expected[32:34] = bytes.fromhex("903f")  # BF16 1.125, not 1.09375
     assert evaluate_virtual_tile(design, mapping, bytes(left), bytes(right)) == bytes(expected)
+
+
+def test_a_whole_block_tile_is_four_window_tiles(selected):
+    design, window = selected
+    lhs, rhs = sample_virtual_tile(design, "matmul_fp8", np.random.default_rng(5))
+    assert (lhs.shape, rhs.shape) == ((32, 33), (33, 32))
+    whole = np.frombuffer(evaluate_virtual_tile(design, "matmul_fp8", lhs.tobytes(), rhs.tobytes()), "<u2")
+    parts = [[np.frombuffer(evaluate_virtual_tile(design, window, lhs[i:i + 16].tobytes(), rhs[:, j:j + 16].tobytes()),
+                            "<u2").reshape(16, 16) for j in (0, 16)] for i in (0, 16)]
+    assert whole.any() and np.array_equal(whole.reshape(32, 32), np.block(parts))
 
 
 def test_refuses_forged_scale_and_nonfinite_operands(selected):
@@ -125,12 +136,8 @@ def test_multiblock_packed_tile_uses_separate_row_and_column_scales(selected, ma
         with_tile_reduction(design, [mapping], 8192)
 
 
-@pytest.mark.parametrize("mapping", ["projection", "matmul_fp4", "matmul_fp6_lut"])
+@pytest.mark.parametrize("mapping", ["projection", "matmul_fp8", "matmul_fp4", "matmul_fp6_lut"])
 def test_sampled_tile_operands_are_inside_the_reference_domain(mapping):
-    import numpy as np
-
-    from merlin.contracts.dialects.virtual import sample_virtual_tile
-
     design = load_design(DESIGN)
     shapes = virtual_tile_signatures(design)[mapping].shapes
     for seed in range(8):

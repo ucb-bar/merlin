@@ -4,6 +4,11 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from math import exp, fsum, isfinite
 
+# The preset: the format every projection uses and the decoder layer the examples run. The hardware
+# builds each format in nums.PROJECTIONS, so changing these changes programs, not the design.
+PROJECTION = "fp8"
+MODEL = "tiny"
+
 # region 1. Decoder layer inputs and projection shapes
 
 @dataclass(frozen=True)
@@ -111,7 +116,7 @@ class ExpertLayer:
 
 
 @lru_cache
-def application_spec(model="tiny"):
+def application_spec(model=MODEL):
     decoder = next((layer for layer in DECODERS if layer.name == model), None)
     if decoder is None:
         raise ValueError(f"unknown decoder layer {model!r}")
@@ -144,7 +149,7 @@ Applications = application_spec()
 QUALITY_BOUND = {"unresolved": "Supply checkpoint, corpus, token policy and perplexity-ratio acceptance bound."}
 
 
-def application(applications, quality_metric):
+def application(applications, quality_metric, *, projection, mapping, decoder_schedule):
     query = applications.query_projection
     expert = applications.mixture_of_experts
     decoders = [{
@@ -153,9 +158,11 @@ def application(applications, quality_metric):
         "revision": {"unresolved": "Pin model checkpoint and revision."},
         "dataset": {"unresolved": "Pin corpus, preprocessing and token policy."},
     } for layer in applications.decoder_layers]
+    selected = next(row for row in decoders if row["id"] == applications.selected_decoder.name)
+    selected.update(projection_format=projection, schedule=decoder_schedule)
     return {
         "schema": "merlin.design.app", "target": "mx_gemmini",
-        "matmuls": [{"name": "query_projection", "mapping": "projection", "m": query.m, "k": query.k,
+        "matmuls": [{"name": "query_projection", "mapping": mapping, "m": query.m, "k": query.k,
                      "n": query.n, "input_bound": None, "seed": query.generator.seed}],
         "workloads": [*decoders, {
             "id": expert.name, "phases": ["router", "top_k", "expert_swiglu", "weighted_sum"],

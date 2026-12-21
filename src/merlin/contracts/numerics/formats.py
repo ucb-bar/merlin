@@ -64,21 +64,18 @@ def mapping_formats(design, mapping):
         "readouts": exits,
         "integer_grids": [],
     }
-    # The decoder alternatives and scale storage describe the design configuration.
+    # The declared projection formats and scale storage describe the whole design.
     # A reduction can separately bind a stricter executable arithmetic policy.
     policy = design.numerics["policy"]
     projections = policy.get("projection_formats", [])
     operand = roles["operand"]
-    if any(
-        p["name"] == policy.get("selected_projection")
-        and p["operand"] == {"name": operand.get("name"), "bits": operand["bits"]}
-        for p in projections
-    ):
+    encoding = {"name": operand.get("name"), "bits": operand["bits"]}
+    if any(p["operand"] == encoding for p in projections):
         mesh = design.software.get("configuration", {}).get("mesh_dim")
         report["projections"] = [
             {
                 **p,
-                "selected": p["name"] == policy["selected_projection"],
+                "selected": p["operand"] == encoding,
                 "decoder_for_configured_mesh": mesh in p["decoder_meshes"],
             }
             for p in projections

@@ -8,10 +8,6 @@ ROCC_OPCODE = 0x7B
 # Elements that share one E8M0 scale.
 SCALE_BLOCK = 32
 
-# The selected projection format and decoder layer.
-PROJECTION = "fp8"
-MODEL = "tiny"
-
 
 @dataclass(frozen=True)
 class MxGemminiConfig:
@@ -86,16 +82,15 @@ class MxGemminiConfig:
         return self.scratchpad_rows * self.dim // self.scratchpad_banks
 
 
-def configuration(cfg, *, decoder_schedule, native_projection):
-    """Selected parameters, named constants and the source parameter domain."""
+def configuration(cfg, *, native_projection):
+    """What the hardware is built with. The formats a program uses are chosen in app.py."""
     return {
         "schema": "merlin.design.config",
         "target": "mx_gemmini",
         "parameters": {
-            "mesh_dim": cfg.dim, "projection": PROJECTION, "model": MODEL, "scale_block": SCALE_BLOCK,
+            "mesh_dim": cfg.dim, "scale_block": SCALE_BLOCK,
             "scratchpad_rows": cfg.scratchpad_rows, "row_address_bits": cfg.row_bits,
-            "accumulator_rows": cfg.accumulator_rows, "decoder_schedule": decoder_schedule,
-            "native_projection": native_projection,
+            "accumulator_rows": cfg.accumulator_rows, "native_projection": native_projection,
         },
         "constants": {
             "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,
@@ -107,7 +102,6 @@ def configuration(cfg, *, decoder_schedule, native_projection):
             "SIGNIFICAND_FRAGMENT_BITS": cfg.significand_fragment_bits,
             "ACCUMULATOR_BYTES": cfg.accumulator_bytes, "ACCUMULATOR_ROWS": cfg.accumulator_rows,
             "ACCUMULATOR_ROW_BYTES": cfg.accumulator_row_bytes, "BF16_RESULTS_PER_ROW": cfg.bf16_results_per_row,
-            "PROJECTION": PROJECTION, "MODEL": MODEL,
         },
         "domains": {"mesh_dim": {"role": "architectural", "values": [4, 8, 16, 32]}},
         "unresolved": ["Instruction field widths describe this selected snapshot. "

@@ -10,11 +10,10 @@ def build(profile=None):
     from . import app, config, isa, nums, sw
 
     cfg = config.MxGemminiConfig()
-    applications = app.application_spec(config.MODEL)
-    projection = nums.select_projection(config.PROJECTION)
+    applications = app.application_spec(app.MODEL)
+    projection = nums.select_projection(app.PROJECTION, cfg.dim)
     target = sw.MxGemminiTarget(cfg, projection, isa.ISA, applications)
-    configuration = config.configuration(cfg, decoder_schedule=target.decoder_schedule.record(),
-                                         native_projection=target.mapping.parameters())
+    configuration = config.configuration(cfg, native_projection=sw.native_loop_parameters(cfg))
     record = {
         "config": configuration,
         "isa": {
@@ -22,9 +21,11 @@ def build(profile=None):
             "unresolved": ["Hardware lifecycle, command effects and optional-feature legality are not bound "
                            "to public executable equations."],
         },
-        "nums": nums.numerics(cfg.dim, projection),
+        "nums": nums.numerics(),
         "sw": target.software(configuration["parameters"]),
-        "app": app.application(applications, nums.QUALITY_METRIC),
+        "app": app.application(applications, nums.QUALITY_METRIC, projection=projection.name,
+                               mapping=sw.PROJECTION_MAPPINGS[projection.name],
+                               decoder_schedule=target.decoder_schedule.record()),
     }
     if profile is not None:
         sw.bind_scalar_vpu(record, cfg, profile)

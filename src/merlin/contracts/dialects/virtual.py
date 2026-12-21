@@ -116,23 +116,26 @@ def mx_fp8_tile_signature(design, mapping):
                                     for role in ("operand", "accumulator", "result"))
     profile = design.numerics["policy"]
     m, n, k = row["tile"]
-    lanes = profile.get("lane_precision_by_mesh", {}).get(str(k), [])
-    if (row["operation"] != "matmul" or row["transpose_weights"] or m != n or n != k
+    window = design.software["configuration"].get("mesh_dim")
+    lanes = profile.get("lane_precision_by_mesh", {}).get(str(window), [])
+    # A scale block spans two mesh windows. A mapping's tile covers one window or the whole block.
+    if (type(window) is not int or row["operation"] != "matmul" or row["transpose_weights"]
+            or m != n or n != k or k not in (window, 2 * window)
             or row["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
             or [(x.get("kind"), x.get("name"), x.get("bits")) for x in (operand, accumulator, result)]
             != [("floating", "fp8.e4m3.raw", 8), ("floating", "bf16.raw", 16), ("floating", "bf16.raw", 16)]
-            or profile.get("selected_projection") != "fp8" or profile.get("scale_block") != 2 * k
-            or len(lanes) != k or any(lane not in ([4, 4], [4, 5], [4, 6], [8, 7]) for lane in lanes)
+            or profile.get("scale_block") != 2 * window
+            or len(lanes) != window or any(lane not in ([4, 4], [4, 5], [4, 6], [8, 7]) for lane in lanes)
             or lanes[-1] != [8, 7]
             or not {"bind_scales", "bind_scale_strides", "bounds", "operands", "result", "compute"}
             <= {stage["role"] for stage in row["stages"]}):
         return None
     scale = profile.get("operand_scale", {})
     if (scale.get("codec"), scale.get("bias"), scale.get("elements"), scale.get("nonfinite_code")) != (
-        "E8M0", 127, 2 * k, 255,
+        "E8M0", 127, 2 * window, 255,
     ):
         return None
-    return VirtualTileSignature((m, n, 2 * k), False, "i8", "bf16", tuple(tuple(lane) for lane in lanes))
+    return VirtualTileSignature((m, n, 2 * window), False, "i8", "bf16", tuple(tuple(lane) for lane in lanes))
 
 
 def virtual_tile_signatures(design):

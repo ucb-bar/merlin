@@ -4,12 +4,14 @@ from copy import deepcopy
 import hashlib
 import importlib.util
 from pathlib import Path
+import shutil
 import sys
 
 import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.authored import _load_bundled
+from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.model import canonical
 
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec"
@@ -56,6 +58,20 @@ def test_rocket_vpu_profile_rejects_mismatches(path, value, message):
     target[path[-1]] = value
     with pytest.raises(ValueError, match=message):
         _load_bundled(SPEC, profile=profile)
+
+
+def test_the_format_preset_selects_a_mapping_and_leaves_the_hardware_alone(tmp_path):
+    base = load_design(SPEC)
+    spec = tmp_path / "spec"
+    shutil.copytree(SPEC, spec, ignore=shutil.ignore_patterns("__pycache__"))
+    text = (spec / "app.py").read_text()
+    (spec / "app.py").write_text(text.replace('PROJECTION = "fp8"', 'PROJECTION = "fp4"', 1))
+    changed = _load_bundled(spec)
+    assert (base.application["matmuls"][0]["mapping"], changed.application["matmuls"][0]["mapping"]) == (
+        "projection", "matmul_fp4")
+    for view in ("software", "numerics", "isa", "configuration"):
+        assert getattr(changed, view) == getattr(base, view)
+    assert virtual_tile_signatures(changed).keys() >= {"projection", "matmul_fp8", "matmul_fp4"}
 
 
 def test_native_projection_packets_are_unchanged():

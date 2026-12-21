@@ -8,7 +8,7 @@ from merlin.contracts.model import canonical
 
 from .config import SCALE_BLOCK, MxGemminiConfig
 from .isa_encoding import FULL_PRECISION, VECTOR_ROW_LENGTH_BITS, VPU_OPS
-from .nums import BF16, SCALAR_VPU_ARITHMETIC, ProjectionFormat
+from .nums import BF16, PROJECTIONS, SCALAR_VPU_ARITHMETIC, ProjectionFormat
 
 # region 1. Geometry and host buffers
 
@@ -179,22 +179,26 @@ class NativeProjection:
                 first_loop += 1
         return tuple(cmds)
 
-    def parameters(self):
-        """The loop shapes and buffer layout lower() accepts."""
-        return {
-            "contiguous_operands": True,
-            "m_and_n_multiple": self.mesh.dim * self.projection.elements_per_byte,
-            "m_and_n_multiple_of_eight": True,
-            "k_multiple": SCALE_BLOCK,
-            "candidate_blocks": list(CANDIDATE_BLOCKS),
-            "scale_layouts": {"a": f"[K/{SCALE_BLOCK}][M]", "b": f"[K/{SCALE_BLOCK}][N]"},
-            "double_buffering": "alternate half 1/2 using preceding loop count",
-            "buffer_alignment": {"scales_and_luts_bytes": 8, "bf16_output_bytes": 2},
-            "loop_storage": {"scratchpad_halves": 2, "accumulator_halves": 2,
-                             "scale_elements_per_half": SCALE_ELEMENTS_PER_HALF,
-                             "codebook_tables_per_half": self.mesh.codebooks_per_half},
-            "row_pitch_bytes": {"a": "K", "b": "N // elements_per_byte", "store": "2 * elements_per_byte * N"},
-        }
+
+def native_loop_parameters(mesh):
+    """The loop shapes and buffer layout NativeProjection.lower accepts, for every format the mesh builds."""
+    return {
+        "contiguous_operands": True,
+        "m_and_n_multiple": {p.name: mesh.dim * p.elements_per_byte for p in PROJECTIONS
+                             if mesh.dim in p.decoder_meshes},
+        "m_and_n_multiple_of_eight": True,
+        "k_multiple": SCALE_BLOCK,
+        "candidate_blocks": list(CANDIDATE_BLOCKS),
+        "scale_layouts": {"a": f"[K/{SCALE_BLOCK}][M]", "b": f"[K/{SCALE_BLOCK}][N]"},
+        "double_buffering": "alternate half 1/2 using preceding loop count",
+        "buffer_alignment": {"scales_and_luts_bytes": 8, "bf16_output_bytes": 2},
+        "loop_storage": {"scratchpad_halves": 2, "accumulator_halves": 2,
+                         "scale_elements_per_half": SCALE_ELEMENTS_PER_HALF,
+                         # ScaleFactorMem.scala: each operand owns four banks, split into two halves.
+                         "scale_memory_banks": {"weight": [0, 1, 2, 3], "activation": [4, 5, 6, 7]},
+                         "codebook_tables_per_half": mesh.codebooks_per_half},
+        "row_pitch_bytes": {"a": "K", "b": "N // elements_per_byte", "store": "2 * elements_per_byte * N"},
+    }
 
 
 def scalar_vpu_binding():
@@ -237,6 +241,10 @@ def _matmul(tile, reduction, retained, stages):
             "transpose_weights": False, "weight_slots": None, "result": BF16_RESULT, "stages": stages}
 
 
+# The mapping that computes a projection in each format.
+PROJECTION_MAPPINGS = {"fp8": "projection", "fp6": "matmul_fp6_lut", "fp4": "matmul_fp4"}
+
+
 class MxGemminiTarget:
     """Compiler-facing schedule and projection bindings for the selected projection and decoder layer."""
 
@@ -247,7 +255,7 @@ class MxGemminiTarget:
 
     def software(self, parameters):
         cfg = self.cfg
-        dim, packed = cfg.dim, [2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK]
+        dim, block = cfg.dim, [2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK]
         return {
             "schema": "merlin.design.sw",
             "target": "mx_gemmini",
@@ -268,8 +276,9 @@ class MxGemminiTarget:
                                "accumulator": {"unit": "local_row", "bytes_per_unit": cfg.accumulator_row_bytes}},
             "mappings": {
                 "projection": _matmul([dim, dim, dim], "mx_fp8", ["rhs"], NATIVE_STAGES),
-                "matmul_fp4": _matmul(packed, "mx_fp4", [], NATIVE_STAGES),
-                "matmul_fp6_lut": _matmul(packed, "mx_fp6_lut", [],
+                "matmul_fp8": _matmul(block, "mx_fp8", [], NATIVE_STAGES),
+                "matmul_fp4": _matmul(block, "mx_fp4", [], NATIVE_STAGES),
+                "matmul_fp6_lut": _matmul(block, "mx_fp6_lut", [],
                                           NATIVE_STAGES[:1] + CODEBOOK_STAGES + NATIVE_STAGES[1:]),
             },
             "programming": {"ingress": "rocc_ready_valid",
@@ -286,9 +295,9 @@ class MxGemminiTarget:
                                                          "hardware and platform completion event."}},
             "unresolved": ["The source host profile specifies accumulator row capacity but not its bank partition.",
                            "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
-                           "Native projection uses separate scale and codebook windows per loop half. See "
-                           "config.py for limits. The physical scale banks do not define the logical window mapping "
-                           "or arbitration. The minimum tile-storage check covers the matrix data tiles.",
+                           "Native projection uses separate scale and codebook windows per loop half: see loop_storage. "
+                           "Arbitration between the halves is not described. The minimum tile-storage check covers "
+                           "the matrix data tiles.",
                            "The native projection uses hardware-loop instructions. These are description data, not a "
                            "new Merlin backend.",
                            "Bind the selected MX hardware implementation and memory visibility before claiming device "

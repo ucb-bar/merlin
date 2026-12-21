@@ -69,13 +69,13 @@ def test_float_encodings_and_block_scaled_storage():
         "mxu0_matmul"
     ]
     assert atlas["roles"]["operand"]["name"] == "fp8.e4m3.raw"
-    mx = quant_formats(load_design(DESIGNS / "mx_gemmini/spec"))["mappings"][
-        "projection"
-    ]
+    mappings = quant_formats(load_design(DESIGNS / "mx_gemmini/spec"))["mappings"]
+    mx = mappings["projection"]
     assert (
         mx["operand_scale"]["codec"] == "E8M0" and mx["operand_scale"]["elements"] == 32
     )
-    assert [p["name"] for p in mx["projections"] if p["selected"]] == ["fp8"]
+    selected = {name: [p["name"] for p in row["projections"] if p["selected"]] for name, row in mappings.items()}
+    assert selected == {"projection": ["fp8"], "matmul_fp8": ["fp8"], "matmul_fp4": ["fp4"], "matmul_fp6_lut": ["fp6"]}
     fp6 = next(p for p in mx["projections"] if p["name"] == "fp6")
     assert fp6["operand"]["bits"] == 6 and fp6["stored_bits_per_element"] == 4
     assert not mx["integer_grids"] and atlas["static_int8_adapter"]["limitation"]

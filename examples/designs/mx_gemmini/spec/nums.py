@@ -79,6 +79,8 @@ FP6_LUT = ProjectionFormat("fp6", E3M2, MX_FP6, 2, (4, 8, 16), codebook_entries=
                            codebook_log2_rows=4, alternate=E2M3)
 FP4_QUAD = ProjectionFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16))
 PROJECTIONS = (FP8_SINGLE, FP6_LUT, FP4_QUAD)
+# The (activation, weight) formats a processing element multiplies.
+OPERAND_PAIRS = tuple((profile.name, profile.name) for profile in PROJECTIONS)
 PRODUCT_FORMAT = E4M3
 
 
@@ -134,11 +136,11 @@ def lane_precision(dim):
     raise ValueError("no lane precision profile for this mesh")
 
 
-def select_projection(name):
-    for profile in PROJECTIONS:
-        if name == profile.name:
-            return profile
-    raise ValueError(f"unknown projection profile {name!r}")
+def select_projection(name, dim):
+    profile = next((profile for profile in PROJECTIONS if profile.name == name), None)
+    if profile is None or dim not in profile.decoder_meshes:
+        raise ValueError(f"no {name!r} projection profile for a {dim}-lane mesh")
+    return profile
 
 
 FORMATS = {
@@ -187,13 +189,11 @@ REDUCTIONS = {
 }
 
 
-def numerical_spec(dim, projection):
-    if projection not in PROJECTIONS or dim not in projection.decoder_meshes:
-        raise ValueError("decoder projection format and mesh have no upstream workload profile")
+def numerical_spec():
     group = 1 << FP6_LUT.codebook_log2_rows
     return {
-        "selected_projection": projection.name,
         "projection_formats": [profile.record() for profile in PROJECTIONS],
+        "operand_pairs": [list(pair) for pair in OPERAND_PAIRS],
         "scale_block": SCALE_BLOCK,
         "operand_scale": {
             "codec": "E8M0", **asdict(E8M0_SCALE),
@@ -240,12 +240,14 @@ def numerical_spec(dim, projection):
     }
 
 
-def numerics(dim, projection):
+def numerics():
     return {
         "schema": "merlin.design.nums", "target": "mx_gemmini",
         "formats": FORMATS, "functions": {}, "reductions": REDUCTIONS,
-        "policy": numerical_spec(dim, projection),
+        "policy": numerical_spec(),
         "unresolved": ["Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
+                       "The FP4 expert-weight policy pairs FP4 weights with FP8 activations. No processing element "
+                       "multiplies that pair, so it is evaluated on the host only.",
                        "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "
                        "independent numerical qualification."],
     }
