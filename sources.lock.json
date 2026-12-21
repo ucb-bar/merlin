@@ -57,6 +57,13 @@
       "tree": "0430455881cf5c717c38cb2250ebe7566b785196",
       "role": "Optional kernel replay of typed SSA equality rewrites using the LeanMLIR subproject"
     },
+    "model2mlir-authored-quantization": {
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "f19f49235fb6ac173919680ceabf1fa1426e6faa",
+      "tree": "7f6f558280893f15a7e5df5cfddef153d6ecff89",
+      "role": "TorchAO authored FX rules and numerical tile capture for xDSL 0.72"
+    },
     "model2mlir-capsules": {
       "repository": "https://github.com/ucb-bar/model2MLIR.git",
       "branch": "refactor/incremental-migration",
