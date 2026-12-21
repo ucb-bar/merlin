@@ -22,7 +22,7 @@ _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
 
 
 def load_design(directory: str | Path) -> Design:
-    """Load the bundled Gemmini spec or read portable compiler views.
+    """Load a bundled design package or read portable compiler views.
 
     Other authored designs can keep their portable views in public/.
     Flat directories are also supported, including exported design snapshots.
@@ -36,10 +36,10 @@ def load_design(directory: str | Path) -> Design:
     root = Path(directory)
     if root.is_symlink() or not root.is_dir():
         raise ValueError("select an ordinary directory containing the four views")
-    from .authored import bundled_gemmini, _load_gemmini
+    from .authored import _load_bundled, bundled
 
-    if bundled_gemmini(root):
-        return _load_gemmini(root)
+    if bundled(root):
+        return _load_bundled(root)
     public = root / "public"
     if public.exists() or public.is_symlink():
         if public.is_symlink() or not public.is_dir():

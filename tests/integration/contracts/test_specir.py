@@ -94,7 +94,7 @@ assert hashlib.sha256(trace.encode()).hexdigest() == "d75e1a30ddf015a204ec61dfce
 
 def test_authored_workload_and_instruction_changes_reach_generators(tmp_path):
     from merlin.contracts import write_design
-    from merlin.contracts.authored import _load_gemmini
+    from merlin.contracts.authored import _load_bundled
     from merlin.contracts.cli import main
 
     source = os.environ.get("SPECIR_SOURCE")
@@ -108,7 +108,7 @@ def test_authored_workload_and_instruction_changes_reach_generators(tmp_path):
     ))
     isa = spec / "isa.py"
     isa.write_text(isa.read_text().replace('"Invalidate frontend translations."', '"Invalidate translations for the example."'))
-    design = _load_gemmini(spec)
+    design = _load_bundled(spec)
     snapshot = write_design(design, tmp_path / "snapshot")
     test = tmp_path / "test"
     assert main(["generate", str(snapshot), "--case", "declared_workload", "--out", str(test)]) == 0
@@ -143,7 +143,7 @@ for key, name, shape in zip(("lhs", "rhs"), test["generator"]["inputs"],
 
     cfg = spec / "config.py"
     cfg.write_text(cfg.read_text().replace("mesh_dim: int = 16", "mesh_dim: int = 8"))
-    resized = _load_gemmini(spec)
+    resized = _load_bundled(spec)
     assert resized.configuration["parameters"]["mesh_dim"] == 8
     assert resized.software["mappings"]["matmul"]["tile"] == [8, 8, 8]
     assert resized.isa["configuration_sha256"] != design.isa["configuration_sha256"]

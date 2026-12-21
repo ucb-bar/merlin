@@ -141,7 +141,7 @@ For an independent check we used the [upstream native dispatcher and trajectory]
 
 The two quantized runs have different host semantics and their own goldens. With identical output initialization, 20,049 of the 20,051 input frames differed between the two runs. Strict Penguin completed the native policy. The additional AtlasCore replay of native inputs stopped at a checkpoint with 2,590 matched pairs, all exact. Three more generated launches passed and await their handwritten counterparts. The complete AtlasCore comparison above uses the exported graph only.
 
-No dataset inverse normalization or evaluation episodes were used. The [application spec](../examples/designs/atlas/spec/public/app.py) leaves the quality threshold and evaluation split open.
+No dataset inverse normalization or evaluation episodes were used. The [application spec](../examples/designs/atlas/spec/app.py) leaves the quality threshold and evaluation split open.
 
 ## Reproduction
 

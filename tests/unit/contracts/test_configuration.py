@@ -59,12 +59,41 @@ def test_out_of_domain_selection_is_rejected():
 
 
 def test_derived_configuration_assertions_run_in_the_reader(tmp_path):
-    path = tmp_path / "spec"
-    shutil.copytree(DESIGNS / "atlas/spec", path)
-    config = path / "public/config.py"
-    config.write_text(config.read_text().replace("VMEM_BANK_BYTES = 256 * 1024", "VMEM_BANK_BYTES = 262143"))
+    path = write_design(load_design(DESIGNS / "atlas/spec"), tmp_path / "spec")
+    config = path / "config.py"
+    derived = "VMEM_BANK_BYTES = 262143\nassert VMEM_BANK_BYTES & (VMEM_BANK_BYTES - 1) == 0\n"
+    config.write_text(derived + config.read_text())
     with pytest.raises(ValueError, match="configuration assertion failed"):
         load_design(path)
+
+
+def test_atlas_authored_geometry_and_workload_reach_the_export(tmp_path):
+    from merlin.contracts.authored import _load_bundled
+    from merlin.contracts.numerics.recipes import bf16_vector_recipes, floating_recipe
+
+    spec = tmp_path / "spec"
+    shutil.copytree(DESIGNS / "atlas/spec", spec)
+    cfg = spec / "config.py"
+    cfg.write_text(cfg.read_text().replace("tile: int = 32", "tile: int = 16"))
+    app = spec / "app.py"
+    app.write_text(app.read_text().replace("m=64, n=64, k=128", "m=17, n=19, k=18").replace("seed=1", "seed=7"))
+
+    # Only the bundled loader can execute the trusted test copy.
+    with pytest.raises(ValueError):
+        load_design(spec)
+    changed = _load_bundled(spec)
+    design = load_design(write_design(changed, tmp_path / "snapshot"))
+    case, = design.application["matmuls"]
+    assert (case["m"], case["k"], case["n"], case["seed"]) == (17, 18, 19, 7)
+    assert floating_recipe(design, case["mapping"])["tile_mnk"] == [16, 16, 16]
+    assert design.reduction_policy("mxu1_matmul")["accumulation"]["instruction_k"] == 16
+    bias = bf16_vector_recipes(design, case["mapping"])["bias_relu"]
+    assert bias["tile"] == [16, 16] and bias["columns_per_register"] == 8
+
+    cfg.write_text(cfg.read_text().replace("vmem_bank_bytes: ClassVar[int] = 256 * 1024",
+                                           "vmem_bank_bytes: ClassVar[int] = 262143"))
+    with pytest.raises(ValueError, match="power-of-two"):
+        _load_bundled(spec)
 
 
 def test_removed_configuration_cannot_leave_bound_views(tmp_path):

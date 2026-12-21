@@ -1,4 +1,4 @@
-"""Project trusted SpecIR declarations into Merlin's portable compiler views."""
+"""Build trusted standalone designs and optionally project legacy SpecIR declarations."""
 
 from __future__ import annotations
 
@@ -22,25 +22,25 @@ def _from_record(record, hashes):
     return Design(*(record[key] for key in VIEWS), hashes, record.get("config"))
 
 
-def bundled_gemmini(directory):
-    """Only the package shipped with this checkout may run through the default loader."""
-    root = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"
-    return Path(directory).resolve() == root and root.is_dir()
+def bundled(directory):
+    """Only the standalone packages shipped with this checkout may run as Python."""
+    designs = Path(__file__).resolve().parents[3] / "examples/designs"
+    return Path(directory).resolve() in (designs / "atlas/spec", designs / "gemmini/spec")
 
 
-_gemmini_import = RLock()
+_design_import = RLock()
 
 
-def _load_gemmini(root):
-    """Assemble trusted standalone Gemmini sources and record what was read."""
+def _load_bundled(root):
+    """Assemble the design from the exact bytes recorded in the source hashes."""
     root = Path(root).resolve()
     forms = ("__init__", "config", "isa_encoding", "isa", "nums", "sw", "app")
     paths = [root / (form + ".py") for form in forms]
     if any(path.is_symlink() or not path.is_file() for path in paths):
-        raise ValueError(f"{root}: expected standalone Gemmini source files")
+        raise ValueError(f"{root}: expected standalone design source files")
     sources = {path.name: path.read_bytes() for path in paths}
-    name = "_merlin_gemmini"
-    with _gemmini_import:
+    name = f"_merlin_design_{root.parent.name}"
+    with _design_import:
         loaded = {}
         try:
             for form, path in zip(forms, paths):
@@ -59,8 +59,8 @@ def _load_gemmini(root):
 
 
 def load_for_generation(directory, specir_source=None):
-    """Load Gemmini or portable views directly. An explicit source enables SpecIR."""
-    if specir_source is None or bundled_gemmini(directory):
+    """Load standalone designs or portable views directly. An explicit source enables SpecIR."""
+    if specir_source is None or bundled(directory):
         return load_design(directory)
     source = Path(specir_source).resolve()
     if not (source / "src/spec/__init__.py").is_file() or not (source / "lib").is_dir():

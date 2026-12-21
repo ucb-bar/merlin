@@ -1,11 +1,93 @@
 """Atlas instructions in decode order. Each declaration adds one word to its family."""
 
-from spec.dsl.intent.isa import Branch, InstructionCatalog, InstructionFamily, VariantEquation
-from lib.riscv import RV32I
-from .isa_encoding import AtlasEncoding
+from dataclasses import dataclass
+
+from merlin.contracts.isa.encoding import validate_modes
+
+from .isa_encoding import RV32I, XLEN, AtlasEncoding, RegisterOperand
 
 
-CONTROL_TARGET = "atlas.control.target"
+@dataclass(frozen=True)
+class Instruction:
+    name: str
+    effect: str
+    form: object
+    operands: tuple
+    selectors: dict
+
+    def record(self, priority, bypass=()):
+        mask, match = self.form.word(self.selectors)
+        row = {
+            "id": self.name, "priority": priority, "encoding": "word", "width": XLEN, "mask": mask, "match": match,
+            "operands": [field for operand in self.operands for field in operand.fields()],
+            "operand_domains": [domain for operand in self.operands for domain in operand.domains()],
+            "effect": self.effect,
+        }
+        registers = [operand.record() for operand in self.operands if isinstance(operand, RegisterOperand)]
+        for register in registers:
+            if register["register_file"] in bypass:
+                register["wait_for_readers"] = False
+        if registers:
+            row["register_operands"] = registers
+        return row
+
+
+class InstructionFamily:
+    """Instructions sharing one word layout. Calling the family declares the next one."""
+
+    def __init__(self, form, *, note=None, catalog=None):
+        self.form, self.note, self.catalog = form, note, catalog
+        self.instructions = []
+
+    def __call__(self, mnemonic, effect, *, operands=None, **selectors):
+        effect = f"{effect} {self.note}" if self.note else effect
+        instruction = Instruction(mnemonic, effect, self.form,
+                                  self.form.operands if operands is None else operands, selectors)
+        self.instructions.append(instruction)
+        if self.catalog is not None:
+            self.catalog.append(instruction)
+        return instruction
+
+
+class InstructionCatalog:
+    """Instructions in first-match decode order."""
+
+    def __init__(self):
+        self.instructions, self.bypass = [], {}
+
+    def family(self, form, *, note=None):
+        return InstructionFamily(form, note=note, catalog=self.instructions)
+
+    def derive(self, form, family, *, inherit, **names):
+        """Declare new mnemonics on another layout, keeping each base effect and the inherited selectors."""
+        base = {instruction.name: instruction for instruction in family.instructions}
+        derived = self.family(form)
+        for name, source in names.items():
+            selected = base[source]
+            derived(name, selected.effect, **{key: selected.selectors[key] for key in inherit})
+        return derived.instructions
+
+    def variants(self, family, selector, **suffixes):
+        """Repeat a family once per selector value, appending the suffix to every mnemonic."""
+        declared = []
+        for suffix, value in suffixes.items():
+            for instruction in family.instructions:
+                variant = Instruction(instruction.name + suffix, instruction.effect, instruction.form,
+                                      instruction.operands, {**instruction.selectors, selector.name: value})
+                self.instructions.append(variant)
+                declared.append(variant)
+        return declared
+
+    def bypass_pending_readers(self, register_file, *mnemonics):
+        """These writes may overwrite registers that earlier instructions are still reading."""
+        for mnemonic in mnemonics:
+            self.bypass.setdefault(mnemonic, set()).add(register_file)
+
+    def build(self):
+        rows = [instruction.record(priority, self.bypass.get(instruction.name, ()))
+                for priority, instruction in enumerate(self.instructions)]
+        validate_modes(rows)
+        return rows
 
 
 class AtlasISA(InstructionCatalog):
@@ -18,115 +100,105 @@ class AtlasISA(InstructionCatalog):
         self.dma_commands()
         self.matrix_commands()
         self.vector_instructions()
+        # A VLOAD write to an MREG does not wait for pending readers of that register.
+        self.bypass_pending_readers("mreg", "VLOAD")
 
     def scalar_instructions(self):
         encoding = AtlasEncoding.Scalar
-        alu = self.family(encoding.alu, semantics="atlas.scalar.alu")
-        RV32I.register_arithmetic(alu)
+        alu = self.family(encoding.alu)
+        for name, effect, funct3, funct7 in RV32I.register_arithmetic:
+            alu(name, effect, funct3=funct3, funct7=funct7)
 
         self.register_arithmetic = alu.instructions
         self.immediate_arithmetic = self.derive(encoding.immediate, alu, inherit=("funct3",), **RV32I.immediate_alu_names)
         self.immediate_shifts = self.derive(encoding.shift, alu, inherit=("funct3", "funct7"), **RV32I.immediate_shift_names)
 
         # Branches have one delay slot. Offsets count instruction words.
-        branch_rule = Branch(condition="atlas.control.branch_taken", target=CONTROL_TARGET)
-        branch = self.family(encoding.branch, semantics=branch_rule)
-        RV32I.branches(branch)
+        branch = self.family(encoding.branch)
+        for name, effect, funct3 in RV32I.branches:
+            branch(name, effect, funct3=funct3)
 
-        link = (CONTROL_TARGET, "atlas.control.jump_link")
         jump = self.family(encoding.jump)
-        jump("JAL", "Jump relative and link.", opcode=0x6f, operands=encoding.jump_relative, semantics=link)
-        jump("JALR", "Jump indirect and link.", opcode=0x67, funct3=0,
-            operands=encoding.jump_register, semantics=link)
+        jump("JAL", "Jump relative and link.", opcode=0x6F, operands=encoding.jump_relative)
+        jump("JALR", "Jump indirect and link.", opcode=0x67, funct3=0, operands=encoding.jump_register)
         jump("DELAY", "Delay the next scalar instruction by the encoded cycle count.", opcode=0x67, funct3=1,
-            operands=encoding.delay, semantics="atlas.control.delay_cycles")
-        upper = self.family(encoding.upper, semantics="atlas.scalar.alu")
+             operands=encoding.delay)
+        upper = self.family(encoding.upper)
         upper("LUI", "Load the upper immediate.", opcode=0x37)
         upper("AUIPC", "Add the upper immediate to the word PC.", opcode=0x17)
 
         # Control and status registers
-        csr_rules = ("atlas.csr.byte_offset", "atlas.csr.writable", "atlas.csr.status_word")
-        csr = self.family(encoding.csr_register, semantics=csr_rules,
-                           note="Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.")
-        csr("CSRRW", "Read then replace.", action=1, semantics="atlas.csr.replace")
-        csr("CSRRS", "Read then set bits.", action=2, semantics="atlas.csr.set_bits")
-        csr("CSRRC", "Read then clear bits.", action=3, semantics="atlas.csr.clear_bits")
+        csr = self.family(encoding.csr_register,
+                          note="Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.")
+        csr("CSRRW", "Read then replace.", action=1)
+        csr("CSRRS", "Read then set bits.", action=2)
+        csr("CSRRC", "Read then clear bits.", action=3)
 
-        self.derive(encoding.csr_literal, csr, inherit=("action",),
-            semantics=(*csr_rules, "atlas.csr.immediate_operand"), CSRRWI="CSRRW", CSRRSI="CSRRS", CSRRCI="CSRRC")
-        trap = self.family(encoding.trap, semantics=("atlas.control.halt_reason", "atlas.csr.status_word"))
+        self.derive(encoding.csr_literal, csr, inherit=("action",), CSRRWI="CSRRW", CSRRSI="CSRRS", CSRRCI="CSRRC")
+        trap = self.family(encoding.trap)
         trap("ECALL", "Halt without retiring this instruction, reason 2.", word=0x00000073)
         trap("EBREAK", "Halt without retiring this instruction, reason 3.", word=0x00100073)
-        fence = self.family(encoding.fence, semantics="atlas.control.scalar_fence")
+        fence = self.family(encoding.fence)
         fence("FENCE", "Advance scalar execution without waiting for accelerator completion.", funct3=0)
 
     def memory_instructions(self):
         encoding = AtlasEncoding.Memory
-        address = ("atlas.vmem.scalar_byte_address", "atlas.vmem.scalar_address_in_range")
         byte_range = "Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM."
-        load = self.family(encoding.load, semantics=address, note=byte_range)
-        load("LB", "Load signed byte.", funct3=0, semantics="atlas.vmem.signed_byte")
-        load("LH", "Load signed halfword.", funct3=1, semantics="atlas.vmem.signed_halfword")
-        load("LW", "Load word.", funct3=2, semantics="atlas.vmem.word")
-        load("LBU", "Load unsigned byte.", funct3=4, semantics="atlas.vmem.unsigned_byte")
-        load("LHU", "Load unsigned halfword.", funct3=5, semantics="atlas.vmem.unsigned_halfword")
-        load("SELD", "Load the low byte into a scale register.", funct3=6,
-            operands=encoding.load_scale, semantics=("atlas.vmem.word", "atlas.scale.byte"))
-        scale = self.family(encoding.scale_immediate, semantics="atlas.scale.byte")
+        load = self.family(encoding.load, note=byte_range)
+        load("LB", "Load signed byte.", funct3=0)
+        load("LH", "Load signed halfword.", funct3=1)
+        load("LW", "Load word.", funct3=2)
+        load("LBU", "Load unsigned byte.", funct3=4)
+        load("LHU", "Load unsigned halfword.", funct3=5)
+        load("SELD", "Load the low byte into a scale register.", funct3=6, operands=encoding.load_scale)
+        scale = self.family(encoding.scale_immediate)
         scale("SELI", "Write the low byte to a scale register.", funct3=7)
-        store = self.family(encoding.store, semantics=address, note=byte_range)
-        store("SB", "Store byte.", funct3=0, semantics="atlas.vmem.store_byte")
-        store("SH", "Store halfword.", funct3=1, semantics="atlas.vmem.store_halfword")
-        store("SW", "Store word.", funct3=2, semantics="atlas.vmem.store_word")
+        store = self.family(encoding.store, note=byte_range)
+        store("SB", "Store byte.", funct3=0)
+        store("SH", "Store halfword.", funct3=1)
+        store("SW", "Store word.", funct3=2)
         self.loads, self.stores = load.instructions, store.instructions
 
-        vector_address = ("atlas.vmem.vector_word_offset", "atlas.vmem.vector_base_line",
-                          "atlas.vmem.vector_line_in_range", "atlas.vmem.vector_row_line")
-        vector_move = self.family(encoding.vector_word, semantics=vector_address,
-                                   note="Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.")
+        vector_move = self.family(encoding.vector_word,
+                                  note="Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.")
         vector_move("VLOAD", "Load VMEM lines into MREG rows.", function=0, operands=encoding.load_vector)
         vector_move("VSTORE", "Store MREG rows into VMEM lines.", function=1, operands=encoding.store_vector)
 
     def dma_commands(self):
         encoding = AtlasEncoding.DMA
-        transfer = ("atlas.dma.transfer_command", "atlas.dma.host_address", "atlas.dma.transfer_in_range")
-        dma = self.family(encoding.transfer, semantics=transfer,
-                           note="The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.")
+        dma = self.family(encoding.transfer,
+                          note="The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.")
         dma("DMA_LOAD_ANY", "Transfer host bytes to VMEM.", funct7=0, operands=encoding.load)
         dma("DMA_STORE_ANY", "Transfer VMEM bytes to the host.", funct7=1, operands=encoding.store)
         dma_control = self.family(encoding.control)
-        dma_control("DMA_CONFIG_ANY", "Set the shared upper host address.", immediate=0,
-            operands=encoding.set_base, semantics="atlas.dma.base_after")
-        dma_control("DMA_WAIT_ANY", "Wait for all earlier transfers on the selected channel to complete.", immediate=0x20, rs1=0,
-            operands=encoding.wait, semantics="atlas.dma.channel_complete")
+        dma_control("DMA_CONFIG_ANY", "Set the shared upper host address.", immediate=0, operands=encoding.set_base)
+        dma_control("DMA_WAIT_ANY", "Wait for all earlier transfers on the selected channel to complete.",
+                    immediate=0x20, rs1=0, operands=encoding.wait)
 
     def matrix_commands(self):
         encoding = AtlasEncoding.MXU
         # VMATMUL starts at zero. VMATMUL_ACC includes the resident accumulator.
-        dot = VariantEquation(("atlas.mxu0.accumulator_lane", "atlas.dot.mxu1"))
         matrix = InstructionFamily(encoding.command)
-        matrix("VMATPUSH_W", "Load a resident column of weights.", function=0,
-            operands=encoding.push_weight, semantics="atlas.mxu.fp8_row")
-        matrix("VMATPUSH_AFP8", "Seed from FP8.", function=1,
-            operands=encoding.push_fp8, semantics="atlas.mxu.fp8_accumulator_seed")
-        matrix("VMATPUSH_ABF16", "Seed from a wrapped MREG pair.", function=2,
-            operands=encoding.push_bf16, semantics=("atlas.mxu.bf16_pair_register", "atlas.mxu.bf16_seed_row"))
-        matrix("VMATPOP_FP8", "Scale and narrow the accumulator.", function=3,
-            operands=encoding.pop_fp8, semantics="atlas.mxu.fp8_readout")
-        matrix("VMATPOP_BF16", "Write a wrapped MREG pair.", function=4,
-            operands=encoding.pop_bf16, semantics=("atlas.mxu.bf16_pair_register", "atlas.mxu.bf16_readout_half"))
-        matrix("VMATMUL", "Replace the accumulator.", function=5, operands=encoding.matmul, semantics=dot)
-        matrix("VMATMUL_ACC", "Include the resident accumulator.", function=6,
-            operands=encoding.matmul_accumulate, semantics=dot)
+        matrix("VMATPUSH_W", "Load a resident column of weights.", function=encoding.OP_PUSH_WEIGHT,
+               operands=encoding.push_weight)
+        matrix("VMATPUSH_AFP8", "Seed from FP8.", function=encoding.OP_PUSH_FP8, operands=encoding.push_fp8)
+        matrix("VMATPUSH_ABF16", "Seed from a wrapped MREG pair.", function=encoding.OP_PUSH_BF16,
+               operands=encoding.push_bf16)
+        matrix("VMATPOP_FP8", "Scale and narrow the accumulator.", function=encoding.OP_POP_FP8,
+               operands=encoding.pop_fp8)
+        matrix("VMATPOP_BF16", "Write a wrapped MREG pair.", function=encoding.OP_POP_BF16,
+               operands=encoding.pop_bf16)
+        matrix("VMATMUL", "Replace the accumulator.", function=encoding.OP_MATMUL, operands=encoding.matmul)
+        matrix("VMATMUL_ACC", "Include the resident accumulator.", function=encoding.OP_MATMUL_ACC,
+               operands=encoding.matmul_accumulate)
         self.matrix_instructions = self.variants(matrix, encoding.engine, _MXU0=0, _MXU1=1)
 
     def vector_family(self, layout, *, suffix=""):
         """Associate the encoded mnemonic with its architectural operation."""
         family = self.family(layout)
 
-        def declare(op, effect, *, mnemonic=None, semantics=None, **encoding):
-            name = mnemonic or f"V{op.upper()}{suffix}"
-            instruction = family(name, effect, semantics=semantics or f"atlas.{op}.bf16", **encoding)
+        def declare(op, effect, *, mnemonic=None, **encoding):
+            instruction = family(mnemonic or f"V{op.upper()}{suffix}", effect, **encoding)
             self.vector_operations[instruction.name] = op
 
         return declare
@@ -138,15 +210,14 @@ class AtlasISA(InstructionCatalog):
         binary("add", "Lane sum.", funct7=0x00)
         binary("sub", "Lane difference.", funct7=0x02)
         binary("mul", "Lane product.", funct7=0x03)
-        binary("minimum", "Lane minimum.", funct7=0x04, mnemonic="VMIN_BF16", semantics="atlas.min.bf16")
-        binary("maximum", "Lane maximum.", funct7=0x06, mnemonic="VMAX_BF16", semantics="atlas.max.bf16")
+        binary("minimum", "Lane minimum.", funct7=0x04, mnemonic="VMIN_BF16")
+        binary("maximum", "Lane maximum.", funct7=0x06, mnemonic="VMAX_BF16")
 
         unary = self.vector_family(encoding.unary)
 
         def reduction(axis, op, function, effect):
-            name = f"{axis}_{op}"
             suffix = "_ROW_BF16" if axis == "row" else "_BF16"
-            unary(name, effect, funct7=function, mnemonic=f"VRED{op.upper()}{suffix}", semantics=f"atlas.reduce.{name}.bf16")
+            unary(f"{axis}_{op}", effect, funct7=function, mnemonic=f"VRED{op.upper()}{suffix}")
 
         reduction("column", "sum", 0x01, "Sum down columns in FP32, truncate to BF16.")
         reduction("column", "min", 0x05, "Column minimum.")
@@ -154,7 +225,7 @@ class AtlasISA(InstructionCatalog):
         reduction("row", "sum", 0x21, "Pairwise FP32 sum rounded to BF16.")
         reduction("row", "min", 0x24, "Row minimum.")
         reduction("row", "max", 0x26, "Row maximum.")
-        unary("move", "Copy every BF16 encoding.", mnemonic="VMOV", funct7=0x40, semantics="atlas.vpu.move_bf16_row")
+        unary("move", "Copy every BF16 encoding.", mnemonic="VMOV", funct7=0x40)
         unary("reciprocal", "Reciprocal.", mnemonic="VRECIP_BF16", funct7=0x41)
         unary("exp", "Exponential.", funct7=0x42)
         unary("exp2", "Base-two exponential.", funct7=0x43)
@@ -162,38 +233,36 @@ class AtlasISA(InstructionCatalog):
         unary("cube", "Cube.", mnemonic="VCUBE_BF16", funct7=0x47)
 
         convert = self.vector_family(encoding.command)
-        convert("fp8_pack", "Scale and pack BF16 to FP8.", mnemonic="VFP8PACK", funct7=0x44,
-            operands=encoding.pack, semantics="atlas.vpu.fp8_pack")
-        convert("fp8_unpack", "Widen and scale FP8.", mnemonic="VFP8UNPACK", funct7=0x45,
-            operands=encoding.unpack, semantics="atlas.vpu.fp8_unpack")
+        convert("fp8_pack", "Scale and pack BF16 to FP8.", mnemonic="VFP8PACK", funct7=0x44, operands=encoding.pack)
+        convert("fp8_unpack", "Widen and scale FP8.", mnemonic="VFP8UNPACK", funct7=0x45, operands=encoding.unpack)
 
         activation = self.vector_family(encoding.unary)
         activation("relu", "Clear sign-set BF16 lanes.", funct7=0x48)
         activation("sin", "Sine.", funct7=0x49)
-        activation("cos", "Cosine.", funct7=0x4a)
-        activation("tanh", "Hyperbolic tangent.", funct7=0x4b)
-        activation("log2", "Base-two logarithm.", funct7=0x4c)
-        activation("sqrt", "Square root.", funct7=0x4d)
+        activation("cos", "Cosine.", funct7=0x4A)
+        activation("tanh", "Hyperbolic tangent.", funct7=0x4B)
+        activation("log2", "Base-two logarithm.", funct7=0x4C)
+        activation("sqrt", "Square root.", funct7=0x4D)
 
         fill = self.vector_family(encoding.fill)
-        fill("fill_all", "Fill both registers.", mnemonic="VLI_ALL", function=0, semantics="atlas.vpu.fill_bf16_row")
-        fill("fill_row", "Fill row zero of both registers.", mnemonic="VLI_ROW", function=1, semantics="atlas.vpu.fill_first_bf16_row")
-        fill("fill_col", "Fill lane zero in each row.", mnemonic="VLI_COL", function=2,
-            operands=encoding.fill_single, semantics="atlas.vpu.fill_first_bf16_lane")
-        fill("fill_one", "Fill lane zero in row zero.", mnemonic="VLI_ONE", function=3,
-            operands=encoding.fill_single, semantics="atlas.vpu.fill_first_bf16_element")
+        fill("fill_all", "Fill both registers.", mnemonic="VLI_ALL", function=0)
+        fill("fill_row", "Fill row zero of both registers.", mnemonic="VLI_ROW", function=1)
+        fill("fill_col", "Fill lane zero in each row.", mnemonic="VLI_COL", function=2, operands=encoding.fill_single)
+        fill("fill_one", "Fill lane zero in row zero.", mnemonic="VLI_ONE", function=3, operands=encoding.fill_single)
         transpose = self.family(AtlasEncoding.transpose)
-        transpose("VTRPOSE_XLU", "Transpose an FP8 tile.", funct7=0x00, semantics="atlas.xlu.transpose_fp8_row")
+        transpose("VTRPOSE_XLU", "Transpose an FP8 tile.", funct7=0x00)
 
+
+# Redirects take effect after one delay slot. Offsets count words, and MREG pairs stay aligned.
+STREAM = {
+    "delay_slots": 1, "redirect_offset_unit": "instruction_word",
+    "aligned_register_files": ["mreg"],
+    "register_access": {
+        "index_unit": "csr_index",
+        "writable": [0xC00, 0xC01, 0xC10, 0xC11], "read_only": [0xC02, 0xC03],
+        "zero_source_reads": {"CSRRS": "rs1", "CSRRC": "rs1", "CSRRSI": "immediate", "CSRRCI": "immediate"},
+    },
+}
 
 atlas = AtlasISA()
 ISA = atlas.build()
-
-# Instruction families consumed by the issue unit.
-REGISTER_ARITHMETIC = atlas.register_arithmetic
-IMMEDIATE_ARITHMETIC = atlas.immediate_arithmetic
-IMMEDIATE_SHIFTS = atlas.immediate_shifts
-SCALAR_LOADS, SCALAR_STORES = atlas.loads, atlas.stores
-MATRIX_INSTRUCTIONS = atlas.matrix_instructions
-VECTOR_OPERATIONS = atlas.vector_operations
-CONTROL_TRANSFERS = tuple(insn.name for insn in ISA.instructions if CONTROL_TARGET in insn.semantics)

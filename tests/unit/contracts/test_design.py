@@ -22,7 +22,7 @@ def test_shared_views_and_all_instruction_layouts(name, count):
     root = DESIGNS / name / "spec"
     design = load_design(root)
     assert design.name == name and len(design.isa["instructions"]) == count
-    source = root if name == "gemmini" else root / "public"
+    source = root / "public" if (root / "public").is_dir() else root
     assert set(design.source_hashes) == {path.name for path in source.glob("*.py")}
     assert design.source_hashes == {
         name: sha256((source / name).read_bytes()).hexdigest()

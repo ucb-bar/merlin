@@ -42,10 +42,16 @@ def test_bf16_add_needs_two_aligned_inputs_and_truncating_readout():
                              (field, "step", 1), (field, "width", 1)):
         original = record[key]
         record[key] = bad
-        # The three binary operations share the same encoded operand fields.
-        expected = {"relu"} if record is field else other
-        assert set(bf16_vector_recipes(design, "mxu0_matmul")) == expected
+        assert set(bf16_vector_recipes(design, "mxu0_matmul")) == other
         record[key] = original
+
+    # The three instructions use the same encoding, but each exported record owns its fields.
+    for key in ("step", "width"):
+        changed = deepcopy(design)
+        for op in changed.isa["instructions"]:
+            if op["id"] in ("VADD_BF16", "VSUB_BF16", "VMUL_BF16"):
+                next(f for f in op["operands"] if f["name"] == "rhs")[key] = 1
+        assert set(bf16_vector_recipes(changed, "mxu0_matmul")) == {"relu"}
 
 
 def test_logical_grids_and_adapter_are_derived_independently():

@@ -8,7 +8,7 @@ This experiment asks a compiler agent to lower one captured 32×32 FP8 matmul to
 
 ## Prepare without running an agent
 
-From the Merlin root, use the [AtlasCore extraction](../../README.md#rtl-facts) for the revision in `spec/public/config.py`. Set `MERLIN_EXT_PENGUIN` and `MERLIN_PENGUIN_MODEL` to the pinned [Penguin checkout and release binary](../../sims/README.md). Use a fresh directory.
+From the Merlin root, use the [AtlasCore extraction](../../README.md#rtl-facts) for the revision in `spec/config.py`. Set `MERLIN_EXT_PENGUIN` and `MERLIN_PENGUIN_MODEL` to the pinned [Penguin checkout and release binary](../../sims/README.md). Use a fresh directory.
 
 ```sh
 src=examples/designs/atlas/experiments/compiler

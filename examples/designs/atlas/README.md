@@ -1,6 +1,6 @@
 # Atlas design description
 
-The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_encoding.py) to build the instruction catalog. `spec/public/` contains the [compiler views](../../../docs/design-format.md), including all 99 selected encodings and the MXU0 and MXU1 matrix mappings.
+The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_encoding.py) to build the instruction catalog. The [standalone spec](spec/__init__.py) assembles all 99 encodings, both matrix mappings and the BF16 vector bindings. Edit the files under `spec/` and use [design export](../../../docs/design-format.md#export-a-portable-snapshot) to capture a portable snapshot.
 
 `merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The tile dialect generator derives the FP8/BF16 MXU0 and MXU1 operations. MXU0 rounds every multiply-accumulate. MXU1 reduces 32 terms in a tree and can take a BF16 partial from the preceding tile.
 
@@ -35,7 +35,7 @@ Handwritten Atlas at `4ecd6947` uses opaque virtual FP8 and BF16 tile types and 
 
 ## RTL facts
 
-`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This revision matches [the portable configuration](spec/public/config.py).
+`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This revision matches [the selected configuration](spec/config.py).
 
 ```sh
 export MERLIN_FIRTOOL=... MERLIN_CIRCT_OPT=...   # firtool and circt-opt of one CIRCT build
@@ -48,7 +48,7 @@ The locators in this elaboration are absolute paths without the leading `/`, hen
 
 ## Lifting commands from programs (CCA)
 
-Atlas programs are hand-assembled with the atlas-npu assembler. `merlin cca lift --words` takes the words, and `--source` takes the assembly to show each instruction's source line. The scalar emulator runs Atlas's RV32I subset with its word-addressed program counter and one branch delay slot, as `spec/public/isa.py` defines them. The test programs `branch_delay`, `jalr_word_target` and `branch_two_positions_loop` in atlas-mlir end in the register values their comments require. Every other word is classified against the `ScalarDecoder` patterns in the RTL facts. Its scalar register operands (for `DMA.LOAD`, the local address, host address and size registers) and its other operand fields come from `spec/public/isa.py`, whose instruction names and encodings match the RTL's. `cca.json` adds the roles and the CSRs that act as storage.
+Atlas programs are hand-assembled with the atlas-npu assembler. `merlin cca lift --words` takes the words, and `--source` takes the assembly to show each instruction's source line. The scalar emulator runs Atlas's RV32I subset with its word-addressed program counter and one branch delay slot, as `spec/isa.py` defines them. The test programs `branch_delay`, `jalr_word_target` and `branch_two_positions_loop` in atlas-mlir end in the register values their comments require. Every other word is classified against the `ScalarDecoder` patterns in the RTL facts. Its scalar register operands (for `DMA.LOAD`, the local address, host address and size registers) and its other operand fields come from `spec/isa.py`, whose instruction names and encodings match the RTL's. `cca.json` adds the roles and the CSRs that act as storage.
 
 ```sh
 for name in mxu0_k2 mxu1_k2; do
@@ -60,7 +60,7 @@ merlin cca show out/tools/cca/atlas/mxu0_k2 --event 1
 merlin cca compare out/tools/cca/atlas/mxu0_k2 out/tools/cca/atlas/mxu1_k2
 ```
 
-Scalar `LW` and `SW` address VMEM bytes (`spec/public/isa.py`), so a command that writes VMEM changes what later scalar loads read. `memory_writes` in `cca.json` declares the two that do, with footprints written over spec fields and the `sw.py` configuration. `DMA_LOAD_ANY` writes whole 32-byte lines starting at bits 18:3 of its local word address; the length is the low 13 bits of its size register, rounded up to whole lines. `VSTORE` writes 32 lines from bits 18:3 of `rs1` plus 32 words per unit of its signed immediate. The written bytes become unknown, with a write-log entry such as `accelerator wrote memory [0x0, 0x400) (DMA_LOAD_ANY)`. `DMA_STORE_ANY` writes host memory, which the scalar machine cannot address, so it changes nothing the lift reads. The lift does not model the order in which a DMA completes: the bytes become unknown when the command issues.
+Scalar `LW` and `SW` address VMEM bytes (`spec/isa.py`), so a command that writes VMEM changes what later scalar loads read. `memory_writes` in `cca.json` declares the two that do, with footprints written over spec fields and the `sw.py` configuration. `DMA_LOAD_ANY` writes whole 32-byte lines starting at bits 18:3 of its local word address; the length is the low 13 bits of its size register, rounded up to whole lines. `VSTORE` writes 32 lines from bits 18:3 of `rs1` plus 32 words per unit of its signed immediate. The written bytes become unknown, with a write-log entry such as `accelerator wrote memory [0x0, 0x400) (DMA_LOAD_ANY)`. `DMA_STORE_ANY` writes host memory, which the scalar machine cannot address, so it changes nothing the lift reads. The lift does not model the order in which a DMA completes: the bytes become unknown when the command issues.
 
 Programs run from reset: scalar registers start at zero. The debug CSRs (0xC10–0xC11) and the scale CSRs (0x860–0x87F) are storage; the cycle counter and status read as unknown. Of the 155 Atlas programs here (atlas-npu `baremetal/assembly` and atlas-mlir `test/examples`), 145 lift to their halt. The other 10 stop at a branch on data the emulator cannot know. The stop names where that data came from. In 6 programs, a `VSTORE` or `DMA_LOAD_ANY` wrote it. In 2, it is memory the program did not write. One reads the cycle counter. In one, `scalar_isa`, the value's recorded history was cut after 48 writes.
 
