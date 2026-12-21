@@ -4,9 +4,11 @@ The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_
 
 `merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The tile dialect generator derives the FP8/BF16 MXU0 and MXU1 operations. MXU0 rounds every multiply-accumulate. MXU1 reduces 32 terms in a tree and can take a BF16 partial from the preceding tile.
 
+Follow the [generated TorchAO hook](../../../docs/fusion-dispatch-quantization.md#generate-a-torchao-hook-before-capture) to check FP8 encoding, ordered BF16 output and virtual dispatch replay before implementing a compiler.
+
 Use the [synthetic performance checks](experiments/compiler/README.md#synthetic-performance-checks) for selected `merlin_iface` programs, independent goldens, strict Penguin and optional AtlasCore replay. The [single MXU0 product](experiments/compiler/README.md#one-atlas-mxu0-product) covers the original pilot. [SmolVLA](experiments/compiler/README.md#smolvla-evaluation) can be evaluated on the frozen compiler.
 
-`provenance/sources.json` records the source identities and current description hashes. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
+`provenance/sources.json` records the hardware and migration sources. Merlin computes current file hashes when it loads the spec. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
 
 ## Generate and run the two dialect levels
 

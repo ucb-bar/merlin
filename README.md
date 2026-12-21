@@ -59,7 +59,7 @@ Before you remove a worktree, run `merlin setup --teardown`. Add `--dry-run` fir
 
 Two repositories are submodules under `third_party/`, pinned by commit. Neither is cloned by default; initialize the one you need.
 
-- **`third_party/model2MLIR`** ([ucb-bar/model2MLIR](https://github.com/ucb-bar/model2MLIR), branch `refactor/incremental-migration`) is the frontend that captures `m2m.bundle` programs. Merlin never imports it; it reads its bundles. `git submodule update --init third_party/model2MLIR` checks it out. `MERLIN_M2M_DIR` names a different checkout and takes precedence.
+- **`third_party/model2MLIR`** ([ucb-bar/model2MLIR](https://github.com/ucb-bar/model2MLIR), branch `refactor/incremental-migration`) is the frontend that captures `m2m.bundle` programs. Merlin reads existing bundles independently. Capture, test generation and the [generated TorchAO hook](docs/fusion-dispatch-quantization.md#generate-a-torchao-hook-before-capture) use model2MLIR in the frontend environment. `git submodule update --init third_party/model2MLIR` checks it out. `MERLIN_M2M_DIR` names a different checkout and takes precedence.
 - **`third_party/llvm-project`** (upstream LLVM) is the MLIR and clang that native verification (`mlir-opt`, `mlir-translate`, `clang`) and C++ repositories (`MLIR_DIR`) build against. `tools/build-llvm.sh [PREFIX]` fetches it shallowly, builds MLIR and clang for X86 and RISC-V with assertions, and installs to `PREFIX` (default `out/toolchains/llvm`). Set `MERLIN_MLIR_INSTALL=PREFIX` in the root `.env`; `MERLIN_<TOOL>` still selects an individual binary.
 
 ## Inspect a source
@@ -94,11 +94,11 @@ pytest tests/unit
 
 ## Frontend: model2MLIR bundles
 
-model2MLIR captures PyTorch and TorchAO programs (fp32, or static int8 from a
-quantization recipe) and writes `m2m.bundle` bundles: generic-form linalg-on-tensors
-MLIR, every argument tensor, inputs, golden outputs and, for sessions, the bindings
-between programs. `src/merlin/compiler/frontend` consumes them without importing
-model2MLIR or torch:
+model2MLIR captures PyTorch and TorchAO programs, including FP32, static INT8
+and explicitly bound FP8/BF16 tiles. Each `m2m.bundle` contains generic-form
+linalg-on-tensors MLIR, argument tensors, inputs, golden outputs and, for
+sessions, the bindings between programs. `src/merlin/compiler/frontend`
+consumes these bundles without importing model2MLIR or torch.
 
 - `bundle`: admits the manifest, file hashes, argument/result binding and session bindings;
 - `ir`, `quant`, `prepare`: parse the received text as stored, check it against rules
