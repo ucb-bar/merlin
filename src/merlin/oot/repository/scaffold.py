@@ -180,8 +180,20 @@ def create(
         "experiment/README.md": EXPERIMENT,
         "tests/README.md": TESTS,
     }
+    written = []
     if design is not None:
         files["global-opt/quantization/README.md"] = DERIVED_QUANTIZATION
+        if schemes["contracts"]:
+            from merlin.contracts import write_design
+
+            snapshot = write_design(spec, dest / "frontend/spec")
+            written.extend(sorted(snapshot.iterdir()))
+            files["frontend/torchao_quantizer.py"] = TORCHAO.format(digest=spec.sha256)
+            files["global-opt/quantization/README.md"] += (
+                "\nUse [the TorchAO hook](../../frontend/torchao_quantizer.py) before capture. "
+                "Its `profile(mapping, **options)` and `quantizer(mapping, **options)` "
+                "read the pinned [design snapshot](../../frontend/spec/).\n"
+            )
         files["tests/README.md"] += (
             "\nRun the generated machine checks with `python -m pytest tests/machine`. "
             "Set `MACHINE_OPT` to the native machine verifier to cross-check encodings.\n"
@@ -196,7 +208,6 @@ def create(
             f'\n[tool.setuptools.package-data]\n"{target}_mlir.dialect.isa" = ["machine.json"]\n'
         )
     files.update(generated)
-    written = []
     for rel, text in files.items():
         path = dest / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,6 +308,27 @@ Every tunable value is a knob in `knobs.json` (`merlin.oot.knobs`): `name`, `typ
 domain, hands the resolved values to the driver in `{context}`, and requires the driver
 to report them in `compile.json` `knobs`.
 """
+TORCHAO = '''"""Construct the TorchAO quantizer from this prepared numerical spec."""
+
+from pathlib import Path
+
+from merlin.oot.repository.torchao_adapter import build_quantizer, quantization_profile
+
+ROOT = Path(__file__).resolve().parents[1]
+DESIGN_SHA256 = {digest!r}
+
+
+def profile(mapping, **options):
+    """Show the numerical parameters that configure the quantizer."""
+    return quantization_profile(ROOT, mapping, design_sha256=DESIGN_SHA256, **options)
+
+
+def quantizer(mapping, **options):
+    """Build the quantizer for a mapping declared in the spec."""
+    return build_quantizer(ROOT, mapping, design_sha256=DESIGN_SHA256, **options)
+'''
+
+
 DERIVED_QUANTIZATION = """# Quantization
 
 Merlin derives [the admissible numerical contracts](schemes.json) from operand formats,

@@ -8,6 +8,13 @@
       "tree": "74bdd862886c1404cf70a43248bae3935f98436f",
       "role": "architecture reference"
     },
+    "merlin-standalone-atlas": {
+      "repository": "https://github.com/ucb-bar/merlin.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "6c076ccb928c21893f0dab087b4459aa4cbb7ad6",
+      "tree": "ae4c3bc0a1080f2091036de5119b68a33e91270a",
+      "role": "Standalone Atlas spec, authored FP8 rule and generated OOT TorchAO frontend hook"
+    },
     "merlin-full-model": {
       "repository": "https://github.com/ucb-bar/merlin.git",
       "branch": "mlsys27/full-model-optimization",
@@ -140,6 +147,13 @@
       "commit": "3bd69c86937a92edda136752c48e8c671533c174",
       "tree": "ef61a93af7c29109555e17ede7b2ab4b624b3fae",
       "role": "Local mixed host/device compiler, contract-checked tile ABI, functional simulator runner and independent whole-model checks"
+    },
+    "atlas-calibrated-quantizer": {
+      "repository": "https://github.com/ucb-bar/atlas-mlir.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "3bd22ee4980fc2b6a160cbd613c3c6d9b922d9ac",
+      "tree": "778f396e568b99d0f35b22a3a8144a26e72279b0",
+      "role": "Optional trusted MXU1 frontend provider in python/atlas_mlir_native/mxu1_capture.py"
     },
     "atlas-upstream-quantizer": {
       "repository": "https://github.com/ucb-ee290c/atlas-torchao.git",
