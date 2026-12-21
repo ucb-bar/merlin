@@ -205,7 +205,8 @@ def numerical_spec(dim, projection):
         "product": "truncate to three fraction bits, flush below 2^-16 and saturate at magnitude 448",
         "lane_precision_by_mesh": {str(mesh): [list(lane) for lane in lane_precision(mesh)]
                                    for mesh in (4, 8, 16, 32)},
-        "reduction": "round both inputs to lane precision (nearest even), then add exactly",
+        "reduction": "round the incoming sum and the product to lane precision (nearest even), add them, and "
+                     "round the sum to lane precision (nearest even)",
         "tile_accumulation": "scale tile sum, round to BF16, accumulate tiles in BF16",
         "fp4_rounding": "Round BF16 to E3M1 ties-to-even, then pack to saturating E2M1",
         "fp6_lut_assignment": "BF16 normalized input to E3M2, nearest entry in the row-group codebook, "
