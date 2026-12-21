@@ -46,11 +46,9 @@ def tile_shape(lhs, rhs, seed=None):
     return lhs.new_empty((lhs.shape[0], rhs.shape[0]), dtype=torch.bfloat16)
 
 
-def _tile_reference(lhs, rhs, seed=None):
+def _tile_reference(lhs, rhs):
     import torch
 
-    if seed is not None:
-        raise ValueError("ordered FP8 requires a zero initial accumulator")
     product = ordered_fp8(lhs.view(torch.uint8).numpy(), rhs.view(torch.uint8).numpy().T)
     return torch.from_numpy(product).to(torch.bfloat16)
 
@@ -60,18 +58,17 @@ def capture_shared_rhs(design, mapping, directory, seed):
     import numpy as np
     import torch
     from m2m.api import convert
-    from m2m.contract_tile import register_implementation, tile
+    from m2m.contract_tile import tile
 
-    from merlin.compiler.interface.tiles import reference_recipe
+    from merlin.compiler.quantization.torchao import FloatingTileQuantization
 
     contract = ordered_matrix_recipe(design, mapping)
     if not contract or not design.software["mappings"][mapping]["transpose_weights"]:
         raise ValueError("shared RHS capture requires ordered FP8 with physical W[N,K]")
     m, n, k = contract["tile_mnk"]
     lhs, rhs = ordered_inputs((2 * m, k, n), contract, seed)
-    recipe = reference_recipe(design, mapping)
-    identity = design.name, mapping, design.sha256, recipe["contract_sha256"]
-    register_implementation(*identity, _tile_reference, fake=tile_shape)
+    adapter = FloatingTileQuantization(design, mapping)
+    identity = adapter.identity
 
     class SharedRHS(torch.nn.Module):
         def forward(self, left, right, weight):
@@ -82,7 +79,11 @@ def capture_shared_rhs(design, mapping, directory, seed):
     export = torch.export.export(SharedRHS().eval(), inputs)
     converted = convert(export, inputs)
     converted.module.verify()
-    write_capture(directory, "shared_rhs", converted, export.module()(*inputs), recipe=recipe)
+    expected = tuple(_tile_reference(x, inputs[2]) for x in inputs[:2])
+    for actual, golden in zip(export.module()(*inputs), expected, strict=True):
+        if not torch.equal(actual.view(torch.uint16), golden.view(torch.uint16)):
+            raise ValueError("shared-weight tile differs from the independent BF16 reference")
+    write_capture(directory, "shared_rhs", converted, expected, recipe=adapter.recipe)
 
 
 def write_capture(directory, name, converted, outputs, *, recipe=None):
@@ -285,30 +286,15 @@ def _model(recipe, *, raw=False, stages=()):
     """Capture the ordered product with raw application inputs or the TorchAO tile adapter."""
     import torch
 
+    from merlin.compiler.quantization.torchao import ordered_product, pack_finite_fp8
+
     column = column_stage(stages)
     workload = "_".join(stages)
     native = recipe is not None and recipe.get("application_dtype") == "bf16"
 
     class OrderedProduct(torch.nn.Module):
-        def quantize(self, value):
-            from torchao.float8.float8_utils import to_fp8_saturated
-
-            finite = value.clamp(-recipe["max_magnitude"], recipe["max_magnitude"])
-            # The halfway value rounds to the even, smallest normal E4M3 significand.
-            normal_or_zero = torch.where(finite.abs() < recipe["flush_below"], finite * 0., finite)
-            return to_fp8_saturated(normal_or_zero, torch.float8_e4m3fn)
-
-        def product(self, a, b):
-            x, w = a.float(), b.float()
-            acc = torch.zeros((x.shape[0], w.shape[0]), dtype=torch.bfloat16)
-            for i in range(x.shape[1]):
-                # A pair of four-significand-bit E4M3 operands has an exact BF16 product.
-                product = x[:, i:i+1] * w[:, i:i+1].transpose(0, 1)
-                acc = (acc.float() + product).to(torch.bfloat16)
-            return acc
-
         def logical_product(self, lhs, rhs):
-            acc = self.product(lhs, rhs.transpose(0, 1))
+            acc = ordered_product(lhs, rhs.transpose(0, 1))
             return acc if native else acc.float()
 
         def forward(self, lhs, rhs=None, bias=None, *extra):
@@ -322,7 +308,7 @@ def _model(recipe, *, raw=False, stages=()):
                 if recipe is None:
                     value, bias = lhs, rhs
                 else:
-                    value = self.product(lhs, rhs.T)
+                    value = ordered_product(lhs, rhs.T)
                 if workload == "fanout":
                     if native:
                         return value, value.relu()
@@ -337,8 +323,8 @@ def _model(recipe, *, raw=False, stages=()):
                     if recipe is None:
                         value = value + 0.  # Torch preserves -0 on arbitrary BF16 inputs.
                 return value if native else value.float()
-            a, b = self.quantize(lhs), self.quantize(rhs)
-            return a, b, self.product(a, b if recipe["transpose_weights"] else b.T)
+            a, b = pack_finite_fp8(lhs, recipe), pack_finite_fp8(rhs, recipe)
+            return a, b, ordered_product(a, b if recipe["transpose_weights"] else b.T)
 
     return OrderedProduct()
 
