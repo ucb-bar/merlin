@@ -477,9 +477,14 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
                            found=[execution._reused(key) if key else None for key in keys], costs=costs[key],
                            shares=[(p.text, i) for i, p in enumerate(programs)], tools=selected))  # fmt: skip
 
+    # A share is a program text and its index; versions that share one compile the same drawn program.
+    drawn_as = {share: (program, lane.manifest.target)
+                for lane in lanes for share, program in zip(lane.shares, lane.programs, strict=True)}
+
     def materials(share: tuple[str, int]) -> tuple[list, list, None]:  # seeded inputs and the reference's outputs
         text, index = share
-        inputs = execution.inputs_for(execution.signature(text), seed, index)
+        program, target = drawn_as[share]
+        inputs = execution.program_inputs(program, execution.signature(text), target, None, seed, index)
         return inputs, reference.evaluate(reference.parse(text), inputs), None
 
     grading = Grading(versions, [lane.report for lane in lanes], out=str(out))
