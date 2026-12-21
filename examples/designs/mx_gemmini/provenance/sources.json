@@ -5,7 +5,7 @@
     "branch": "mx-bugfix",
     "revision": "87f80e7a8d26fe562ab2b9c255bf6cf8ca0766e0",
     "config": "MxGemminiRocketConfig",
-    "note": "ucb-bar/gemmini master 27e74cd9 plus four commits: mxgen bumped to 0fe52bc6, and each store reads the output format and scale-output state of its own program point (MxStoreCtx.scala). Not on ucb-bar/gemmini yet; when it lands there, use the commit that contains it. MxGemminiRocketConfig (chipyard/GemminiConfigs.scala) is ConfigsMx.scala's mxDefault: the DIM-16 mesh with the codebook LUT and two vector units. spec/ and cca.json still describe the previous revision, 573c801c with MxGen 646707ec.",
+    "note": "ucb-bar/gemmini master 27e74cd9 plus four commits: mxgen bumped to 0fe52bc6, and each store reads the output format and scale-output state of its own program point (MxStoreCtx.scala). Not on ucb-bar/gemmini yet; when it lands there, use the commit that contains it. MxGemminiRocketConfig (chipyard/GemminiConfigs.scala) is ConfigsMx.scala's mxDefault: the DIM-16 mesh with the codebook LUT and two vector units. The instruction view (spec/isa.py, spec/isa_encoding.py) describes this revision. The rest of spec/ and cca.json still describe the previous one, 573c801c with MxGen 646707ec.",
     "paths": [
       "src/main/scala/gemmini/GemminiISA.scala",
       "src/main/scala/gemmini/ConfigsMx.scala",

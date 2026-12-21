@@ -39,19 +39,22 @@ class OperandField:
     width: int
     unit: str | None = None
     maximum: int | None = None
+    minimum: int | None = None
+    step: int = 1
 
     @classmethod
-    def bits(cls, name, high, low=None, *, unit=None, maximum=None):
+    def bits(cls, name, high, low=None, *, unit=None, maximum=None, minimum=None):
         """Inclusive (high, low) bits. A single bit omits low."""
         low = high if low is None else low
-        return cls(name, low, high - low + 1, unit, maximum)
+        return cls(name, low, high - low + 1, unit, maximum, minimum)
 
     def renamed(self, name):
         return replace(self, name=name)
 
     def record(self):
-        extra = {key: value for key, value in (("unit", self.unit), ("maximum", self.maximum)) if value is not None}
-        return {"name": self.name, "offset": self.offset, "width": self.width, "step": 1, **extra}
+        extra = {key: value for key, value in (("unit", self.unit), ("minimum", self.minimum),
+                                               ("maximum", self.maximum)) if value is not None}
+        return {"name": self.name, "offset": self.offset, "width": self.width, "step": self.step, **extra}
 
 
 bits = OperandField.bits
@@ -68,6 +71,13 @@ def packed(*names, width=None, offset=0, **widths):
 
 def prefixed(prefix, layout):
     return tuple(field.renamed(f"{prefix}_{field.name}") for field in layout)
+
+
+def limit(layout, *names, **bound):
+    """The layout with a minimum, a maximum or a step on the named fields."""
+    if missing := set(names) - {field.name for field in layout}:
+        raise ValueError(f"no field named {sorted(missing)}")
+    return tuple(replace(field, **bound) if field.name in names else field for field in layout)
 
 
 def whole(name):
@@ -144,6 +154,8 @@ def words(*names):
 
 # Activation selectors: the selected build has no nonlinear activations, so each must be 0.
 NO_ACTIVATION = 0
+# Scale rows and their addresses are counted in eight-byte words.
+SCALE_WORD_BYTES = 8
 
 config_type = bits("config_type", 1, 0)
 loop_bounds = halfwords("i", "j", "k")
@@ -153,7 +165,7 @@ loop_halves = (bits("b_half", 17, 16), bits("a_half", 19, 18))
 class MxGemminiEncoding:
     none = SourceRegisters()
 
-    def __init__(self, row_bits, dim, scratchpad_rows, opcode=ROCC_OPCODE):
+    def __init__(self, row_bits, dim, scratchpad_rows, codebook_tables, opcode=ROCC_OPCODE):
         if row_bits not in (14, 15) or opcode not in (0x7B, 0x5B):
             raise ValueError("unsupported MX row-address width or RoCC opcode")
         self.rocc = InstructionForm(opcode, bits("funct", 31, 25), (
@@ -163,6 +175,8 @@ class MxGemminiEncoding:
         ))
         self.tiles = self.Tiles(row_bits, dim)
         self.vector = self.Vector(row_bits)
+        self.matrix_loop = self.MatrixLoop(scratchpad_rows)
+        self.scale_memory = self.ScaleMemory(codebook_tables)
         # rs1 is A's first row. rs2 is B's exclusive end row: the loop derives B's start from it.
         self.scratchpad_bounds = SourceRegisters(
             (OperandField("a_start", 0, XLEN, maximum=scratchpad_rows - 1),),
@@ -176,19 +190,22 @@ class MxGemminiEncoding:
     class Config:
         """CONFIG forms, selected by the low two bits of rs1."""
         execute = SourceRegisters.selected(config_type, 0,
-            rs1=(bits("ws", 2), bits("activation", 4, 3, maximum=NO_ACTIVATION), bits("lut", 5), bits("alt_format", 6),
-                 bits("strides_only", 7), bits("transpose_a", 8), bits("transpose_b", 9),
+            # Weight-stationary only, with an A stride of one and a six-bit shift.
+            rs1=(bits("ws", 2, minimum=1), bits("activation", 4, 3, maximum=NO_ACTIVATION), bits("lut", 5),
+                 bits("alt_format", 6), bits("strides_only", 7), bits("transpose_a", 8), bits("transpose_b", 9),
                  *packed("a_format", "b_format", "out_format", width=FORMAT_SELECTOR_BITS, offset=10),
-                 bits("a_stride", 30, 16), bits("weight_alt_xor", 31), bits("scale", 63, 32)),
-            rs2=packed(shift=32, relu6_shift=16, c_stride=16))
+                 bits("a_stride", 30, 16, minimum=1, maximum=1), bits("weight_alt_xor", 31), bits("scale", 63, 32)),
+            rs2=(bits("shift", 31, 0, maximum=63), *packed(relu6_shift=16, c_stride=16, offset=32)))
         load = SourceRegisters.selected(config_type, 1,
             # The load controller keeps five bits of pixel_repeats and fourteen of block_stride.
-            rs1=(bits("shrunk", 2), bits("stream", 4, 3), bits("pixel_repeats", 12, 8), bits("block_stride", 29, 16),
+            rs1=(bits("shrunk", 2), bits("stream", 4, 3, maximum=2), bits("pixel_repeats", 12, 8),
+                 bits("block_stride", 29, 16),
                  bits("scale", 63, 32)),
             rs2=(bits("byte_stride", 63, 0),))
         store = SourceRegisters.selected(config_type, 2,
-            rs1=(bits("activation", 3, 2, maximum=NO_ACTIVATION),
-                 *packed("pool_stride", "pool_size", "up_pad", "left_pad", width=2, offset=4),
+            # No max-pool is built, so there is no pool stride.
+            rs1=(bits("activation", 3, 2, maximum=NO_ACTIVATION), bits("pool_stride", 5, 4, maximum=0),
+                 *packed("pool_size", "up_pad", "left_pad", width=2, offset=6),
                  *packed("pool_out_dim", "pool_rows", "pool_cols", "out_rows", "out_cols", width=8, offset=24)),
             rs2=words("byte_stride", "scale"))
         normalization = SourceRegisters.selected(config_type, 3,
@@ -227,23 +244,32 @@ class MxGemminiEncoding:
             self.move_out = SourceRegisters(host, source)
             self.compute = SourceRegisters(prefixed("a", mesh), prefixed("b", mesh))
             self.preload = SourceRegisters(prefixed("preload", preloaded), prefixed("destination", destination))
-            # Bit 63 of rs2 marks a BF16 store.
-            self.store_scratchpad = SourceRegisters((*prefixed("destination", address), bits("stride", 63, 32)),
+            # Bit 63 of rs2 marks a BF16 store. The destination is a scratchpad row, never the accumulator.
+            local = limit(prefixed("destination", address), "destination_is_accumulator", maximum=0)
+            self.store_scratchpad = SourceRegisters((*local, bits("stride", 63, 32)),
                                                     (*source, bits("source_bf16", 63)))
 
     class MatrixLoop:
-        launch = SourceRegisters(
-            (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=NO_ACTIVATION), *loop_halves),
-            (*flags("transpose_a", "transpose_b", "resadd"), bits("skip_stages", 7, 3), bits("inc_acc_address", 8),
-             bits("spad_only", 9), bits("reuse_tiled", 10), bits("lut_per_k_block", 12), bits("c_spad_row", 63, 32)))
-        bounds = SourceRegisters(prefixed("pad", loop_bounds), loop_bounds)
+        def __init__(self, scratchpad_rows):
+            # The half selects stop at 2, and a scratchpad result names a scratchpad row.
+            self.launch = SourceRegisters(
+                (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=NO_ACTIVATION),
+                 *limit(loop_halves, "a_half", "b_half", maximum=2)),
+                (*flags("transpose_a", "transpose_b", "resadd"), bits("skip_stages", 7, 3),
+                 bits("inc_acc_address", 8), bits("spad_only", 9), bits("reuse_tiled", 10),
+                 bits("lut_per_k_block", 12), bits("c_spad_row", 63, 32, maximum=scratchpad_rows - 1)))
+            self.bounds = SourceRegisters(prefixed("pad", loop_bounds), loop_bounds)
 
     class ConvolutionLoop:
+        # The selected build forces weight rotation, the transposes, pooling and input dilation off.
         launch = SourceRegisters(
-            (*flags("no_bias", "rotate_weights", "transpose_output", "transpose_weights_1203",
-                    "transpose_weights_0132", "transpose_input", "depthwise"),
+            (*limit(flags("no_bias", "rotate_weights", "transpose_output", "transpose_weights_1203",
+                          "transpose_weights_0132", "transpose_input", "depthwise"),
+                    "rotate_weights", "transpose_output", "transpose_weights_1203", "transpose_weights_0132",
+                    "transpose_input", maximum=0),
              bits("pixels_per_row", 15, 8), *loop_halves),
-            (*flags("no_pool", "downsample", "input_dilated"), bits("activation", 4, 3, maximum=NO_ACTIVATION)))
+            (bits("no_pool", 0, minimum=1), bits("downsample", 1), bits("input_dilated", 2, maximum=0),
+             bits("activation", 4, 3, maximum=NO_ACTIVATION)))
         tensor_shape = SourceRegisters(
             halfwords("batch", "input_rows", "input_channels", "output_channels"),
             packed(output_rows=16, pool_output_rows=16, output_columns=16, stride=8, padding=8))
@@ -264,16 +290,26 @@ class MxGemminiEncoding:
                                    bits("counter", 6, 4), bits("event", 17, 12), bits("external", 31)))
 
     class ScaleMemory:
-        configure = SourceRegisters(
-            packed(dram=33, i=9, j=9, k=9, act_half=1, weight_half=1, counter_reset=1, resident=1),
-            packed(lut_log2_rows=16, wait=1, managed=1, act_in_place=1))
-        load_scales = SourceRegisters(
-            packed(dram=40, pitch=24),
-            packed(row_bytes=32, select=1, destination=13, rows=8, gated=1))
         read_bf16 = SourceRegisters(whole("dram"), words("bf16_offset", "bf16_count"))
-        load_lut = SourceRegisters(whole("dram"), packed(books=32, bank=2, entry_bits=6))
         format = SourceRegisters(packed("a", "b", "output", width=3),
                                  packed("a_base", "b_base", "output_base", width=8))
+
+        def __init__(self, codebook_tables):
+            # Bits 19 to 24 of rs2 are the layouts a LOOP_WS selects in the configuration it issues.
+            self.configure = SourceRegisters(
+                packed(dram=33, i=9, j=9, k=9, act_half=1, weight_half=1, counter_reset=1, resident=1),
+                packed(lut_log2_rows=16, wait=1, managed=1, act_in_place=1, shared_accumulator=1,
+                       act_codebooks_in_half=1, weight_codebooks_in_half=1, weight_codebooks_per_k_block=1,
+                       weight_mixed_k=1, act_mixed_k=1))
+            self.load_scales = SourceRegisters(
+                limit(packed(dram=40, pitch=24), "dram", "pitch", step=SCALE_WORD_BYTES),
+                limit(packed(row_bytes=32, select=1, destination=13, rows=8, gated=1),
+                      "row_bytes", "destination", step=SCALE_WORD_BYTES))
+            # Bank 0 holds weight codebooks, 1 activation input and 2 activation output. Entries are six bits.
+            self.load_lut = SourceRegisters(whole("dram"), (
+                OperandField("books", 0, 32, maximum=codebook_tables), OperandField("bank", 32, 2, maximum=2),
+                OperandField("entry_bits", 34, 6, maximum=6, minimum=6),
+                *packed("half_mode", "half", "gated", width=1, offset=40)))
 
     class MixedPrecisionLoop:
         select_b = SourceRegisters(whole("b"), packed(stride=62, alt=1, direct_fp6=1))
@@ -283,8 +319,10 @@ class MxGemminiEncoding:
         def __init__(self, row_bits):
             self.execute = SourceRegisters(
                 packed(src1=row_bits, src2=row_bits, dst=row_bits, rows=VECTOR_ROWS_BITS),
-                (OperandField("op", 0, VPU_SELECTOR_BITS), bits("broadcast", 4),
+                (OperandField("op", 0, VPU_SELECTOR_BITS, maximum=len(VPU_OPS) - 1), bits("broadcast", 4),
                  OperandField("row_length", 5, VECTOR_ROW_LENGTH_BITS), OperandField("immediate", 16, BF16_BITS)))
             self.requantize = SourceRegisters(
                 packed(src=row_bits, dst=row_bits, tiled=1, resident=1, scale_dram=min(33, 62 - 2 * row_bits)),
-                packed(m=16, n=16, fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=5))
+                # M counts in eights and N in scale blocks of 32.
+                limit(limit(packed(m=16, n=16, fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=5), "m", step=8),
+                      "n", step=32))

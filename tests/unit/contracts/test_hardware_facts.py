@@ -139,7 +139,7 @@ def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disa
                                   _factset(_scales(), _command([v for v in range(128) if v != 28])))
     assert list(facts.not_decoded) == ["MX_READ_SMEM"]
     assert "never accepts" in facts.not_decoded["MX_READ_SMEM"]
-    assert "the design marks it disabled: The selected RTL decodes no funct 28" in facts.not_decoded["MX_READ_SMEM"]
+    assert "the design marks it disabled: The pinned RTL neither names nor decodes funct 28" in facts.not_decoded["MX_READ_SMEM"]
 
 
 def test_storage_resources_use_the_named_identity_even_with_equal_capacity():
