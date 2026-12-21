@@ -81,15 +81,17 @@ def test_generated_quantizer_pins_design_and_admission(tmp_path):
 @pytest.mark.parametrize("mapping", ["mxu0_matmul", "mxu1_matmul"])
 def test_generated_rule_through_virtual_interface(tmp_path, mapping):
     pytest.importorskip("m2m.quantize.authored")
+    oot = _frontend(tmp_path, "atlas")
     if mapping == "mxu1_matmul":
         pytest.importorskip("atlas_mlir_native.mxu1_capture")
         if not os.environ.get("ATLAS_TORCHAO_ROOT"):
             pytest.skip("set ATLAS_TORCHAO_ROOT for the calibrated frontend")
-    oot = _frontend(tmp_path, "atlas")
+        with pytest.raises(ValueError, match="calibration operand pair"):
+            run_path(str(oot / "frontend/torchao_quantizer.py"))["quantizer"](mapping)
     # model2MLIR binds a contract to one eager implementation per process.
     # The experiment's independent raw-tile oracle runs in a separate process.
     script = Path(__file__).with_name("check_torchao.py")
-    subprocess.run([sys.executable, str(script), str(oot), mapping, str(tmp_path / "bundle")], check=True)
+    subprocess.run([sys.executable, str(script), str(oot), mapping, str(tmp_path / "capture")], check=True)
 
 
 def test_generated_gemmini_rule_uses_pt2e(tmp_path):

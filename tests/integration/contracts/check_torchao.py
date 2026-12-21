@@ -35,12 +35,12 @@ def check(oot, mapping, directory):
         quantizer = hook["quantizer"](mapping)
     else:
         # The first K panel rounds 256 + 1 to 256 before the final +/-256.
-        # Restoration must apply both calibration scales exactly once.
+        # Scale the operands inversely so an identity-scale cast would saturate.
         m, n, k = design.software["mappings"][mapping]["tile"]
         a, b = torch.zeros(m, k + 1), torch.zeros(k + 1, n)
         a[:, 0], a[:, 1], a[:, -1] = 16, 1, 16
         b[0], b[1], b[-1], b[-1, 1::2] = 16, 1, -16, 16
-        args = a, b
+        args = a * 64, b / 64
         expected = torch.zeros(m, n, dtype=torch.bfloat16)
         expected[:, 1::2] = 512
         schemes = schemes_for(oot, design)
