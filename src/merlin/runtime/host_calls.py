@@ -27,10 +27,6 @@ def _reserve_globals(text):
                 line = line.replace(' <{invariant = false, nontemporal = false}>', '')
             if '"memref.store"' in line:
                 line = line.replace(' <{nontemporal = false}>', '')
-            if '"arith.trunci"' in line:
-                # This xDSL revision has no truncation overflow properties.
-                # Only remove LLVM's default, which attaches no promise.
-                line = line.replace(' <{overflowFlags = #arith.overflow<none>}>', '')
             other.append(line)
             continue
         op = parse_operation(context, line)
