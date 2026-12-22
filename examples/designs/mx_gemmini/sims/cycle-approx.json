@@ -7,7 +7,7 @@
     {
       "name": "spike-mx-timed",
       "driver": "spike",
-      "about": "The same Spike and libgemmini.so as spike-mx with GEMMINI_MODE=both: every Gemmini command, fence and host store is priced by the model (mesh, scratchpad/accumulator ports, L2 and DRAM), and the model's summary is the profile. Not compared with the Verilator simulation at this pin; at the previous one (gemmini 573c801c, libgemmini 2096107) it reported 4423 cycles on matmul_tiled_fp8_64x64 where that pin's simulation measured 4376.",
+      "about": "The same Spike and libgemmini.so as spike-mx with GEMMINI_MODE=both: every Gemmini command, fence and host store is priced by the model (mesh, scratchpad/accumulator ports, L2 and DRAM), and the model's summary is the profile. It is not cycle-exact: on 64x64x64 matmuls lowered by the design it reports 2743 (FP8), 1082 (FP4) and 1089 (FP6 codebook) cycles where verilator-mx measures 2212, 1573 and 1630.",
       "sources": [
         {
           "name": "chipyard",
