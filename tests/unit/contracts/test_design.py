@@ -244,9 +244,9 @@ def test_mx_tile_payloads_encode_the_selected_rtl_fields():
 
     bounds = modes["LOOP_WS_CONFIG_SPAD_AB"]
     assert encode_payload(bounds, "loop_ws_config_spad_ab",
-                          {"rs1": {"a_start": 16383}, "rs2": {"b_end": 16384}}) == {"rs1": 16383, "rs2": 16384}
-    with raises(ValueError, contains="b_end"):
-        encode_payload(bounds, "loop_ws_config_spad_ab", {"rs1": {"a_start": 0}, "rs2": {"b_end": 16385}})
+                          {"rs1": {"a": 16383}, "rs2": {"b": 16384}}) == {"rs1": 16383, "rs2": 16384}
+    with raises(ValueError, contains="b: value"):
+        encode_payload(bounds, "loop_ws_config_spad_ab", {"rs1": {"a": 0}, "rs2": {"b": 16385}})
 
     move = modes["MVIN"]
     # The configured zero-stride stream can repeat one host row across a 32-row tile.

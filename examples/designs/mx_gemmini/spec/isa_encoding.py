@@ -165,8 +165,8 @@ class MxGemminiEncoding:
         self.vector = self.Vector(row_bits)
         # rs1 is A's first row. rs2 is B's exclusive end row: the loop derives B's start from it.
         self.scratchpad_bounds = SourceRegisters(
-            (OperandField("a_start", 0, XLEN, maximum=scratchpad_rows - 1),),
-            (OperandField("b_end", 0, XLEN, maximum=scratchpad_rows),))
+            (OperandField("a", 0, XLEN, maximum=scratchpad_rows - 1),),
+            (OperandField("b", 0, XLEN, maximum=scratchpad_rows),))
 
     @staticmethod
     def host_pair(rs1, rs2):
