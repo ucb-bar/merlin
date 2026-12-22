@@ -142,6 +142,9 @@ def words(*names):
     return packed(*names, width=32)
 
 
+# Activation selectors: the selected build has no nonlinear activations, so each must be 0.
+NO_ACTIVATION = 0
+
 config_type = bits("config_type", 1, 0)
 loop_bounds = halfwords("i", "j", "k")
 loop_halves = (bits("b_half", 17, 16), bits("a_half", 19, 18))
@@ -150,7 +153,7 @@ loop_halves = (bits("b_half", 17, 16), bits("a_half", 19, 18))
 class MxGemminiEncoding:
     none = SourceRegisters()
 
-    def __init__(self, row_bits, opcode=ROCC_OPCODE):
+    def __init__(self, row_bits, scratchpad_rows, opcode=ROCC_OPCODE):
         if row_bits not in (14, 15) or opcode not in (0x7B, 0x5B):
             raise ValueError("unsupported MX row-address width or RoCC opcode")
         self.rocc = InstructionForm(opcode, bits("funct", 31, 25), (
@@ -160,6 +163,10 @@ class MxGemminiEncoding:
         ))
         self.tiles = self.Tiles(row_bits)
         self.vector = self.Vector(row_bits)
+        # rs1 is A's first row. rs2 is B's exclusive end row: the loop derives B's start from it.
+        self.scratchpad_bounds = SourceRegisters(
+            (OperandField("a", 0, XLEN, maximum=scratchpad_rows - 1),),
+            (OperandField("b", 0, XLEN, maximum=scratchpad_rows),))
 
     @staticmethod
     def host_pair(rs1, rs2):
@@ -169,17 +176,19 @@ class MxGemminiEncoding:
     class Config:
         """CONFIG forms, selected by the low two bits of rs1."""
         execute = SourceRegisters.selected(config_type, 0,
-            rs1=(bits("ws", 2), bits("activation", 4, 3), bits("lut", 5), bits("alt_format", 6),
+            rs1=(bits("ws", 2), bits("activation", 4, 3, maximum=NO_ACTIVATION), bits("lut", 5), bits("alt_format", 6),
                  bits("strides_only", 7), bits("transpose_a", 8), bits("transpose_b", 9),
                  *packed("a_format", "b_format", "out_format", width=FORMAT_SELECTOR_BITS, offset=10),
                  bits("a_stride", 30, 16), bits("weight_alt_xor", 31), bits("scale", 63, 32)),
             rs2=packed(shift=32, relu6_shift=16, c_stride=16))
         load = SourceRegisters.selected(config_type, 1,
-            rs1=(bits("shrunk", 2), bits("stream", 4, 3), bits("pixel_repeats", 15, 8), bits("block_stride", 31, 16),
+            # The load controller keeps five bits of pixel_repeats and fourteen of block_stride.
+            rs1=(bits("shrunk", 2), bits("stream", 4, 3), bits("pixel_repeats", 12, 8), bits("block_stride", 29, 16),
                  bits("scale", 63, 32)),
             rs2=(bits("byte_stride", 63, 0),))
         store = SourceRegisters.selected(config_type, 2,
-            rs1=(*packed("activation", "pool_stride", "pool_size", "up_pad", "left_pad", width=2, offset=2),
+            rs1=(bits("activation", 3, 2, maximum=NO_ACTIVATION),
+                 *packed("pool_stride", "pool_size", "up_pad", "left_pad", width=2, offset=4),
                  *packed("pool_out_dim", "pool_rows", "pool_cols", "out_rows", "out_cols", width=8, offset=24)),
             rs2=words("byte_stride", "scale"))
         normalization = SourceRegisters.selected(config_type, 3,
@@ -194,22 +203,31 @@ class MxGemminiEncoding:
             address = (OperandField("row", 0, row_bits), OperandField("garbage", row_bits, 1),
                        bits("norm_command", 28, 26), bits("read_full", 29), bits("accumulate", 30),
                        bits("is_accumulator", 31))
-            # Moves carry seven column and six row bits; the mesh takes five of each.
+
+            # Use the field widths here. Legal transfer extents depend on the configured stream;
+            # for example, a zero-stride load reads one row and repeats it in local memory.
             move = (*address, bits("columns", 38, 32), bits("rows", 53, 48))
             mesh = (*address, bits("columns", 36, 32), bits("rows", 52, 48))
             # A store names its MX output chunk and whether the tile is reused.
             source = (*prefixed("source", move), bits("mx_chunk_id", 56, 54), bits("reuse_tiled", 57))
+            # The block-scale lookup reads the tile position from a preload: a flat program that leaves
+            # these zero uses tile (0, 0, 0)'s scales for every tile.
+            tile_k, tile_j, tile_i = bits("tile_k", 63, 55), bits("tile_j", 47, 39), bits("tile_i", 63, 55)
+            preloaded = (*mesh, tile_k)
+            destination = (*mesh[:-1], tile_j, mesh[-1], tile_i)
 
             host = whole("host_address")
             self.move_in = SourceRegisters(host, prefixed("destination", move))
             self.move_out = SourceRegisters(host, source)
             self.compute = SourceRegisters(prefixed("a", mesh), prefixed("b", mesh))
-            self.preload = SourceRegisters(prefixed("preload", mesh), prefixed("destination", mesh))
-            self.store_scratchpad = SourceRegisters((*prefixed("destination", address), bits("stride", 63, 32)), source)
+            self.preload = SourceRegisters(prefixed("preload", preloaded), prefixed("destination", destination))
+            # Bit 63 of rs2 marks a BF16 store.
+            self.store_scratchpad = SourceRegisters((*prefixed("destination", address), bits("stride", 63, 32)),
+                                                    (*source, bits("source_bf16", 63)))
 
     class MatrixLoop:
         launch = SourceRegisters(
-            (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8), *loop_halves),
+            (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=NO_ACTIVATION), *loop_halves),
             (*flags("transpose_a", "transpose_b", "resadd"), bits("skip_stages", 7, 3), bits("inc_acc_address", 8),
              bits("spad_only", 9), bits("reuse_tiled", 10), bits("lut_per_k_block", 12), bits("c_spad_row", 63, 32)))
         bounds = SourceRegisters(prefixed("pad", loop_bounds), loop_bounds)
@@ -219,7 +237,7 @@ class MxGemminiEncoding:
             (*flags("no_bias", "rotate_weights", "transpose_output", "transpose_weights_1203",
                     "transpose_weights_0132", "transpose_input", "depthwise"),
              bits("pixels_per_row", 15, 8), *loop_halves),
-            (*flags("no_pool", "downsample", "input_dilated"), bits("activation", 4, 3)))
+            (*flags("no_pool", "downsample", "input_dilated"), bits("activation", 4, 3, maximum=NO_ACTIVATION)))
         tensor_shape = SourceRegisters(
             halfwords("batch", "input_rows", "input_channels", "output_channels"),
             packed(output_rows=16, pool_output_rows=16, output_columns=16, stride=8, padding=8))

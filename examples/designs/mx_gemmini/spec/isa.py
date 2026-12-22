@@ -98,14 +98,17 @@ class MxGemminiISA(InstructionCatalog):
 
     def __init__(self, cfg):
         super().__init__()
-        encoding = MxGemminiEncoding(cfg.row_bits)
+        encoding = MxGemminiEncoding(cfg.row_bits, cfg.scratchpad_rows)
         self.command = self.family(encoding.rocc)
         self.config_and_tiles(encoding.Config, encoding.tiles)
         self.command("FLUSH", "Flush translation state.", funct=7, operands=encoding.Control.flush)
         self.matrix_loop(encoding.MatrixLoop)
         self.convolution_loop(encoding.ConvolutionLoop)
-        self.command("CLKGATE_EN", "Select clock gating.", funct=22, operands=encoding.Control.clock_gate)
-        self.scratchpad_commands(encoding.tiles)
+        self.command("CLKGATE_EN", "Select clock gating.", funct=22, operands=encoding.Control.clock_gate,
+                     availability="disabled",
+                     requirement="The selected RTL has no clock gate (clock_gate is false): the command changes "
+                                 "nothing.")
+        self.scratchpad_commands(encoding)
 
         # Keep the upstream first-match order across the MX extensions.
         self.scale_memory(encoding.ScaleMemory)
@@ -114,8 +117,9 @@ class MxGemminiISA(InstructionCatalog):
         self.vector_commands(encoding.vector)
         self.compiler_policy(HARDWARE_LOOP, *(i.name for i in self.instructions if i.name.startswith("LOOP_")))
 
-    def register_pair(self, mnemonic, funct, rs1, rs2, effect):
-        self.command(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2))
+    def register_pair(self, mnemonic, funct, rs1, rs2, effect, *, requirement=None):
+        self.command(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2),
+                     requirement=requirement)
 
     def config_and_tiles(self, config, tiles):
         command = self.command
@@ -124,7 +128,9 @@ class MxGemminiISA(InstructionCatalog):
             Form("execute", "Configure the mesh dataflow, operand formats and strides.", config.execute),
             Form("load", "Configure one load stream.", config.load),
             Form("store", "Configure output layout, pooling and scale.", config.store),
-            Form("norm", "Configure normalization statistics.", config.normalization),
+            Form("norm", "Configure normalization statistics.", config.normalization, availability="disabled",
+                 requirement="The selected RTL has no normalizer (has_normalizations is false): the store "
+                             "controller runs this payload as a host store."),
             funct=0,
         )
         for mnemonic, funct in (("MVIN2", 1), ("MVIN", 2), ("MVOUT", 3), ("MVIN3", 14)):
@@ -157,10 +163,11 @@ class MxGemminiISA(InstructionCatalog):
         pair("LOOP_CONV_WS_CONFIG_5", 20, "weights", "output", "Set weights and output addresses.")
         pair("LOOP_CONV_WS_CONFIG_6", 21, "bias", "input", "Set bias and input addresses.")
 
-    def scratchpad_commands(self, tiles):
+    def scratchpad_commands(self, encoding):
         command = self.command
-        command("STORE_SPAD", "Store to scratchpad.", funct=23, operands=tiles.store_scratchpad)
-        self.register_pair("LOOP_WS_CONFIG_SPAD_AB", 24, "a", "b", "Set local operand addresses.")
+        command("STORE_SPAD", "Store to scratchpad.", funct=23, operands=encoding.tiles.store_scratchpad)
+        command("LOOP_WS_CONFIG_SPAD_AB", "Set local A start and exclusive B end.", funct=24,
+                operands=encoding.scratchpad_bounds)
         command("LOOP_WS_CONFIG_SPAD_C", "Consume the selector without updating the loop configuration.", funct=25,
                 operands=MxGemminiEncoding.none, availability="reserved",
                 requirement="The selected loop controller has no payload for this selector.")
@@ -182,7 +189,8 @@ class MxGemminiISA(InstructionCatalog):
         command, pair = self.command, self.register_pair
         pair("LOOP_WS_CONFIG_SCALES", 31, "a", "b", "Bind scale planes to the loop.")
         pair("LOOP_WS_CONFIG_SCALE_STRIDES", 32, "a_stride", "b_stride", "Bind scale byte pitches.")
-        pair("LOOP_WS_CONFIG_LUTS", 35, "a", "b", "Bind activation and weight codebooks.")
+        pair("LOOP_WS_CONFIG_LUTS", 35, "a", "b", "Bind activation and weight codebooks.",
+             requirement="Needs loop-managed scales bound by LOOP_WS_CONFIG_SCALES.")
         command("LOOP_WS_CONFIG_KMIX", "Select alternate B and direct FP6 subformat.", funct=36,
                 operands=encoding.select_b,
                 requirement="Mixed-K execution needs DIM >= 16, supported operand formats and at most 16 "
