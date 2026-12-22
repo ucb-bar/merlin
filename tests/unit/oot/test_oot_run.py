@@ -73,6 +73,25 @@ def test_the_harness_embeds_inputs_and_expected_outputs():
     assert "0x5a5a5a5a" in source  # outputs start as a sentinel, not zeros
 
 
+def test_the_harness_embeds_a_storage_only_float_as_its_raw_words():
+    ml_dtypes = pytest.importorskip("ml_dtypes")
+    values = np.array([35.5, -1.0], dtype=ml_dtypes.bfloat16)
+    assert "= {\n  16910, 49024\n}" in execution._array("uint16_t", "out_expected", values)
+
+
+def test_a_block_scaled_tile_program_is_drawn_inside_its_reference_domain():
+    pytest.importorskip("ml_dtypes")
+    from types import SimpleNamespace
+
+    design = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini"
+    manifest = SimpleNamespace(tile_mappings=("projection",), outlined_dispatches=True)
+    (program,) = probe.draw(1, 5, kinds=("dispatch_tile",), unit="mx_gemmini", manifest=manifest, design=design)
+    inputs = execution.program_inputs(program, execution.signature(program.text), "mx_gemmini", None, 5, 0)
+    (expected,) = reference.evaluate(reference.parse(program.text), inputs)
+    # Uniform bytes hold nonfinite codes and overflowing sums: the reference then returns infinities and NaNs.
+    assert np.isfinite(expected.astype(np.float32)).all()
+
+
 @pytest.mark.parametrize(
     ("record", "message"),
     [

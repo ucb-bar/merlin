@@ -200,8 +200,13 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                                  "sites": [site_name[i]], "mapping": attrs["mapping"], "parameters": {}})
     pairs: list[tuple[str, dict[str, Any]]] = []
     stacks = []
+    reasons: dict[int, dict[str, list[str]]] = {}  # site -> unit -> distinct refusal codes
     for design, found in discovered:
         refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
+        for r in found["refusals"]:
+            codes = reasons.setdefault(r["root"], {}).setdefault(design.name, [])
+            if r["code"] not in codes:
+                codes.append(r["code"])
 
         def admitted(regions):
             for region in regions:
@@ -268,6 +273,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             if unit is None:
                 site.why = ("no preferred unit has a legal region for it" if menus[index]
                             else "no unit has a legal region for it")
+                if not menus[index] and index in reasons:
+                    site.why += " (" + "; ".join(f"{u}: {', '.join(c)}" for u, c in reasons[index].items()) + ")"
                 continue
             sizes = [len(r["ops"]) for r in menus[index][unit]]
             target = max(sizes) if plan["prefer"] == "largest" else min(sizes)

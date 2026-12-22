@@ -40,15 +40,15 @@ A plan is data that an agent experiment or a person writes:
 
 ```json
 {"schema": "merlin.plan",
- "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}},
-                {"pass": "layout.islands"}],
+ "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
  "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false,
                "sites": {"matmul_7": "host", "matmul_9": {"unit": "gemmini", "variant": 0}}},
  "why": "free text, recorded"}
 ```
 
-- `transforms` lists passes in execution order. Both `layout.propagate` and `layout.islands` accept a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
+- `transforms` lists passes in execution order. `layout.propagate` accepts a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
 - `scalar.cse` removes duplicate and unused total scalar integer operations. `scalar.licm` moves loop-invariant scalar integer operations when their operands dominate the loop and speculation is safe. Their receipts record the changed operations, implementation digest, and before and after IR identities.
+- A transform keeps every contraction recognizable. A permutation beside a contraction stays its own operation and is not folded into the contraction's indexing maps. Transforms do not see the target. A unit may read the operand permuted, a transpose or vector unit may run the permutation, or the host may run it, and discovery and placement choose among these from the design description. A folded permutation would hide the contraction from every unit. The rule rests on a cost heuristic: a permutation moves each element of one tensor once, which is less work than the M×N×K multiply-adds of the contraction it would cost. If a transform leaves fewer contractions than it found, Merlin declines it and records the reason. See `merlin.compiler.normalize.fusion.contraction`.
 - `placement.units`: the preference order among the given designs. An empty list keeps everything on the host.
 - `placement.prefer`: `largest` (the default) absorbs as many operations as a legal region allows; `smallest` takes the bare contraction.
 - `placement.shared_operands`: replaces two bare products that retain one operand with one dispatch.

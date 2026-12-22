@@ -87,6 +87,8 @@ class Program:
     interface: bool = False
     exact_float: bool = False
     warmup: bool = False
+    # The design tile a ``dispatch_tile`` program calls: its operands are drawn inside that tile's domain.
+    mapping: str | None = None
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
@@ -248,7 +250,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
             programs.append(Program(f"{kind}_{mapping}_{i}",
                                     tile_program(selected, mapping, seeded=seeded, outlined=outlined),
-                                    shape, kind, design=design, interface=outlined))
+                                    shape, kind, design=design, interface=outlined, mapping=mapping))
             continue
         if kind in families.FAMILIES:
             variants = profile["patterns"][kind] if profile else ()

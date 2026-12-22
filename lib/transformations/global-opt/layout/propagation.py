@@ -3,7 +3,9 @@
 
 Transpose cancellation is proved from permutations and affine maps, without
 changing scalar arithmetic. Static slices and padding follow the same axis
-permutation. Unknown operations retain an explicit transpose at their boundary.
+permutation. Unknown operations retain an explicit transpose at their boundary,
+and so do recognized contractions, whose indexing maps never change (see
+``merlin.compiler.normalize.fusion.contraction``).
 The pass is opt-in; catalog binding must happen after this rewrite.
 Optional reduction channel blocking is an explicit scheduling choice, disabled
 by default. It changes only independent-channel interleaving, never reduction
@@ -35,7 +37,7 @@ from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineExpr, Affine
 from merlin.compiler.ir.xdsl_io import DenseFloatPrinter
 from merlin.compiler.lower.quant.readout import pure_scalar_body
 from merlin.compiler.ir.certificates import ir_text
-from merlin.compiler.normalize.fusion import ANCHOR
+from merlin.compiler.normalize.fusion import ANCHOR, contraction
 
 # ---- layout_propagation ------------------------------------------------------------------------
 
@@ -197,8 +199,10 @@ def rewrite_module(
                     if pointwise_kind(op) is None:
                         segment += 1
 
+    contractions = {op for op in module.walk() if contraction(op)}
+
     def eligible(op):
-        return not pointwise_only or pointwise_kind(op) is not None
+        return op not in contractions and (not pointwise_only or pointwise_kind(op) is not None)
 
     def add(op, anchor):
         nonlocal added
@@ -744,66 +748,6 @@ def pointwise_kind(op):
     return "generic"
 
 
-def ordered_reduction_bounds(op):
-    """Exact static projected-index reduction domain, with unchanged loop order.
-
-    This admits no reassociation or target layout capability. Output parallel
-    axes stay canonical; each input may be read through its exact permutation.
-    Uninitialized accumulator reads, affine gathers and index/effect observers
-    remain outside this family.
-    """
-    if (
-        type(op) is not GenericOp
-        or not _fields(op, {"indexing_maps", "iterator_types", "operandSegmentSizes"})
-        or len(op.results) != 1
-        or len(op.outputs) != 1
-        or len(op.body.blocks) != 1
-        or _shape(op.results[0]) is None
-        or len(op.body.block.args) != len(op.operands)
-        or not pure_scalar_body(op.body.block, integer_extensions=True)
-        or type(op.body.block.last_op) is not YieldOp
-        or not _fields(op.body.block.last_op, ())
-        or len(op.body.block.last_op.operands) != 1
-    ):
-        return None
-    shape = _shape(op.results[0])
-    rank, count = len(shape), len(op.iterator_types)
-    kinds = tuple(item.data.value for item in op.iterator_types)
-    maps = tuple(item.data for item in op.indexing_maps)
-    if (
-        not rank
-        or count <= rank
-        or kinds[:rank] != ("parallel",) * rank
-        or kinds[rank:] != ("reduction",) * (count - rank)
-        or len(maps) != len(op.operands)
-        or tuple(op.properties["operandSegmentSizes"].get_values()) != (len(op.inputs), 1)
-        or maps[-1] != AffineMap(count, 0, tuple(AffineExpr.dimension(i) for i in range(rank)))
-        or _shape(op.outputs[0]) != shape
-    ):
-        return None
-    if op.body.block.args[-1].uses and type(op.outputs[0].owner) is tensor.EmptyOp:
-        return None
-    bounds = [*shape, *([None] * (count - rank))]
-    for operand, mapping in zip(op.operands, maps, strict=True):
-        sizes = _shape(operand)
-        if sizes is None or mapping.num_symbols or mapping.num_dims != count or len(mapping.results) != len(sizes):
-            return None
-        for expression, size in zip(mapping.results, sizes, strict=True):
-            if isinstance(expression, AffineDimExpr) and 0 <= expression.position < count:
-                axis = expression.position
-                if bounds[axis] is not None and bounds[axis] != size:
-                    return None
-                bounds[axis] = size
-            elif not isinstance(expression, AffineConstantExpr) or expression.value != 0 or size != 1:
-                return None
-    return tuple(bounds) if all(bound is not None for bound in bounds) else None
-
-
-def connected_kind(op):
-    """Existing pointwise family plus exactly checked ordered reductions."""
-    return pointwise_kind(op) or ("reduction" if ordered_reduction_bounds(op) is not None else None)
-
-
 def scalar_bodies(module):
     """Canonical complete scalar order, including captures and unused operations."""
     result = []
@@ -832,10 +776,9 @@ def scalar_bodies(module):
     return tuple(result)
 
 
-def layout_expression(module, *, include_work=False, connected=False):
+def layout_expression(module, *, include_work=False):
     """Reconstruct observable coordinates and every opaque boundary's wiring."""
     kinds, epochs, identities, arguments, paths = {}, {}, {}, {}, {}
-    classifier = connected_kind if connected else pointwise_kind
     classifications, metadata_cache, body_cache = {}, {}, {}
 
     # One expression observes an immutable module. Reaching the same producer
@@ -844,7 +787,7 @@ def layout_expression(module, *, include_work=False, connected=False):
     # Keep these caches local so later mutations always get fresh identities.
     def classify(op):
         if op not in classifications:
-            classifications[op] = classifier(op)
+            classifications[op] = pointwise_kind(op)
         return classifications[op]
 
     def metadata(op):
@@ -932,20 +875,14 @@ def layout_expression(module, *, include_work=False, connected=False):
                     element(op.operands[0], coordinates, epochs[op]),
                     tuple(element(v, (), epochs[op]) for v in op.operands[1:]),
                 )
-            elif kind in {"generic", "reduction"}:
+            elif kind == "generic":
                 observed_generics.add(op)
-                rank = len(coordinates)
                 block = op.body.block
-                domain = ordered_reduction_bounds(op) if kind == "reduction" else None
-                indices = (
-                    (*coordinates, *(AffineExpr.dimension(i) for i in range(rank, len(domain))))
-                    if domain
-                    else coordinates
-                )
+                rank = len(coordinates)
                 bindings = {
                     arg: (
                         operand,
-                        tuple(mapping.data.replace_dims_and_symbols(list(indices), [], len(indices), 0).results),
+                        tuple(mapping.data.replace_dims_and_symbols(list(coordinates), [], rank, 0).results),
                     )
                     for arg, operand, mapping in zip(block.args, op.operands, op.indexing_maps, strict=True)
                 }
@@ -958,11 +895,7 @@ def layout_expression(module, *, include_work=False, connected=False):
                         return scalar_cache[item]
                     if item in bindings:
                         operand, input_coordinates = bindings[item]
-                        answer = (
-                            ("accumulator", _attribute(item.type))
-                            if domain and item is block.args[-1]
-                            else element(operand, input_coordinates, epochs[op])
-                        )
+                        answer = element(operand, input_coordinates, epochs[op])
                     elif isinstance(item.owner, Operation) and item.owner.parent is block:
                         owner = item.owner
                         answer = (
@@ -979,17 +912,7 @@ def layout_expression(module, *, include_work=False, connected=False):
 
                 yielded = scalar(block.last_op.operands[0])
                 plain_copy = len(list(block.ops)) == 1 and metadata(block.last_op) == ((), ())
-                if domain:
-                    result = (
-                        "ordered_reduction",
-                        metadata(op)[0],
-                        body(op),
-                        domain,
-                        element(op.outputs[0], coordinates, epochs[op]) if block.args[-1].uses else None,
-                        yielded,
-                    )
-                else:
-                    result = yielded if plain_copy else ("pointwise", metadata(op)[0], body(op), yielded)
+                result = yielded if plain_copy else ("pointwise", metadata(op)[0], body(op), yielded)
             elif kind in {"empty", "flat_pair"}:
                 raise ValueError("layout coordinate checker has no semantics for this tensor producer")
             elif type(op) is tensor.EmptyOp:
@@ -1062,6 +985,5 @@ def layout_expression(module, *, include_work=False, connected=False):
                 for fields in metadata(scalar)
             )
             key = paths[op.parent], scalar.name, tuple(_attribute(v.type) for v in scalar.results), scalar_metadata
-            domain = ordered_reduction_bounds(op) if connected and kinds[op] == "reduction" else _shape(op.results[0])
-            work[key] += prod(domain)
+            work[key] += prod(_shape(op.results[0]))
     return expression, work

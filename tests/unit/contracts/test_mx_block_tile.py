@@ -41,6 +41,23 @@ def test_both_mesh_windows_feed_a_scaled_bf16_result(selected):
     assert evaluate_virtual_tile(design, mapping, bytes(left), bytes(right)) == bytes(expected)
 
 
+def test_each_lane_rounds_its_sum_before_the_next_lane_reads_it(selected):
+    design, mapping = selected
+    assert design.numerics["policy"]["reduction"].endswith("round the sum to lane precision (nearest even)")
+    left = bytearray(16 * 33)
+    right = bytearray(33 * 16)
+    left[32::33] = right[-16:] = bytes([127]) * 16
+    # Lane 7 is the last (4, 4) lane and lane 8 is (4, 5): a sum needing a fifth fraction bit
+    # rounds at lane 7. Added exactly, it would survive lane 8 and reach BF16.
+    right[0], right[7 * 16] = 0x38, 0x38  # column 0 is +1 at lanes 0 and 7
+    left[0], left[7] = 0x38, 0x10  # row 0: 1 + 2^-5 ties to even, down to 1
+    left[33], left[33 + 7] = 0x38, 0x1c  # row 1: 1 + 3 * 2^-5 ties to even, up to 1.125
+    expected = bytearray(16 * 16 * 2)
+    expected[0:2] = bytes.fromhex("803f")  # BF16 1.0, not 1.03125
+    expected[32:34] = bytes.fromhex("903f")  # BF16 1.125, not 1.09375
+    assert evaluate_virtual_tile(design, mapping, bytes(left), bytes(right)) == bytes(expected)
+
+
 def test_refuses_forged_scale_and_nonfinite_operands(selected):
     design, mapping = selected
     a = bytearray(16 * 33)
@@ -103,3 +120,32 @@ def test_multiblock_packed_tile_uses_separate_row_and_column_scales(selected, ma
     assert evaluate_virtual_tile(expanded, selected_mapping, bytes(a), bytes(b)) == bytes(expected)
     with raises(ValueError, contains="does not fit"):
         with_tile_reduction(design, [mapping], 8192)
+
+
+@pytest.mark.parametrize("mapping", ["projection", "matmul_fp4", "matmul_fp6_lut"])
+def test_sampled_tile_operands_are_inside_the_reference_domain(mapping):
+    import numpy as np
+
+    from merlin.contracts.dialects.virtual import sample_virtual_tile
+
+    design = load_design(DESIGN)
+    shapes = virtual_tile_signatures(design)[mapping].shapes
+    for seed in range(8):
+        lhs, rhs = sample_virtual_tile(design, mapping, np.random.default_rng(seed))
+        assert (lhs.shape, rhs.shape) == shapes[:2]
+        # The bounded reference raises outside its domain; a result of zeros would exercise none of it.
+        assert any(evaluate_virtual_tile(design, mapping, lhs.tobytes(), rhs.tobytes()))
+
+
+def test_square_packed_activation_keeps_pair_major_layout(selected):
+    import numpy as np
+
+    from merlin.contracts.numerics.mx_block import mx_packed_block_operands
+
+    design, _ = selected
+    signature = virtual_tile_signatures(design)["matmul_fp6_lut"]
+    m, n, k = signature.mnk
+    lhs, _ = mx_packed_block_operands(np.random.default_rng(42), m, n, signature.lane_precision,
+                                     signature.packed_format, k, 127)
+    pair_major = np.random.default_rng(42).integers(0, 256, size=(m // 2, k), dtype=np.uint8)
+    np.testing.assert_array_equal(lhs[:pair_major.size], pair_major.ravel())

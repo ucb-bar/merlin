@@ -230,6 +230,31 @@ def test_mx_scale_addresses_and_disabled_features_are_preserved():
     assert "Mixed-K execution" in modes["LOOP_WS_CONFIG_KMIX"]["payloads"][0]["requirement"]
 
 
+def test_mx_tile_payloads_encode_the_selected_rtl_fields():
+    design = load_design(DESIGNS / "mx_gemmini" / "spec")
+    modes = {m["id"]: m for m in design.isa["instructions"]}
+    preload = modes["PRELOAD"]
+    rs1, rs2 = (7 << 55) | (16 << 48), (9 << 55) | (16 << 48) | (5 << 39)
+    name, args = decode_payload(preload, {"rs1": rs1, "rs2": rs2})
+    assert args["rs1"]["preload_tile_k"] == 7
+    assert args["rs2"]["destination_tile_i"] == 9 and args["rs2"]["destination_tile_j"] == 5
+    assert encode_payload(preload, name, args) == {"rs1": rs1, "rs2": rs2}
+    _, store = decode_payload(modes["STORE_SPAD"], {"rs1": 0, "rs2": 1 << 63})
+    assert store["rs2"]["source_bf16"] == 1
+
+    bounds = modes["LOOP_WS_CONFIG_SPAD_AB"]
+    assert encode_payload(bounds, "loop_ws_config_spad_ab",
+                          {"rs1": {"a": 16383}, "rs2": {"b": 16384}}) == {"rs1": 16383, "rs2": 16384}
+    with raises(ValueError, contains="b: value"):
+        encode_payload(bounds, "loop_ws_config_spad_ab", {"rs1": {"a": 0}, "rs2": {"b": 16385}})
+
+    move = modes["MVIN"]
+    # The configured zero-stride stream can repeat one host row across a 32-row tile.
+    name, args = decode_payload(move, {"rs1": 4096, "rs2": (32 << 48) | (16 << 32)})
+    assert args["rs2"]["destination_rows"] == 32
+    assert encode_payload(move, name, args)["rs2"] == (32 << 48) | (16 << 32)
+
+
 def test_generated_program_is_valid_upstream_mlir():
     import numpy as np
     from merlin.compiler.frontend.ir import parse

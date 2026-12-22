@@ -50,7 +50,7 @@ from merlin.oot.grading.run import (
     _array,
     _grading_artifact,
     default_out,
-    inputs_for,
+    program_inputs,
     prototype,
     signature,
 )
@@ -236,7 +236,7 @@ def _link(repo, command, plan, program: Program, index: int, seed: int, dest: Pa
         artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
     except ValueError as exc:
         return f"link: {exc}"
-    inputs = inputs_for(params, seed, index)
+    inputs = program_inputs(program, params, plan.manifest.target, env, seed, index)
     expected = reference.evaluate(reference.parse(program.text), inputs)
     (dest / "offload.c").write_text(harness(program.name, params, inputs, expected))
     elf = dest / f"{program.name}.offload.elf"

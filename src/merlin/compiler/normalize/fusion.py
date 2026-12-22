@@ -22,6 +22,7 @@ The fused op keeps the consumer's region identity and the absorbed operations'
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, StringAttr
@@ -44,7 +45,46 @@ def parallel(op: Operation) -> bool:
 
 
 def contraction(op: Operation) -> bool:
+    """A recognized integer or float contraction: an operation placement offers to units.
+
+    Rewrites before placement keep every contraction in its recognized form. A layout
+    transform leaves a permutation beside a contraction as its own operation instead of
+    folding it into the contraction's indexing maps. Who performs that permutation is a
+    target decision that the transforms cannot see: the unit running the contraction may
+    read the operand permuted, a transpose or vector unit may run it, or the host does.
+    Discovery and placement decide it from the design description. Recognizers match only
+    the canonical form, so a folded permutation would hide the contraction from every unit.
+
+    This rests on a cost heuristic, not a proof: a permutation moves each element of one
+    tensor once, while a contraction performs M*N*K multiply-adds, so keeping the
+    contraction placeable is worth more than removing the permutation, even when the host
+    has to run it. A cost model that prices both would replace the rule.
+    """
     return ir.integer_contraction(op) or ir.float_contraction(op)
+
+
+def live_contractions(function: Any) -> Counter:
+    """The contractions the function's results depend on, counted by ``prov.region_id``.
+
+    A rewrite may leave an unused original until cleanup erases it, so only operations
+    the returned values reach are counted. Contractions without a region id count under
+    ``None``."""
+    block = function.body.block
+    found: Counter = Counter()
+    seen: set[Operation] = set()
+    pending = [block.last_op]
+    while pending:
+        op = pending.pop()
+        if op in seen:
+            continue
+        seen.add(op)
+        if contraction(op):
+            region = op.attributes.get("prov.region_id")
+            found[region.data if region is not None else None] += 1
+        for inner in op.walk():
+            pending.extend(v.owner for v in inner.operands
+                           if isinstance(v.owner, Operation) and v.owner.parent is block)
+    return found
 
 
 def exit_chains(function: Any) -> set[int]:

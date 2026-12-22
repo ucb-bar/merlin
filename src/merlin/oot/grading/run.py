@@ -159,6 +159,29 @@ def inputs_for(params: list[Param], seed: int, index: int) -> list[np.ndarray]:
     return arrays
 
 
+def program_inputs(program: Program, params: list[Param], target: str, env, seed: int,
+                   index: int) -> list[np.ndarray]:
+    """The seeded inputs of one drawn program, the same in every tier that runs it. ``params`` is its signature.
+
+    A ``dispatch_tile`` program whose design tile has a bounded reference domain (a block-scaled floating tile:
+    finite codes, scale codes in range, partial sums that fit their lanes) gets operands inside that domain,
+    because outside it the reference is undefined and the device need not agree with anything. Every other
+    program gets :func:`inputs_for`.
+    """
+    if program.mapping is not None:
+        from merlin.contracts import load_design
+        from merlin.contracts.dialects.virtual import sample_virtual_tile
+        from merlin.oot.grading.input import design_path
+
+        design = load_design(design_path(target, program.design, env))
+        operands = sample_virtual_tile(design, program.mapping, np.random.default_rng([seed, index]))
+        if operands is not None:
+            if [a.shape for a in operands] != [p.shape for p in params if not p.output]:
+                raise ValueError(f"{program.name}: sampled operands disagree with the signature of {program.mapping}")
+            return operands
+    return inputs_for(params, seed, index)
+
+
 HARNESS = """/* merlin oot run: {name}. Calls forward() once, timed with rdcycle, and checks every output element. */
 #include <stdint.h>
 #include <stdio.h>
@@ -209,6 +232,8 @@ def _float_literal(value: float, ctype: str) -> str:
 
 def _array(ctype: str, name: str, values: np.ndarray, *, const: bool = True) -> str:
     values = np.asarray(values)
+    if values.dtype.kind == "V":  # a storage-only float (bf16, f8E4M3FN): the C ABI carries its raw words
+        values = values.view(f"<u{values.dtype.itemsize}")
     if values.dtype.kind == "f":  # hexadecimal literals: exact, whatever the value
         numbers = [_float_literal(float(v), ctype) for v in values.ravel()]
     else:
@@ -481,7 +506,9 @@ def expected_costs(programs: list[Program]) -> list[float]:
 FRESH_ENV = "MERLIN_OOT_FRESH"
 #: Files whose code decides what a program's harness checks and how it is built.
 _HARNESS_CODE = ("run.py", "probe.py", "phase.py", "../repository/driver.py",
-                 "../../runtime/abi.py", "../../runtime/artifact.py", "../../runtime/toolchain.py")
+                 "../../runtime/abi.py", "../../runtime/artifact.py", "../../runtime/toolchain.py",
+                 # program_inputs draws a bounded tile's operands with these
+                 "../../contracts/dialects/virtual.py", "../../contracts/numerics/mx_block.py")
 
 
 def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | None, *, batch: int) -> dict | None:
@@ -703,7 +730,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     if load_io is not None:
         inputs, goldens = load_io()
     if inputs is None:
-        inputs = inputs_for(original_params, seed, index)
+        inputs = program_inputs(program, original_params, target, env, seed, index)
     if goldens is None and expected is None:
         expected = reference.evaluate(reference.parse(program.text), inputs)
     if interface.is_file():

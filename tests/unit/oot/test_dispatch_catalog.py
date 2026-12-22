@@ -28,7 +28,7 @@ def test_catalog_uses_the_repositories_upstream_pass_order(tmp_path, capsys, spl
     capsys.readouterr()
     plan = repo / (GLOBAL_PIPELINE if split else PLAN)
     field = "passes" if split else "transforms"
-    transforms = [{"pass": "layout.propagate"}, {"pass": "layout.islands"}]
+    transforms = [{"pass": "layout.propagate", "options": {"pointwise_only": True}}, {"pass": "layout.propagate"}]
     plan.write_text(json.dumps(json.loads(plan.read_text()) | {field: transforms}))
 
     assert main(["dispatch", str(repo), "fixture", "--design", str(DESIGN), "--publish", str(BUNDLE)]) == 0

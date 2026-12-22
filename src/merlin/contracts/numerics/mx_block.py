@@ -137,6 +137,83 @@ def mx_packed_block_product(left, right, m, n, lane_precision, fmt, depth=None):
     return _dot(a, b, scales_a, scales_b, lane_precision, 256 if fmt == "fp6_lut" else 448)
 
 
+def _operand_limit(lane_precision):
+    """The largest ``limit`` for which a full window of products of operands below ``2**limit`` stays finite in
+    the narrowest lane: a lane of e exponent bits holds magnitudes below ``2**2**(e-1)``, products are below
+    ``2**(2*limit)``, and a window of them sums below ``window * 2**(2*limit)``."""
+    window = len(lane_precision)
+    return (min(1 << (bits - 1) for bits, _ in lane_precision) - 1 - (window - 1).bit_length()) // 2
+
+
+def _scale_codes(rng, count, bias):
+    """E8M0 codes within 4 of the bias: finite, and any pair of them stays in the normal exponent range."""
+    import numpy as np
+
+    return rng.integers(bias - 4, bias + 4, size=count, endpoint=True, dtype=np.uint8)
+
+
+def _float_codes(rng, shape, exponent_bits, fraction_bits, top):
+    """Sign, exponent field in ``[0, top]`` and fraction bits of a small float code, with a share of signed zeros."""
+    import numpy as np
+
+    sign = rng.integers(0, 2, size=shape, dtype=np.uint8) << (exponent_bits + fraction_bits)
+    exponent = rng.integers(0, top + 1, size=shape, dtype=np.uint8) << fraction_bits
+    codes = sign | exponent | rng.integers(0, 1 << fraction_bits, size=shape, dtype=np.uint8)
+    codes[rng.random(size=shape) < 0.05] &= 1 << (exponent_bits + fraction_bits)
+    return codes
+
+
+def mx_fp8_block_operands(rng, m, n, lane_precision, scale_bias):
+    """Operands inside the domain of :func:`mx_fp8_block_product`: uint8 arrays A ``[M, K+1]`` and B ``[K+1, N]``.
+
+    Uniform bytes are almost never in that domain: they hold nonfinite codes, scale pairs outside the normal
+    exponent range, and windows whose partial sum overflows a narrow lane. The codes drawn here are finite and
+    small enough that a full window fits the narrowest lane, and the scale codes stay near the bias. ``rng`` is
+    a ``numpy.random.Generator``.
+    """
+    block = 2 * len(lane_precision)
+    # An E4M3 exponent field f holds magnitudes below 2**(f - 6); field 15 holds the nonfinite code.
+    top = min(max(6 + _operand_limit(lane_precision), 0), 14)
+    left = _float_codes(rng, (m, block + 1), 4, 3, top)
+    right = _float_codes(rng, (block + 1, n), 4, 3, top)
+    left[:, block] = _scale_codes(rng, m, scale_bias)
+    right[block, :] = _scale_codes(rng, n, scale_bias)
+    return left, right
+
+
+def mx_packed_block_operands(rng, m, n, lane_precision, fmt, depth, scale_bias):
+    """Operands inside the domain of :func:`mx_packed_block_product`: flat uint8 arrays, in its packed layout.
+
+    Every 4-bit code is finite, so the bounds are on magnitude and scale. FP4 codes are drawn as E2M1 codes
+    small enough for the narrowest lane. FP6 LUT codes are drawn freely and their codebooks hold E3M2 entries
+    that small. ``rng`` is a ``numpy.random.Generator``.
+    """
+    import numpy as np
+
+    limit = _operand_limit(lane_precision)
+    groups = depth // (2 * len(lane_precision))
+    operands = []
+    for activation, extent in ((True, m), (False, n)):
+        pairs = extent // 2
+        if fmt == "fp4":
+            # An E2M1 exponent field e >= 1 holds magnitudes below 2**e; field 0 holds 0 and 1/2.
+            low, high = (_float_codes(rng, (pairs, depth), 2, 1, min(max(limit, 0), 3)) for _ in range(2))
+            parts = [low | (high << 4)]
+        else:
+            parts = [rng.integers(0, 256, size=(pairs, depth), dtype=np.uint8)]
+        if not activation:
+            parts[0] = parts[0].T  # weight bytes are K-major, activation bytes pair-major
+        parts.append(_scale_codes(rng, extent * groups, scale_bias))
+        if fmt == "fp6_lut":
+            # 16 six-bit entries per pair, little-endian. An E3M2 exponent field e holds magnitudes below 2**(e - 2).
+            entries = _float_codes(rng, (pairs, 16), 3, 2, min(max(limit + 2, 0), 7))
+            books = b"".join(sum(int(entry) << (6 * slot) for slot, entry in enumerate(book)).to_bytes(12, "little")
+                             for book in entries)
+            parts.append(np.frombuffer(books, dtype=np.uint8))
+        operands.append(np.concatenate([part.reshape(-1) for part in parts]))
+    return operands
+
+
 def _dot(a, b, scales_a, scales_b, lane_precision, saturate_at):
     if 255 in scales_a or 255 in scales_b:
         raise ValueError("nonfinite E8M0 scale")
