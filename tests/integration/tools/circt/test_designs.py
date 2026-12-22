@@ -85,7 +85,7 @@ def test_gemmini_mx_funct_catalog(gemmini_mx):
 
 
 def test_gemmini_mx_rtl_never_decodes_mx_read_smem(gemmini_mx):
-    """GemminiISA.scala declares MX_READ_SMEM = 28 and the description lists it, but no module reads it."""
+    """The description lists MX_READ_SMEM (28) as disabled; the pinned RTL neither names nor decodes it."""
     described = _spec_functs("mx_gemmini")
     assert described[28] == "MX_READ_SMEM"
     assert set(described) - set(_accepted(gemmini_mx)) == {28}

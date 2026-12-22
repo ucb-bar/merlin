@@ -58,7 +58,9 @@ class ProjectionFormat:
         }
         if self.alternate is not None:
             row["alternate_operand"] = {"name": self.alternate.name, "bits": self.alternate.bits,
-                                        "bias": self.alternate.bias}
+                                        "bias": self.alternate.bias,
+                                        # No multiplier, codebook finder or byte path of the selected build takes it.
+                                        "availability": "disabled"}
         row["payload_kind"] = "codebook_index" if self.codebook_entries else "encoded_float"
         return row
 

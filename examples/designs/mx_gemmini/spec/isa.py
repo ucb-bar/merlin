@@ -196,7 +196,9 @@ class MxGemminiISA(InstructionCatalog):
         command("CONFIG_SCALE_MEM", "Select scale windows, tile bounds and LUT granularity.", funct=26,
                 operands=encoding.configure,
                 requirement="Bits 19 to 24 of rs2 are set by LOOP_WS in the config it issues. A host command that "
-                            "sets them selects the loop's layouts; leave them 0 in a flat program.")
+                            "sets them selects the loop's layouts; leave them 0 in a flat program. A LOOP_WS with "
+                            "codebooks reads lut_log2_rows when it loads them, not in program order: fence between "
+                            "a CONFIG_SCALE_MEM that changes it behind unfinished work and the loop.")
         command("MX_LOAD_SCALES",
                 "Load rows of scale bytes into the weight window (select 1) or the activation window (select 0), at "
                 "byte offset destination; bit 12 of the offset is the half.",

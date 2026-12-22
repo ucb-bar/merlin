@@ -39,7 +39,7 @@ def test_design_without_an_accumulator_store_is_refused_by_the_block_schedule():
 
 
 def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
-    # MX-Gemmini retains the weights of its weight-stationary mesh (ConfigsFP.scala Dataflow.WS, LoopMatmul.scala
+    # MX-Gemmini retains the weights of its weight-stationary mesh (ConfigsMx.scala Dataflow.WS, LoopMatmul.scala
     # preloads B and streams A); its accumulator partition stays undeclared
     m = machine("mx_gemmini")
     assert (m.array_edge, [(u.quantity, u.where) for u in m.unknowns]) == (16, [("memory.banks", "accumulator")])

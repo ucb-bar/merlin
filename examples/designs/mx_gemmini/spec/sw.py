@@ -259,7 +259,7 @@ class MxGemminiTarget:
                                 "row_elements": cfg.bf16_results_per_row, "format": "bf16",
                                 "address_unit": {"kind": "local_row", "bytes": cfg.accumulator_row_bytes}},
             },
-            # DIM=16 RTL configuration (ConfigsFP.scala and ScaleFactorMem.scala).
+            # DIM=16 RTL configuration (ConfigsMx.scala and ScaleFactorMem.scala).
             # The loop owns placement within this storage. This describes physical banks.
             "storage_resources": {"scale_memory": {"bytes": 16 * 1024, "banks": 8, "row_bytes": 16,
                                                    "rtl_fact": "storage.ScalingFactorMem.subs"}},
@@ -276,6 +276,9 @@ class MxGemminiTarget:
                             "issue_order": "dependency_ready_per_queue",
                             "hazard_policy": "reservation_station",
                             "wait_instructions": [],
+                            "store_state": "Each store reads the output format and CONFIG_SCALE_MEM state of its own "
+                                           "program point, so a CONFIG execute or CONFIG_SCALE_MEM issued behind a "
+                                           "loop needs no fence for that loop's stores.",
                             "retirement": "fence_before_host_observation",
                             "completion": {"unresolved": "Fence before host observation. Bind the selected MX "
                                                          "hardware and platform completion event."}},
