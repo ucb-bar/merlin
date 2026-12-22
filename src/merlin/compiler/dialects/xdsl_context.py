@@ -134,10 +134,9 @@ if HAS_XDSL:
 
     def roundtrip(module, *dialects):
         """Print and re-parse a module; returns the parsed module."""
-        from merlin.common.xdsl_parse import parse_module
         from merlin.compiler.ir.xdsl_io import DenseFloatParser
 
-        return parse_module(make_context(*dialects), text(module), parser=DenseFloatParser)
+        return DenseFloatParser(make_context(*dialects), text(module)).parse_module()
 
 else:  # pragma: no cover - exercised only when xDSL is absent
     Visibility = None

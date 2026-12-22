@@ -21,9 +21,8 @@ from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
 from xdsl.ir import Dialect
+from xdsl.parser import Parser
 from xdsl.printer import Printer
-
-from merlin.common.xdsl_parse import parse_module
 
 
 def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
@@ -34,7 +33,7 @@ def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
 
 
 def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
-    return parse_module(context(dialects=dialects), text)
+    return Parser(context(dialects=dialects), text).parse_module()
 
 
 def generic_form(text: str, *, timeout: float = 120) -> str:
@@ -58,7 +57,7 @@ def parse_stage(text: str, *, timeout: float = 120) -> ModuleOp:
     from merlin.compiler.ir.xdsl_io import DenseFloatParser
 
     def read(source):
-        return parse_module(context(dialects=(LLVM,)), source, parser=DenseFloatParser)
+        return DenseFloatParser(context(dialects=(LLVM,)), source).parse_module()
 
     try:
         return read(text)

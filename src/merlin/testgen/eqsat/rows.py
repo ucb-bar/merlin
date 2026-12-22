@@ -10,8 +10,8 @@ from xdsl.dialects import builtin, equivalence, func, tensor
 from xdsl.interpreter import Interpreter, InterpreterFunctions, impl, register_impls
 from xdsl.interpreters.func import FuncFunctions
 from xdsl.ir import Block, Region
+from xdsl.parser import Parser
 
-from merlin.common.xdsl_parse import parse_module
 from merlin.compiler.global_opt.tile_rows import _row_slice, add_row_packing, extract_row_packing
 from merlin.contracts.dialects.virtual import virtual_files
 
@@ -74,10 +74,10 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
     ctx = Context()
     for dialect in (builtin.Builtin, func.Func, tensor.Tensor, equivalence.Equivalence, tile.Tile):
         ctx.load_dialect(dialect)
-    template = parse_module(ctx, files[tile_name])
+    template = Parser(ctx, files[tile_name]).parse_module()
     tile_op = getattr(tile, "Tile_" + mapping_name)
     op = next(item for item in template.walk() if isinstance(item, tile_op))
-    source = (parse_module(ctx, source_path.read_text()) if source_path
+    source = (Parser(ctx, source_path.read_text()).parse_module() if source_path
               else _generate_input(tile_op, op))
     source.verify()
     (directory / "source.mlir").write_text(str(source) + "\n")
