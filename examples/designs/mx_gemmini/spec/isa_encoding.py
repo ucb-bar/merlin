@@ -153,7 +153,7 @@ loop_halves = (bits("b_half", 17, 16), bits("a_half", 19, 18))
 class MxGemminiEncoding:
     none = SourceRegisters()
 
-    def __init__(self, row_bits, dim, scratchpad_rows, opcode=ROCC_OPCODE):
+    def __init__(self, row_bits, scratchpad_rows, opcode=ROCC_OPCODE):
         if row_bits not in (14, 15) or opcode not in (0x7B, 0x5B):
             raise ValueError("unsupported MX row-address width or RoCC opcode")
         self.rocc = InstructionForm(opcode, bits("funct", 31, 25), (
@@ -161,7 +161,7 @@ class MxGemminiEncoding:
             HostRegister(bits("rs1", 19, 15), "read", bits("xs1", 13)),
             HostRegister(bits("rs2", 24, 20), "read", bits("xs2", 12)),
         ))
-        self.tiles = self.Tiles(row_bits, dim)
+        self.tiles = self.Tiles(row_bits)
         self.vector = self.Vector(row_bits)
         # rs1 is A's first row. rs2 is B's exclusive end row: the loop derives B's start from it.
         self.scratchpad_bounds = SourceRegisters(
@@ -199,23 +199,17 @@ class MxGemminiEncoding:
     class Tiles:
         # A local address names a row, then the garbage, normalization, read-full,
         # accumulate and accumulator bits of the selected RTL (LocalAddr.scala).
-        def __init__(self, row_bits, dim):
+        def __init__(self, row_bits):
             address = (OperandField("row", 0, row_bits), OperandField("garbage", row_bits, 1),
                        bits("norm_command", 28, 26), bits("read_full", 29), bits("accumulate", 30),
                        bits("is_accumulator", 31))
 
-            def shape(columns, rows, column_bits, row_bits):
-                return (*address, OperandField("columns", 32, column_bits, maximum=columns),
-                        OperandField("rows", 48, row_bits, maximum=rows))
-
-            # Moves carry seven column and six row bits; the mesh takes five of each. The maxima are the
-            # largest shapes the controllers count: four mesh widths of columns, one mesh height of rows
-            # into local memory and two out of it, and one mesh on the mesh.
-            load = shape(4 * dim, dim, 7, 6)
-            store = shape(4 * dim, 2 * dim, 7, 6)
-            mesh = shape(dim, dim, 5, 5)
+            # Use the field widths here. Legal transfer extents depend on the configured stream;
+            # for example, a zero-stride load reads one row and repeats it in local memory.
+            move = (*address, bits("columns", 38, 32), bits("rows", 53, 48))
+            mesh = (*address, bits("columns", 36, 32), bits("rows", 52, 48))
             # A store names its MX output chunk and whether the tile is reused.
-            source = (*prefixed("source", store), bits("mx_chunk_id", 56, 54), bits("reuse_tiled", 57))
+            source = (*prefixed("source", move), bits("mx_chunk_id", 56, 54), bits("reuse_tiled", 57))
             # The block-scale lookup reads the tile position from a preload: a flat program that leaves
             # these zero uses tile (0, 0, 0)'s scales for every tile.
             tile_k, tile_j, tile_i = bits("tile_k", 63, 55), bits("tile_j", 47, 39), bits("tile_i", 63, 55)
@@ -223,7 +217,7 @@ class MxGemminiEncoding:
             destination = (*mesh[:-1], tile_j, mesh[-1], tile_i)
 
             host = whole("host_address")
-            self.move_in = SourceRegisters(host, prefixed("destination", load))
+            self.move_in = SourceRegisters(host, prefixed("destination", move))
             self.move_out = SourceRegisters(host, source)
             self.compute = SourceRegisters(prefixed("a", mesh), prefixed("b", mesh))
             self.preload = SourceRegisters(prefixed("preload", preloaded), prefixed("destination", destination))

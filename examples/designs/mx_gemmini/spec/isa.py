@@ -98,7 +98,7 @@ class MxGemminiISA(InstructionCatalog):
 
     def __init__(self, cfg):
         super().__init__()
-        encoding = MxGemminiEncoding(cfg.row_bits, cfg.dim, cfg.scratchpad_rows)
+        encoding = MxGemminiEncoding(cfg.row_bits, cfg.scratchpad_rows)
         self.command = self.family(encoding.rocc)
         self.config_and_tiles(encoding.Config, encoding.tiles)
         self.command("FLUSH", "Flush translation state.", funct=7, operands=encoding.Control.flush)
