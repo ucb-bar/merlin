@@ -193,7 +193,7 @@ def mx_packed_block_operands(rng, m, n, lane_precision, fmt, depth, scale_bias):
     limit = _operand_limit(lane_precision)
     groups = depth // (2 * len(lane_precision))
     operands = []
-    for extent in (m, n):
+    for activation, extent in ((True, m), (False, n)):
         pairs = extent // 2
         if fmt == "fp4":
             # An E2M1 exponent field e >= 1 holds magnitudes below 2**e; field 0 holds 0 and 1/2.
@@ -201,7 +201,7 @@ def mx_packed_block_operands(rng, m, n, lane_precision, fmt, depth, scale_bias):
             parts = [low | (high << 4)]
         else:
             parts = [rng.integers(0, 256, size=(pairs, depth), dtype=np.uint8)]
-        if extent == n:
+        if not activation:
             parts[0] = parts[0].T  # weight bytes are K-major, activation bytes pair-major
         parts.append(_scale_codes(rng, extent * groups, scale_bias))
         if fmt == "fp6_lut":

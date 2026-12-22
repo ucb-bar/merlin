@@ -298,12 +298,11 @@ def evaluate_virtual_tile(design, mapping, left: bytes, right: bytes, *seed: byt
 
 
 def sample_virtual_tile(design, mapping, rng):
-    """Operand arrays inside the domain a tile's reference is defined on, or None when any bytes are.
+    """Sample operands for a block-scaled tile, or return None to keep the caller's input policy.
 
     The block-scaled references (:mod:`merlin.contracts.numerics.mx_block`) are defined on a bounded domain and
-    raise outside it, so their tiles cannot be exercised with uniform bytes. Integer and plain floating tiles,
-    and seeded ones, accept any operand. ``rng`` is a ``numpy.random.Generator``; the arrays have the tile's
-    operand shapes and its ``i8`` element type.
+    raise outside it, so their tiles cannot be exercised with uniform bytes. ``rng`` is a
+    ``numpy.random.Generator``; the arrays have the tile's operand shapes and its ``i8`` element type.
     """
     signature = virtual_tile_signatures(design).get(mapping)
     if signature is None or signature.seeded or not signature.lane_precision:

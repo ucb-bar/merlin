@@ -175,7 +175,9 @@ def program_inputs(program: Program, params: list[Param], target: str, env, seed
 
         design = load_design(design_path(target, program.design, env))
         operands = sample_virtual_tile(design, program.mapping, np.random.default_rng([seed, index]))
-        if operands is not None and [a.shape for a in operands] == [p.shape for p in params if not p.output]:
+        if operands is not None:
+            if [a.shape for a in operands] != [p.shape for p in params if not p.output]:
+                raise ValueError(f"{program.name}: sampled operands disagree with the signature of {program.mapping}")
             return operands
     return inputs_for(params, seed, index)
 
