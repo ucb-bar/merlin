@@ -244,14 +244,31 @@ def _accumulator_consumer(producer, block, *, bias):
     return op
 
 
+def _unserved_contraction(op):
+    """The refusal code for a contraction-like op without a signed-dot derivation, else None."""
+    if not op.results:  # buffer-form ops are not sites
+        return None
+    if ir.float_contraction(op):
+        return "unsupported_float_contraction"
+    if ir.integer_reduction(op) or op.name in ("linalg.matmul", "linalg.batch_matmul"):
+        return "noncanonical_integer_contraction"
+    return None
+
+
 def dispatch_candidates(design, ops, *, limit, regions_only):
     positions = {op: i for i, op in enumerate(ops)}
     choices, regions, refusals = [], [], []
     guards = {}
+    # Every contraction site ends with a region or a refusal rooted at it.
+    sites = []
     for index, op in enumerate(ops):
         source_dot = ir.integer_contraction_derivation(op)
         if source_dot is None:
+            if (code := _unserved_contraction(op)) is not None:
+                sites.append(index)
+                refusals.append({"root": index, "code": code, "operation": op.name})
             continue
+        sites.append(index)
         alternatives = [None]
         shape = op.inputs[0].type.get_shape()
         rhs = op.inputs[1].type.get_shape()
@@ -263,9 +280,11 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
             and shape[-1] == rhs[-2]
             and out == (*shape[:-1], rhs[-1])
         ) and all(d > 0 for v in op.inputs for d in v.type.get_shape()):
-            for mapping, bindings in design.software.get(
-                "readout_bindings", {}
-            ).items():
+            bound = design.software.get("readout_bindings", {})
+            unbound = [mapping for mapping in design.software.get("mappings", {}) if mapping not in bound]
+            if unbound or not bound:
+                refusals.append({"root": index, "mappings": unbound, "code": "no_readout_binding"})
+            for mapping, bindings in bound.items():
                 guard = (mapping, shape[-1])
                 if guard not in guards:
                     guards[guard] = signed_dot_derivation(design, *guard)
@@ -273,6 +292,7 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                     refusals.append({"root": index, "mapping": mapping, "code": "unproved_bounded_signed_dot",
                                      "reduction_length": shape[-1]})
                     continue
+                recorded = len(regions) + len(refusals)
                 starts = [(op, [index], {})]
                 preload = next(
                     (
@@ -357,6 +377,12 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                         }
                         alternatives.append(len(regions))
                         regions.append(region)
+                if len(regions) + len(refusals) == recorded:
+                    # Every exit bound for this mapping has a readout these rules do not match.
+                    refusals.append({"root": index, "mapping": mapping, "code": "no_supported_readout"})
+        else:
+            refusals.append({"root": index, "code": "unsupported_shape", "operation": op.name,
+                             "shapes": [list(v.type.get_shape()) for v in (*op.inputs, op.outputs[0])]})
         choices.append(alternatives)
     from .residency import shared_operand_regions
 
@@ -394,7 +420,8 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                 additions.append(updated)
                 plans.append(updated)
             alternatives.extend(additions)
-    return _report(design, regions, plans, True, limit, refusals)
+    accounted = {r["ops"][0] for r in regions} | {r["root"] for r in refusals}
+    return _report(design, regions, plans, accounted.issuperset(sites), limit, refusals)
 
 
 def _report(design, regions, plans, complete, limit, refusals):
