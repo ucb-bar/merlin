@@ -282,7 +282,7 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
         ) and all(d > 0 for v in op.inputs for d in v.type.get_shape()):
             bound = design.software.get("readout_bindings", {})
             unbound = [mapping for mapping in design.software.get("mappings", {}) if mapping not in bound]
-            if unbound:
+            if unbound or not bound:
                 refusals.append({"root": index, "mappings": unbound, "code": "no_readout_binding"})
             for mapping, bindings in bound.items():
                 guard = (mapping, shape[-1])

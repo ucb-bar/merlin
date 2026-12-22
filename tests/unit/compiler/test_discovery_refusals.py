@@ -77,17 +77,20 @@ def test_every_site_has_a_region_or_a_refusal_on_each_design(designs):
 
 def test_noncanonical_and_empty_integer_contractions_are_refused(designs):
     gemmini = designs["gemmini"]
-    unsigned = discover(gemmini, PROGRAM.replace('"arith.extsi"(%16)', '"arith.extui"(%16)'))
+    unsigned_program = PROGRAM.replace('"arith.extsi"(%16)', '"arith.extui"(%16)')
+    unsigned = discover(gemmini, unsigned_program)
     assert not unsigned["regions"]
     assert unsigned["refusals"][1:] == [
         {"root": 7, "code": "noncanonical_integer_contraction", "operation": "linalg.generic"}]
+    placed = place(unsigned_program, [gemmini], {"automatic": {}})
+    assert {**unsigned["refusals"][1], "unit": "gemmini"} in placed.search["refusals"]
     empty = discover(gemmini, PROGRAM.replace("16x32xi8", "0x32xi8").replace("16x16xi32", "0x16xi32"))
     assert not empty["regions"]
     assert empty["refusals"][1:] == [{"root": 7, "code": "unsupported_shape", "operation": "linalg.generic",
                                       "shapes": [[0, 32], [32, 16], [0, 16]]}]
 
 
-def test_unmatched_readouts_and_unaccounted_sites(designs):
+def test_unmatched_readouts_and_designs_without_mappings_are_refused(designs):
     shifted = deepcopy(designs["gemmini"])
     bindings = shifted.software["readout_bindings"]["matmul"]
     bindings["shift_rne"] = bindings.pop("scaled")
@@ -97,7 +100,8 @@ def test_unmatched_readouts_and_unaccounted_sites(designs):
     bare = deepcopy(designs["gemmini"])
     bare.software["readout_bindings"], bare.software["mappings"] = {}, {}
     report = discover(bare, PROGRAM)
-    assert report["refusals"] == [FLOAT] and not report["complete_for_rules"]
+    assert report["refusals"] == [FLOAT, {"root": 7, "mappings": [], "code": "no_readout_binding"}]
+    assert report["complete_for_rules"]
 
 
 def test_placement_says_why_a_site_stays_on_the_host(designs):

@@ -226,6 +226,8 @@ def _signed_dot_body(block):
 
 def float_contraction(op: Any) -> bool:
     """A floating multiply-accumulate: a named matmul or a reduction generic of ``mulf``/``addf``."""
+    if not op.results:
+        return False
     if op.name in ("linalg.matmul", "linalg.batch_matmul"):
         return element_type(op.results[0].type) in ("f16", "bf16", "f32", "f64")
     if op.name != "linalg.generic" or "reduction" not in _iterators(op):

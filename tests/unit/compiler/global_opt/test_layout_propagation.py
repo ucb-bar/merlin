@@ -53,6 +53,18 @@ def result_op(module):
     return next(op for op in module.walk() if op.name == "func.return").operands[0].owner
 
 
+def test_buffer_matmul_remains_an_opaque_operation():
+    module = parse("""module {
+      func.func @f(%a: memref<2x3xf32>, %b: memref<3x4xf32>, %c: memref<2x4xf32>) {
+        linalg.matmul ins(%a, %b : memref<2x3xf32>, memref<3x4xf32>) outs(%c : memref<2x4xf32>)
+        return
+      }
+    }""")
+    before = str(module)
+    assert rewrite_module(module).requested == 0
+    assert str(module) == before
+
+
 def test_observed_conversion_keeps_its_original_tensor_coordinates():
     from xdsl.dialects.builtin import IntegerAttr, i64
     from merlin.compiler.normalize.fusion import ANCHOR
