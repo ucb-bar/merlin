@@ -297,6 +297,26 @@ def evaluate_virtual_tile(design, mapping, left: bytes, right: bytes, *seed: byt
     return evaluate(left, right, *configuration)
 
 
+def sample_virtual_tile(design, mapping, rng):
+    """Sample operands for a block-scaled tile, or return None to keep the caller's input policy.
+
+    The block-scaled references (:mod:`merlin.contracts.numerics.mx_block`) are defined on a bounded domain and
+    raise outside it, so their tiles cannot be exercised with uniform bytes. ``rng`` is a
+    ``numpy.random.Generator``; the arrays have the tile's operand shapes and its ``i8`` element type.
+    """
+    signature = virtual_tile_signatures(design).get(mapping)
+    if signature is None or signature.seeded or not signature.lane_precision:
+        return None
+    m, n, k = signature.mnk
+    bias = design.numerics["policy"]["operand_scale"]["bias"]
+    if signature.packed_format:
+        operands = mx_block.mx_packed_block_operands(rng, m, n, signature.lane_precision, signature.packed_format,
+                                                     k, bias)
+    else:
+        operands = mx_block.mx_fp8_block_operands(rng, m, n, signature.lane_precision, bias)
+    return [operand.reshape(shape).view("int8") for operand, shape in zip(operands, signature.shapes[:2], strict=True)]
+
+
 def virtual_files(design):
     signatures = virtual_tile_signatures(design)
     if not signatures:

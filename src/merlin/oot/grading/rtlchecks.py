@@ -88,7 +88,7 @@ from merlin.oot.grading.run import (
     _array,
     _grading_artifact,
     default_out,
-    inputs_for,
+    program_inputs,
     prototype,
     signature,
 )
@@ -915,7 +915,8 @@ def _trace(repo, command, plan, program: Program, index: int, seed: int, dest: P
         artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
     except ValueError as exc:
         return f"link: {exc}"
-    (dest / "trace.c").write_text(trace_harness(program.name, params, inputs_for(params, seed, index)))
+    inputs = program_inputs(program, params, plan.manifest.target, env, seed, index)
+    (dest / "trace.c").write_text(trace_harness(program.name, params, inputs))
     elf = dest / f"{program.name}.trace.elf"
     error = tools.link([dest / "trace.c", artifact], elf, link_inputs=libraries)
     if error:

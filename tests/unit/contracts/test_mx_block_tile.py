@@ -120,3 +120,32 @@ def test_multiblock_packed_tile_uses_separate_row_and_column_scales(selected, ma
     assert evaluate_virtual_tile(expanded, selected_mapping, bytes(a), bytes(b)) == bytes(expected)
     with raises(ValueError, contains="does not fit"):
         with_tile_reduction(design, [mapping], 8192)
+
+
+@pytest.mark.parametrize("mapping", ["projection", "matmul_fp4", "matmul_fp6_lut"])
+def test_sampled_tile_operands_are_inside_the_reference_domain(mapping):
+    import numpy as np
+
+    from merlin.contracts.dialects.virtual import sample_virtual_tile
+
+    design = load_design(DESIGN)
+    shapes = virtual_tile_signatures(design)[mapping].shapes
+    for seed in range(8):
+        lhs, rhs = sample_virtual_tile(design, mapping, np.random.default_rng(seed))
+        assert (lhs.shape, rhs.shape) == shapes[:2]
+        # The bounded reference raises outside its domain; a result of zeros would exercise none of it.
+        assert any(evaluate_virtual_tile(design, mapping, lhs.tobytes(), rhs.tobytes()))
+
+
+def test_square_packed_activation_keeps_pair_major_layout(selected):
+    import numpy as np
+
+    from merlin.contracts.numerics.mx_block import mx_packed_block_operands
+
+    design, _ = selected
+    signature = virtual_tile_signatures(design)["matmul_fp6_lut"]
+    m, n, k = signature.mnk
+    lhs, _ = mx_packed_block_operands(np.random.default_rng(42), m, n, signature.lane_precision,
+                                     signature.packed_format, k, 127)
+    pair_major = np.random.default_rng(42).integers(0, 256, size=(m // 2, k), dtype=np.uint8)
+    np.testing.assert_array_equal(lhs[:pair_major.size], pair_major.ravel())
