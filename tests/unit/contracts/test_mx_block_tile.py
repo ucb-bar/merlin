@@ -41,6 +41,23 @@ def test_both_mesh_windows_feed_a_scaled_bf16_result(selected):
     assert evaluate_virtual_tile(design, mapping, bytes(left), bytes(right)) == bytes(expected)
 
 
+def test_each_lane_rounds_its_sum_before_the_next_lane_reads_it(selected):
+    design, mapping = selected
+    assert design.numerics["policy"]["reduction"].endswith("round the sum to lane precision (nearest even)")
+    left = bytearray(16 * 33)
+    right = bytearray(33 * 16)
+    left[32::33] = right[-16:] = bytes([127]) * 16
+    # Lane 7 is the last (4, 4) lane and lane 8 is (4, 5): a sum needing a fifth fraction bit
+    # rounds at lane 7. Added exactly, it would survive lane 8 and reach BF16.
+    right[0], right[7 * 16] = 0x38, 0x38  # column 0 is +1 at lanes 0 and 7
+    left[0], left[7] = 0x38, 0x10  # row 0: 1 + 2^-5 ties to even, down to 1
+    left[33], left[33 + 7] = 0x38, 0x1c  # row 1: 1 + 3 * 2^-5 ties to even, up to 1.125
+    expected = bytearray(16 * 16 * 2)
+    expected[0:2] = bytes.fromhex("803f")  # BF16 1.0, not 1.03125
+    expected[32:34] = bytes.fromhex("903f")  # BF16 1.125, not 1.09375
+    assert evaluate_virtual_tile(design, mapping, bytes(left), bytes(right)) == bytes(expected)
+
+
 def test_refuses_forged_scale_and_nonfinite_operands(selected):
     design, mapping = selected
     a = bytearray(16 * 33)
