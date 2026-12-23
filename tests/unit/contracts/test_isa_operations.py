@@ -66,12 +66,17 @@ def test_arguments_become_the_fields_and_registers_of_an_operation():
 
 
 @pytest.mark.parametrize("change, message", (
-    ({"n": 24}, "not a multiple of 16"), ({"k": 1 << 21}, "does not fit"), ({"depth": 1}, "no option"),
-    ({"LOOP_WS.full_c": 1}, "no option"),
+    ({"n": 24}, "not a multiple of 16"), ({"k": 48}, "not a multiple of 32"), ({"k": 1 << 21}, "does not fit"),
+    ({"depth": 1}, "no option"), ({"LOOP_WS.full_c": 1}, "no option"),
 ))
 def test_an_argument_the_instructions_cannot_carry_is_refused(change, message):
     with pytest.raises(ValueError, match=message):
         lower(MX.isa, [loop("mxfp8", **change)], NO_CODEBOOKS)
+
+
+def test_a_field_that_counts_in_steps_refuses_a_size_between_them():
+    with pytest.raises(ValueError, match="9 does not fit SPAD_REQUANT.m"):
+        commands(MX.isa, Use("requantize", {"x": "bf16", "y": "mxfp4"}, {"x": 0, "y": 512, "y.scales": 0, "m": 9, "n": 64}))
 
 
 def test_a_format_switch_writes_only_what_changes():

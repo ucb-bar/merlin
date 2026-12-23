@@ -1,5 +1,6 @@
 """The state MX-Gemmini keeps between commands, and what its commands compute in which formats."""
 
+from .config import SCALE_BLOCK
 from .isa_encoding import FULL_PRECISION, MX_FP4, MX_FP6, MX_FP8, VPU_OPS, MxGemminiEncoding
 from .nums import FP6_LUT, PROJECTIONS
 
@@ -131,11 +132,11 @@ def matmuls(dim, pairs):
 
     def loop_sizes(packing):
         """The loop counts tiles. Four-bit elements put two rows of a and two columns of b in one byte. Only m may
-        end inside a tile."""
+        end inside a tile, and k ends with a scale block."""
         whole = {"i": f"m / {packing * dim}", "pad_i": 0}
         rows = {"i": f"(m + {dim - 1}) // {dim}", "pad_i": f"-m % {dim}"} if packing == 1 else whole
-        return {f"LOOP_WS_CONFIG_BOUNDS.{name}": value
-                for name, value in {**rows, "j": f"n / {packing * dim}", "k": f"k / {dim}"}.items()}
+        sizes = {**rows, "j": f"n / {packing * dim}", "k": f"{SCALE_BLOCK // dim} * (k / {SCALE_BLOCK})"}
+        return {f"LOOP_WS_CONFIG_BOUNDS.{name}": value for name, value in sizes.items()}
 
     def local_sizes(packing):
         """b is given by the row after its last one."""

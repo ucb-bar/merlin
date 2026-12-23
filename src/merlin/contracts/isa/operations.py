@@ -222,7 +222,8 @@ def _axes(record):
 
 
 def _fits(record, value):
-    return record.get("minimum", 0) <= value <= record.get("maximum", (1 << record["width"]) - 1)
+    return (record.get("minimum", 0) <= value <= record.get("maximum", (1 << record["width"]) - 1)
+            and not value % record.get("step", 1))
 
 
 def _field(isa, name):
