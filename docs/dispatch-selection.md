@@ -24,6 +24,14 @@ Open `forward/dispatch-search.json`. Each **alternative** records the covered op
 
 Merlin derives the legal alternatives in [core discovery](../src/merlin/compiler/discovery/). The [global transformation library](../lib/transformations/global-opt/) can materialize guarded rewrites selected by an agent. The placement and comparison logic lives in `src/merlin/compiler/placement/`. The OOT compiler implements the physical schedule and the ABI.
 
+## Ordered fusion
+
+For a single ordered or virtual chain, [placement](../src/merlin/compiler/placement/ordered_eqsat.py) builds an xDSL e-graph from the legal device alternatives left after pinning. Each class represents one source result. Separate and fused operations can produce that result only if they preserve the typed operands and stage order. Multi-output groups, conflicting mappings and dependencies outside the chain stay on the ordinary search path.
+
+With room for two or more covers, Merlin reserves the baseline and offers the extracted path before filling the remaining slots. By default the graph minimizes logical dispatch count. `egraph_proposal` records the proposal, `selected` records the actual choice, and `complete_for_candidates` still reports truncation. Set `placement.automatic.priority` to `device_first` to try greater device coverage and then fewer dispatches first. The default is `round_robin`.
+
+An optional `{"pass": "tile.pack_rows"}` in `transforms` uses the existing [row equality](equality-saturation.md) before placement. It needs two independent, unseeded contract tiles sharing one weight. Two single-use, full-width row slices must fill one output tile. Merlin packs the matching input rows, preserves the reduction order and derives a new program key. Replay requires the plan for the transformed program.
+
 ## Replay a virtual dispatch on a generated capsule
 
 For an ordered FP8 product, `merlin design capsules` also writes a
@@ -93,8 +101,13 @@ A custom timing executable accepts a path to a `merlin.dispatch_trial.v1` reques
 
 ## Include transition costs in the search
 
-An OOT with evidence for a serial cycle model may supply `placement.automatic.cost_models[program_key]` in its plan. A model uses schema `merlin.dispatch_serial_costs.v1`, an `evidence_sha256`, optional `max_states`, and `terms`. Each term has an ordered list of component indices and entries of the form `{"options": ["<option-id>"], "cycles": [lower, upper]}`. Use a scope of two or more components to price a transition or coupled schedule, a single component for local work, and an empty scope for a fixed cost. The model provider owns the decomposition, including whether work serializes and which costs overlap.
+An OOT with evidence for a serial cycle model may supply `placement.automatic.cost_models[program_key]` in its plan. A model uses schema `merlin.dispatch_serial_costs.v1`, an `evidence_sha256`, optional `max_states` and one or both of the following fields.
+
+- `region_cycles` maps legal alternative IDs to nonnegative integer costs. A complete device table lets the ordered e-graph minimize serial cycles before the cover limit applies. Missing device costs disable that proposal. A cover with unpriced work, including host work, has an unknown upper bound.
+- `terms` accounts for additional work. Each term has an ordered list of component indices and entries of the form `{"options": ["<option-id>"], "cycles": [lower, upper]}`. Use a scope of two or more components for a transition or coupled schedule, a single component for local work, and an empty scope for a fixed cost. Count each cost once.
 
 Branch-and-bound prunes partial placements whose lower bound reaches the incumbent upper bound. Missing entries contribute an unknown interval with zero lower bound. The report gives explored states, pruned branches, bounds, and the remaining model gap over the enumerated covers. Physical cycles have independent evidence requirements. A model proposal also goes through whole-program measurement before promotion. With no supplied model, the representative queue and measured confirmation operate directly.
+
+Only a trusted runner can skip repeat trials. The [Atlas experiment](dispatch-egraph-plan.md) uses a complete single component, deterministic qualification receipts, strict dominance and fresh confirmation. A plan-supplied model cannot suppress measurements.
 
 The design draws on the full-model source pinned in `sources.lock.json`. Its `xdsl_dialects/lowering/output_fusion.py` records exact fusion cuts and refusals, and `perf/global_planner.py` defines evidence-backed whole-program bounds. This implementation operates on the clean branch's legal `merlin_iface` alternatives. Its serial cost adapter is applicable when the target can justify that accounting.

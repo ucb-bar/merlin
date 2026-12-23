@@ -76,6 +76,8 @@ export MERLIN_LOOP_WORKSPACE="$TMPDIR/atlas-qualified"
 export MERLIN_LOOP_DENY="$kit/grader:$kit/sims:$run${MERLIN_AGENT_DENY:+:$MERLIN_AGENT_DENY}"
 python "$kit/grader/placed.py" --compare --out "$TMPDIR/atlas-public"
 python "$kit/grader/placed.py" --qualification --compare --out "$TMPDIR/atlas-held"
+python "$kit/grader/placed.py" --qualification --compare --exhaustive --out "$TMPDIR/atlas-control"
+cmp "$TMPDIR/atlas-held/selected-plan.json" "$TMPDIR/atlas-control/selected-plan.json"
 
 # Replay the two independently selected plans against their matching bundles.
 merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" \
@@ -86,7 +88,9 @@ merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" \
   --out "$TMPDIR/atlas-weight-replay"
 ```
 
-The comparison reuses Merlin's `compare_choices` on the qualified images. Each alternative runs three times against the split baseline in alternating order. The winner must improve again in three fresh pairs. See `dispatch-search.json` for fusion samples, `weights/shared_rhs/dispatch-search.json` for retention samples and each `verification.json` for launches and cycles. The plan files are bound to the corresponding inputs. The OOT receives selected operations through SSA. The candidate catalog stays with Merlin. Only the four all-device covers have comparable device timings. The counts exclude host work and are Penguin predictions. This experiment does not run the staged RTL optimization flow.
+Merlin qualifies every cover, then uses `compare_choices` to time the frozen images. Each comparison alternates three pairs against the split baseline. The winner must improve again in three fresh pairs. With matching deterministic Penguin receipts, a strictly slower cover can skip repeat timing. Ties stay in the queue. Use `--exhaustive` to repeat all comparisons. The [ordered fusion experiment](../../../../../docs/dispatch-egraph-plan.md) describes the guards and fallback.
+
+Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search.json` for their costs, skipped trials and confirmed plan. Retention samples live in `weights/shared_rhs/dispatch-search.json`. Each `verification.json` reports physical launches and device cycles. The OOT sees the selected SSA operations. Only the four all-device covers have comparable Penguin timings. Optional AtlasCore replay checks the same images separately. Both exclude host work.
 
 ## Synthetic performance checks
 
