@@ -300,14 +300,10 @@ def _source_products(target, args, kwargs):
     from torch.fx.operator_schemas import normalize_function
 
     aten = torch.ops.aten
-    if target in (aten.linear.default, aten.mm.default, aten.bmm.default, aten.matmul.default,
-                  aten.linalg_matmul.default):
-        a, b = args[:2]
-        if target == aten.linear.default:
-            b = b.T
-        if b.ndim == 2:
-            a = a.reshape(-1, a.shape[-1])
-        return [(a, b)]
+    if target == aten.linear.default:
+        return [(args[0], args[1].T)]
+    if target in (aten.mm.default, aten.bmm.default, aten.matmul.default, aten.linalg_matmul.default):
+        return [args[:2]]
     if target in (aten.addmm.default, aten.baddbmm.default):
         return [args[1:3]]
     if target in (aten.conv1d.default, aten.conv2d.default, aten.convolution.default):
@@ -320,6 +316,8 @@ def _source_products(target, args, kwargs):
             if weight.ndim == 3:
                 x, weight = x.unsqueeze(-2), weight.unsqueeze(-2)
                 options = {k: (0 if k == "padding" else 1, *v) for k, v in options.items()}
+            else:
+                options = {k: v * 2 if len(v) == 1 else v for k, v in options.items()}
             # im2col folds the batch into N after the channels and kernel axes.
             columns = torch.nn.functional.unfold(x, weight.shape[-2:], **options)
             a, b = weight.flatten(1), columns.transpose(0, 1).flatten(1)
@@ -345,12 +343,22 @@ def _sample(pair, info, site):
 
     m, k, n = info["shape_mkn"]
     a, b = (x.detach().numpy() for x in pair)
+    if a.ndim == 1:
+        a = a[None, :]
+    if b.ndim == 1:
+        b = b[:, None]
     if info["batched"]:
         batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
         if prod(batch) != info["batch"]:
             raise ValueError(f"{site}: expected {info['batch']} heads")
         # Head zero uses the first plane of both operands, including broadcast axes.
         a, b = (x[(0,) * (x.ndim - 2)] for x in (a, b))
+    else:
+        # Torch may fold a batch into the rows of either operand. A folded
+        # right batch uses (AB)^T = B^T A^T before restoring the output view.
+        if b.ndim > 2 and (a.ndim == 2 or prod(b.shape[:-2]) > 1):
+            a, b = b.swapaxes(-1, -2), a.swapaxes(-1, -2)
+        a, b = (x.reshape(-1, x.shape[-1]) for x in (a, b))
     if (a.shape, b.shape) != ((m, k), (k, n)) or not all(
         x.dtype == np.float32 and np.isfinite(x).all() for x in (a, b)
     ):

@@ -551,13 +551,32 @@ def test_workload_replays_im2col_across_the_batch(tmp_path):
 
     class Conv(torch.nn.Module):
         def forward(self, x, w):
-            return torch.ops.aten.convolution.default(x, w, None, [1, 1], [0, 0], [1, 1], False, [0, 0], 1)
+            return torch.ops.aten.convolution.default(x, w, None, [1], [0], [1], False, [0], 1)
 
     args = torch.arange(150, dtype=torch.float32).reshape(2, 3, 5, 5), torch.ones(4, 3, 2, 2)
     (row,), samples = _sample_products(tmp_path, Conv(), args, (4, 4, 4))
     weights, columns = samples[row["source_operations"][0]]
     assert weights.shape == (4, 12) and columns.shape == (12, 32)
     np.testing.assert_array_equal(columns[:, ::16].T, args[0][:, :, :2, :2].reshape(2, 12))
+
+
+def test_workload_uses_imported_batch_geometry_for_noncontiguous_matmul(tmp_path):
+    import numpy as np
+    import pytest
+
+    torch = pytest.importorskip("torch")
+
+    class Product(torch.nn.Module):
+        def forward(self, x, w):
+            return torch.linalg.matmul(x.transpose(0, 1), w)
+
+    x = torch.arange(24, dtype=torch.float32).reshape(2, 3, 4)
+    for weight in (torch.ones(4, 5), torch.ones(4)):
+        (row,), samples = _sample_products(tmp_path, Product(), (x, weight), (4, 4, 4))
+        assert row["batched"] and row["batch"] == 3
+        a, b = samples[row["source_operations"][0]]
+        np.testing.assert_array_equal(a, x[:, 0])
+        np.testing.assert_array_equal(b, weight.reshape(4, -1))
 
 
 def test_column_tail_cannot_replace_the_longest_recurring_reduction():
