@@ -111,6 +111,9 @@ def test_engine_output_is_read_strictly():
     assert execution.read_result(ok, 1)[0] is False  # a correct line does not excuse a failing exit
     passed, cycles, detail = execution.read_result("*** FAILED *** (tohost = 1337)\n", 57, "spike")
     assert not passed and cycles is None and "no result" in detail
+    trap = "Assertion failed: pending write\n    at Core.scala:285\n\n%Error: Core.sv:379: Verilog $stop\nAborting..."
+    passed, cycles, detail = execution.read_result(trap, -6, "verilator")
+    assert not passed and cycles is None and "pending write" in detail
 
 
 def _report(cycles, engine="spike", failed=()):
@@ -340,8 +343,9 @@ def test_connected_program_preserves_both_results_through_saturation():
 
 
 def test_gemmini_experiment_starts_with_generated_isa_and_grades_connected_programs(tmp_path):
-    from merlin.agent.config import load_config
     from merlin.contracts.machine_check import check
+
+    from merlin.agent.config import load_config
 
     root = Path(__file__).resolve().parents[3]
     config = load_config(root / "examples/designs/gemmini/experiments/compiler/run.json", run_dir=tmp_path)

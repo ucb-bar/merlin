@@ -130,7 +130,7 @@ class Engine:
         outcome = job.outcome
         try:
             command = self.command(tools, job.elf, isa=job.isa)
-            proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, timeout=timeout_s,
+            proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, timeout=timeout_s, check=False,
                                   stdin=subprocess.DEVNULL, env=self.env(job))  # fmt: skip
         except subprocess.TimeoutExpired:
             outcome.detail = f"{self.name}: timed out after {timeout_s:.0f}s"
@@ -194,7 +194,8 @@ def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool
     """(passed, cycles, detail) from the harness's output and the engine's exit status."""
     found = re.search(rf"{MARKER} cycles=(\d+) mismatches=(\d+)", log)
     if found is None:
-        tail = " | ".join(line.strip() for line in log.strip().splitlines()[-3:])
+        # Verilator prints the failing assertion before the source location and stop banner.
+        tail = " | ".join(line.strip() for line in log.strip().splitlines()[-5:] if line.strip())
         return False, None, f"{engine} exit {returncode} with no result (a trap, hang or crash): {tail}"
     cycles, bad = int(found.group(1)), int(found.group(2))
     if bad:
