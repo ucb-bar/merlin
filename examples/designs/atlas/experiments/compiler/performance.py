@@ -94,6 +94,15 @@ def _windows(design, directory, quantizer, lhs, rhs, rows, columns):
     return capture_tiles(design, MAPPING, directory, Windows(), args, rule, count=len(rows)*len(columns))
 
 
+def _live_window(a, w, m, n, *, complete=False, reuse=False):
+    """Check the actual packed rows and columns, ignoring the sign bit of zero."""
+    rows = window_indices(len(a), m, complete=complete, reuse=reuse)
+    cols = window_indices(len(w), n, complete=complete)
+    left = (a[rows.start*m:rows.stop*m] & 0x7f).any(dim=0)
+    right = (w[cols.start*n:cols.stop*n] & 0x7f).any(dim=0)
+    return bool((left & right).any())
+
+
 def _capture(design, directory, name, pairs, quantizer, quantize, product, *, complete=False, reuse=False):
     """Bind the observed PyTorch operands once per SSA edge. Keep raw BF16 partials live across K."""
     import torch
@@ -132,6 +141,8 @@ def _capture(design, directory, name, pairs, quantizer, quantize, product, *, co
         if len(tiles) != depth * len(row_ids) * len(col_ids) or len(outputs) != len(row_ids) * len(col_ids):
             raise ValueError("authored product changed the logical tile grid")
         w, sw = quantize(torch.from_numpy(rhs.T.copy()))
+        if not _live_window(a, w, m, n, complete=complete, reuse=reuse):
+            raise ValueError(f"{name}: sampled FP8 inputs have no common nonzero reduction lane")
         exponents = [int(sa), int(sw)]
         for p, (i, j) in enumerate(itertools.product(row_ids, col_ids)):
             observed = tiles[p*depth:(p+1)*depth]
@@ -300,12 +311,21 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
 
 def emit_workload(design, facts, bundle, destination, quantizer, *, prefix=""):
     """Select application windows for evaluation after compiler selection."""
+    import torch
+
     panel, capture, prepared = plan(design, facts, bundle, MAPPING, commands=ATLAS / "cca.json")
     quantize, product = _references()
     if panel["performance_cover"]["uncovered"]:
         raise ValueError(f"incomplete performance cover: {panel['performance_cover']['uncovered']}")
     selected = panel["performance_cover"]["selected"]
-    operands, bridges, checks = live_products(panel, capture, prepared)
+    m, _, n = panel["tile_mkn"]
+
+    def live(lhs, rhs, **window):
+        a, _ = quantize(torch.from_numpy(lhs))
+        w, _ = quantize(torch.from_numpy(rhs.T))
+        return _live_window(a, w, m, n, **window)
+
+    operands, bridges, checks = live_products(panel, capture, prepared, live=live)
     panel["pytorch_sources"] = {p.name: p.file_sha256("source.pt2") for p in capture.programs}
     destination.mkdir(parents=True, exist_ok=False)
     programs = []
@@ -313,8 +333,6 @@ def emit_workload(design, facts, bundle, destination, quantizer, *, prefix=""):
         name = f"{prefix}perf_{i}"
         row = panel["performance_candidates"][key]
         pairs = [operands[row["program"], op] for op in row["source_operations"]]
-        if row["batched"]:
-            pairs = [(a[0], w[0]) for a, w in pairs]
         if key in bridges:
             # Materialize one complete head. Preserve the original mask, scaling and softmax.
             names = [f"{name}_left", f"{name}_right"]

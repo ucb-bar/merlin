@@ -257,8 +257,6 @@ def test_capture_drives_shared_activations_and_host_boundary():
     from merlin.testgen.workload.study_panel import (
         _bridge,
         _candidates,
-        _check_samples,
-        _fingerprint,
         _select,
     )
     from merlin.verification import reference
@@ -283,13 +281,6 @@ def test_capture_drives_shared_activations_and_host_boundary():
     dense, = [row for row in selected if row["shared_lhs"]]
     assert dense["tails"] == ["m", "k", "n"] and dense["cost"] == 4
     inputs = [arg.numpy() for arg in args]
-    x = inputs[0].copy()
-    expected = {i: _fingerprint((x, w)) for i, w in zip(dense["source_operations"], inputs[1:3], strict=True)}
-    assert _check_samples(program, inputs, expected).keys() == expected.keys()
-    x[0, 0] = np.nextafter(x[0, 0], np.float32(0))
-    expected[dense["source_operations"][0]] = _fingerprint((x, inputs[1]))
-    with pytest.raises(ValueError, match="input changed on replay"):
-        _check_samples(program, inputs, expected)
     pair, = [row for row in selected if row["host_boundary"]]
     record, replay = _bridge(program, *pair["source_operations"])
     reference.evaluate(source.module, inputs, substitute=lambda op, i, r, env: record(i, r, env))
@@ -385,38 +376,96 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
         np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**14), ((0, 25), (0, 3))))
 
 
-def test_workload_uses_a_live_occurrence_for_both_products():
-    import numpy as np
+def _sample_products(tmp_path, model, args, tile):
+    from types import SimpleNamespace
+
     import pytest
+    from performance import _live_window
 
     from merlin.testgen.workload.study_panel import (
-        _live_window,
-        _products,
-        _source_sites,
+        _candidates,
+        _select,
+        _source_samples,
     )
 
     torch = pytest.importorskip("torch")
     convert = pytest.importorskip("m2m.api").convert
+    source = torch.export.export(model, args)
+    torch.export.save(source, tmp_path / "source.pt2")
+    program = SimpleNamespace(module=convert(source, args).module, name="probe", directory=tmp_path,
+                              record={"files": {"source.pt2": {}}}, arguments=[SimpleNamespace(kind="input")] * len(args))
+    data = SimpleNamespace(arguments=[a.numpy() for a in args],
+                           goldens=[x.numpy() for x in torch.utils._pytree.tree_leaves(model(*args))])
+    cases = _candidates([("phase", program, 2)], tile, 65536)
+    _, cover = _select(cases)
+    rows = [cases[key] for key in cover["selected"]]
+
+    def live(lhs, rhs, **window):
+        a, w = (torch.from_numpy(x).to(torch.float8_e4m3fn).view(torch.uint8) for x in (lhs, rhs.T))
+        return _live_window(a, w, tile[0], tile[2], **window)
+
+    return rows, _source_samples(program, rows, program, data, live)
+
+
+def test_workload_uses_a_live_occurrence_for_both_products(tmp_path):
+    import pytest
+
+    torch = pytest.importorskip("torch")
 
     class Products(torch.nn.Module):
         def forward(self, x, w, u, v):
             return x @ w, x @ u, x @ v
 
-    lhs = np.zeros((2, 4), np.float32)
+    lhs = torch.zeros(2, 4)
     lhs[0, 0] = 1
-    rhs = np.ones((4, 5), np.float32)
-    padded = rhs.copy()
-    padded[0, -1] = 0  # No overlap on the only live reduction lane in the sampled column.
-    weights = (padded, rhs, 2*rhs)
-    args = tuple(torch.from_numpy(v) for v in (lhs, *weights))
-    products = _products(convert(torch.export.export(Products(), args), args))
-    row = {"batched": False, "program": "p", "shape_mkn": (2, 4, 5),
-           "shared_lhs": True, "application_sites": list(products)}
-    live = {i for i, w in zip(products, weights, strict=True) if _live_window(lhs, w, (2, 4, 4), False)}
-    assert _source_sites(row, products, live) == list(products)[1:]
-    live.pop()
-    with pytest.raises(ValueError, match="no live input window"):
-        _source_sites(row, products, live)
+    rhs = torch.ones(4, 5)
+    padded = rhs.clone()
+    padded[0, -1] = -0.  # No overlap on the only live reduction lane in the sampled column.
+    args = (lhs, padded, rhs, 2*rhs)
+    (row,), samples = _sample_products(tmp_path, Products(), args, (2, 4, 4))
+    assert list(samples) == row["source_operations"] == row["application_sites"][1:]
+    with pytest.raises(ValueError, match="no live PyTorch input window"):
+        _sample_products(tmp_path, Products(), (*args[:3], padded.clone()), (2, 4, 4))
+
+
+def test_workload_samples_torch_before_rounding_and_rejects_an_encoded_zero_tail(tmp_path):
+    import numpy as np
+    import pytest
+
+    torch = pytest.importorskip("torch")
+
+    class Product(torch.nn.Module):
+        def forward(self, x, w):
+            return x.tanh() @ w
+
+    x = torch.full((33, 32), 0.03700418397784233)
+    x[0, 0] = 20  # The other lanes are near a BF16 rounding boundary.
+    args = x, torch.eye(32)
+    (row,), samples = _sample_products(tmp_path, Product(), args, (32, 32, 32))
+    assert row["pytorch_sites"] == ["matmul"]
+    np.testing.assert_array_equal(next(iter(samples.values()))[0], x.tanh().numpy(), strict=True)
+    x[-1] = 1e-12
+    with pytest.raises(ValueError, match="no live PyTorch input window"):
+        _sample_products(tmp_path, Product(), args, (32, 32, 32))
+
+
+def test_workload_skips_padded_first_head(tmp_path):
+    import pytest
+
+    torch = pytest.importorskip("torch")
+
+    class Heads(torch.nn.Module):
+        def forward(self, x, w, y):
+            return x.bmm(w), y.bmm(w)
+
+    x = torch.ones(2, 4, 4)
+    x[0] = 0
+    args = x, torch.ones_like(x), torch.ones_like(x)
+    (row,), samples = _sample_products(tmp_path, Heads(), args, (4, 4, 4))
+    assert list(samples) == [row["application_sites"][1]]
+    args[-1][0] = 0
+    with pytest.raises(ValueError, match="no live PyTorch input window"):
+        _sample_products(tmp_path, Heads(), args, (4, 4, 4))
 
 
 def test_column_tail_cannot_replace_the_longest_recurring_reduction():

@@ -53,4 +53,7 @@ def _evaluate(designs, signatures, op, env):
 def exact_words(actual, expected):
     """Compare stored scalar bits, including the sign of zero."""
     actual, expected = np.asarray(actual), np.asarray(expected)
-    return actual.shape == expected.shape and actual.dtype == expected.dtype and actual.tobytes() == expected.tobytes()
+    if actual.shape != expected.shape or actual.dtype != expected.dtype:
+        return False
+    # Comparing large captured weights should not require two full byte copies.
+    return np.array_equal(np.ascontiguousarray(actual).view(np.uint8), np.ascontiguousarray(expected).view(np.uint8))

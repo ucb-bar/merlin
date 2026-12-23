@@ -143,7 +143,9 @@ python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$ru
 
 Add `--sweep` to `--performance` to check a frozen compiler on a separate MXU1 sweep. For 32-wide tiles each axis uses 1, 2, 4, 8, 16, 31, 32, 33, 63, 64 and 65. The joint narrow cases and 33×34×35 tail bring the total to 40 distinct logical shapes. Each of the eight padded grids gets one timing vote. All 40 results must match.
 
-Add `--workload` once per FP32 capture. Keep the source exports so preparation can replay the parent PyTorch programs on their original inputs. The CLI reads the captured ATen CPU profile and uses model2MLIR's single-threaded deterministic settings. Run captures with different CPU profiles in separate processes. Preparation verifies parameters, buffers, constants and saved output words before sampling any device inputs. It replays the selected operands and requires identical bits before caching. A small FP32 difference can change the quantized input even if the phase passes its output tolerance.
+Add `--workload` once per FP32 capture. Keep the source exports so preparation can replay the parent PyTorch programs on their original inputs. The CLI reads the captured ATen CPU profile and uses model2MLIR's single-threaded deterministic settings. Run captures with different CPU profiles in separate processes.
+
+Preparation checks parameters, buffers, constants and phase outputs bit for bit. It samples operands at the saved ATen sites and records their names in `study.json`. Older exports can use unambiguous module paths. The independent MLIR replay checks the selected operands and phase outputs with the FP32 policy. A small FP32 difference can change a quantized byte, so calibration and the independent encoder both use the PyTorch values. The actual FP8 window must have a nonzero reduction lane in common, including on head zero of a batched product. A chain uses the restored first result and the captured host operations to compute its second activation.
 
 With the checkpoints already available locally, run the following commands.
 

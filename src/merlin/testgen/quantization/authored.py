@@ -16,8 +16,8 @@ from merlin.verification.reference import evaluate, storage_dtype
 from merlin.verification.tile import evaluator, exact_words
 
 
-def check_source(program, data):
-    """Replay a pinned m2m phase on its actual bundle inputs before sampling its MLIR dataflow."""
+def check_source(program, data, *, observe=None):
+    """Replay a pinned m2m phase and optionally observe inputs at its original ATen sites."""
     import torch
 
     if "source.pt2" not in program.record["files"]:
@@ -32,8 +32,17 @@ def check_source(program, data):
         tensor = source.state_dict.get(arg.target, source.constants.get(arg.target))
         if tensor is None or not exact_words(tensor.detach().numpy(), value):
             raise ValueError(f"{program.name}: PyTorch {arg.kind} {arg.target} differs from its capture")
+
+    class Recorder(torch.fx.Interpreter):
+        def run_node(self, node):
+            if node.op == "call_function":
+                observe(node, *self.fetch_args_kwargs_from_env(node))
+            return super().run_node(node)
+
     with torch.no_grad():
-        outputs = torch.utils._pytree.tree_leaves(source.module()(*arguments))
+        module = source.module()
+        run = Recorder(module).run if observe else module
+        outputs = torch.utils._pytree.tree_leaves(run(*arguments))
     for actual, expected in zip(outputs, data.goldens, strict=True):
         if not exact_words(actual.numpy(), expected):
             raise ValueError(f"{program.name}: saved PyTorch phase differs from its capture")

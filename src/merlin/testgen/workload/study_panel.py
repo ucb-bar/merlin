@@ -5,7 +5,7 @@ from math import prod
 from pathlib import Path
 
 from merlin.api import load_bundle, prepare
-from merlin.common.digest import sha256_bytes, sha256_file
+from merlin.common.digest import sha256_file
 from merlin.compiler.frontend import ir
 from merlin.compiler.schedule.derive import from_design, load_facts
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
@@ -279,68 +279,132 @@ def _bridge(program, start, stop):
     return record, replay
 
 
-def _live_window(lhs, rhs, tile, reuse):
-    """Require overlapping, nonzero reduction lanes in the sampled operand windows."""
+def _occurrences(row, products):
+    """Keep the selected topology and geometry when a sampled window is padding."""
+    for i in row["application_sites"]:
+        if row["host_boundary"]:
+            parent = products[i].get("parent")
+            if parent is not None and tuple(row["source_shapes_mkn"][0]) == products[parent]["shape_mkn"]:
+                yield [parent, i]
+        elif row["shared_lhs"]:
+            for j in products[i].get("shared_lhs", ()):
+                if i < j:
+                    yield [i, j]
+        else:
+            yield [i]
+
+
+def _source_products(target, args, kwargs):
+    """Express a source operation's inputs in the logical matrix order of the importer."""
+    import torch
+
+    aten = torch.ops.aten
+    if target == aten.linear.default:
+        x, weight = args[:2]
+        return [(x.flatten(0, -2), weight.T)]
+    if target in (aten.mm.default, aten.bmm.default, aten.matmul.default):
+        return [args[:2]]
+    if target == aten.addmm.default:
+        return [args[1:3]]
+    if target == aten.conv2d.default:
+        from torch.fx.operator_schemas import normalize_function
+
+        params = normalize_function(target, args, kwargs, normalize_to_only_use_kwargs=True).kwargs
+        x, weight = params["input"], params["weight"]
+        if params["groups"] == 1 and len(x) == 1:
+            options = {k: params[k] for k in ("dilation", "padding", "stride")}
+            columns = torch.nn.functional.unfold(x, weight.shape[-2:], **options)
+            return [(weight.flatten(1), columns[0])]
+    if target == aten.scaled_dot_product_attention.default:
+        # The exported op hides the two contractions. Use Torch's math decomposition
+        # to expose the probability input separately from the MLIR host replay.
+        q, k, v = args[:3]
+        _, probabilities = aten._scaled_dot_product_attention_math.default(*args, **kwargs)
+        return [(q, k.transpose(-1, -2)), (probabilities, v)]
+    raise ValueError(f"unsupported PyTorch product source {target}")
+
+
+def _sample(pair, info, site):
+    """The timing probe calibrates a whole matrix or the first complete head."""
     import numpy as np
 
-    m, _, n = tile
-    rows = window_indices(lhs.shape[0], m, reuse=reuse)
-    cols = window_indices(rhs.shape[1], n)
-    a = lhs[rows.start*m:rows.stop*m]
-    b = rhs[:, cols.start*n:cols.stop*n]
-    return np.any(a.any(axis=0) & b.any(axis=1))
+    m, k, n = info["shape_mkn"]
+    a, b = (x.detach().numpy() for x in pair)
+    if info["batched"]:
+        a, b = (x.reshape(-1, *x.shape[-2:]) for x in (a, b))
+        if len(a) != info["batch"] or len(b) != info["batch"]:
+            raise ValueError(f"{site}: expected {info['batch']} heads")
+        a, b = a[0], b[0]
+    if (a.shape, b.shape) != ((m, k), (k, n)) or not all(
+        x.dtype == np.float32 and np.isfinite(x).all() for x in (a, b)
+    ):
+        raise ValueError(f"{site}: expected finite FP32 product {m}x{k}x{n}")
+    return a, b
 
 
-def _source_sites(row, products, live):
-    """Use the first matching occurrence whose sampled inputs are not just padding."""
-    if row["batched"]:
-        return row["source_operations"]
-    for index in row["application_sites"]:
-        if index not in live:
-            continue
-        if not row["shared_lhs"]:
-            return [index]
-        for other in products[index].get("shared_lhs", ()):
-            if other in live:
-                return [index, other]
-    raise ValueError(f"{row['program']}: no live input window for {row['shape_mkn']}")
+def _source_samples(program, phase, source, data, live):
+    """Retain only viable windows from the original PyTorch sites, before lowering."""
+    from merlin.testgen.quantization.authored import check_source
 
+    products = _products(program)
+    groups = [list(_occurrences(row, products)) for row in phase]
+    wanted = {i for choices in groups for group in choices for i in group}
+    sites = defaultdict(list)
+    for i, op in enumerate(ir.entry_function(program.module).body.block.ops):
+        if i in products:
+            names = op.attributes.get("prov.original_sites")
+            if names and len(names) == 1:
+                sites["site", names.data[0].data].append(i)
+            elif not names and "prov.fqn" in op.attributes:
+                # Older m2m captures recorded the originating module only.
+                sites["module", op.attributes["prov.fqn"].data].append(i)
 
-def _fingerprint(pair):
-    """Let the interpreter release unselected activations at their last use."""
-    import numpy as np
+    pending, samples, origins = {}, {}, {}
+    seen = set()
 
-    return tuple((x.shape, x.dtype, sha256_bytes(np.ascontiguousarray(x).data)) for x in pair)
+    def observe(node, args, kwargs):
+        indices = sites.get(("site", node.name))
+        if not indices and str(node.target) in ("aten.linear.default", "aten.scaled_dot_product_attention.default"):
+            paths = [path for path, _ in node.meta.get("nn_module_stack", {}).values() if path]
+            if paths:
+                indices = sites.get(("module", max(paths, key=lambda p: p.count("."))))
+        if not indices or wanted.isdisjoint(indices):
+            return
+        if not seen.isdisjoint(indices):
+            raise ValueError(f"{source.name}: ambiguous PyTorch product at {node.name}")
+        seen.update(indices)
+        for index, pair in zip(indices, _source_products(node.target, args, kwargs), strict=True):
+            for row, choices in zip(phase, groups, strict=True):
+                if not any(index in group for group in choices):
+                    continue
+                a, b = _sample(pair, products[index], node.name)
+                origins[index] = node.name
+                if live(a, b, complete=row["host_boundary"], reuse=row["reuse_rows"]):
+                    pending[index] = (a.copy(), b.copy())
+                else:
+                    choices[:] = [group for group in choices if index not in group]
+                for group in choices:
+                    if all(i in pending for i in group):
+                        row["source_operations"] = group
+                        row["pytorch_sites"] = [origins[i] for i in group]
+                        samples.update((i, pending[i]) for i in group)
+                        choices.clear()
+                        break
+                needed = {i for pool in groups for group in pool for i in group}
+                for i in pending.keys() - needed:
+                    del pending[i]
 
-
-def _check_samples(program, arguments, expected):
-    """A phase can pass its FP32 tolerance while a sampled operand changes quantization."""
-    import numpy as np
-
-    from merlin.verification import reference
-
-    samples = {}
-
-    def check(op, index, results, env):
-        if index in expected:
-            pair = tuple(np.asarray(env[id(v)]) for v in op.inputs)
-            if _fingerprint(pair) != expected[index]:
-                raise ValueError(f"{program.name}: product {index} input changed on replay")
-            if not all(x.dtype == np.float32 and np.isfinite(x).all() for x in pair):
-                raise ValueError("expected finite FP32 parent operands")
-            samples[index] = pair
-
-    reference.evaluate(program.module, arguments, substitute=check)
-    if samples.keys() != expected.keys():
-        raise ValueError(f"{program.name}: missing product on replay")
+    check_source(source, data, observe=observe if phase else None)
+    for row in phase:
+        if not all(i in samples for i in row["source_operations"]):
+            raise ValueError(f"{source.name}: no live PyTorch input window for {row['shape_mkn']}")
     return samples
 
 
-def live_products(panel, bundle, prepared):
-    """Recover selected live values and require every phase to reproduce its CPU capture."""
+def live_products(panel, bundle, prepared, *, live):
+    """Use the saved source operands and independently check the corresponding MLIR dataflow."""
     import numpy as np
 
-    from merlin.testgen.quantization.authored import check_source
     from merlin.verification import reference
     from merlin.verification.numerical import FloatPolicy, compare, load_program
 
@@ -352,11 +416,8 @@ def live_products(panel, bundle, prepared):
     for program in prepared:
         name = program.name
         phase = [cases[key] for key in selected if cases[key]["program"] == name]
-        wanted = {i: row for row in phase
-                  for i in (row["source_operations"] if row["batched"] else row["application_sites"])}
-        observed = {}
         data = load_program(bundle.path, name, io_only=True)
-        check_source(bundle.program(name), data)
+        samples = _source_samples(program, phase, bundle.program(name), data, live)
         records = []
         for key in selected:
             case = cases[key]
@@ -364,26 +425,20 @@ def live_products(panel, bundle, prepared):
                 record, bridges[key] = _bridge(program, *case["source_operations"])
                 records.append(record)
 
-        def observe(op, index, results, env, *, records=records, wanted=wanted, observed=observed):
+        def observe(op, index, results, env, *, records=records, samples=samples, name=name):
             for record in records:
                 record(index, results, env)
-            if index in wanted:
-                candidate = wanted[index]
-                pair = tuple(np.asarray(env[id(v)]) for v in op.inputs)
-                if candidate["batched"] or _live_window(*pair, panel["tile_mkn"], candidate["reuse_rows"]):
-                    observed[index] = _fingerprint(pair)
+            if index in samples:
+                for value, expected in zip(op.inputs, samples[index], strict=True):
+                    actual = np.asarray(env[id(value)])
+                    if actual.ndim == 3:
+                        actual = actual[0]
+                    if not np.array_equal(actual, expected) and not compare(actual, expected, FloatPolicy())["ok"]:
+                        raise ValueError(f"{name}: product {index} input differs from PyTorch")
+                operands[name, index] = samples[index]
 
         outputs = reference.evaluate(program.module, data.arguments, substitute=observe)
-        products = _products(program)
-        expected = {}
-        for row in phase:
-            row["source_operations"] = _source_sites(row, products, observed)
-            for index in row["source_operations"]:
-                expected[index] = observed[index]
         checks[name] = [compare(a, b, FloatPolicy()) for a, b in zip(outputs, data.goldens, strict=True)]
         if not all(row["ok"] for row in checks[name]):
             raise ValueError(f"{name} failed independent replay against its source capture")
-        if expected:
-            samples = _check_samples(program, data.arguments, expected)
-            operands.update(((name, index), pair) for index, pair in samples.items())
     return operands, bridges, checks
