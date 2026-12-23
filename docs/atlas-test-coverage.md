@@ -58,6 +58,8 @@ With the generated frontend and the reviewed numerical provider, `design capsule
 | MXU1 reduction | 2 | K=32 and K=63, including the rounded continuation and restored scale |
 | MXU0 encoding | 1 | Quantization boundary against the independent encoder |
 
+Replaying every enumerated combination on the 15 ordered sources reproduced the goldens for all 136 covers. Of these, 59 assigned every site to Atlas and 77 included host operations. This is interpreter coverage. The device experiment below times only selected programs.
+
 The comparable support command on this branch met 17/17 Gemmini obligations with 22/23 checked probes. Its older MX-Gemmini spec has no projection generator here. Use the upstream revision for the three-way comparison.
 
 ### Frozen compiler replay
@@ -84,7 +86,21 @@ The first generated compiler passed strict Penguin but failed AtlasCore's regist
 
 The bounded and exhaustive comparisons chose the same five plans on each split. Replaying all ten selections reproduced the exact `merlin_iface` files. All eight ordered covers qualified on each split. The bounded search reduced repeat timing from 48 to 36 executions across the three ordered chains by skipping two strictly slower cuts of the three-operation chain. Both retention comparisons use two logical tiles in **one launch**. Penguin tied on weight reuse (5,088 cycles) and partial reuse (4,621), so Merlin kept the baselines. AtlasCore favored retention in both cases (682 to 647 and 584 to 543 cycles).
 
-Rebinding the simulator preserved the prepared inputs and all 93 interfaces. Modifying an export, plan or interface in each of the five panels triggered 15 rejections. Additional filesystem checksum failures affected large PyTorch exports during independent cold preparation. The state checks rejected inconsistent builds. See [source verification](#source-verification) before using these results.
+Cold preparation took 428 seconds on this machine. Reusing the cache took 30 seconds and reproduced all 1,591 prepared files, including 79 bundles, 100 plans and 93 interfaces. Rebinding the simulator preserved the prepared inputs. Modifying an export, plan or interface in each of the five panels triggered 15 rejections. Filesystem checksum failures affected large PyTorch exports during earlier independent cold preparations. The state checks rejected inconsistent builds. See [source verification](#source-verification) before using these results.
+
+### Single-image control
+
+The earlier comparison changes two things together. Splitting the operations also forces an intermediate store and reload at each launch boundary. To hold launches fixed, run the [placed grader](../examples/designs/atlas/experiments/compiler/README.md#generate-a-compiler-for-selected-atlas-dispatches) with `--compare --single-image`. It passes adjacent dispatches with private intermediate results to the same compiler in one entry function. The input IR retains each logical dispatch and BF16 commit.
+
+| Ordered chain | Legal device covers per split | Launches per cover | Instructions | Penguin cycles | AtlasCore cycles | Image SHA-256 prefix |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Product + bias + ReLU | 4 | 1 | 48 | 4,688 | 640 | `227644a2572e` |
+| Product + scale | 2 | 1 | 46 | 4,621 | 571 | `09d61063881f` |
+| Product + subtraction | 2 | 1 | 46 | 4,621 | 571 | `fe20ea089f37` |
+
+All cuts of each chain produced byte-identical instructions on both development and qualification inputs. The three-region product, bias and ReLU went from 14 KiB to 6 KiB of device DMA when grouped. With one launch, changing the logical cuts saved zero cycles on this compiler. Each panel required 17 launches instead of 23. The unchanged performance groups exclude these diagnostic alternatives.
+
+Sharing one image invalidates additive region timings. The grader checks the combined ABI, instruction memory, re-encoded ISA, issued stages and DMA completion, then compares the guarded final frame on Penguin and AtlasCore. Internal values stay on device. These comparisons time every cut, keep the baseline on ties and give the e-graph no pruning credit. The control covers straight-line private chains only. Grouping bound tiles across full models is separate work.
 
 ### Earlier 77-program control
 

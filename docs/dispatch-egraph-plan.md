@@ -1,6 +1,6 @@
 # E-graphs and dispatch selection
 
-For the 32×32×32 Atlas MXU0 product with column bias and ReLU, both the original placement code at `82899b4bf` and the new search selected one fused region. With the same generated backend, their selected plans, compiled images and Penguin cycles matched. **The search saved 12 of 24 repeat timing executions.** The difference between the split and fused runtimes measures the value of fusion. The original search already found that fusion on this small example.
+For the 32×32×32 Atlas MXU0 product with column bias and ReLU, both the original placement code at `82899b4bf` and the new search selected one fused region. With the same generated backend, their selected plans, compiled images and Penguin cycles matched. **The search saved 12 of 24 repeat timing executions.** In that experiment, each cut also added a launch and a round trip through device memory. The [single-image control](atlas-test-coverage.md#single-image-control) holds launch count fixed to isolate the effect of the cuts.
 
 ## Where the graph fits
 
@@ -67,7 +67,7 @@ In a separate one-image-per-tile replay, the two-product plan used 64 instructio
 
 ## Reproduce
 
-Use the [Atlas placed experiment](../examples/designs/atlas/experiments/compiler/README.md#generate-a-compiler-for-selected-atlas-dispatches) with `--shared-schedule` and `--atlas-core` at preparation. Use the same frozen compiler and panel for `--compare` and `--compare --exhaustive`. Compare the selected plans and `verification.json` cases, then replay both plans. The graph and comparison receipts are in `dispatch-egraph.mlir` and `dispatch-search.json`.
+Use the [Atlas placed experiment](../examples/designs/atlas/experiments/compiler/README.md#generate-a-compiler-for-selected-atlas-dispatches) with `--shared-schedule` and `--atlas-core` at preparation. Use the same frozen compiler and panel for `--compare`, `--compare --exhaustive` and `--compare --single-image`. Compare the selected plans and `verification.json` cases, then replay the plans. The graph and comparison receipts are in `dispatch-egraph.mlir` and `dispatch-search.json`.
 
 The following checks require the documented frontend dependencies. The last test exports a PyTorch program, discovers the row rewrite, runs both interpreter choices and checks pinned lowering. The [ordered round trips](../tests/integration/contracts/test_finite_dot.py) exercise 32×32×32, 32×64×32 and 33×34×35 at the interface boundary. Only the single-tile geometry above was timed on device.
 
@@ -77,4 +77,4 @@ python -m pytest -q tests/integration/contracts/test_finite_dot.py -k 'placement
 python -m pytest -q examples/designs/atlas/experiments/test_row_packing.py -k packed_capture
 ```
 
-The results establish a small MXU0 and BF16 vector example. Full-model coverage, MXU1 physical execution, host latency and a comparison against handwritten Atlas MLIR require separate experiments.
+The ordered search here covers MXU0 with BF16 vector operations. The [larger panel](atlas-test-coverage.md#frozen-compiler-replay) also runs MXU1. End-to-end model performance and a comparison against handwritten Atlas MLIR require separate experiments.
