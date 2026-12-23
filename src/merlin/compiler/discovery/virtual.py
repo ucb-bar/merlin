@@ -190,10 +190,21 @@ def ordered_regions(design, module, inputs, mappings):
             continue
         block = ir.entry_function(module).body.block
         root, stage = lane["root"], lane["stage"]
+        column = column_stage([stage])
+        if column:
+            from merlin.verification.design_reference import bf16_column
+
+            # Finite BF16 operands can still overflow the FP32 operation or its readout.
+            a, b = ((x.astype(np.uint32) << 16).view(np.float32) for x in inputs)
+            try:
+                with np.errstate(over="raise"):
+                    bf16_column(a, b, stage)
+            except FloatingPointError:
+                found["refusals"].append({"reason": f"BF16 column {stage} overflow"})
+                continue
         members = _members(list(block.ops), root, None, block.args)
         for mapping in sorted(eligible):
             recipe = bf16_vector_recipes(design, mapping).get(stage)
-            column = column_stage([stage])
             if (not members or not ordered_matrix_recipe(design, mapping) or not recipe
                     or recipe["instruction"] != lane["instruction"] or "separate" not in recipe["dispatches"]
                     or not ordered_tile_resources(design, mapping, 1, column=column is not None)):

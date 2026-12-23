@@ -21,6 +21,7 @@ from merlin.common.digest import (
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import DISPATCH, MATMUL, verify
 from merlin.compiler.interface.tiles import REUSE, TILE
+from merlin.compiler.placement.experiment import TrialUnavailable
 from merlin.oot import engines
 from merlin.oot.engines import declarations
 from merlin.oot.grading import image_panel
@@ -234,6 +235,8 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
     with engine.hold():
         engine.execute(None, [engines.Job(binary, destination, design.name, outcome)], timeout_s=timeout)
     if not outcome.passed:
+        if "timeout_s" in outcome.profile:
+            raise TrialUnavailable(outcome.detail)
         raise ValueError(outcome.detail)
     model = outcome.profile["simulator"]
     needs_mxu = "logical_tiles" in evidence or "product" in evidence.get("stages", ())
@@ -355,7 +358,9 @@ def _cover_identity(receipt):
     images = [r.get("trial_sha256") for r in regions]
     if len(contexts) != 1 or not all(map(is_sha256, [*contexts, *images])):
         return {}
-    return {"context_sha256": contexts.pop(), "trial_sha256": canonical_sha256(images)}
+    # A constant total can hide opposite changes at two cuts.
+    costs = [r["cycles"] for r in regions]
+    return {"context_sha256": contexts.pop(), "trial_sha256": canonical_sha256([images, costs])}
 
 
 def _qualified_costs(graph, options, choices, rows, receipts):
@@ -503,6 +508,10 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     pin = sha256_file(runner)
     runs = {}
     cases = json.loads(panel.read_text())["cases"]
+    # Standalone comparisons need the same protection as the author loop, including
+    # the original cache even if this process has a different MERLIN_CACHE.
+    private = json.loads((ROOT / "run.json").read_text())["codex"]["deny_read"]
+    deny = tuple(ROOT / path for path in private)
 
     def run(compiler, destination, baseline=None):
         def graph(name, interface, data, path, context, protected, timeout):
@@ -511,7 +520,7 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
             return runs[name](path)
 
         return image_panel.grade(compiler, panel, ROOT / "spec", Path(__file__), runner, destination,
-                                 baseline=baseline, graph=graph, publish=False)
+                                 baseline=baseline, graph=graph, publish=False, deny=deny)
 
     baseline = None
     if speed or confirm:

@@ -76,6 +76,7 @@ class Penguin(Engine):
             outcome.cycles = result["cycles"]
             outcome.detail = f"{sum(len(data) for _, data in expected)} bytes match independent goldens; {self.fidelity} execution"
         except subprocess.TimeoutExpired:
+            outcome.profile["timeout_s"] = timeout_s
             outcome.detail = f"{self.name}: timed out after {timeout_s:g}s"
         except (OSError, ValueError, KeyError, TypeError) as exc:
             outcome.detail = f"{self.name}: {exc}"

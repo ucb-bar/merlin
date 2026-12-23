@@ -264,7 +264,7 @@ def compile_image(repo, interface, design, destination, context, protected, time
 
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
-          graph=None, publish=True):
+          graph=None, publish=True, deny=()):
     repo, panel, out = (Path(path).resolve() for path in (repo, panel, out))
     design_path = Path(design_path).resolve(strict=True)
     design = load_design(design_path)
@@ -289,7 +289,7 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
     if controls.problems:
         raise hooks.HookRefusal([f"{code}: {message}" for code, message in controls.problems])
     out.mkdir(parents=True, exist_ok=False)
-    protected = (out, panel.parent, adapter.parent, runner.parent,
+    protected = (out, panel.parent, adapter.parent, runner.parent, *deny,
                  *((Path(baseline).parent,) if baseline else ()),
                  *(path for interface, bundle, _ in cases.values() for path in (interface, bundle)))
     results = {}

@@ -86,6 +86,7 @@ def test_process_and_output_failure(case, key, value, reason):
     config[key] = value
     engine.execute(None, [job], 1)
     assert not job.outcome.passed and reason in job.outcome.detail
+    assert job.outcome.profile.get("timeout_s") == (1 if key == "timeout" else None)
 
 
 @pytest.mark.parametrize("filename", ["simulator.json", "output.bin"])

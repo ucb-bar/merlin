@@ -150,9 +150,11 @@ def test_core_must_match_extracted_firrtl(tmp_path):
 
 
 def test_vector_boundaries_use_one_selected_commit_per_lane(tmp_path):
+    import numpy as np
     import pytest
-    from prepare import ATLAS, vector_boundaries
+    from prepare import ATLAS, MAPPING, vector_boundaries
 
+    from merlin.compiler.discovery.virtual import ordered_regions
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import COMMIT, DISPATCH, verify
     from merlin.contracts import load_design
@@ -170,6 +172,14 @@ def test_vector_boundaries_use_one_selected_commit_per_lane(tmp_path):
         commit, _ = dispatch.regions[0].block.ops
         assert ir.op_name(commit) == COMMIT
         assert [v.data for v in commit.attributes["epilogue"]] == [name.removeprefix("bf16_")]
+        if name != "bf16_relu":
+            source = ir.parse((bundle / "programs" / program / "model.mlir").read_text())
+            values = np.full((32, 32), 0x7f7f, np.uint16)
+            column = np.full(32, 0xff7f if name == "bf16_subtract" else 0x7f7f, np.uint16)
+            found = ordered_regions(design, source, [values, column], [MAPPING])
+            assert not found["regions"] and "overflow" in found["refusals"][-1]["reason"]
+            column.fill(0x3f80)
+            assert ordered_regions(design, source, [values, column], [MAPPING])["regions"]
 
 
 def test_timing_windows_keep_depth_and_shared_sources():
@@ -243,6 +253,7 @@ def test_capture_drives_shared_activations_and_host_boundary():
         _bridge,
         _candidates,
         _check_samples,
+        _fingerprint,
         _select,
     )
     from merlin.verification import reference
@@ -268,11 +279,12 @@ def test_capture_drives_shared_activations_and_host_boundary():
     assert dense["tails"] == ["m", "k", "n"] and dense["cost"] == 4
     inputs = [arg.numpy() for arg in args]
     x = inputs[0].copy()
-    samples = {i: (x, w) for i, w in zip(dense["source_operations"], inputs[1:3], strict=True)}
-    _check_samples(program, inputs, samples)
+    expected = {i: _fingerprint((x, w)) for i, w in zip(dense["source_operations"], inputs[1:3], strict=True)}
+    assert _check_samples(program, inputs, expected).keys() == expected.keys()
     x[0, 0] = np.nextafter(x[0, 0], np.float32(0))
+    expected[dense["source_operations"][0]] = _fingerprint((x, inputs[1]))
     with pytest.raises(ValueError, match="input changed on replay"):
-        _check_samples(program, inputs, samples)
+        _check_samples(program, inputs, expected)
     pair, = [row for row in selected if row["host_boundary"]]
     record, replay = _bridge(program, *pair["source_operations"])
     reference.evaluate(source.module, inputs, substitute=lambda op, i, r, env: record(i, r, env))
@@ -306,11 +318,15 @@ def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
         built.append(root)
         (root / "grader").mkdir()
         (root / "grader/interface.mlir").write_text("module {}")
+        record = {"schema": "merlin.lowering", "bundle": str(root / "bundle")}
+        (root / "grader/lowering.json").write_text(json.dumps(record))
 
     def materialize(tier="development", seed=1, parent="a"):
         kit = tmp_path / f"kit-{len(built)}-{tier}-{parent}-{seed}"
         _cached(kit, tier, {"seed": seed, "parent": parent}, build)
         assert (kit / "grader/interface.mlir").read_text() == "module {}"
+        record = json.loads((kit / "grader/lowering.json").read_text())
+        assert (kit / "grader" / record["bundle"]).resolve() == kit / "bundle"
         return json.loads((kit / "grader" / f"{tier}-cache.json").read_text())["key"]
 
     key = materialize()
@@ -368,21 +384,34 @@ def test_workload_uses_a_live_occurrence_for_both_products():
     import numpy as np
     import pytest
 
-    from merlin.testgen.workload.study_panel import _source_sites
+    from merlin.testgen.workload.study_panel import (
+        _live_window,
+        _products,
+        _source_sites,
+    )
 
-    row = {"batched": False, "program": "p", "shape_mkn": (2, 4, 5), "reuse_rows": False,
-           "shared_lhs": True, "application_sites": [1, 2, 3, 4]}
-    products = {a: {"shared_lhs": b} for a, b in [(1, 2), (2, 1), (3, 4), (4, 3)]}
-    lhs = np.zeros((2, 4))
+    torch = pytest.importorskip("torch")
+    convert = pytest.importorskip("m2m.api").convert
+
+    class Products(torch.nn.Module):
+        def forward(self, x, w, u, v):
+            return x @ w, x @ u, x @ v
+
+    lhs = np.zeros((2, 4), np.float32)
     lhs[0, 0] = 1
-    rhs = np.ones((4, 5))
+    rhs = np.ones((4, 5), np.float32)
     padded = rhs.copy()
     padded[0, -1] = 0  # No overlap on the only live reduction lane in the sampled column.
-    operands = {1: (lhs, padded), 2: (lhs, rhs), 3: (lhs, rhs), 4: (lhs, 2*rhs)}
-    assert _source_sites(row, products, operands, (2, 4, 4)) == [3, 4]
-    operands[4] = (lhs, padded)
+    weights = (padded, rhs, 2*rhs)
+    args = tuple(torch.from_numpy(v) for v in (lhs, *weights))
+    products = _products(convert(torch.export.export(Products(), args), args))
+    row = {"batched": False, "program": "p", "shape_mkn": (2, 4, 5),
+           "shared_lhs": True, "application_sites": list(products)}
+    live = {i for i, w in zip(products, weights, strict=True) if _live_window(lhs, w, (2, 4, 4), False)}
+    assert _source_sites(row, products, live) == list(products)[1:]
+    live.pop()
     with pytest.raises(ValueError, match="no live input window"):
-        _source_sites(row, products, operands, (2, 4, 4))
+        _source_sites(row, products, live)
 
 
 def test_column_tail_cannot_replace_the_longest_recurring_reduction():

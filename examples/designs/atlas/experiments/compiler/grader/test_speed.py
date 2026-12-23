@@ -178,8 +178,32 @@ def test_timing_profile_counts_repeated_beats_in_partial_reads():
         grade.transfers(design, events, 0, 3 * beat, track_reads=True)
 
 
+def test_standalone_grading_protects_the_original_cache(tmp_path, monkeypatch):
+    import json
+
+    import placed
+
+    cache = tmp_path / "original" / "tests"
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    (kit / "run.json").write_text(json.dumps({"codex": {"deny_read": ["grader", str(cache)]}}))
+    panel = kit / "panel.json"
+    panel.write_text('{"cases": {}}')
+    monkeypatch.setenv("MERLIN_CACHE", str(tmp_path / "other"))
+    monkeypatch.setattr(placed, "ROOT", kit)
+    monkeypatch.setattr(placed.declarations, "option", lambda *_: SimpleNamespace(locate=lambda _: panel))
+    monkeypatch.setattr(grade, "load_design", lambda _: None)
+
+    def grade_panel(*args, deny, **kwargs):
+        assert set(deny) == {kit / "grader", cache}
+        return {"passed": True, "panel_sha256": "", "cases": {}, "metrics": {}}
+
+    monkeypatch.setattr(placed.image_panel, "grade", grade_panel)
+    assert placed.evaluate(None, panel, tmp_path)["passed"]
+
+
 def test_serial_region_costs_require_the_same_checked_image_at_each_cut():
-    from placed import _qualified_costs
+    from placed import _cover_identity, _qualified_costs
 
     from merlin.compiler.placement.ordered_eqsat import chain_graph
 
@@ -207,6 +231,10 @@ def test_serial_region_costs_require_the_same_checked_image_at_each_cut():
     evidence, checked = _qualified_costs(graph, options, choices, rows, receipts)
     assert checked["proposal"] == "pair" and checked["bounds"]["pair"]["cycles"] == [20, 20]
     assert evidence["region_cycles"] == dict.fromkeys(rows, 10)
+    changed = receipt(["p", "b", "r"])
+    changed["regions"][0]["cycles"] += 5
+    changed["regions"][2]["cycles"] -= 5
+    assert _cover_identity(changed) != _cover_identity(receipts["separate"])
     for change in ({"trial_sha256": None}, {"trial_sha256": "b" * 64}, {"context_sha256": "c" * 64},
                    {"cycles": 11}, {"stages": ["bias"]}, {"launches": 2}, {"passed": False}):
         pair = receipt(["pb", "r"])

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from functools import partial
+from os.path import relpath
 from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
@@ -261,6 +262,13 @@ def _cached(out, tier, identity, generate):
         data = folder / "data"
         data.mkdir()
         generate(data)
+        # The cache publishes by renaming the build directory. Keep each receipt
+        # relative to its own location so it also travels with a copied kit.
+        for path in data.rglob("lowering.json"):
+            record = json.loads(path.read_text())
+            if record["schema"] == "merlin.lowering":
+                record["bundle"] = relpath(record["bundle"], path.parent)
+                write_pretty_json(path, record)
         (folder / "sha256").write_text(fingerprint(data))
 
     entry = cache.memo("tests", "atlas-" + tier, identity, build_entry)

@@ -5,7 +5,7 @@ from math import prod
 from pathlib import Path
 
 from merlin.api import load_bundle, prepare
-from merlin.common.digest import sha256_file
+from merlin.common.digest import sha256_bytes, sha256_file
 from merlin.compiler.frontend import ir
 from merlin.compiler.schedule.derive import from_design, load_facts
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
@@ -45,9 +45,9 @@ def _products(program):
         ancestors[op.results[0]] = {i}
     for group in shared.values():
         for i, weight in group:
-            other = next((j for j, rhs in group if rhs is not weight), None)
-            if other is not None:
-                products[i]["shared_lhs"] = other
+            partners = [j for j, rhs in group if rhs is not weight]
+            if partners:
+                products[i]["shared_lhs"] = partners
     return products
 
 
@@ -120,7 +120,7 @@ def _candidates(programs, tile, capacity):
             if "parent" in row:
                 selection.insert(0, row["parent"])
             elif "shared_lhs" in row:
-                selection.append(row["shared_lhs"])
+                selection.append(row["shared_lhs"][0])
             shapes = [products[i]["shape_mkn"] for i in selection]
             tails = [a for a, x, t in zip("mkn", shape, tile, strict=True) if x % t]
             reuse = not tails and len(selection) == 1
@@ -291,34 +291,49 @@ def _live_window(lhs, rhs, tile, reuse):
     return np.any(a.any(axis=0) & b.any(axis=1))
 
 
-def _source_sites(row, products, operands, tile):
+def _source_sites(row, products, live):
     """Use the first matching occurrence whose sampled inputs are not just padding."""
     if row["batched"]:
         return row["source_operations"]
     for index in row["application_sites"]:
-        sites = [index]
-        if row["shared_lhs"]:
-            other = products[index].get("shared_lhs")
-            if other is None:
-                continue
-            sites.append(other)
-        if all(_live_window(*operands[i], tile, row["reuse_rows"]) for i in sites):
-            return sites
+        if index not in live:
+            continue
+        if not row["shared_lhs"]:
+            return [index]
+        for other in products[index].get("shared_lhs", ()):
+            if other in live:
+                return [index, other]
     raise ValueError(f"{row['program']}: no live input window for {row['shape_mkn']}")
 
 
-def _check_samples(program, arguments, samples):
+def _fingerprint(pair):
+    """Let the interpreter release unselected activations at their last use."""
+    import numpy as np
+
+    return tuple((x.shape, x.dtype, sha256_bytes(np.ascontiguousarray(x).data)) for x in pair)
+
+
+def _check_samples(program, arguments, expected):
     """A phase can pass its FP32 tolerance while a sampled operand changes quantization."""
+    import numpy as np
+
     from merlin.verification import reference
-    from merlin.verification.tile import exact_words
+
+    samples = {}
 
     def check(op, index, results, env):
-        if index in samples:
-            for value, expected in zip(op.inputs, samples[index], strict=True):
-                if not exact_words(env[id(value)], expected):
-                    raise ValueError(f"{program.name}: product {index} input changed on replay")
+        if index in expected:
+            pair = tuple(np.asarray(env[id(v)]) for v in op.inputs)
+            if _fingerprint(pair) != expected[index]:
+                raise ValueError(f"{program.name}: product {index} input changed on replay")
+            if not all(x.dtype == np.float32 and np.isfinite(x).all() for x in pair):
+                raise ValueError("expected finite FP32 parent operands")
+            samples[index] = pair
 
     reference.evaluate(program.module, arguments, substitute=check)
+    if samples.keys() != expected.keys():
+        raise ValueError(f"{program.name}: missing product on replay")
+    return samples
 
 
 def live_products(panel, bundle, prepared):
@@ -337,7 +352,7 @@ def live_products(panel, bundle, prepared):
     for program in prepared:
         name = program.name
         phase = [cases[key] for key in selected if cases[key]["program"] == name]
-        wanted = {i for row in phase
+        wanted = {i: row for row in phase
                   for i in (row["source_operations"] if row["batched"] else row["application_sites"])}
         observed = {}
         data = load_program(bundle.path, name, io_only=True)
@@ -353,23 +368,22 @@ def live_products(panel, bundle, prepared):
             for record in records:
                 record(index, results, env)
             if index in wanted:
-                observed[index] = tuple(np.asarray(env[id(v)]) for v in op.inputs)
+                candidate = wanted[index]
+                pair = tuple(np.asarray(env[id(v)]) for v in op.inputs)
+                if candidate["batched"] or _live_window(*pair, panel["tile_mkn"], candidate["reuse_rows"]):
+                    observed[index] = _fingerprint(pair)
 
         outputs = reference.evaluate(program.module, data.arguments, substitute=observe)
         products = _products(program)
-        samples = {}
+        expected = {}
         for row in phase:
-            row["source_operations"] = _source_sites(row, products, observed, panel["tile_mkn"])
+            row["source_operations"] = _source_sites(row, products, observed)
             for index in row["source_operations"]:
-                pair = observed[index]
-                if not all(x.dtype == np.float32 and np.isfinite(x).all() for x in pair):
-                    raise ValueError("expected finite FP32 parent operands")
-                samples[index] = pair
-        observed.clear()
+                expected[index] = observed[index]
         checks[name] = [compare(a, b, FloatPolicy()) for a, b in zip(outputs, data.goldens, strict=True)]
         if not all(row["ok"] for row in checks[name]):
             raise ValueError(f"{name} failed independent replay against its source capture")
-        if samples:
-            _check_samples(program, data.arguments, samples)
+        if expected:
+            samples = _check_samples(program, data.arguments, expected)
             operands.update(((name, index), pair) for index, pair in samples.items())
     return operands, bridges, checks
