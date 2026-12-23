@@ -171,7 +171,7 @@ def test_every_instruction_has_a_place(name, other):
 def test_every_size_and_address_comes_from_an_argument():
     gaps = {name: {operation for operation, record in operations(load_design(DESIGNS / name / "spec").isa).items()
                    if any(unbound(record, row) for row in record["formats"])} for name in ("atlas", "gemmini", "mx_gemmini")}
-    # Not described yet: the convolution loops, the pooling window, and that b is y when a load accumulates.
+    # Not described yet: the convolution loops, that the pooling window is square, and that b is y when a load accumulates.
     assert gaps == {"atlas": set(), "mx_gemmini": set(), "gemmini": {
         "loop_convolution", "loop_depthwise_convolution", "store_max_pool", "accumulate", "accumulate_2", "accumulate_3"}}
 

@@ -47,7 +47,7 @@ CONFIG_STORE = (_write("store", STORE), _write("store", (SCALE,), unless={SCALE:
 TILE = ["row", "column"]
 MATMUL = {"kind": "matmul", "unit": "mesh", "init": "c", "results": ["c"],
           "operands": {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]}}
-WEIGHT_STATIONARY = {"execute.dataflow": 1}
+WEIGHT_STATIONARY = {"execute.dataflow": 1, "execute.transpose_a": 0, "execute.transpose_b": 0}
 NO_OPERAND = {"row": 0x3FFF, "garbage": 1, "norm_command": 7, "read_full": 1, "accumulate": 1, "is_accumulator": 1}
 MESH_READS = [f"execute.{name}" for name in ("dataflow", "transpose_a", "transpose_b", *STRIDES)]
 
@@ -68,10 +68,19 @@ def tile_matmuls(dim):
         return {**weights, **local("PRELOAD.destination", "c", "m", "n", accumulate=None, is_accumulator=1),
                 **local(f"{compute}.a", "a", "m", "k"), **local(f"{compute}.b", **NO_OPERAND, rows=dim, columns=dim)}
 
+    plain = {**tile, "instructions": ["PRELOAD", "COMPUTE_PRELOADED"],
+             "fields": operands("COMPUTE_PRELOADED", local("PRELOAD.preload", "b", "k", "n")),
+             "storage": {"a": ["scratchpad"], "b": ["scratchpad"], "c": ["accumulator"]}}
+
+    def transposed(name, index):
+        """One operand is stored transposed. The commands still give its shape as the product sees it."""
+        return {**plain, "operands": {**plain["operands"], name: index},
+                "csrs": {**plain["csrs"], f"execute.transpose_{name}": 1}}
+
     return {
-        "tile_matmul": {**tile, "instructions": ["PRELOAD", "COMPUTE_PRELOADED"],
-                        "fields": operands("COMPUTE_PRELOADED", local("PRELOAD.preload", "b", "k", "n")),
-                        "storage": {"a": ["scratchpad"], "b": ["scratchpad"], "c": ["accumulator"]}},
+        "tile_matmul": plain,
+        "tile_matmul_transposed_a": transposed("a", ["k", "m"]),
+        "tile_matmul_transposed_b": transposed("b", ["n", "k"]),
         "tile_matmul_resident": {**tile, "instructions": ["PRELOAD", "COMPUTE_ACCUMULATE"],
                                  "fields": operands("COMPUTE_ACCUMULATE", local(
                                      "PRELOAD.preload", **NO_OPERAND, rows=dim, columns=dim)),
@@ -134,23 +143,34 @@ def stores():
             "storage": {"x": ["accumulator"], "scale": [scale], "y": ["host"]},
             "csr_reads": [*flat["csr_reads"], "store.activation", scale],
             "formats": [{"x": "int32", "scale": "fp32", "y": "int8"}]}
-    window = {"x": ["row * stride + window_row", "column * stride + window_column"], "y": TILE}
+    pooling = {"pool_stride": "stride", "pool_size": "window_row", "pool_out_rows": "row", "pool_out_columns": "column",
+               "pool_out_dim": "y_columns", "out_rows": "x_rows", "out_columns": "x_columns",
+               "upper_padding": "upper_padding", "left_padding": "left_padding", "host_stride_bytes": "y.pitch"}
     return {
         "move_out": {"kind": "copy", **base, **flat, "operands": {"x": TILE, "y": TILE},
                      "fields": fields(),
                      "storage": {"x": ["scratchpad"], "y": ["host"]}, "formats": [{"x": "bytes", "y": "bytes"}]},
         "store_sum": {"kind": "copy", **base, **flat, "operands": {"x": TILE, "y": TILE}, "fields": full,
                       "storage": {"x": ["accumulator"], "y": ["host"]}, "formats": [{"x": "int32", "y": "int32"}]},
-        "store_scaled": {"kind": "quantize", **base, **tile, "csrs": {**flat["csrs"], "store.activation": 0, scale: "scale"}},
-        "store_scaled_relu": {"steps": ["quantize", "max"], **base, **tile,
+        "store_scaled": {"steps": ["mul", "quantize"], **base, **tile,
+                         "csrs": {**flat["csrs"], "store.activation": 0, scale: "scale"}},
+        "store_scaled_relu": {"steps": ["mul", "quantize", "max"], **base, **tile,
                               "operands": {**tile["operands"], "zero": []}, "constants": {"zero": 0},
                               "formats": [{**tile["formats"][0], "zero": "int8"}],
                               "csrs": {**flat["csrs"], "store.activation": 1, scale: "scale"}},
-        "store_max_pool": {"kind": "pooling_nhwc_max", **base, "operands": window,
-                           "storage": {"x": ["scratchpad"], "y": ["host"]},
-                           "fields": {"MVOUT.source_is_accumulator": 0}, "csr_reads": ["store"],
-                           "formats": [{"x": "int8", "y": "int8"}],
-                           "note": "The window is in the store register: a pool_stride above 0 turns pooling on."},
+        "store_max_pool": {
+            "kind": "pooling_nhwc_max", **base, "storage": {"x": ["scratchpad"], "y": ["host"]},
+            "operands": {"x": ["row * stride + window_row - upper_padding",
+                               "column * stride + window_column - left_padding", "channel"],
+                         "y": ["row", "column", "channel"]},
+            "arguments": {"x_rows": "Rows of the input image.", "x_columns": "Columns of the input image.",
+                          "y_columns": "Pixels from one result row to the next in host memory."},
+            "fields": {"MVOUT.host_address": "y", **local("MVOUT.source", "x", None, "channel")},
+            "csr_reads": [f"store.{name}" for name in pooling],
+            "csrs": {f"store.{name}": value for name, value in pooling.items()},
+            "formats": [{"x": "int8", "y": "int8"}],
+            "note": "One local row holds the channels of one pixel, and y.pitch is the step between pixels. The window "
+                    "is square, and a stride above 0 turns pooling on."},
     }
 
 
@@ -158,6 +178,7 @@ def loops(dim):
     """The hardware loops. Merlin's compiler does not emit them, but programs that use them can be described."""
     streams = [f"load[{stream}]" for stream in range(3)]
     width = {"int8": 1, "int32": 4}  # the loop counts row pitches in elements
+    straight = {"LOOP_WS.transpose_a": 0, "LOOP_WS.transpose_b": 0}
 
     def bounds(m, n, k):
         """The loop counts tiles, and the padding of the last one."""
@@ -178,7 +199,7 @@ def loops(dim):
         "loop_matmul": {
             **MATMUL, "init": "d", "operands": {**MATMUL["operands"], "d": ["m", "n"]}, "instructions": addresses,
             "optional": ["LOOP_WS_CONFIG_SPAD_AB"],
-            "fields": {"LOOP_WS.residual_add": 0, **bounds("m", "n", "k"), **{
+            "fields": {"LOOP_WS.residual_add": 0, **straight, **bounds("m", "n", "k"), **{
                 f"LOOP_WS_CONFIG_ADDRS_{pair}.{name.lower()}_address": name.lower()
                 for pair in ("AB", "DC") for name in pair},
                 "LOOP_WS_CONFIG_STRIDES_AB.a_stride": "a.pitch", "LOOP_WS_CONFIG_STRIDES_AB.b_stride": "b.pitch"},
@@ -192,7 +213,7 @@ def loops(dim):
                         for bias in ("int32", "int8") for result in ("int8", "int32")]},
         "loop_residual_add": {
             "kind": "add", "unit": "load", "instructions": addresses,
-            "fields": {"LOOP_WS.residual_add": 1, "LOOP_WS.full_c": 0, "LOOP_WS.low_d": 0,
+            "fields": {"LOOP_WS.residual_add": 1, "LOOP_WS.full_c": 0, "LOOP_WS.low_d": 0, **straight,
                        **bounds("row", "column", None),
                        "LOOP_WS_CONFIG_ADDRS_AB.a_address": "a", "LOOP_WS_CONFIG_ADDRS_AB.b_address": "b",
                        "LOOP_WS_CONFIG_ADDRS_DC.c_address": "y", "LOOP_WS_CONFIG_ADDRS_DC.d_address": 0,

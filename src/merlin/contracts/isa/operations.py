@@ -28,9 +28,11 @@ only make sense together, such as the commands that carry a loop's arguments and
 * ``storage`` lists the places an operand can be in: an address space, a register file, or a CSR for a scalar.
 * ``axes`` says which index of an operand each axis of its block-scaled formats runs along.
 
-What it computes is a ``kind``, or ``steps``: several kinds that one instruction does in a row. ``constants`` fixes an
-operand, as in relu = max(x, 0). ``init`` names the operand a contraction starts from. ``approximate`` marks a
-function the hardware does not round correctly.
+What it computes is a ``kind``, or ``steps``: several kinds that one instruction does in a row. The first step takes the
+first operands. Each later one takes the result so far, then the next operand that no step has used. Of two results,
+the last step gives the second. ``quantize`` rounds to the format of the result and saturates, after dividing by a
+scale if the step takes one. ``constants`` fixes an operand, as in relu = max(x, 0). ``init`` names the operand a
+contraction starts from. ``approximate`` marks a function the hardware does not round correctly.
 
 ``optional`` lists instructions that carry arguments an operation can do without. A format row may add its own
 ``instructions`` and ``csr_reads``. ``csr_writes`` gives registers the operation itself changes, with ``None`` for a
