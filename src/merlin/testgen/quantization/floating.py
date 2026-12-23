@@ -40,53 +40,58 @@ def ordered_inputs(shape, recipe, seed):
     return draw(m, k), draw(k, n)
 
 
-def tile_shape(lhs, rhs, seed=None):
-    import torch
-
-    return lhs.new_empty((lhs.shape[0], rhs.shape[0]), dtype=torch.bfloat16)
-
-
-def _tile_reference(lhs, rhs):
-    import torch
-
-    product = ordered_fp8(lhs.view(torch.uint8).numpy(), rhs.view(torch.uint8).numpy().T)
-    return torch.from_numpy(product).to(torch.bfloat16)
-
-
-def capture_shared_rhs(design, mapping, directory, seed):
-    """Export two independent products sharing one physical weight argument."""
+def capture_shared_rhs(design, mapping, directory, seed, *, quantizer=None):
+    """Keep the shared weight in SSA after checking both logical PyTorch products."""
     import numpy as np
     import torch
     from m2m.api import convert
     from m2m.contract_tile import tile
 
-    from merlin.compiler.quantization.torchao import FloatingTileQuantization
+    from merlin.compiler.interface.tiles import reference_recipe
+    from merlin.testgen.quantization.authored import capture_tiles
 
     contract = ordered_matrix_recipe(design, mapping)
     if not contract or not design.software["mappings"][mapping]["transpose_weights"]:
         raise ValueError("shared RHS capture requires ordered FP8 with physical W[N,K]")
     m, n, k = contract["tile_mnk"]
     lhs, rhs = ordered_inputs((2 * m, k, n), contract, seed)
-    adapter = FloatingTileQuantization(design, mapping)
-    identity = adapter.identity
+    x, w = lhs.astype(np.float32), rhs.astype(np.float32)
+    # Exercise the actual cast, including saturation, ties and flush-to-zero.
+    x[0], w[:, 0] = (v[0] for v in _inputs(contract))
 
     class SharedRHS(torch.nn.Module):
         def forward(self, left, right, weight):
+            return left @ weight, right @ weight
+
+    if quantizer is None:
+        from merlin.compiler.quantization.torchao import FloatingTileQuantization
+
+        quantizer = FloatingTileQuantization(design, mapping).quantizer()
+    args = tuple(torch.from_numpy(v) for v in (x[:m], x[m:], w))
+    tiles, results = capture_tiles(design, mapping, directory / "pytorch", SharedRHS(), args, quantizer, count=2)
+    expected = []
+    for arg, (a, b, raw), output in zip(args[:2], tiles, results, strict=True):
+        lhs_bytes, rhs_bytes, words = _golden((arg.numpy(), w.T), contract)
+        for observed, wanted in ((a, lhs_bytes), (b, rhs_bytes), (raw, words), (output.view(np.uint16), words)):
+            np.testing.assert_array_equal(observed, wanted, strict=True)
+        expected.append(torch.from_numpy(words).view(torch.bfloat16))
+
+    recipe = reference_recipe(design, mapping)
+    identity = design.name, mapping, design.sha256, recipe["contract_sha256"]
+
+    class Bound(torch.nn.Module):
+        def forward(self, left, right, weight):
             return tile(left, weight, *identity), tile(right, weight, *identity)
 
-    inputs = tuple(torch.from_numpy(x.view(np.uint8).copy()).view(torch.float8_e4m3fn)
-                   for x in (lhs[:m], lhs[m:], rhs.T))
-    export = torch.export.export(SharedRHS().eval(), inputs)
+    inputs = tuple(torch.from_numpy(x.copy()).view(torch.float8_e4m3fn)
+                   for x in (tiles[0][0], tiles[1][0], tiles[0][1]))
+    export = torch.export.export(Bound(), inputs)
     converted = convert(export, inputs)
     converted.module.verify()
-    expected = tuple(_tile_reference(x, inputs[2]) for x in inputs[:2])
-    for actual, golden in zip(export.module()(*inputs), expected, strict=True):
-        if not torch.equal(actual.view(torch.uint16), golden.view(torch.uint16)):
-            raise ValueError("shared-weight tile differs from the independent BF16 reference")
-    write_capture(directory, "shared_rhs", converted, expected, recipe=adapter.recipe)
+    write_capture(directory, "shared_rhs", converted, expected, recipe=recipe, export=export)
 
 
-def write_capture(directory, name, converted, outputs, *, recipe=None):
+def write_capture(directory, name, converted, outputs, *, recipe=None, export=None):
     """Keep typed arguments and independent CPU results in the standard frontend bundle."""
     from m2m.bundle import validate_bundle, write_manifest, write_program
     from m2m.inspect import census
@@ -95,6 +100,12 @@ def write_capture(directory, name, converted, outputs, *, recipe=None):
 
     entry = write_program(directory / "programs" / name, mlir_text=converted.mlir_text,
                           arguments=converted.arguments, outputs=outputs)
+    if export is not None:
+        import torch
+
+        path = directory / "programs" / name / "program.pt2"
+        torch.export.save(export, path)
+        entry["files"][path.name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
     manifest = {
         "format": "as_authored", "workload": {"name": name},
         "programs": [{"name": name, "dir": f"programs/{name}", **entry,
@@ -282,7 +293,7 @@ def tiled_product(plan, block, lhs, rhs, bias=None, *, dispatch=None):
     return (out[:m, :n].astype(np.uint32) << 16).view(np.float32)
 
 
-def _model(recipe, *, raw=False, stages=()):
+def _model(recipe, *, raw=False, stages=(), logical=False):
     """Capture the ordered product with raw application inputs or the TorchAO tile adapter."""
     import torch
 
@@ -308,7 +319,7 @@ def _model(recipe, *, raw=False, stages=()):
                 if recipe is None:
                     value, bias = lhs, rhs
                 else:
-                    value = ordered_product(lhs, rhs.T)
+                    value = lhs @ rhs if logical else ordered_product(lhs, rhs.T)
                 if workload == "fanout":
                     if native:
                         return value, value.relu()
@@ -316,13 +327,14 @@ def _model(recipe, *, raw=False, stages=()):
                 if column == "scale":
                     value = (value.float() * bias.float()).to(torch.bfloat16)
                 elif column:
-                    total = value.float() + bias.float() if column == "bias" else value.float() - bias.float()
+                    value = value if logical else value.float()
+                    total = value + bias.float() if column == "bias" else value - bias.float()
                     value = (total.view(torch.int32) & -65536).view(torch.float32).to(torch.bfloat16)
                 if "relu" in stages:
                     value = value.relu()
                     if recipe is None:
                         value = value + 0.  # Torch preserves -0 on arbitrary BF16 inputs.
-                return value if native else value.float()
+                return value if native or (logical and not stages) else value.float()
             a, b = pack_finite_fp8(lhs, recipe), pack_finite_fp8(rhs, recipe)
             return a, b, ordered_product(a, b if recipe["transpose_weights"] else b.T)
 

@@ -162,8 +162,8 @@ def _select(candidates):
     for phase in sorted({v["phase"] for v in dense.values()}):
         require(f"{phase}:dense", dense, lambda r, phase=phase: r["phase"] == phase, lambda r: r["macs"])
     require("shared-lhs", recurring, lambda r: r["shared_lhs"], lambda r: ("k" in r["tails"], r["macs"]))
-    require("long-reduction", recurring, lambda r: True,
-            lambda r: ("n" in r["tails"], r["shape_mkn"][1], r["macs"]))
+    require("long-reduction", recurring, lambda r: True, lambda r: (r["shape_mkn"][1], r["macs"]))
+    require("column-tail", recurring, lambda r: "n" in r["tails"], lambda r: (r["shape_mkn"][1], r["macs"]))
     require("batched-chain", candidates, lambda r: r["host_boundary"],
             lambda r: ("k" in r["tails"], r["shape_mkn"][1], r["macs"]))
     if not any(row["host_boundary"] for row in candidates.values()):
@@ -199,7 +199,7 @@ def timing_geometry(design, facts_path, mapping, *, commands=None):
     }
 
 
-def synthetic_cases(geometry, shapes):
+def synthetic_cases(geometry, shapes, *, distinct_grids=True):
     """Check complete FP8 matrices, including padding. Distinct tails can yield identical tile programs."""
     tile = geometry["tile_mkn"]
     grids, cases = set(), {}
@@ -207,7 +207,7 @@ def synthetic_cases(geometry, shapes):
         if len(shape) != 3 or any(type(d) is not int or d <= 0 for d in shape):
             raise ValueError(f"{name} requires positive M, K and N")
         grid = tuple((d + t - 1) // t for d, t in zip(shape, tile, strict=True))
-        if grid in grids:
+        if distinct_grids and grid in grids:
             raise ValueError(f"{name} repeats a padded tile grid")
         grids.add(grid)
         cost, size = _window_cost([shape], tile, complete=True, reuse=False)
@@ -279,10 +279,53 @@ def _bridge(program, start, stop):
     return record, replay
 
 
+def _live_window(lhs, rhs, tile, reuse):
+    """Require overlapping, nonzero reduction lanes in the sampled operand windows."""
+    import numpy as np
+
+    m, _, n = tile
+    rows = window_indices(lhs.shape[0], m, reuse=reuse)
+    cols = window_indices(rhs.shape[1], n)
+    a = lhs[rows.start*m:rows.stop*m]
+    b = rhs[:, cols.start*n:cols.stop*n]
+    return np.any(a.any(axis=0) & b.any(axis=1))
+
+
+def _source_sites(row, products, operands, tile):
+    """Use the first matching occurrence whose sampled inputs are not just padding."""
+    if row["batched"]:
+        return row["source_operations"]
+    for index in row["application_sites"]:
+        sites = [index]
+        if row["shared_lhs"]:
+            other = products[index].get("shared_lhs")
+            if other is None:
+                continue
+            sites.append(other)
+        if all(_live_window(*operands[i], tile, row["reuse_rows"]) for i in sites):
+            return sites
+    raise ValueError(f"{row['program']}: no live input window for {row['shape_mkn']}")
+
+
+def _check_samples(program, arguments, samples):
+    """A phase can pass its FP32 tolerance while a sampled operand changes quantization."""
+    from merlin.verification import reference
+    from merlin.verification.tile import exact_words
+
+    def check(op, index, results, env):
+        if index in samples:
+            for value, expected in zip(op.inputs, samples[index], strict=True):
+                if not exact_words(env[id(value)], expected):
+                    raise ValueError(f"{program.name}: product {index} input changed on replay")
+
+    reference.evaluate(program.module, arguments, substitute=check)
+
+
 def live_products(panel, bundle, prepared):
     """Recover selected live values and require every phase to reproduce its CPU capture."""
     import numpy as np
 
+    from merlin.testgen.quantization.authored import check_source
     from merlin.verification import reference
     from merlin.verification.numerical import FloatPolicy, compare, load_program
 
@@ -293,8 +336,12 @@ def live_products(panel, bundle, prepared):
     operands, bridges, checks = {}, {}, {}
     for program in prepared:
         name = program.name
-        wanted = {i for key in selected if cases[key]["program"] == name for i in cases[key]["source_operations"]}
+        phase = [cases[key] for key in selected if cases[key]["program"] == name]
+        wanted = {i for row in phase
+                  for i in (row["source_operations"] if row["batched"] else row["application_sites"])}
+        observed = {}
         data = load_program(bundle.path, name, io_only=True)
+        check_source(bundle.program(name), data)
         records = []
         for key in selected:
             case = cases[key]
@@ -302,17 +349,27 @@ def live_products(panel, bundle, prepared):
                 record, bridges[key] = _bridge(program, *case["source_operations"])
                 records.append(record)
 
-        def observe(op, index, results, env, *, records=records, wanted=wanted, name=name):
+        def observe(op, index, results, env, *, records=records, wanted=wanted, observed=observed):
             for record in records:
                 record(index, results, env)
             if index in wanted:
-                pair = tuple(np.asarray(env[id(v)]) for v in op.inputs)
-                if not all(x.dtype == np.float32 and np.isfinite(x).all() for x in pair):
-                    raise ValueError("expected finite FP32 parent operands")
-                operands[name, index] = pair
+                observed[index] = tuple(np.asarray(env[id(v)]) for v in op.inputs)
 
         outputs = reference.evaluate(program.module, data.arguments, substitute=observe)
+        products = _products(program)
+        samples = {}
+        for row in phase:
+            row["source_operations"] = _source_sites(row, products, observed, panel["tile_mkn"])
+            for index in row["source_operations"]:
+                pair = observed[index]
+                if not all(x.dtype == np.float32 and np.isfinite(x).all() for x in pair):
+                    raise ValueError("expected finite FP32 parent operands")
+                samples[index] = pair
+        observed.clear()
         checks[name] = [compare(a, b, FloatPolicy()) for a, b in zip(outputs, data.goldens, strict=True)]
         if not all(row["ok"] for row in checks[name]):
             raise ValueError(f"{name} failed independent replay against its source capture")
+        if samples:
+            _check_samples(program, data.arguments, samples)
+            operands.update(((name, index), pair) for index, pair in samples.items())
     return operands, bridges, checks

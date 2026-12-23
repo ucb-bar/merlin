@@ -36,23 +36,36 @@ def _program(design, root, folder, origin, store):
         origin["captured_words"] = profile["tile_mnk"][0] * profile["tile_mnk"][1]
     write_pretty_json(folder / "candidates.json", report)
     write_pretty_json(folder / "proof-index.json", links)
+    exports = [*folder.glob("*.pt2"), *folder.glob("tensors.npz"), *(folder / "pytorch").glob("*")]
+    if exports:
+        origin["pytorch"] = {p.relative_to(folder).as_posix(): sha256_file(p) for p in sorted(exports) if p.is_file()}
     return {"directory": folder.relative_to(root).as_posix(), "origin": origin,
             "program_sha256": sha256_text(source), "proof_links": len(links)}
 
 
-def _tile_case(design, root, mapping, signature):
+def _tile_case(design, root, mapping, signature, frontend):
     from random import Random
 
     from merlin.testgen.eqsat.rows import tile_row_experiment
 
     folder = root / "tiles" / mapping
     folder.mkdir(parents=True)
-    m, n, k = signature.mnk
-    # Finite normals of both signs are also valid signed integer bytes.
-    rng = Random(0)
-    for name, size in (("a0", m*k), ("a1", m*k), ("weight", n*k)):
-        (folder / f"{name}.bin").write_bytes(bytes(rng.randrange(8, 120) | rng.choice((0, 128)) for _ in range(size)))
+    expected = None
+    if frontend is not None:
+        from merlin.testgen.quantization.authored import capture_rows
+
+        args, expected = capture_rows(design, mapping, signature, folder / "pytorch", frontend)
+        for name, operand in zip(("a0", "a1", "weight"), args, strict=True):
+            (folder / f"{name}.bin").write_bytes(operand.tobytes())
+    else:
+        m, n, k = signature.mnk
+        # The standalone IR proof also runs without a numerical frontend.
+        rng = Random(0)
+        for name, size in (("a0", m*k), ("a1", m*k), ("weight", n*k)):
+            (folder / f"{name}.bin").write_bytes(bytes(rng.randrange(8, 120) | rng.choice((0, 128)) for _ in range(size)))
     result = tile_row_experiment(design, mapping, folder, inputs=folder)
+    if expected is not None and (folder / "output.bin").read_bytes() != expected:
+        raise ValueError("packed output differs from the captured PyTorch rows")
     if not result.get("exact_output_elements") or not result["distinct_weights_refused"]:
         raise ValueError("tile packing capsule failed")
     write_pretty_json(folder / "execution.json", result)
@@ -102,7 +115,7 @@ def _calibrated_programs(design, root, mapping, case, quant_format):
                              "calibration_sha256": sha256_file(narrowed / "calibration.json")}
 
 
-def _instruction_products(design, root, provider):
+def _instruction_products(design, root, provider, frontend):
     """Exercise a bound instruction, then its rounded continuation with a reduction tail."""
     import numpy as np
 
@@ -133,6 +146,10 @@ def _instruction_products(design, root, provider):
                 lhs.flat[:len(values)] = values[:lhs.size]
                 rhs.flat[:len(values)] = values[:rhs.size]
             capture.capture(mapping, lhs, rhs, folder, full_reduction=True)
+            if frontend is not None and policy.get("model", {}).get("engine") == "anchored_integer_dot":
+                from merlin.testgen.quantization.authored import check_reduction
+
+                check_reduction(design, mapping, folder, frontend)
             module = ir.parse((folder / "program.mlir").read_text())
             recipe = json.loads((folder / "recipe.json").read_text())
             tiles = materialize_tiles(module, [design], recipe)
@@ -143,7 +160,7 @@ def _instruction_products(design, root, provider):
             yield folder, {"kind": "instruction_product", "mapping": mapping, "logical_k": depth, "reuse": reuse}
 
 
-def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, quantization_provider):
+def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, quantization_provider, oot):
     from merlin.api import load_bundle, prepare
     from merlin.contracts.numerics.proof import (
         quantization_certificate,
@@ -173,8 +190,9 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
             step.update(check_finite_step(path, solver))
 
     inputs = []
+    frontend = oot if (oot / "frontend/spec").is_dir() else None
     if quantization_provider is not None:
-        inputs.extend(_instruction_products(design, root, quantization_provider))
+        inputs.extend(_instruction_products(design, root, quantization_provider, frontend))
     support = {}
     if any(s["operation"] == "matmul" for s in design.software["mappings"].values()) or bf16_vector_recipes(design):
         support = generate_support(design, root / "operators", bundles)
@@ -188,7 +206,11 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
                 inputs.append((root / "operators" / case["directory"], {"kind": "pytorch", **origin}))
     for mapping, signature in virtual_tile_signatures(design).items():
         if signature.mnk[0] >= 2:
-            inputs.append((_tile_case(design, root, mapping, signature), {"kind": "virtual_tile", "mapping": mapping}))
+            authored = quant["mappings"][mapping]["floating_recipe"] or (
+                signature.seeded and quantization_provider is not None
+            )
+            folder = _tile_case(design, root, mapping, signature, frontend if authored else None)
+            inputs.append((folder, {"kind": "virtual_tile", "mapping": mapping}))
     for mapping, numerical in quant["mappings"].items():
         if numerical["floating_recipe"]:
             from merlin.testgen.quantization.floating import capture
@@ -265,7 +287,7 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
         root = Path(tmp) / "capsules"
         root.mkdir()
         report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3,
-                        section_bundles, calibrated_formats, quantization_provider)
+                        section_bundles, calibrated_formats, quantization_provider, oot)
         write_pretty_json(root / "index.json", report)
         shutil.copyfile(Path(__file__).with_name("capsule_replay.py"), root / "test_capsules.py")
         links = [f"- [{r['directory']}]({r['directory']}/proof-index.json) ({r['origin']['kind']})"

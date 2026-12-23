@@ -41,7 +41,7 @@ def test_placed_performance_requires_qualification_and_separate_confirmation(tmp
     functional["grader"]["tiers"].append(dict(gate, name="qualification", final=True,
                                               argv=[*gate["argv"], "--qualification"]))
     path = tmp_path / "staged.json"
-    path.write_text(json.dumps(placed_stages(functional, evaluation=("heldout", "workload"))))
+    path.write_text(json.dumps(placed_stages(functional, evaluation=("heldout", "sweep", "workload"))))
     plan = stages.load(path, load_config(path, run_dir=tmp_path / "run"))
     first, perf = plan.stages
     assert plan.gates(first) == plan.gates(perf) == ["format", "penguin"]
@@ -49,7 +49,7 @@ def test_placed_performance_requires_qualification_and_separate_confirmation(tmp
     assert plan.tier("confirm").final and "--qualification" in plan.tier("confirm").argv
     assert perf.objective.metric == "speedup" and perf.objective.min_gain == .02
     assert plan.tier(perf.objective.tier).measure and perf.experiment["feedback_level"] == "profile"
-    for name in ("heldout", "workload"):
+    for name in ("heldout", "sweep", "workload"):
         assert plan.tier(name).final and plan.tier(name).argv[-1] == f"--{name}"
         assert all(name not in stage.tiers and name not in stage.confirm for stage in plan.stages)
 
@@ -215,7 +215,12 @@ def test_capture_drives_shared_activations_and_host_boundary():
     import numpy as np
     import pytest
 
-    from merlin.testgen.workload.study_panel import _bridge, _candidates, _select
+    from merlin.testgen.workload.study_panel import (
+        _bridge,
+        _candidates,
+        _check_samples,
+        _select,
+    )
     from merlin.verification import reference
 
     torch = pytest.importorskip("torch")
@@ -237,39 +242,175 @@ def test_capture_drives_shared_activations_and_host_boundary():
     assert len(selected) == 2
     dense, = [row for row in selected if row["shared_lhs"]]
     assert dense["tails"] == ["m", "k", "n"] and dense["cost"] == 4
+    inputs = [arg.numpy() for arg in args]
+    x = inputs[0].copy()
+    samples = {i: (x, w) for i, w in zip(dense["source_operations"], inputs[1:3], strict=True)}
+    _check_samples(program, inputs, samples)
+    x[0, 0] = np.nextafter(x[0, 0], np.float32(0))
+    with pytest.raises(ValueError, match="input changed on replay"):
+        _check_samples(program, inputs, samples)
     pair, = [row for row in selected if row["host_boundary"]]
     record, replay = _bridge(program, *pair["source_operations"])
-    reference.evaluate(source.module, [arg.numpy() for arg in args], substitute=lambda op, i, r, env: record(i, r, env))
+    reference.evaluate(source.module, inputs, substitute=lambda op, i, r, env: record(i, r, env))
     np.testing.assert_allclose(replay(np.zeros((5, 33))), (args[-1][0] * .25).softmax(-1).numpy(), atol=1e-7)
     pair["window_fits"] = False
     with pytest.raises(ValueError, match="batched-chain"):
         _select(candidates)
 
 
+def test_logical_sweep_keeps_tail_obligations_on_shared_grids():
+    from performance import _sweep
+
+    cases = _sweep({"tile_mkn": (32, 32, 32), "storage_bytes": 2**20})
+    assert len(cases) == 40
+    assert len({row["grid_mkn"] for row in cases.values()}) == 8
+    assert cases["sweep_33x34x35"]["cost"] == 8
+    assert cases["sweep_31x31x31"]["cost"] == cases["sweep_32x32x32"]["cost"] == 1
+    assert {1, 2, 4, 8, 16, 31, 32, 33, 63, 64, 65} <= {c["shape_mkn"][0] for c in cases.values()}
+
+
+def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
+    import pytest
+    from prepare import _cached
+
+    monkeypatch.setenv("MERLIN_CACHE", str(tmp_path / "cache"))
+    built = []
+
+    def build(root):
+        built.append(root)
+        (root / "grader").mkdir()
+        (root / "grader/interface.mlir").write_text("module {}")
+
+    def materialize(tier="development", seed=1, parent="a"):
+        kit = tmp_path / f"kit-{len(built)}-{tier}-{parent}-{seed}"
+        _cached(kit, tier, {"seed": seed, "parent": parent}, build)
+        assert (kit / "grader/interface.mlir").read_text() == "module {}"
+        return json.loads((kit / "grader" / f"{tier}-cache.json").read_text())["key"]
+
+    key = materialize()
+    assert key == materialize() and len(built) == 1
+    assert len({key, materialize("qualification"), materialize(seed=2), materialize(parent="b")}) == 4
+    path = tmp_path / "cache/tests" / key / "data/grader/interface.mlir"
+    path.unlink()
+    path.write_text("changed")
+    with pytest.raises(ValueError, match="inputs changed"):
+        materialize()
+
+
 def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
+    import os
+    from runpy import run_path
+
     import numpy as np
     import pytest
-    from performance import ATLAS, _capture
+    from performance import ATLAS, _capture, _references
 
     from merlin.contracts import load_design
+    from merlin.oot.repository import scaffold
+    from merlin.oot.repository.manifest import ENCODED_ISA, IFACE
     from merlin.verification.numerical import load_program
 
     torch = pytest.importorskip("torch")
-    pytest.importorskip("m2m.contract_tile")
-
-    def quantize(x):
-        return x.to(torch.float8_e4m3fn).view(torch.uint8), 0
-
-    def product(a, w, **kwargs):
-        # Small integer products are exact in both FP32 and BF16 across this K boundary.
-        x, y = (v.view(torch.float8_e4m3fn).float() for v in (a, w))
-        return (x @ y.T).bfloat16().view(torch.uint16)
-
+    pytest.importorskip("m2m.quantize.authored")
+    pytest.importorskip("atlas_mlir_native.mxu1_capture")
+    if not os.environ.get("ATLAS_TORCHAO_ROOT"):
+        pytest.skip("set ATLAS_TORCHAO_ROOT for the calibrated frontend")
+    spec = ATLAS / "spec"
+    starter = tmp_path / "starter"
+    scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"],
+                    design=spec, input=IFACE, output=ENCODED_ISA)
+    quantizer = run_path(str(starter / "frontend/torchao_quantizer.py"))["quantizer"]
     a = np.ones((7, 33), np.float32)
     w = np.ones((33, 61), np.float32)
-    record, _ = _capture(load_design(ATLAS / "spec"), tmp_path, "probe", [(a, w), (a, 2*w)], quantize, product)
+    # A maximum outside the selected tail must still determine the weight scale.
+    w[0, 0] = 4.
+    record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer, *_references())
     assert record["tiles"] == 4 and record["retained"] == 2
+    source = torch.export.load(tmp_path / "pytorch/0/source.pt2")
+    assert any(node.target == torch.ops.aten.matmul.default for node in source.graph.nodes)
+    assert [r["exponents"] for r in record["windows"]] == [[-8, -6], [-8, -5]]
     data = load_program(tmp_path / "bundle", "probe", io_only=True)
     assert len(data.arguments) == 6
-    for expected, result in zip((33, 66), data.goldens, strict=True):
-        np.testing.assert_array_equal(result, np.pad(np.full((7, 29), expected), ((0, 25), (0, 3))))
+    for result in data.goldens:
+        np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**14), ((0, 25), (0, 3))))
+
+
+def test_workload_uses_a_live_occurrence_for_both_products():
+    import numpy as np
+    import pytest
+
+    from merlin.testgen.workload.study_panel import _source_sites
+
+    row = {"batched": False, "program": "p", "shape_mkn": (2, 4, 5), "reuse_rows": False,
+           "shared_lhs": True, "application_sites": [1, 2, 3, 4]}
+    products = {a: {"shared_lhs": b} for a, b in [(1, 2), (2, 1), (3, 4), (4, 3)]}
+    lhs = np.zeros((2, 4))
+    lhs[0, 0] = 1
+    rhs = np.ones((4, 5))
+    padded = rhs.copy()
+    padded[0, -1] = 0  # No overlap on the only live reduction lane in the sampled column.
+    operands = {1: (lhs, padded), 2: (lhs, rhs), 3: (lhs, rhs), 4: (lhs, 2*rhs)}
+    assert _source_sites(row, products, operands, (2, 4, 4)) == [3, 4]
+    operands[4] = (lhs, padded)
+    with pytest.raises(ValueError, match="no live input window"):
+        _source_sites(row, products, operands, (2, 4, 4))
+
+
+def test_column_tail_cannot_replace_the_longest_recurring_reduction():
+    from merlin.testgen.workload.study_panel import _select
+
+    row = {"batched": False, "phase": "decode", "shared_lhs": False, "application_occurrences": 2,
+           "window_fits": True, "cost": 1, "host_boundary": False}
+    candidates = {
+        "tail": dict(row, shape_mkn=(1, 32, 33), tails=["m", "n"], macs=32*33),
+        "long": dict(row, shape_mkn=(1, 256, 32), tails=["m"], macs=256*32),
+    }
+    _, cover = _select(candidates)
+    assert set(cover["selected"]) == {"long", "tail"}
+    assert "long-reduction" in candidates["long"]["covers"]
+    assert "column-tail" in candidates["tail"]["covers"]
+
+
+def test_workload_source_must_replay_the_captured_phase(tmp_path):
+    from types import SimpleNamespace
+
+    import numpy as np
+    import pytest
+
+    from merlin.testgen.quantization.authored import check_source
+
+    torch = pytest.importorskip("torch")
+    program = SimpleNamespace(name="phase", directory=tmp_path, record={"files": {}},
+                              arguments=[SimpleNamespace(kind="input")])
+    x = np.array([-1., 1.], np.float32)
+    data = SimpleNamespace(arguments=[x], goldens=[np.maximum(x, 0)])
+    with pytest.raises(ValueError, match="keep-exports"):
+        check_source(program, data)
+    source = torch.export.export(torch.nn.ReLU(), (torch.from_numpy(x),))
+    torch.export.save(source, tmp_path / "source.pt2")
+    program.record["files"]["source.pt2"] = {}
+    check_source(program, data)
+    data.goldens = [x]
+    with pytest.raises(ValueError, match="differs from its capture"):
+        check_source(program, data)
+
+    # A wrong weight can be invisible in the output when the input is zero.
+    class Projection(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones(1, 1))
+            self.register_buffer("scale", torch.ones(1), persistent=False)
+
+        def forward(self, x):
+            return (x @ self.weight) * self.scale
+
+    source = torch.export.export(Projection(), (torch.zeros(1, 1),))
+    torch.export.save(source, tmp_path / "source.pt2")
+    program.arguments[:0] = [SimpleNamespace(kind="parameter", target="weight"),
+                             SimpleNamespace(kind="buffer", target="scale")]
+    zero = np.zeros((1, 1), np.float32)
+    data = SimpleNamespace(arguments=[np.ones_like(zero), np.ones(1, np.float32), zero], goldens=[zero])
+    check_source(program, data)
+    data.arguments[0] += 1
+    with pytest.raises(ValueError, match="parameter weight"):
+        check_source(program, data)

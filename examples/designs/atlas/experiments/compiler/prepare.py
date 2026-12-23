@@ -6,12 +6,15 @@ import secrets
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
+from runpy import run_path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 from grader.grade import MAPPING, PUBLIC_SEED, operands
 
+from merlin.common import cache
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts import load_design
 from merlin.oot import designs
@@ -69,14 +72,14 @@ def placed_stages(functional, *, evaluation=()):
             ]}
 
 
-def shared_capture(design, root, public, seed, source, *, score=False):
+def shared_capture(design, root, public, seed, source, quantizer, *, score=False):
     from merlin.compiler.pipeline import lower, selected_plan, write
 
     bundle = root / "bundle"
     if source is None:
         from merlin.testgen.quantization.floating import capture_shared_rhs
 
-        capture_shared_rhs(design, MAPPING, bundle, seed)
+        capture_shared_rhs(design, MAPPING, bundle, seed, quantizer=quantizer(MAPPING))
     else:
         shutil.copytree(source, bundle)
     recipe = json.loads((bundle / "recipe.json").read_text())
@@ -102,7 +105,48 @@ def shared_capture(design, root, public, seed, source, *, score=False):
     return cases
 
 
-def ordered_capture(design, root, public, seed, *, score=False):
+def _continuation(design, bundle, model, quantizer, directory):
+    """Replay the same projection twice. Only the first projection's activation may cross the cut."""
+    import torch
+
+    from merlin.common.digest import sha256_bytes
+    from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+    from merlin.testgen.quantization.authored import capture_tiles
+    from merlin.testgen.quantization.floating import (
+        _model,
+        _quantized_bytes,
+        view_dtype,
+    )
+    from merlin.verification.design_reference import bf16_bias, bf16_relu, ordered_fp8
+    from merlin.verification.numerical import load_program
+    from merlin.verification.tile import exact_words
+
+    recipe = ordered_matrix_recipe(design, MAPPING)
+    stage = _model(recipe, raw=True, logical=True, stages=("bias", "relu"))
+
+    class Chain(torch.nn.Module):
+        def forward(self, x, w, bias):
+            y = stage(x, w, bias)
+            return y, stage(y, w, bias)
+
+    data = load_program(bundle, model, io_only=True)
+    x, w, bias = data.arguments
+    y, = data.goldens
+    inputs = (torch.from_numpy(x.astype(np.float32)), torch.from_numpy(w.astype(np.float32)),
+              torch.from_numpy(bias.view(np.uint16).copy()).view(torch.bfloat16))
+    tiles, results = capture_tiles(design, MAPPING, directory, Chain(), inputs, quantizer(MAPPING),
+                                    count=2, decompositions={"aten.view.dtype": view_dtype})
+    first, second = tiles
+    activation = _quantized_bytes(y, recipe)
+    expected = bf16_relu(bf16_bias(ordered_fp8(activation, w.view(np.uint8)), bias))
+    for actual, golden in ((first[0], x.view(np.uint8)), (first[1], w.T.view(np.uint8)),
+                           (results[0], y), (second[0], activation), (second[1], first[1]), (results[1], expected)):
+        if not exact_words(actual, golden):
+            raise ValueError("chained product differs from the independent reference")
+    return {"input_sha256": sha256_bytes(activation.tobytes()), "output_sha256": sha256_bytes(expected.tobytes())}
+
+
+def ordered_capture(design, root, public, seed, quantizer, *, score=False, chain=False):
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import DISPATCH
     from merlin.compiler.interface.materialize import dispatch_program
@@ -111,13 +155,17 @@ def ordered_capture(design, root, public, seed, *, score=False):
     mapping = design.software["mappings"][MAPPING]
     m, n, k = mapping["tile"]
     row = _probe(root, design, MAPPING, "ordered-fp8", False, (m, k, n), False,
-                 "ordered_bias_relu", mapping["result"]["application"]["dtype"], 0, seed=seed, bundle=root / "ordered")
+                 "ordered_bias_relu", mapping["result"]["application"]["dtype"], 0, seed=seed,
+                 bundle=root / "ordered", quantizer=quantizer(MAPPING))
     if row["status"] != "checked":
         raise ValueError(f"ordered capture did not verify: {row['status']}")
     cases = []
     for i, (_, plan, module) in enumerate(ordered_covers(design, root / "ordered", [MAPPING])):
         block = ir.entry_function(module).body.block
-        cover = root / f"cover-{i}"
+        fused = sum(ir.op_name(op) == DISPATCH for op in block.ops) == 1
+        if chain and not fused:
+            continue
+        cover = root / ("chain" if chain else f"cover-{i}")
         cover.mkdir()
         (cover / "interface.mlir").write_text(ir.print_generic(module))
         write_pretty_json(cover / "selected-plan.json", plan)
@@ -128,66 +176,165 @@ def ordered_capture(design, root, public, seed, *, score=False):
                     sites = "-".join(s.data for s in op.attributes["sites"])
                     (public / f"{sites}.mlir").write_text(part)
         options = {"plan": cover / "selected-plan.json", "graph": True}
-        if score and sum(ir.op_name(op) == DISPATCH for op in block.ops) == 1:
+        if chain:
+            options["continuation"] = _continuation(design, root / "ordered", "ordered_bias_relu", quantizer,
+                                                     root / "pytorch")
+            options["score_group"] = "matrix_vector_chain"
+        if score and fused:
             options["score_group"] = "fused_bias_relu"
         cases.append((cover.name, cover / "interface.mlir", root / "ordered", "ordered_bias_relu", options))
-    if len(cases) != 4:
-        raise ValueError(f"expected four ordered product, bias and ReLU covers, found {len(cases)}")
+    if len(cases) != (1 if chain else 4):
+        raise ValueError(f"unexpected number of ordered product, bias and ReLU covers: {len(cases)}")
     return cases
 
 
-def paired(out, spec, public, functional, bundles, penguin, ordered, performance, workload):
-    from merlin.oot.grading.image_panel import IMAGE_PANEL, check_split, write_panel
+def _inputs(out, *, performance=False):
+    """Mirror design corpus identity in refactor/incremental-migration at 1f0e21cce."""
+    from importlib.metadata import version
+
+    import torch
+
+    from merlin.common.paths import module_source_path
+
+    def source(module):
+        return cache.tree_digest(module_source_path(module).parent, ignore=shutil.ignore_patterns("__pycache__"))
+
+    starter = out / "starter"
+    paths = [HERE / "prepare.py", HERE / "grader/grade.py",
+             starter / "global-opt/quantization/schemes.json", out / "facts/facts.json", out / "cca.json"]
+    inputs = {
+        "design": load_design(out / "spec").sha256,
+        "frontend": cache.tree_digest(starter / "frontend", ignore=shutil.ignore_patterns("__pycache__")),
+        "merlin": source("merlin"), "model2mlir": source("m2m"),
+        "packages": {name: version(name) for name in ("torch", "torchao", "numpy", "ml-dtypes", "xdsl")},
+        "cpu": torch.backends.cpu.get_cpu_capability().lower(), "threads": torch.get_num_threads(),
+        "deterministic": torch.are_deterministic_algorithms_enabled(),
+    }
+    if performance:
+        from performance import _references
+
+        _references()  # Check the reviewed sources even on a hit.
+        paths.append(HERE / "performance.py")
+        inputs["provider"] = source("atlas_mlir_native.mxu1_capture")
+    inputs["generators"] = {path.name: sha256_file(path) for path in paths}
+    return inputs
+
+
+def _cached(out, tier, identity, generate):
+    """Publish only checked captures and placements. A compiler or simulator is never cached here."""
+    def build_entry(folder):
+        data = folder / "data"
+        data.mkdir()
+        generate(data)
+        (folder / "sha256").write_text(cache.tree_digest(data))
+
+    entry = cache.memo("tests", "atlas-" + tier, identity, build_entry)
+    if (entry / "sha256").read_text() != cache.tree_digest(entry / "data"):
+        raise ValueError(f"cached Atlas {tier} inputs changed")
+    cache.materialize(entry / "data", out)
+    write_pretty_json(out / "grader" / f"{tier}-cache.json", {"key": entry.name, "inputs": identity})
+
+
+def paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep):
+    from merlin.api import load_bundle
+    from merlin.oot.grading.image_panel import (
+        IMAGE_PANEL,
+        check_split,
+        load_panel,
+        panel_member,
+        write_panel,
+    )
     from merlin.oot.grading.probe import eval_seed
 
     design = load_design(spec)
-    # Freeze the private draws at preparation. The same MERLIN_EVAL_SEED pairs study arms.
     private_seed = eval_seed(None)
     if private_seed < 0:
         raise ValueError("MERLIN_EVAL_SEED must be nonnegative")
+    inputs = _inputs(out, performance=performance)
+    quantizer = run_path(str(out / "starter/frontend/torchao_quantizer.py"))["quantizer"]
     pins = {}
     runner = sha256_file(penguin.locate("simulator"))
 
-    def seal(root, cases):
-        evidence = [out / name for name in ("facts/facts.json", "cca.json", "grader/grade.py", "grader/placed.py",
-                                             "sims/functional.json", "sims/cycle-accurate.json")]
-        if (root / "performance").is_dir():
-            evidence.extend(root / "performance" / file for file in ("study.json", "timing.json"))
+    def seal(tier, identity, generate):
+        def prepare_panel(data):
+            root = data / "grader" / tier
+            root.mkdir(parents=True)
+            public = data / "public" if tier == "development" else None
+            if public:
+                public.mkdir()
+            cases = generate(root, public)
+            evidence = [*root.rglob("*.pt2"), *root.rglob("annotations.json"), *root.rglob("pytorch/**/program.mlir"),
+                        *root.rglob("study.json"), *root.rglob("timing.json")]
+            write_panel(IMAGE_PANEL, spec, cases, root / "selection.json", evidence=sorted(evidence))
+
+        _cached(out, tier, {**inputs, **identity}, prepare_panel)
+        root = out / "grader" / tier
+        selection = root / "selection.json"
+        record, _ = load_panel(selection)
+        selection.unlink()
+        # These belong to this run. Reusing frontend work must never reuse a simulator result.
+        evidence = ["facts/facts.json", "cca.json", "grader/grade.py", "grader/placed.py",
+                    "sims/functional.json", "sims/cycle-accurate.json"]
+        record.setdefault("evidence", []).extend(panel_member(root, out / path) for path in evidence)
         panel = root / "panel.json"
-        write_panel(IMAGE_PANEL, spec, cases, panel, runner_sha256=runner, evidence=evidence)
-        pins[root.name] = sha256_file(panel)
+        write_pretty_json(panel, {**record, "runner_sha256": runner})
+        pins[tier] = sha256_file(panel)
         return panel
 
-    panels = []
-    for tier, source in zip(("development", "qualification"), bundles or (None, None), strict=True):
-        root = out / "grader" / tier
-        seed = PUBLIC_SEED if tier == "development" else private_seed + 1
-        examples = public if tier == "development" else None
-        cases = shared_capture(design, root, examples, seed, source, score=performance)
+    def training(root, public, seed, source):
+        cases = shared_capture(design, root, public, seed, source, quantizer, score=performance)
         if ordered:
-            cases.extend(ordered_capture(design, root, examples, seed, score=performance))
+            cases.extend(ordered_capture(design, root, public, seed, quantizer, score=performance))
         if performance:
             from performance import emit_synthetic
 
-            probes = emit_synthetic(design, out / "facts", root / "performance", seed)
+            probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer)
             cases.extend(probes)
-            if tier == "development":
+            if public:
                 for name, interface, *_ in probes:
                     shutil.copyfile(interface, public / f"{name}.mlir")
-        panels.append(seal(root, cases))
+        return cases
+
+    panels = []
+    for tier, source in zip(("development", "qualification"), bundles or (None, None), strict=True):
+        seed = PUBLIC_SEED if tier == "development" else private_seed + 1
+        source_key = None
+        if source:
+            load_bundle(source)
+            source_key = cache.tree_digest(source)
+        identity = {"ordered": ordered, "seed": seed, "source": source_key}
+        panels.append(seal(tier, identity, partial(training, seed=seed, source=source)))
     check_split(*panels)
     evaluation = []
     if performance:
-        root = out / "grader/heldout"
-        seal(root, emit_synthetic(design, out / "facts", root / "performance", private_seed + 2, heldout=True))
-        evaluation.append("heldout")
-    if workload:
-        from performance import emit_workload
+        from performance import emit_synthetic, emit_workload
 
-        root = out / "grader/workload"
-        seal(root, emit_workload(design, out / "facts", workload, root / "performance"))
+        def synthetic(root, _, *, seed):
+            cases = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer, panel=root.name)
+            if root.name == "heldout":
+                cases.extend(ordered_capture(design, root, None, seed, quantizer, chain=True))
+            return cases
+
+        for tier, offset in (("heldout", 2), ("sweep", 3)):
+            if tier == "heldout" or sweep:
+                seed = private_seed + offset
+                seal(tier, {"seed": seed}, partial(synthetic, seed=seed))
+                evaluation.append(tier)
+    if workloads:
+        def applications(root, _):
+            cases = []
+            for i, bundle in enumerate(workloads):
+                prefix = f"w{i}_" if len(workloads) > 1 else ""
+                dest = root / "performance" / prefix.rstrip("_")
+                cases.extend(emit_workload(design, out / "facts", bundle, dest, quantizer, prefix=prefix))
+            return cases
+
+        parents = [sha256_file(load_bundle(p).path / "bundle.json") for p in workloads]
+        if len(parents) != len(set(parents)):
+            raise ValueError("duplicate workload capture")
+        seal("workload", {"parents": parents}, applications)
         evaluation.append("workload")
-        functional["codex"]["deny_read"].append(str(workload.resolve()))
+        functional["codex"]["deny_read"].extend(str(p.resolve()) for p in workloads)
     write_pretty_json(out / "grader/held-out.json", pins)
     task = (HERE / "placed.md").read_text()
     functional["name"] = "atlas-ordered-covers" if ordered else "atlas-shared-rhs"
@@ -321,12 +468,12 @@ def add_shared_schedule(out, functional):
 
 
 def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workload=None, atlas_core=None,
-            shared_schedule=False):
+            shared_schedule=False, sweep=False):
     """Prepare the original product or the placed programs from the same design and facts."""
     if performance:
         bundles, ordered = bundles or [], True
-    if workload and not performance:
-        raise ValueError("--workload requires --performance")
+    if (workload or sweep) and not performance:
+        raise ValueError("--workload and --sweep require --performance")
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
@@ -339,7 +486,8 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
     for name in ("functional.json", "cycle-accurate.json"):
         shutil.copyfile(ATLAS / "sims" / name, out / "sims" / name)
     functional = json.loads((HERE / "run.json").read_text())
-    functional["codex"]["deny_read"].append(str(HERE))
+    private = (HERE, cache.area("tests"), cache.area("objects"))
+    functional["codex"]["deny_read"].extend(str(p.resolve()) for p in private)
     if bundles is None:
         seeds = {tier: secrets.randbits(63) + 1 for tier in ("admit", "confirm")}
         write_pretty_json(out / "grader/held-out.json", seeds)
@@ -366,21 +514,22 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
         add_shared_schedule(out, functional)
     subprocess.run([*cli, "oot", "check", starter, "--design", spec], check=True)
     if bundles is not None:
-        public = out / "public"
-        public.mkdir()
-        return paired(out, spec, public, functional, bundles, penguin, ordered, performance, workload)
+        workloads = [workload] if isinstance(workload, Path) else (workload or [])
+        return paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep)
     write_pretty_json(out / "run.json", functional)
     write_pretty_json(out / "staged.json", staged_config(functional))
     design = load_design(spec)
     mapping = design.software["mappings"][MAPPING]
     m, n, k = mapping["tile"]
     a, b = operands(design, PUBLIC_SEED)
-    public = out / "public"
-    public.mkdir()
-    with TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        row = _probe(root, design, MAPPING, "ordered-fp8", False, (m, k, n), False,
-                     "ordered", mapping["result"]["application"]["dtype"], 0, seed=PUBLIC_SEED)
+
+    def product(data):
+        public = data / "public"
+        public.mkdir()
+        root = data / "grader/product"
+        quantizer = run_path(str(starter / "frontend/torchao_quantizer.py"))["quantizer"]
+        row = _probe(root, design, MAPPING, "ordered-fp8", False, (m, k, n), False, "ordered",
+                     mapping["result"]["application"]["dtype"], 0, seed=PUBLIC_SEED, quantizer=quantizer(MAPPING))
         if row["status"] != "checked" or not any(p["mapping"] == MAPPING for p in row["matrices"]):
             raise ValueError(f"ordered product did not pass capture and discovery: {row['status']} {row.get('reason', '')}")
         case = root / row["directory"]
@@ -389,9 +538,11 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
             np.testing.assert_array_equal(tensors["arg1"], b, strict=True)
         for name in ("program.mlir", "program.pt2", "candidates.json", "dispatch-search.json", row["virtual_plan"]):
             shutil.copyfile(case / name, public / name)
-    (public / "a.bin").write_bytes(a.tobytes())
-    (public / "w.bin").write_bytes(b.T.tobytes())
-    print(json.dumps({"design_sha256": design.sha256, "program_sha256": row["mlir_sha256"],
+        (public / "a.bin").write_bytes(a.tobytes())
+        (public / "w.bin").write_bytes(b.T.tobytes())
+
+    _cached(out, "product", _inputs(out), product)
+    print(json.dumps({"design_sha256": design.sha256, "program_sha256": sha256_file(out / "public/program.mlir"),
                       "run": str(out / "run.json"), "staged": str(out / "staged.json")}, indent=2))
 
 
@@ -408,14 +559,19 @@ if __name__ == "__main__":
                         help="also run the placed images on the AtlasCore FIRRTL used for --facts")
     parser.add_argument("--performance", action="store_true",
                         help="grade hardware-sized synthetic kernels, including shared weights and ordered covers")
-    parser.add_argument("--workload", type=Path, metavar="BUNDLE",
-                        help="add a private FP32 workload evaluation after the staged compiler is frozen")
+    parser.add_argument("--sweep", action="store_true", help="evaluate the private shape sweep after selection")
+    parser.add_argument("--workload", type=Path, action="append", metavar="BUNDLE",
+                        help="evaluate a private FP32 capture after selection, repeat for additional workloads")
     args = parser.parse_args()
     if args.shared_rhs and len(args.shared_rhs) != 2:
         parser.error("--shared-rhs requires zero or two bundles")
-    if args.workload and not args.performance:
-        parser.error("--workload requires --performance")
+    if (args.workload or args.sweep) and not args.performance:
+        parser.error("--workload and --sweep require --performance")
     if (args.ordered or args.atlas_core) and args.shared_rhs is None and not args.performance:
         parser.error("--ordered and --atlas-core require --shared-rhs or --performance")
+    if args.workload:
+        from performance import configure_replay
+
+        configure_replay(args.workload)
     prepare(args.out.resolve(), args.facts.resolve(), args.shared_rhs, args.ordered, performance=args.performance,
-            workload=args.workload, atlas_core=args.atlas_core, shared_schedule=args.shared_schedule)
+            workload=args.workload, atlas_core=args.atlas_core, shared_schedule=args.shared_schedule, sweep=args.sweep)

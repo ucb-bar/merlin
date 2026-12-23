@@ -1,6 +1,6 @@
 # Atlas compiler experiments
 
-Start with the [synthetic performance checks](#synthetic-performance-checks) for a staged run on MXU0, MXU1 and the vector unit. Use the smaller [placement experiment](#generate-a-compiler-for-selected-atlas-dispatches) to compare MXU0 fusion and reuse. Both take selected operations in `merlin_iface`. [SmolVLA evaluation](#smolvla-evaluation) is optional and runs after compiler selection.
+Start with the [synthetic performance checks](#synthetic-performance-checks) for a staged run on MXU0, MXU1 and the vector unit. Use the smaller [placement experiment](#generate-a-compiler-for-selected-atlas-dispatches) to compare MXU0 fusion and reuse. Both take selected operations in `merlin_iface`. The optional [shape sweep and workload windows](#shape-sweep-and-workload-windows) run after compiler selection. See the [cross-target coverage table](../../../../../docs/atlas-test-coverage.md) for checked cases and timing boundaries.
 
 ## One Atlas MXU0 product
 
@@ -94,7 +94,7 @@ Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search
 
 ## Synthetic performance checks
 
-Use this for a new staged compiler experiment. Preparation takes the RTL facts and the design. It needs the frontend above plus model2MLIR `f19f492` and the reference functions from Atlas-TorchAO `6400f1258dadc7c14ce623320062adda42cd826f`. Set `ATLAS_TORCHAO_ROOT` to that checkout. No checkpoint or application capture is required.
+Use this for a new staged compiler experiment. Preparation takes the RTL facts and the design. It needs the frontend above plus model2MLIR `f19f492` and the reference functions from Atlas-TorchAO `6400f1258dadc7c14ce623320062adda42cd826f`. Set `ATLAS_TORCHAO_ROOT` to that checkout. Put the reviewed `atlas_mlir_native.mxu1_capture` numerical module on `PYTHONPATH`. The experiment uses the quantizer from `starter/frontend/torchao_quantizer.py`. No checkpoint or application capture is required.
 
 ```sh
 src=examples/designs/atlas/experiments/compiler
@@ -107,6 +107,10 @@ python -m pytest -q "$kit/starter/tests"
 ```
 
 For AtlasCore, supply the exact FIRRTL from fact extraction and make firtool and Verilator available. Preparation checks the FIRRTL hash, builds the core with assertions enabled and pins the executable. Omit `--atlas-core` for a Penguin-only check. Add [`--shared-schedule`](#optional-shared-scheduler) to include the scheduler. For matched runs, supply the same private `MERLIN_EVAL_SEED` to both preparation commands. Use separate kit and run directories. Keep earlier experiments, other kits, the reference compiler and private data in `MERLIN_AGENT_DENY`.
+
+Each generated test starts with a PyTorch module. Preparation exports and replays `source.pt2`, applies the generated quantizer, checks every replacement, and compares the saved quantized program against model2MLIR. The physical inputs are the observed tile operands. A separate reference checks the BF16 results. Existing pre-bound bundles explicitly supplied to `--shared-rhs` keep their original provenance.
+
+The shared Merlin cache stores each checked split through the selected `merlin_iface` input. It keys on the design, hardware facts, generator and frontend sources, numerical dependencies, execution settings and the split's seed or capture hashes. Use the same private `MERLIN_EVAL_SEED` and `MERLIN_CACHE` with a fresh `--out` to reuse every split. The development seed is fixed. Check `grader/*-cache.json` for the keys and `grader/held-out.json` for the sealed panels. Keep both and the cache private. Each run binds its own grader and simulator evidence, compiles the selected interface again and reruns the simulations.
 
 All 11 cases are required. Each of the five scored kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
 
@@ -131,11 +135,29 @@ python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$ru
 
 1. Development supplies the public MLIR. Qualification checks the same placements with independent operands. Both check the complete guarded frame and the issued commands.
 2. The performance stage compares against the frozen functional compiler on fixed placements. Promotion requires at least 1.02× geometric mean speedup on strict Penguin at confirmation, with no scored group regressing. With AtlasCore enabled each scored group must also match or beat the baseline there. The separate `--compare` experiment above measures which placement wins.
-3. After the last stage, the runner grades two new padded grids with private data once. These results cannot affect selection or promotion. Inspect `stages.json` and `final/<commit>.json` for the frozen result. Report Penguin predictions and AtlasCore device cycles separately. Neither includes host work or full SoC memory timing.
+3. After the last stage, the runner grades two new padded grids and a dependent matrix/vector chain once. The chain invokes the same fused region twice with shared weights. The second invocation consumes the requantized first readback. These results cannot affect selection or promotion. Inspect `stages.json` and `final/<commit>.json` for the frozen result. Report Penguin predictions and AtlasCore device cycles separately. Neither includes host work or full SoC memory timing.
+
+## Shape sweep and workload windows
+
+Add `--sweep` to `--performance` to check a frozen compiler on a separate MXU1 sweep. For 32-wide tiles each axis uses 1, 2, 4, 8, 16, 31, 32, 33, 63, 64 and 65. The joint narrow cases and 33×34×35 tail bring the total to 40 distinct logical shapes. Each of the eight padded grids gets one timing vote. All 40 results must match.
+
+Add `--workload` once per FP32 capture. Keep the source exports so preparation can replay the parent PyTorch programs on their original inputs. The CLI reads the captured ATen CPU profile and uses model2MLIR's single-threaded deterministic settings. Run captures with different CPU profiles in separate processes. Preparation verifies parameters, buffers, constants and saved output words before sampling any device inputs. It replays the selected operands and requires identical bits before caching. A small FP32 difference can change the quantized input even if the phase passes its output tolerance.
+
+With the checkpoints already available locally, run the following commands.
+
+```sh
+python -m m2m.cli capture "$M2/workloads/tiny_llama" --format fp32 --keep-exports --out "$TMPDIR/tiny"
+python -m m2m.cli capture "$M2/workloads/resnet50_v1_5" --format fp32 --conv-lowering im2col \
+  --keep-exports --out "$TMPDIR/resnet"
+python "$src/prepare.py" --out "$TMPDIR/atlas-transfer" --facts out/tools/circt/atlas \
+  --performance --sweep --workload "$TMPDIR/tiny" --workload "$TMPDIR/resnet"
+```
+
+Set `M2` to the model2MLIR checkout. Selection uses the captured dataflow and tile geometry. The host calibrates on whole parent operands before taking output windows. The selected windows keep all K panels. With multiple captures, the studies live under `grader/workload/performance/w0/`, `w1/` and so on in argument order. The sweep and workloads are final checks only.
 
 ## SmolVLA evaluation
 
-To measure transfer to an application, add a private FP32 capture to a fresh performance kit. With the checkpoint available locally, use a reserved observation.
+For SmolVLA, use a reserved observation.
 
 ```sh
 revision=5e8d12a6e2975b0e5e5fce7c8caf47c371d257b6
@@ -146,7 +168,7 @@ python "$src/prepare.py" --out "$TMPDIR/atlas-evaluation" --facts out/tools/circ
   --performance --atlas-core path/to/AtlasCore.fir --workload "$bundle"
 ```
 
-Use this kit's `staged.json` for both stages. The workload adds a final tier alongside the two unseen shapes. It changes no public program, performance weight or promotion check. The pinned capture yields five device programs in four groups. The two sides of attention share one group, with the mask, scaling and softmax computed by the host reference during preparation. These windows cover selected products. End-to-end policy accuracy and latency require separate measurements.
+Use this kit's `staged.json` for both stages. The workload adds a final tier alongside the held-out synthetic checks. It changes no public program, performance weight or promotion check. The pinned capture yields five device programs in four groups. The two sides of attention share one group, with the mask, scaling and softmax computed by the host reference during preparation. These windows cover selected products. End-to-end policy accuracy and latency require separate measurements.
 
 `grader/workload/performance/study.json` records sites, shapes and selection. `timing.json` records the windows, FP32 replay and reference versions. The [earlier SmolVLA experiment](../../../../../docs/atlas-smolvla-performance.md) used application windows during optimization. Keep its results separate.
 

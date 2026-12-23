@@ -21,6 +21,8 @@ def test_program_and_proof_coverage(case):
     folder = ROOT / case["directory"]
     program = folder / "program.mlir"
     assert sha256_file(program) == case["program_sha256"]
+    for name, digest in case["origin"].get("pytorch", {}).items():
+        assert sha256_file(folder / name) == digest
     ir.parse(program.read_text()).verify()
     report = json.loads((folder / "candidates.json").read_text())
     assert report["design_sha256"] == INDEX["design_sha256"]
@@ -111,6 +113,16 @@ def test_row_packing(case, design, tmp_path):
     assert json.loads(json.dumps(replayed)) == json.loads((folder / "execution.json").read_text())
     assert (tmp_path / "source.mlir").read_bytes() == (folder / "program.mlir").read_bytes()
     assert (tmp_path / "output.bin").read_bytes() == (folder / "output.bin").read_bytes()
+    if "pytorch/source.pt2" in case["origin"].get("pytorch", {}):
+        from merlin.contracts.dialects.virtual import virtual_tile_signatures
+        from merlin.testgen.quantization.authored import capture_rows
+
+        mapping = case["origin"]["mapping"]
+        operands, expected = capture_rows(design, mapping, virtual_tile_signatures(design)[mapping],
+                                          tmp_path / "pytorch", ROOT.parents[1])
+        for name, arg in zip(("a0", "a1", "weight"), operands, strict=True):
+            assert (folder / f"{name}.bin").read_bytes() == arg.tobytes()
+        assert (tmp_path / "output.bin").read_bytes() == expected
 
 
 @pytest.mark.parametrize("case", [c for c in INDEX["programs"] if c["origin"]["kind"] == "instruction_product"])
@@ -126,6 +138,10 @@ def test_instruction_product(case, design, tmp_path):
     with np.load(folder / "tensors.npz", allow_pickle=False) as data:
         # Recompute from the logical operands and register the recipe for PT2 execution.
         provider.capture(case["origin"]["mapping"], data["lhs"], data["rhs"], tmp_path, full_reduction=True)
+        if "pytorch/source.pt2" in case["origin"].get("pytorch", {}):
+            from merlin.testgen.quantization.authored import check_reduction
+
+            check_reduction(design, case["origin"]["mapping"], tmp_path, ROOT.parents[1])
         for name in ("recipe.json", "program.mlir", "quantizer.mlir"):
             assert (folder / name).read_bytes() == (tmp_path / name).read_bytes()
         with np.load(tmp_path / "tensors.npz", allow_pickle=False) as fresh:
@@ -156,6 +172,7 @@ def test_calibrated_program(case):
                          ids=lambda c: c["directory"] if isinstance(c, dict) else None)
 def test_padded_lowering(case):
     import torch
+
     from merlin.verification.reference import evaluate
 
     folder = ROOT / case["directory"]
@@ -197,6 +214,7 @@ def test_captured_floating_words(case):
 def test_application_section(case):
     import torch
     from m2m.api import convert
+
     from merlin.verification.reference import evaluate
 
     folder, origin = ROOT / case["directory"], case["origin"]
@@ -220,6 +238,7 @@ def test_application_section(case):
 def test_calibrated_exit(case):
     import torch
     from m2m.api import convert
+
     from merlin.verification.reference import evaluate
 
     folder = ROOT / case["directory"]

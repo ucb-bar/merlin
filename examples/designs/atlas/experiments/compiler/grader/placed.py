@@ -261,7 +261,7 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
     return result
 
 
-def bind_cover(repo, design, source, data, out, runner, pin, context, protected, timeout):
+def bind_cover(repo, design, source, data, out, runner, pin, context, protected, timeout, *, continuation=None):
     """Compile each selected boundary and pass the actual readback to the next invocation."""
     from merlin.compiler.interface.materialize import dispatch_program
     from merlin.verification.interface import evaluate_dispatch
@@ -272,7 +272,6 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
     block = ir.entry_function(module).body.block
     arguments = {id(v): value for v, value in zip(block.args, data.arguments, strict=True)}
     expected, = data.goldens
-    oracle = dict(arguments)
     calls = []
 
     def bind(op, path):
@@ -280,10 +279,10 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
         interface = path / "interface.mlir"
         interface.write_text(dispatch_program(design, op))
         image, signature = image_panel.compile_image(repo, interface, design, path, context, protected, timeout)
-        golden, = evaluate_dispatch(op, oracle)
 
         def invoke(values, run):
             directory, reports = run
+            golden, = evaluate_dispatch(op, {id(v): x for v, x in zip(op.operands, values, strict=True)})
             dest = directory / path.name / "execution"
             dest.parent.mkdir(parents=True, exist_ok=True)
             reports.append(check(image, [v.tobytes() for v in values], [golden.tobytes()], dest,
@@ -294,7 +293,6 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
             words = np.fromfile(dest / "final.bin", "<u2", count=m*n, offset=start)
             return [words.reshape(2, m, n//2).transpose(1, 0, 2).reshape(m, n).view(golden.dtype)]
 
-        oracle[id(op.results[0])] = golden
         return invoke
 
     for i, op in enumerate(list(block.ops)[:-1]):
@@ -305,8 +303,8 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
             def invoke(values, _, op=op, reads=reads):
                 return reference.evaluate_op(op, dict(zip(reads, values, strict=True)))
 
-            oracle.update(zip(writes, invoke([oracle[key] for key in reads], None), strict=True))
         calls.append((i, reads, writes, invoke))
+    region_count = sum(ir.op_name(op) == DISPATCH for op in block.ops)
     result, = [id(v) for v in block.last_op.operands]
     graph = link_calls(calls, inputs=arguments, returns=[result])
 
@@ -315,11 +313,24 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
         actual = graph.run(arguments.copy(), (directory, reports))[result]
         if not reports or actual.tobytes() != expected.tobytes():
             raise ValueError("linked output differs from the captured golden")
+        if continuation:
+            from merlin.contracts.numerics.recipes import ordered_matrix_recipe
+            from merlin.testgen.quantization.floating import _quantized_bytes
+
+            first = id(block.args[0])
+            packed = _quantized_bytes(actual, ordered_matrix_recipe(design, grade.MAPPING))
+            if sha256_bytes(packed.tobytes()) != continuation["input_sha256"]:
+                raise ValueError("chained FP8 activation differs from the PyTorch capture")
+            next_args = {**arguments, first: packed.view(arguments[first].dtype)}
+            actual = graph.run(next_args, (directory / "next", reports))[result]
+            if sha256_bytes(actual.tobytes()) != continuation["output_sha256"]:
+                raise ValueError("chained output differs from the independent golden")
         profile = Counter()
         for report in reports:
             profile.update(report["profile"])
         summary = {"passed": True, "summary": f"all {len(reports)} dispatch boundaries exact",
-                   "logical_regions": len(reports), "launches": profile["launches"], "profile": dict(profile),
+                   "logical_regions": region_count, "dispatch_invocations": len(reports),
+                   "launches": profile["launches"], "profile": dict(profile),
                    "cycles": sum(r["cycles"] for r in reports), "regions": reports}
         write_pretty_json(directory / "verification.json", summary)
         return summary
@@ -476,10 +487,12 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     design = grade.load_design(ROOT / "spec")
     pin = sha256_file(runner)
     runs = {}
+    cases = json.loads(panel.read_text())["cases"]
 
     def run(compiler, destination, baseline=None):
         def graph(name, interface, data, path, context, protected, timeout):
-            runs[name] = bind_cover(compiler, design, interface, data, path, runner, pin, context, protected, timeout)
+            runs[name] = bind_cover(compiler, design, interface, data, path, runner, pin, context, protected, timeout,
+                                    continuation=cases[name].get("continuation"))
             return runs[name](path)
 
         return image_panel.grade(compiler, panel, ROOT / "spec", Path(__file__), runner, destination,
@@ -523,6 +536,7 @@ def main():
     split.add_argument("--public", action="store_true")
     split.add_argument("--qualification", action="store_true")
     split.add_argument("--heldout", dest="evaluation", action="store_const", const="heldout")
+    split.add_argument("--sweep", dest="evaluation", action="store_const", const="sweep")
     split.add_argument("--workload", dest="evaluation", action="store_const", const="workload")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--exhaustive", action="store_true", help="repeat every qualified cover comparison")

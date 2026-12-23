@@ -185,17 +185,22 @@ def _check_selection(design, capture, program, plan_path, interface):
         raise ValueError("image interface differs from the selected placement plan")
 
 
-def write_panel(schema, design_path, cases, destination, *, evidence=(), **metadata):
-    """Pin checked interfaces and PyTorch capture manifests in a paired panel."""
+def panel_member(root, path):
+    """Bind a checked artifact relative to its panel so a prepared kit can move."""
     from os.path import relpath
 
+    path = Path(path).resolve(strict=True)
+    return {"path": relpath(path, root), "sha256": sha256_file(path)}
+
+
+def write_panel(schema, design_path, cases, destination, *, evidence=(), **metadata):
+    """Pin checked interfaces and PyTorch capture manifests in a paired panel."""
     destination = Path(destination).resolve()
     if destination.exists():
         raise FileExistsError(destination)
 
     def member(path):
-        path = Path(path).resolve(strict=True)
-        return {"path": relpath(path, destination.parent), "sha256": sha256_file(path)}
+        return panel_member(destination.parent, path)
 
     if not cases:
         raise ValueError("a grading panel needs at least one checked interface")

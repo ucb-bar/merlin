@@ -96,7 +96,8 @@ def _exact(actual, expected):
     )
 
 
-def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index, *, seed=0, bundle=None):
+def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index, *,
+           seed=0, bundle=None, quantizer=None):
     import torch
     from m2m.api import convert
 
@@ -112,6 +113,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         "exit": exit_name,
         "device_execution": "unverified",
     }
+    folder = root / "tests" / f"case-{index:03d}"
     options = {}
     if form in FLOATING_FORMS:
         from merlin.testgen.quantization.floating import (
@@ -129,6 +131,21 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         if column_stage(stages) in ("bias", "subtract"):
             options["decompositions"] = {"aten.view.dtype": view_dtype}
         row["seed"] = seed
+        if quantizer is not None:
+            from merlin.testgen.quantization.authored import capture_tiles
+
+            if not recipe or form in COMPOSED_PRODUCTS:
+                raise ValueError("expected one ordered product for the authored tile probe")
+
+            logical = _model(recipe, raw=True, stages=stages, logical=True)
+            inputs = (args[0].float(), args[1].float(), *args[2:])
+            tiles, results = capture_tiles(design, mapping, folder / "pytorch", logical, inputs,
+                                           quantizer, count=1, **options)
+            (a, w, _), = tiles
+            if not _exact((a, w.T, results[0].astype(golden.dtype)), (*stored[:2], golden)):
+                raise ValueError("authored ordered product differs from the declared operands or golden")
+            args = (torch.from_numpy(a.copy()).view(torch.float8_e4m3fn),
+                    torch.from_numpy(w.T.copy()).view(torch.float8_e4m3fn), *args[2:])
     else:
         arrays = stored = _inputs(shape, batched, form)
         args = tuple(torch.from_numpy(a.copy()) for a in arrays)
@@ -176,12 +193,12 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     ) as error:
         return dict(row, status=stage + "_refused", reason=str(error)[:600])
 
-    folder = root / "tests" / f"case-{index:03d}"
-    folder.mkdir(parents=True)
+    if quantizer is None:
+        folder.mkdir(parents=True)
     if bundle is not None:
         from merlin.testgen.quantization.floating import write_capture
 
-        write_capture(bundle, form, converted, wanted)
+        write_capture(bundle, form, converted, wanted, export=exported)
     torch.export.save(exported, folder / "program.pt2")
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
