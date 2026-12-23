@@ -47,9 +47,48 @@ Inspect `summary.json`, `registry/operators/support.json` and both `registry.jso
 
 ## Atlas on this branch
 
-On this branch `design support` checked 15 ordered MXU0 examples and four BF16 vector operations (add, subtract, multiply and ReLU). Those PyTorch modules use typed operands to preserve the declared accumulation order and readouts. The vector probes use `aten.add.Tensor`, `aten.sub.Tensor`, `aten.mul.Tensor` and `aten.relu.default`. The support registry alone does not exercise MXU1. With a numerical provider, `design capsules` emitted 24 entries with PyTorch exports. The five additional entries cover row packing on both MXUs, two MXU1 products (K=32 and K=63) and the MXU0 encoder boundary. The virtual packing and instruction-level proofs now have a logical FP32 source alongside the physical IR. An OOT without a supported frontend can still run the standalone IR proofs.
+With the generated frontend and the reviewed numerical provider, `design capsules` emitted **30 entries with PyTorch exports** and five proof certificates. The generated tests reported 87 passes and six skips for unavailable application, integer and convolution cases.
+
+| Source or contract | Entries | What the reference checks |
+| --- | ---: | --- |
+| FP32 products | 6 | Rank two `mm`, `matmul`, `linalg_matmul` and rank three `bmm`, `matmul`, `linalg_matmul`. These check frontend conversion only. |
+| Ordered MXU0 | 15 | Typed operands, accumulation order, fan-out, shared inputs and supported readouts |
+| Standalone VPU | 4 | `aten.add.Tensor`, `aten.sub.Tensor`, `aten.mul.Tensor` and `aten.relu.default` on BF16 inputs |
+| Row packing | 2 | Two products sharing one weight on each MXU |
+| MXU1 reduction | 2 | K=32 and K=63, including the rounded continuation and restored scale |
+| MXU0 encoding | 1 | Quantization boundary against the independent encoder |
 
 The comparable support command on this branch met 17/17 Gemmini obligations with 22/23 checked probes. Its older MX-Gemmini spec has no projection generator here. Use the upstream revision for the three-way comparison.
+
+### Frozen compiler replay
+
+The [performance kit](../examples/designs/atlas/experiments/compiler/README.md#synthetic-performance-checks) uses five panels. Each program below pairs a source with a selected placement. The panels reuse sources across placements. Their counts are independent of the standalone capsule count.
+
+| Panel | Exact programs on both simulators | Physical launches |
+| --- | ---: | ---: |
+| Development | 17/17 | 23 |
+| Private qualification | 17/17 | 23 |
+| Held out, including four VPU boundaries | 7/7 | 8 |
+| Shape sweep | 40/40 | 40 |
+| Workload windows | 12/12 | 12 |
+| **Total** | **93/93** | **106** |
+
+The first generated compiler passed strict Penguin but failed AtlasCore's register hazard check. With that failure exposed to the author, the next generated version (`7192e1db0b71`) passed both. All rows above use this frozen version without manual edits. A CUDA reference checked 188,416 BF16 words from 68 source bundles used by 72 images, plus 34,816 words from the other 34 launches. The TinyLlama, ResNet-50 and SmolVLA rows are selected windows. These measurements exclude the host.
+
+| Selected operations | Logical regions | Launches | Instructions | Penguin cycles | AtlasCore cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Product, bias, ReLU as separate steps | 3 | 3 | 98 | 10,888 | 1,307 |
+| Fused product + bias + ReLU | 1 | 1 | 48 | 4,688 | 640 |
+| Product followed by scale or subtraction | 2 | 2 | 71 | 7,771 | 925 |
+| Fused product + scale or subtraction | 1 | 1 | 46 | 4,621 | 571 |
+
+The bounded and exhaustive comparisons chose the same five plans on each split. Replaying all ten selections reproduced the exact `merlin_iface` files. All eight ordered covers qualified on each split. The bounded search reduced repeat timing from 48 to 36 executions across the three ordered chains by skipping two strictly slower cuts of the three-operation chain. Both retention comparisons use two logical tiles in **one launch**. Penguin tied on weight reuse (5,088 cycles) and partial reuse (4,621), so Merlin kept the baselines. AtlasCore favored retention in both cases (682 to 647 and 584 to 543 cycles).
+
+Rebinding the simulator preserved the prepared inputs and all 93 interfaces. Modifying an export, plan or interface in each of the five panels triggered 15 rejections. Additional filesystem checksum failures affected large PyTorch exports during independent cold preparation. The state checks rejected inconsistent builds. See [source verification](#source-verification) before using these results.
+
+### Earlier 77-program control
+
+The remaining measurements below use an earlier compiler and panel selection.
 
 The performance experiment used model2MLIR `f19f492` and the generated OOT frontend. The local MXU1 numerical provider used the unchanged `atlas_mlir_native.mxu1_capture` implementation and a quantization manifest generated for this branch's spec. The newer atlas-mlir checkout ships a different design digest. Only the numerical provider was used. The reference source files from atlas-torchao `eea3faee` matched the file hashes pinned at `6400f125`.
 

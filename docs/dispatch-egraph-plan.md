@@ -20,6 +20,8 @@ A multi-output group, conflicting mapping or extra internal dependency stays on 
 
 ## Atlas measurements
 
+The [expanded Atlas experiment](atlas-test-coverage.md#atlas-on-this-branch) also covers column scale, subtraction, standalone BF16 boundaries and rounded partial reuse. The smaller experiment below records the original six programs.
+
 One fresh Codex author round started from Merlin's template with the shared scheduler and RTL facts. The round took 610 seconds and passed 7/7 development checks and 6/6 private programs. The local accepted version was `bd22b7f13fc5` (generated code `4bb504a`). No backend code was edited afterward. Inputs used model2MLIR `f19f492`, Atlas design digest `33ed591bd8b4…`, the [pinned Penguin model](../examples/designs/atlas/sims/functional.json) at `2bfb6b41` with RTL numerics and Verilator replay of the corresponding AtlasCore. The qualification program key was `fe4e25b01c5b…`.
 
 | Placement | Logical regions or tiles | Launches | Instructions | Penguin cycles | AtlasCore cycles |
