@@ -38,6 +38,7 @@
           "--max-cycles",
           "50000000"
         ],
+        "deterministic_cycles": true,
         "report": "simulator.json",
         "expected_report": {
           "hardware": "atlas",

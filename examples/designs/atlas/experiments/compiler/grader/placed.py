@@ -11,7 +11,13 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from merlin.common.digest import sha256_file, write_pretty_json
+from merlin.common.digest import (
+    canonical_sha256,
+    is_sha256,
+    sha256_bytes,
+    sha256_file,
+    write_pretty_json,
+)
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import DISPATCH, MATMUL, verify
 from merlin.compiler.interface.tiles import REUSE, TILE
@@ -226,6 +232,14 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
     unit = "Matrix1" if mapping == SEEDED else "Matrix0"
     if model["halt"] != "ecall" or (needs_mxu and model["utilization"].get(unit, 0) <= 0):
         raise ValueError(f"expected {unit} execution through ECALL")
+    # This driver starts a fresh process per image. Only a deterministic, pinned
+    # device clock with the same guarded input can supply exact time bounds.
+    if "stages" in evidence and option.run.get("deterministic_cycles") is True:
+        dma = model.get("dma", [])
+        if dma and all(sum(d["bytes"] for d in dma if d["op"] == op and d["mem"] == "dram") == profile[key]
+                       for op, key in (("load", "dma_read_bytes"), ("store", "dma_write_bytes"))):
+            evidence["context_sha256"] = canonical_sha256([runner_sha256, option.run, "fresh-process"])
+            evidence["trial_sha256"] = canonical_sha256([args, image.compile_sha256, sha256_bytes(memory), dma])
     # Replay the same guarded frame. Keep this correctness gate separate from the Penguin score.
     for option in declarations.level(ROOT / "sims", "cycle-accurate").options:
         if option.name != "atlas-core":
@@ -313,9 +327,53 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
     return run
 
 
-def compare_covers(design, root, runs, output):
+def _cover_identity(receipt):
+    regions = receipt["regions"]
+    if (not receipt["passed"] or len(regions) != receipt["logical_regions"] or len(regions) != receipt["launches"]
+            or any(not r["passed"] or r["launches"] != 1 for r in regions)):
+        return {}
+    contexts = {r.get("context_sha256") for r in regions}
+    images = [r.get("trial_sha256") for r in regions]
+    if len(contexts) != 1 or not all(map(is_sha256, [*contexts, *images])):
+        return {}
+    return {"context_sha256": contexts.pop(), "trial_sha256": canonical_sha256(images)}
+
+
+def _qualified_costs(graph, options, choices, rows, receipts):
+    """Check that repeated regions used identical images, frames and costs at every cut."""
+    from merlin.compiler.placement.ordered_eqsat import extract
+
+    bounds, costs, images = {}, {}, {}
+    for option, ids in options.items():
+        name, _ = choices[frozenset(ids)]
+        receipt = receipts[name]
+        identity = _cover_identity(receipt)
+        if not identity or len(ids) != len(receipt["regions"]):
+            return {}, None
+        ordered = sorted(ids, key=lambda rid: max(rows[rid]["ops"]))
+        for rid, region in zip(ordered, receipt["regions"], strict=True):
+            if (region.get("stages") != rows[rid]["signature"]["parameters"]["stages"]
+                    or type(region["cycles"]) is not int or region["cycles"] <= 0
+                    or images.setdefault(rid, region["trial_sha256"]) != region["trial_sha256"]
+                    or costs.setdefault(rid, region["cycles"]) != region["cycles"]):
+                return {}, None
+        total = sum(costs[rid] for rid in ids)
+        if receipt["cycles"] != total:
+            return {}, None
+        bounds[option] = {**identity, "cycles": [total, total]}
+    if len({b["context_sha256"] for b in bounds.values()}) != 1:
+        return {}, None
+    proposed = extract(graph, costs)
+    winner = next((k for k, ids in options.items() if set(ids) == set(proposed or ())), None)
+    if winner is None or bounds[winner]["cycles"][1] != min(b["cycles"][0] for b in bounds.values()):
+        return {}, None
+    return {"region_cycles": costs, "proposed": proposed}, {"proposal": winner, "bounds": bounds}
+
+
+def compare_covers(design, root, runs, output, receipts, *, exhaustive=False):
     """Remeasure qualified images in alternating order and confirm the winning cover."""
     from merlin.compiler.placement.experiment import compare_choices
+    from merlin.compiler.placement.ordered_eqsat import chain_graph, paths
     from merlin.testgen.support.virtual_dispatch import ordered_covers
 
     choices = {}
@@ -331,19 +389,31 @@ def compare_covers(design, root, runs, output):
     # Mixed host/device choices cannot be ranked with a device-only clock.
     options = {k: ids for k, ids in component["options"].items() if frozenset(ids) in choices}
     component = {**component, "options": options}
+    rows = {r["id"]: r for r in search["alternatives"]}
+    graph = chain_graph(component["sites"], search["alternatives"])
+    qualified, evidence = None, {}
+    if graph is not None:
+        if {frozenset(path) for path in paths(graph)} != choices.keys():
+            raise ValueError("ordered e-graph differs from the qualified device covers")
+        (output / "dispatch-egraph.mlir").write_text(ir.print_generic(graph))
+        evidence, qualified = _qualified_costs(graph, options, choices, rows, receipts)
     trials = count(1)
 
     def measure(ids):
         name, _ = choices[frozenset(ids)]
         trial = output / "trials" / str(next(trials))
         receipt = runs[name](trial)
-        return {"cover": name, "cycles": receipt["cycles"], "launches": receipt["launches"]}
+        return {"cover": name, "cycles": receipt["cycles"], "launches": receipt["launches"],
+                "logical_regions": receipt["logical_regions"], **_cover_identity(receipt)}
 
-    selected, report = compare_choices([component], search["baseline"], measure, len(options) - 1, 3)
+    selected, report = compare_choices([component], search["baseline"], measure, len(options) - 1, 3,
+                                       alternatives=rows, priority="device_first",
+                                       qualified=None if exhaustive else qualified)
     name, plan = choices[frozenset(selected)]
     write_pretty_json(output / "selected-plan.json", plan)
     write_pretty_json(output / "dispatch-search.json", {
         **report, "selected": selected, "program_key": search["program_key"], "cover": name,
+        "egraph": evidence, "timed_executions": next(trials) - 1,
         "timing_scope": "device", "runner_sha256": json.loads((root / "panel.json").read_text())["runner_sha256"],
     })
     return name
@@ -401,7 +471,7 @@ def confirm_gain(result, baseline):
     result["passed"] = result["passed"] and passed
 
 
-def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False):
+def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, exhaustive=False):
     runner = declarations.option(ROOT / "sims", "penguin-functional").locate("simulator")
     design = grade.load_design(ROOT / "spec")
     pin = sha256_file(runner)
@@ -438,7 +508,8 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False):
         metrics["rtl_cycles_by_case"] = rtl
     if result["passed"] and compare:
         if runs:
-            metrics["selected_cover"] = compare_covers(design, panel.parent, runs, output)
+            metrics["selected_cover"] = compare_covers(design, panel.parent, runs, output, result["cases"],
+                                                       exhaustive=exhaustive)
         metrics["selected_weight"] = compare_weights(design, panel.parent, output, runner, pin, result["cases"])
     if result["passed"] and confirm:
         confirm_gain(result, qualified)
@@ -454,10 +525,13 @@ def main():
     split.add_argument("--heldout", dest="evaluation", action="store_const", const="heldout")
     split.add_argument("--workload", dest="evaluation", action="store_const", const="workload")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--exhaustive", action="store_true", help="repeat every qualified cover comparison")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--compare", action="store_true", help="compare qualified choices on frozen images")
     mode.add_argument("--speed", action="store_true", help="measure a compiler against the qualified seed")
     args = parser.parse_args()
+    if args.exhaustive and not args.compare:
+        parser.error("--exhaustive requires --compare")
     if args.compare and not args.out:
         parser.error("--compare requires --out")
     if args.evaluation and (args.compare or args.speed):
@@ -470,7 +544,7 @@ def main():
     repo = Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve()
     with TemporaryDirectory(dir=ROOT / "sims") as work:
         result = evaluate(repo, panel, args.out or Path(work) / "out", speed=args.speed,
-                          confirm=args.speed and args.qualification, compare=args.compare)
+                          confirm=args.speed and args.qualification, compare=args.compare, exhaustive=args.exhaustive)
     print(json.dumps({k: result[k] for k in ("passed", "summary", "checks", "metrics")}))
 
 

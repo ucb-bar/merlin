@@ -176,3 +176,40 @@ def test_timing_profile_counts_repeated_beats_in_partial_reads():
     assert profile["dma_write_bytes"] == beat
     with pytest.raises(ValueError, match="outside"):
         grade.transfers(design, events, 0, 3 * beat, track_reads=True)
+
+
+def test_serial_region_costs_require_the_same_checked_image_at_each_cut():
+    from placed import _qualified_costs
+
+    from merlin.compiler.placement.ordered_eqsat import chain_graph
+
+    stages = ["product", "bias", "relu"]
+    rows = {}
+    for key, ops in {"p": [0], "b": [1], "r": [2], "pb": [0, 1]}.items():
+        sites = [stages[i] for i in ops]
+        ty = ["tensor<32x32xbf16>"]
+        rows[key] = {"id": key, "ops": ops, "unit": "atlas", "sites": sites,
+                     "inputs": [f"x{ops[0]}"], "outputs": [f"x{ops[-1]+1}"],
+                     "signature": {"execution": "ordered", "parameters": {"stages": sites},
+                                   "input_types": ty, "output_types": ty}}
+    graph = chain_graph(stages, rows.values())
+    options = {"separate": ["p", "b", "r"], "pair": ["r", "pb"]}
+    choices = {frozenset(ids): (name, None) for name, ids in options.items()}
+
+    def receipt(ids):
+        regions = [{"trial_sha256": str(list(rows).index(i)) * 64, "context_sha256": "a" * 64,
+                    "passed": True, "cycles": 10, "launches": 1, **rows[i]["signature"]["parameters"]}
+                   for i in ids]
+        return {"regions": regions, "passed": True, "logical_regions": len(ids), "launches": len(ids),
+                "cycles": 10 * len(ids)}
+
+    receipts = {"separate": receipt(["p", "b", "r"]), "pair": receipt(["pb", "r"])}
+    evidence, checked = _qualified_costs(graph, options, choices, rows, receipts)
+    assert checked["proposal"] == "pair" and checked["bounds"]["pair"]["cycles"] == [20, 20]
+    assert evidence["region_cycles"] == dict.fromkeys(rows, 10)
+    for change in ({"trial_sha256": None}, {"trial_sha256": "b" * 64}, {"context_sha256": "c" * 64},
+                   {"cycles": 11}, {"stages": ["bias"]}, {"launches": 2}, {"passed": False}):
+        pair = receipt(["pb", "r"])
+        pair["regions"][-1].update(change)
+        pair["cycles"] = sum(r["cycles"] for r in pair["regions"])
+        assert _qualified_costs(graph, options, choices, rows, dict(receipts, pair=pair)) == ({}, None)
