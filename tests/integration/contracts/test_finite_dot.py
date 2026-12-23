@@ -506,6 +506,7 @@ def test_selected_virtual_dispatch_covers_and_replay(products, form, geometry, e
     from merlin.compiler.discovery import discover
     from merlin.compiler.pipeline import selected_plan
     from merlin.compiler.placement import PlacementError, place
+    from merlin.compiler.placement.ordered_eqsat import chain_graph, paths
     from merlin.testgen.support.virtual_dispatch import replay
 
     design, root, cases = products
@@ -520,6 +521,12 @@ def test_selected_virtual_dispatch_covers_and_replay(products, form, geometry, e
     component, = search["components"]
     assert component["complete_for_candidates"] and len(component["sites"]) == max(map(len, expected_cuts))
     alternatives = {a["id"]: a for a in search["alternatives"]}
+    graph = chain_graph(component["sites"], search["alternatives"])
+    assert {frozenset(ids) for ids in paths(graph)} == {
+        frozenset(ids) for ids in component["options"].values()
+        if all(alternatives[i]["unit"] == design.name for i in ids)
+    }
+    assert len(component["egraph_proposal"]) == 1
     cuts = set()
     for ids in component["options"].values():
         request = selected_plan(pin, [dict(search, selected=ids)])
@@ -619,6 +626,8 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
     from xdsl.dialects.builtin import StringAttr
 
     from merlin.compiler.interface import DISPATCH, MATMUL, InterfaceError, verify
+    from merlin.compiler.pipeline import lower, selected_plan
+    from merlin.compiler.placement.ordered_eqsat import chain_graph, paths
     from merlin.testgen.support.generate import _probe
     from merlin.testgen.support.virtual_dispatch import ordered_covers
     from merlin.verification import reference
@@ -633,7 +642,9 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
         inputs = [tensors[f"arg{i}"] for i in range(3)]
         golden = tensors["out0"]
     cuts = set()
+    interfaces = {}
     for search, _, module in ordered_covers(design, bundle, ["mxu0_matmul"]):
+        interfaces[frozenset(search["selected"])] = ir.print_generic(module)
         checked = ir.parse(ir.print_generic(module))
         verify(checked, [design])
         block = ir.entry_function(checked).body.block
@@ -653,6 +664,35 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
         with pytest.raises(InterfaceError, match="selected design"):
             verify(checked, [design])
     assert cuts == BIAS_RELU_CUTS
+    component, = search["components"]
+    assert len(component["options"]) == 13 and component["complete_for_candidates"]
+    assert len(component["egraph_proposal"]) == 1
+    graph = chain_graph(component["sites"], search["alternatives"])
+    assert {frozenset(path) for path in paths(graph)} == interfaces.keys()
+
+    if geometry == "tile":
+        # Force a split inside a two-option budget. Only a checked trial can select it.
+        split = next(ids for ids in interfaces if len(ids) == 2)
+        costs = {r["id"]: 1 if r["id"] in split else 10 for r in search["alternatives"] if r["unit"] != "host"}
+        model = {"schema": "merlin.dispatch_serial_costs.v1", "region_cycles": costs, "evidence_sha256": "e" * 64}
+        auto = {"cost_models": {search["program_key"]: model}, "limit": 2, "priority": "device_first"}
+        plan = {"schema": "merlin.plan", "placement": {"execution": "ordered", "automatic": auto}}
+        options = {design.name: ["mxu0_matmul"]}
+
+        class Meter:
+            budget, repeats = 1, 1
+
+            def measure(self, bundle, program, units, text, *args):
+                assert text in interfaces.values()
+                return {"cycles": 2 if text == interfaces[split] else 30}
+
+        result, = lower(bundle, [design], plan, ordered_mappings=options, dispatch_runner=Meter())
+        study = result.dispatch_search
+        assert study["status"] == "confirmed_on_runner" and set(study["selected"]) == split
+        assert study["cost_search"]["upper_cycles"] == 2
+        assert not study["components"][0]["complete_for_candidates"]
+        replay, = lower(bundle, [design], selected_plan(plan, [study]), ordered_mappings=options)
+        assert result.text == replay.text == interfaces[split]
 
 
 def test_shared_weight_bundle_comparison_and_replay(tmp_path):

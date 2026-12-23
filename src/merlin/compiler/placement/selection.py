@@ -46,11 +46,13 @@ def _class(members, rows):
     return digest(["merlin.dispatch_component.v1", signatures]), tokens
 
 
-def _options(members, rows, initial, tokens, limit):
+def _options(members, rows, initial, tokens, limit, proposal=None):
     def option(ids):
         return digest(sorted(tokens[i] for i in ids))
 
     options = {option(initial): initial}
+    if proposal and limit > 1:
+        options.setdefault(option(proposal), proposal)
     by_site = defaultdict(list)
     for row in rows:
         for name in row["sites"]:
@@ -65,10 +67,10 @@ def _options(members, rows, initial, tokens, limit):
         if any(not set(row["ops"]).isdisjoint(r["ops"]) for r in kept):
             continue
         ids = [r["id"] for r in kept] + [row["id"]]
-        if len(options) < limit:
-            options.setdefault(option(ids), ids)
-        if len(options) == limit:
-            break
+        token = option(ids)
+        if token not in options and len(options) == limit:
+            return options, False
+        options.setdefault(token, ids)
     stack = [(frozenset(), frozenset(), ())]
     budget = max(32, 4 * limit * (len(members) + len(rows)))
     while stack and budget:
@@ -87,14 +89,23 @@ def _options(members, rows, initial, tokens, limit):
     return options, not stack
 
 
-def comparisons(sites, rows, baseline, limit):
+def comparisons(sites, rows, baseline, limit, *, region_cycles=None):
     """Enumerate component alternatives around a valid baseline, including bounded-search status."""
     initial_ids = set(baseline)
     reports = []
     for members, candidates in _components(sites, rows):
         kind, tokens = _class(members, candidates)
         initial = [r["id"] for r in candidates if r["id"] in initial_ids]
-        options, complete = _options(members, candidates, initial, tokens, limit)
+        proposal = None
+        if limit > 1 and len(members) > 1 and any(
+            r.get("signature", {}).get("execution") in ("ordered", "virtual") for r in candidates
+        ):
+            from .ordered_eqsat import chain_graph, extract
+
+            graph = chain_graph(members, candidates)
+            if graph is not None:
+                proposal = extract(graph, region_cycles)
+        options, complete = _options(members, candidates, initial, tokens, limit, proposal)
         reports.append(
             {
                 "class": kind,
@@ -102,6 +113,7 @@ def comparisons(sites, rows, baseline, limit):
                 "baseline": next(iter(options)),
                 "options": options,
                 "complete_for_candidates": complete,
+                **({"egraph_proposal": proposal} if proposal else {}),
             }
         )
     return reports

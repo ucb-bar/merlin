@@ -35,8 +35,16 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
         for r in rows
         if id(r["region"]) in selected_regions or (r["unit"] == HOST and r["sites"][0] in on_host)
     ]
-    components = comparisons(names, rows, baseline, auto.get("limit", 64))
     key = canonical_sha256([sha256_text(text), identity, units, baseline, list(by_id)])
+
+    models = auto.get("cost_models", {})
+    model = models.get(key, {})
+    if not isinstance(model, dict):
+        raise PlacementError("expected a serial cost model for this program")
+    costs = model.get("region_cycles", {})
+    if not isinstance(costs, dict) or not costs.keys() <= by_id.keys():
+        raise PlacementError("region_cycles must map legal alternative IDs to cycles")
+    components = comparisons(names, rows, baseline, auto.get("limit", 64), region_cycles=costs or None)
 
     def materialize(ids):
         from dataclasses import replace
@@ -80,10 +88,10 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
 
     model_proposal = None
     cost_report = None
-    if key in auto.get("cost_models", {}):
+    if key in models:
         from .bounds import bounded_plan
 
-        cost_report = bounded_plan(components, auto["cost_models"][key])
+        cost_report = bounded_plan(components, model)
         if cost_report["upper_cycles"] is not None:
             model_proposal = [
                 rid
@@ -91,7 +99,8 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
                 for rid in c["options"][o]
             ]
     selected, study = compare_choices(
-        components, baseline, measure, budget, repeats, model_proposal=model_proposal
+        components, baseline, measure, budget, repeats, model_proposal=model_proposal,
+        alternatives=by_id, priority=auto.get("priority", "round_robin"),
     )
     study["cost_search"] = cost_report
     if "selections" in auto:

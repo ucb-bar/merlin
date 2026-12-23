@@ -11,7 +11,43 @@ from pathlib import Path
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_file, sha256_text
 
 
-def compare_choices(components, baseline, measure, budget, repeats, *, model_proposal=None):
+# Trial priority from refactor/incremental-migration@1f0e21cce.
+def _trial_queue(representatives, groups, alternatives, priority):
+    if priority not in ("round_robin", "device_first"):
+        raise ValueError("automatic priority is round_robin or device_first")
+    if priority == "device_first" and alternatives is None:
+        raise ValueError("device_first priority needs the legal dispatch alternatives")
+
+    def device_work(ids):
+        rows = [alternatives[id_] for id_ in ids if alternatives[id_]["unit"] != "host"]
+        return len({op for row in rows for op in row["ops"]}), len(rows)
+
+    queue = []
+    for rep in representatives:
+        key = rep["class"], rep["baseline"]
+        options = groups[key][0]["options"]
+        if alternatives is not None:
+            incumbent_ops, incumbent_dispatches = device_work(options[key[1]])
+        for rank, option in enumerate(rep["alternatives"]):
+            row = {"class": key[0], "baseline": key[1], "option": option, "rank_in_component": rank}
+            if alternatives is not None:
+                ops, dispatches = device_work(options[option])
+                row.update(
+                    device_op_delta=ops - incumbent_ops,
+                    device_dispatch_delta=dispatches - incumbent_dispatches,
+                )
+            queue.append(row)
+    if priority == "device_first":
+        queue.sort(key=lambda row: (
+            -row["device_op_delta"], row["device_dispatch_delta"], row["rank_in_component"],
+        ))
+    else:
+        queue.sort(key=lambda row: row["rank_in_component"])
+    return queue
+
+
+def compare_choices(components, baseline, measure, budget, repeats, *, model_proposal=None,
+                    alternatives=None, priority="round_robin", qualified=None):
     """measure(ids) times one whole forward. Alternate order and use fresh runs for final acceptance."""
     if type(budget) is not int or budget < 0 or type(repeats) is not int or repeats < 1:
         raise ValueError("dispatch comparison budget must be nonnegative and repeats positive")
@@ -31,10 +67,13 @@ def compare_choices(components, baseline, measure, budget, repeats, *, model_pro
                 "alternatives": [key for key in first["options"] if key != first["baseline"]],
             }
         )
+    queue = _trial_queue(representatives, groups, alternatives, priority)
     report = {
         "representatives": representatives,
+        "priority": priority,
+        "trial_queue": queue,
         "comparisons": [],
-        "comparison_count": sum(len(row["alternatives"]) for row in representatives),
+        "comparison_count": len(queue),
         "status": "awaiting_measurements",
         "repeats": repeats,
         "budget": budget,
@@ -66,10 +105,18 @@ def compare_choices(components, baseline, measure, budget, repeats, *, model_pro
             rid for component, option in changes for rid in component["options"][option]
         ]
 
+    skipped = {}
+    if (qualified and len(components) == 1 and budget >= len(queue) and model_proposal is None
+            and set(components[0]["options"][components[0]["baseline"]]) == set(baseline)):
+        from .bounds import dominated_trials
+
+        skipped = dominated_trials(components[0], qualified)
     winners = {}
-    queue = [(rank, rep, opt) for rep in representatives for rank, opt in enumerate(rep["alternatives"])]
-    for _, rep, option in sorted(queue, key=lambda row: row[0])[:budget]:
-        key = rep["class"], rep["baseline"]
+    for row in queue[:budget]:
+        if row["option"] in skipped:
+            continue
+        key = row["class"], row["baseline"]
+        option = row["option"]
         first = groups[key][0]
         trial = compare(substitute([(first, option)]))
         report["comparisons"].append({"class": key[0], "baseline": key[1], "option": option, **trial})
@@ -97,6 +144,18 @@ def compare_choices(components, baseline, measure, budget, repeats, *, model_pro
         if result.get("median_ratio", 1) < 1:
             report["status"] = "confirmed_on_runner"
             selected = proposed
+    if skipped:
+        from .bounds import trials_match
+
+        winner = next(opt for opt, ids in components[0]["options"].items() if set(ids) == set(selected))
+        if not trials_match(report, qualified["bounds"], components[0]["baseline"], winner):
+            # A changed run invalidates the entire shortcut, including earlier paired samples.
+            selected, full = compare_choices(components, baseline, measure, budget, repeats,
+                                             alternatives=alternatives, priority=priority)
+            full["discarded_trials"] = {"comparisons": report["comparisons"], "confirmation": report["confirmation"]}
+            return selected, full
+        report["skipped"] = skipped
+        report["qualified"] = qualified
     return selected, report
 
 

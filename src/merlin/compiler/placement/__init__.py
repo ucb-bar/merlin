@@ -103,8 +103,10 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
     auto = plan.get("automatic")
     if auto is not None:
-        if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "cost_models", "tile_reuse"}:
-            raise PlacementError("automatic accepts limit, selections, cost_models and tile_reuse")
+        if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "cost_models", "tile_reuse", "priority"}:
+            raise PlacementError("automatic accepts limit, selections, cost_models, tile_reuse and priority")
+        if auto.get("priority", "round_robin") not in ("round_robin", "device_first"):
+            raise PlacementError("automatic priority is round_robin or device_first")
         if not isinstance(auto.get("tile_reuse", {}), dict):
             raise PlacementError("tile_reuse must map a program key to a list of residency choices")
         if not isinstance(auto.get("cost_models", {}), dict):
