@@ -190,7 +190,7 @@ def _capture(design, directory, name, pairs, quantizer, quantize, product, *, co
 
 
 def _shapes(design, geometry):
-    """One dependency chain, two complementary reuse patterns and two unscored storage checks."""
+    """Three scored access patterns, storage limits and one rounded handoff."""
     m, k, n = geometry["tile_mkn"]
     constants = design.configuration["constants"]
     acc, slots = constants["ACCUMULATORS"], constants["WEIGHT_SLOTS"]
@@ -203,6 +203,7 @@ def _shapes(design, geometry):
         "shared_rhs_tail": (acc * m - 1, (channels - 1) * k + 1, n - 1),
         "dma_wrap": (2 * acc * m, slots * k, (channels + 1) * n),
         "bank_capacity": (m, (bank + 1) * k, n),
+        "partial": (m, k + 1, n),
     }
     # Reserve distinct padded programs, including more live outputs than accumulators.
     heldout = {
@@ -278,11 +279,23 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
         record, _ = _capture(design, destination / name, name, [pair], quantizer, quantize, product, complete=True)
         if record["tiles"] != row["cost"]:
             raise ValueError("placed tile count differs from the synthetic grid")
-        if name in scored.values() and name not in ("dma_wrap", "bank_capacity"):
+        if name in scored.values() and name not in ("dma_wrap", "bank_capacity", "partial"):
             record["score_group"] = name
         programs.append(record)
     panel = {**geometry, "source": "synthetic", "seed": seed, "performance_candidates": cases, "kind": panel}
-    return _write_study(destination, panel, programs, {})
+    probes = _write_study(destination, panel, programs, {})
+    if "partial" in cases:
+        # The same two-panel source also has a legal cut at its rounded BF16 result.
+        root = destination / "partial"
+        baseline = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+        separate, = lower(root / "bundle", [design], baseline, tile_recipe=reference_recipe(design, MAPPING))
+        edge, = separate.dispatch_search["tile_reuse_candidates"]
+        if edge["kind"] != "retain_rounded_partial" or separate.dispatch_search["bound_tile_count"] != 2:
+            raise ValueError("partial comparison requires one two-panel reduction")
+        write([separate], root / "reload", baseline)
+        probes.append(("reload", root / "reload/partial/interface.mlir", root / "bundle", "partial",
+                       {"plan": root / "reload/selected-plan.json"}))
+    return probes
 
 
 def emit_workload(design, facts, bundle, destination, quantizer, *, prefix=""):

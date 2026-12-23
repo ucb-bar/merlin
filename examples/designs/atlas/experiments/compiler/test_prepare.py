@@ -149,6 +149,29 @@ def test_core_must_match_extracted_firrtl(tmp_path):
         build_core(tmp_path, fir)
 
 
+def test_vector_boundaries_use_one_selected_commit_per_lane(tmp_path):
+    import pytest
+    from prepare import ATLAS, vector_boundaries
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface import COMMIT, DISPATCH, verify
+    from merlin.contracts import load_design
+
+    pytest.importorskip("m2m.api")
+    design = load_design(ATLAS / "spec")
+    cases = list(vector_boundaries(design, tmp_path, 13))
+    assert {name for name, *_ in cases} == {"bf16_bias", "bf16_subtract", "bf16_scale", "bf16_relu"}
+    for name, interface, bundle, program, options in cases:
+        assert (bundle / "programs" / program / "program.pt2").is_file()
+        assert options["plan"].is_file() and "score_group" not in options
+        module = ir.parse(interface.read_text())
+        verify(module, [design])
+        dispatch, = (op for op in module.walk() if ir.op_name(op) == DISPATCH)
+        commit, _ = dispatch.regions[0].block.ops
+        assert ir.op_name(commit) == COMMIT
+        assert [v.data for v in commit.attributes["epilogue"]] == [name.removeprefix("bf16_")]
+
+
 def test_timing_windows_keep_depth_and_shared_sources():
     from merlin.testgen.workload.study_panel import _cover, _window_cost, window_indices
 
@@ -176,8 +199,9 @@ def test_synthetic_grids_cross_real_boundaries_without_repeating_programs():
     m, n, k = design.software["mappings"]["mxu1_matmul"]["tile"]
     geometry = {"tile_mkn": (m, k, n), "storage_bytes": constants["VMEM_BYTES"]}
     public, held = _shapes(design, geometry)
-    assert len(public) == 5 and len(held) == 2
-    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 7
+    assert len(public) == 6 and len(held) == 2
+    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 8
+    assert public["partial"]["shape_mkn"] == (m, k + 1, n)
     assert public["reduction"]["cost"] * 2 == constants["MREGS"] + 2
     assert public["shared_lhs"]["grid_mkn"] == (1, 8, 2)
     assert public["shared_rhs_tail"]["grid_mkn"] == (2, 8, 1)
@@ -270,6 +294,8 @@ def test_logical_sweep_keeps_tail_obligations_on_shared_grids():
 
 
 def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
+    import os
+
     import pytest
     from prepare import _cached
 
@@ -291,8 +317,11 @@ def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
     assert key == materialize() and len(built) == 1
     assert len({key, materialize("qualification"), materialize(seed=2), materialize(parent="b")}) == 4
     path = tmp_path / "cache/tests" / key / "data/grader/interface.mlir"
+    stamp = path.stat()
     path.unlink()
-    path.write_text("changed")
+    path.write_text("corrupted")
+    assert path.stat().st_size == stamp.st_size
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     with pytest.raises(ValueError, match="inputs changed"):
         materialize()
 

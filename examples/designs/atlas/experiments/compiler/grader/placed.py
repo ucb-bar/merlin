@@ -72,7 +72,7 @@ def check_pushes(module, design, events):
 
 
 def check_chains(module, design, events):
-    """Match retained SSA chains to dynamic accumulator lifetimes, allowing independent interleaving."""
+    """Match rounded SSA edges to dynamic accumulator lifetimes, allowing independent interleaving."""
     verify(module, [design])
     block = ir.entry_function(module).body.block
     tiles = [op for op in block.ops if ir.op_name(op) == TILE]
@@ -88,12 +88,16 @@ def check_chains(module, design, events):
             depth += depths.pop(seed)
         depths[op.results[0]] = depth
     edges = module.attributes.get(REUSE, ())
+    # The two-tile control has exactly one unselected handoff. It has to
+    # traverse the BF16 register pair before the accumulating instruction.
+    reload = len(tiles) == 2 and len(depths) == 1 and not edges
     if (not depths or len(block.last_op.operands) != len(depths) or set(block.last_op.operands) != set(depths)
-            or len(edges) != len(tiles) - len(depths)
+            or len(edges) + int(reload) != len(tiles) - len(depths)
             or any(edge.data["kind"].data != "retain_rounded_partial" for edge in edges)):
-        raise ValueError("expected every internal rounded partial to be retained")
+        raise ValueError("unexpected rounded partial selection")
     roles = {stage["instruction"]: stage["role"] for stage in design.software["mappings"][SEEDED]["stages"]}
     slots, live, completed = set(), {}, []
+    pair = None
     for event in events:
         name = event["name"]
         if not name.startswith("VMAT"):
@@ -104,15 +108,21 @@ def check_chains(module, design, events):
             slots.add(fields["weight_slot"])
             continue
         bank = fields.get("accumulator")
-        if role == "readout" and bank in live:
+        if reload and role == "readout" and live.get(bank) == 1 and pair is None:
+            pair = fields["destination"]
+            del live[bank]
+        elif reload and role == "load_seed" and pair is not None and fields["source"] == pair and bank not in live:
+            live[bank] = 1
+            pair, reload = None, False
+        elif role == "readout" and bank in live:
             completed.append(live.pop(bank))
         elif role in ("first_product", "next_product") and fields["weight_slot"] in slots:
-            if (role == "next_product") != (bank in live):
+            if pair is not None or (role == "next_product") != (bank in live):
                 raise ValueError("product resets a live partial or continues an empty accumulator")
             live[bank] = live.get(bank, 0) + 1
         else:
             raise ValueError(f"unexpected {name} or missing weight/accumulator")
-    if live or sorted(completed) != sorted(depths.values()):
+    if reload or live or sorted(completed) != sorted(depths.values()):
         raise ValueError("issued K chains differ from selected rounded continuations")
     return {"logical_tiles": len(tiles), "chains": completed, "retained_partials": len(edges)}
 
@@ -196,15 +206,13 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
         stages = [item.data for item in body[-2].attributes["epilogue"]]
         bindings = bf16_vector_recipes(design, grade.MAPPING)
         names = [event["name"] for event in events]
-        products = [name for name in names if name.startswith("VMATMUL")]
-        if products != (["VMATMUL_MXU0"] if product else []):
-            raise ValueError("the issued product differs from the selected dispatch")
-        # VADD_BF16 and VRELU each read and write a *pair* of matrix registers.
-        vector = {bindings[stage]["instruction"] for stage in ("bias", "relu")}
-        issued = [name for name in names if name in vector]
-        expected = [bindings[stage]["instruction"] for stage in stages]
+        vector = {lane["instruction"] for lane in bindings.values()}
+        issued = [name for name in names if name in vector or name.startswith(("VMATMUL", "VMATPOP"))]
+        roles = {s["role"]: s["instruction"] for s in design.software["mappings"][mapping]["stages"]}
+        expected = [roles["first_product"], roles["readout"]] if product else []
+        expected.extend(bindings[stage]["instruction"] for stage in stages)
         if issued != expected:
-            raise ValueError(f"expected BF16 register-pair operations {expected}, got {issued}")
+            raise ValueError(f"expected ordered operations {expected}, got {issued}")
         evidence = {"stages": (["product"] if product else []) + stages}
     else:
         evidence = check_pushes(module, design, events)
@@ -381,17 +389,24 @@ def _qualified_costs(graph, options, choices, rows, receipts):
     return {"region_cycles": costs, "proposed": proposed}, {"proposal": winner, "bounds": bounds}
 
 
-def compare_covers(design, root, runs, output, receipts, *, exhaustive=False):
+def compare_covers(design, panel, runs, output, receipts, *, exhaustive=False):
     """Remeasure qualified images in alternating order and confirm the winning cover."""
     from merlin.compiler.placement.experiment import compare_choices
     from merlin.compiler.placement.ordered_eqsat import chain_graph, paths
     from merlin.testgen.support.virtual_dispatch import ordered_covers
 
+    root = panel.parent
+    cases = json.loads(panel.read_text())["cases"]
+    sources = {root / cases[name]["interface"]["path"]: name for name in runs}
+    bundle, = {root / Path(cases[name]["bundle"]["path"]).parent for name in runs}
     choices = {}
-    for i, (search, plan, module) in enumerate(ordered_covers(design, root / "ordered", [grade.MAPPING])):
-        name = f"cover-{i}"
-        if (ir.print_generic(module) != (root / name / "interface.mlir").read_text()
-                or plan != json.loads((root / name / "selected-plan.json").read_text())):
+    for search, plan, module in ordered_covers(design, bundle, [grade.MAPPING]):
+        text = ir.print_generic(module)
+        matches = [name for path, name in sources.items() if text == path.read_text()]
+        if len(matches) != 1:
+            raise ValueError("expected one qualified interface per replayed placement")
+        name, = matches
+        if plan != json.loads((root / cases[name]["plan"]["path"]).read_text()):
             raise ValueError("the tested interface differs from the replayed placement")
         choices[frozenset(search["selected"])] = name, plan
     if not choices or {name for name, _ in choices.values()} != set(runs):
@@ -425,13 +440,13 @@ def compare_covers(design, root, runs, output, receipts, *, exhaustive=False):
     write_pretty_json(output / "dispatch-search.json", {
         **report, "selected": selected, "program_key": search["program_key"], "cover": name,
         "egraph": evidence, "timed_executions": next(trials) - 1,
-        "timing_scope": "device", "runner_sha256": json.loads((root / "panel.json").read_text())["runner_sha256"],
+        "timing_scope": "device", "runner_sha256": json.loads(panel.read_text())["runner_sha256"],
     })
     return name
 
 
-def compare_weights(design, root, output, runner, pin, receipts):
-    """Time the two exact images through the shared pipeline's residency search."""
+def compare_residency(design, root, cases, output, runner, pin, receipts, *, names, destination):
+    """Compare two qualified images for one SSA edge through the shared residency search."""
     from merlin.compiler.pipeline import lower, write
     from merlin.runtime.device_image import load_image
     from merlin.verification.numerical import load_program
@@ -442,10 +457,10 @@ def compare_weights(design, root, output, runner, pin, receipts):
         budget, repeats = 1, 3
 
         def measure(self, bundle, program, units, text, *args, tile_reuse):
-            name = "retained" if tile_reuse else "separate"
-            interface = root / name / program / "interface.mlir"
+            name = names[bool(tile_reuse)]
+            interface = root / cases[name]["interface"]["path"]
             if interface.read_text() != text:
-                raise ValueError("weight trial differs from the qualified interface")
+                raise ValueError("residency trial differs from the qualified interface")
             folder = output / name
             image = load_image(folder / "compiled/compile.json", design, digest=receipts[name]["compile_sha256"])
             data = load_program(bundle, program, io_only=True)
@@ -454,12 +469,12 @@ def compare_weights(design, root, output, runner, pin, receipts):
                          timeout=30, design=design, signature=ir.entry_function(ir.parse(text)).function_type,
                          interface=interface)
 
-    bundle = root / "bundle"
+    bundle, = {root / Path(cases[name]["bundle"]["path"]).parent for name in names}
     recipe = json.loads((bundle / "recipe.json").read_text())
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
     result, = lower(bundle, [design], plan, tile_recipe=recipe, dispatch_runner=Meter())
-    write([result], output / "weights", plan)
-    return "retained" if result.dispatch_search["selected_tile_reuse"] else "separate"
+    write([result], output / destination, plan)
+    return names[bool(result.dispatch_search["selected_tile_reuse"])]
 
 
 def confirm_gain(result, baseline):
@@ -520,10 +535,21 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     if rtl:
         metrics["rtl_cycles_by_case"] = rtl
     if result["passed"] and compare:
-        if runs:
-            metrics["selected_cover"] = compare_covers(design, panel.parent, runs, output, result["cases"],
-                                                       exhaustive=exhaustive)
-        metrics["selected_weight"] = compare_weights(design, panel.parent, output, runner, pin, result["cases"])
+        for program in sorted({cases[name]["program"] for name in runs}):
+            group = {name: run for name, run in runs.items() if cases[name]["program"] == program}
+            dest = output if program == "ordered_bias_relu" else output / program
+            dest.mkdir(exist_ok=True)
+            winner = compare_covers(design, panel, group, dest, result["cases"], exhaustive=exhaustive)
+            metrics.setdefault("selected_covers", {})[program] = winner
+            if dest == output:
+                metrics["selected_cover"] = winner
+        pairs = {"weight": ("separate", "retained"), "partial": ("reload", "partial")}
+        for kind, names in pairs.items():
+            if names[0] in cases:
+                metrics[f"selected_{kind}"] = compare_residency(
+                    design, panel.parent, cases, output, runner, pin, result["cases"],
+                    names=names, destination=f"{kind}s",
+                )
     if result["passed"] and confirm:
         confirm_gain(result, qualified)
     write_pretty_json(output / "verification.json", result)

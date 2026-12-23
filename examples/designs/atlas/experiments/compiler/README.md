@@ -90,7 +90,7 @@ merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" \
 
 Merlin qualifies every cover, then uses `compare_choices` to time the frozen images. Each comparison alternates three pairs against the split baseline. The winner must improve again in three fresh pairs. With matching deterministic Penguin receipts, a strictly slower cover can skip repeat timing. Ties stay in the queue. Use `--exhaustive` to repeat all comparisons. The [ordered fusion experiment](../../../../../docs/dispatch-egraph-plan.md) describes the guards and fallback.
 
-Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search.json` for their costs, skipped trials and confirmed plan. Retention samples live in `weights/shared_rhs/dispatch-search.json`. Each `verification.json` reports physical launches and device cycles. The OOT sees the selected SSA operations. Only the four all-device covers have comparable Penguin timings. Optional AtlasCore replay checks the same images separately. Both exclude host work.
+Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search.json` for their costs, skipped trials and confirmed plan. The performance kit places the other ordered results under `ordered_scale/` and `ordered_subtract/`. See `metrics.selected_covers` in the verdict. Retention samples live in `weights/shared_rhs/dispatch-search.json` and `partials/partial/dispatch-search.json`. Each `verification.json` reports physical launches and device cycles. The OOT sees the selected SSA operations. Only the four all-device covers have comparable Penguin timings. Optional AtlasCore replay checks the same images separately. Both exclude host work.
 
 ## Synthetic performance checks
 
@@ -106,18 +106,20 @@ python -m merlin.agent doctor "$kit/staged.json"
 python -m pytest -q "$kit/starter/tests"
 ```
 
-For AtlasCore, supply the exact FIRRTL from fact extraction and make firtool and Verilator available. Preparation checks the FIRRTL hash, builds the core with assertions enabled and pins the executable. Omit `--atlas-core` for a Penguin-only check. Add [`--shared-schedule`](#optional-shared-scheduler) to include the scheduler. For matched runs, supply the same private `MERLIN_EVAL_SEED` to both preparation commands. Use separate kit and run directories. Keep earlier experiments, other kits, the reference compiler and private data in `MERLIN_AGENT_DENY`.
+For AtlasCore, supply the exact FIRRTL from fact extraction and make firtool and Verilator available. Preparation checks the FIRRTL hash, builds the core with assertions enabled and pins the executable. Omit `--atlas-core` for a Penguin-only check. Include it when qualifying a compiler for hardware. A legal Penguin row schedule can still trigger a whole-register hazard on AtlasCore. Add [`--shared-schedule`](#optional-shared-scheduler) to include the scheduler. For matched runs, supply the same private `MERLIN_EVAL_SEED` to both preparation commands. Use separate kit and run directories. Keep earlier experiments, other kits, the reference compiler and private data in `MERLIN_AGENT_DENY`.
 
-Each generated test starts with a PyTorch module. Preparation exports and replays `source.pt2`, applies the generated quantizer, checks every replacement, and compares the saved quantized program against model2MLIR. The physical inputs are the observed tile operands. A separate reference checks the BF16 results. Existing pre-bound bundles explicitly supplied to `--shared-rhs` keep their original provenance.
+Each generated test starts with a PyTorch module. For logical matrix products, preparation exports and replays `source.pt2`, applies the generated quantizer, checks every replacement, and compares the saved quantized program against model2MLIR. The physical inputs are the observed tile operands. A separate reference checks the BF16 results. Standalone BF16 operations take typed PyTorch inputs directly. Existing pre-bound bundles explicitly supplied to `--shared-rhs` keep their original provenance.
 
 The shared Merlin cache stores each checked split through the selected `merlin_iface` input. It keys on the design, hardware facts, generator and frontend sources, numerical dependencies, execution settings and the split's seed or capture hashes. Use the same private `MERLIN_EVAL_SEED` and `MERLIN_CACHE` with a fresh `--out` to reuse every split. The development seed is fixed. Check `grader/*-cache.json` for the keys and `grader/held-out.json` for the sealed panels. Keep both and the cache private. Each run binds its own grader and simulator evidence, compiles the selected interface again and reruns the simulations.
 
-All 11 cases are required. Each of the five scored kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
+Development and qualification require the same 17 cases with different inputs. Each of the five scored kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
 
 | Kernel | Cases | Purpose | Scored choice |
 | --- | ---: | --- | --- |
 | MXU0 pair sharing one weight | 2 | Compare separate pushes with one retained push | Retained |
 | MXU0 product, bias and ReLU | 4 | Check all four legal device partitions, including the intermediate BF16 results | Fully fused |
+| MXU0 product with column subtraction or scale | 4 | Compare split and fused execution for each, checking the distinct BF16 rounding rules | No |
+| MXU1 32×33×32 | 2 | Keep the rounded partial or read it out and reload the BF16 pair | No |
 | MXU1 32×1056×32 | 1 | Carry a rounded partial through 33 steps, one input pair beyond the register file | Yes |
 | MXU1 32×256×64 | 1 | Reuse activations across output columns | Yes |
 | MXU1 63×225×31 | 1 | Reuse weights across rows with tails in all three dimensions | Yes |
@@ -135,7 +137,7 @@ python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$ru
 
 1. Development supplies the public MLIR. Qualification checks the same placements with independent operands. Both check the complete guarded frame and the issued commands.
 2. The performance stage compares against the frozen functional compiler on fixed placements. Promotion requires at least 1.02× geometric mean speedup on strict Penguin at confirmation, with no scored group regressing. With AtlasCore enabled each scored group must also match or beat the baseline there. The separate `--compare` experiment above measures which placement wins.
-3. After the last stage, the runner grades two new padded grids and a dependent matrix/vector chain once. The chain invokes the same fused region twice with shared weights. The second invocation consumes the requantized first readback. These results cannot affect selection or promotion. Inspect `stages.json` and `final/<commit>.json` for the frozen result. Report Penguin predictions and AtlasCore device cycles separately. Neither includes host work or full SoC memory timing.
+3. After selection, the runner checks two new padded grids, a dependent matrix/vector chain and four standalone BF16 operations. The four operations cover signed zeros, subnormals, cancellation and rounding. They stay outside the speed score. The chain invokes the same fused region twice with shared weights. The second invocation consumes the requantized first readback. These results cannot affect selection or promotion. Inspect `stages.json` and `final/<commit>.json` for the frozen result. Report Penguin predictions and AtlasCore device cycles separately. Neither includes host work or full SoC memory timing.
 
 ## Shape sweep and workload windows
 

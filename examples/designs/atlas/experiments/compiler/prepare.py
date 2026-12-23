@@ -15,12 +15,13 @@ import numpy as np
 from grader.grade import MAPPING, PUBLIC_SEED, operands
 
 from merlin.common import cache
-from merlin.common.digest import sha256_file, write_pretty_json
+from merlin.common.digest import hash_tree, sha256_file, write_pretty_json
 from merlin.contracts import load_design
+from merlin.contracts.numerics.recipes import bf16_vector_recipes
 from merlin.oot import designs
 from merlin.oot.engines import build, declarations
 from merlin.oot.engines.setup import write_env
-from merlin.testgen.support.generate import _probe
+from merlin.testgen.support.generate import _probe, vector_overload
 
 HERE = Path(__file__).resolve().parent
 ATLAS = HERE.parents[1]
@@ -146,7 +147,7 @@ def _continuation(design, bundle, model, quantizer, directory):
     return {"input_sha256": sha256_bytes(activation.tobytes()), "output_sha256": sha256_bytes(expected.tobytes())}
 
 
-def ordered_capture(design, root, public, seed, quantizer, *, score=False, chain=False):
+def ordered_capture(design, root, public, seed, quantizer, *, epilogue="bias_relu", score=False, chain=False):
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import DISPATCH
     from merlin.compiler.interface.materialize import dispatch_program
@@ -154,8 +155,11 @@ def ordered_capture(design, root, public, seed, quantizer, *, score=False, chain
 
     mapping = design.software["mappings"][MAPPING]
     m, n, k = mapping["tile"]
+    form = f"ordered_{epilogue}"
+    prefix = "cover" if epilogue == "bias_relu" else epilogue
+    recipe = bf16_vector_recipes(design, MAPPING)[epilogue]
     row = _probe(root, design, MAPPING, "ordered-fp8", False, (m, k, n), False,
-                 "ordered_bias_relu", mapping["result"]["application"]["dtype"], 0, seed=seed,
+                 form, mapping["result"]["application"]["dtype"], 0, seed=seed,
                  bundle=root / "ordered", quantizer=quantizer(MAPPING))
     if row["status"] != "checked":
         raise ValueError(f"ordered capture did not verify: {row['status']}")
@@ -165,7 +169,7 @@ def ordered_capture(design, root, public, seed, quantizer, *, score=False, chain
         fused = sum(ir.op_name(op) == DISPATCH for op in block.ops) == 1
         if chain and not fused:
             continue
-        cover = root / ("chain" if chain else f"cover-{i}")
+        cover = root / ("chain" if chain else f"{prefix}-{i}")
         cover.mkdir()
         (cover / "interface.mlir").write_text(ir.print_generic(module))
         write_pretty_json(cover / "selected-plan.json", plan)
@@ -174,18 +178,43 @@ def ordered_capture(design, root, public, seed, quantizer, *, score=False, chain
                 if ir.op_name(op) == DISPATCH:
                     part = dispatch_program(design, op)
                     sites = "-".join(s.data for s in op.attributes["sites"])
-                    (public / f"{sites}.mlir").write_text(part)
+                    # Different sources can share site numbers. Emit an identical prefix once.
+                    path = public / f"{sites}.mlir"
+                    if path.exists() and path.read_text() != part:
+                        path = public / f"{prefix}-{sites}.mlir"
+                    path.write_text(part)
         options = {"plan": cover / "selected-plan.json", "graph": True}
         if chain:
-            options["continuation"] = _continuation(design, root / "ordered", "ordered_bias_relu", quantizer,
+            options["continuation"] = _continuation(design, root / "ordered", form, quantizer,
                                                      root / "pytorch")
             options["score_group"] = "matrix_vector_chain"
         if score and fused:
             options["score_group"] = "fused_bias_relu"
-        cases.append((cover.name, cover / "interface.mlir", root / "ordered", "ordered_bias_relu", options))
-    if len(cases) != (1 if chain else 4):
-        raise ValueError(f"unexpected number of ordered product, bias and ReLU covers: {len(cases)}")
+        cases.append((cover.name, cover / "interface.mlir", root / "ordered", form, options))
+    if len(cases) != (1 if chain else len(recipe["dispatches"])):
+        raise ValueError(f"unexpected number of ordered {epilogue} covers: {len(cases)}")
     return cases
+
+
+def vector_boundaries(design, root, seed):
+    """Exercise signed zero, subnormals and rounding outside the matrix output domain."""
+    from merlin.compiler.frontend import ir
+    from merlin.testgen.support.virtual_dispatch import ordered_covers
+
+    for stage, lane in bf16_vector_recipes(design).items():
+        form = f"bf16_{stage}"
+        folder = root / form
+        bundle = folder / "bundle"
+        row = _probe(folder, design, lane["instruction"], vector_overload(lane), False, tuple(lane["tile"]),
+                     False, form, "fp32.raw", 0, seed=seed, bundle=bundle)
+        if row["status"] != "checked":
+            raise ValueError(f"{form} capture did not verify: {row['status']}")
+        (_, plan, module), = ordered_covers(design, bundle, [MAPPING])
+        interface = folder / "interface.mlir"
+        interface.write_text(ir.print_generic(module))
+        selection = folder / "selected-plan.json"
+        write_pretty_json(selection, plan)
+        yield form, interface, bundle, form, {"plan": selection, "graph": True}
 
 
 def _inputs(out, *, performance=False):
@@ -197,16 +226,16 @@ def _inputs(out, *, performance=False):
     from merlin.common.paths import module_source_path
 
     def source(module):
-        return cache.tree_digest(module_source_path(module).parent, ignore=shutil.ignore_patterns("__pycache__"))
+        return hash_tree(module_source_path(module).parent)["sha256"]
 
     starter = out / "starter"
     paths = [HERE / "prepare.py", HERE / "grader/grade.py",
              starter / "global-opt/quantization/schemes.json", out / "facts/facts.json", out / "cca.json"]
     inputs = {
         "design": load_design(out / "spec").sha256,
-        "frontend": cache.tree_digest(starter / "frontend", ignore=shutil.ignore_patterns("__pycache__")),
+        "frontend": hash_tree(starter / "frontend")["sha256"],
         "merlin": source("merlin"), "model2mlir": source("m2m"),
-        "packages": {name: version(name) for name in ("torch", "torchao", "numpy", "ml-dtypes", "xdsl")},
+        "packages": {name: version(name) for name in ("torch", "torchao", "numpy", "ml-dtypes", "xdsl", "safetensors")},
         "cpu": torch.backends.cpu.get_cpu_capability().lower(), "threads": torch.get_num_threads(),
         "deterministic": torch.are_deterministic_algorithms_enabled(),
     }
@@ -216,20 +245,26 @@ def _inputs(out, *, performance=False):
         _references()  # Check the reviewed sources even on a hit.
         paths.append(HERE / "performance.py")
         inputs["provider"] = source("atlas_mlir_native.mxu1_capture")
+        inputs["packages"]["numba"] = version("numba")
     inputs["generators"] = {path.name: sha256_file(path) for path in paths}
     return inputs
 
 
 def _cached(out, tier, identity, generate):
     """Publish only checked captures and placements. A compiler or simulator is never cached here."""
+    def fingerprint(data):
+        # The selection and every referenced file must survive a cache hit,
+        # including replacement by a same-size file with the old timestamp.
+        return hash_tree(data)["sha256"]
+
     def build_entry(folder):
         data = folder / "data"
         data.mkdir()
         generate(data)
-        (folder / "sha256").write_text(cache.tree_digest(data))
+        (folder / "sha256").write_text(fingerprint(data))
 
     entry = cache.memo("tests", "atlas-" + tier, identity, build_entry)
-    if (entry / "sha256").read_text() != cache.tree_digest(entry / "data"):
+    if (entry / "sha256").read_text() != fingerprint(entry / "data"):
         raise ValueError(f"cached Atlas {tier} inputs changed")
     cache.materialize(entry / "data", out)
     write_pretty_json(out / "grader" / f"{tier}-cache.json", {"key": entry.name, "inputs": identity})
@@ -288,6 +323,9 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         if performance:
             from performance import emit_synthetic
 
+            # The bias + ReLU cuts already exercise both individual operations.
+            for stage in sorted(bf16_vector_recipes(design, MAPPING).keys() - {"bias", "relu", "bias_relu"}):
+                cases.extend(ordered_capture(design, root / stage, public, seed, quantizer, epilogue=stage))
             probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer)
             cases.extend(probes)
             if public:
@@ -301,7 +339,7 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         source_key = None
         if source:
             load_bundle(source)
-            source_key = cache.tree_digest(source)
+            source_key = hash_tree(source)["sha256"]
         identity = {"ordered": ordered, "seed": seed, "source": source_key}
         panels.append(seal(tier, identity, partial(training, seed=seed, source=source)))
     check_split(*panels)
@@ -313,6 +351,7 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
             cases = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer, panel=root.name)
             if root.name == "heldout":
                 cases.extend(ordered_capture(design, root, None, seed, quantizer, chain=True))
+                cases.extend(vector_boundaries(design, root, seed))
             return cases
 
         for tier, offset in (("heldout", 2), ("sweep", 3)):
@@ -384,13 +423,19 @@ all forms with oot_check_public and the starter tests. Use no external compiler.
 
 
 PERFORMANCE_TASK = """
+The additional ordered commits subtract and scale use VSUB_BF16 and VMUL_BF16
+respectively. Use the same column layout as bias. Subtract the column from the
+product. Honor the declared readout for each instruction.
+
 ## Full reductions on MXU1
 
 Compile every supplied tile program as one device invocation. The mapping on the tile
 selects the arithmetic. For mxu1_matmul use the declared inner-product tree, including
 the rounded BF16 seed from the third SSA operand. Preserve K order and the selected
-retain_rounded_partial edges. Continue those products in the same accumulator without
-spilling or reloading the seed. Leave independently returned chains free to interleave.
+retain_rounded_partial edges. Continue a retained edge in the same accumulator.
+For an unselected edge read out the BF16 partial with VMATPOP_BF16_MXU1 and
+reload that pair with VMATPUSH_ABF16_MXU1 before the accumulating product.
+Leave independently returned chains free to interleave.
 The layout and slot rules above apply to every argument and result in signature order.
 The host has already encoded and padded the operands. Return the raw unscaled BF16
 results. A host operation between programs is a hard boundary.
