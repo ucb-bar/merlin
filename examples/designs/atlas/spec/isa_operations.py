@@ -1,0 +1,136 @@
+"""The state Atlas keeps between instructions, and what its accelerator instructions compute in which formats."""
+
+# region 1. State
+
+# Scale registers, weight slots, accumulators and MREGs are register files that instructions name as operands. The
+# upper host address is the only state an instruction reads without naming it.
+CSRS = {"dma": {"meaning": "Upper bits of every host address a transfer uses.", "fields": {"host_base": 32}}}
+SET_HOST_BASE = ({"csr": "dma", "fields": {"host_base": "host_base_register"}},)
+
+# endregion
+
+# region 2. Operations
+
+TILE = ["row", "column"]
+SIZE = 32              # rows and columns of every tile. A BF16 tile fills a pair of registers.
+VECTOR_KINDS = {"add": "add", "sub": "sub", "mul": "mul", "minimum": "min", "maximum": "max",
+                "reciprocal": "reciprocal", "exp": "exp", "exp2": "exp2", "square": "square", "sin": "sin", "cos": "cos",
+                "tanh": "tanh", "log2": "log2", "sqrt": "sqrt"}
+APPROXIMATE = {"reciprocal", "exp", "exp2", "sin", "cos", "tanh", "log2", "sqrt"}
+BINARY = {"add", "sub", "mul", "minimum", "maximum"}
+CONSTANTS = {"cube": ("powf", 3), "relu": ("max", 0)}
+
+
+def operation(unit, mnemonics, operands, results, formats, named, **more):
+    """``named`` says which instruction field holds which operand. All tiles have one size."""
+    sizes = dict.fromkeys((index for row in operands.values() for index in row), SIZE)
+    return {"unit": unit, "instructions": list(mnemonics), "operands": operands, "results": results,
+            "formats": formats, "sizes": sizes,
+            "fields": {f"{mnemonics[0]}.{field}": operand for field, operand in named.items()}, **more}
+
+
+def matmuls():
+    """One tile product and its accumulator exits. Weights are resident, one column pushed at a time."""
+    rows = {}
+    for engine in ("MXU0", "MXU1"):
+        name = engine.lower()
+        product = {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]}
+        where = {"a": ["mreg"], "b": ["mxu_weight_slot"], "c": ["mxu_accumulator_slot"]}
+        formats = [{"a": "fp8", "b": "fp8", "c": "bf16"}]
+        accumulator, tile = ["mxu_accumulator_slot"], {"x": TILE, "y": TILE}
+        inputs = {"activation": "a", "weight_slot": "b", "accumulator": "c"}
+        push, pop = {"source": "x", "accumulator": "y"}, {"destination": "y", "accumulator": "x"}
+
+        def move(mnemonic, source, target, before, after, named, kind="copy", **more):
+            return operation(name, [f"{mnemonic}_{engine}"], more.pop("operands", tile), ["y"],
+                             [more.pop("row", {"x": before, "y": after})], named, kind=kind,
+                             storage={"x": source, "y": target} | more.pop("storage", {}), **more)
+
+        rows |= {
+            f"{name}_matmul": operation(name, [f"VMATMUL_{engine}"], product, ["c"], formats, inputs, kind="matmul",
+                                        storage=where),
+            f"{name}_matmul_accumulate": operation(name, [f"VMATMUL_ACC_{engine}"], product, ["c"], formats, inputs,
+                                                   kind="matmul", init="c", storage=where),
+            f"{name}_load_weights": move("VMATPUSH_W", ["mreg"], ["mxu_weight_slot"], "fp8", "fp8",
+                                         {"source": "x", "weight_slot": "y"}),
+            f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push),
+            f"{name}_seed_fp8": move("VMATPUSH_AFP8", ["mreg"], accumulator, "fp8", "bf16", push),
+            f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop),
+            f"{name}_read_fp8": move("VMATPOP_FP8", accumulator, ["mreg"], None, None,
+                                     {**pop, "scale_register": "scale"}, kind="quantize",
+                                     operands={**tile, "scale": []}, storage={"scale": ["e8m0_scale_register"]},
+                                     row={"x": "bf16", "scale": "e8m0", "y": "fp8"}),
+        }
+    return rows
+
+
+def vector_operations(named):
+    """``named`` maps each vector mnemonic to its operation, as isa.py declares them."""
+    rows = {}
+    for mnemonic, name in named.items():
+        axis, _, reduction = name.partition("_")
+        if name in VECTOR_KINDS:
+            kind = VECTOR_KINDS[name]
+            operands = {"a": TILE, "b": TILE, "y": TILE} if name in BINARY else {"x": TILE, "y": TILE}
+            more = {"approximate": True} if name in APPROXIMATE else {}
+        elif name in CONSTANTS:
+            kind, constant = CONSTANTS[name]
+            operands, more = {"a": TILE, "b": [], "y": TILE}, {"constants": {"b": constant}}
+        elif axis in ("row", "column"):
+            kind, more = f"reduce_{reduction}", {}
+            operands = {"x": TILE, "y": ["row"] if axis == "row" else ["column"]}
+        else:
+            continue
+        files = {key: ["mreg"] for key, index in operands.items() if index}
+        named_fields = {"lhs": "a", "rhs": "b"} if name in BINARY else {"source": "a" if name in CONSTANTS else "x"}
+        rows[name] = operation("vpu", [mnemonic], operands, ["y"], [dict.fromkeys(operands, "bf16")],
+                               {**named_fields, "destination": "y"}, kind=kind,
+                               storage=files, **more)
+    scaled = {"x": TILE, "scale": [], "y": TILE}
+    where = {"x": ["mreg"], "scale": ["e8m0_scale_register"], "y": ["mreg"]}
+    pair = {"operands": {"x": TILE, "y": TILE}, "results": ["y"]}
+    files = {"x": ["mreg"], "y": ["mreg"]}
+    unary = {"source": "x", "destination": "y"}
+    return rows | {
+        "move": operation("vpu", ["VMOV"], **pair, formats=[{"x": "bytes", "y": "bytes"}], named=unary, kind="copy",
+                          storage=files),
+        "pack": operation("vpu", ["VFP8PACK"], scaled, ["y"], [{"x": "bf16", "scale": "e8m0", "y": "fp8"}],
+                          {**unary, "scale_register": "scale"}, kind="quantize", storage=where),
+        "unpack": operation("vpu", ["VFP8UNPACK"], scaled, ["y"], [{"x": "fp8", "scale": "e8m0", "y": "bf16"}],
+                            {**unary, "scale_register": "scale"}, kind="dequantize", storage=where),
+        "transpose": operation("vpu", ["VTRPOSE_XLU"], {"x": TILE, "y": TILE[::-1]}, ["y"],
+                               [{"x": "fp8", "y": "fp8"}], unary, kind="transpose", storage=files),
+        **{name: operation("vpu", [mnemonic], {"x": [], "y": index}, ["y"], [{"x": "bf16", "y": "bf16"}],
+                           {"immediate": "x", "destination": "y"}, kind="fill", storage={"y": ["mreg"]})
+           for name, mnemonic, index in (("fill", "VLI_ALL", TILE), ("fill_row", "VLI_ROW", ["column"]),
+                                         ("fill_column", "VLI_COL", ["row"]), ("fill_one", "VLI_ONE", []))},
+    }
+
+
+def moves():
+    """Transfers. A memory address or a byte count is in a scalar register, and the argument names that register."""
+    def copy(unit, mnemonic, source, target, named, **more):
+        return operation(unit, [mnemonic], {"x": ["byte"], "y": ["byte"]}, ["y"], [{"x": "bytes", "y": "bytes"}],
+                         named, kind="copy", storage={"x": [source], "y": [target]}, **more)
+
+    scalar = {"operands": {"x": [], "y": []}, "results": ["y"], "formats": [{"x": "e8m0", "y": "e8m0"}]}
+    register = {"byte": SIZE * SIZE}  # one register
+    transfer, host = {"size_register": "byte"}, {"sizes": {}, "csr_reads": ["dma"]}
+    return {
+        "load": copy("vector_memory", "VLOAD", "vector", "mreg", {"rs1": "x", "destination": "y"}, sizes=register),
+        "store": copy("vector_memory", "VSTORE", "mreg", "vector", {"source": "x", "rs1": "y"}, sizes=register),
+        "transfer_in": copy("dma", "DMA_LOAD_ANY", "host", "vmem", {
+            **transfer, "host_address_register": "x", "local_address_register": "y"}, **host),
+        "transfer_out": copy("dma", "DMA_STORE_ANY", "vmem", "host", {
+            **transfer, "local_address_register": "x", "host_address_register": "y"}, **host),
+        "load_scale": operation("scalar", ["SELD"], **scalar, named={"rs1": "x", "scale_register": "y"}, kind="copy",
+                                storage={"x": ["vmem"], "y": ["e8m0_scale_register"]}),
+        "set_scale": operation("scalar", ["SELI"], **scalar, named={"scale_bits": "x", "scale_register": "y"},
+                               kind="fill", storage={"y": ["e8m0_scale_register"]}),
+    }
+
+
+def operations(vector_mnemonics):
+    return {**matmuls(), **vector_operations(vector_mnemonics), **moves()}
+
+# endregion

@@ -3,7 +3,8 @@
 from dataclasses import asdict, dataclass
 from math import frexp, isfinite, ldexp
 
-from merlin.contracts import floating, unsigned
+from merlin.contracts import unsigned
+from merlin.contracts.numerics import data_format as encoding
 
 from .config import SCALE_BLOCK
 from .isa_encoding import MX_FP4, MX_FP6, MX_FP8
@@ -74,13 +75,11 @@ BF16 = FloatFormat("bf16.raw", 16, exponent_bits=8, fraction_bits=7, bias=127)
 FP32 = FloatFormat("fp32.raw", 32, exponent_bits=8, fraction_bits=23, bias=127)
 E8M0_BIAS, E8M0_EXPONENT_BITS = 127, 8
 
-FP8_SINGLE = ProjectionFormat("fp8", E4M3, MX_FP8, 1, (8, 16, 32), alternate=E5M2)
-FP6_LUT = ProjectionFormat("fp6", E3M2, MX_FP6, 2, (4, 8, 16), codebook_entries=16,
+FP8_SINGLE = ProjectionFormat("mxfp8", E4M3, MX_FP8, 1, (8, 16, 32), alternate=E5M2)
+FP6_LUT = ProjectionFormat("mxfp6_lut", E3M2, MX_FP6, 2, (4, 8, 16), codebook_entries=16,
                            codebook_log2_rows=4, alternate=E2M3)
-FP4_QUAD = ProjectionFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16))
+FP4_QUAD = ProjectionFormat("mxfp4", E2M1, MX_FP4, 2, (4, 8, 16))
 PROJECTIONS = (FP8_SINGLE, FP6_LUT, FP4_QUAD)
-# The (activation, weight) formats a processing element multiplies.
-OPERAND_PAIRS = tuple((profile.name, profile.name) for profile in PROJECTIONS)
 PRODUCT_FORMAT = E4M3
 
 
@@ -143,10 +142,22 @@ def select_projection(name, dim):
     return profile
 
 
+# "block" runs along the contraction, where 32 elements share a scale. "group" runs along the other index, where 16 rows
+# or columns share a codebook.
+CODEBOOK = encoding.Codebook(4, {"block": None, "group": 1 << FP6_LUT.codebook_log2_rows})
+MX_FORMATS = {
+    E4M3: encoding.microscaling("mxfp8", encoding.E4M3, axis="block", block=SCALE_BLOCK),
+    E3M2: encoding.microscaling("mxfp6", encoding.E3M2, axis="block", block=SCALE_BLOCK),
+    E2M1: encoding.microscaling("mxfp4", encoding.E2M1, axis="block", block=SCALE_BLOCK),
+}
 FORMATS = {
-    "operand": floating(E4M3.name, E4M3.bits),
-    "fp6": floating(E3M2.name, E3M2.bits), "fp4": floating(E2M1.name, E2M1.bits),
-    "bf16": floating(BF16.name, BF16.bits), "reference": floating(FP32.name, FP32.bits),
+    **{fmt.name: fmt.record(element.name) for element, fmt in MX_FORMATS.items()},
+    "mxfp6_lut": encoding.microscaling("mxfp6_lut", encoding.E3M2, axis="block", block=SCALE_BLOCK,
+                                       codebook=CODEBOOK).record(E3M2.name),
+    "e3m2": encoding.DataFormat("e3m2", encoding.E3M2).record(E3M2.name),
+    "e8m0": encoding.DataFormat("e8m0", encoding.E8M0).record(),
+    "bf16": encoding.DataFormat("bf16", encoding.BF16).record(BF16.name),
+    "fp32": encoding.DataFormat("fp32", encoding.F32).record(FP32.name),
     # Storage words do not imply integer arithmetic for the packed operands.
     "packed_byte": unsigned(8), "scale_byte": unsigned(8),
     "lane_storage": unsigned(16),
@@ -156,9 +167,9 @@ PACKED_BLOCK = "The block-scaled recurrence is evaluated by the typed tile refer
 QUALITY_METRIC = "token-weighted perplexity ratio against the same reference evaluation"
 
 
-def packed_block(name, operand, projection, product):
+def packed_block(name, projection, product):
     return {
-        "operand": operand, "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
+        "operand": projection.name, "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
         "mac": None, "add": None, "readout": None, "unsupported": PACKED_BLOCK,
         "policy": {
             "model": {"engine": "mx_packed_block_reference", "version": 1},
@@ -173,7 +184,7 @@ def packed_block(name, operand, projection, product):
 
 REDUCTIONS = {
     "mx_fp8": {
-        "operand": "operand", "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
+        "operand": "mxfp8", "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
         "mac": None, "add": None, "readout": None,
         "unsupported": "MX block-scaled arithmetic uses the selected packed block contract. "
                        "The scalar integer reference does not evaluate it.",
@@ -184,8 +195,8 @@ REDUCTIONS = {
                    "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
                    "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"},
     },
-    "mx_fp4": packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
-    "mx_fp6_lut": packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
+    "mx_fp4": packed_block("fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
+    "mx_fp6_lut": packed_block("fp6_lut", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
 }
 
 
@@ -193,7 +204,6 @@ def numerical_spec():
     group = 1 << FP6_LUT.codebook_log2_rows
     return {
         "projection_formats": [profile.record() for profile in PROJECTIONS],
-        "operand_pairs": [list(pair) for pair in OPERAND_PAIRS],
         "scale_block": SCALE_BLOCK,
         "operand_scale": {
             "codec": "E8M0", **asdict(E8M0_SCALE),

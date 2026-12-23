@@ -242,7 +242,7 @@ def _matmul(tile, reduction, retained, stages):
 
 
 # The mapping that computes a projection in each format.
-PROJECTION_MAPPINGS = {"fp8": "projection", "fp6": "matmul_fp6_lut", "fp4": "matmul_fp4"}
+PROJECTION_MAPPINGS = {"mxfp8": "projection", "mxfp6_lut": "matmul_fp6_lut", "mxfp4": "matmul_fp4"}
 
 
 class MxGemminiTarget:

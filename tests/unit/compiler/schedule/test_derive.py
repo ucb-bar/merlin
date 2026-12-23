@@ -84,7 +84,7 @@ def test_rtl_storage_banks_agree_disagree_or_stay_unknown():
     agreeing = machine("gemmini", facts(("storage.acc", "storage", storage(2, 1, 512, 512))))
     assert agreeing.memory("accumulator").banks == 2
     assert agreeing.provenance["memory.accumulator.row_bits"].startswith(
-        "512 = software.memories.accumulator.row_elements x numerics.formats.accumulator.bits")
+        "512 = software.memories.accumulator.row_elements x numerics.formats.int32.bits")
     with raises(GeometryDisagreement, contains=('declares 4 banks', '8 arrays of 2048 rows')):
         machine("gemmini", facts(("storage.sp", "storage", storage(8, 1, 2048, 128))))
     # an undeclared partition is taken from the RTL when one RTL word is one row

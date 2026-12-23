@@ -14,7 +14,7 @@ def build():
         "config": configuration,
         "isa": {
             "schema": "merlin.design.isa", "target": "atlas", "xlen": isa.XLEN, "instructions": isa.ISA,
-            "stream": isa.STREAM,
+            "stream": isa.STREAM, "csrs": isa.CSRS, "operations": isa.OPERATIONS,
             "unresolved": ["Command lifetime and state-effect equations are not yet bound in this public format. "
                            "Encoding checks do not prove legal scheduling."],
         },

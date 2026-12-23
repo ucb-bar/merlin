@@ -14,6 +14,7 @@ def build():
         "config": configuration,
         "isa": {
             "schema": "merlin.design.isa", "target": "gemmini", "xlen": config.XLEN, "instructions": isa.ISA,
+            "csrs": isa.CSRS, "operations": isa.OPERATIONS,
             "unresolved": ["Command lifetime and state-effect equations are not yet bound in this public format. "
                            "Encoding checks do not prove legal scheduling."],
         },

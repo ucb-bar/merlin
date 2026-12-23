@@ -4,9 +4,10 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from math import exp, fsum, isfinite
 
-# The preset: the format every projection uses and the decoder layer the examples run. The hardware
-# builds each format in nums.PROJECTIONS, so changing these changes programs, not the design.
-PROJECTION = "fp8"
+# The formats of the matrix products, and the decoder layer the examples run. An alternative lists patterns of layer
+# names, as in {"mxfp4": ["*.mlp.*"]}. The hardware multiplies every format in config.py, so changing these changes
+# programs, not the design.
+FORMATS = {"default": "mxfp8", "alternatives": {}}
 MODEL = "tiny"
 
 # region 1. Decoder layer inputs and projection shapes
@@ -161,7 +162,7 @@ def application(applications, quality_metric, *, projection, mapping, decoder_sc
     selected = next(row for row in decoders if row["id"] == applications.selected_decoder.name)
     selected.update(projection_format=projection, schedule=decoder_schedule)
     return {
-        "schema": "merlin.design.app", "target": "mx_gemmini",
+        "schema": "merlin.design.app", "target": "mx_gemmini", "formats": FORMATS,
         "matmuls": [{"name": "query_projection", "mapping": mapping, "m": query.m, "k": query.k,
                      "n": query.n, "input_bound": None, "seed": query.generator.seed}],
         "workloads": [*decoders, {

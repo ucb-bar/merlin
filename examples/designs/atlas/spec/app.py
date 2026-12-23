@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 
+# The format of the matrix products. Neither matrix unit multiplies another.
+FORMATS = {"default": "fp8"}
+
 
 @dataclass(frozen=True)
 class Unresolved:
@@ -148,7 +151,7 @@ def application():
     authored = AtlasApplication
     kernel = authored.matmul
     return {
-        "schema": "merlin.design.app", "target": "atlas",
+        "schema": "merlin.design.app", "target": "atlas", "formats": FORMATS,
         "matmuls": [{"name": "declared_workload", "mapping": "mxu0_matmul", "m": kernel.m, "k": kernel.k,
                      "n": kernel.n, "input_bound": None, "seed": kernel.generator.seed}],
         "workloads": [*(_model(model) for model in authored.models), _attention(authored.attention),

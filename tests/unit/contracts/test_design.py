@@ -13,6 +13,7 @@ from tests.assertions import raises
 
 from merlin.contracts import evaluate_scalar, load_design, scalar, write_design
 from merlin.contracts.isa import decode, decode_payload, encode, encode_payload
+from merlin.contracts.numerics.data_format import DataFormat, E4M3, microscaling
 from merlin.testgen import generate_matmul
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -202,7 +203,8 @@ assert not any(name.startswith("merlin.compiler") for name in sys.modules)
 
 def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
     design = load_design(DESIGNS / "mx_gemmini" / "spec")
-    assert design.numerics["formats"]["operand"] == {"kind": "floating", "name": "fp8.e4m3.raw", "bits": 8}
+    fp8 = DataFormat.from_record("mxfp8", design.numerics["formats"]["mxfp8"])
+    assert fp8 == microscaling("mxfp8", E4M3, axis="block", block=32)
     assert design.memory("accumulator")["rows"] == 512
     assert design.memory("accumulator")["row_bytes"] == 128
     assert design.memory("accumulator")["row_elements"] == 64
@@ -212,8 +214,8 @@ def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
     assert policy["scale_block"] == 32
     assert policy["operand_scale"]["bias"] == 127 and policy["operand_scale"]["nonfinite_code"] == 255
     projections = {p["name"]: p for p in policy["projection_formats"]}
-    assert projections["fp6"]["elements_per_byte"] == 2 and projections["fp6"]["codebook_bytes"] == 12
-    assert projections["fp4"]["elements_per_byte"] == 2 and projections["fp8"]["elements_per_byte"] == 1
+    assert projections["mxfp6_lut"]["elements_per_byte"] == 2 and projections["mxfp6_lut"]["codebook_bytes"] == 12
+    assert projections["mxfp4"]["elements_per_byte"] == 2 and projections["mxfp8"]["elements_per_byte"] == 1
     assert len(policy["lane_precision_by_mesh"]["16"]) == 16
     with raises(NotImplementedError, contains="MX block-scaled"):
         generate_matmul(design, "query_projection")

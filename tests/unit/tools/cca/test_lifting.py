@@ -312,7 +312,7 @@ def s_type(imm, rs2, rs1, f3):
 
 
 MVOUT_WRITES = {"STORE_CMD": {
-    "element_bytes": [{"when": "source_is_accumulator and source_read_full", "format": "accumulator"}, {"format": "operand"}],
+    "element_bytes": [{"when": "source_is_accumulator and source_read_full", "format": "int32"}, {"format": "int8"}],
     "regions": [{
         "address": "host_address",
         "rows": "source_rows",

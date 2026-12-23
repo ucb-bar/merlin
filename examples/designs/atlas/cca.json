@@ -60,13 +60,13 @@
    "rtl": ["storage.AccumulationBuffers.buffer0", "storage.AccumulationBuffers.buffer1"],
    "instance": "AtlasCore/mxu0/accBuf",
    "rows": "config.ACCUMULATORS * sw.tile",
-   "row_bytes": "sw.tile * bytes.accumulator"
+   "row_bytes": "sw.tile * bytes.bf16"
   },
   "mxu1_accumulator": {
    "rtl": ["storage.AccumulationBuffers.buffer0", "storage.AccumulationBuffers.buffer1"],
    "instance": "AtlasCore/mxu1/accBuf",
    "rows": "config.ACCUMULATORS * sw.tile",
-   "row_bytes": "sw.tile * bytes.accumulator"
+   "row_bytes": "sw.tile * bytes.bf16"
   },
   "scale_registers": {
    "rtl": "register_array.AtlasCore.scalar.scaleRF.reg",
@@ -76,13 +76,13 @@
   "mxu0_weights": {
    "rtl": ["register_array.AtlasCore.mxu0.wbuf.weightSlot0", "register_array.AtlasCore.mxu0.wbuf.weightSlot1"],
    "rows": "config.WEIGHT_SLOTS * sw.tile",
-   "row_bytes": "sw.tile * bytes.operand",
+   "row_bytes": "sw.tile * bytes.fp8",
    "allow_missing": true
   },
   "mxu1_weights": {
    "rtl": ["register_array.AtlasCore.mxu1.wbuf.weightSlot0", "register_array.AtlasCore.mxu1.wbuf.weightSlot1"],
    "rows": "config.WEIGHT_SLOTS * sw.tile",
-   "row_bytes": "sw.tile * bytes.operand",
+   "row_bytes": "sw.tile * bytes.fp8",
    "allow_missing": true
   }
  },

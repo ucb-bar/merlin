@@ -5,6 +5,9 @@ from dataclasses import dataclass
 
 from .nums import ACCUMULATOR_BITS, OPERAND_BITS
 
+# The format of the matrix products. The mesh multiplies no other.
+FORMATS = {"default": "int8"}
+
 
 @dataclass(frozen=True)
 class Tensor:
@@ -245,6 +248,7 @@ def application():
     return {
         "schema": "merlin.design.app",
         "target": "gemmini",
+        "formats": FORMATS,
         "matmuls": [
             {"name": "three_panels", "mapping": "matmul", "m": 16, "k": 48, "n": 16, "input_bound": 3, "seed": 1},
             {"name": "partial_tiles", "mapping": "matmul", "m": 17, "k": 33, "n": 19, "input_bound": 3, "seed": 2},

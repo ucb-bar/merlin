@@ -51,7 +51,7 @@ class AtlasTarget:
         return {
             "schema": "merlin.design.sw", "target": "atlas", "configuration": parameters,
             "memories": {"vmem": {"bytes": cfg.vmem_bytes, "banks": cfg.vmem_banks,
-                                  "row_elements": cfg.vmem_line_bytes, "format": "operand",
+                                  "row_elements": cfg.vmem_line_bytes, "format": "fp8",
                                   "address_unit": {"kind": "word", "bytes": 4}}},
             "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1},
                                "instruction": {"unit": "word", "bytes_per_unit": 4},

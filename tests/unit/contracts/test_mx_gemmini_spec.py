@@ -65,7 +65,7 @@ def test_the_format_preset_selects_a_mapping_and_leaves_the_hardware_alone(tmp_p
     spec = tmp_path / "spec"
     shutil.copytree(SPEC, spec, ignore=shutil.ignore_patterns("__pycache__"))
     text = (spec / "app.py").read_text()
-    (spec / "app.py").write_text(text.replace('PROJECTION = "fp8"', 'PROJECTION = "fp4"', 1))
+    (spec / "app.py").write_text(text.replace('"default": "mxfp8"', '"default": "mxfp4"', 1))
     changed = _load_bundled(spec)
     assert (base.application["matmuls"][0]["mapping"], changed.application["matmuls"][0]["mapping"]) == (
         "projection", "matmul_fp4")

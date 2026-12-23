@@ -32,6 +32,15 @@ class MxGemminiConfig:
         return self.dim != 32
 
     @property
+    def operand_pairs(self):
+        """The formats (activations, weights) a processing element multiplies: any two with one element per byte, or
+        two alike with four-bit elements."""
+        if not self.mixed_products:
+            return (("mxfp8", "mxfp8"),)
+        whole = ("mxfp8", "mxfp6")
+        return (*((a, b) for a in whole for b in whole), ("mxfp4", "mxfp4"), ("mxfp6_lut", "mxfp6_lut"))
+
+    @property
     def significand_fragment_bits(self):
         # The E4M3-only profile forms its 4x4 product from two-bit halves.
         return 3 if self.mixed_products else 2
@@ -91,6 +100,7 @@ def configuration(cfg, *, native_projection):
             "mesh_dim": cfg.dim, "scale_block": SCALE_BLOCK,
             "scratchpad_rows": cfg.scratchpad_rows, "row_address_bits": cfg.row_bits,
             "accumulator_rows": cfg.accumulator_rows, "native_projection": native_projection,
+            "operand_pairs": [list(pair) for pair in cfg.operand_pairs],
         },
         "constants": {
             "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,

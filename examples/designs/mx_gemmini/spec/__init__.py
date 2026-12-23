@@ -11,13 +11,14 @@ def build(profile=None):
 
     cfg = config.MxGemminiConfig()
     applications = app.application_spec(app.MODEL)
-    projection = nums.select_projection(app.PROJECTION, cfg.dim)
+    projection = nums.select_projection(app.FORMATS["default"], cfg.dim)
     target = sw.MxGemminiTarget(cfg, projection, isa.ISA, applications)
     configuration = config.configuration(cfg, native_projection=sw.native_loop_parameters(cfg))
     record = {
         "config": configuration,
         "isa": {
             "schema": "merlin.design.isa", "target": "mx_gemmini", "xlen": config.XLEN, "instructions": isa.ISA,
+            "csrs": isa.CSRS, "operations": isa.OPERATIONS,
             "unresolved": ["Hardware lifecycle, command effects and optional-feature legality are not bound "
                            "to public executable equations."],
         },

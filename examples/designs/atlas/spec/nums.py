@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass
 
-from merlin.contracts import floating
+from merlin.contracts.numerics.data_format import BF16, E4M3, E8M0, DataFormat
 
-OPERAND, ACCUMULATOR = floating("fp8.e4m3.raw", 8), floating("bf16.raw", 16)
+# FP8 has no scale of its own. The instructions that convert it name a scale register.
+FORMATS = {"fp8": DataFormat("fp8", E4M3).record("fp8.e4m3.raw"), "bf16": DataFormat("bf16", BF16).record("bf16.raw"),
+           "e8m0": DataFormat("e8m0", E8M0).record()}
 
 # MXU0 admits normal operand exponents 1–14 and signed zeros, flushing subnormals.
 MXU0_RAW_OPERAND_EXPONENT_RANGE = (1, 14)
@@ -96,13 +98,13 @@ class AtlasMath:
 
 # Portable names for the lane equations of relu_bf16 and VFP8PACK.
 ELEMENTWISE = {
-    "relu": {"format": "result", "rounding": "nearest_even", "operations": ["clear_negative_bf16"]},
-    "pack_fp8": {"format": "result", "rounding": "nearest_even", "operations": ["scaled_e4m3_rne"]},
+    "relu": {"format": "bf16", "rounding": "nearest_even", "operations": ["clear_negative_bf16"]},
+    "pack_fp8": {"format": "bf16", "rounding": "nearest_even", "operations": ["scaled_e4m3_rne"]},
 }
 
 
 def _reduction(**extra):
-    return {"operand": "operand", "partial_sum": "partial_sum", "accumulator": "accumulator", "result": "result",
+    return {"operand": "fp8", "partial_sum": "bf16", "accumulator": "bf16", "result": "bf16",
             "mac": None, "add": None, "readout": None, **extra}
 
 
@@ -110,7 +112,7 @@ def numerics(tile):
     math = AtlasMath(tile)
     return {
         "schema": "merlin.design.nums", "target": "atlas",
-        "formats": {"operand": OPERAND, "partial_sum": ACCUMULATOR, "accumulator": ACCUMULATOR, "result": ACCUMULATOR},
+        "formats": FORMATS,
         "functions": {},
         "reductions": {
             "fp8_bf16_systolic": _reduction(

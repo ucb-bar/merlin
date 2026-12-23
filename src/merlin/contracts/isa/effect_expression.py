@@ -3,18 +3,27 @@
 import ast
 import operator
 
-FUNCTIONS = {"bits": lambda v, low, width: (v >> low) & ((1 << width) - 1),
-             "sext": lambda v, width: (v & ((1 << width) - 1)) - ((v >> (width - 1) & 1) << width),
-             "min": min, "max": max}
-_BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.FloorDiv: operator.floordiv,
-           ast.Mod: operator.mod, ast.LShift: operator.lshift, ast.RShift: operator.rshift,
-           ast.BitAnd: operator.and_, ast.BitOr: operator.or_}
-_COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
-            ast.Gt: operator.gt, ast.GtE: operator.ge}
 
 
 class EffectError(ValueError):
     pass
+
+
+def _exact(left, right):
+    """Division that must come out even, such as a size in tiles."""
+    if right == 0 or left % right:
+        raise EffectError(f"{left} is not a multiple of {right}")
+    return left // right
+
+
+FUNCTIONS = {"bits": lambda v, low, width: (v >> low) & ((1 << width) - 1),
+             "sext": lambda v, width: (v & ((1 << width) - 1)) - ((v >> (width - 1) & 1) << width),
+             "min": min, "max": max}
+_BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.FloorDiv: operator.floordiv,
+           ast.Mod: operator.mod, ast.Div: _exact, ast.LShift: operator.lshift, ast.RShift: operator.rshift,
+           ast.BitAnd: operator.and_, ast.BitOr: operator.or_}
+_COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
+            ast.Gt: operator.gt, ast.GtE: operator.ge}
 
 
 def _dotted(node) -> str | None:

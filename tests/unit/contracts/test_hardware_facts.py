@@ -137,7 +137,7 @@ def test_block_scaled_stationary_block_joins_the_mesh_of_pes(vpu):
                                                     "src/Multiplier2x2.scala:40:7")
     # a multiplier inside a PE does not carry a whole operand, so the operand width stays the design's
     lhs = ("facts", "mappings", "projection", "element_bits", "lhs")
-    assert facts.source(lhs) == Source(spec="nums.formats.operand.bits") and _value(facts, *lhs[1:]) == 8
+    assert facts.source(lhs) == Source(spec="nums.formats.mxfp8.bits") and _value(facts, *lhs[1:]) == 8
     # mappings that retain no input do not join an array
     assert facts.source(("facts", "mappings", "matmul_fp4", "tile", "n")).fact is None
 

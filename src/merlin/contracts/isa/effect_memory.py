@@ -7,7 +7,7 @@ from ``address``, repeated over ``repeat`` (``[count, stride]`` pairs, outermost
 is an expression over the command's spec fields and register operands, the latest value of another
 command's field (``CONFIG_CMD.store.host_stride_bytes``), the spec's selected configuration
 (``sw.mesh_dim``) and constants (``config.DMA_MAX_BYTES``), the byte size of each spec format
-(``bytes.operand``), named values of a hardware loop or of the footprint itself (``values``, in
+(``bytes.int8``), named values of a hardware loop or of the footprint itself (``values``, in
 order), and ``element_bytes``, chosen from the spec's numeric formats. ``latest(<command>.<field>,
 value)`` is that latest value, or ``value`` when the command has not executed, so a register the
 command sets still holds what it held before. A footprint or region applies only ``when`` its

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from merlin.contracts.isa.encoding import validate_modes
 
+from . import isa_operations as state
 from .isa_encoding import XLEN, AtlasEncoding, RegisterOperand, RV32I
 
 
@@ -14,6 +15,7 @@ class Instruction:
     form: object
     operands: tuple
     selectors: dict
+    writes: tuple = ()  # the CSR fields it sets
 
     def record(self, priority, bypass=()):
         mask, match = self.form.word(self.selectors)
@@ -29,6 +31,8 @@ class Instruction:
                 register["wait_for_readers"] = False
         if registers:
             row["register_operands"] = registers
+        if self.writes:
+            row["csr_writes"] = list(self.writes)
         return row
 
 
@@ -39,10 +43,10 @@ class InstructionFamily:
         self.form, self.note, self.catalog = form, note, catalog
         self.instructions = []
 
-    def __call__(self, mnemonic, effect, *, operands=None, **selectors):
+    def __call__(self, mnemonic, effect, *, operands=None, writes=(), **selectors):
         effect = f"{effect} {self.note}" if self.note else effect
         instruction = Instruction(mnemonic, effect, self.form,
-                                  self.form.operands if operands is None else operands, selectors)
+                                  self.form.operands if operands is None else operands, selectors, writes)
         self.instructions.append(instruction)
         if self.catalog is not None:
             self.catalog.append(instruction)
@@ -171,7 +175,8 @@ class AtlasISA(InstructionCatalog):
         dma("DMA_LOAD_ANY", "Transfer host bytes to VMEM.", funct7=0, operands=encoding.load)
         dma("DMA_STORE_ANY", "Transfer VMEM bytes to the host.", funct7=1, operands=encoding.store)
         dma_control = self.family(encoding.control)
-        dma_control("DMA_CONFIG_ANY", "Set the shared upper host address.", immediate=0, operands=encoding.set_base)
+        dma_control("DMA_CONFIG_ANY", "Set the shared upper host address.", immediate=0, operands=encoding.set_base,
+                    writes=state.SET_HOST_BASE)
         dma_control("DMA_WAIT_ANY", "Wait for all earlier transfers on the selected channel to complete.",
                     immediate=0x20, rs1=0, operands=encoding.wait)
 
@@ -266,3 +271,4 @@ STREAM = {
 
 atlas = AtlasISA()
 ISA = atlas.build()
+CSRS, OPERATIONS = state.CSRS, state.operations(atlas.vector_operations)

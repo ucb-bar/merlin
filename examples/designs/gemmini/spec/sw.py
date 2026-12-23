@@ -47,10 +47,10 @@ class GemminiTarget:
             "schema": "merlin.design.sw", "target": "gemmini", "configuration": parameters,
             "memories": {
                 "scratchpad": {"bytes": cfg.scratchpad_bytes, "banks": cfg.scratchpad_banks,
-                               "row_elements": cfg.mesh_dim, "format": "operand",
+                               "row_elements": cfg.mesh_dim, "format": "int8",
                                "address_unit": {"kind": "local_row", "bytes": self.scratchpad_row_bytes}},
                 "accumulator": {"bytes": cfg.accumulator_bytes, "banks": cfg.accumulator_banks,
-                                "row_elements": cfg.mesh_dim, "format": "accumulator",
+                                "row_elements": cfg.mesh_dim, "format": "int32",
                                 "address_unit": {"kind": "local_row", "bytes": self.accumulator_row_bytes}},
             },
             "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1},

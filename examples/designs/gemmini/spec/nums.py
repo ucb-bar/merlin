@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from merlin.contracts import evaluate_scalar, scalar, signed
+from merlin.contracts.numerics.data_format import DataFormat, F32
 
 OPERAND_BITS, PARTIAL_SUM_BITS, ACCUMULATOR_BITS = 8, 20, 32
 
@@ -93,13 +94,10 @@ def numerics():
     math = GemminiNumerics
     return {
         "schema": "merlin.design.nums", "target": "gemmini",
-        "formats": {
-            "operand": signed(OPERAND_BITS), "partial_sum": signed(PARTIAL_SUM_BITS),
-            "accumulator": signed(ACCUMULATOR_BITS), "result": signed(ACCUMULATOR_BITS),
-        },
+        "formats": {"int8": signed(OPERAND_BITS), "int20": signed(PARTIAL_SUM_BITS), "int32": signed(ACCUMULATOR_BITS),
+                    "fp32": DataFormat("fp32", F32).record()},
         "functions": {"mac": math.MAC, "add": math.ADD, "readout": math.READOUT},
-        "reductions": {"raw_i8": {"operand": "operand", "partial_sum": "partial_sum",
-                                 "accumulator": "accumulator", "result": "result",
+        "reductions": {"raw_i8": {"operand": "int8", "partial_sum": "int20", "accumulator": "int32", "result": "int32",
                                  "mac": "mac", "add": "add", "readout": "readout", "unsupported": None}},
         "policy": {
             "model": {"engine": "integer_reference"}, "operand_dtype": "int8",
@@ -119,11 +117,11 @@ def numerics():
             "overflow": "wrap_internal_mac",
         },
         "readouts": {
-            "shift_rne": {"input": "accumulator", "output": "operand", "steps": ["right_shift_rne", "saturate"]},
-            "requant_half_up": {"input": "accumulator", "output": "operand",
+            "shift_rne": {"input": "int32", "output": "int8", "steps": ["right_shift_rne", "saturate"]},
+            "requant_half_up": {"input": "int32", "output": "int8",
                                "steps": ["right_shift_half_up", "saturate"]},
-            "raw": {"input": "accumulator", "output": "result", "steps": []},
-            "scaled": {"input": "accumulator", "output": "operand",
+            "raw": {"input": "int32", "output": "int32", "steps": []},
+            "scaled": {"input": "int32", "output": "int8",
                        "steps": ["convert_f32_rne", "multiply_f32_rne", "round_even", "saturate"]},
         },
         "regression": {"integer": "exact", "default_layer_atol": 0, "default_layer_rtol": 0,

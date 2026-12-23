@@ -1,0 +1,222 @@
+"""The state Gemmini keeps between commands, and what its commands compute in which formats."""
+
+# region 1. State
+
+IDENTITY_SCALE = 0x3F800000  # 1.0 as binary32
+KEEP_SCALE = 0xFFFFFFFF
+
+MESH = ("dataflow", "activation", "transpose_a", "transpose_b", "input_shift", "relu6_shift",
+        "accumulator_scale_bits")
+STRIDES = ("a_stride", "c_stride")
+LOAD = ("shrink", "pixel_repeats", "block_stride", "scale_bits", "host_stride_bytes")
+POOL = ("pool_stride", "pool_size", "upper_padding", "left_padding", "pool_out_dim", "pool_out_rows",
+        "pool_out_columns", "out_rows", "out_columns")
+STORE = ("activation", *POOL, "host_stride_bytes")
+SCALE = "accumulator_scale_bits"
+
+
+def _widths(layout, names):
+    known = {field.name: field.width for field in layout.rs1 + layout.rs2}
+    return {name: known[name] for name in names}
+
+
+def csrs(config):
+    return {
+        "execute": {"meaning": "Dataflow, transposes, shift and row strides of the mesh.",
+                    "fields": _widths(config.execute, MESH + STRIDES)},
+        "load": {"meaning": "Host and local row strides, scale and element width of MVIN (0), MVIN2 (1) and MVIN3 (2).",
+                 "count": 3, "fields": _widths(config.load, LOAD)},
+        "store": {"meaning": "Host row stride, activation, scale and pooling window of MVOUT.",
+                  "fields": _widths(config.store, (*STORE, SCALE))},
+    }
+
+
+def _write(csr, names, **condition):
+    """A command sets these CSR fields from its fields of the same name."""
+    return {"csr": csr, "fields": {name: name for name in names}, **condition}
+
+
+CONFIG_EXECUTE = (_write("execute", MESH, unless={"strides_only": 1}), _write("execute", STRIDES))
+CONFIG_LOAD = (_write("load", LOAD, index="state"),)
+CONFIG_STORE = (_write("store", STORE), _write("store", (SCALE,), unless={SCALE: KEEP_SCALE}))
+
+# endregion
+
+# region 2. Operations
+
+TILE = ["row", "column"]
+MATMUL = {"kind": "matmul", "unit": "mesh", "init": "c", "results": ["c"],
+          "operands": {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]}}
+WEIGHT_STATIONARY = {"execute.dataflow": 1}
+NO_OPERAND = {"row": 0x3FFF, "garbage": 1, "norm_command": 7, "read_full": 1, "accumulate": 1, "is_accumulator": 1}
+MESH_READS = [f"execute.{name}" for name in ("dataflow", "transpose_a", "transpose_b", *STRIDES)]
+
+
+def local(prefix, row, rows, columns, **flags):
+    """The fields of one local operand: its first row, its shape, and the address flags, which are 0."""
+    values = {"row": row, "garbage": 0, "norm_command": 0, "read_full": 0, "accumulate": 0, "is_accumulator": 0,
+              "rows": rows, "columns": columns, **flags}
+    return {f"{prefix}_{key}": value for key, value in values.items() if value is not None}
+
+
+def tile_matmuls(dim):
+    """One mesh tile. PRELOAD names the weights and the result, the compute command the activations."""
+    tile = {**MATMUL, "csr_reads": MESH_READS, "csrs": WEIGHT_STATIONARY,
+            "formats": [{"a": "int8", "b": "int8", "c": "int32"}]}
+
+    def operands(compute, weights):
+        return {**weights, **local("PRELOAD.destination", "c", "m", "n", accumulate=None, is_accumulator=1),
+                **local(f"{compute}.a", "a", "m", "k"), **local(f"{compute}.b", **NO_OPERAND, rows=dim, columns=dim)}
+
+    return {
+        "tile_matmul": {**tile, "instructions": ["PRELOAD", "COMPUTE_PRELOADED"],
+                        "fields": operands("COMPUTE_PRELOADED", local("PRELOAD.preload", "b", "k", "n")),
+                        "storage": {"a": ["scratchpad"], "b": ["scratchpad"], "c": ["accumulator"]}},
+        "tile_matmul_resident": {**tile, "instructions": ["PRELOAD", "COMPUTE_ACCUMULATE"],
+                                 "fields": operands("COMPUTE_ACCUMULATE", local(
+                                     "PRELOAD.preload", **NO_OPERAND, rows=dim, columns=dim)),
+                                 "storage": {"a": ["scratchpad"], "c": ["accumulator"]},
+                                 "note": "The weights are those that the previous tile left in the mesh."},
+    }
+
+
+def loads(mnemonic, stream, suffix):
+    """What one load command does. Its stream decides the scale and the element width."""
+    scale, shrink = f"load[{stream}].scale_bits", f"load[{stream}].shrink"
+    base = {"unit": "load", "instructions": [mnemonic], "results": ["y"], "csr_reads": [f"load[{stream}]"],
+            "arguments": {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."}}
+    # Every use passes its own pitches.
+    pitch = {f"load[{stream}].host_stride_bytes": "x.pitch", f"load[{stream}].block_stride": "block_stride",
+             f"load[{stream}].pixel_repeats": 1}
+    scaled = {**pitch, f"load[{stream}].host_stride_bytes": "a.pitch"}
+    identity = {scale: IDENTITY_SCALE}
+
+    def fields(source, **flags):
+        return {f"{mnemonic}.host_address": source, **local(f"{mnemonic}.destination", "y", "row", "column", **flags)}
+
+    return {
+        f"move_in{suffix}": {
+            "kind": "copy", **base, "operands": {"x": TILE, "y": TILE}, "fields": fields("x"),
+            "storage": {"x": ["host"], "y": ["scratchpad"]}, "csrs": {**pitch, **identity, shrink: 0},
+            "formats": [{"x": "bytes", "y": "bytes"}]},
+        f"move_in_scaled{suffix}": {
+            "kind": "mul", **base, "operands": {"a": TILE, "b": [], "y": TILE}, "fields": fields("a"),
+            "storage": {"a": ["host"], "b": [scale], "y": ["scratchpad"]}, "csrs": {**scaled, scale: "b", shrink: 0},
+            "formats": [{"a": "int8", "b": "fp32", "y": "int8"}]},
+        f"load_accumulator{suffix}": {
+            "kind": "copy", **base, "operands": {"x": TILE, "y": TILE},
+            "fields": fields("x", is_accumulator=1),
+            "storage": {"x": ["host"], "y": ["accumulator"]}, "csrs": {**pitch, **identity},
+            "formats": [{"x": "int32", "y": "int32", "csrs": {shrink: 0}},
+                        {"x": "int8", "y": "int32", "csrs": {shrink: 1}}]},
+        f"accumulate{suffix}": {
+            "kind": "add", **base, "operands": {"a": TILE, "b": TILE, "y": TILE},
+            "fields": fields("a", is_accumulator=1, accumulate=1),
+            "storage": {"a": ["host"], "b": ["accumulator"], "y": ["accumulator"]}, "csrs": {**scaled, **identity},
+            "formats": [{"a": "int32", "b": "int32", "y": "int32", "csrs": {shrink: 0}},
+                        {"a": "int8", "b": "int32", "y": "int32", "csrs": {shrink: 1}}],
+            "note": "b and y are the same accumulator rows."},
+    }
+
+
+def stores():
+    """MVOUT copies bytes, or narrows the accumulator with the scale and activation of the store register."""
+    scale = f"store.{SCALE}"
+    base = {"unit": "store", "instructions": ["MVOUT"], "results": ["y"]}
+
+    def fields(**flags):
+        return {"MVOUT.host_address": "y", **local("MVOUT.source", "x", "row", "column", **flags)}
+
+    full, narrow = (fields(is_accumulator=1, read_full=bit) for bit in (1, 0))
+    flat = {"csr_reads": ["store.pool_stride", "store.host_stride_bytes"],
+            "csrs": {"store.pool_stride": 0, "store.host_stride_bytes": "y.pitch"}}
+    tile = {"operands": {"x": TILE, "scale": [], "y": TILE}, "fields": narrow,
+            "storage": {"x": ["accumulator"], "scale": [scale], "y": ["host"]},
+            "csr_reads": [*flat["csr_reads"], "store.activation", scale],
+            "formats": [{"x": "int32", "scale": "fp32", "y": "int8"}]}
+    window = {"x": ["row * stride + window_row", "column * stride + window_column"], "y": TILE}
+    return {
+        "move_out": {"kind": "copy", **base, **flat, "operands": {"x": TILE, "y": TILE},
+                     "fields": fields(),
+                     "storage": {"x": ["scratchpad"], "y": ["host"]}, "formats": [{"x": "bytes", "y": "bytes"}]},
+        "store_sum": {"kind": "copy", **base, **flat, "operands": {"x": TILE, "y": TILE}, "fields": full,
+                      "storage": {"x": ["accumulator"], "y": ["host"]}, "formats": [{"x": "int32", "y": "int32"}]},
+        "store_scaled": {"kind": "quantize", **base, **tile, "csrs": {**flat["csrs"], "store.activation": 0, scale: "scale"}},
+        "store_scaled_relu": {"steps": ["quantize", "max"], **base, **tile,
+                              "operands": {**tile["operands"], "zero": []}, "constants": {"zero": 0},
+                              "formats": [{**tile["formats"][0], "zero": "int8"}],
+                              "csrs": {**flat["csrs"], "store.activation": 1, scale: "scale"}},
+        "store_max_pool": {"kind": "pooling_nhwc_max", **base, "operands": window,
+                           "storage": {"x": ["scratchpad"], "y": ["host"]},
+                           "fields": {"MVOUT.source_is_accumulator": 0}, "csr_reads": ["store"],
+                           "formats": [{"x": "int8", "y": "int8"}],
+                           "note": "The window is in the store register: a pool_stride above 0 turns pooling on."},
+    }
+
+
+def loops(dim):
+    """The hardware loops. Merlin's compiler does not emit them, but programs that use them can be described."""
+    streams = [f"load[{stream}]" for stream in range(3)]
+    width = {"int8": 1, "int32": 4}  # the loop counts row pitches in elements
+
+    def bounds(m, n, k):
+        """The loop counts tiles, and the padding of the last one."""
+        sizes = {"i": m, "j": n, "k": k}
+        return {f"LOOP_WS_CONFIG_BOUNDS.{name}": value for axis, size in sizes.items() for name, value in (
+            (f"max_{axis}", f"({size} + {dim - 1}) // {dim}" if size else 1), (f"pad_{axis}", f"-{size} % {dim}" if size else 0))}
+
+    addresses = ["LOOP_WS_CONFIG_BOUNDS", "LOOP_WS_CONFIG_ADDRS_AB", "LOOP_WS_CONFIG_ADDRS_DC",
+                 "LOOP_WS_CONFIG_STRIDES_AB", "LOOP_WS_CONFIG_STRIDES_DC", "LOOP_WS"]
+    convolution = {"unit": "mesh", "instructions": [*(f"LOOP_CONV_WS_CONFIG_{i}" for i in range(1, 7)), "LOOP_CONV_WS"],
+                   "results": ["y"], "csr_reads": ["execute", "store"], "csrs": WEIGHT_STATIONARY,
+                   # The loop configures its own loads, and its stores when it pools.
+                   "csr_writes": {"load": None, "store": None},
+                   "formats": [{"x": "int8", "w": "int8", "bias": "int32", "y": "int8"}]}
+    image = ["batch", "row * stride + kernel_row * dilation", "column * stride + kernel_column * dilation"]
+    result = {"bias": ["out"], "y": ["batch", "row", "column", "out"]}
+    return {
+        "loop_matmul": {
+            **MATMUL, "init": "d", "operands": {**MATMUL["operands"], "d": ["m", "n"]}, "instructions": addresses,
+            "optional": ["LOOP_WS_CONFIG_SPAD_AB"],
+            "fields": {"LOOP_WS.residual_add": 0, **bounds("m", "n", "k"), **{
+                f"LOOP_WS_CONFIG_ADDRS_{pair}.{name.lower()}_address": name.lower()
+                for pair in ("AB", "DC") for name in pair},
+                "LOOP_WS_CONFIG_STRIDES_AB.a_stride": "a.pitch", "LOOP_WS_CONFIG_STRIDES_AB.b_stride": "b.pitch"},
+            "storage": {name: ["host"] for name in "abcd"}, "csr_reads": [*MESH_READS, *streams, "store"],
+            "csrs": {**WEIGHT_STATIONARY, "store.host_stride_bytes": "c.pitch",
+                     **{f"load[{i}].host_stride_bytes": f"{name}.pitch" for i, name in enumerate("abd")}},
+            "formats": [{"a": "int8", "b": "int8", "d": bias, "c": result,
+                         "fields": {"LOOP_WS.low_d": int(bias == "int8"), "LOOP_WS.full_c": int(result == "int32"),
+                                    "LOOP_WS_CONFIG_STRIDES_DC.d_stride": f"d.pitch / {width[bias]}",
+                                    "LOOP_WS_CONFIG_STRIDES_DC.c_stride": f"c.pitch / {width[result]}"}}
+                        for bias in ("int32", "int8") for result in ("int8", "int32")]},
+        "loop_residual_add": {
+            "kind": "add", "unit": "load", "instructions": addresses,
+            "fields": {"LOOP_WS.residual_add": 1, "LOOP_WS.full_c": 0, "LOOP_WS.low_d": 0,
+                       **bounds("row", "column", None),
+                       "LOOP_WS_CONFIG_ADDRS_AB.a_address": "a", "LOOP_WS_CONFIG_ADDRS_AB.b_address": "b",
+                       "LOOP_WS_CONFIG_ADDRS_DC.c_address": "y", "LOOP_WS_CONFIG_ADDRS_DC.d_address": 0,
+                       "LOOP_WS_CONFIG_STRIDES_AB.a_stride": "a.pitch", "LOOP_WS_CONFIG_STRIDES_AB.b_stride": "b.pitch",
+                       "LOOP_WS_CONFIG_STRIDES_DC.c_stride": "y.pitch", "LOOP_WS_CONFIG_STRIDES_DC.d_stride": 0},
+            "operands": {"a": TILE, "b": TILE, "y": TILE}, "results": ["y"],
+            "storage": {name: ["host"] for name in "aby"}, "csr_reads": [*MESH_READS, *streams[:2], "store"],
+            "csrs": {**WEIGHT_STATIONARY, "store.host_stride_bytes": "y.pitch",
+                     **{f"load[{i}].{name}": value for i, operand in enumerate("ab") for name, value in (
+                         ("shrink", 1), ("block_stride", dim), ("host_stride_bytes", f"{operand}.pitch"))}},
+            "formats": [{"a": "int8", "b": "int8", "y": "int8"}],
+            "note": "Each input has the scale of its own load stream, and the sum the scale of the store."},
+        "loop_convolution": {
+            "kind": "conv_2d_nhwc_hwcf", **convolution, "init": "bias", "fields": {"LOOP_CONV_WS.depthwise": 0},
+            "operands": {"x": [*image, "in"], "w": ["kernel_row", "kernel_column", "in", "out"], **result}},
+        "loop_depthwise_convolution": {
+            "kind": "depthwise_conv_2d_nhwc_hwc", **convolution, "init": "bias", "fields": {"LOOP_CONV_WS.depthwise": 1},
+            "operands": {"x": [*image, "out"], "w": ["kernel_row", "kernel_column", "out"], **result}},
+    }
+
+
+def operations(dim):
+    streams = (("MVIN", 0, ""), ("MVIN2", 1, "_2"), ("MVIN3", 2, "_3"))
+    return {**tile_matmuls(dim), **{name: row for stream in streams for name, row in loads(*stream).items()},
+            **stores(), **loops(dim)}
+
+# endregion

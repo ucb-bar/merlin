@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from merlin.contracts.isa.encoding import validate_modes
 
+from . import isa_operations as state
 from .config import GemminiConfig
 from .isa_encoding import GemminiEncoding, SourceRegisters
 
@@ -26,10 +27,13 @@ class Form:
     registers: SourceRegisters
     availability: str | None = None
     requirement: str | None = None
+    writes: tuple = ()  # the CSR fields it sets
 
     def record(self):
         row = {"name": self.name, "effect": self.effect, "registers": self.registers.records(),
                "selector": self.registers.selector_record(), "requirement": self.requirement}
+        if self.writes:
+            row["csr_writes"] = list(self.writes)
         if self.availability:
             row["availability"] = self.availability
         return row
@@ -100,6 +104,8 @@ class GemminiISA(InstructionCatalog):
     def __init__(self, cfg):
         super().__init__()
         encoding = GemminiEncoding(cfg.mesh_dim, cfg.scratchpad_rows, cfg.accumulator_rows)
+        self.csrs = state.csrs(encoding.config)
+        self.operations = state.operations(cfg.mesh_dim)
         self.command = self.family(encoding.rocc)
         self.config_and_tiles(encoding.config, encoding.tiles)
         self.matrix_loop(encoding.matrix)
@@ -114,9 +120,11 @@ class GemminiISA(InstructionCatalog):
         command = self.command
         command.forms(
             "CONFIG",
-            Form("execute", "Set dataflow, transpose, shifts and row strides.", config.execute),
-            Form("load", "Configure one of three move-in contexts.", config.load),
-            Form("store", "Set store stride, scale and pooling window.", config.store),
+            Form("execute", "Set dataflow, transpose, shifts and row strides.", config.execute,
+                 writes=state.CONFIG_EXECUTE),
+            Form("load", "Configure one of three move-in contexts.", config.load, writes=state.CONFIG_LOAD),
+            Form("store", "Set store stride, scale and pooling window. An all-ones scale keeps the previous one.",
+                 config.store, writes=state.CONFIG_STORE),
             Form("normalization", "Set normalization constants.", config.normalization, availability="disabled",
                  requirement="Normalization is unavailable in this ISA profile."),
             funct=0,
@@ -168,3 +176,4 @@ class GemminiISA(InstructionCatalog):
 
 gemmini = GemminiISA(GemminiConfig())
 ISA = gemmini.build()
+CSRS, OPERATIONS = gemmini.csrs, gemmini.operations

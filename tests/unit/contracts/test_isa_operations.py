@@ -1,0 +1,202 @@
+"""CSRs, operations and formats of the bundled designs, and the instruction order that follows from them."""
+
+from copy import deepcopy
+from dataclasses import replace
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from merlin.contracts import load_design
+from merlin.contracts.isa.csr import Command, CsrFile, encode_command
+from merlin.contracts.isa.operations import (Use, check, commands, dependencies, lower, operations, select, steps,
+                                             unbound, unplaced_instructions)
+
+DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
+MX = load_design(DESIGNS / "mx_gemmini/spec")
+NO_CODEBOOKS = {f"codebooks[{bank}].enabled": 0 for bank in range(3)}
+
+
+def loop(a, b=None, **arguments):
+    """One hardware loop on small dense operands."""
+    names = ("a", "b", "c", "a.scales", "b.scales", *(("a.codebook", "b.codebook") if a == "mxfp6_lut" else ()))
+    shape = {"m": 32, "n": 32, "k": 32, "a.pitch": 32, "b.pitch": 32, "c.pitch": 64, "a.scales.pitch": 32,
+             "b.scales.pitch": 32}
+    return Use("loop_matmul", {"a": a, "b": b or a, "c": "bf16"},
+               {**shape, **{name: 4096 * i for i, name in enumerate(names, 1)}, **arguments})
+
+
+def names(program):
+    return [command.form if command.instruction == "CONFIG" else command.instruction for command in program
+            if CsrFile(MX.isa).writes(command)]
+
+
+def test_a_command_writes_the_registers_it_declares():
+    file = CsrFile(MX.isa)
+    load = file.writes(Command("CONFIG", {"stream": 1, "byte_stride": 96}, "load"))
+    assert load["load[1].byte_stride"] == 96 and all(name.startswith("load[1].") for name in load)
+    strides = file.writes(Command("CONFIG", {"strides_only": 1, "c_stride": 2, "a_format": 2}, "execute"))
+    assert strides == {"execute.a_stride": 1, "execute.c_stride": 2}
+    assert file.writes(Command("MX_LOAD_LUT", {"bank": 2})) == {"codebooks[2].enabled": 1}
+    assert file.writes(Command("MX_LUT_DISABLE")) == NO_CODEBOOKS
+    # Which stream a run-time value selects is unknown, so every copy is.
+    unknown = file.writes(Command("CONFIG", {"stream": None, "byte_stride": 96}, "load"))
+    assert len(unknown) == 12 and set(unknown.values()) == {None}
+
+
+def test_a_register_operand_leaves_its_contents_unknown():
+    atlas = load_design(DESIGNS / "atlas/spec").isa
+    assert CsrFile(atlas).writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma.host_base": None}
+
+
+def test_arguments_become_the_fields_and_registers_of_an_operation():
+    program, live = lower(MX.isa, [loop("mxfp4", m=64, k=96, **{"c.pitch": 128})], NO_CODEBOOKS)
+    bounds = next(command for command in program if command.instruction == "LOOP_WS_CONFIG_BOUNDS")
+    assert bounds.fields == {"i": 2, "j": 1, "k": 6, "pad_i": 0, "pad_j": 0, "pad_k": 0}  # FP4 packs two per byte
+    assert live["store.byte_stride"] == 256
+    partial = next(command for command in commands(MX.isa, loop("mxfp8", m=20)) if "pad_i" in command.fields)
+    assert (partial.fields["i"], partial.fields["pad_i"]) == (2, 12)
+    # A tile names its operand rows, and marks the operand it does not use.
+    preload, compute = commands(MX.isa, Use("tile_matmul", {"a": "mxfp8", "b": "mxfp8", "c": "bf16"},
+                                            {"a": 3, "b": 5, "c": 7, "m": 16, "n": 8, "k": 16}))
+    assert (preload.fields["preload_row"], preload.fields["destination_row"], compute.fields["a_row"]) == (5, 7, 3)
+    assert compute.fields["b_garbage"] == compute.fields["b_is_accumulator"] == 1
+
+
+@pytest.mark.parametrize("change, message", (
+    ({"n": 24}, "not a multiple of 16"), ({"k": 1 << 21}, "does not fit"), ({"depth": 1}, "no option"),
+    ({"LOOP_WS.full_c": 1}, "no option"),
+))
+def test_an_argument_the_instructions_cannot_carry_is_refused(change, message):
+    with pytest.raises(ValueError, match=message):
+        lower(MX.isa, [loop("mxfp8", **change)], NO_CODEBOOKS)
+
+
+def test_a_format_switch_writes_only_what_changes():
+    def setup(*uses, live=NO_CODEBOOKS):
+        return names(lower(MX.isa, uses, live)[0])
+
+    first = ["execute", "load", "load", "store"]
+    assert setup(loop("mxfp8")) == first
+    assert setup(loop("mxfp8"), loop("mxfp8")) == first
+    assert setup(loop("mxfp8"), loop("mxfp8", "mxfp6")) == [*first, "execute"]
+    # A store of four-bit operands writes two rows at once, so its pitch changes as well.
+    assert setup(loop("mxfp8"), loop("mxfp4")) == [*first, "execute", "store"]
+    # A codebook loop leaves the codebook flags unknown, so the next format turns them off.
+    assert setup(loop("mxfp6_lut"), loop("mxfp8")) == [
+        *first, "CONFIG_SCALE_MEM", "execute", "store", "MX_LUT_DISABLE"]
+    assert setup(loop("mxfp8"), live={})[-1] == "MX_LUT_DISABLE"
+
+
+def test_an_operation_depends_on_the_last_writer_of_each_register():
+    program, _ = lower(MX.isa, [loop("mxfp8")], NO_CODEBOOKS)
+    setters = [command for command in program if CsrFile(MX.isa).writes(command)]
+    sequence = [*setters, loop("mxfp8"), setters[0], loop("mxfp8")]
+    assert dependencies(MX.isa, sequence) == [[], [], [], [], [0, 1, 2, 3], [], [1, 2, 3, 5]]
+    check(MX.isa, sequence, NO_CODEBOOKS)
+    with pytest.raises(ValueError, match="needs execute.a_format = 2, but it is 0"):
+        check(MX.isa, [*setters, loop("mxfp4")], NO_CODEBOOKS)
+
+
+def test_a_use_is_refused_when_the_hardware_or_the_state_lacks_it():
+    with pytest.raises(ValueError, match="does not compute mxfp8 x mxfp4"):
+        select(MX.isa, loop("mxfp8", "mxfp4"))
+    for change, message in (({"arguments": {}}, "needs a, b, c"), ({"csrs": {"execute.a_format": 2}}, "already decide"),
+                            ({"csrs": {"load[2].shrunk": 0}}, "does not read")):
+        with pytest.raises(ValueError, match=message):
+            lower(MX.isa, [replace(loop("mxfp8"), **change)])
+
+
+@pytest.mark.parametrize("name", ("mxfp8", "mxfp4"))
+def test_the_operation_table_gives_the_commands_of_the_native_lowering(name):
+    """sw.py writes its CONFIG commands by hand. The formats of loop_matmul must lead to the same words."""
+    root = DESIGNS / "mx_gemmini/spec"
+    spec = importlib.util.spec_from_file_location("_mx_operations_spec", root / "__init__.py",
+                                                  submodule_search_locations=[str(root)])
+    sys.modules[spec.name] = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(sys.modules[spec.name])
+        from _mx_operations_spec import config, isa, nums, sw
+
+        projection = nums.select_projection(name, 16)
+        native = sw.NativeProjection(config.MxGemminiConfig(), projection, isa.ISA).lower(
+            SimpleNamespace(m=32, k=1024, n=32), sw.Buffers(a=1 << 16, b=2 << 16, c=3 << 16, a_scale=4 << 16,
+                                                            b_scale=5 << 16))
+    finally:
+        for module in [module for module in sys.modules if module.startswith(spec.name)]:
+            del sys.modules[module]
+    # The same tiling, as uses: k is split in two, and the first loop keeps its sums in the accumulator.
+    pitches = {"m": 32, "n": 32, "k": 512, "a.pitch": 1024, "b.pitch": 32 // projection.elements_per_byte,
+               "c.pitch": 64, "a.scales.pitch": 32, "b.scales.pitch": 32}
+    uses = [Use("loop_matmul", loop(name).formats, {
+        **pitches, "a": (1 << 16) + depth, "b": (2 << 16) + depth * pitches["b.pitch"], "c": (3 << 16) if depth else 0,
+        "a.scales": (4 << 16) + depth, "b.scales": (5 << 16) + depth, "LOOP_WS.accumulate": int(depth > 0),
+        "LOOP_WS.a_half": half, "LOOP_WS.b_half": half}) for depth, half in ((0, 1), (512, 2))]
+    modes = {mode["id"]: mode for mode in MX.isa["instructions"]}
+    words = [(c.instruction, encode_command(modes[c.instruction], c)) for c in lower(MX.isa, uses, NO_CODEBOOKS)[0]]
+    zero = {"rs1": 0, "rs2": 0}
+    assert words == [(c.mnemonic, zero | {"rs1": c.rs1, "rs2": c.rs2}) for c in native]
+
+
+SCALAR_CORE = {"ADD", "SUB", "SLL", "SLT", "SLTU", "XOR", "SRL", "SRA", "OR", "AND", "ADDI", "SLTI", "SLTIU", "XORI",
+               "ORI", "ANDI", "SLLI", "SRLI", "SRAI", "BEQ", "BNE", "BLT", "BGE", "BLTU", "BGEU", "JAL", "JALR", "DELAY",
+               "LUI", "AUIPC", "CSRRW", "CSRRS", "CSRRC", "CSRRWI", "CSRRSI", "CSRRCI", "ECALL", "EBREAK", "FENCE", "LB",
+               "LH", "LW", "LBU", "LHU", "SB", "SH", "SW"}
+CONTROL = {"FLUSH", "CLKGATE_EN", "COUNTER_OP", "LOOP_WS_CONFIG_SPAD_C"}
+
+
+@pytest.mark.parametrize("name, other", (
+    ("atlas", SCALAR_CORE | {"DMA_WAIT_ANY"}),
+    ("gemmini", CONTROL | {"STORE_SPAD"}),
+    ("mx_gemmini", CONTROL | {"QUEUE_FREE", "MX_READ_SMEM", "MX_SCALE_FMT", "LOOP_CONV_WS", "LOOP_WS_CONFIG_KMIX",
+                              "LOOP_WS_CONFIG_KMIX_A", "LOOP_WS_CONFIG_KMASK",
+                              *(f"LOOP_CONV_WS_CONFIG_{i}" for i in range(1, 7))}),
+))
+def test_every_instruction_has_a_place(name, other):
+    """An instruction computes something, sets a CSR, or is listed here as control or not described yet."""
+    assert set(unplaced_instructions(load_design(DESIGNS / name / "spec").isa)) == other
+
+
+def test_every_size_and_address_comes_from_an_argument():
+    gaps = {name: {operation for operation, record in operations(load_design(DESIGNS / name / "spec").isa).items()
+                   if any(unbound(record, row) for row in record["formats"])} for name in ("atlas", "gemmini", "mx_gemmini")}
+    # Not described yet: the convolution loops, the pooling window, and that b is y when a load accumulates.
+    assert gaps == {"atlas": set(), "mx_gemmini": set(), "gemmini": {
+        "loop_convolution", "loop_depthwise_convolution", "store_max_pool", "accumulate", "accumulate_2", "accumulate_3"}}
+
+
+def test_one_instruction_can_do_several_steps():
+    table = operations(MX.isa)
+    assert steps(table["vpu_expsum"]) == ["sub", "exp", "reduce_sum"] and steps(table["vpu_rcp"]) == ["reciprocal"]
+
+
+def _edit(path, value):
+    def edit(isa):
+        for key in path[:-1]:
+            isa = isa[key]
+        isa[path[-1]] = value
+    return edit
+
+
+LOOP = ("operations", "loop_matmul")
+
+
+@pytest.mark.parametrize("edit, message", (
+    (_edit((*LOOP, "kind"), "torch.matmul"), "one known kind"),
+    (_edit((*LOOP, "formats", 0, "a"), "fp7"), "one known format"),
+    (_edit((*LOOP, "axes"), {}), "blocks along"),
+    (_edit((*LOOP, "instructions"), ["CLKGATE_EN"]), "instructions the design has"),
+    (_edit((*LOOP, "csrs"), {"scale_memory.i": 1}), "does not read"),
+    (_edit((*LOOP, "fields", "LOOP_WS.activation"), 1), "cannot be fixed"),
+    (_edit((*LOOP, "fields", "LOOP_WS.accumulate"), "depth"), "not a field, operand or constant"),
+    (_edit((*LOOP, "storage", "a"), ["dram"]), "unknown storage"),
+    (_edit(("csrs", "status"), {"meaning": "Nothing writes it.", "fields": {"busy": 1}}), "no instruction writes"),
+    (_edit(("csrs", "load", "reset"), {"shrunk": 2}), "invalid reset"),
+))
+def test_an_inconsistent_description_is_refused(edit, message):
+    isa = deepcopy(MX.isa)
+    edit(isa)
+    with pytest.raises(ValueError, match=message):
+        replace(MX, isa=isa)

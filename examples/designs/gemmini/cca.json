@@ -82,10 +82,10 @@
    "element_bytes": [
     {
      "when": "source_is_accumulator and source_read_full",
-     "format": "accumulator"
+     "format": "int32"
     },
     {
-     "format": "operand"
+     "format": "int8"
     }
    ],
    "regions": [
@@ -96,7 +96,7 @@
      "address": "host_address",
      "rows": "(source_rows + 31) % 32 + 1",
      "row_stride": "CONFIG_CMD.store.host_stride_bytes",
-     "row_bytes": "(source_columns - 1) // sw.mesh_dim * sw.mesh_dim * bytes.operand + ((source_columns - 1) % sw.mesh_dim + 1) * element_bytes"
+     "row_bytes": "(source_columns - 1) // sw.mesh_dim * sw.mesh_dim * bytes.int8 + ((source_columns - 1) % sw.mesh_dim + 1) * element_bytes"
     },
     {
      "name": "one-dimensional",
@@ -118,7 +118,7 @@
      "when": "CONFIG_CMD.store.pool_stride != 0",
      "element_bytes": [
       {
-       "format": "operand"
+       "format": "int8"
       }
      ],
      "address": "host_address",
@@ -144,7 +144,7 @@
      ],
      "rows": "min((CONFIG_CMD.store.pool_out_columns + 255) % 256 + 1, -(((CONFIG_CMD.store.pool_size - 1) % 4 - CONFIG_CMD.store.left_padding - CONFIG_CMD.store.out_columns) // CONFIG_CMD.store.pool_stride)) - max(0, -(((CONFIG_CMD.store.pool_size - 1) % 4 - CONFIG_CMD.store.left_padding) // CONFIG_CMD.store.pool_stride))",
      "row_stride": "CONFIG_CMD.store.host_stride_bytes",
-     "row_bytes": "min(source_columns + sw.mesh_dim * (source_columns == 0), sw.mesh_dim) * bytes.accumulator"
+     "row_bytes": "min(source_columns + sw.mesh_dim * (source_columns == 0), sw.mesh_dim) * bytes.int32"
     }
    ]
   },
@@ -154,10 +154,10 @@
    "element_bytes": [
     {
      "when": "full_c",
-     "format": "accumulator"
+     "format": "int32"
     },
     {
-     "format": "operand"
+     "format": "int8"
     }
    ],
    "regions": [
@@ -187,24 +187,24 @@
     {
      "name": "C, layernorm or softmax",
      "when": "layernorm",
-     "requires": "((I * DIM - pad_I - 1) * C_stride + (J - 1) // C_blocks * C_blocks * DIM) * bytes.operand < 1 << 32",
+     "requires": "((I * DIM - pad_I - 1) * C_stride + (J - 1) // C_blocks * C_blocks * DIM) * bytes.int8 < 1 << 32",
      "address": "C",
      "repeat": [
       [
        "J - 1",
-       "DIM * bytes.operand"
+       "DIM * bytes.int8"
       ]
      ],
      "rows": "I * DIM - pad_I",
-     "row_stride": "C_stride * bytes.operand",
+     "row_stride": "C_stride * bytes.int8",
      "row_bytes": "DIM * element_bytes"
     },
     {
      "name": "C last column tile, layernorm or softmax",
      "when": "layernorm",
-     "address": "C + (J - 1) * DIM * bytes.operand",
+     "address": "C + (J - 1) * DIM * bytes.int8",
      "rows": "I * DIM - pad_I",
-     "row_stride": "C_stride * bytes.operand",
+     "row_stride": "C_stride * bytes.int8",
      "row_bytes": "(DIM - pad_J) * element_bytes"
     }
    ]
@@ -214,7 +214,7 @@
    "requires": "batches > 0 and pochs > 0 and output < 1 << config.DMA_ADDRESS_BITS and (no_pool or bits(pool_stride, 0, 2) != 0 or bits(pool_size, 0, 2) != 0)",
    "element_bytes": [
     {
-     "format": "operand"
+     "format": "int8"
     }
    ],
    "regions": [
@@ -414,38 +414,38 @@
  },
  "memory_reads": {
   "LOAD_CMD": {
-   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state0.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state0.host_stride_bytes + destination_columns * bytes.operand <= 1 << config.DMA_ADDRESS_BITS",
+   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state0.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state0.host_stride_bytes + destination_columns * bytes.int8 <= 1 << config.DMA_ADDRESS_BITS",
    "regions": [
     {
      "name": "operand tile",
      "address": "host_address",
      "rows": "destination_rows",
      "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
-     "row_bytes": "destination_columns * bytes.operand"
+     "row_bytes": "destination_columns * bytes.int8"
     }
    ]
   },
   "LOAD2_CMD": {
-   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state1.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state1.host_stride_bytes + destination_columns * bytes.operand <= 1 << config.DMA_ADDRESS_BITS",
+   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state1.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state1.host_stride_bytes + destination_columns * bytes.int8 <= 1 << config.DMA_ADDRESS_BITS",
    "regions": [
     {
      "name": "operand tile",
      "address": "host_address",
      "rows": "destination_rows",
      "row_stride": "CONFIG_CMD.load.state1.host_stride_bytes",
-     "row_bytes": "destination_columns * bytes.operand"
+     "row_bytes": "destination_columns * bytes.int8"
     }
    ]
   },
   "LOAD3_CMD": {
-   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state2.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state2.host_stride_bytes + destination_columns * bytes.operand <= 1 << config.DMA_ADDRESS_BITS",
+   "requires": "not destination_is_accumulator and not destination_accumulate and CONFIG_CMD.load.state2.pixel_repeats <= 1 and destination_columns > 0 and destination_rows > 0 and destination_rows <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.state2.host_stride_bytes + destination_columns * bytes.int8 <= 1 << config.DMA_ADDRESS_BITS",
    "regions": [
     {
      "name": "operand tile",
      "address": "host_address",
      "rows": "destination_rows",
      "row_stride": "CONFIG_CMD.load.state2.host_stride_bytes",
-     "row_bytes": "destination_columns * bytes.operand"
+     "row_bytes": "destination_columns * bytes.int8"
     }
    ]
   },
@@ -458,21 +458,21 @@
      "repeat": [
       [
        "I - 1",
-       "A_stride * DIM * bytes.operand"
+       "A_stride * DIM * bytes.int8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
-     "row_bytes": "(K * DIM - pad_K) * bytes.operand",
+     "row_bytes": "(K * DIM - pad_K) * bytes.int8",
      "when": "loads_A and not transpose_a and not residual_add",
-     "requires": "((I - 1) * A_stride + (K - 1) // A_blocks * A_blocks) * DIM * bytes.operand < 1 << 32"
+     "requires": "((I - 1) * A_stride + (K - 1) // A_blocks * A_blocks) * DIM * bytes.int8 < 1 << 32"
     },
     {
      "name": "A last row tile",
-     "address": "A + (I - 1) * A_stride * DIM * bytes.operand",
+     "address": "A + (I - 1) * A_stride * DIM * bytes.int8",
      "rows": "DIM - pad_I",
      "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
-     "row_bytes": "(K * DIM - pad_K) * bytes.operand",
+     "row_bytes": "(K * DIM - pad_K) * bytes.int8",
      "when": "loads_A and not transpose_a and not residual_add"
     },
     {
@@ -481,21 +481,21 @@
      "repeat": [
       [
        "K - 1",
-       "A_stride * DIM * bytes.operand"
+       "A_stride * DIM * bytes.int8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
-     "row_bytes": "(I * DIM - pad_I) * bytes.operand",
+     "row_bytes": "(I * DIM - pad_I) * bytes.int8",
      "when": "loads_A and transpose_a and not residual_add",
-     "requires": "((K - 1) * A_stride + (I - 1) // A_blocks * A_blocks) * DIM * bytes.operand < 1 << 32"
+     "requires": "((K - 1) * A_stride + (I - 1) // A_blocks * A_blocks) * DIM * bytes.int8 < 1 << 32"
     },
     {
      "name": "A transposed last row tile",
-     "address": "A + (K - 1) * A_stride * DIM * bytes.operand",
+     "address": "A + (K - 1) * A_stride * DIM * bytes.int8",
      "rows": "DIM - pad_K",
      "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
-     "row_bytes": "(I * DIM - pad_I) * bytes.operand",
+     "row_bytes": "(I * DIM - pad_I) * bytes.int8",
      "when": "loads_A and transpose_a and not residual_add"
     },
     {
@@ -504,67 +504,67 @@
      "repeat": [
       [
        "I - 1",
-       "A_stride * DIM * bytes.operand"
+       "A_stride * DIM * bytes.int8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
-     "row_bytes": "(J * DIM - pad_J) * bytes.operand",
+     "row_bytes": "(J * DIM - pad_J) * bytes.int8",
      "when": "loads_A and residual_add",
-     "requires": "not transpose_a and CONFIG_CMD.load.state0.shrink and ((I - 1) * A_stride + (J - 1) // A_blocks * A_blocks) * DIM * bytes.operand < 1 << 32"
+     "requires": "not transpose_a and CONFIG_CMD.load.state0.shrink and ((I - 1) * A_stride + (J - 1) // A_blocks * A_blocks) * DIM * bytes.int8 < 1 << 32"
     },
     {
      "name": "A residual last row tile",
-     "address": "A + (I - 1) * A_stride * DIM * bytes.operand",
+     "address": "A + (I - 1) * A_stride * DIM * bytes.int8",
      "rows": "DIM - pad_I",
      "row_stride": "CONFIG_CMD.load.state0.host_stride_bytes",
-     "row_bytes": "(J * DIM - pad_J) * bytes.operand",
+     "row_bytes": "(J * DIM - pad_J) * bytes.int8",
      "when": "loads_A and residual_add"
     },
     {
      "name": "B",
      "when": "loads_B and not transpose_b and not residual_add",
-     "requires": "((K - 1) * B_stride + (J - 1) // B_blocks * B_blocks) * DIM * bytes.operand < 1 << 32",
+     "requires": "((K - 1) * B_stride + (J - 1) // B_blocks * B_blocks) * DIM * bytes.int8 < 1 << 32",
      "address": "B",
      "repeat": [
       [
        "K",
-       "B_stride * DIM * bytes.operand"
+       "B_stride * DIM * bytes.int8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.state1.host_stride_bytes",
-     "row_bytes": "(J * DIM - pad_J) * bytes.operand"
+     "row_bytes": "(J * DIM - pad_J) * bytes.int8"
     },
     {
      "name": "B transposed",
      "when": "loads_B and transpose_b and not residual_add",
-     "requires": "((J - 1) * B_stride + (K - 1) // B_blocks * B_blocks) * DIM * bytes.operand < 1 << 32",
+     "requires": "((J - 1) * B_stride + (K - 1) // B_blocks * B_blocks) * DIM * bytes.int8 < 1 << 32",
      "address": "B",
      "repeat": [
       [
        "J",
-       "B_stride * DIM * bytes.operand"
+       "B_stride * DIM * bytes.int8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.state1.host_stride_bytes",
-     "row_bytes": "(K * DIM - pad_K) * bytes.operand"
+     "row_bytes": "(K * DIM - pad_K) * bytes.int8"
     },
     {
      "name": "B residual",
      "when": "loads_B and residual_add",
-     "requires": "not transpose_b and CONFIG_CMD.load.state1.shrink and ((I - 1) * B_stride + (J - 1) // B_blocks * B_blocks) * DIM * bytes.operand < 1 << 32",
+     "requires": "not transpose_b and CONFIG_CMD.load.state1.shrink and ((I - 1) * B_stride + (J - 1) // B_blocks * B_blocks) * DIM * bytes.int8 < 1 << 32",
      "address": "B",
      "repeat": [
       [
        "I",
-       "B_stride * DIM * bytes.operand"
+       "B_stride * DIM * bytes.int8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.state1.host_stride_bytes",
-     "row_bytes": "(J * DIM - pad_J) * bytes.operand"
+     "row_bytes": "(J * DIM - pad_J) * bytes.int8"
     },
     {
      "name": "D",
@@ -582,10 +582,10 @@
      "element_bytes": [
       {
        "when": "low_d",
-       "format": "operand"
+       "format": "int8"
       },
       {
-       "format": "accumulator"
+       "format": "int32"
       }
      ],
      "requires": "low_d == CONFIG_CMD.load.state2.shrink and ((I - 1) * D_stride + (J - 1) // D_blocks * D_blocks) * DIM * element_bytes < 1 << 32"
@@ -600,10 +600,10 @@
      "element_bytes": [
       {
        "when": "low_d",
-       "format": "operand"
+       "format": "int8"
       },
       {
-       "format": "accumulator"
+       "format": "int32"
       }
      ],
      "requires": "low_d == CONFIG_CMD.load.state2.shrink"
@@ -616,43 +616,43 @@
     {
      "name": "input",
      "when": "input != 0",
-     "requires": "krows > 0 and kcols > 0 and kchs > 0 and kernel_dilation > 0 and irows_unpadded > 0 and icols_unpadded > 0 and irows_unpadded < 1 << 16 and icols_unpadded < 1 << 16 and (((in_outer - 1) * in_rows * in_cols + (in_first_row + (in_rows_read - 1) * in_step) * in_cols + (icols_unpadded - 1) // in_block * in_block) * in_pitch + (in_inner - 1) // in_inner_step * in_inner_step) * bytes.operand < 1 << 32",
-     "address": "input + in_first_row * in_cols * in_pitch * bytes.operand",
+     "requires": "krows > 0 and kcols > 0 and kchs > 0 and kernel_dilation > 0 and irows_unpadded > 0 and icols_unpadded > 0 and irows_unpadded < 1 << 16 and icols_unpadded < 1 << 16 and (((in_outer - 1) * in_rows * in_cols + (in_first_row + (in_rows_read - 1) * in_step) * in_cols + (icols_unpadded - 1) // in_block * in_block) * in_pitch + (in_inner - 1) // in_inner_step * in_inner_step) * bytes.int8 < 1 << 32",
+     "address": "input + in_first_row * in_cols * in_pitch * bytes.int8",
      "repeat": [
       [
        "in_outer",
-       "in_rows * in_cols * in_pitch * bytes.operand"
+       "in_rows * in_cols * in_pitch * bytes.int8"
       ],
       [
        "in_rows_read",
-       "in_step * in_cols * in_pitch * bytes.operand"
+       "in_step * in_cols * in_pitch * bytes.int8"
       ],
       [
        "icols_unpadded // in_block",
-       "in_block * in_pitch * bytes.operand"
+       "in_block * in_pitch * bytes.int8"
       ]
      ],
      "rows": "DIM",
-     "row_stride": "in_row_stride * bytes.operand",
-     "row_bytes": "in_inner * bytes.operand"
+     "row_stride": "in_row_stride * bytes.int8",
+     "row_bytes": "in_inner * bytes.int8"
     },
     {
      "name": "input last pixel block",
      "when": "input != 0",
-     "address": "input + (in_first_row * in_cols + icols_unpadded // in_block * in_block) * in_pitch * bytes.operand",
+     "address": "input + (in_first_row * in_cols + icols_unpadded // in_block * in_block) * in_pitch * bytes.int8",
      "repeat": [
       [
        "in_outer",
-       "in_rows * in_cols * in_pitch * bytes.operand"
+       "in_rows * in_cols * in_pitch * bytes.int8"
       ],
       [
        "in_rows_read",
-       "in_step * in_cols * in_pitch * bytes.operand"
+       "in_step * in_cols * in_pitch * bytes.int8"
       ]
      ],
      "rows": "in_last_rows",
-     "row_stride": "in_row_stride * bytes.operand",
-     "row_bytes": "in_inner * bytes.operand"
+     "row_stride": "in_row_stride * bytes.int8",
+     "row_bytes": "in_inner * bytes.int8"
     },
     {
      "name": "weights",
@@ -661,16 +661,16 @@
      "repeat": [
       [
        "krows",
-       "kernel_dim * in_channels * weight_stride * bytes.operand"
+       "kernel_dim * in_channels * weight_stride * bytes.int8"
       ],
       [
        "kcols",
-       "in_channels * weight_stride * bytes.operand"
+       "in_channels * weight_stride * bytes.int8"
       ]
      ],
      "rows": "kchs",
-     "row_stride": "weight_stride * bytes.operand",
-     "row_bytes": "pochs * bytes.operand"
+     "row_stride": "weight_stride * bytes.int8",
+     "row_bytes": "pochs * bytes.int8"
     },
     {
      "name": "weights depthwise",
@@ -679,16 +679,16 @@
      "repeat": [
       [
        "krows",
-       "kernel_dim * bytes.operand"
+       "kernel_dim * bytes.int8"
       ],
       [
        "kcols",
-       "bytes.operand"
+       "bytes.int8"
       ]
      ],
      "rows": "min(DIM, kchs)",
-     "row_stride": "bytes.operand",
-     "row_bytes": "min(pochs, block_len * DIM) * bytes.operand"
+     "row_stride": "bytes.int8",
+     "row_bytes": "min(pochs, block_len * DIM) * bytes.int8"
     },
     {
      "name": "weights transposed 1203",
@@ -697,16 +697,16 @@
      "repeat": [
       [
        "krows",
-       "kernel_dim * out_channels * bytes.operand"
+       "kernel_dim * out_channels * bytes.int8"
       ],
       [
        "kcols",
-       "out_channels * bytes.operand"
+       "out_channels * bytes.int8"
       ]
      ],
      "rows": "kchs",
-     "row_stride": "kernel_dim * kernel_dim * out_channels * bytes.operand",
-     "row_bytes": "pochs * bytes.operand"
+     "row_stride": "kernel_dim * kernel_dim * out_channels * bytes.int8",
+     "row_bytes": "pochs * bytes.int8"
     },
     {
      "name": "weights transposed 0132",
@@ -715,22 +715,22 @@
      "repeat": [
       [
        "krows",
-       "kernel_dim * out_channels * in_channels * bytes.operand"
+       "kernel_dim * out_channels * in_channels * bytes.int8"
       ],
       [
        "kcols",
-       "out_channels * in_channels * bytes.operand"
+       "out_channels * in_channels * bytes.int8"
       ]
      ],
      "rows": "pochs",
-     "row_stride": "in_channels * bytes.operand",
-     "row_bytes": "kchs * bytes.operand"
+     "row_stride": "in_channels * bytes.int8",
+     "row_bytes": "kchs * bytes.int8"
     },
     {
      "name": "bias",
      "when": "bias != 0 and not no_bias",
      "address": "bias",
-     "row_bytes": "pochs * bytes.accumulator"
+     "row_bytes": "pochs * bytes.int32"
     }
    ]
   }
@@ -763,8 +763,8 @@
     "B_stride": "LOOP_WS_CONFIG_STRIDES_AB.b_stride",
     "D_stride": "LOOP_WS_CONFIG_STRIDES_DC.d_stride",
     "C_stride": "LOOP_WS_CONFIG_STRIDES_DC.c_stride",
-    "block_len": "max(config.DMA_MAX_BYTES // (DIM * bytes.operand), 1)",
-    "block_len_acc": "max(config.DMA_MAX_BYTES // (DIM * bytes.accumulator), 1)",
+    "block_len": "max(config.DMA_MAX_BYTES // (DIM * bytes.int8), 1)",
+    "block_len_acc": "max(config.DMA_MAX_BYTES // (DIM * bytes.int32), 1)",
     "layernorm": "activation == 2 or activation == 4",
     "A_K": "residual_add * J + (1 - residual_add) * K",
     "B_K": "residual_add * I + (1 - residual_add) * K",
@@ -881,8 +881,8 @@
     "in_row_stride": "(transpose_input_3120 * batch_size + (1 - transpose_input_3120) * in_stride) << downsample",
     "in_last_pixels": "icols_unpadded % in_block",
     "in_last_rows": "(in_last_pixels >> downsample) + downsample * (in_last_pixels == 1) * DIM",
-    "block_len": "max(config.DMA_MAX_BYTES // (DIM * bytes.operand), 1)",
-    "block_len_acc": "max(config.DMA_MAX_BYTES // (DIM * bytes.accumulator), 1)",
+    "block_len": "max(config.DMA_MAX_BYTES // (DIM * bytes.int8), 1)",
+    "block_len_acc": "max(config.DMA_MAX_BYTES // (DIM * bytes.int32), 1)",
     "in_inner_step": "min(in_inner, block_len * DIM)",
     "input_loads": "in_outer * ((in_inner + in_inner_step - 1) // in_inner_step) * ((irows_unpadded + dpad_u + upad_u + in_step - 1) >> downsample) * ((lpad_u + DIM - 1) // DIM + (icols_unpadded + in_block - 1) // in_block + (rpad_u + DIM - 1) // DIM)",
     "pixels_per_row": "max(max_pixels_per_row, 1)",

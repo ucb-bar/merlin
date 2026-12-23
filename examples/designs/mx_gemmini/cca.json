@@ -471,21 +471,21 @@
      "repeat": [
       [
        "I - 1",
-       "A_stride * DIM * bytes.operand"
+       "A_stride * DIM * bytes.mxfp8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.stream0.byte_stride",
-     "row_bytes": "(K * DIM - pad_K) * bytes.operand",
+     "row_bytes": "(K * DIM - pad_K) * bytes.mxfp8",
      "when": "loads_A and not transpose_a",
-     "requires": "((I - 1) * A_stride + (K - 1) // A_blocks * A_blocks) * DIM * bytes.operand < 1 << 32"
+     "requires": "((I - 1) * A_stride + (K - 1) // A_blocks * A_blocks) * DIM * bytes.mxfp8 < 1 << 32"
     },
     {
      "name": "A last row tile",
-     "address": "A + (I - 1) * A_stride * DIM * bytes.operand",
+     "address": "A + (I - 1) * A_stride * DIM * bytes.mxfp8",
      "rows": "DIM - pad_I",
      "row_stride": "CONFIG_CMD.load.stream0.byte_stride",
-     "row_bytes": "(K * DIM - pad_K) * bytes.operand",
+     "row_bytes": "(K * DIM - pad_K) * bytes.mxfp8",
      "when": "loads_A and not transpose_a"
     },
     {
@@ -494,52 +494,52 @@
      "repeat": [
       [
        "K - 1",
-       "A_stride * DIM * bytes.operand"
+       "A_stride * DIM * bytes.mxfp8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.stream0.byte_stride",
-     "row_bytes": "(I * DIM - pad_I) * bytes.operand",
+     "row_bytes": "(I * DIM - pad_I) * bytes.mxfp8",
      "when": "loads_A and transpose_a",
-     "requires": "((K - 1) * A_stride + (I - 1) // A_blocks * A_blocks) * DIM * bytes.operand < 1 << 32"
+     "requires": "((K - 1) * A_stride + (I - 1) // A_blocks * A_blocks) * DIM * bytes.mxfp8 < 1 << 32"
     },
     {
      "name": "A transposed last row tile",
-     "address": "A + (K - 1) * A_stride * DIM * bytes.operand",
+     "address": "A + (K - 1) * A_stride * DIM * bytes.mxfp8",
      "rows": "DIM - pad_K",
      "row_stride": "CONFIG_CMD.load.stream0.byte_stride",
-     "row_bytes": "(I * DIM - pad_I) * bytes.operand",
+     "row_bytes": "(I * DIM - pad_I) * bytes.mxfp8",
      "when": "loads_A and transpose_a"
     },
     {
      "name": "B",
      "when": "loads_B and not transpose_b",
-     "requires": "((K - 1) * B_stride + (J - 1) // B_blocks * B_blocks) * DIM * bytes.operand < 1 << 32",
+     "requires": "((K - 1) * B_stride + (J - 1) // B_blocks * B_blocks) * DIM * bytes.mxfp8 < 1 << 32",
      "address": "B",
      "repeat": [
       [
        "K",
-       "B_stride * DIM * bytes.operand"
+       "B_stride * DIM * bytes.mxfp8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.stream1.byte_stride",
-     "row_bytes": "(J * DIM - pad_J) * bytes.operand"
+     "row_bytes": "(J * DIM - pad_J) * bytes.mxfp8"
     },
     {
      "name": "B transposed",
      "when": "loads_B and transpose_b",
-     "requires": "((J - 1) * B_stride + (K - 1) // B_blocks * B_blocks) * DIM * bytes.operand < 1 << 32",
+     "requires": "((J - 1) * B_stride + (K - 1) // B_blocks * B_blocks) * DIM * bytes.mxfp8 < 1 << 32",
      "address": "B",
      "repeat": [
       [
        "J",
-       "B_stride * DIM * bytes.operand"
+       "B_stride * DIM * bytes.mxfp8"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.stream1.byte_stride",
-     "row_bytes": "(K * DIM - pad_K) * bytes.operand"
+     "row_bytes": "(K * DIM - pad_K) * bytes.mxfp8"
     },
     {
      "name": "D",
@@ -547,21 +547,21 @@
      "repeat": [
       [
        "I - 1",
-       "D_stride * DIM * (low_d * bytes.operand + (1 - low_d) * acc_bytes)"
+       "D_stride * DIM * (low_d * bytes.mxfp8 + (1 - low_d) * acc_bytes)"
       ]
      ],
      "rows": "DIM",
      "row_stride": "CONFIG_CMD.load.stream2.byte_stride",
-     "row_bytes": "(J * DIM - pad_J) * (low_d * bytes.operand + (1 - low_d) * acc_bytes)",
+     "row_bytes": "(J * DIM - pad_J) * (low_d * bytes.mxfp8 + (1 - low_d) * acc_bytes)",
      "when": "loads_D",
-     "requires": "low_d == CONFIG_CMD.load.stream2.shrunk and ((I - 1) * D_stride + (J - 1) // D_blocks * D_blocks) * DIM * (low_d * bytes.operand + (1 - low_d) * acc_bytes) < 1 << 32"
+     "requires": "low_d == CONFIG_CMD.load.stream2.shrunk and ((I - 1) * D_stride + (J - 1) // D_blocks * D_blocks) * DIM * (low_d * bytes.mxfp8 + (1 - low_d) * acc_bytes) < 1 << 32"
     },
     {
      "name": "D last row tile",
-     "address": "D + (I - 1) * D_stride * DIM * (low_d * bytes.operand + (1 - low_d) * acc_bytes)",
+     "address": "D + (I - 1) * D_stride * DIM * (low_d * bytes.mxfp8 + (1 - low_d) * acc_bytes)",
      "rows": "DIM - pad_I",
      "row_stride": "CONFIG_CMD.load.stream2.byte_stride",
-     "row_bytes": "(J * DIM - pad_J) * (low_d * bytes.operand + (1 - low_d) * acc_bytes)",
+     "row_bytes": "(J * DIM - pad_J) * (low_d * bytes.mxfp8 + (1 - low_d) * acc_bytes)",
      "when": "loads_D",
      "requires": "low_d == CONFIG_CMD.load.stream2.shrunk"
     },
@@ -603,21 +603,21 @@
     {
      "name": "input",
      "when": "input != 0",
-     "requires": "not downsample and irows_unpadded > 0 and icols_unpadded > 0 and kchs > 0 and (((batches - 1) * in_rows * in_cols + (irows_unpadded - 1) * in_cols + icols_unpadded - 1) * in_stride + kchs - 1) * bytes.operand < 1 << 32",
+     "requires": "not downsample and irows_unpadded > 0 and icols_unpadded > 0 and kchs > 0 and (((batches - 1) * in_rows * in_cols + (irows_unpadded - 1) * in_cols + icols_unpadded - 1) * in_stride + kchs - 1) * bytes.mxfp8 < 1 << 32",
      "address": "input",
      "repeat": [
       [
        "batches",
-       "in_rows * in_cols * in_stride * bytes.operand"
+       "in_rows * in_cols * in_stride * bytes.mxfp8"
       ],
       [
        "irows_unpadded",
-       "in_cols * in_stride * bytes.operand"
+       "in_cols * in_stride * bytes.mxfp8"
       ]
      ],
      "rows": "icols_unpadded",
-     "row_stride": "in_stride * bytes.operand",
-     "row_bytes": "kchs * bytes.operand"
+     "row_stride": "in_stride * bytes.mxfp8",
+     "row_bytes": "kchs * bytes.mxfp8"
     },
     {
      "name": "weights",
@@ -626,16 +626,16 @@
      "repeat": [
       [
        "krows",
-       "kernel_dim * in_channels * weight_stride * bytes.operand"
+       "kernel_dim * in_channels * weight_stride * bytes.mxfp8"
       ],
       [
        "kcols",
-       "in_channels * weight_stride * bytes.operand"
+       "in_channels * weight_stride * bytes.mxfp8"
       ]
      ],
      "rows": "kchs",
-     "row_stride": "weight_stride * bytes.operand",
-     "row_bytes": "pochs * bytes.operand"
+     "row_stride": "weight_stride * bytes.mxfp8",
+     "row_bytes": "pochs * bytes.mxfp8"
     },
     {
      "name": "weights depthwise",
@@ -644,16 +644,16 @@
      "repeat": [
       [
        "krows",
-       "kernel_dim * bytes.operand"
+       "kernel_dim * bytes.mxfp8"
       ],
       [
        "kcols",
-       "bytes.operand"
+       "bytes.mxfp8"
       ]
      ],
      "rows": "min(DIM, kchs)",
-     "row_stride": "bytes.operand",
-     "row_bytes": "min(pochs, block_len * DIM) * bytes.operand"
+     "row_stride": "bytes.mxfp8",
+     "row_bytes": "min(pochs, block_len * DIM) * bytes.mxfp8"
     },
     {
      "name": "bias",
@@ -763,7 +763,7 @@
     "tag_split": "act_quad or weight_quad or shared",
     "P": "(1 + tag_paired) * S",
     "layernorm": "activation == 2 or activation == 4",
-    "block_len": "max(dma_bytes // (DIM * bytes.operand), 1)",
+    "block_len": "max(dma_bytes // (DIM * bytes.mxfp8), 1)",
     "block_len_acc": "max(dma_bytes // (DIM * acc_bytes), 1)",
     "A_blocks": "min(transpose_a * I + (1 - transpose_a) * K, block_len)",
     "B_blocks": "min(transpose_b * K + (1 - transpose_b) * J, block_len)",
@@ -903,7 +903,7 @@
     "P": "(1 + paired) * S",
     "irows_unpadded": "orows * stride + krows + (kernel_dilation - 1) * (krows - 1) - 1 - upad - dpad",
     "icols_unpadded": "ocols * stride + kcols + (kernel_dilation - 1) * (kcols - 1) - 1 - lpad - rpad",
-    "block_len": "max(dma_bytes // (DIM * bytes.operand), 1)",
+    "block_len": "max(dma_bytes // (DIM * bytes.mxfp8), 1)",
     "block_len_acc": "max(dma_bytes // (DIM * acc_bytes), 1)",
     "pixels_per_row_eff": "max(pixels_per_row, 1)",
     "bias_och_step": "min(pochs, block_len_acc * DIM)",

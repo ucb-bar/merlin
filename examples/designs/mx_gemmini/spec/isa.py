@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from merlin.contracts.isa.encoding import validate_modes
 
+from . import isa_operations as state
 from .config import MxGemminiConfig
 from .isa_encoding import MxGemminiEncoding, SourceRegisters
 
@@ -25,10 +26,13 @@ class Form:
     registers: SourceRegisters
     availability: str | None = None
     requirement: str | None = None
+    writes: tuple = ()  # the CSR fields it sets
 
     def record(self):
         row = {"name": self.name, "effect": self.effect, "registers": self.registers.records(),
                "selector": self.registers.selector_record(), "requirement": self.requirement}
+        if self.writes:
+            row["csr_writes"] = list(self.writes)
         if self.availability:
             row["availability"] = self.availability
         return row
@@ -60,10 +64,11 @@ class InstructionFamily:
     def __init__(self, form, *, catalog):
         self.form, self.catalog = form, catalog
 
-    def __call__(self, mnemonic, effect, *, funct, operands, payload=None, availability=None, requirement=None):
+    def __call__(self, mnemonic, effect, *, funct, operands, payload=None, availability=None, requirement=None,
+                 writes=()):
         """A command with one form, named after the mnemonic unless `payload` names it."""
-        return self.forms(mnemonic, Form(payload or mnemonic.lower(), effect, operands, availability, requirement),
-                          funct=funct)
+        return self.forms(mnemonic, Form(payload or mnemonic.lower(), effect, operands, availability, requirement,
+                                         writes), funct=funct)
 
     def forms(self, mnemonic, *forms, funct):
         """A command whose forms are told apart by a selector field."""
@@ -99,6 +104,8 @@ class MxGemminiISA(InstructionCatalog):
     def __init__(self, cfg):
         super().__init__()
         encoding = MxGemminiEncoding(cfg.row_bits, cfg.scratchpad_rows, cfg.codebook_tables)
+        self.csrs = state.csrs(encoding.scale_memory)
+        self.operations = state.operations(cfg)
         self.command = self.family(encoding.rocc)
         self.config_and_tiles(encoding.Config, encoding.tiles)
         self.command("FLUSH", "Flush translation state.", funct=7, operands=encoding.Control.flush)
@@ -130,14 +137,15 @@ class MxGemminiISA(InstructionCatalog):
                              "sent, and the reservation station sizes hazards with the value sent. relu6_shift and "
                              "scale have no effect. The activation and weight formats must select a pair this mesh "
                              "builds: FP4 with FP4, FP6 through the codebook with FP6 through the codebook, or two "
-                             "one-byte operands (E4M3 or direct FP6). The alternate sub-formats are not built."),
+                             "one-byte operands (E4M3 or direct FP6). The alternate sub-formats are not built.",
+                 writes=state.CONFIG_EXECUTE),
             Form("load", "Configure one load stream.", config.load,
                  requirement="scale has no effect: this configuration has no load scaler. Streams 0, 1 and 2 belong "
-                             "to MVIN, MVIN2 and MVIN3."),
+                             "to MVIN, MVIN2 and MVIN3.", writes=state.CONFIG_LOAD),
             Form("store", "Configure output layout, pooling and scale.", config.store,
                  requirement="No max-pool is built. A non-zero pool_size selects the 1-D store mode. activation and "
                              "scale are not applied on the MX store path; an all-ones scale keeps the previous "
-                             "value."),
+                             "value.", writes=state.CONFIG_STORE),
             Form("norm", "Configure normalization statistics.", config.normalization, availability="disabled",
                  requirement="The selected RTL has no normalizer (has_normalizations is false): the store "
                              "controller runs this payload as a host store."),
@@ -195,7 +203,7 @@ class MxGemminiISA(InstructionCatalog):
     def scale_memory(self, encoding):
         command = self.command
         command("CONFIG_SCALE_MEM", "Select scale windows, tile bounds and LUT granularity.", funct=26,
-                operands=encoding.configure,
+                operands=encoding.configure, writes=state.CONFIG_SCALE_MEM,
                 requirement="Bits 19 to 24 of rs2 are set by LOOP_WS in the config it issues. A host command that "
                             "sets them selects the loop's layouts; leave them 0 in a flat program. managed makes the "
                             "command wait for gated MX_LOAD_SCALES of its two halves, which must be directly next "
@@ -212,14 +220,14 @@ class MxGemminiISA(InstructionCatalog):
                 "Load little-endian packed 16-entry codebooks into table bank (0 weight, 1 activation in, 2 "
                 "activation out); with half_mode, into half half. Turns the codebook flag on unless gated is set "
                 "(see MX_LUT_DISABLE).",
-                funct=29, operands=encoding.load_lut,
+                funct=29, operands=encoding.load_lut, writes=state.LOAD_CODEBOOKS,
                 requirement="At most 64 codebooks in a full load and 32 in a half load; entries are 6 bits. gated, "
                             "which LOOP_WS sets in the loads it issues, needs half_mode and bank 0 or 1.")
         command("MX_LUT_DISABLE",
                 "Turn the codebook flag off. While it is on (after an MX_LOAD_LUT without gated), a store with "
                 "output format 0 and a plain SPAD_REQUANT write 4-bit codebook indices; this configuration has no "
                 "E4M3 finder, so issue this command between such a load and E4M3 output.",
-                funct=30, operands=MxGemminiEncoding.none)
+                funct=30, operands=MxGemminiEncoding.none, writes=state.DISABLE_CODEBOOKS)
 
     def mixed_precision_loop(self, encoding, scales):
         command, pair = self.command, self.register_pair
@@ -266,3 +274,4 @@ class MxGemminiISA(InstructionCatalog):
 
 mx_gemmini = MxGemminiISA(MxGemminiConfig())
 ISA = mx_gemmini.build()
+CSRS, OPERATIONS = mx_gemmini.csrs, mx_gemmini.operations

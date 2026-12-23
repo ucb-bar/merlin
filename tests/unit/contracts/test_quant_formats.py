@@ -48,10 +48,8 @@ def test_grid_selection_checks_accumulator_exit_and_workload_policy():
 def test_new_operand_widths_partial_sum_bound_and_equation_change_the_menu():
     design = load_design(DESIGNS / "gemmini/spec")
     nums = design.numerics
-    nums["formats"]["carrier"] = signed(8)
-    design.software["memories"]["scratchpad"]["format"] = "carrier"
-    nums["formats"]["operand"] = signed(4)
-    nums["formats"]["partial_sum"] = signed(8)
+    nums["formats"]["int4"] = signed(4)
+    nums["reductions"]["raw_i8"] |= {"operand": "int4", "partial_sum": "int8"}
     nums["functions"]["mac"] = scalar(
         "mac", [("a", 4, True), ("b", 4, True), ("c", 8, True)], [8, True], "c + a * b"
     )
@@ -75,7 +73,8 @@ def test_float_encodings_and_block_scaled_storage():
         mx["operand_scale"]["codec"] == "E8M0" and mx["operand_scale"]["elements"] == 32
     )
     selected = {name: [p["name"] for p in row["projections"] if p["selected"]] for name, row in mappings.items()}
-    assert selected == {"projection": ["fp8"], "matmul_fp8": ["fp8"], "matmul_fp4": ["fp4"], "matmul_fp6_lut": ["fp6"]}
-    fp6 = next(p for p in mx["projections"] if p["name"] == "fp6")
+    assert selected == {"projection": ["mxfp8"], "matmul_fp8": ["mxfp8"], "matmul_fp4": ["mxfp4"],
+                        "matmul_fp6_lut": ["mxfp6_lut"]}
+    fp6 = next(p for p in mx["projections"] if p["name"] == "mxfp6_lut")
     assert fp6["operand"]["bits"] == 6 and fp6["stored_bits_per_element"] == 4
     assert not mx["integer_grids"] and atlas["static_int8_adapter"]["limitation"]
