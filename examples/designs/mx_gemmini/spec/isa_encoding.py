@@ -289,12 +289,13 @@ class MxGemminiEncoding:
                                  packed("a_base", "b_base", "output_base", width=8))
 
         def __init__(self, codebook_tables):
-            # Bits 19 to 24 of rs2 are the layouts a LOOP_WS selects in the configuration it issues.
+            # Bits 19 to 24 of rs2 are the layouts a LOOP_WS selects in the configuration it issues. The loop keeps the
+            # low five bits of lut_log2_rows.
             self.configure = SourceRegisters(
                 packed(dram=33, i=9, j=9, k=9, act_half=1, weight_half=1, counter_reset=1, resident=1),
-                packed(lut_log2_rows=16, wait=1, managed=1, act_in_place=1, shared_accumulator=1,
-                       act_codebooks_in_half=1, weight_codebooks_in_half=1, weight_codebooks_per_k_block=1,
-                       weight_mixed_k=1, act_mixed_k=1))
+                limit(packed(lut_log2_rows=16, wait=1, managed=1, act_in_place=1, shared_accumulator=1,
+                             act_codebooks_in_half=1, weight_codebooks_in_half=1, weight_codebooks_per_k_block=1,
+                             weight_mixed_k=1, act_mixed_k=1), "lut_log2_rows", maximum=31))
             self.load_scales = SourceRegisters(
                 limit(packed(dram=40, pitch=24), "dram", "pitch", step=SCALE_WORD_BYTES),
                 limit(packed(row_bytes=32, select=1, destination=13, rows=8, gated=1),
