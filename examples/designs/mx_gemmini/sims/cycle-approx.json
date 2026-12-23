@@ -2,12 +2,12 @@
   "schema": "merlin.oot.sims",
   "target": "mx_gemmini",
   "fidelity": "cycle-approx",
-  "about": "libgemmini's own timing model (gemmini_perf.*, perf/: the annotated Spike model gemmini 87f80e7a pins as its libgemmini submodule) run beside the functional model. rdcycle returns the modelled time, so the harness's window is the model's estimate; outputs are still computed and checked.",
+  "about": "libgemmini's own timing model (gemmini_perf.*, perf/: the annotated Spike model gemmini 6ef699ba pins as its libgemmini submodule) run beside the functional model. rdcycle returns the modelled time, so the harness's window is the model's estimate; outputs are still computed and checked.",
   "options": [
     {
       "name": "spike-mx-timed",
       "driver": "spike",
-      "about": "The same Spike and libgemmini.so as spike-mx with GEMMINI_MODE=both: every Gemmini command, fence and host store is priced by the model (mesh, scratchpad/accumulator ports, L2 and DRAM), and the model's summary is the profile. It is not cycle-exact: on 64x64x64 matmuls lowered by the design it reports 2743 (FP8), 1082 (FP4) and 1089 (FP6 codebook) cycles where verilator-mx measures 2212, 1573 and 1630.",
+      "about": "The same Spike and libgemmini.so as spike-mx with GEMMINI_MODE=both: every Gemmini command, fence and host store is priced by the model (mesh, scratchpad/accumulator ports, L2 and DRAM), and the model's summary is the profile. It is not cycle-exact: on 64x64x64 matmuls lowered by the design it reports 2743 (FP8), 1082 (FP4) and 1089 (FP6 codebook) cycles, where the RTL simulation of the previous pin (gemmini 87f80e7a) measured 2212, 1573 and 1630. The pinned RTL has not been simulated.",
       "sources": [
         {
           "name": "chipyard",
@@ -25,10 +25,10 @@
         {
           "name": "gemmini",
           "repo": "git@github.com:grammy117/gemmini.git",
-          "commit": "87f80e7a8d26fe562ab2b9c255bf6cf8ca0766e0",
-          "branch": "mx-bugfix",
+          "commit": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+          "branch": "mx-gem-patched",
           "env": "MERLIN_EXT_MX_GEMMINI",
-          "note": "grammy117/gemmini branch mx-bugfix: ucb-bar/gemmini master 27e74cd9 plus four commits (mxgen bumped to 0fe52bc6; a store reads the output format and scale-output state of its own program point). Not on ucb-bar/gemmini yet: when it lands there, rebuild from that commit and re-pin (merlin oot sims --repin)."
+          "note": "grammy117/gemmini branch mx-gem-patched: ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect in program order with them). Not on ucb-bar/gemmini yet: when both land there, re-pin to that commit (merlin oot sims --repin)."
         },
         {
           "name": "libgemmini",
@@ -47,7 +47,7 @@
         }
       ],
       "build": {
-        "extension": "libgemmini.so from libgemmini 0b6b8300 (the software/libgemmini submodule of gemmini 87f80e7a), built by its Makefile (make libgemmini.so: g++ -std=c++17 -O3 -fPIC -shared, chipyard 1.14.0 conda g++, RISCV set to chipyard's riscv-tools) against the chipyard spike's headers, in a clone with gemmini-rocc-tests a8e1f335 beside it (the model includes ../../gemmini-rocc-tests/mx/include/vpu_ref.h); registers extension 'gemmini'",
+        "extension": "libgemmini.so from libgemmini 0b6b8300 (the software/libgemmini submodule of gemmini 6ef699ba), built by its Makefile (make libgemmini.so: g++ -std=c++17 -O3 -fPIC -shared, chipyard 1.14.0 conda g++, RISCV set to chipyard's riscv-tools) against the chipyard spike's headers, in a clone with gemmini-rocc-tests a8e1f335 beside it (the model includes ../../gemmini-rocc-tests/mx/include/vpu_ref.h); registers extension 'gemmini'",
         "model_params": "the gemmini-params role: libgemmini's params/mx_d16_fp4_e3m2x2_e4m3_lut_vpu.yaml, its description of MxGemminiRocketConfig: DIM 16; FP4, E3M2 (two per lane through the codebook LUT) and E4M3 operands; mesh precision e4m4/e4m5/e4m6/e8m7 by row; 256 KiB of scratchpad in 4 banks; 64 KiB of accumulator; 64 weight codebooks; the vector unit. Spike passes it as GEMMINI_PARAMS. Without the file, libgemmini 0b6b8300 models every format and feature on",
         "spike": "chipyard 1.14.0 riscv-tools spike 1.1.1-dev (riscv-isa-sim 9c190a07)",
         "timing": "GEMMINI_MODE=both (functional and timed); model configuration from gperf::config_t::from_env() defaults",

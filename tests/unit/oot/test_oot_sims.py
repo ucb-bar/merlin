@@ -392,7 +392,11 @@ def test_the_shipped_declarations_are_well_formed():
     for lv in mx.values():
         assert lv.target == "mx_gemmini"
         for o in lv.options:
-            assert o.driver in engines.driver_names() and engines.build(o).fidelity == lv.fidelity
+            assert o.driver in engines.driver_names()
+            if o.unavailable:  # not built: it pins no digest
+                assert all(e["sha256"] is None for e in o.binaries.values())
+                continue
+            assert engines.build(o).fidelity == lv.fidelity
             assert all(len(e["sha256"]) == 64 for e in o.binaries.values())
     names = [o.name for lv in [*gemmini.values(), *atlas.values(), *mx.values()] for o in lv.options]
     assert len(names) == len(set(names))  # an engine name picks one option across designs too
@@ -453,5 +457,5 @@ def test_run_limits_are_declared_per_option_checked_and_held_host_wide(tmp_path,
 def test_the_shipped_rtl_simulators_declare_their_host_limits():
     for design, name in (("gemmini", "gsim"), ("gemmini", "verilator"), ("atlas", "verilator-atlas"),
                          ("mx_gemmini", "verilator-mx")):  # fmt: skip
-        concurrency, cpus = engines.build(declarations.option(DESIGNS / design / "sims", name)).limits
+        concurrency, cpus = base.run_limits(declarations.option(DESIGNS / design / "sims", name).run)
         assert concurrency and 1 <= concurrency <= 32 and cpus >= 1

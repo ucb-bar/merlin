@@ -2,12 +2,13 @@
   "schema": "merlin.oot.sims",
   "target": "mx_gemmini",
   "fidelity": "cycle-accurate",
-  "about": "The elaborated MxGemminiRocketConfig RTL (gemmini 87f80e7a with MxGen 0fe52bc6), cycle by cycle, in chipyard's test harness with SimDRAM's mm_magic memory.",
+  "about": "The elaborated MxGemminiRocketConfig RTL (gemmini 6ef699ba with MxGen 0fe52bc6), cycle by cycle, in chipyard's test harness with SimDRAM's mm_magic memory.",
   "options": [
     {
       "name": "verilator-mx",
       "driver": "verilator",
       "about": "The Verilator simulation of chipyard's test harness around MxGemminiRocketConfig (chipyard/GemminiConfigs.scala: the DIM-16 MX mesh with its codebook LUT and two vector units, on one huge Rocket core with a 512-bit system bus), without +dramsim.",
+      "unavailable": "no simulator has been built from gemmini 6ef699ba; sims/README.md says how to build and pin one",
       "sources": [
         {
           "name": "chipyard",
@@ -18,10 +19,10 @@
         {
           "name": "gemmini",
           "repo": "git@github.com:grammy117/gemmini.git",
-          "commit": "87f80e7a8d26fe562ab2b9c255bf6cf8ca0766e0",
-          "branch": "mx-bugfix",
+          "commit": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+          "branch": "mx-gem-patched",
           "env": "MERLIN_EXT_MX_GEMMINI",
-          "note": "grammy117/gemmini branch mx-bugfix: ucb-bar/gemmini master 27e74cd9 plus four commits (mxgen bumped to 0fe52bc6; a store reads the output format and scale-output state of its own program point). Not on ucb-bar/gemmini yet: when it lands there, rebuild from that commit and re-pin (merlin oot sims --repin)."
+          "note": "grammy117/gemmini branch mx-gem-patched: ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect in program order with them). Not on ucb-bar/gemmini yet: when both land there, re-pin to that commit (merlin oot sims --repin)."
         },
         {
           "name": "mxgen",
@@ -36,7 +37,7 @@
         "config": "MxGemminiRocketConfig",
         "harness": "chipyard.harness.TestHarness",
         "elaboration": "chipyard 1.14.0's own sbt build in a copy of the chipyard tree whose generators/gemmini is the gemmini source above with mxgen initialised: chipyard compiles generators/gemmini/chipyard/GemminiConfigs.scala (which defines MxGemminiRocketConfig) into its chipyard project, and gemmini's build adds mxgen/src/main/scala; no build file edited; chipyard.Generator",
-        "firrtl_sha256": "27791b6804bf2b2566d99f812bea6043902f563dc88b7d3b22c15f4914e48c4b",
+        "firrtl_sha256": "ad880349666f064e70fb0840115887c89b5093616cf140a52a697d5b2d28d3d8",
         "flow": "chipyard-1.14.0 sims/verilator make CONFIG=MxGemminiRocketConfig in that copy, with its default flags (firtool, MacroCompiler, Verilator 5.022, -O3, --assert, VERILATOR_THREADS=1)",
         "verilator": "5.022",
         "memory_model": "mm_magic"
@@ -45,7 +46,7 @@
         "simulator": {
           "env": "MERLIN_EXT_MX_GEMMINI_VERILATOR",
           "path": "simulator-chipyard.harness-MxGemminiRocketConfig",
-          "sha256": "e092860109f94b03840061a1feb09635d1d7f1c3acb942cac890c5a92cc4c0cd"
+          "sha256": null
         }
       },
       "run": {
