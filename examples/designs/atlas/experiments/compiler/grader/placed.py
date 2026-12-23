@@ -196,25 +196,28 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
     destination.mkdir()
     events = grade.issued_events(design, image.code, destination)
     module = ir.parse(interface.read_text())
-    op = ir.entry_function(module).body.block.first_op
+    block = ir.entry_function(module).body.block
     if mapping == SEEDED:
         evidence = check_chains(module, design, events)
-    elif ir.op_name(op) == DISPATCH:
+    elif ir.op_name(block.first_op) == DISPATCH:
         from merlin.contracts.numerics.recipes import bf16_vector_recipes
 
-        body = list(op.regions[0].block.ops)
-        product = ir.op_name(body[0]) == MATMUL
-        stages = [item.data for item in body[-2].attributes["epilogue"]]
+        stages = []
+        for op in list(block.ops)[:-1]:
+            body = list(op.regions[0].block.ops)
+            if ir.op_name(body[0]) == MATMUL:
+                stages.append("product")
+            stages.extend(item.data for item in body[-2].attributes["epilogue"])
         bindings = bf16_vector_recipes(design, grade.MAPPING)
         names = [event["name"] for event in events]
         vector = {lane["instruction"] for lane in bindings.values()}
         issued = [name for name in names if name in vector or name.startswith(("VMATMUL", "VMATPOP"))]
         roles = {s["role"]: s["instruction"] for s in design.software["mappings"][mapping]["stages"]}
-        expected = [roles["first_product"], roles["readout"]] if product else []
-        expected.extend(bindings[stage]["instruction"] for stage in stages)
+        expected = [roles["first_product"], roles["readout"]] if stages[0] == "product" else []
+        expected.extend(bindings[stage]["instruction"] for stage in stages if stage != "product")
         if issued != expected:
             raise ValueError(f"expected ordered operations {expected}, got {issued}")
-        evidence = {"stages": (["product"] if product else []) + stages}
+        evidence = {"stages": stages, "image_sha256": sha256_bytes(image.code)}
     else:
         evidence = check_pushes(module, design, events)
     start, memory, expected = frame(arguments, goldens, image.abi, signature, design, mapping)
@@ -272,10 +275,10 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
     return result
 
 
-def bind_cover(repo, design, source, data, out, runner, pin, context, protected, timeout, *, continuation=None):
-    """Compile each selected boundary and pass the actual readback to the next invocation."""
-    from merlin.compiler.interface.materialize import dispatch_program
-    from merlin.verification.interface import evaluate_dispatch
+def bind_cover(repo, design, source, data, out, runner, pin, context, protected, timeout, *,
+               continuation=None, single_image=False):
+    """Bind the selected dispatches and pass each physical readback to the next invocation."""
+    from merlin.compiler.interface.materialize import dispatch_chain
 
     module = ir.parse(source.read_text())
     module.verify()
@@ -284,16 +287,18 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
     arguments = {id(v): value for v, value in zip(block.args, data.arguments, strict=True)}
     expected, = data.goldens
     calls = []
+    dispatches = [op for op in block.ops if ir.op_name(op) == DISPATCH]
 
-    def bind(op, path):
+    def bind(chain, path):
         path.mkdir(parents=True)
         interface = path / "interface.mlir"
-        interface.write_text(dispatch_program(design, op))
+        operands, program = dispatch_chain(design, chain)
+        interface.write_text(ir.print_generic(program))
         image, signature = image_panel.compile_image(repo, interface, design, path, context, protected, timeout)
 
         def invoke(values, run):
             directory, reports = run
-            golden, = evaluate_dispatch(op, {id(v): x for v, x in zip(op.operands, values, strict=True)})
+            golden, = reference.evaluate(program, values)
             dest = directory / path.name / "execution"
             dest.parent.mkdir(parents=True, exist_ok=True)
             reports.append(check(image, [v.tobytes() for v in values], [golden.tobytes()], dest,
@@ -304,18 +309,20 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
             words = np.fromfile(dest / "final.bin", "<u2", count=m*n, offset=start)
             return [words.reshape(2, m, n//2).transpose(1, 0, 2).reshape(m, n).view(golden.dtype)]
 
-        return invoke
+        return [id(v) for v in operands], [id(v) for v in chain[-1].results], invoke
 
     for i, op in enumerate(list(block.ops)[:-1]):
-        reads, writes = [id(v) for v in op.operands], [id(v) for v in op.results]
         if ir.op_name(op) == DISPATCH:
-            invoke = bind(op, out / str(i))
+            if single_image and op is not dispatches[0]:
+                continue
+            reads, writes, invoke = bind(dispatches if single_image else [op], out / str(i))
         else:
+            reads, writes = [id(v) for v in op.operands], [id(v) for v in op.results]
+
             def invoke(values, _, op=op, reads=reads):
                 return reference.evaluate_op(op, dict(zip(reads, values, strict=True)))
 
         calls.append((i, reads, writes, invoke))
-    region_count = sum(ir.op_name(op) == DISPATCH for op in block.ops)
     result, = [id(v) for v in block.last_op.operands]
     graph = link_calls(calls, inputs=arguments, returns=[result])
 
@@ -339,8 +346,8 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
         profile = Counter()
         for report in reports:
             profile.update(report["profile"])
-        summary = {"passed": True, "summary": f"all {len(reports)} dispatch boundaries exact",
-                   "logical_regions": region_count, "dispatch_invocations": len(reports),
+        summary = {"passed": True, "summary": f"all {len(reports)} image boundaries exact",
+                   "logical_regions": len(dispatches), "dispatch_invocations": len(dispatches) * (2 if continuation else 1),
                    "launches": profile["launches"], "profile": dict(profile),
                    "cycles": sum(r["cycles"] for r in reports), "regions": reports}
         write_pretty_json(directory / "verification.json", summary)
@@ -502,7 +509,7 @@ def confirm_gain(result, baseline):
     result["passed"] = result["passed"] and passed
 
 
-def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, exhaustive=False):
+def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, exhaustive=False, single_image=False):
     runner = declarations.option(ROOT / "sims", "penguin-functional").locate("simulator")
     design = grade.load_design(ROOT / "spec")
     pin = sha256_file(runner)
@@ -516,7 +523,7 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     def run(compiler, destination, baseline=None):
         def graph(name, interface, data, path, context, protected, timeout):
             runs[name] = bind_cover(compiler, design, interface, data, path, runner, pin, context, protected, timeout,
-                                    continuation=cases[name].get("continuation"))
+                                    continuation=cases[name].get("continuation"), single_image=single_image)
             return runs[name](path)
 
         return image_panel.grade(compiler, panel, ROOT / "spec", Path(__file__), runner, destination,
@@ -544,6 +551,7 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     if rtl:
         metrics["rtl_cycles_by_case"] = rtl
     if result["passed"] and compare:
+        metrics["single_image"] = single_image
         for program in sorted({cases[name]["program"] for name in runs}):
             group = {name: run for name, run in runs.items() if cases[name]["program"] == program}
             dest = output if program == "ordered_bias_relu" else output / program
@@ -575,12 +583,13 @@ def main():
     split.add_argument("--workload", dest="evaluation", action="store_const", const="workload")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--exhaustive", action="store_true", help="repeat every qualified cover comparison")
+    parser.add_argument("--single-image", action="store_true", help="compare ordered covers at one launch per chain")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--compare", action="store_true", help="compare qualified choices on frozen images")
     mode.add_argument("--speed", action="store_true", help="measure a compiler against the qualified seed")
     args = parser.parse_args()
-    if args.exhaustive and not args.compare:
-        parser.error("--exhaustive requires --compare")
+    if (args.exhaustive or args.single_image) and not args.compare:
+        parser.error("--exhaustive and --single-image require --compare")
     if args.compare and not args.out:
         parser.error("--compare requires --out")
     if args.evaluation and (args.compare or args.speed):
@@ -593,7 +602,8 @@ def main():
     repo = Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve()
     with TemporaryDirectory(dir=ROOT / "sims") as work:
         result = evaluate(repo, panel, args.out or Path(work) / "out", speed=args.speed,
-                          confirm=args.speed and args.qualification, compare=args.compare, exhaustive=args.exhaustive)
+                          confirm=args.speed and args.qualification, compare=args.compare, exhaustive=args.exhaustive,
+                          single_image=args.single_image)
     print(json.dumps({k: result[k] for k in ("passed", "summary", "checks", "metrics")}))
 
 

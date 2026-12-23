@@ -668,6 +668,7 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry, exit_
     from xdsl.dialects.builtin import StringAttr
 
     from merlin.compiler.interface import DISPATCH, MATMUL, InterfaceError, verify
+    from merlin.compiler.interface.materialize import OutlineError, dispatch_chain
     from merlin.compiler.pipeline import lower, selected_plan
     from merlin.compiler.placement.ordered_eqsat import chain_graph, paths
     from merlin.testgen.support.generate import _probe
@@ -696,6 +697,18 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry, exit_
         assert actual.tobytes() == golden.tobytes()
         dispatches = [op for op in block.ops if ir.op_name(op) == DISPATCH]
         assert len(dispatches) == len(search["selected"])
+        operands, chain = dispatch_chain(design, dispatches)
+        assert verify(chain, [design])["dispatches"] == {design.name: len(dispatches)}
+        assert [v.type for v in operands] == [v.type for v in ir.entry_function(chain).body.block.args]
+        result, = reference.evaluate(chain, [args[0], args[1].T, args[2]])
+        assert result.astype(np.float32).tobytes() == golden.tobytes()
+        if len(dispatches) > 1:
+            with pytest.raises(OutlineError, match="adjacent"):
+                dispatch_chain(design, dispatches[::-1])
+            extra = dispatches[1].clone()
+            with pytest.raises(OutlineError, match="private result"):
+                dispatch_chain(design, dispatches)
+            extra.erase()
         stages = []
         for dispatch in dispatches:
             body = list(dispatch.regions[0].block.ops)

@@ -79,6 +79,9 @@ python "$kit/grader/placed.py" --qualification --compare --out "$TMPDIR/atlas-he
 python "$kit/grader/placed.py" --qualification --compare --exhaustive --out "$TMPDIR/atlas-control"
 cmp "$TMPDIR/atlas-held/selected-plan.json" "$TMPDIR/atlas-control/selected-plan.json"
 
+# Fix the number of launches at one for every cut of each ordered chain.
+python "$kit/grader/placed.py" --qualification --compare --single-image --out "$TMPDIR/atlas-one-image"
+
 # Replay the two independently selected plans against their matching bundles.
 merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" \
   --bundle "$kit/grader/qualification/ordered" --selected-plan "$TMPDIR/atlas-held/selected-plan.json" \
@@ -89,6 +92,8 @@ merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" \
 ```
 
 Merlin qualifies every cover, then uses `compare_choices` to time the frozen images. Each comparison alternates three pairs against the split baseline. The winner must improve again in three fresh pairs. With matching deterministic Penguin receipts, a strictly slower cover can skip repeat timing. Ties stay in the queue. Use `--exhaustive` to repeat all comparisons. The [ordered fusion experiment](../../../../../docs/dispatch-egraph-plan.md) describes the guards and fallback.
+
+By default, every ordered dispatch has its own launch and checked readback. Use `--compare --single-image` to pass consecutive dispatches to the frozen compiler together. This requires a single-use chain on one mapping. Each dispatch and BF16 commit remains explicit in the interface. The grader checks the combined image and final readback, and times every cut without adding isolated region costs. Compare `logical_regions`, `launches` and each binary's `image_sha256` in the receipts. A compiler can lower several legal cuts to identical instructions.
 
 Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search.json` for their costs, skipped trials and confirmed plan. The performance kit places the other ordered results under `ordered_scale/` and `ordered_subtract/`. See `metrics.selected_covers` in the verdict. Retention samples live in `weights/shared_rhs/dispatch-search.json` and `partials/partial/dispatch-search.json`. Each `verification.json` reports physical launches and device cycles. The OOT sees the selected SSA operations. Only the four all-device covers have comparable Penguin timings. Optional AtlasCore replay checks the same images separately. Both exclude host work.
 

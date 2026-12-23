@@ -235,6 +235,10 @@ def test_serial_region_costs_require_the_same_checked_image_at_each_cut():
     changed["regions"][0]["cycles"] += 5
     changed["regions"][2]["cycles"] -= 5
     assert _cover_identity(changed) != _cover_identity(receipts["separate"])
+    # An image shared by two logical regions has no independent cost for either one.
+    grouped = {**receipt(["pb"]), "logical_regions": 2}
+    assert not _cover_identity(grouped)
+    assert _qualified_costs(graph, options, choices, rows, dict(receipts, pair=grouped)) == ({}, None)
     for change in ({"trial_sha256": None}, {"trial_sha256": "b" * 64}, {"context_sha256": "c" * 64},
                    {"cycles": 11}, {"stages": ["bias"]}, {"launches": 2}, {"passed": False}):
         pair = receipt(["pb", "r"])

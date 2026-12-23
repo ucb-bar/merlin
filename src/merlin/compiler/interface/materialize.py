@@ -13,6 +13,7 @@ region that fails this is refused before anything is changed.
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 from xdsl.dialects.builtin import (
@@ -160,22 +161,48 @@ def _region(unit, region, sites, operands, output_types, kinds, block):
                regions=[Region(block)])
 
 
-def dispatch_program(design, dispatch):
-    """Give one selected dispatch its own entry function with the exact boundary types."""
+def dispatch_chain(design, dispatches):
+    """Expose the external inputs and final result of a straight-line dispatch chain.
+
+    Follow schedule.program.group at incremental-migration 1f0e21cce for inline
+    dispatches. Only an adjacent, single-use edge can become private here.
+    """
     from xdsl.dialects import builtin, func
 
     from merlin.compiler.interface import verify
 
-    inputs = [v.type for v in dispatch.operands]
-    outputs = [v.type for v in dispatch.results]
+    if not dispatches or any(op_name(op) != DISPATCH for op in dispatches):
+        raise OutlineError("expected a nonempty chain of dispatches")
+    for left, right in pairwise(dispatches):
+        if (left.next_op is not right or len(left.results) != 1 or not left.results[0].has_one_use()
+                or not right.operands or right.operands[0] is not left.results[0]
+                or any(left.attributes[k] != right.attributes[k] for k in ("unit", "mapping"))):
+            raise OutlineError("expected adjacent dispatches with a private result on the same mapping")
+    operands = list(dispatches[0].operands)
+    for op in dispatches[1:]:
+        operands.extend(op.operands[1:])
+    inputs = [v.type for v in operands]
+    outputs = [v.type for v in dispatches[-1].results]
     block = Block(arg_types=inputs)
-    copy = dispatch.clone()
-    copy.operands = block.args
-    block.add_ops([copy, func.ReturnOp(*copy.results)])
+    inputs_left = iter(block.args)
+    previous = ()
+    for dispatch in dispatches:
+        copy = dispatch.clone()
+        external = [next(inputs_left) for _ in dispatch.operands[len(previous):]]
+        copy.operands = [*previous, *external]
+        block.add_op(copy)
+        previous = copy.results
+    block.add_op(func.ReturnOp(*previous))
     module = builtin.ModuleOp([func.FuncOp("forward", (inputs, outputs), Region(block))])
     stamp(module, "forward", {design.name: design.sha256})
     module.verify()
     verify(module, [design])
+    return operands, module
+
+
+def dispatch_program(design, dispatch):
+    """Give one selected dispatch its own entry function with the exact boundary types."""
+    _, module = dispatch_chain(design, [dispatch])
     return ir.print_generic(module)
 
 
