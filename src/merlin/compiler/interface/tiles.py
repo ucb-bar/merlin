@@ -3,7 +3,7 @@
 The source operation already calls the selected numerical contract. Ordinary
 framework matrix products require a separate precision decision before export.
 """
-from xdsl.dialects import builtin, func
+from xdsl.dialects import builtin, func, tensor
 from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
@@ -230,8 +230,16 @@ def _source_tiles(module, designs, recipe, mappings=None):
 
 def verified_tile_values(module, designs, recipe, mappings=None):
     """Extend admission only to the SSA values covered by a selected tile contract."""
-    return frozenset(value for op, _, _ in _source_tiles(module, designs, recipe, mappings)
-                     for value in (*op.operands, *op.results))
+    tiles = {op for op, _, _ in _source_tiles(module, designs, recipe, mappings)}
+    values = {value for op in tiles for value in (*op.operands, *op.results)}
+    if tiles:
+        from merlin.compiler.discovery.tile_rows import tile_row_ranges
+
+        # A checked view remains legal even when its producers cannot be fused.
+        for op in module.walk():
+            if isinstance(op, tensor.ConcatOp) and tile_row_ranges(op, tiles.__contains__):
+                values.update((*op.inputs, op.result))
+    return frozenset(values)
 
 
 def materialize_tiles(module, designs, recipe):

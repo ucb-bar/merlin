@@ -5,13 +5,22 @@ import hashlib
 import importlib.util
 from pathlib import Path
 
-from xdsl.context import Context
 from xdsl.dialects import builtin, equivalence, func, tensor
 from xdsl.interpreter import Interpreter, InterpreterFunctions, impl, register_impls
 from xdsl.interpreters.func import FuncFunctions
 from xdsl.ir import Block, Region
 from xdsl.parser import Parser
-from merlin.compiler.global_opt.tile_rows import _row_slice, add_row_packing, extract_row_packing
+from xdsl.rewriter import Rewriter
+
+from merlin.compiler.discovery.tile_rows import bound_row_matches
+from merlin.compiler.frontend import ir
+from merlin.compiler.global_opt.tile_rows import (
+    _row_slice,
+    add_row_choices,
+    add_row_packing,
+    extract_row_packing,
+)
+from merlin.compiler.interface.tiles import SOURCE
 from merlin.contracts.dialects.virtual import virtual_files
 
 
@@ -70,9 +79,7 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
     spec = importlib.util.spec_from_file_location("generated_tile", dialect_path)
     tile = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tile)
-    ctx = Context()
-    for dialect in (builtin.Builtin, func.Func, tensor.Tensor, equivalence.Equivalence, tile.Tile):
-        ctx.load_dialect(dialect)
+    ctx = ir.context(dialects=(equivalence.Equivalence, tile.Tile))
     template = Parser(ctx, files[tile_name]).parse_module()
     tile_op = getattr(tile, "Tile_" + mapping_name)
     op = next(item for item in template.walk() if isinstance(item, tile_op))
@@ -80,7 +87,17 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
               else _generate_input(tile_op, op))
     source.verify()
     (directory / "source.mlir").write_text(str(source) + "\n")
-    matches = add_row_packing(source, ctx, tile_op, (m,n,k))
+    # Project verified source calls to the same generated tile used by the interpreter.
+    products = [item for item in source.walk() if ir.op_name(item) == SOURCE]
+    if products:
+        admitted = bound_row_matches(source, [design], mapping=mapping_name)
+        if not admitted:
+            return {"status": "no_matching_region", "mapping": mapping_name}
+        for product in products:
+            Rewriter.replace_op(product, tile_op.create(operands=product.operands, result_types=product.result_types))
+        matches = add_row_choices(source, ctx, admitted)
+    else:
+        matches = add_row_packing(source, ctx, tile_op, (m, n, k))
     if not matches:
         return {"status": "no_matching_region", "mapping": mapping_name}
     (directory / "egraph.mlir").write_text(str(source) + "\n")

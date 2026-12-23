@@ -70,7 +70,7 @@ class Transform:
                 raise PlanError(f"{name}: option {key} must be at least {minimum}, got {value}")
 
 
-def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added_operations):
+def _propagate(module, _designs=(), *, pointwise_only, reduction_channel_block, maximum_added_operations):
     from merlin.compiler.global_opt.layout import propagation
 
     report = propagation.rewrite_module(module, pointwise_only=pointwise_only,
@@ -79,7 +79,7 @@ def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added
     return {"rewrites": report.requested, "detail": report.to_dict()}
 
 
-def _islands(module, *, connected, maximum_added_operations):
+def _islands(module, _designs=(), *, connected, maximum_added_operations):
     from merlin.compiler.global_opt.layout import islands
 
     plan = islands.plan_islands(module, connected=connected)
@@ -87,8 +87,15 @@ def _islands(module, *, connected, maximum_added_operations):
     return {"rewrites": len(realized.islands), "detail": realized.to_dict()}
 
 
+def _pack_rows(module, designs=()):
+    from merlin.compiler.global_opt.tile_rows import pack_bound_rows
+
+    return pack_bound_rows(module, designs)
+
+
 #: The selectable passes. Each is exact; whether it pays depends on the target.
 TRANSFORMS: dict[str, Transform] = {
+    "tile.pack_rows": Transform(_pack_rows, {}, "pack full-width rows of two tiles sharing one weight", {}),
     "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0,
                                               "maximum_added_operations": 8192},
                                   "carry demanded permutations through pointwise ops, slices and reductions",
@@ -365,7 +372,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
             before_count = sum(1 for _ in module.walk())
             stage = f"transform-{index:02d}-{row['pass']}" if keep_stages else None
             try:
-                result = TRANSFORMS[row["pass"]].apply(candidate, **options)
+                result = TRANSFORMS[row["pass"]].apply(candidate, tile_designs, **options)
             except (LayoutBudgetExceeded, GraphOptimizationUnavailable) as error:
                 applied.append({"pass": row["pass"], "options": options, "rewrites": 0,
                                 "status": "declined", "reason": str(error), "net_operations": 0})
