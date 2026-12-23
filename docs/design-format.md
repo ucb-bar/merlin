@@ -7,8 +7,8 @@ Each bundled design in `examples/designs/<name>/spec/` (Gemmini, Atlas and MX-Ge
 | `config.py` | `CONFIG` | Selected parameters, named constants, derived geometry and parameter domains |
 | `sw.py` | `SOFTWARE` | Memories, operation mappings, instruction controls and programming model, using the selected configuration |
 | `nums.py` | `NUMERICS` | Formats, scalar arithmetic, reduction rules and numerical policy |
-| `isa.py` | `ISA` | Ordered instruction encodings, source-register payloads and operand constraints |
-| `app.py` | `APPLICATION` | Required cases, workload stages and output acceptance |
+| `isa.py` | `ISA` | Ordered instruction encodings, source-register payloads and operand constraints, the CSRs, and the operations with their data formats |
+| `app.py` | `APPLICATION` | The data formats of the matrix products, required cases, workload stages and output acceptance |
 
 An `ISA` instruction row may also carry `compiler_use`: `{'policy': 'forbidden' | 'allowed', 'reason': ...}`, whether the design's compilers (Merlin's backend and an agent's compiler) may emit that instruction. A row without it is allowed. A forbidden instruction stays in the ISA, so tools still decode, generate and recognize it; Merlin's compiler refuses it, the agent experiments grade it, and every refusal cites `isa.<id>.compiler_use` (`merlin.contracts.isa.policy`). Gemmini forbids its hardware loops, `LOOP_WS` and `LOOP_CONV_WS` with their configuration commands. MX-Gemmini marks the same loops, and its MX-only loop configuration commands, `allowed`: its projection is a native loop. `merlin design machine` keeps every instruction as an op and carries the policy: each operation of `machine.json` repeats its instruction's `compiler_use`, and a forbidden op's TableGen summary and xDSL docstring say so. The policy is part of the ISA view that `isa_sha256` hashes, so changing it makes generated dialects stale. The field is Merlin's annotation, not a hardware fact.
 
@@ -27,12 +27,31 @@ The three bundled packages share one layout. Each file holds the same kind of de
 | `config.py` | The selected build as a frozen `<Design>Config` dataclass, and `configuration(cfg, ...)` |
 | `isa_encoding.py` | Typed fields (`OperandField`, `bits`) and `<Design>Encoding`, with one nested class per command group |
 | `isa.py` | `<Design>ISA(InstructionCatalog)`, with one method per command group in decode order; `ISA` is the built catalog |
+| `isa_operations.py` | The CSRs, what each instruction writes to them, and the operations |
 | `nums.py` | Formats and lane arithmetic, and `numerics(...)` |
 | `sw.py` | `<Design>Target`, whose `software(parameters)` binds operation mappings to instructions and memories |
 | `app.py` | Workloads and reference cases, and `application(...)` |
 | `__init__.py` | `build()`, which assembles the five views and pins the configuration their layouts were derived from |
 
 Atlas families select on RV32 fields such as `funct3` and `funct7` and name the registers each instruction uses. Gemmini and MX-Gemmini declare RoCC commands: each one selects a `funct` value and names the `rs1` and `rs2` fields it reads (`SourceRegisters`).
+
+## Data formats, CSRs and operations
+
+**Formats.** `nums.py` describes every number format with one class, [`DataFormat`](../src/merlin/contracts/numerics/data_format.py): an element type (any exponent and mantissa split, or an integer), optional shared scales, and an optional codebook. A scale covers a block of elements, along any axes. MXFP8 is E4M3 with one E8M0 scale per 32 elements; per-tensor int8 is an integer with one scale over all axes. The name `bytes` stands for data that an instruction does not interpret.
+
+**CSRs.** `ISA.csrs` lists the state that a device keeps from one instruction to the next, such as the operand formats that MX-Gemmini's `CONFIG` sets. Each instruction lists the CSR fields it writes ([`csr.py`](../src/merlin/contracts/isa/csr.py)).
+
+**Operations.** `ISA.operations` says what the instructions compute ([`operations.py`](../src/merlin/contracts/isa/operations.py)). An operation has:
+
+- a `kind`, such as `matmul`, `add` or `quantize`. The names are linalg and math names, never the name of a target or of a PyTorch operator.
+- its operands, with their indices and the memories they can be in.
+- its instructions. Their fields are the arguments of the operation: sizes, addresses, row pitches and options. They are passed with every use.
+- the CSRs it reads. An instruction that writes one of them must come before the operation, and nothing else has to be said about their order.
+- `formats`, one row for each combination of operand formats the hardware has, with the CSR and field values that select it.
+
+`lower(isa, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value. `check(isa, program)` follows a finished program and refuses an operation that finds a wrong value.
+
+**Choosing formats.** `APPLICATION.formats` picks the formats of the matrix products: one default, and alternatives for the layers whose names match a pattern, as in `{"default": "mxfp8", "alternatives": {"mxfp4": ["*.mlp.*"]}}`. Merlin refuses a format that no operation of the design multiplies ([`format_choice.py`](../src/merlin/contracts/format_choice.py)).
 
 ## Authoring
 
