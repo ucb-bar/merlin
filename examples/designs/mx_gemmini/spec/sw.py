@@ -276,9 +276,11 @@ class MxGemminiTarget:
                             "issue_order": "dependency_ready_per_queue",
                             "hazard_policy": "reservation_station",
                             "wait_instructions": [],
-                            "store_state": "Each store reads the output format and CONFIG_SCALE_MEM state of its own "
-                                           "program point, so a CONFIG execute or CONFIG_SCALE_MEM issued behind a "
-                                           "loop needs no fence for that loop's stores.",
+                            "store_state": "A store reads the output format and CONFIG_SCALE_MEM state last issued "
+                                           "before it: the RTL applies a CONFIG execute or CONFIG_SCALE_MEM from the "
+                                           "host after the older stores that read it and before the younger ones. The "
+                                           "codebook flag is outside this order: a host MX_LOAD_LUT or MX_LUT_DISABLE "
+                                           "changes it when it is dispatched.",
                             "retirement": "fence_before_host_observation",
                             "completion": {"unresolved": "Fence before host observation. Bind the selected MX "
                                                          "hardware and platform completion event."}},

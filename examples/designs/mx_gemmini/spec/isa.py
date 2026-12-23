@@ -184,7 +184,8 @@ class MxGemminiISA(InstructionCatalog):
         command = self.command
         command("STORE_SPAD", "Store to scratchpad.", funct=23, operands=encoding.tiles.store_scratchpad,
                 requirement="The destination is a scratchpad row. Bit 63 of rs1 (the top bit of stride) marks the "
-                            "step as absolute; without it the step is multiplied by the live operand packing.")
+                            "step as absolute; without it the step is multiplied by j of CONFIG_SCALE_MEM and a "
+                            "factor of the operand and output formats.")
         command("LOOP_WS_CONFIG_SPAD_AB", "Set local A start and exclusive B end.", funct=24,
                 operands=encoding.scratchpad_bounds)
         command("LOOP_WS_CONFIG_SPAD_C", "Consume the selector without updating the loop configuration.", funct=25,
@@ -196,9 +197,9 @@ class MxGemminiISA(InstructionCatalog):
         command("CONFIG_SCALE_MEM", "Select scale windows, tile bounds and LUT granularity.", funct=26,
                 operands=encoding.configure,
                 requirement="Bits 19 to 24 of rs2 are set by LOOP_WS in the config it issues. A host command that "
-                            "sets them selects the loop's layouts; leave them 0 in a flat program. A LOOP_WS with "
-                            "codebooks reads lut_log2_rows when it loads them, not in program order: fence between "
-                            "a CONFIG_SCALE_MEM that changes it behind unfinished work and the loop.")
+                            "sets them selects the loop's layouts; leave them 0 in a flat program. managed makes the "
+                            "command wait for gated MX_LOAD_SCALES of its two halves, which must be directly next "
+                            "to it.")
         command("MX_LOAD_SCALES",
                 "Load rows of scale bytes into the weight window (select 1) or the activation window (select 0), at "
                 "byte offset destination; bit 12 of the offset is the half.",
@@ -209,13 +210,15 @@ class MxGemminiISA(InstructionCatalog):
                 requirement="The pinned RTL neither names nor decodes funct 28.")
         command("MX_LOAD_LUT",
                 "Load little-endian packed 16-entry codebooks into table bank (0 weight, 1 activation in, 2 "
-                "activation out); with half_mode, into half half. Turns the codebook flag on (see MX_LUT_DISABLE).",
+                "activation out); with half_mode, into half half. Turns the codebook flag on unless gated is set "
+                "(see MX_LUT_DISABLE).",
                 funct=29, operands=encoding.load_lut,
-                requirement="At most 64 codebooks in a full load and 32 in a half load; entries are 6 bits.")
+                requirement="At most 64 codebooks in a full load and 32 in a half load; entries are 6 bits. gated, "
+                            "which LOOP_WS sets in the loads it issues, needs half_mode and bank 0 or 1.")
         command("MX_LUT_DISABLE",
-                "Turn the codebook flag off. While it is on (after any MX_LOAD_LUT, including one a LOOP_WS issues), "
-                "a store with output format 0 and a plain SPAD_REQUANT write 4-bit codebook indices; this "
-                "configuration has no E4M3 finder, so issue this command before E4M3 output.",
+                "Turn the codebook flag off. While it is on (after an MX_LOAD_LUT without gated), a store with "
+                "output format 0 and a plain SPAD_REQUANT write 4-bit codebook indices; this configuration has no "
+                "E4M3 finder, so issue this command between such a load and E4M3 output.",
                 funct=30, operands=MxGemminiEncoding.none)
 
     def mixed_precision_loop(self, encoding, scales):
