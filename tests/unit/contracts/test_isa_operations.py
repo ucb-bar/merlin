@@ -90,6 +90,15 @@ def test_a_format_switch_writes_only_what_changes():
     assert setup(loop("mxfp8"), live={})[-1] == "MX_LUT_DISABLE"
 
 
+def test_scales_kept_for_the_next_product_need_its_operand_format():
+    def setup(operation):
+        use = Use(operation, {"x": "bf16", "y": "mxfp4"}, {"x": 0, "y": 512, "y.scales": 4096, "m": 32, "n": 64})
+        return names(lower(MX.isa, [use], NO_CODEBOOKS)[0])
+
+    assert setup("requantize") == []
+    assert setup("requantize_resident") == ["execute"]
+
+
 def test_an_operation_depends_on_the_last_writer_of_each_register():
     program, _ = lower(MX.isa, [loop("mxfp8")], NO_CODEBOOKS)
     setters = [command for command in program if CsrFile(MX.isa).writes(command)]
