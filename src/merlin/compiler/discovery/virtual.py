@@ -22,16 +22,37 @@ def matrix_operands(matrix, inputs):
                  for arg, *plane in matrix.get("operand_bindings", ((0,), (1,))))
 
 
-def _input_domain(matrix, inputs):
-    for x in matrix_operands(matrix, inputs):
-        mag = x & 0x7f
-        if np.any((mag >= 0x78) | ((mag != 0) & (mag < 8))):
-            return "E4M3 operands must be finite normals or signed zero"
+def _finite_column(values, operand, stage):
+    """Check the FP32 operation and the readout required by bf16_vector_recipes."""
+    a, b = ((x.astype(np.uint32) << 16).view(np.float32) for x in (values, operand))
+    with np.errstate(over="ignore"):
+        if stage == "scale":
+            # A BF16 product is exact in FP32 near the overflow midpoint.
+            # At the midpoint, round-to-nearest-even already gives infinity.
+            return np.all(np.abs(a * b).view(np.uint32) < 0x7f7f8000)
+        return np.isfinite(a - b if stage == "subtract" else a + b).all()
+
+
+def _column_domain(matrix, inputs):
     column = column_stage(matrix.get("epilogue", "").split("_"))
     if column:
-        magnitude = inputs[matrix[f"{column}_argument"]] & 0x7fff
+        operand = inputs[matrix[f"{column}_argument"]]
+        magnitude = operand & 0x7fff
         if np.any(magnitude >= 0x7f80):
             return f"expected finite BF16 column {column} words"
+        # Each E4M3 product is at most 240², below half a BF16 ulp at 2²⁴.
+        # A zero-seeded ordered sum cannot pass that bound. Only exceptionally
+        # large scales need the actual accumulator values for the range check.
+        large = (magnitude >> 7) > 254 - 24
+        if column == "scale" and large.any():
+            from merlin.contracts.dialects.virtual import tile_product
+
+            a, b = matrix_operands(matrix, inputs)
+            m, k = a.shape
+            raw = tile_product(a.tobytes(), b[:, large].tobytes(), m, int(large.sum()), k, False)
+            words = np.frombuffer(raw, "<u2").reshape(m, -1)
+            if not _finite_column(words, operand[large], column):
+                return "BF16 column scale overflow"
     return None
 
 
@@ -125,17 +146,22 @@ def virtual_regions(design, module, inputs):
     matrices = ordered_matrices(design, module, describe_transfers=True, fallback=True)
     for matrix in matrices:
         mapping = matrix["mapping"]
+        magnitudes = (x & 0x7f for x in matrix_operands(matrix, inputs))
+        if any(np.any((x >= 0x78) | ((x != 0) & (x < 8))) for x in magnitudes):
+            refusals.append({"mapping": mapping, "reason": "E4M3 operands must be finite normals or signed zero"})
+            continue
         if matrix.get("product_only"):
             refusals.append({"mapping": mapping,
                              "reason": "the full epilogue lacks a compatible vector path or staging storage"})
+        elif reason := _column_domain(matrix, inputs):
+            refusals.append({"mapping": mapping, "reason": reason})
+            products = ordered_matrices(design, module, product_only=True, describe_transfers=True)
+            steps = matrix["source_steps"]
+            matrix = next(p for p in products if p["mapping"] == mapping and p["source_steps"] == steps)
         stages = [("product", matrix["source_steps"][-1])]
         for stage in matrix.get("epilogue", "").split("_"):
             if stage:
                 stages.append((stage, matrix["activation_op" if stage == "relu" else f"{stage}_op"]))
-        reason = _input_domain(matrix, inputs)
-        if reason:
-            refusals.append({"mapping": mapping, "reason": reason})
-            continue
         segments = []
         previous = None
         for _, root in stages:
@@ -191,17 +217,9 @@ def ordered_regions(design, module, inputs, mappings):
         block = ir.entry_function(module).body.block
         root, stage = lane["root"], lane["stage"]
         column = column_stage([stage])
-        if column:
-            from merlin.verification.design_reference import bf16_column
-
-            # Finite BF16 operands can still overflow the FP32 operation or its readout.
-            a, b = ((x.astype(np.uint32) << 16).view(np.float32) for x in inputs)
-            try:
-                with np.errstate(over="raise"):
-                    bf16_column(a, b, stage)
-            except FloatingPointError:
-                found["refusals"].append({"reason": f"BF16 column {stage} overflow"})
-                continue
+        if column and not _finite_column(*inputs, stage):
+            found["refusals"].append({"reason": f"BF16 column {stage} overflow"})
+            continue
         members = _members(list(block.ops), root, None, block.args)
         for mapping in sorted(eligible):
             recipe = bf16_vector_recipes(design, mapping).get(stage)

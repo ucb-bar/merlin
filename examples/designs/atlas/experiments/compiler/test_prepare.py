@@ -180,6 +180,11 @@ def test_vector_boundaries_use_one_selected_commit_per_lane(tmp_path):
             assert not found["regions"] and "overflow" in found["refusals"][-1]["reason"]
             column.fill(0x3f80)
             assert ordered_regions(design, source, [values, column], [MAPPING])["regions"]
+            if name == "bf16_scale":
+                # The FP32 product is finite but rounds to BF16 infinity.
+                values.fill(0x3f81)
+                column.fill(0x7f7e)
+                assert not ordered_regions(design, source, [values, column], [MAPPING])["regions"]
 
 
 def test_timing_windows_keep_depth_and_shared_sources():

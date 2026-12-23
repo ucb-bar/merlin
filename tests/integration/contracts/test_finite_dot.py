@@ -572,6 +572,30 @@ def test_selected_virtual_dispatch_covers_and_replay(products, form, geometry, e
     assert not new.regions and "finite normals" in new.search["refusals"][0]["reason"]
 
 
+def test_ordered_scale_requires_a_finite_readout(products):
+    import numpy as np
+
+    from merlin.compiler.discovery.virtual import ordered_regions, virtual_regions
+
+    design, root, cases = products
+    case, = (c for c in cases if c["form"] == "ordered_scale" and c["geometry"] == "two_panels")
+    folder = root / case["directory"]
+    module = ir.parse((folder / "program.mlir").read_text())
+    with np.load(folder / "tensors.npz") as tensors:
+        a, b, scale = (np.full_like(tensors[f"arg{i}"], v) for i, v in enumerate((0x38, 0x38, 0x3f80)))
+    scale[-1] = 0x7f7f
+    for discover, args in ((virtual_regions, ()), (ordered_regions, ([case["mapping"]],))):
+        b[:, -1] = 0x38
+        report = discover(design, module, [a, b, scale], *args)
+        assert "overflow" in report["refusals"][-1]["reason"]
+        assert [r["parameters"]["stages"] for r in report["regions"]] == [["product"]]
+        b[1:, -1] = 0  # The same scale is legal on a column whose product is one.
+        report = discover(design, module, [a, b, scale], *args)
+        assert {tuple(r["parameters"]["stages"]) for r in report["regions"]} == {
+            ("product",), ("scale",), ("product", "scale"),
+        }
+
+
 @pytest.mark.parametrize(("restrict", "geometry"), [("add", "tile"), ("storage", "tile"), ("storage", "tail")])
 def test_virtual_dispatch_retains_the_product_when_the_exit_is_unavailable(products, restrict, geometry):
     import numpy as np
@@ -716,6 +740,12 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry, exit_
         assert not study["components"][0]["complete_for_candidates"]
         replay, = lower(bundle, [design], selected_plan(plan, [study]), ordered_mappings=options)
         assert result.text == replay.text == interfaces[candidate]
+        if exit_name == "bias_relu":
+            fused = next(key for key, ids in component["options"].items() if ids == component["egraph_proposal"])
+            model["terms"] = [{"components": [0], "entries": [{"options": [fused], "cycles": [2, 2]}]}]
+            original, = lower(bundle, [design], plan, ordered_mappings=options)
+            assert original.dispatch_search["cost_search"]["options"] == [fused]
+            assert original.dispatch_search["cost_search"]["upper_cycles"] == 12
 
 
 @pytest.mark.parametrize(("form", "count"), [

@@ -44,7 +44,10 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     costs = model.get("region_cycles", {})
     if not isinstance(costs, dict) or not costs.keys() <= by_id.keys():
         raise PlacementError("region_cycles must map legal alternative IDs to cycles")
-    components = comparisons(names, rows, baseline, auto.get("limit", 64), region_cycles=costs or None)
+    # Explicit terms name options from the original bounded menu. Changing its
+    # extraction order can evict a priced cover before bounded_plan scores it.
+    extraction = None if model.get("terms") else costs or None
+    components = comparisons(names, rows, baseline, auto.get("limit", 64), region_cycles=extraction)
 
     def materialize(ids):
         from dataclasses import replace
