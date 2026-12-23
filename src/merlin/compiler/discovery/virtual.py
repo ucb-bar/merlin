@@ -6,9 +6,13 @@ import numpy as np
 from xdsl.traits import is_side_effect_free
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.numerics.recipes import column_stage
+from merlin.contracts.numerics.recipes import (
+    bf16_vector_recipes,
+    column_stage,
+    ordered_matrix_recipe,
+)
 
-from .finite_dot import ordered_matrices
+from .finite_dot import bf16_vectors, ordered_matrices, ordered_tile_resources
 from .residency import product_groups
 
 
@@ -118,13 +122,12 @@ def virtual_regions(design, module, inputs):
         raise ValueError("virtual capsule storage differs from the captured FP8/BF16 signature")
     ops = list(block.ops)
     regions, refusals = [], []
-    matrices = ordered_matrices(design, module, describe_transfers=True)
-    if not matrices:
-        matrices = ordered_matrices(design, module, product_only=True, describe_transfers=True)
-        if matrices:
-            refusals.append({"reason": "the full epilogue lacks a compatible vector path or staging storage"})
+    matrices = ordered_matrices(design, module, describe_transfers=True, fallback=True)
     for matrix in matrices:
         mapping = matrix["mapping"]
+        if matrix.get("product_only"):
+            refusals.append({"mapping": mapping,
+                             "reason": "the full epilogue lacks a compatible vector path or staging storage"})
         stages = [("product", matrix["source_steps"][-1])]
         for stage in matrix.get("epilogue", "").split("_"):
             if stage:
@@ -168,15 +171,38 @@ def ordered_regions(design, module, inputs, mappings):
     regions = {}
     for row in found["regions"]:
         matrix = row.get("matrix")
-        if (not matrix or row["mapping"] not in eligible or matrix.get("operand_bindings")
-                or matrix.get("epilogue", "") not in ("", "bias", "relu", "bias_relu")):
+        if not matrix or row["mapping"] not in eligible:
             continue
         stages = row["parameters"]["stages"]
+        column = column_stage(stages)
         regions[row["mapping"], tuple(row["roots"])] = {
             "execution": "ordered", "mapping": row["mapping"], "exit": row["exit"],
             "contract_sha256": contract_digest(design, row["mapping"]),
             "requirements": row["requirements"], "roots": row["roots"], "ops": row["ops"],
             "parameters": {"stages": stages}, "input_root": row["input_root"],
-            **({"bias_argument": matrix["bias_argument"]} if "bias" in stages else {}),
+            **({"operand_bindings": matrix["operand_bindings"]} if "operand_bindings" in matrix else {}),
+            **({"column_argument": matrix[f"{column}_argument"]} if column else {}),
         }
+    # A standalone vector uses the same BF16 commit as a materialized product exit.
+    for lane in bf16_vectors(design, module):
+        if any(np.any((x & 0x7fff) >= 0x7f80) for x in inputs):
+            found["refusals"].append({"reason": "expected finite BF16 vector operands"})
+            continue
+        block = ir.entry_function(module).body.block
+        root, stage = lane["root"], lane["stage"]
+        members = _members(list(block.ops), root, None, block.args)
+        for mapping in sorted(eligible):
+            recipe = bf16_vector_recipes(design, mapping).get(stage)
+            column = column_stage([stage])
+            if (not members or not ordered_matrix_recipe(design, mapping) or not recipe
+                    or recipe["instruction"] != lane["instruction"] or "separate" not in recipe["dispatches"]
+                    or not ordered_tile_resources(design, mapping, 1, column=column is not None)):
+                continue
+            regions[mapping, (root,)] = {
+                "execution": "ordered", "mapping": mapping, "exit": stage,
+                "contract_sha256": contract_digest(design, mapping),
+                "requirements": lane["requirements"], "roots": [root], "ops": members,
+                "parameters": {"stages": [stage]}, "input_root": None, "input_argument": 0,
+                **({"column_argument": 1} if column else {}),
+            }
     return {"regions": list(regions.values()), "refusals": found["refusals"]}

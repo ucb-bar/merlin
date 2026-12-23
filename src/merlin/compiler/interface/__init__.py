@@ -36,8 +36,8 @@ Operations (only inside a dispatch body, which reads nothing from outside it):
 
 Ordered dispatches carry a verified ``contract_sha256``. The product consumes
 FP8 A[M,K] and W[N,K], rounding the accumulator to BF16 after each term.
-The commit optionally adds a BF16 column bias, then optionally applies ReLU.
-A vector-only region consumes the previous region's BF16 output directly.
+The commit applies a declared BF16 column operation and/or ReLU in source order.
+A vector-only region consumes a BF16 argument or a previous region's BF16 output directly.
 
 Dispatch attributes: ``unit`` (a design in ``merlin_iface.units``), ``mapping`` (that design's
 mapping the region was matched to), ``sites`` (the contractions' ``prov.region_id``),
@@ -116,7 +116,9 @@ def _check_ordered(op, block, inner, designs, pins):
     from merlin.compiler.discovery.finite_dot import ordered_tile_resources
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
     from merlin.contracts.numerics.recipes import (
+        COLUMN_OPERATIONS,
         bf16_vector_recipes,
+        column_stage,
         ordered_matrix_recipe,
     )
 
@@ -132,13 +134,14 @@ def _check_ordered(op, block, inner, designs, pins):
             or any(o.regions or o.successors for o in inner)):
         raise InterfaceError("ordered dispatch must yield the exact BF16 commit")
     epilogue = _strings(commit.attributes["epilogue"])
-    if (epilogue not in ([], ["bias"], ["relu"], ["bias", "relu"]) or not (product or epilogue)
+    if (any(stage != "relu" and stage not in COLUMN_OPERATIONS for stage in epilogue) or not (product or epilogue)
             or len(_strings(op.attributes["sites"])) != int(product) + len(epilogue)):
         raise InterfaceError("ordered dispatch has an invalid exit or site count")
+    column = column_stage(epilogue)
     out = op.results[0].type
     shape = _shape(out)
     if (len(shape) != 2 or min(shape) <= 0 or _element(out) != "bf16"
-            or len(block.args) != 1 + int(product) + int("bias" in epilogue)):
+            or len(block.args) != 1 + int(product) + int(column is not None)):
         raise InterfaceError("expected an ordered rank-two BF16 result and matching inputs")
     value = block.args[0]
     if product:
@@ -151,17 +154,17 @@ def _check_ordered(op, block, inner, designs, pins):
             raise InterfaceError("ordered product requires FP8 A[M,K], W[N,K] and BF16 C[M,N]")
         value = mul.results[0]
     expected = [value]
-    if "bias" in epilogue:
-        bias = block.args[-1]
-        if _element(bias.type) != "bf16" or _shape(bias.type) != (shape[1],):
-            raise InterfaceError("ordered bias must be BF16 with one value per column")
-        expected.append(bias)
+    if column:
+        operand = block.args[-1]
+        if _element(operand.type) != "bf16" or _shape(operand.type) != (shape[1],):
+            raise InterfaceError("ordered column operand must be BF16 with one value per column")
+        expected.append(operand)
     if value.type != out or list(commit.operands) != expected:
-        raise InterfaceError("ordered commit must consume the selected BF16 value and bias")
+        raise InterfaceError("ordered commit must consume the selected BF16 operands")
     unit, mapping = (op.attributes[k].data for k in ("unit", "mapping"))
     design = next((d for d in designs or () if d.name == unit), None)
     if (design is None or pins[unit].data != design.sha256 or mapping not in virtual_tile_signatures(design)
-            or not ordered_tile_resources(design, mapping, a[1] if product else 1, column="bias" in epilogue)
+            or not ordered_tile_resources(design, mapping, a[1] if product else 1, column=column is not None)
             or not ordered_matrix_recipe(design, mapping)
             or op.attributes["contract_sha256"].data != contract_digest(design, mapping)
             or (epilogue and "_".join(epilogue) not in bf16_vector_recipes(design, mapping))):

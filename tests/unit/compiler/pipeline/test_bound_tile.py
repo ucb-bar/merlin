@@ -234,8 +234,9 @@ def test_selected_partial_must_survive_until_the_last_product():
     select_reuse(module, options, [row["id"] for row in options if row["kind"] == "retain_rounded_partial"])
     stages = {s["role"]: s["instruction"] for s in design.software["mappings"][mapping]["stages"]}
 
-    def check(*roles):
-        events = [{"name": stages[role], "fields": {"weight_slot": 0, "accumulator": 1}} for role in roles]
+    def check(*roles, seed_register=6):
+        fields = {"weight_slot": 0, "accumulator": 1, "source": seed_register, "destination": 6}
+        events = [{"name": stages[role], "fields": fields} for role in roles]
         return check_chains(module, design, events)
 
     assert check("load_weights", "first_product", "next_product", "readout")["chains"] == [2]
@@ -243,3 +244,11 @@ def test_selected_partial_must_survive_until_the_last_product():
                     ("next_product",), ("first_product",)):
         with pytest.raises(ValueError):
             check("load_weights", *invalid, "readout")
+
+    select_reuse(module, options, [])
+    issued = ("load_weights", "first_product", "readout", "load_seed", "next_product", "readout")
+    assert check(*issued)["retained_partials"] == 0
+    with pytest.raises(ValueError):
+        check(*issued, seed_register=8)
+    with pytest.raises(ValueError):
+        check("load_weights", "first_product", "next_product", "readout")

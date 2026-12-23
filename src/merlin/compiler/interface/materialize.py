@@ -21,6 +21,7 @@ from xdsl.dialects.builtin import (
     DictionaryAttr,
     Float32Type,
     FloatAttr,
+    IntegerAttr,
     IntegerType,
     StringAttr,
     TensorType,
@@ -98,24 +99,42 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
     return _region(unit, region, sites, operands, output_types, kinds, block)
 
 
+def _batch_groups():
+    return ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in axes]) for axes in ((0, 1), (2,))])
+
+
 def _ordered(unit, region, sites, args, previous, output, kinds, point):
+    from xdsl.dialects import tensor
     from xdsl.dialects.linalg.ops import TransposeOp
-    from xdsl.dialects.tensor import EmptyOp
+
+    def operand(index, plane=None):
+        arg = args[index]
+        if plane is None:
+            return arg
+        # Recreate only the proven full batch slice. Preserve singleton M, K or N.
+        shape = arg.type.get_shape()[1:]
+        part = tensor.ExtractSliceOp.from_static_parameters(arg, [plane, 0, 0], [1, *shape])
+        matrix = tensor.CollapseShapeOp.create(operands=part.results,
+                    result_types=[TensorType(arg.type.element_type, shape)],
+                    properties={"reassociation": _batch_groups()})
+        Rewriter.insert_op([part, matrix], point)
+        return matrix.results[0]
 
     stages = region["parameters"]["stages"]
     product = stages[0] == "product"
     if product:
-        lhs, rhs = args[:2]
+        lhs, rhs = (operand(*binding) for binding in region.get("operand_bindings", ((0,), (1,))))
         # The capture is A[M,K] @ B[K,N]. The physical interface carries W[N,K].
         shape = tuple(reversed(rhs.type.get_shape()))
-        init = EmptyOp([], TensorType(rhs.type.element_type, shape))
+        init = tensor.EmptyOp([], TensorType(rhs.type.element_type, shape))
         weight = TransposeOp(rhs, init.results[0], DenseArrayBase.from_list(i64, [1, 0]))
         Rewriter.insert_op([init, weight], point)
         operands = [lhs, weight.results[0]]
     else:
-        operands = [previous]
-    if "bias" in stages:
-        operands.append(args[region["bias_argument"]])
+        operands = [args[region["input_argument"]] if "input_argument" in region else previous]
+    column = region.get("column_argument")
+    if column is not None:
+        operands.append(args[column])
     block = Block(arg_types=[v.type for v in operands])
     value = block.args[0]
     if product:
@@ -123,7 +142,7 @@ def _ordered(unit, region, sites, args, previous, output, kinds, point):
         block.add_op(mul)
         value = mul.results[0]
     epilogue = stages[1:] if product else stages
-    commit = _op(COMMIT, operands=[value, *([block.args[-1]] if "bias" in stages else [])],
+    commit = _op(COMMIT, operands=[value, *([block.args[-1]] if column is not None else [])],
                  result_types=[output.type], attributes={"epilogue": _strings(epilogue)})
     block.add_ops([commit, _op(YIELD, operands=commit.results)])
     return _region(unit, region, sites, operands, [output.type], kinds, block)
@@ -177,7 +196,6 @@ def ordered_program(design, mapping):
 
 def _group_products(unit, region, sites, products, outputs, kinds, point):
     from xdsl.dialects import tensor
-    from xdsl.dialects.builtin import IntegerAttr
 
     def insert(op):
         Rewriter.insert_op(op, point)
@@ -185,7 +203,7 @@ def _group_products(unit, region, sites, products, outputs, kinds, point):
 
     batch = len(products)
     batched = "batch_products" in region["parameters"]
-    groups = ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in axes]) for axes in ((0,1), (2,))])
+    groups = _batch_groups()
 
     def pack(values):
         first = values[0].type

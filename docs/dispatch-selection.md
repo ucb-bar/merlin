@@ -30,6 +30,8 @@ For a single ordered or virtual chain, [placement](../src/merlin/compiler/placem
 
 With room for two or more covers, Merlin reserves the baseline and offers the extracted path before filling the remaining slots. By default the graph minimizes logical dispatch count. `egraph_proposal` records the proposal, `selected` records the actual choice, and `complete_for_candidates` still reports truncation. Set `placement.automatic.priority` to `device_first` to try greater device coverage and then fewer dispatches first. The default is `round_robin`.
 
+For a small test, [`ordered_covers`](../src/merlin/testgen/support/virtual_dispatch.py) takes every combination of device covers across independent components. It raises if a component search is incomplete or the product exceeds the limit (64 by default). This describes the discovered dispatch sites. Host views, widening, and unsupported operations can still surround them. Each combination goes through ordinary plan replay and interface verification.
+
 An optional `{"pass": "tile.pack_rows"}` in `transforms` uses the existing [row equality](equality-saturation.md) before placement. It needs two independent, unseeded contract tiles sharing one weight. Two single-use, full-width row slices must fill one output tile. Merlin packs the matching input rows, preserves the reduction order and derives a new program key. Replay requires the plan for the transformed program.
 
 ## Replay a virtual dispatch on a generated capsule

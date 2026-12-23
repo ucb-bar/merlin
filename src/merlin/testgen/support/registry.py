@@ -72,6 +72,42 @@ def screen(operators, shape, batched, *, operand_dtype, result_dtype):
     return matches, outcomes
 
 
+def source_product(compiled, batched):
+    """Check an unquantized source boundary as in incremental-migration's float_registry at 1f0e21cce."""
+    from xdsl.dialects.linalg.ops import GenericOp
+    from xdsl.ir.affine import AffineMap
+
+    from merlin.compiler.frontend import ir
+
+    def source(value):
+        # Batched matmul may insert a shape-preserving expand of each input.
+        op = value.owner
+        if not isinstance(op, GenericOp) or len(op.inputs) != 1 or len(op.outputs) != 1:
+            return value
+        arg, = op.inputs
+        rank = len(value.type.get_shape())
+        body = op.body.block
+        if (arg.type == value.type == op.outputs[0].type
+                and [m.data for m in op.indexing_maps] == [AffineMap.identity(rank)] * 2
+                and [it.data.value for it in op.iterator_types] == ["parallel"] * rank
+                and len(body.ops) == 1 and body.last_op.name == "linalg.yield"
+                and tuple(body.last_op.operands) == (body.args[0],)):
+            return arg
+        return value
+
+    recognize = ir.fp32_batched_matmul if batched else ir.fp32_matmul
+    block = ir.entry_function(compiled.module).body.block
+    matches = [op for op in block.ops if recognize(op)]
+    if len(matches) != 1 or len(compiled.original_aten_sites) != 1:
+        return False
+    op, = matches
+    site, = compiled.original_aten_sites
+    return (tuple(map(source, op.inputs)) == tuple(block.args)
+            and tuple(block.last_op.operands) == tuple(op.results)
+            and not any(getattr(step.properties.get("fastmath"), "data", ()) for step in op.body.block.ops)
+            and site["site"] in {a.data for a in op.attributes.get("prov.original_sites", ())})
+
+
 def _ordered_counterexample(recipe):
     import numpy as np
 

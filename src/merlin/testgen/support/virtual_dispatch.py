@@ -106,20 +106,30 @@ def replay(design, text, inputs, plan=None):
     raise ValueError("capsule has no return")
 
 
-def ordered_covers(design, bundle, mappings):
-    """Replay each all-device selection through the same checked bundle lowering."""
+def ordered_covers(design, bundle, mappings, *, limit=64):
+    """Replay complete all-device covers, refusing to silently sample a large sweep."""
+    from itertools import product
+    from math import prod
+
     from merlin.compiler.pipeline import lower
 
-    plan = {"schema": "merlin.plan", "placement": {"execution": "ordered", "automatic": {}}}
+    plan = {"schema": "merlin.plan", "placement": {"execution": "ordered", "automatic": {"limit": limit}}}
     options = {design.name: mappings}
     baseline, = lower(bundle, [design], plan, ordered_mappings=options)
     search = baseline.dispatch_search
-    if len(search["components"]) != 1 or not search["components"][0]["complete_for_candidates"]:
-        raise ValueError("expected one completely enumerated ordered component")
     alternatives = {a["id"]: a for a in search["alternatives"]}
-    for ids in search["components"][0]["options"].values():
-        if any(alternatives[key]["unit"] != design.name for key in ids):
-            continue
+    components = []
+    for component in search["components"]:
+        if not component["complete_for_candidates"]:
+            raise ValueError("incomplete enumeration of ordered component")
+        components.append([ids for ids in component["options"].values()
+                           if all(alternatives[key]["unit"] == design.name for key in ids)])
+    if not components or not all(components):
+        raise ValueError("no complete ordered device cover")
+    if prod(map(len, components)) > limit:
+        raise ValueError("ordered device covers exceed the enumeration limit")
+    for selection in product(*components):
+        ids = [key for group in selection for key in group]
         pin = selected_plan(plan, [dict(search, selected=ids)])
         placed, = lower(bundle, [design], pin, ordered_mappings=options)
         if placed.placement["dispatches"] != len(ids):

@@ -178,7 +178,8 @@ def bf16_vectors(design, module):
             requirements = _column_requirements(lane)
         else:
             _require("relu" in lanes)
-            lane = lanes["relu"]
+            stage = "relu"
+            lane = lanes[stage]
             # Torch ReLU preserves -0. Arbitrary inputs require explicit +0 normalization.
             relu, zero = _point(result, shape, "bf16", "arith.addf", [(shape, "bf16")] * 2)
             _positive_zero(zero)
@@ -187,7 +188,8 @@ def bf16_vectors(design, module):
         _require(tuple(lane["tile"]) == shape)
     except _Mismatch:
         return []
-    return [{**lane, "status": "conditional", "requirements": requirements}]
+    return [{**lane, "status": "conditional", "requirements": requirements,
+             "stage": stage, "root": list(block.ops).index(result.owner)}]
 
 
 def _match(result, recipe, positions, m, n, k):
@@ -336,7 +338,7 @@ def _ordered_result(design, name, recipe, block, positions, result, m, n, k, bia
                              "retain BF16 across increasing K panels, widen only after final panel", *requirements]}
 
 
-def ordered_matrices(design, module, *, product_only=False, describe_transfers=False):
+def ordered_matrices(design, module, *, product_only=False, describe_transfers=False, fallback=False):
     """Recover each observable ordered product, including independently stacked batch planes."""
     block = ir.entry_function(module).body.block
     if not isinstance(block.last_op, func.ReturnOp):
@@ -375,8 +377,12 @@ def ordered_matrices(design, module, *, product_only=False, describe_transfers=F
             columns = [a for a in block.args if isinstance(a.type, TensorType) and a.type.get_shape() == (n,)]
             for k in depths:
                 for bias in (None, *columns):
-                    plan = _ordered_result(design, name, recipe, block, positions, result, m, n, k, bias,
-                                              product_only, describe_transfers)
+                    args = design, name, recipe, block, positions, result, m, n, k, bias
+                    plan = _ordered_result(*args, product_only, describe_transfers)
+                    if plan is None and fallback:
+                        plan = _ordered_result(*args, True, describe_transfers)
+                        if plan is not None:
+                            plan["product_only"] = True
                     if plan is not None and plan not in plans:
                         plans.append(plan)
     return plans

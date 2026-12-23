@@ -324,10 +324,13 @@ def _model(recipe, *, raw=False, stages=(), logical=False):
                     if native:
                         return value, value.relu()
                     return value.float(), value.relu().float(), value
-                if column == "scale":
-                    value = (value.float() * bias.float()).to(torch.bfloat16)
-                elif column:
+                if column:
+                    # The logical matmul is FP32 before the authored rewrite and
+                    # BF16 afterward. The FP32 column promotes either result.
                     value = value if logical else value.float()
+                if column == "scale":
+                    value = (value * bias.float()).to(torch.bfloat16)
+                elif column:
                     total = value + bias.float() if column == "bias" else value - bias.float()
                     value = (total.view(torch.int32) & -65536).view(torch.float32).to(torch.bfloat16)
                 if "relu" in stages:

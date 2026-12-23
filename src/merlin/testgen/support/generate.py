@@ -101,7 +101,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     import torch
     from m2m.api import convert
 
-    from merlin.testgen.support.registry import Witness
+    from merlin.testgen.support.registry import Witness, source_product
 
     row = {
         "overload": str(op),
@@ -115,7 +115,14 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     }
     folder = root / "tests" / f"case-{index:03d}"
     options = {}
-    if form in FLOATING_FORMS:
+    if form == "logical_fp32":
+        # Small signed integers make every product and partial exactly representable.
+        operands = _inputs(shape, batched, "raw")
+        golden = np.matmul(*operands, dtype=np.int64).astype(np.float32)
+        arrays = stored = [v.astype(np.float32) for v in operands]
+        args = tuple(torch.from_numpy(v.copy()) for v in arrays)
+        model = Witness(op, False, "raw", (None, None))
+    elif form in FLOATING_FORMS:
         from merlin.testgen.quantization.floating import (
             _model,
             floating_witness,
@@ -157,8 +164,10 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         with torch.no_grad():
             result = model(*args)
         outputs = result if isinstance(result, tuple) else (result,)
-        wanted = (golden if isinstance(golden, tuple) else (golden,)) if form in FLOATING_FORMS else _expected(
-            design, mapping, exit_name, form, arrays)
+        if form == "logical_fp32" or form in FLOATING_FORMS:
+            wanted = golden if isinstance(golden, tuple) else (golden,)
+        else:
+            wanted = _expected(design, mapping, exit_name, form, arrays)
         eager = [v.view(torch.uint16).numpy().view("bfloat16") if v.dtype == torch.bfloat16 else v.numpy()
                  for v in outputs]
         if not _exact(eager, wanted):
@@ -171,6 +180,11 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         row["sites"] = converted.original_aten_sites
         if converted.opaque_calls:
             return dict(row, status="opaque", opaque=converted.opaque_calls)
+        if form == "logical_fp32" or form.startswith("bf16_"):
+            if str(op) not in {site["overload"] for site in row["sites"]}:
+                return dict(row, status="missing_source_operation")
+            if form == "logical_fp32" and not source_product(converted, batched):
+                return dict(row, status="noncanonical_product")
         stage = "mlir_execution"
         observed = reference.evaluate(converted.module, arrays)
         if not _exact(observed, wanted):
@@ -198,7 +212,10 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     if bundle is not None:
         from merlin.testgen.quantization.floating import write_capture
 
-        write_capture(bundle, form, converted, wanted, export=exported)
+        # model2MLIR keeps BF16 in typed safetensors rather than NumPy archives.
+        outputs = tuple(torch.from_numpy(v.view(np.uint16)).view(torch.bfloat16)
+                        if v.dtype.name == "bfloat16" else v for v in wanted)
+        write_capture(bundle, form, converted, outputs, export=exported)
     torch.export.save(exported, folder / "program.pt2")
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
@@ -314,12 +331,16 @@ def _region_matches(row, form, exit_name):
     return False
 
 
+def vector_overload(lane):
+    return "aten.relu.default" if lane["operation"] == "relu" else f"aten.{lane['operation']}.Tensor"
+
+
 def _floating_obligation(root, design, rows, mapping, geometry, shape, seed, *, lane=None, epilogue=None,
                          workload=None, declared=False, unavailable=None):
     """Use the same support probe for a standalone BF16 lane or a matrix with an optional exit."""
     sources = []
     if len(shape) == 2:
-        op = "aten.relu.default" if epilogue == "relu" else f"aten.{lane['operation']}.Tensor"
+        op = vector_overload(lane)
         form, output = f"bf16_{epilogue}", "fp32.raw"
     else:
         spec = design.software["mappings"][mapping]
@@ -590,7 +611,8 @@ def _index(report):
         "",
         (
             "Each row below is one registry call on tail-shaped inputs. A matched region carries the call's "
-            "exported provenance. CPU output and interpreted MLIR must equal the independent design reference. "
+            "exported provenance. CPU output and interpreted MLIR must equal the independent reference. "
+            "FP32 sources check the original operator before any change of precision. "
             "Device execution is unverified. Open a case’s `candidates.json` and inspect the region’s "
             "`derivation` for the scalar equations, reduction bounds, and any scaled readout identity."
         ),
@@ -602,7 +624,9 @@ def _index(report):
         if row.get("source") != "registry":
             continue
         evidence = row["status"]
-        if evidence == "checked":
+        if evidence == "checked" and row["form"] == "logical_fp32":
+            evidence = "exact FP32 source"
+        elif evidence == "checked":
             evidence = (
                 "matched region"
                 if _region_matches(row, "raw", row["exit"])
@@ -659,7 +683,7 @@ def _index(report):
 def generate_support(design, out, bundles=()):
     import torch
 
-    from merlin.testgen.support.registry import binary_schemas
+    from merlin.testgen.support.registry import binary_schemas, screen
 
     out = Path(out)
     if out.exists() or out.is_symlink():
@@ -675,6 +699,16 @@ def generate_support(design, out, bundles=()):
             _mapping(root, design, name, operators, rows)
             for name in design.software["mappings"]
         ]
+        # Share the logical ATen probes across floating mappings. A checked
+        # source is independent of authorization to change precision.
+        if any(s.get("operand_dtype") == "torch.float32" for m in mappings for s in m["screens"]):
+            shape = (3, 5, 7)
+            for batched in (False, True):
+                candidates, _ = screen(operators, shape, batched, operand_dtype=torch.float32, result_dtype=torch.float32)
+                for op in candidates:
+                    row = _probe(root, design, "source", op, False, shape, batched, "logical_fp32",
+                                 "fp32.raw", len(rows))
+                    rows.append(dict(row, source="registry"))
         for epilogue, lane in bf16_vector_recipes(design).items():
             name = lane["instruction"]
             item = _floating_obligation(root, design, rows, name, "tile", lane["tile"], 0,

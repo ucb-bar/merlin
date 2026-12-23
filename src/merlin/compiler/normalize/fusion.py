@@ -129,9 +129,8 @@ def fuse_pointwise(function: Any, *, preserve_ordered: bool = False) -> int:
     block = function.body.block
     protected = exit_chains(function)
     if preserve_ordered:
-        # An unrolled FP8 reduction consists of pointwise multiplies, adds and
-        # rounded casts. Preserve its SSA edges without disabling unrelated fusion.
-        live = {value for value in block.args if ir.element_type(value.type) == "f8E4M3FN"}
+        # Preserve explicit rounding in FP8 reductions and standalone BF16 exits.
+        live = {v for v in block.args if ir.element_type(v.type) in ("f8E4M3FN", "bf16")}
         for op in block.ops:
             if any(v in live for v in op.operands):
                 live.update(op.results)

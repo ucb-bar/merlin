@@ -51,7 +51,7 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
         import ml_dtypes
 
         from merlin.verification.design_reference import (
-            bf16_bias,
+            bf16_column,
             bf16_relu,
             ordered_fp8,
         )
@@ -74,9 +74,7 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
             if ordered:
                 result = args[0]
                 for stage in epilogue:
-                    if stage not in ("bias", "relu"):
-                        raise ValueError(f"unsupported ordered exit {stage}")
-                    result = bf16_bias(result, args[1]) if stage == "bias" else bf16_relu(result)
+                    result = bf16_relu(result) if stage == "relu" else bf16_column(result, args[1], stage)
                 result = result.astype(ml_dtypes.bfloat16)
             else:
                 result = commit(args[0], epilogue, scale)

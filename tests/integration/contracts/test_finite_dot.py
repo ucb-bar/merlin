@@ -75,6 +75,21 @@ def products(tmp_path_factory):
     return design, root, report["cases"]
 
 
+def test_float_registry_replays_sources_before_precision_selection(products):
+    import torch
+
+    _, root, cases = products
+    sources = [c for c in cases if c["form"] == "logical_fp32" and c["status"] == "checked"]
+    assert {r["overload"] for r in sources} >= {
+        "aten.mm.default", "aten.bmm.default", "aten.matmul.default", "aten.linalg_matmul.default",
+    }
+    assert {r["batched"] for r in sources if r["overload"] == "aten.matmul.default"} == {False, True}
+    for row in sources:
+        assert row["eager_exact"] and row["mlir_exact"] and not row["regions"]
+        assert row["device_execution"] == "unverified"
+        assert torch.export.load(root / row["directory"] / "program.pt2").graph
+
+
 def test_ordered_application_regenerates_dispatches_from_the_design(products):
     import json
 
@@ -619,8 +634,11 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
             finite_dot_graph(design, parsed, candidate)
 
 
-@pytest.mark.parametrize("geometry", ["tile", "two_panels", "tail"])
-def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
+@pytest.mark.parametrize(("geometry", "exit_name"), [
+    ("tile", "bias_relu"), ("two_panels", "bias_relu"), ("tail", "bias_relu"),
+    ("tile", "subtract"), ("tail", "scale"),
+])
+def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry, exit_name):
     pytest.importorskip("m2m.api")
     import numpy as np
     from xdsl.dialects.builtin import StringAttr
@@ -636,7 +654,7 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
     shape = {"tile": (32, 32, 32), "two_panels": (32, 64, 32), "tail": (33, 34, 35)}[geometry]
     bundle = tmp_path / "bundle"
     row = _probe(tmp_path, design, "mxu0_matmul", "ordered-fp8", False, shape, False,
-                 "ordered_bias_relu", "fp32.raw", 0, bundle=bundle)
+                 f"ordered_{exit_name}", "fp32.raw", 0, bundle=bundle)
     assert row["status"] == "checked"
     with np.load(tmp_path / row["directory"] / "tensors.npz") as tensors:
         inputs = [tensors[f"arg{i}"] for i in range(3)]
@@ -663,17 +681,22 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
         dispatches[0].attributes["contract_sha256"] = StringAttr("0" * 64)
         with pytest.raises(InterfaceError, match="selected design"):
             verify(checked, [design])
-    assert cuts == BIAS_RELU_CUTS
+    assert cuts == (BIAS_RELU_CUTS if exit_name == "bias_relu" else {
+        (("product", exit_name),), (("product",), (exit_name,)),
+    })
     component, = search["components"]
-    assert len(component["options"]) == 13 and component["complete_for_candidates"]
+    assert component["complete_for_candidates"]
+    if exit_name == "bias_relu":
+        assert len(component["options"]) == 13
     assert len(component["egraph_proposal"]) == 1
     graph = chain_graph(component["sites"], search["alternatives"])
     assert {frozenset(path) for path in paths(graph)} == interfaces.keys()
 
     if geometry == "tile":
-        # Force a split inside a two-option budget. Only a checked trial can select it.
-        split = next(ids for ids in interfaces if len(ids) == 2)
-        costs = {r["id"]: 1 if r["id"] in split else 10 for r in search["alternatives"] if r["unit"] != "host"}
+        # Force a different cut inside a two-option budget. Only a checked trial can select it.
+        candidate = next(ids for ids in interfaces if len(ids) == len(exit_name.split("_")))
+        assert candidate != set(search["baseline"])
+        costs = {r["id"]: 1 if r["id"] in candidate else 10 for r in search["alternatives"] if r["unit"] != "host"}
         model = {"schema": "merlin.dispatch_serial_costs.v1", "region_cycles": costs, "evidence_sha256": "e" * 64}
         auto = {"cost_models": {search["program_key"]: model}, "limit": 2, "priority": "device_first"}
         plan = {"schema": "merlin.plan", "placement": {"execution": "ordered", "automatic": auto}}
@@ -684,15 +707,78 @@ def test_ordered_placement_round_trips_all_device_cuts(tmp_path, geometry):
 
             def measure(self, bundle, program, units, text, *args):
                 assert text in interfaces.values()
-                return {"cycles": 2 if text == interfaces[split] else 30}
+                return {"cycles": 2 if text == interfaces[candidate] else 30}
 
         result, = lower(bundle, [design], plan, ordered_mappings=options, dispatch_runner=Meter())
         study = result.dispatch_search
-        assert study["status"] == "confirmed_on_runner" and set(study["selected"]) == split
-        assert study["cost_search"]["upper_cycles"] == 2
+        assert study["status"] == "confirmed_on_runner" and set(study["selected"]) == candidate
+        assert study["cost_search"]["upper_cycles"] == len(candidate)
         assert not study["components"][0]["complete_for_candidates"]
         replay, = lower(bundle, [design], selected_plan(plan, [study]), ordered_mappings=options)
-        assert result.text == replay.text == interfaces[split]
+        assert result.text == replay.text == interfaces[candidate]
+
+
+@pytest.mark.parametrize(("form", "count"), [
+    ("shared_lhs", 3), ("shared_rhs", 2), ("independent", 2), ("batched", 2), ("fanout", 1),
+])
+def test_ordered_covers_keep_all_operands_and_observable_outputs(tmp_path, form, count):
+    pytest.importorskip("m2m.api")
+    import numpy as np
+
+    from merlin.testgen.support.generate import _probe
+    from merlin.testgen.support.virtual_dispatch import ordered_covers
+    from merlin.verification import reference
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    bundle = tmp_path / "bundle"
+    row = _probe(tmp_path, design, "mxu0_matmul", "ordered-fp8", False, (5, 3, 7), form == "batched",
+                 f"ordered_{form}", "fp32.raw", 0, bundle=bundle)
+    assert row["status"] == "checked"
+    (search, _, module), = ordered_covers(design, bundle, ["mxu0_matmul"])
+    assert len(search["selected"]) == len(search["components"]) == count
+    with np.load(tmp_path / row["directory"] / "tensors.npz") as tensors:
+        actual = reference.evaluate(module, [tensors[f"arg{i}"].view("float8_e4m3fn") for i in range(row["arguments"])])
+        assert len(actual) == row["outputs"]
+        for i, result in enumerate(actual):
+            assert result.tobytes() == tensors[f"out{i}"].tobytes()
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_ordered_covers_combine_independent_readouts(tmp_path, mixed):
+    torch = pytest.importorskip("torch")
+    convert = pytest.importorskip("m2m.api").convert
+    from merlin.compiler.quantization.torchao import ordered_product
+    from merlin.testgen.quantization.floating import floating_witness, write_capture
+    from merlin.testgen.support.virtual_dispatch import ordered_covers
+    from merlin.verification import reference
+
+    class Pair(torch.nn.Module):
+        def forward(self, a, b, x, y):
+            left = ordered_product(a, b.T)
+            return (left if mixed else left.relu()).float(), ordered_product(x, y.T).relu().float()
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    forms = ("ordered" if mixed else "ordered_relu", "ordered_relu")
+    samples = [floating_witness(design, "mxu0_matmul", form, (3, 4, 5), i) for i, form in enumerate(forms)]
+    args = tuple(torch.from_numpy(x).view(torch.float8_e4m3fn) for _, stored, _ in samples for x in stored)
+    exported = torch.export.export(Pair(), args)
+    expected = tuple(torch.from_numpy(y) for _, _, y in samples)
+    write_capture(tmp_path, "pair", convert(exported, args), expected, export=exported)
+    if mixed:
+        # An unavailable ReLU on one result leaves both products eligible.
+        design.software.pop("vector_bindings")
+    else:
+        with pytest.raises(ValueError, match="incomplete enumeration"):
+            list(ordered_covers(design, tmp_path, ["mxu0_matmul"], limit=2))
+    inputs = [x for arrays, _, _ in samples for x in arrays]
+    counts = []
+    for search, _, module in ordered_covers(design, tmp_path, ["mxu0_matmul"]):
+        assert len(search["components"]) == 2
+        counts.append(len(search["selected"]))
+        actual = reference.evaluate(module, inputs)
+        for value, golden in zip(actual, expected, strict=True):
+            assert value.tobytes() == golden.numpy().tobytes()
+    assert sorted(counts) == ([2] if mixed else [2, 3, 3, 4])
 
 
 def test_shared_weight_bundle_comparison_and_replay(tmp_path):
