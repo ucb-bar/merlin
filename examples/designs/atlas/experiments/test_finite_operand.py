@@ -5,8 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from merlin.compiler.discovery.certificate import check_certificate, projected_certificate
-from merlin.compiler.discovery.finite_operand import finite_operand_terms, finite_operand_witness
+from merlin.compiler.discovery.certificate import (
+    check_certificate,
+    projected_certificate,
+)
+from merlin.compiler.discovery.finite_operand import (
+    finite_operand_terms,
+    finite_operand_witness,
+)
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.contracts.numerics.proof import floating_recipe
@@ -23,7 +29,8 @@ def capture():
     module = _model(recipe)
     lhs, rhs = (torch.from_numpy(a) for a in _inputs(recipe))
     captured = convert(torch.export.export(module, (lhs, rhs)), (lhs, rhs))
-    return recipe, captured.mlir_text, lhs.flatten()[:17], module.quantize(lhs).view(torch.uint8).flatten()[:17]
+    encoded, _, _ = module(lhs, rhs)
+    return recipe, captured.mlir_text, lhs.flatten()[:17], encoded.view(torch.uint8).flatten()[:17]
 
 
 def match(recipe, text):
