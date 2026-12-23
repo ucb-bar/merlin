@@ -5,7 +5,33 @@ from xdsl.parser import Parser
 from xdsl.utils.mlir_lexer import MLIRLexer, MLIRTokenKind
 
 
-class DenseFloatParser(Parser):
+class _Names(dict):
+    def copy(self):
+        return self
+
+
+class ScopedParser(Parser):
+    """xDSL's parser without its copy of every visible name for each region.
+
+    It is for captured models of hundreds of megabytes, whose one function keeps hundreds of thousands of names visible.
+
+    xDSL puts that copy back when the region ends. Here all regions share one table, and each drops the names that it
+    defined. They are the newest ones, since xDSL refuses a second definition of a visible name.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ssa_values = _Names(self.ssa_values)
+
+    def parse_optional_region(self, arguments=None):
+        outer = len(self.ssa_values)
+        region = super().parse_optional_region(arguments)
+        while len(self.ssa_values) > outer:
+            self.ssa_values.popitem()
+        return region
+
+
+class DenseFloatParser(ScopedParser):
     """Retain typed hex bit patterns without passing them through Python floats.
 
     The parent parses and validates the complete dense grammar. Hex float leaves
