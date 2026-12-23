@@ -51,7 +51,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 `lower(isa, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value. `check(isa, program)` follows a finished program and refuses an operation that finds a wrong value.
 
-**Choosing formats.** `APPLICATION.formats` picks the formats of the matrix products: one default, and alternatives for the layers whose names match a pattern, as in `{"default": "mxfp8", "alternatives": {"mxfp4": ["*.mlp.*"]}}`. Merlin refuses a format that no operation of the design multiplies ([`format_choice.py`](../src/merlin/contracts/format_choice.py)).
+**Choosing formats.** `APPLICATION.formats` picks the formats of the matrix products: one default, and alternatives for the layers whose names match a pattern, as in `{"default": "mxfp8", "alternatives": {"mxfp4": ["*.mlp.*"]}}`. The two products inside an attention have the name of the attention itself, so `*.self_attn*` finds them and `*.self_attn.*` does not. Merlin refuses a format that no operation of the design multiplies ([`format_choice.py`](../src/merlin/contracts/format_choice.py)).
 
 ## Authoring
 

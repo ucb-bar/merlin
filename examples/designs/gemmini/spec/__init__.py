@@ -15,8 +15,8 @@ def build():
         "isa": {
             "schema": "merlin.design.isa", "target": "gemmini", "xlen": config.XLEN, "instructions": isa.ISA,
             "csrs": isa.CSRS, "operations": isa.OPERATIONS,
-            "unresolved": ["Command lifetime and state-effect equations are not yet bound in this public format. "
-                           "Encoding checks do not prove legal scheduling."],
+            "unresolved": ["Output-stationary products and loop results that stay in the scratchpad have no operation.",
+                           "Only the order that registers impose is stated. Checks do not prove legal scheduling."],
         },
         "nums": nums.numerics(),
         "sw": sw.GemminiTarget(cfg).software(configuration["parameters"]),

@@ -64,7 +64,10 @@ FORMAT_CODES = {"mxfp8": MX_FP8, "mxfp6": MX_FP6, "mxfp6_lut": MX_FP6, "mxfp4": 
 PACKING = {fmt.name: fmt.elements_per_byte for fmt in PROJECTIONS}
 
 # What a conversion from BF16 does beyond one rounding to the nearest element, ties to even.
-CONVERSION = {"mxfp4": {"note": "Elements are rounded to E3M1 first and then to E2M1. Negative zero becomes zero."}}
+CONVERSION = {
+    "mxfp4": {"note": "Elements are rounded to E3M1 first and then to E2M1. Negative zero becomes zero."},
+    "mxfp6_lut": {"note": "Elements are rounded to E3M2 first. Of equally near codebook entries the first is taken."},
+}
 
 
 def mesh_formats(pairs, results, sizes, *, registers=lambda packing: {}, loads_codebooks=False):

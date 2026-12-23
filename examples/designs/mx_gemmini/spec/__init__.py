@@ -19,8 +19,9 @@ def build(profile=None):
         "isa": {
             "schema": "merlin.design.isa", "target": "mx_gemmini", "xlen": config.XLEN, "instructions": isa.ISA,
             "csrs": isa.CSRS, "operations": isa.OPERATIONS,
-            "unresolved": ["Hardware lifecycle, command effects and optional-feature legality are not bound "
-                           "to public executable equations."],
+            "unresolved": ["Convolution loops, products that mix formats along k, alternate element formats and "
+                           "alternate scale codecs have no operation.",
+                           "Only the order that registers impose is stated. Checks do not prove legal scheduling."],
         },
         "nums": nums.numerics(),
         "sw": target.software(configuration["parameters"]),
