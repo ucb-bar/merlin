@@ -104,6 +104,8 @@ Sharing one image invalidates additive region timings. The grader checks the com
 
 As a separate compile-only limit check, repeat the MXU1 reduction with two fresh FP8 inputs per step, each step consuming the previous BF16 result by SSA, without a retention hint. This compiler emitted 131,020 bytes for 1,723 steps and refused 1,724 steps at the 131,072-byte instruction memory limit. The cutoff depends on the generated schedule. It is unsafe to treat a tile count as a general image budget.
 
+Register pressure also depends on the order within an image. A second compile-only check used independent pairs of MXU1 steps, with four fresh FP8 inputs and one BF16 output per pair. At 30 pairs both orders compiled. At 31 pairs, issuing every first step before any second step exceeded the compiler's matrix register budget. Keeping each producer next to its consumer passed the schedule and DMA checks in 6,164 bytes. Both orders have the same operations, inputs and outputs. A sum of per-region costs cannot distinguish them.
+
 ### Earlier 77-program control
 
 The remaining measurements below use an earlier compiler and panel selection.
