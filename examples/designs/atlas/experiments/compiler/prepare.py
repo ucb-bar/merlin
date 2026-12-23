@@ -218,7 +218,7 @@ def vector_boundaries(design, root, seed):
         yield form, interface, bundle, form, {"plan": selection, "graph": True}
 
 
-def _inputs(out, *, performance=False):
+def _inputs(out, *, performance=False, quantize=True):
     """Mirror design corpus identity in refactor/incremental-migration at 1f0e21cce."""
     from importlib.metadata import version
 
@@ -236,10 +236,12 @@ def _inputs(out, *, performance=False):
         "design": load_design(out / "spec").sha256,
         "frontend": hash_tree(starter / "frontend")["sha256"],
         "merlin": source("merlin"), "model2mlir": source("m2m"),
-        "packages": {name: version(name) for name in ("torch", "torchao", "numpy", "ml-dtypes", "xdsl", "safetensors")},
+        "packages": {name: version(name) for name in ("torch", "numpy", "ml-dtypes", "xdsl", "safetensors")},
         "cpu": torch.backends.cpu.get_cpu_capability().lower(), "threads": torch.get_num_threads(),
         "deterministic": torch.are_deterministic_algorithms_enabled(),
     }
+    if quantize:
+        inputs["packages"]["torchao"] = version("torchao")
     if performance:
         from performance import _references
 
@@ -293,8 +295,9 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
     private_seed = eval_seed(None)
     if private_seed < 0:
         raise ValueError("MERLIN_EVAL_SEED must be nonnegative")
-    inputs = _inputs(out, performance=performance)
-    quantizer = run_path(str(out / "starter/frontend/torchao_quantizer.py"))["quantizer"]
+    quantize = ordered or not bundles
+    inputs = _inputs(out, performance=performance, quantize=quantize)
+    quantizer = run_path(str(out / "starter/frontend/torchao_quantizer.py"))["quantizer"] if quantize else None
     pins = {}
     runner = sha256_file(penguin.locate("simulator"))
 

@@ -297,29 +297,44 @@ def _occurrences(row, products):
 def _source_products(target, args, kwargs):
     """Express a source operation's inputs in the logical matrix order of the importer."""
     import torch
+    from torch.fx.operator_schemas import normalize_function
 
     aten = torch.ops.aten
-    if target == aten.linear.default:
-        x, weight = args[:2]
-        return [(x.flatten(0, -2), weight.T)]
-    if target in (aten.mm.default, aten.bmm.default, aten.matmul.default):
-        return [args[:2]]
-    if target == aten.addmm.default:
+    if target in (aten.linear.default, aten.mm.default, aten.bmm.default, aten.matmul.default,
+                  aten.linalg_matmul.default):
+        a, b = args[:2]
+        if target == aten.linear.default:
+            b = b.T
+        if b.ndim == 2:
+            a = a.reshape(-1, a.shape[-1])
+        return [(a, b)]
+    if target in (aten.addmm.default, aten.baddbmm.default):
         return [args[1:3]]
-    if target == aten.conv2d.default:
-        from torch.fx.operator_schemas import normalize_function
-
+    if target in (aten.conv1d.default, aten.conv2d.default, aten.convolution.default):
         params = normalize_function(target, args, kwargs, normalize_to_only_use_kwargs=True).kwargs
-        x, weight = params["input"], params["weight"]
-        if params["groups"] == 1 and len(x) == 1:
+        x, weight, groups = params["input"], params["weight"], params["groups"]
+        if weight.ndim in (3, 4) and not params.get("transposed"):
             options = {k: params[k] for k in ("dilation", "padding", "stride")}
+            if x.ndim < weight.ndim:
+                x = x.unsqueeze(0)
+            if weight.ndim == 3:
+                x, weight = x.unsqueeze(-2), weight.unsqueeze(-2)
+                options = {k: (0 if k == "padding" else 1, *v) for k, v in options.items()}
+            # im2col folds the batch into N after the channels and kernel axes.
             columns = torch.nn.functional.unfold(x, weight.shape[-2:], **options)
-            return [(weight.flatten(1), columns[0])]
+            a, b = weight.flatten(1), columns.transpose(0, 1).flatten(1)
+            if groups > 1:
+                a, b = (v.unflatten(0, (groups, -1)) for v in (a, b))
+            return [(a, b)]
     if target == aten.scaled_dot_product_attention.default:
         # The exported op hides the two contractions. Use Torch's math decomposition
         # to expose the probability input separately from the MLIR host replay.
-        q, k, v = args[:3]
-        _, probabilities = aten._scaled_dot_product_attention_math.default(*args, **kwargs)
+        params = normalize_function(target, args, kwargs, normalize_to_only_use_kwargs=True).kwargs
+        q, k, v = params["query"], params["key"], params["value"]
+        mask = params["attn_mask"]
+        if mask is not None and mask.dtype == torch.bool:
+            params["attn_mask"] = torch.zeros_like(mask, dtype=q.dtype).masked_fill_(~mask, -torch.inf)
+        _, probabilities = aten._scaled_dot_product_attention_math.default(**params)
         return [(q, k.transpose(-1, -2)), (probabilities, v)]
     raise ValueError(f"unsupported PyTorch product source {target}")
 
@@ -331,10 +346,11 @@ def _sample(pair, info, site):
     m, k, n = info["shape_mkn"]
     a, b = (x.detach().numpy() for x in pair)
     if info["batched"]:
-        a, b = (x.reshape(-1, *x.shape[-2:]) for x in (a, b))
-        if len(a) != info["batch"] or len(b) != info["batch"]:
+        batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
+        if prod(batch) != info["batch"]:
             raise ValueError(f"{site}: expected {info['batch']} heads")
-        a, b = a[0], b[0]
+        # Head zero uses the first plane of both operands, including broadcast axes.
+        a, b = (x[(0,) * (x.ndim - 2)] for x in (a, b))
     if (a.shape, b.shape) != ((m, k), (k, n)) or not all(
         x.dtype == np.float32 and np.isfinite(x).all() for x in (a, b)
     ):
@@ -363,15 +379,18 @@ def _source_samples(program, phase, source, data, live):
     seen = set()
 
     def observe(node, args, kwargs):
+        nonlocal wanted
         indices = sites.get(("site", node.name))
         if not indices and str(node.target) in ("aten.linear.default", "aten.scaled_dot_product_attention.default"):
             paths = [path for path, _ in node.meta.get("nn_module_stack", {}).values() if path]
             if paths:
                 indices = sites.get(("module", max(paths, key=lambda p: p.count("."))))
-        if not indices or wanted.isdisjoint(indices):
+        if not indices:
             return
         if not seen.isdisjoint(indices):
             raise ValueError(f"{source.name}: ambiguous PyTorch product at {node.name}")
+        if wanted.isdisjoint(indices):
+            return
         seen.update(indices)
         for index, pair in zip(indices, _source_products(node.target, args, kwargs), strict=True):
             for row, choices in zip(phase, groups, strict=True):
@@ -390,8 +409,8 @@ def _source_samples(program, phase, source, data, live):
                         samples.update((i, pending[i]) for i in group)
                         choices.clear()
                         break
-                needed = {i for pool in groups for group in pool for i in group}
-                for i in pending.keys() - needed:
+                wanted = {i for pool in groups for group in pool for i in group}
+                for i in pending.keys() - wanted:
                     del pending[i]
 
     check_source(source, data, observe=observe if phase else None)

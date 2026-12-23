@@ -301,6 +301,34 @@ def test_logical_sweep_keeps_tail_obligations_on_shared_grids():
     assert {1, 2, 4, 8, 16, 31, 32, 33, 63, 64, 65} <= {c["shape_mkn"][0] for c in cases.values()}
 
 
+def test_prebound_cache_does_not_require_torchao(tmp_path, monkeypatch):
+    from importlib import metadata
+
+    import pytest
+    from prepare import ATLAS, _inputs
+
+    from merlin.contracts.io import load_design, write_design
+
+    pytest.importorskip("m2m.api")
+    write_design(load_design(ATLAS / "spec"), tmp_path / "spec")
+    (tmp_path / "starter/frontend").mkdir(parents=True)
+    for name in ("starter/global-opt/quantization/schemes.json", "facts/facts.json", "cca.json"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+    version = metadata.version
+
+    def installed(name):
+        if name == "torchao":
+            raise metadata.PackageNotFoundError(name)
+        return version(name)
+
+    monkeypatch.setattr(metadata, "version", installed)
+    assert "torchao" not in _inputs(tmp_path, quantize=False)["packages"]
+    with pytest.raises(metadata.PackageNotFoundError, match="torchao"):
+        _inputs(tmp_path)
+
+
 def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
     import os
 
@@ -466,6 +494,70 @@ def test_workload_skips_padded_first_head(tmp_path):
     args[-1][0] = 0
     with pytest.raises(ValueError, match="no live PyTorch input window"):
         _sample_products(tmp_path, Heads(), args, (4, 4, 4))
+
+
+def test_workload_samples_masked_probabilities_from_pytorch(tmp_path):
+    import numpy as np
+    import pytest
+
+    torch = pytest.importorskip("torch")
+
+    class Attention(torch.nn.Module):
+        def forward(self, x, mask):
+            return torch.nn.functional.scaled_dot_product_attention(x, x, x, mask)
+
+    args = torch.ones(1, 2, 3, 4), torch.ones(3, 3, dtype=torch.bool).tril()
+    (row,), samples = _sample_products(tmp_path, Attention(), args, (4, 4, 4))
+    probabilities, _ = samples[row["source_operations"][1]]
+    np.testing.assert_allclose(probabilities, [[1, 0, 0], [.5, .5, 0], [1/3, 1/3, 1/3]])
+
+
+def test_workload_replays_flattened_and_broadcast_matmuls_once(tmp_path, monkeypatch):
+    import numpy as np
+    import pytest
+
+    from merlin.testgen.workload import study_panel
+
+    torch = pytest.importorskip("torch")
+
+    class Products(torch.nn.Module):
+        def forward(self, a, w, b, x):
+            return torch.linalg.matmul(a, w), a @ b, torch.baddbmm(x, a, b.expand(2, -1, -1))
+
+    observed = []
+    products = study_panel._source_products
+
+    def sample(target, args, kwargs):
+        observed.append(target)
+        return products(target, args, kwargs)
+
+    monkeypatch.setattr(study_panel, "_source_products", sample)
+    a = torch.arange(24, dtype=torch.float32).reshape(2, 3, 4)
+    w = torch.ones(4, 5)
+    args = a, w, w.unsqueeze(0), torch.ones(2, 3, 5)
+    rows, samples = _sample_products(tmp_path, Products(), args, (4, 4, 4))
+    assert len(rows) == 2 and torch.ops.aten.baddbmm.default not in observed
+    for row in rows:
+        lhs, rhs = samples[row["source_operations"][0]]
+        np.testing.assert_array_equal(lhs, a[0] if row["batched"] else a.reshape(6, 4))
+        np.testing.assert_array_equal(rhs, w)
+
+
+def test_workload_replays_im2col_across_the_batch(tmp_path):
+    import numpy as np
+    import pytest
+
+    torch = pytest.importorskip("torch")
+
+    class Conv(torch.nn.Module):
+        def forward(self, x, w):
+            return torch.ops.aten.convolution.default(x, w, None, [1, 1], [0, 0], [1, 1], False, [0, 0], 1)
+
+    args = torch.arange(150, dtype=torch.float32).reshape(2, 3, 5, 5), torch.ones(4, 3, 2, 2)
+    (row,), samples = _sample_products(tmp_path, Conv(), args, (4, 4, 4))
+    weights, columns = samples[row["source_operations"][0]]
+    assert weights.shape == (4, 12) and columns.shape == (12, 32)
+    np.testing.assert_array_equal(columns[:, ::16].T, args[0][:, :, :2, :2].reshape(2, 12))
 
 
 def test_column_tail_cannot_replace_the_longest_recurring_reduction():
