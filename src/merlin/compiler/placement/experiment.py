@@ -23,13 +23,13 @@ def _trial_queue(representatives, groups, alternatives, priority):
         return len({op for row in rows for op in row["ops"]}), len(rows)
 
     queue = []
-    for rep in representatives:
-        key = rep["class"], rep["baseline"]
-        options = groups[key][0]["options"]
+    for index, rep in enumerate(representatives):
+        options = groups[index][0]["options"]
         if alternatives is not None:
-            incumbent_ops, incumbent_dispatches = device_work(options[key[1]])
+            incumbent_ops, incumbent_dispatches = device_work(options[rep["baseline"]])
         for rank, option in enumerate(rep["alternatives"]):
-            row = {"class": key[0], "baseline": key[1], "option": option, "rank_in_component": rank}
+            row = {"class": rep["class"], "baseline": rep["baseline"], "representative": index,
+                   "option": option, "rank_in_component": rank}
             if alternatives is not None:
                 ops, dispatches = device_work(options[option])
                 row.update(
@@ -51,12 +51,14 @@ def compare_choices(components, baseline, measure, budget, repeats, *, model_pro
     """measure(ids) times one whole forward. Alternate order and use fresh runs for final acceptance."""
     if type(budget) is not int or budget < 0 or type(repeats) is not int or repeats < 1:
         raise ValueError("dispatch comparison budget must be nonnegative and repeats positive")
-    groups = {}
+    # Identical sites can retain different options under a per-occurrence cost budget.
+    by_menu = {}
     for component in components:
-        key = component["class"], component["baseline"]
-        groups.setdefault(key, []).append(component)
+        key = component["class"], component["baseline"], frozenset(component["options"])
+        by_menu.setdefault(key, []).append(component)
+    groups = list(by_menu.values())
     representatives = []
-    for group in groups.values():
+    for group in groups:
         first = group[0]
         representatives.append(
             {
@@ -115,18 +117,17 @@ def compare_choices(components, baseline, measure, budget, repeats, *, model_pro
     for row in queue[:budget]:
         if row["option"] in skipped:
             continue
-        key = row["class"], row["baseline"]
+        key = row["representative"]
         option = row["option"]
         first = groups[key][0]
         trial = compare(substitute([(first, option)]))
-        report["comparisons"].append({"class": key[0], "baseline": key[1], "option": option, **trial})
+        report["comparisons"].append({**row, **trial})
         if trial.get("median_ratio", 1) < winners.get(key, (1, None))[0]:
             winners[key] = trial["median_ratio"], option
     changed = [
         (component, option)
         for key, (_, option) in winners.items()
         for component in groups[key]
-        if option in component["options"]
     ]
     if report["comparison_count"]:
         report["status"] = ("baseline_retained" if any("median_ratio" in trial for trial in report["comparisons"])

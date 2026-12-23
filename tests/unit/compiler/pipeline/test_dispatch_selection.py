@@ -279,6 +279,25 @@ def ordered_chain(n):
     return names, rows, [f"r{i}_{i + 1}" for i in range(n)]
 
 
+def test_repeated_chains_with_different_bounded_menus_get_separate_trials():
+    names, rows, baseline = ordered_chain(3)
+    first, = comparisons(names, rows, baseline, 2)
+    second_rows = [{**r, "id": "b" + r["id"]} for r in rows]
+    costs = {r["id"]: 1 if r["id"] in ("br0_2", "br2_3") else 10 for r in second_rows}
+    other = ["b" + rid for rid in baseline]
+    second, = comparisons(names, second_rows, other, 2, region_cycles=costs)
+    assert first["class"] == second["class"] and first["baseline"] == second["baseline"]
+    assert first["egraph_proposal"] == ["r0_3"]
+    assert second["egraph_proposal"] == ["br0_2", "br2_3"]
+
+    def measure(ids):
+        return {"cycles": 100 - 10 * ("r0_3" in ids) - 20 * ("br0_2" in ids)}
+
+    selected, report = compare_choices([first, second], baseline + other, measure, 2, 1)
+    assert [r["median_ratio"] for r in report["comparisons"]] == [0.9, 0.8]
+    assert set(selected) == {"r0_3", "br0_2", "br2_3"}
+
+
 def test_extract_before_the_cover_budget_includes_a_cheaper_split():
     from xdsl.dialects import equivalence
 
