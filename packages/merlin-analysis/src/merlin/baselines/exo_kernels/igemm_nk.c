@@ -85,7 +85,7 @@ void igemm_nk_dot(void *ctxt, int M, int N, int K,
         size_t vl = __riscv_vsetvl_e16m1(K - k);
         vint16m1_t a = __riscv_vle16_v_i16m1(&xr[k], vl);
         vint16m1_t w = __riscv_vle16_v_i16m1(&wr[k], vl);
-        acc = __riscv_vwmacc_vv_i32m2(acc, a, w, vl);           /* acc += (i32)a*w, vector-vector */
+        acc = __riscv_vwmacc_vv_i32m2_tu(acc, a, w, vl);           /* acc += (i32)a*w, vector-vector */
         k += vl;
       }
       vint32m1_t z = __riscv_vmv_v_x_i32m1(0, 1);

@@ -32,7 +32,7 @@ void fgemm_nk_dot_i8(int M, int N, int K, float *Y,
         vint16m1_t   w16= __riscv_vwadd_vx_i16m1(w8, 0, vl);      /* i8 -> i16 (sign-extend) */
         vint32m2_t   w32= __riscv_vwadd_vx_i32m2(w16, 0, vl);     /* i16 -> i32 */
         vfloat32m2_t wf = __riscv_vfcvt_f_x_v_f32m2(w32, vl);     /* i32 -> f32 (raw int weight) */
-        acc = __riscv_vfmacc_vv_f32m2(acc, a, wf, vl);           /* acc += X * (float)W_i8 */
+        acc = __riscv_vfmacc_vv_f32m2_tu(acc, a, wf, vl);           /* acc += X * (float)W_i8 */
         k += (int)vl;
       }
       vfloat32m1_t z = __riscv_vfmv_v_f_f32m1(0.0f, 1);
