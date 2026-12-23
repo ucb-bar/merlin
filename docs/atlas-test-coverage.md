@@ -102,6 +102,8 @@ All cuts of each chain produced byte-identical instructions on both development 
 
 Sharing one image invalidates additive region timings. The grader checks the combined ABI, instruction memory, re-encoded ISA, issued stages and DMA completion, then compares the guarded final frame on Penguin and AtlasCore. Internal values stay on device. These comparisons time every cut, keep the baseline on ties and give the e-graph no pruning credit. The control covers straight-line private chains only. Grouping bound tiles across full models is separate work.
 
+As a separate compile-only limit check, repeat the MXU1 reduction with two fresh FP8 inputs per step, each step consuming the previous BF16 result by SSA, without a retention hint. This compiler emitted 131,020 bytes for 1,723 steps and refused 1,724 steps at the 131,072-byte instruction memory limit. The cutoff depends on the generated schedule. It is unsafe to treat a tile count as a general image budget.
+
 ### Earlier 77-program control
 
 The remaining measurements below use an earlier compiler and panel selection.
