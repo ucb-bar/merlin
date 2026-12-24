@@ -361,6 +361,9 @@ def entry_binding(entry: dict, binding: CorpusBinding) -> tuple[str, CorpusBindi
     tok = entry.get("operand_dtype") or binding.operand_dtype
     regime = regime_for_dtype(tok)
     acc = {"mx": "bf16", "simt": "f32"}.get(regime, binding.accum_dtype)
+    if regime == "int" and not dtype_info(acc)[3]:
+        # The binding describes another unit's datapath: an integer operand never accumulates in a float.
+        acc = _accum_dtype({}, tok)
     eb = dataclasses.replace(
         binding,
         operand_dtype=tok,
