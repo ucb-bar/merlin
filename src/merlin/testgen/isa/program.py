@@ -240,15 +240,12 @@ class Program:
             moved.append((use(self.target, carrier, row, sizes, {k: v for k, v in given.items() if k not in sizes}), result))
         return len(order)
 
-    def commands(self):
-        return lower(self.target.design, self.uses)[0]
-
-    def write(self, path, commands=None):
-        """The C file and its data. ``commands`` replaces the ones that ``lower`` gives, to see what a wrong program does."""
+    def write(self, path):
+        """The C file and its data."""
         path = Path(path)
         blob = path.with_suffix(".bin")
         blob.write_bytes(bytes(self.data) or bytes(64))
-        lines = [self._sent(command) for command in (self.commands() if commands is None else commands)]
+        lines = [self._sent(command) for command in lower(self.target.design, self.uses)[0]]
         path.write_text(_SOURCE.format(data=blob.resolve(), size=max(self.size, 64), fill=FILL, commands="\n".join(lines)))
         return path
 
@@ -343,13 +340,13 @@ int main(void) {{
 # region 4. Running it
 
 
-def execute(program, name, out, tools, engine, commands=None, timeout=600):
+def execute(program, name, out, tools, engine, timeout=600):
     """Compile and run a program. Returns the result memory, or raises RuntimeError with the end of the log."""
     from merlin.oot.engines import Job, Outcome
 
     directory = Path(out).resolve() / name
     directory.mkdir(parents=True, exist_ok=True)
-    source, elf = program.write(directory / f"{name}.c", commands), directory / f"{name}.elf"
+    source, elf = program.write(directory / f"{name}.c"), directory / f"{name}.elf"
     if error := tools.link([source], elf):
         raise RuntimeError(f"{name} does not link: {error}")
     with engine.hold(label="isa-tests"):

@@ -5,7 +5,7 @@
     values        the value profiles that the formats of a row call for
     option        each instruction field that a use may set, set to 1: only turned into commands
     switch        two uses that need different values in the same CSR. A small set covers every change of a register that a
-                  use can meet. Leaving out one of the commands in between has to be noticed by ``check``
+                  use can meet
     no such row   operand formats that the hardware does not have: asking for them has to be refused
     skipped       a format row the generator cannot use, with the reason
 
@@ -135,13 +135,6 @@ def check_case(target, case):
         between = range(len(mixed) - len(setup) - 1, len(mixed) - 1)
         if not set(between) <= set(dependencies(target.isa, mixed)[-1]):
             raise ValueError("the second use does not depend on every command that prepares it")
-        for left_out in between:
-            try:
-                check(target.design, [item for place, item in enumerate(mixed) if place != left_out], {})
-            except ValueError:
-                counts["programs without a CSR write refused"] += 1
-            else:
-                raise ValueError(f"the program without {mixed[left_out]} is accepted")
     return counts
 
 

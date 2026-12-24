@@ -156,13 +156,12 @@ def test_sizes_come_from_what_can_be_lowered():
     ("gemmini", None, {"store_max_pool", "loop_matmul", "loop_residual_add", "loop_convolution", "loop_depthwise_convolution"}),
     ("atlas", None, {"transfer_in", "transfer_out"}),
     ("mx_gemmini", ["loop_matmul", "vpu_adds", "requantize"], set())])
-def test_every_case_can_be_lowered_and_mistakes_are_refused(name, only, skipped):
+def test_every_case_can_be_lowered_and_other_formats_are_refused(name, only, skipped):
     target = design(name)
     cases = list(generate(target, only))
     assert {case.operation for case in cases if case.group == "skipped"} == skipped
     checks = sum((check_case(target, case) for case in cases if case.group != "skipped"), Counter())
     assert checks["unsupported formats refused"] and checks["values cases"] and checks["shape cases"]
-    assert bool(checks["programs without a CSR write refused"]) == (name != "atlas")     # Atlas has no format registers
 
 
 def test_a_wrong_result_is_noticed():

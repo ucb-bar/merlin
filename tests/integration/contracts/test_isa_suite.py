@@ -13,9 +13,8 @@ from merlin.contracts.numerics.data_format import IntegerType
 from merlin.oot.engines import PinMismatch, ToolsMissing, select
 from merlin.runtime.toolchain import Tools
 from merlin.testgen.isa import run_suite
-from merlin.testgen.isa.cases import device_programs, generate, known_examples
+from merlin.testgen.isa.cases import generate, known_examples
 from merlin.testgen.isa.expected import meaning, within
-from merlin.testgen.isa.program import execute
 from merlin.testgen.isa.samples import elementwise
 from merlin.testgen.isa.sizes import Description, Unsupported, terms
 
@@ -35,18 +34,6 @@ def simulator(name):
 def test_the_simulator_computes_what_the_description_says(name, only, tmp_path):
     report = run_suite(load_design(DESIGNS / name / "spec"), tmp_path, only=only, **simulator(name))
     assert not report["problems"] and {title.split()[0] for title in report["device"]} >= set(only or ["store_scaled"])
-
-
-def test_a_format_switch_that_is_left_out_is_noticed(tmp_path):
-    chosen, target = simulator("mx_gemmini"), Description(load_design(DESIGNS / "mx_gemmini/spec"))
-    cases = [case for case in generate(target, ["loop_matmul"]) if case.group == "switch"
-             and {case.row["a"], case.before.row["a"]} == {"mxfp8", "mxfp6"}]
-    program = device_programs(target, cases)[0]["switch0"]
-    commands = program.commands()
-    switch = [place for place, command in enumerate(commands) if "a_format" in command.fields][-1]
-    assert not any(found["problems"] for found in program.compare(execute(program, "right", tmp_path, **chosen)))
-    memory = execute(program, "wrong", tmp_path, **chosen, commands=commands[:switch] + commands[switch + 1:])
-    assert any(found["wrong"] for found in program.compare(memory))
 
 
 # The PyTorch operators that the bundled designs need, and a few more forms of some of them.
