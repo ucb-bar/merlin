@@ -47,7 +47,8 @@ def tile_edge(target: str | None = None, *, operand: str | None = None) -> int:
     from merlin.targetgen.corpus_spec import _tile_dim
     from merlin.targetgen.target_experiment import load_capability_manifest
 
-    return int(_tile_dim(target, load_capability_manifest(target).contract or {}, operand=operand))
+    # Corners need some extent to bracket; with no edge stated this one is a probe size, not a target fact.
+    return _tile_dim(target, load_capability_manifest(target).contract or {}, operand=operand) or _FALLBACK_TILE
 
 
 def shape_corners(tile: int) -> list[tuple[str, tuple[int, int, int], int]]:

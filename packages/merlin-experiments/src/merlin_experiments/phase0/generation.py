@@ -505,7 +505,12 @@ def generate_target(
             "regenerate, review, and select a new sidecar before verified Phase 0 execution"
         )
     selected = (
-        {"contract": evidence.contract, "facts": evidence.loaded_facts, "taxonomy": evidence.isa_taxonomy}
+        {
+            "contract": evidence.contract,
+            "facts": evidence.loaded_facts,
+            "taxonomy": evidence.isa_taxonomy,
+            "software_spec": getattr(evidence, "software_spec", None) or {},
+        }
         if evidence is not None
         else {}
     )

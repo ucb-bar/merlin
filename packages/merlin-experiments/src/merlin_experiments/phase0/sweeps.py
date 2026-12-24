@@ -40,6 +40,17 @@ class OracleSelectionError(ValueError):
     """Required performance evidence has no consistent concrete execution route."""
 
 
+def _needs_tile_edge(sweep) -> bool:
+    """Whether any extent of ``sweep`` is stated relative to the tile edge or derived from it."""
+    if not isinstance(sweep, dict):
+        return False
+    members = [sweep.get("base"), *(sweep.get("variants") or [])]
+    extents = [m.get(key) for m in members if isinstance(m, dict) for key in _EXTENT_KEYS]
+    for tokens in (sweep.get("axes") or {}).values():
+        extents.extend(tokens if isinstance(tokens, list) else [tokens])
+    return any(isinstance(extent, (str, dict)) for extent in extents)
+
+
 def _resolve_flat_extents(entry: dict, binding) -> dict:
     """Resolve tile-relative extent tokens on an entry and its matmul commands.
 
@@ -1050,7 +1061,8 @@ def expand_sweeps(
     legacy_traits_supplied = traits is not None
 
     tile = int(getattr(binding, "tile_dim", 0) or 0)
-    if tile < 1 and source_preparation is None:
+    explicit = getattr(binding, "explicit_extents", False) and not any(_needs_tile_edge(sweep) for sweep in sweeps)
+    if tile < 1 and source_preparation is None and not explicit:
         raise ValueError("sweeps need a tile edge; the binding reports none")
 
     seen = {e.get("name") for e in entries if isinstance(e, dict)}

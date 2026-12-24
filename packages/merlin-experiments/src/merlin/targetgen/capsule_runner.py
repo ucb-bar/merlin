@@ -1100,14 +1100,15 @@ def _arc_answers_a_buffer(target: str) -> tuple[bool, str]:
     """
     from merlin.runtime.reference import reference_outputs
 
+    from .capability_probes import _FALLBACK_TILE
     from .corpus_spec import _tile_dim
     from .target_experiment import load_capability_manifest
 
     try:
         contract = load_capability_manifest(target).contract
-    except Exception:  # noqa: BLE001 — no manifest: _tile_dim falls back to the RTL facts / mesh default
+    except Exception:  # noqa: BLE001 — no manifest: _tile_dim falls back to the RTL facts
         contract = {}
-    tile = _tile_dim(target, contract)
+    tile = _tile_dim(target, contract) or _FALLBACK_TILE
     cb = {
         "abi_version": "0.1",
         "target": target,

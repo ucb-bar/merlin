@@ -677,6 +677,7 @@ def derive(
     # contract/facts selection or silent extraction from an ambient cache.
     with (
         target_registry.observed_contract(te.target, selected.contract),
+        target_registry.observed_software_spec(te.target, selected.software_spec),
         observed_facts(te.target, selected.refreshed_facts, Path(rtl_facts)),
     ):
         full = application_inventory.application_demand_inventory(captures, te.target, detailed=True, **options)
@@ -832,6 +833,7 @@ def derive(
             )
         with (
             target_registry.observed_contract(te.target, selected.contract),
+            target_registry.observed_software_spec(te.target, selected.software_spec),
             observed_facts(te.target, selected.refreshed_facts, Path(rtl_facts)),
         ):
             performance_full = application_inventory.application_demand_inventory(
@@ -876,6 +878,7 @@ def derive(
             }
         with (
             target_registry.observed_contract(te.target, selected.contract),
+            target_registry.observed_software_spec(te.target, selected.software_spec),
             observed_facts(te.target, selected.refreshed_facts, Path(rtl_facts)),
         ):
             extra_admission = derive_inventory(
@@ -906,6 +909,7 @@ def derive(
     )
     with (
         target_registry.observed_contract(te.target, selected.contract),
+        target_registry.observed_software_spec(te.target, selected.software_spec),
         observed_facts(te.target, selected.refreshed_facts, Path(rtl_facts)),
     ):
         oracle = grouping_oracle(te.target, spec.prohibited_instruction_roles, selected.software_spec)

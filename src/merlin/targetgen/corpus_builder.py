@@ -10,6 +10,11 @@ def build_entry(entry: dict, binding, *, builders: dict, semantic_block) -> tupl
     op = entry.get("op", "matmul")
     if op not in builders:
         raise ValueError(f"no corpus builder for op {op!r} (have {sorted(builders)})")
+    if binding.tile_dim is None and op != "component_program":
+        raise ValueError(
+            f"{binding.target}: {entry.get('name', op)} needs a tile edge, and neither the hardware facts nor "
+            "software_tile_edge in the software spec states one"
+        )
     cap, mlir = builders[op](entry, binding)
     if entry.get("prelude") is not None:
         cap, mlir = _with_prelude(entry, binding, builders, cap, mlir)

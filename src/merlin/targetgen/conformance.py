@@ -354,25 +354,22 @@ def host_lane_cells(captures: dict, target: str, corpus_roots=None) -> dict:
 def boundaries(target: str) -> Boundaries:
     """The target's edges, each tagged with the artifact it was read from."""
     b = Boundaries()
-    # Tile edge, and whether it is a hardware fact or the software-tiling default. `_tile_dim` resolves
-    # a declared matrix unit / capabilities.mesh / capabilities.tile / an RTL `arrays` fact, and only then
-    # falls back to a constant -- so "did it come from hardware" is decidable by asking for the fact
-    # sources directly rather than by trusting the number.
+    # Tile edge, and whether it is a hardware fact or the software spec's blocking choice.
     try:
-        from merlin.targetgen.corpus_spec import _DEFAULT_SW_TILE, _structural_mesh_rows, _tile_dim
+        from merlin.targetgen.corpus_spec import _hardware_tile_dim, _structural_mesh_rows, _tile_dim
         from merlin.targetgen.target_registry import load_contract
 
         contract = load_contract(target)
-        edge = int(_tile_dim(target, contract) or 0) or None
+        hardware_edge = _hardware_tile_dim(target, contract)
+        edge = hardware_edge if hardware_edge is not None else _tile_dim(target, contract)
         b.tile_edge = edge
         caps = contract.get("capabilities") or {}
         hw = bool((caps.get("mesh") or {}).get("rows") or (caps.get("tile") or {}).get("rows"))
         # A target may DECLINE to restate its geometry in the contract and leave it to RTL discovery --
         # one does exactly that, with `capabilities: {}` and a comment saying the mesh is a CIRCT-extracted
         # fact. Asking only the contract then reports a real hardware mesh as a software guess, and it is
-        # worst precisely when the mesh edge happens to equal the default, because the numeric fallback
-        # below cannot tell them apart either. The value already comes from the RTL fact; the PROVENANCE
-        # has to come from the same place or the two disagree about what is known.
+        # worst when the two edges happen to be equal. The value already comes from the RTL fact; the
+        # PROVENANCE has to come from the same place or the two disagree about what is known.
         rtl_rows = None
         structural_rows = None
         if not hw:
@@ -389,9 +386,7 @@ def boundaries(target: str) -> Boundaries:
                 rtl_rows = None
         from_rtl = rtl_rows is not None and edge is not None and int(rtl_rows) == int(edge)
         from_structure = structural_rows is not None and edge is not None and structural_rows == edge
-        b.tile_edge_is_hardware_fact = (
-            hw or from_rtl or from_structure or (edge is not None and edge != _DEFAULT_SW_TILE)
-        )
+        b.tile_edge_is_hardware_fact = hardware_edge is not None
         b.tile_edge_source = (
             "capability manifest (declared mesh/tile rows)"
             if hw
@@ -401,8 +396,13 @@ def boundaries(target: str) -> Boundaries:
             else "RTL facts structural_observations[].rows (source-bound grid geometry only; "
             "compute capability uncorroborated)"
             if from_structure
-            else f"software-tiling default ({_DEFAULT_SW_TILE}); this target declares no "
-            f"fixed hardware mesh, so it is NOT a hardware boundary"
+            else "declared matrix unit configuration or RTL facts tile record"
+            if hardware_edge is not None
+            else "software spec software_tile_edge; this target declares no fixed hardware mesh, so it is "
+            "NOT a hardware boundary"
+            if edge is not None
+            else "missing: this target declares no fixed hardware mesh and its software spec states no "
+            "software_tile_edge"
         )
     except Exception as e:  # noqa: BLE001
         b.tile_edge_source = f"unavailable: {type(e).__name__}"
@@ -618,9 +618,11 @@ def required_cells(
         )
     if not bnd.tile_edge_is_hardware_fact and bnd.tile_edge:
         diagnostics["notes"].append(
-            f"the alignment axis uses tile edge {bnd.tile_edge}, which is a SOFTWARE tiling default for "
+            f"the alignment axis uses tile edge {bnd.tile_edge}, which is a SOFTWARE tiling choice for "
             f"this target, not a hardware boundary"
         )
+    elif not bnd.tile_edge:
+        diagnostics["notes"].append(f"no alignment axis is derived: tile edge {bnd.tile_edge_source}")
     # THE DTYPE AXIS IS ADMITTED-ONLY, NOT OBSERVED, and that asymmetry is deliberate. The available
     # captures are single-precision (fp32), so observing dtypes would collapse the requirement onto f32
     # and drop exactly the MX/int8 paths this accelerator exists for. Requiring every admitted dtype of

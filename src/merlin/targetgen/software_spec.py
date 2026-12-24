@@ -328,6 +328,14 @@ def load_software_spec(path: str | Path, target: str | None = None) -> dict:
     return validate_software_spec(document, target=target, source=source)
 
 
+def software_tile_edge(document: dict | None) -> int | None:
+    """The blocking edge the spec states for units with no fixed array, or ``None`` when it states none."""
+    edge = (document or {}).get("software_tile_edge")
+    if edge is not None and (type(edge) is not int or edge < 1):
+        raise ValueError(f"software_tile_edge must be a positive integer, got {edge!r}")
+    return edge
+
+
 def _validate_accumulator_seed_tensor(declared) -> None:
     """A whole [M, N] i32 tensor as a contraction's accumulator seed: one unscaled full-width load."""
     if not isinstance(declared, dict) or declared.get("status") not in REVIEW_STATUSES:
@@ -390,6 +398,7 @@ def validate_software_spec(document: dict, target: str | None = None, *, source:
     if contract is not None and (not isinstance(contract, dict) or contract.get("name") != name):
         raise ValueError(f"{source}: optional capability_contract must match the selected target")
     validate_numerical_semantics(document.get("numerical_semantics"))
+    software_tile_edge(document)
     quantization = document.get("quantization_contract")
     if quantization is not None and (
         not isinstance(quantization, dict)

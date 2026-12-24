@@ -34,7 +34,29 @@ def test_fixed_array_geometry_requires_a_fact(monkeypatch):
     monkeypatch.setattr(facts, "load_facts", missing)
 
     software = {"compute_units": [{"name": "lanes", "kind": "simt", "dtypes": ["fp32"]}]}
-    assert CS._tile_dim("synthetic", software, operand="f32") == CS._DEFAULT_SW_TILE
+    assert CS._tile_dim("synthetic", software, operand="f32", software_spec={"software_tile_edge": 24}) == 24
+    assert CS._tile_dim("synthetic", software, operand="f32", software_spec={}) is None
+    with pytest.raises(ValueError, match="positive integer"):
+        CS._tile_dim("synthetic", software, operand="f32", software_spec={"software_tile_edge": 0})
+    # A fixed array never takes the software edge.
+    with pytest.raises(ValueError, match="no derived tile geometry"):
+        CS._tile_dim("synthetic", fixed, operand="int8", software_spec={"software_tile_edge": 24})
+
+
+@pytest.mark.parametrize(
+    "spec, edge, source", [({"software_tile_edge": 24}, 24, "software spec"), ({}, None, "missing")]
+)
+def test_a_software_edge_is_the_spec_s_or_recorded_as_missing(monkeypatch, spec, edge, source):
+    from merlin.targetgen import conformance, target_registry
+
+    contract = {"compute_units": [{"name": "lanes", "kind": "simt", "dtypes": ["fp32"]}]}
+    with (
+        target_registry.observed_contract("synthetic", contract),
+        target_registry.observed_software_spec("synthetic", spec),
+    ):
+        bounds = conformance.boundaries("synthetic")
+    assert (bounds.tile_edge, bounds.tile_edge_is_hardware_fact) == (edge, False)
+    assert bounds.tile_edge_source.startswith(source)
 
 
 def test_source_bound_structural_grid_supplies_geometry_only(monkeypatch):
@@ -269,3 +291,18 @@ def test_a_malformed_stage_scope_is_refused(scoped):
         CS._classes_source(
             SimpleNamespace(target="synthetic"), _scoped_encoding(stage_scoped_classes=scoped), taxonomy={}
         )
+
+
+def test_without_an_edge_only_entries_that_state_every_extent_build():
+    binding = CS.CorpusBinding("synthetic", None, "int8", "i32", True, ["L0"], "exact_int", explicit_extents=True)
+    stated = {"name": "stated", "op": "matmul", "kind": "isa", "label": "public", "M": 3, "K": 5, "N": 7}
+    stated.update(source_role="synthetic", source_reference="fixture")
+    _, routed = CS.entry_binding(stated, binding)
+    capsule, _ = CS.build(stated, routed)
+    assert [row["shape"] for row in capsule["inputs"]] == [[5, 7], [3, 5]]
+
+    relative = {**stated, "name": "relative"}
+    del relative["K"]
+    _, routed = CS.entry_binding(relative, binding)
+    with pytest.raises(ValueError, match="relative needs a tile edge"):
+        CS.build(relative, routed)

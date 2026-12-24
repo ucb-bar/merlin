@@ -365,6 +365,8 @@ def _mesh_verify(plan: dict, *, target: str, package: str | None, timeout: int, 
             # `tile_fmt` falls back to the declared format when the op's own is unreadable.
             binding = _mesh_tile_binding(target, d.tile_fmt, r.acc, numeric_policy=numeric_policy)
             D = binding.tile_dim
+            if D is None:
+                raise ValueError(f"{target}: no tile edge in the hardware facts or the software spec")
 
             # compile the matmul LAYER at its REAL extent when the router carried one (rounded up to the
             # mesh dim — the backend tiles it into DxD tiles); else a single DxD tile.
