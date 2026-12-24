@@ -133,6 +133,18 @@ def test_a_grown_call_keeps_a_changed_control() -> None:
     assert shapes["0"][1][1] == 33 and shapes["1"][1][0] == 2
 
 
+@requires_torch
+def test_every_shape_is_covered_by_a_case_whose_scalars_keep_all_operands() -> None:
+    pool = _target_pool("aten.addmm.default")
+    selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]
+    # Integer addmm truncates a scale of one half to zero.
+    kept = [case for case in selected if not {"0", "0.5"} & {case["control:alpha"], case["control:beta"]}]
+    covered = {(case["shape"], case["dtype"]) for case in kept}
+    assert {
+        (shape, dtype) for shape in ("reduction_depth_multi_pass", "aspect_wide") for dtype in ("int8", "int32")
+    } <= covered
+
+
 def _payload_leaves(case: dict) -> list[list]:
     def leaves(value):
         return [leaf for item in value for leaf in leaves(item)] if isinstance(value, list) else [value]

@@ -1306,6 +1306,11 @@ def _scalar_controls(overload: str) -> set[str]:
     return {f"control:{item.name}" for item in arguments if str(item.type) in {"number", "Optional[number]"}}
 
 
+def _scalar(name: str | None) -> float:
+    """The number a scalar control's partition name stands for; infinity when the argument is absent or none."""
+    return math.inf if name in {None, "none"} else float(name)
+
+
 def _pair_counts(left: str, right: str, scalars: frozenset[str]) -> bool:
     return not scalars & {left, right} or "dtype" in (left, right)
 
@@ -1326,12 +1331,18 @@ def _obligations(
     scalars: frozenset[str] = frozenset(),
     several_results: bool = True,
 ) -> set[str]:
-    """What a case covers. A control in ``scalars`` pairs only with dtype, and only when several results check it."""
+    """What a case covers. A control in ``scalars`` pairs only with dtype, and only when several results check it.
+
+    A scalar that is zero, or that an integer dtype can truncate to zero, may remove an operand from the result. Such a
+    case covers no pair of the other factors.
+    """
+    least = 1.0 if assignment.get("dtype", "").startswith("int") else math.ulp(0.0)
+    operands_count = all(abs(_scalar(assignment.get(scalar))) >= least for scalar in scalars)
     singles = {f"single::{overload}::{factor}={value}" for factor, value in assignment.items()}
     pairs = {
         f"pair::{overload}::{left}={assignment[left]}::{right}={assignment[right]}"
         for left, right in itertools.combinations(sorted(assignment), 2)
-        if _pair_counts(left, right, scalars) and (several_results or not scalars & {left, right})
+        if _pair_counts(left, right, scalars) and (several_results if scalars & {left, right} else operands_count)
     }
     return {f"overload::{overload}", *singles, *pairs}
 
@@ -1508,13 +1519,22 @@ def _one_overload_pool(
     if not attempt(baseline, "baseline"):
         raise RuntimeError(f"canonical case stopped executing for {overload}: {rejected[-1]['reason']}")
 
+    # Every other case varies this one. Its scalars change the result and keep all operands in it.
+    start = dict(baseline)
+    for factor in sorted(scalars & set(proposed_domains)):
+        changing = [value for value in proposed_domains[factor] if 1 < abs(_scalar(value)) < math.inf]
+        for value in sorted(changing, key=lambda value: (abs(float(value)), value)):
+            if attempt({**start, factor: value}, "single"):
+                start[factor] = value
+                break
+
     feasible_domains: dict[str, list[str]] = {}
     for factor in sorted(proposed_domains):
-        feasible = [baseline[factor]]
+        feasible = [start[factor]]
         for value in sorted(proposed_domains[factor]):
-            if value == baseline[factor] or (factor == "shape" and value in calls):
+            if value == start[factor] or (factor == "shape" and value in calls):
                 continue
-            assignment = {**baseline, factor: value}
+            assignment = {**start, factor: value}
             if attempt(assignment, "single"):
                 feasible.append(value)
         feasible_domains[factor] = sorted(set(feasible))
@@ -1526,7 +1546,7 @@ def _one_overload_pool(
         if _pair_counts(left, right, scalars)
         for left_value in feasible_domains[left]
         for right_value in feasible_domains[right]
-        if left_value != baseline[left] and right_value != baseline[right]
+        if left_value != start[left] and right_value != start[right]
     }
     witnessed_pairs: set[tuple[str, str, str, str]] = set()
 
@@ -1535,12 +1555,12 @@ def _one_overload_pool(
         for left, right in itertools.combinations(sorted(assignment), 2):
             if f"pair::{overload}::{left}={assignment[left]}::{right}={assignment[right]}" not in covered:
                 continue
-            if assignment[left] != baseline[left] and assignment[right] != baseline[right]:
+            if assignment[left] != start[left] and assignment[right] != start[right]:
                 witnessed_pairs.add(_pair_key(left, assignment[left], right, assignment[right]))
 
     # Dense rows make the selected suite small; exact SMT set cover below still proves the result
     # for the concrete eager-valid pool rather than trusting this greedy construction.
-    for assignment in _greedy_pairwise_rows(feasible_domains, baseline):
+    for assignment in _greedy_pairwise_rows(feasible_domains, start):
         pair_attempts += 1
         if len(accepted) >= profile.maximum_candidates_per_overload:
             budget_exhausted = True
@@ -1552,7 +1572,7 @@ def _one_overload_pool(
     # every still-unwitnessed pair with all other factors at baseline, preserving an exact rejection
     # reason when PyTorch refuses that bounded cell.
     for left, left_value, right, right_value in sorted(target_pairs - witnessed_pairs):
-        assignment = {**baseline, left: left_value, right: right_value}
+        assignment = {**start, left: left_value, right: right_value}
         pair_attempts += 1
         if len(accepted) >= profile.maximum_candidates_per_overload:
             budget_exhausted = True
@@ -1576,7 +1596,7 @@ def _one_overload_pool(
     packing_rows = 0
     while uncovered_pairs and len(accepted) < profile.maximum_candidates_per_overload:
         left, left_value, right, right_value = min(uncovered_pairs)
-        row = {**baseline, left: left_value, right: right_value}
+        row = {**start, left: left_value, right: right_value}
         for factor in sorted(feasible_domains):
             if factor in {left, right}:
                 continue
@@ -1587,7 +1607,7 @@ def _one_overload_pool(
                     _pair_key(factor, value, assigned_factor, assigned_value) in uncovered_pairs
                     for assigned_factor, assigned_value in row.items()
                 )
-                ranked.append((score, value == baseline[factor], value, trial))
+                ranked.append((score, value == start[factor], value, trial))
             for _score, _baseline_preference, _value, trial in sorted(ranked, reverse=True):
                 case, reason = _attempt(overload, canonical_case, trial, baseline, proposed_domains, profile)
                 if case is not None:
@@ -1639,7 +1659,7 @@ def _one_overload_pool(
         budget_exhausted = True
 
     # A workload call fixes every argument, so only the dtype varies.
-    fixed = {factor: baseline[factor] for factor in ("layout", "values")}
+    fixed = {factor: start[factor] for factor in ("layout", "values")}
     for name in calls:
         if any([attempt({**fixed, "dtype": dtype, "shape": name}, "workload") for dtype in profile.dtypes]):
             feasible_domains["shape"].append(name)
