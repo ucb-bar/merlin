@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import yaml
-from merlin_experiments.phase0.telling_stimulus import ACTS_AS_ZERO, ALL_EQUAL, not_shown, widen
+from merlin_experiments.phase0.telling_stimulus import not_shown, widen
 from merlin_experiments.phase0.writer import _write_capsule
 
 from merlin.targetgen import capsule_golden
@@ -27,13 +27,16 @@ def _written(tmp_path, **fields) -> tuple[dict, dict]:
     return capsule, {name: np.asarray(values) for name, values in load_golden(directory)["outputs"].items()}
 
 
+def _hidden(capsule: dict, *, may_clamp: bool) -> set[str]:
+    return not_shown({**capsule, "__dir__": ""}, capsule_golden.golden, may_clamp=may_clamp)
+
+
 @pytest.mark.parametrize("scale", [2.0**-4, 2.0**-7])
 def test_a_scaled_readout_clamps_some_elements_and_not_all(tmp_path, scale):
     capsule, outputs = _written(tmp_path, **_MATMUL, acc_scale=scale)
     (values,) = outputs.values()
     clamped = np.isin(values, (-128, 127))
     assert clamped.any() and not clamped.all()
-    assert "not_shown" not in capsule
 
 
 def test_a_result_that_is_the_same_everywhere_gets_a_wider_stimulus(tmp_path):
@@ -45,19 +48,20 @@ def test_a_result_that_is_the_same_everywhere_gets_a_wider_stimulus(tmp_path):
 
 def test_one_element_cannot_show_the_scale_and_the_clamp(tmp_path):
     capsule, outputs = _written(tmp_path, **{**_MATMUL, "M": 1, "K": 64, "N": 1}, acc_scale=0.25)
-    assert capsule["stimulus_range"] == [-4, 3] and set(capsule["not_shown"]) == {"clamp"}
+    assert capsule["stimulus_range"] == [-4, 3] and _hidden(capsule, may_clamp=True) == {"clamp"}
     assert not np.isin(next(iter(outputs.values())), (-128, 127)).any()
 
 
 def test_a_stimulus_that_shows_everything_is_kept(tmp_path):
     capsule, _ = _written(tmp_path, op="matmul", M=4, K=4, N=4, epilogue=[])
-    assert capsule["stimulus_range"] == [-4, 3] and "not_shown" not in capsule
+    assert capsule["stimulus_range"] == [-4, 3] and not _hidden(capsule, may_clamp=False)
 
 
-def test_what_no_stimulus_shows_is_recorded(tmp_path):
-    capsule, _ = _written(tmp_path, op="fill", shape=[4, 4], value_code=3)
+def test_a_capsule_does_not_say_what_it_cannot_show(tmp_path):
+    capsule, outputs = _written(tmp_path, op="fill", shape=[4, 4], value_code=3)
     assert capsule["stimulus_range"] == [-4, 3]
-    assert set(capsule["not_shown"].values()) == {ALL_EQUAL}
+    assert _hidden(capsule, may_clamp=False) >= set(outputs)
+    assert "not_shown" not in capsule
 
 
 def test_the_range_stops_where_a_sum_is_no_longer_exact():
@@ -82,6 +86,5 @@ def test_the_range_stops_where_a_sum_is_no_longer_exact():
 
     kept = widen(capsule, capsule_golden.golden, require_exact)
     assert tried == [[-4, 4], [-8, 8], [-16, 16], [-32, 32]]
-    assert kept["stimulus_range"] == [-4, 4]
-    assert kept["not_shown"] == {"A": ACTS_AS_ZERO, "W": ACTS_AS_ZERO, "Y": ALL_EQUAL}
-    assert not_shown(capsule, capsule_golden.golden, may_clamp=False) == kept["not_shown"]
+    assert kept == capsule
+    assert not_shown(capsule, capsule_golden.golden, may_clamp=False) == {"A", "W", "Y"}

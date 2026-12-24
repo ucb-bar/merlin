@@ -2,7 +2,8 @@
 
 A capsule proves nothing about an operand that zeros could replace, about the place of elements that are all equal, or
 about a narrow readout that never clamps or always does. The expected result shows each of these gaps, so this module
-looks for them there and draws from a wider range when that closes one. What no range shows is recorded on the capsule.
+looks for them there and draws from a wider range when that closes one. It does not say what stays open: the author of a
+compiler reads the capsule.
 """
 
 from __future__ import annotations
@@ -15,13 +16,6 @@ import numpy as np
 
 from merlin.runtime.commandbuffer import STIMULUS_RANGE_KEY, stimulus_range
 from merlin.targetgen.input_palette import SCHEMA
-
-#: The field that records, by operand or result name, what the expected results cannot show.
-NOT_SHOWN_KEY = "not_shown"
-ACTS_AS_ZERO = "zeros in its place give the same results"
-ALL_EQUAL = "all its elements are equal"
-NEVER_CLAMPS = "no element is outside the range of the narrow result"
-ALWAYS_CLAMPS = "every element is outside the range of the narrow result"
 
 Golden = Callable[[dict], Mapping[str, Any]]
 
@@ -76,20 +70,22 @@ def _elements(results: Mapping[str, Any]) -> np.ndarray:
     return np.concatenate([np.asarray(values).reshape(-1) for values in results.values()])
 
 
-def not_shown(cap: dict, golden: Golden, *, may_clamp: bool) -> dict[str, str]:
-    """What the expected results of ``cap`` cannot show, by operand or result name, and why."""
+def not_shown(cap: dict, golden: Golden, *, may_clamp: bool) -> set[str]:
+    """What the expected results of ``cap`` cannot show.
+
+    These are the operands that zeros could replace, the results whose elements are all equal, and ``clamp`` if the
+    narrow result type changes no element or every element.
+    """
     results = golden(cap)
-    found = {
-        leaf["name"]: ACTS_AS_ZERO for leaf in cap["inputs"] if _same(results, golden(with_zeros(cap, leaf["name"])))
-    }
+    found = {leaf["name"] for leaf in cap["inputs"] if _same(results, golden(with_zeros(cap, leaf["name"])))}
     for name, values in results.items():
         elements = np.asarray(values)
         if elements.size > 1 and elements.min() == elements.max():
-            found[name] = ALL_EQUAL
+            found.add(name)
     if may_clamp:
         clamped = _clamped(cap, results, golden)
         if clamped.all() or not clamped.any():
-            found["clamp"] = ALWAYS_CLAMPS if clamped.all() else NEVER_CLAMPS
+            found.add("clamp")
     return found
 
 
@@ -112,7 +108,7 @@ def _ranges(cap: dict) -> list[tuple[int, int]]:
 
 
 def widen(cap: dict, golden: Golden, require_exact: Callable[[dict], Any]) -> dict:
-    """``cap`` with the range that hides least, and with a record of what that range still hides.
+    """``cap`` with the range that hides least.
 
     A wider range spreads the results until the narrow readout clamps most of them. So the first range that hides least
     is best for a readout that can clamp, and the widest one is best for any other.
@@ -137,6 +133,4 @@ def widen(cap: dict, golden: Golden, require_exact: Callable[[dict], Any]) -> di
         found = not_shown(candidate, golden, may_clamp=may_clamp)
         if len(found) < len(least):
             best, least = candidate, found
-    if best is usable[0]:
-        best = cap
-    return {**best, NOT_SHOWN_KEY: least} if least else best
+    return cap if best is usable[0] else best
