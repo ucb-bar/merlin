@@ -27,12 +27,15 @@ def coverage(spec, forms):
                 _name, dtype, shape = case["name"].split("/")[:3]
                 shapes.setdefault(dtype, set()).add(shape)
         past = bool(shapes) and all(any("past_" in s or "_pass" in s for s in found) for found in shapes.values())
+        # A generated case that leaves its result type out has a type that no exact case has.
+        other = [case for case in spec if not result_types(case["expected"]) <= set(shapes)]
         kinds = {
             f"{'+'.join(sorted(input_types(case['program']))) or 'none'} to {'+'.join(result_types(case['expected']))}"
-            for case in forms
+            for case in forms + other
             if case["overload"] == operation
         }
-        proven[operation.removeprefix("aten.").removesuffix(".default")] = tuple(sorted(shapes)), past, tuple(kinds)
+        name = operation.removeprefix("aten.").removesuffix(".default")
+        proven[name] = tuple(sorted(shapes)), past, tuple(sorted(kinds))
     return proven
 
 

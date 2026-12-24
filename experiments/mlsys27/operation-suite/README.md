@@ -27,17 +27,21 @@ gives the detail.
 
 | Operations | Exact integers | Shape past the array | Other forms |
 |---|---|---|---|
-| `add.Tensor`, `as_strided`, `cat`, `clone`, `constant_pad_nd`, `copy`, `diagonal`, `expand`, `flip`, `full`, `full_like`, `neg`, `reflection_pad1d`, `reflection_pad2d`, `reflection_pad3d`, `relu`, `repeat`, `replication_pad2d`, `replication_pad3d`, `select.int`, `select_scatter`, `slice.Tensor`, `slice_scatter`, `split_with_sizes`, `sub.Tensor`, `unsqueeze` | int32, int8 | yes | none |
-| `_to_copy`, `add.Scalar`, `alias`, `bmm`, `convolution`, `cumsum`, `fill.Scalar`, `mm`, `mul.Scalar`, `permute`, `squeeze.dim`, `squeeze.dims`, `sub.Scalar`, `sum.dim_IntList`, `view` | int32, int8 | yes | i8 to int32 |
+| `add.Tensor`, `as_strided`, `cat`, `clone`, `constant_pad_nd`, `copy`, `diagonal`, `expand`, `flip`, `full_like`, `neg`, `reflection_pad1d`, `reflection_pad2d`, `reflection_pad3d`, `relu`, `repeat`, `replication_pad2d`, `replication_pad3d`, `select.int`, `select_scatter`, `slice.Tensor`, `slice_scatter`, `split_with_sizes`, `sub.Tensor`, `unsqueeze` | int32, int8 | yes | none |
 | `_adaptive_avg_pool2d`, `_adaptive_avg_pool2d_backward`, `_adaptive_avg_pool3d`, `adaptive_avg_pool1d`, `avg_pool1d`, `avg_pool2d`, `avg_pool2d_backward`, `avg_pool3d`, `mean`, `mean.dim`, `upsample_nearest2d.vec` | no | no | i8 to int8 |
+| `_to_copy`, `alias`, `bmm`, `convolution`, `fill.Scalar`, `mm`, `permute`, `squeeze.dim`, `squeeze.dims`, `view` | int32, int8 | yes | i8 to int32 |
+| `add.Scalar`, `mul.Scalar`, `sub.Scalar` | int32, int8 | yes | i32 to float32, i8 to float32, i8 to int32 |
 | `col2im`, `convolution_backward` | no | no | i8 to int32 |
+| `cumsum`, `sum.dim_IntList` | int32, int8 | yes | i8 to int32, i8 to int64 |
 | `addmm` | int32, int8 | yes | i32+i8 to int8 |
-| `div.Scalar` | int32, int8 | yes | f32 to float32 |
+| `div.Scalar` | int32, int8 | yes | f32 to float32, i32 to float32, i8 to float32 |
+| `full` | int32, int8 | yes | none to int64 |
 | `scalar_tensor` | int32, int8 | no | none |
 
 "Shape past the array" means a case in each dtype whose shape crosses the array size and, for a pointwise or movement
-operation, also one transfer. "Other forms" gives the input and result types of the form cases. A
-form that several operations share as one program is listed under the first of them.
+operation, also one transfer. "Other forms" gives the input and result types of the form cases, and of the generated
+cases whose result is neither int32 nor int8. A form that several operations share as one program is listed under the
+first of them.
 
 ## How the cases are derived
 
@@ -60,7 +64,7 @@ No case is edited after generation. The inputs decide the cases:
   profile records a bound the facts do not state.
 - **Workloads.** `CAPTURES/LABEL/linalg.mlir` for each label of the roster. The capture inventory refuses held-out
   models. A workload gives calls with their arguments, and scalars.
-- **PyTorch.** The operation schemas, their controls and every expected result.
+- **PyTorch.** The operation schemas, their controls, their default result types and every expected result.
 
 A case stays only if it shows something new about its operation:
 
@@ -71,6 +75,11 @@ A case stays only if it shows something new about its operation:
 - A workload call stays only if no other shape shows its regime. One dtype is enough, except for a bool operand or an
   addend that the product repeats.
 - A scalar that rounds, such as 0.1 or 3, runs in each dtype. Exact scalars, axes and flags ride on other cases.
+- One case for each operation and operand dtype leaves the result type out, so PyTorch's default applies. For an int8
+  sum the default is int64. The case exists only if the default is an integer type that the spec does not declare, and
+  if no operand values can overflow the accumulator. The generator proves the second part: it runs the call in float64
+  with every operand at the end of its range. The device can then compute the exact result, and only the finished
+  values are widened.
 - A form case stays if the generator does not reach its operation. Otherwise one form stays for each combination of
   types and input ranks, if no generated case of the operation has those types.
 
@@ -84,14 +93,20 @@ The fixed suite is public, so a compiler could fit it. For a final grading run, 
     build_bounded_core_aten_suite.py ... --draw-seed SEED --output-dir DIR
     capture_cases.py --suite DIR/fresh_draw_suite.json ... --out spec-cases.jsonl
 
-This draws three cases per operation and dtype, or five if the operation takes a number. Shapes, integer arguments and
-values are random. The scalars span negative, integer, fractional, tiny and huge values, as far as PyTorch accepts them
-and the result stays finite. The same seed gives the same cases, and each case stores its seed.
+This draws three cases per operation and dtype, or five if the operation takes a number. One more leaves the result
+type out, under the rule above. Shapes, integer arguments and values are random. The scalars span negative, integer,
+fractional, tiny and huge values, as far as PyTorch accepts them and the result stays finite. The same seed gives the
+same cases, and each case stores its seed.
 
 ## Limits
 
 - 13 operations have no integer form in PyTorch, such as the pools. They appear only in `form-cases.jsonl`, with small
   shapes, and a fresh draw does not reach them.
+- No case asks for the int64 sum of an int32 tensor. A single int32 value can fill the accumulator, so no exact result
+  is provable. The profile records this as `int32_operand_default_result` in `missing_bounds`, and the pool of each
+  operation records the refused calls with the reason.
+- `scalar_tensor` without a result type appears only in a fresh draw. Its one workload scalar is 2.5, whose default type
+  is float32, and the spec does not declare float32.
 - No pointwise or movement case exceeds an on-chip store.
 - A convolution past the operand store would need 557,100 stored numbers, so the generator refuses it. A compact tensor
   encoding would allow it.
