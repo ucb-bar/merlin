@@ -73,6 +73,13 @@ def test_a_result_in_another_shape_does_not_pass():
     assert rejection(message, dict(shape=[6])).startswith("wrong result shape: ")
 
 
+def test_the_sign_of_zero_is_part_of_a_float_result():
+    negative = dict(CASE, golden=[-0.0, 0.0])
+    tier.compare(negative, ["out"], {"out": [-0.0, 0.0]})
+    assert "1 of 2 elements differ" in rejection(tier.compare, negative, ["out"], {"out": [0.0, 0.0]})
+    tier.compare(dict(CASE, golden=[0, 0]), ["out"], {"out": [0, 0]})
+
+
 def test_nan_equals_nan_and_nothing_else():
     case = dict(CASE, golden=[float("nan")])
     tier.compare(case, ["out"], {"out": [float("nan")]})

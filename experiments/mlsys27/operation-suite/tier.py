@@ -17,6 +17,7 @@ target, its kernel names, toolchain, simulator and opcodes come from the selecte
 import contextlib
 import functools
 import json
+import math
 import multiprocessing
 import os
 import subprocess
@@ -175,6 +176,13 @@ def check_declared_results(case, cb, names):
             )
 
 
+def same(got, want):
+    """Equal values; two NaNs are equal, and a float zero must have the right sign."""
+    if got != got or want != want:
+        return got != got and want != want
+    return got == want and (not isinstance(want, float) or math.copysign(1, got) == math.copysign(1, want))
+
+
 def compare(case, names, outputs):
     several = isinstance(case["expected"], list) or case["expected"].get("kind") == "tuple"
     golden = case["golden"] if several else [case["golden"]]
@@ -184,7 +192,7 @@ def compare(case, names, outputs):
         got, want = leaves(outputs.get(name, [])), leaves(reference)
         if len(got) != len(want):
             raise Rejected(f"wrong result: {name} must have {len(want)} elements, and it has {len(got)}")
-        bad = [i for i, (a, b) in enumerate(zip(got, want, strict=True)) if a != b and not (a != a and b != b)]
+        bad = [i for i, (a, b) in enumerate(zip(got, want, strict=True)) if not same(a, b)]
         if bad:
             raise Rejected(
                 "wrong result: every output element must equal the expected result exactly. "

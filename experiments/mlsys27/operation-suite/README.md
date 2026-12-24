@@ -2,9 +2,9 @@
 
 These cases show that the accelerator can run each of the 57 device operations in some way, with exact values. They
 do not measure speed. A compiler author may run them. A case passes when the compiler lowers the program on the device
-and three checks hold: exact values in the type and shape the program returns, host work within the grader's budget, and
-a legal instruction trace. A program whose host work the grader cannot count does not pass. `tier.py` runs the suite as a
-grading tier.
+and three checks hold: exact values in the type and shape the program returns, including the sign of a zero, host work
+within the grader's budget, and a legal instruction trace. A program whose host work the grader cannot count does not
+pass, nor does one that changes an input or the memory next to a tensor. `tier.py` runs the suite as a grading tier.
 
 The trace check is generic: decoding, order, fences and addresses. It does not say which instructions a case must use,
 because another correct lowering may use others. The program must also execute at least one accelerator instruction.
