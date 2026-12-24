@@ -896,6 +896,7 @@ def _rewrite_groups_to_device(
     from merlin.xdsl_dialects.lowering import group_command as GC
 
     from .group_host_call import (
+        _add_seed,
         _device_result,
         _erase_dead,
         _host_window_gather,
@@ -1015,6 +1016,7 @@ def _rewrite_groups_to_device(
             continue  # the planner's own decision; `group_offload.census` is where it is counted
         try:
             stated = GC.program(group, weight_args=weight_args, name=name, extents=extents)
+            seed = GC.accumulator_seed(group)
         except CG.NoCapsuleForm as error:
             skipped.append((name, f"no device form: {error}"))
             continue
@@ -1212,6 +1214,9 @@ def _rewrite_groups_to_device(
         for op in relayout(produced) if relayout is not None else ():
             last.parent.insert_op_before(op, last)
             views.append(op)
+            produced = op.results[0]
+        for op in _add_seed(produced, seed) if seed is not None else ():
+            last.parent.insert_op_before(op, last)
             produced = op.results[0]
         last.results[0].replace_all_uses_with(produced)
         feeding = [_owner(value) for member in members for value in member.operands]

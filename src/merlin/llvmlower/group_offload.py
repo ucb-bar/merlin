@@ -184,6 +184,7 @@ def plan(
             continue
         try:
             stated = GC.program(group, weight_args=weight_args, name=name)
+            GC.accumulator_seed(group)  # refuses a starting value the route could not add to the call's result
         except CG.NoCapsuleForm as error:
             refused.append(Refusal(index=group.index, symbol=symbol, name=name, why=str(error)))
             continue

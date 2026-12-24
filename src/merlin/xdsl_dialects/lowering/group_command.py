@@ -609,6 +609,31 @@ def program(
     )
 
 
+def accumulator_seed(group: CG.Group):
+    """The accumulator's starting value that ``group``'s statement leaves out, or ``None`` for none.
+
+    A stated program computes the product from a zero accumulator. A caller that runs it in the
+    group's place owes the capture this value, added to the program's result: exact in i32, whose
+    addition is modular, when that result is the contraction's own. Every other starting value is
+    refused, because a readout on the device would round and clamp before the addition.
+    """
+    from .interface_lowering import accumulated_inits, init_contributes_nothing
+
+    seeds = [value for value in accumulated_inits(group.root) if not init_contributes_nothing(value)]
+    if not seeds:
+        return None
+    if KS.accumulator_init(group.root) != "int32_seed":
+        raise CG.NoCapsuleForm("the contraction's starting value is neither zero nor a recognised i32 seed")
+    result = group.root.results[0]
+    raw = not any(operand is result for member in group.members for operand in member.operands)
+    if not raw and (group.fusion or {}).get("cut") != "accumulator":
+        raise CG.NoCapsuleForm(
+            "the contraction's starting value would have to be added before the group's readout, "
+            "which the device applies to the product alone"
+        )
+    return seeds[0]
+
+
 class NoDeviceShape(ValueError):
     """A stated entry whose device output shape cannot be derived from what it declares."""
 

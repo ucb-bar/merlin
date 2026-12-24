@@ -542,6 +542,30 @@ def _device_result(
     return relayout, device_type, ""
 
 
+def _add_seed(value, seed) -> list:
+    """``[empty, add]`` giving ``value + seed`` element by element, in their one integer type."""
+    from xdsl.dialects import arith, linalg, tensor
+    from xdsl.dialects.builtin import AffineMapAttr
+    from xdsl.ir import Block, Region
+    from xdsl.ir.affine import AffineMap
+
+    kind = value.type
+    rank = len(_shape(value))
+    empty = tensor.EmptyOp((), kind)
+    block = Block(arg_types=[kind.get_element_type()] * 3)
+    total = arith.AddiOp(block.args[0], block.args[1])
+    block.add_ops([total, linalg.YieldOp(total.results[0])])
+    add = linalg.GenericOp(
+        [value, seed],
+        [empty.results[0]],
+        Region(block),
+        [AffineMapAttr(AffineMap.identity(rank))] * 3,
+        [linalg.IteratorTypeAttr(linalg.IteratorType.PARALLEL)] * rank,
+        [kind],
+    )
+    return [empty, add]
+
+
 #: Value-semantic ops that compute nothing but their result: erased once nothing reads them.
 _PURE = frozenset(
     {

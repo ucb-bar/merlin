@@ -1080,6 +1080,8 @@ def whole_program_buffer(
             stated = GC.program(
                 group, weight_args=weight_args, name=f"{model}_{tag}" if model else tag, extents=extents
             )
+            if GC.accumulator_seed(group) is not None:
+                raise CG.NoCapsuleForm("its contraction has a starting value, which no command of this buffer adds")
         except CG.NoCapsuleForm as refusal:
             raise WholeProgramError(f"group {group.index} cannot be stated as a device program: {refusal}") from refusal
         if stated.batch_shape:
