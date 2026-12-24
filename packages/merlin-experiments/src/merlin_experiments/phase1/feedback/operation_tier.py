@@ -73,7 +73,13 @@ def run(candidate, *, work_root) -> Verdict:
                 os.killpg(process.pid, signal.SIGKILL)
                 raise
     try:
-        return parse_verdict(stdout)
+        verdict = parse_verdict(stdout)
+        if verdict.passed and (process.returncode or not verdict.checks or verdict.failing()):
+            raise ValueError(
+                f"the suite claims a pass with exit {process.returncode} and "
+                f"{verdict.n_passed} of {len(verdict.checks)} checks passing"
+            )
+        return verdict
     except ValueError as exc:
         print(f"[operations] exit {process.returncode}: {stderr[-2000:]}", flush=True)
         return Verdict(False, tier=tier["name"], error=str(exc))
