@@ -78,6 +78,13 @@ def allowed_sims(context: InvocationContext) -> tuple[str, ...]:
     return ("spike",) + engines + (REQUIRED_SIM,)
 
 
+def rtl_feedback_deferred() -> bool:
+    choice = os.environ.get("MERLIN_RTL_FEEDBACK") or "inline"
+    if choice not in ("inline", "deferred"):
+        raise ValueError("MERLIN_RTL_FEEDBACK requires inline or deferred")
+    return choice == "deferred"
+
+
 def grade_selection_for(sim: str | None) -> str | None:
     """An author request naming the experiment's pinned RTL engine asks for the grade's own selection.
 
@@ -95,7 +102,11 @@ def grade_selection_for(sim: str | None) -> str | None:
     from merlin_experiments.phase1.feedback.selfcheck import SIM_TIER
 
     required = os.environ.get("MERLIN_REQUIRED_RTL_ENGINE", "").strip()
-    if not sim or not required or sim != required or SIM_TIER.get(sim) != "L3":
+    if not sim or sim == "spike":
+        return sim
+    if rtl_feedback_deferred():
+        return "spike"
+    if not required or sim != required or SIM_TIER.get(sim) != "L3":
         return sim
     return REQUIRED_SIM
 

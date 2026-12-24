@@ -27,6 +27,7 @@ from merlin_experiments.phase1 import oot_history as OH
 from merlin_experiments.phase1 import run_inputs as RI
 from merlin_experiments.phase1 import treatments as T
 from merlin_experiments.phase1.context import InvocationContext, oracle_kwargs, readback_kwargs
+from merlin_experiments.phase1.feedback import dispatch
 from merlin_experiments.phase1.feedback import lifecycle as FL
 from merlin_experiments.phase1.feedback import joint_test_scope as JTS
 
@@ -240,7 +241,7 @@ def grade(
     round grade, so the per-round trajectory readers (`gen_trajectory_v2`, `abc_status`, which glob
     ``verdict_round_*.json``) keep seeing exactly the rounds. A grade taken WHILE a turn is still running
     is not a round and is filed under its own label, so it cannot be mistaken for one."""
-    if advisory_background and JTS.focused() and not no_oracle:
+    if advisory_background and (JTS.focused() or functional_feedback()) and not no_oracle:
         import time
         # Interval grades use the same bounded native Spike path as first-grade.
         # A unique private snapshot avoids clashing with the first-grade tick.
@@ -669,6 +670,16 @@ def grade(
 # claim more than it ran: the cert tiers it withheld are NAMED in `tiers_not_run`, and `all_pass` is
 # `null` (UNKNOWN) whenever a MANDATORY tier was withheld — never `true`. A check that could not run
 # reading as SUCCESS is a recurring bug in this repo; this is not another instance of it.
+
+
+def functional_feedback() -> bool:
+    """Whether feedback during a turn stops at the functional tier.
+
+    ``MERLIN_RTL_FEEDBACK=deferred`` keeps cycle-accurate simulation out of interval grades,
+    default self-checks and automatic promotion. The grade after the turn and the final grade
+    still run every mandatory tier.
+    """
+    return dispatch.rtl_feedback_deferred()
 
 
 def _fast_loop_verdict_doc(

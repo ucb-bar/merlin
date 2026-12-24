@@ -92,6 +92,10 @@ def resolve_tiers(ws, *, context: InvocationContext, capsules_root: Path | None 
     from .joint_physical_correctness import roster
     if roster():
         return 'L2', 'L3', roster()
+    from .dispatch import rtl_feedback_deferred
+
+    if rtl_feedback_deferred():
+        return None, None, None
     try:
         from merlin.targetgen import capsule_runner as _CR
         from merlin.targetgen.contract.materialize import declared_oracle_tiers
