@@ -16,6 +16,8 @@ from typing import Any
 from merlin.targetgen.core_aten_bounded import (
     _CONTRACTION_AXES,
     _CREATION_PACKETS,
+    _LEFT_OUT,
+    _RESULT_TYPE,
     BoundedCoverageProfile,
     _argument_values,
     _captured_arguments,
@@ -29,9 +31,11 @@ from merlin.targetgen.core_aten_bounded import (
     _payload,
     _payload_tensors,
     _replace_argument,
+    _takes_result_type,
     _transform_dtype,
     _transform_shape,
     bounded_suite_digest,
+    leave_result_type_out,
 )
 from merlin.targetgen.core_aten_cases import case_document_from_arguments, decode_arguments, resolve_overload
 
@@ -53,20 +57,23 @@ SCALAR_KINDS: dict[str, Callable[[random.Random], int | float]] = {
 def fresh_cases(
     overload: str, canonical_case: Mapping[str, Any], profile: BoundedCoverageProfile, seed: int
 ) -> list[dict[str, Any]]:
-    """Three cases for each dtype eager accepts, or one for each kind of scalar if the operation takes a number."""
+    """Three cases for each dtype eager accepts, or one for each kind of scalar if the operation takes a number.
+
+    One more case leaves the result type out, where the target can hold every value of PyTorch's default type.
+    """
     canonical_case = _in_profile_dtype(overload, canonical_case, profile)
     count = len(SCALAR_KINDS) if _number_arguments(overload) else CASES_WITHOUT_SCALARS
     cases = []
     for dtype in profile.dtypes:
         if not _takes_dtype(overload, canonical_case, dtype):
             continue
-        for index in range(count):
+        for index in range(count + _takes_result_type(overload)):
             for attempt in range(_MAX_TRIES):
                 draw = random.Random(f"{seed}/{overload}/{dtype}/{index}/{attempt}")
                 # The first case starts from a workload call. The canonical call replaces one that has no such dtype.
                 calls = profile.workload_calls if index == 0 and attempt < _MAX_TRIES // 4 else ()
                 bases = [json.loads(call) for owner, _name, call in calls if owner == overload]
-                if case := _drawn_case(overload, canonical_case, profile, dtype, index, draw, bases):
+                if case := _drawn_case(overload, canonical_case, profile, dtype, index, draw, bases, index == count):
                     cases.append(case)
                     break
     return cases
@@ -109,9 +116,13 @@ def _number_arguments(overload: str) -> list[str]:
     return [argument.name for argument in schema if str(argument.type) in {"number", "Optional[number]"}]
 
 
-def _drawn_case(overload, canonical_case, profile, dtype: str, index: int, draw: random.Random, bases: Sequence):
+def _drawn_case(
+    overload, canonical_case, profile, dtype: str, index: int, draw: random.Random, bases: Sequence, default_type: bool
+):
     try:
         args, kwargs = _drawn_arguments(overload, canonical_case, profile, dtype, index, draw, bases)
+        if default_type:
+            args, kwargs = leave_result_type_out(overload, args, kwargs, profile)
         if not _legal(overload, args, kwargs):
             return None
         given = _argument_values(overload, args, kwargs)
@@ -129,6 +140,8 @@ def _drawn_case(overload, canonical_case, profile, dtype: str, index: int, draw:
     if json.dumps(documents[0], sort_keys=True) != json.dumps(documents[1], sort_keys=True):
         return None
     controls = {f"control:{name}": _json_name(given[name]) for name in _number_arguments(overload) if name in given}
+    if default_type:
+        controls[_RESULT_TYPE] = _LEFT_OUT
     assignment = {"dtype": dtype, "layout": "contiguous", "shape": f"draw_{index}", "values": "drawn", **controls}
     return {**documents[0], "case_id": _case_id(overload, assignment), "partition_assignment": assignment}
 

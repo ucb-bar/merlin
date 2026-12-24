@@ -67,3 +67,24 @@ def test_the_first_case_starts_from_a_workload_call() -> None:
 
 def test_an_operation_without_an_integer_form_draws_nothing() -> None:
     assert _draw("aten.avg_pool2d.default", 0) == []
+
+
+@pytest.mark.parametrize("overload", ["aten.sum.dim_IntList", "aten.cumsum.default", "aten.full.default"])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_a_draw_leaves_the_result_type_out_where_the_accumulator_holds_the_values(overload: str, seed: int) -> None:
+    cases = _draw(overload, seed)
+    default = [case for case in cases if case["partition_assignment"].get("control:dtype") == "none"]
+    assert default and len(cases) - len(default) == 2 * (len(SCALAR_KINDS) if "full" in overload else 3)
+    for case in default:
+        args, kwargs = decode_arguments(case["arguments"])
+        assert kwargs.get("dtype") is None and case["expected"]["dtype"] == "int64"
+        # An int32 operand can already fill the accumulator, so no draw uses one.
+        assert "full" in overload or str(args[0].dtype) == "torch.int8"
+
+
+def test_a_draw_without_integers_leaves_no_result_type_out() -> None:
+    spec = {"numerical_semantics": {"operand_dtype": "fp16", "accumulator_dtype": "f32"}}
+    for overload in ("aten.sum.dim_IntList", "aten.full.default"):
+        profile = BoundedCoverageProfile.for_target(spec, BOUNDS, [overload])
+        cases = fresh_cases(overload, case_document(core_aten_cases()[overload]), profile, 0)
+        assert cases and all("control:dtype" not in case["partition_assignment"] for case in cases)

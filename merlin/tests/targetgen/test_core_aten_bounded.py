@@ -14,6 +14,7 @@ from merlin.targetgen.core_aten_bounded import (
     _one_overload_pool,
     bounded_summary,
     contraction_regimes,
+    leave_result_type_out,
 )
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, eager_case_observation
 from merlin.targetgen.core_aten_eval import _validate_observation
@@ -145,7 +146,7 @@ def test_one_contraction_overflows_the_multiply_accumulate_result(bits: int) -> 
 
 def test_a_bound_the_target_does_not_state_is_recorded_and_not_guessed() -> None:
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(8, None), ["aten.mm.default"])
-    assert profile.missing_bounds == ("dma_max_bytes", "mac_result_bits")
+    assert profile.missing_bounds == ("dma_max_bytes", "int32_operand_default_result", "mac_result_bits")
     assert profile.target_shapes == (("past_bounds", (10, 10)),)
 
 
@@ -388,3 +389,86 @@ def test_the_public_inputs_of_another_target_give_its_own_shapes_and_dtypes() ->
     assert {(m, k) for _name, (m, k, _n) in (*profile.contraction_shapes, *profile.store_shapes)} <= shapes
     assert bounds.tile_edge == 8 and profile.contraction_shapes[0][1] == (8, 8, 16)
     assert {case["expected"]["dtype"] for case in selected} == {"float32", "float16"}
+
+
+def _without_result_type(pool: dict) -> list[dict]:
+    selected = [pool["candidates"][name] for name in pool["selected_case_ids"]]
+    return [case for case in selected if case["partition_assignment"].get("control:dtype") == "none"]
+
+
+def _default_result_refusals(pool: dict) -> dict[str, str]:
+    refused = [item for item in pool["rejected"] if item["phase"] == "default_result"]
+    return {item["assignment"]["dtype"]: item["reason"] for item in refused}
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.sum.dim_IntList", "aten.cumsum.default"])
+def test_one_narrow_sum_leaves_its_result_type_out(overload: str) -> None:
+    pool = _target_pool(overload)
+    (case,) = _without_result_type(pool)
+    args, kwargs = decode_arguments(case["arguments"])
+    assert kwargs.get("dtype") is None
+    assert (str(args[0].dtype), case["expected"]["dtype"]) == ("torch.int8", "int64")
+    assert case["partition_assignment"]["shape"] == "past_bounds"
+    # It replaces no other case.
+    assert all("control:dtype=none" in obligation for obligation in case["covered_obligations"])
+    # Two int32 operands can already overflow an int32 accumulator, so that form is refused with the reason.
+    assert "the accumulator holds less than 2^31" in _default_result_refusals(pool)["int32"]
+
+
+@requires_torch
+def test_the_canonical_shape_shows_a_default_result_type_if_a_larger_one_cannot_be_stored() -> None:
+    (case,) = _without_result_type(_target_pool("aten.sum.dim_IntList", _bounds(300)))
+    assert case["partition_assignment"]["shape"] == "rectangular"
+
+
+@requires_torch
+def test_a_default_result_type_needs_a_sum_that_cannot_overflow_the_accumulator() -> None:
+    import torch
+
+    overload = "aten.sum.dim_IntList"
+    spec = {"numerical_semantics": {"operand_dtype": "int8", "accumulator_dtype": "int16"}}
+    profile = BoundedCoverageProfile.for_target(spec, _bounds(), [overload])
+    # 255 values of -128 fit 16 bits, and 256 do not. The values of this call are ones, which would fit.
+    fits, overflows = (torch.ones((rows, 3), dtype=torch.int8) for rows in (255, 256))
+    leave_result_type_out(overload, (fits, [0]), {}, profile)
+    with pytest.raises(ValueError, match="the accumulator holds less than"):
+        leave_result_type_out(overload, (overflows, [0]), {}, profile)
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.full_like.default", "aten._to_copy.default"])
+def test_a_default_result_type_that_is_declared_repeats_no_case(overload: str) -> None:
+    pool = _target_pool(overload)
+    assert not _without_result_type(pool)
+    assert all("is a declared type" in reason for reason in _default_result_refusals(pool).values())
+
+
+@requires_torch
+def test_a_product_that_can_overflow_the_accumulator_keeps_its_result_type() -> None:
+    import torch
+
+    overload = "aten.prod.default"
+    profile = BoundedCoverageProfile.for_target(SPEC, _bounds(), [overload])
+    default = leave_result_type_out(overload, (torch.ones(4, dtype=torch.int8),), {}, profile)
+    assert default[1] == {"dtype": None}
+    with pytest.raises(ValueError, match="can reach 2\\^35.00, and the accumulator holds less than 2\\^31"):
+        leave_result_type_out(overload, (torch.ones(5, dtype=torch.int8),), {}, profile)
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.sum.dim_IntList", "aten.cumsum.default", "aten.full.default"])
+def test_another_target_gets_a_default_result_type_only_if_it_declares_integers(overload: str) -> None:
+    spec = load_software_spec(PHANTOM / "software-spec.yaml")
+    facts = json.loads((PHANTOM / "contracts/rtl_facts/facts.json").read_text())
+    contract = yaml.safe_load((PHANTOM / "contracts/target_contract.yaml").read_text())
+    bounds = bounds_for_target(spec["target"], facts=facts, contract=contract)
+    canonical = case_document(core_aten_cases()[overload])
+    # A half-precision sum stays half precision by default, and the target has no integer store.
+    pool = _one_overload_pool(overload, canonical, BoundedCoverageProfile.for_target(spec, bounds, [overload]))
+    assert not _without_result_type(pool)
+    assert _default_result_refusals(pool)
+    spec["numerical_semantics"] |= {"operand_dtype": "int16", "accumulator_dtype": "i32"}
+    profile = BoundedCoverageProfile.for_target(spec, bounds, [overload])
+    (case,) = _without_result_type(_one_overload_pool(overload, canonical, profile))
+    assert case["expected"]["dtype"] == "int64"

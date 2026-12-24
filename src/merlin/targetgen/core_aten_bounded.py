@@ -145,6 +145,9 @@ class BoundedCoverageProfile:
         shapes, contractions = _shapes_past_bounds(bounds)
         mac_overflow = _shape_past_mac_width(software_spec, bounds)
         missing = [name for name, bound in bounds.bounds().items() if not bound.derived]
+        # One operand of the accumulator's own type can already fill it, so a sum of them has no provable bound.
+        if dtypes[0].startswith("int"):
+            missing.append(f"{dtypes[0]}_operand_default_result")
         extents = [value for _name, value in (*shapes, *contractions)] or [()]
         return cls(
             name="core-aten-target-programs-v1",
@@ -335,6 +338,10 @@ _TARGET_FIELDS = {
 _PAST_MAC_WIDTH = "past_mac_width"
 _PAST_OPERAND_STORE = "past_operand_store"
 _RANGE_MINIMUM = "range_minimum"
+
+# The control of a call that leaves its result type out, and the partition name of the absent type.
+_RESULT_TYPE = "control:dtype"
+_LEFT_OUT = "none"
 
 # Software-spec element formats and their torch dtypes: those a recipe can quantize to, other spellings, and the
 # floating formats a recipe refuses. A format without a torch dtype has no eager reference.
@@ -650,13 +657,59 @@ def _transform_dtype(overload: str, args, kwargs, dtype_name: str):
         return _with_requires_grad(tensor.detach().to(dtype), requires_grad)
 
     args, kwargs = _map_arguments(overload, args, kwargs, convert)
-    schema_names = {argument.name for argument in resolve_overload(overload)._schema.arguments}
-    if "dtype" in schema_names:
+    if _takes_result_type(overload):
         args, kwargs = _replace_argument(overload, args, kwargs, "dtype", dtype)
         changed = True
     if not changed:
         raise ValueError("no dtype-bearing payload exists")
     return args, kwargs
+
+
+def _takes_result_type(overload: str) -> bool:
+    return any(argument.name == "dtype" for argument in resolve_overload(overload)._schema.arguments)
+
+
+def leave_result_type_out(overload: str, args, kwargs, profile: BoundedCoverageProfile):
+    """The call with PyTorch's default result type. Refused unless that type is new and the target can hold the values.
+
+    The default of an integer sum is wider than any accumulator. The result is still exact on the target if no operand
+    values can overflow the accumulator, because only the finished values are widened. An operation that takes a result
+    type converts its operand to it first. So the call runs once in float64, which does not wrap, with every operand
+    value at the range end of the largest magnitude: no sum or product of other values is larger.
+    """
+    import torch
+
+    def results(call_args, call_kwargs):
+        with torch.no_grad():
+            result = resolve_overload(overload)(*call_args, **call_kwargs)
+        return list(result) if isinstance(result, (list, tuple)) else [result]
+
+    def largest(tensor, argument_name):
+        if not _payload(argument_name):
+            return tensor
+        if tensor.dtype == torch.bool:
+            return torch.ones_like(tensor)
+        info = torch.iinfo(tensor.dtype)
+        return torch.full_like(tensor, max(info.min, info.max, key=abs))
+
+    default = _replace_argument(overload, args, kwargs, "dtype", None)
+    for name in sorted({_json_name(result.dtype) for result in results(*default)}):
+        if name in profile.dtypes:
+            raise ValueError(f"the default result type {name} is a declared type, which other cases show")
+        if not name.startswith("int"):
+            raise ValueError(f"the target declares no {name}, the default result type")
+    integers = [getattr(torch, name) for name in profile.dtypes if name.startswith("int")]
+    if not integers:
+        raise ValueError("the target declares no integer type, and the default result type is an integer")
+    capacity = max(torch.iinfo(dtype).max for dtype in integers)
+    extreme_args, extreme_kwargs = _map_arguments(overload, args, kwargs, largest)
+    extreme = results(*_replace_argument(overload, extreme_args, extreme_kwargs, "dtype", torch.float64))
+    bound = max((float(result.abs().max()) for result in extreme if result.numel()), default=0.0)
+    if not bound <= capacity:
+        # In powers of two, because the ledger masks long decimal numbers.
+        reach, holds = (f"2^{math.log2(value):.2f}" for value in (bound, capacity))
+        raise ValueError(f"the result can reach {reach}, and the accumulator holds less than {holds}")
+    return default
 
 
 def _fill_for_shape(tensor, shape: tuple[int, ...]):
@@ -1229,7 +1282,7 @@ def _apply_assignment(
 
 def _set_controls(overload: str, args, kwargs, assignment, baseline, domains):
     for factor in sorted(name for name in assignment if name.startswith("control:")):
-        if assignment[factor] == baseline[factor]:
+        if assignment[factor] == baseline.get(factor):
             continue
         name = factor.split(":", 1)[1]
         args, kwargs = _replace_argument(overload, args, kwargs, name, domains[factor][assignment[factor]])
@@ -1422,7 +1475,7 @@ def _validate_assignment_witness(
     if values != baseline["values"] and not _value_partition_is_witnessed(tensors, values):
         raise ValueError(f"value partition {values!r} is not present in the concrete arguments")
     for factor, expected in assignment.items():
-        if not factor.startswith("control:") or expected == baseline[factor]:
+        if not factor.startswith("control:") or expected == baseline.get(factor):
             continue
         name = factor.split(":", 1)[1]
         if _json_name(concrete[name]) != expected:
@@ -1486,9 +1539,14 @@ def _obligations(
 ) -> set[str]:
     """What a case covers. A control in ``scalars`` counts only when several results check it.
 
+    A case without a result type covers only that, because its program differs from those with a declared type.
+
     A scalar that is zero, or that an integer dtype can truncate to zero, may remove an operand or another scalar from
     the result. Such a case covers that scalar itself, but no other scalar and no pair of the other factors.
     """
+    if _RESULT_TYPE in assignment:
+        left_out = f"{_RESULT_TYPE}={assignment[_RESULT_TYPE]}"
+        return {f"single::{overload}::{left_out}", f"pair::{overload}::{left_out}::dtype={assignment['dtype']}"}
     checked = scalars or frozenset()
     least = 1.0 if assignment.get("dtype", "").startswith("int") else math.ulp(0.0)
     vanishing = {scalar for scalar in checked if abs(_scalar(assignment.get(scalar))) < least}
@@ -1602,6 +1660,8 @@ def _attempt(
             raise ValueError("NaN output does not provide a replay-stable value-based mutation witness for atan2.out")
         args, kwargs = _apply_assignment(overload, canonical_case, assignment, baseline, domains)
         _validate_assignment_witness(overload, args, kwargs, assignment, baseline, domains["shape"])
+        if _RESULT_TYPE in assignment:
+            leave_result_type_out(overload, args, kwargs, profile)
         first = case_document_from_arguments(
             overload,
             args,
@@ -1836,6 +1896,22 @@ def _one_overload_pool(
                 if _is_call(shape) and not operand_forms(overload, shape):
                     break
         feasible_domains["shape"] = sorted(set(feasible_domains["shape"]))
+
+    # One case for each dtype leaves the result type out, at the largest shape that allows it. A whole scalar is an
+    # integer here, because PyTorch takes the default type of a creation operation from its scalar.
+    if profile.target and _takes_result_type(overload):
+        proposed_domains[_RESULT_TYPE] = {_LEFT_OUT: None}
+        choices = [start]
+        for factor in sorted(scalars & set(proposed_domains)):
+            numbers = {name: value for name, value in proposed_domains[factor].items() if isinstance(value, float)}
+            whole = {name: int(value) for name, value in numbers.items() if value.is_integer()}
+            proposed_domains[factor] = proposed_domains[factor] | whole
+            choices += [{**start, factor: name} for name in feasible_domains[factor] if name in whole]
+        past = [name for name, _extents in profile.target_shapes if name in feasible_domains["shape"]]
+        for dtype in reversed(profile.dtypes):
+            for shape, choice in itertools.product((*past, start["shape"]), choices):
+                if attempt({**choice, "dtype": dtype, "shape": shape, _RESULT_TYPE: _LEFT_OUT}, "default_result"):
+                    break
 
     raw_candidate_count = len(accepted)
     accepted, eqsat = quotient_observational_equivalents(accepted)
