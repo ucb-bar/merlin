@@ -97,9 +97,30 @@ def test_contractions_overflow_each_store_the_facts_size() -> None:
     assert m * n > 80 >= m * (n - 1)
 
 
+@requires_torch
+@pytest.mark.parametrize("bits", [20, 18])
+def test_one_contraction_overflows_the_multiply_accumulate_result(bits: int) -> None:
+    arithmetic = {
+        "signed_operand_bits": 8,
+        "mac_result_bits": bits,
+        "mac_result_overflow": f"wrap_to_{bits}_bits",
+        "full_operation_overflow_policy": "bounded_exact_requires_each_partial_sum",
+    }
+    spec = {"numerical_semantics": {**SPEC["numerical_semantics"], "internal_arithmetic": arithmetic}}
+    profile = BoundedCoverageProfile.for_target(spec, _bounds(), ["aten.mm.default"])
+    pool = _one_overload_pool("aten.mm.default", case_document(core_aten_cases()["aten.mm.default"]), profile)
+    constant = [case for case in pool["candidates"].values() if case["partition_assignment"]["values"] != "varied"]
+    assert {case["partition_assignment"]["dtype"] for case in constant} == {"int8", "int32"}
+    for case in constant:
+        assert {value for values in _payload_leaves(case) for value in values} == {-128}
+        (left, _right), _kwargs = decode_arguments(case["arguments"])
+        depth = left.shape[1]
+        assert depth * 128 * 128 >= 1 << (bits - 1) > (depth - 1) * 128 * 128
+
+
 def test_a_bound_the_target_does_not_state_is_recorded_and_not_guessed() -> None:
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(8, None), ["aten.mm.default"])
-    assert profile.missing_bounds == ("dma_max_bytes",)
+    assert profile.missing_bounds == ("dma_max_bytes", "mac_result_bits")
     assert "past_transfer" not in profile.shape_partitions
 
 

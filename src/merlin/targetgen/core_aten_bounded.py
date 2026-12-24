@@ -30,6 +30,7 @@ from merlin.targetgen.core_aten_cases import (
 from merlin.targetgen.core_aten_cover import exact_minimum_cover, overload_digest
 from merlin.targetgen.core_aten_eqsat import quotient_observational_equivalents
 from merlin.targetgen.op_form_regimes import FormBounds, regimes_for_family, smallest_shape_for
+from merlin.targetgen.operation_numerics import integer_split_k_limit
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,8 @@ class BoundedCoverageProfile:
     target_shapes: tuple[tuple[str, tuple[int, ...]], ...] = ()
     contraction_shapes: tuple[tuple[str, tuple[int, int, int]], ...] = ()
     missing_bounds: tuple[str, ...] = ()
+    # A contraction (m, k, n) too deep for one multiply-accumulate result, and the operand value that overflows it.
+    mac_overflow: tuple[int, ...] = ()
     # Calls of captured workloads, each its overload, partition name and arguments as JSON, and their scalar values.
     workload_calls: tuple[tuple[str, str, str], ...] = ()
     workload_scalars: tuple[tuple[str, str, tuple[float, ...]], ...] = ()
@@ -135,6 +138,8 @@ class BoundedCoverageProfile:
         # The accumulator dtype comes first because eager converts it to the operand dtype and not the reverse.
         dtypes = tuple(dict.fromkeys(_TORCH_DTYPES[semantics[name]] for name in ("accumulator_dtype", "operand_dtype")))
         shapes, contractions = _shapes_past_bounds(bounds)
+        mac_overflow = _shape_past_mac_width(software_spec, bounds)
+        missing = [name for name, bound in bounds.bounds().items() if not bound.derived]
         extents = [*_SHAPE_VALUES.values(), *(value for _name, value in (*shapes, *contractions))]
         return cls(
             name="core-aten-target-programs-v1",
@@ -150,7 +155,8 @@ class BoundedCoverageProfile:
             overloads=tuple(sorted(overloads)),
             target_shapes=shapes,
             contraction_shapes=contractions,
-            missing_bounds=tuple(name for name, bound in bounds.bounds().items() if not bound.derived),
+            missing_bounds=(*missing, *(() if mac_overflow else ("mac_result_bits",))),
+            mac_overflow=mac_overflow,
             workload_calls=workload_calls,
             workload_scalars=workload_scalars,
         )
@@ -168,7 +174,7 @@ class BoundedCoverageProfile:
         ):
             if name in values:
                 values[name] = tuple(values[name])
-        for name in ("overloads", "missing_bounds"):
+        for name in ("overloads", "missing_bounds", "mac_overflow"):
             values[name] = tuple(values.get(name, ()))
         for name in ("target_shapes", "contraction_shapes"):
             values[name] = tuple((label, tuple(extents)) for label, extents in values.get(name, ()))
@@ -184,9 +190,12 @@ class BoundedCoverageProfile:
         known = _SHAPE_VALUES | dict(self.target_shapes) | contractions
         return {name: known.get(name) for name in self.shape_partitions}
 
-    def calls(self, overload: str) -> dict[str, dict[str, Any]]:
-        """The complete workload calls of one overload, by partition name."""
-        return {name: json.loads(call) for owner, name, call in self.workload_calls if owner == overload}
+    def fixed_shapes(self, overload: str) -> dict[str, dict[str, Any]]:
+        """Partitions that vary only in dtype: the complete workload calls, and the multiply-accumulate overflow."""
+        fixed = {name: json.loads(call) for owner, name, call in self.workload_calls if owner == overload}
+        if self.mac_overflow and _packet(overload) in _CONTRACTION_AXES:
+            fixed[_PAST_MAC_WIDTH] = dict(zip("mkn", self.mac_overflow[:3], strict=True))
+        return fixed
 
     @property
     def sha256(self) -> str:
@@ -298,9 +307,14 @@ _TARGET_FIELDS = {
     "target_shapes",
     "contraction_shapes",
     "missing_bounds",
+    "mac_overflow",
     "workload_calls",
     "workload_scalars",
 }
+
+# The contraction past the multiply-accumulate width, and the values of all its operands: the range minimum.
+_PAST_MAC_WIDTH = "past_mac_width"
+_RANGE_MINIMUM = "range_minimum"
 
 # Software-spec element formats and their torch dtypes. A format without one has no eager reference.
 _TORCH_DTYPES = {
@@ -333,6 +347,18 @@ def _shapes_past_stores(bounds: FormBounds) -> dict[str, tuple[int, int, int]]:
         # A row of (k, n) starts a new store row, so one column of k values needs k rows and little test data.
         shapes["past_operand_store"] = (1, bounds.operand_rows.value + 1, 1)
     return shapes
+
+
+def _shape_past_mac_width(software_spec: Mapping[str, Any], bounds: FormBounds) -> tuple[int, ...]:
+    """``(m, k, n, operand)`` of the shallowest contraction whose sum can overflow one multiply-accumulate result.
+
+    Only operands that are all at the range minimum reach the declared limit, so this case has one input value.
+    """
+    if "mac_result_bits" not in software_spec["numerical_semantics"].get("internal_arithmetic", {}):
+        return ()
+    limit = integer_split_k_limit(dict(software_spec), tile_dim=1, full_k=1)
+    edge = bounds.tile_edge or 1
+    return edge, limit["max_true_k"] + 1, edge, limit["operand_range"][0]
 
 
 def _shapes_past_bounds(bounds: FormBounds):
@@ -788,9 +814,12 @@ def _varied_integers(low: int, high: int, count: int, operand: int) -> list[int]
     return [values[index % len(values)] for index in range(count)]
 
 
-def _pattern_values(tensor, pattern: str, operand: int = 0):
+def _pattern_values(tensor, pattern: str | int, operand: int = 0):
+    """The values of one payload. An integer pattern is the value of every element."""
     import torch
 
+    if isinstance(pattern, int):
+        return torch.full_like(tensor, pattern)
     count = tensor.numel()
     device = tensor.device
     dtype = tensor.dtype
@@ -850,7 +879,7 @@ def _pattern_values(tensor, pattern: str, operand: int = 0):
     return _with_requires_grad(values.reshape(tensor.shape), bool(tensor.requires_grad))
 
 
-def _transform_values(overload: str, args, kwargs, pattern: str):
+def _transform_values(overload: str, args, kwargs, pattern: str | int):
     operands = itertools.count()
 
     def replace(tensor, argument_name):
@@ -1055,13 +1084,15 @@ def _factor_domains(overload: str, case: Mapping[str, Any], profile: BoundedCove
         baseline["values"] = profile.value_partitions[0]
     domains: dict[str, dict[str, Any]] = {
         "dtype": {name: name for name in profile.dtypes},
-        "shape": profile.shapes() | profile.calls(overload),
+        "shape": profile.shapes() | profile.fixed_shapes(overload),
         "layout": {name: name for name in profile.layout_partitions},
         "values": {name: name for name in profile.value_partitions},
     }
     for factor, value in baseline.items():
         domains[factor].setdefault(value, value)
     domains.update(_control_options(overload, args, kwargs))
+    if profile.mac_overflow:
+        domains["values"][_RANGE_MINIMUM] = profile.mac_overflow[3]
     for owner, argument, scalars in profile.workload_scalars:
         if owner == overload and argument in values:
             known = domains.get(f"control:{argument}", {}) | {_json_name(values[argument]): values[argument]}
@@ -1105,7 +1136,7 @@ def _apply_assignment(
     if shape != baseline["shape"] and not captured:
         args, kwargs = _transform_shape(overload, args, kwargs, shape, domains["shape"][shape])
     if values != "ordinary":
-        args, kwargs = _transform_values(overload, args, kwargs, values)
+        args, kwargs = _transform_values(overload, args, kwargs, domains["values"][values])
     if layout != baseline["layout"]:
         args, kwargs = _transform_layout(overload, args, kwargs, layout)
     return (args, kwargs) if grows else _set_controls(overload, args, kwargs, assignment, baseline, domains)
@@ -1202,6 +1233,8 @@ def _value_partition_is_witnessed(tensors, partition: str) -> bool:
                 if bool(signs.any()) and bool((~signs).any()):
                     return True
         return False
+    if partition == _RANGE_MINIMUM:
+        return len({value for tensor in tensors for value in tensor.unique().tolist()}) == 1
     if partition == "ordinary":
         return True
     if partition == "varied":
@@ -1503,7 +1536,7 @@ def _one_overload_pool(
 ) -> dict[str, Any]:
     canonical_case = _in_profile_dtype(overload, canonical_case, profile)
     baseline, proposed_domains = _factor_domains(overload, canonical_case, profile)
-    calls = profile.calls(overload)
+    fixed_shapes = profile.fixed_shapes(overload)
     scalars = frozenset(_scalar_controls(overload) if profile.scalars_pair_only_with_dtype else ())
     accepted: dict[str, dict[str, Any]] = {}
     rejected: list[dict[str, Any]] = []
@@ -1548,7 +1581,7 @@ def _one_overload_pool(
     for factor in sorted(proposed_domains):
         feasible = [start[factor]]
         for value in sorted(proposed_domains[factor]):
-            if value == start[factor] or (factor == "shape" and value in calls):
+            if value in {start[factor], _RANGE_MINIMUM, *fixed_shapes}:
                 continue
             assignment = {**start, factor: value}
             if attempt(assignment, "single"):
@@ -1674,10 +1707,11 @@ def _one_overload_pool(
     if uncovered_pairs:
         budget_exhausted = True
 
-    # A workload call fixes every argument, so only the dtype varies.
-    fixed = {factor: start[factor] for factor in ("layout", "values")}
-    for name in calls:
-        if any([attempt({**fixed, "dtype": dtype, "shape": name}, "workload") for dtype in profile.dtypes]):
+    # These partitions vary only in dtype. A workload call also fixes every control.
+    call = {factor: start[factor] for factor in ("layout", "values")}
+    for name in fixed_shapes:
+        rest = {**start, "values": _RANGE_MINIMUM} if name == _PAST_MAC_WIDTH else call
+        if any([attempt({**rest, "dtype": dtype, "shape": name}, "fixed_shape") for dtype in profile.dtypes]):
             feasible_domains["shape"].append(name)
 
     raw_candidate_count = len(accepted)

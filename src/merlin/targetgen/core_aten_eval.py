@@ -615,7 +615,7 @@ def evaluate_bounded_core_aten_suite(
                 kwargs,
                 equivalent_assignment,
                 pool["baseline"],
-                profile.shapes() | profile.calls(overload),
+                profile.shapes() | profile.fixed_shapes(overload),
             )
         expected_bytes = (
             json.dumps(case.get("expected"), sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
