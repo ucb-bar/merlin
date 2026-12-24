@@ -22,9 +22,7 @@ from typing import Any
 
 from merlin.targetgen._recipe_quantizer import _TORCH_DTYPE
 from merlin.targetgen.core_aten_cases import (
-    case_document,
     case_document_from_arguments,
-    core_aten_cases,
     decode_arguments,
     resolve_overload,
 )
@@ -2114,29 +2112,6 @@ def _one_overload_pool(
         "candidates": dict(sorted(accepted.items())),
         "rejected": rejected,
     }
-
-
-def bounded_core_aten_suite(
-    denominator: Sequence[str],
-    *,
-    pytorch_version: str,
-    profile: BoundedCoverageProfile | None = None,
-) -> dict[str, Any]:
-    """Generate, eagerly validate, and exactly reduce the bounded Core ATen suite."""
-
-    profile = profile or BoundedCoverageProfile()
-    registry = core_aten_cases()
-    names = sorted(set(str(name) for name in denominator))
-    if names != list(registry):
-        raise RuntimeError("bounded suite denominator does not equal the canonical Core ATen registry")
-    canonical = {name: case_document(registry[name]) for name in names}
-    pools = {name: _one_overload_pool(name, canonical[name], profile) for name in names}
-    return assemble_bounded_core_aten_suite(
-        names,
-        pytorch_version=pytorch_version,
-        profile=profile,
-        pools=pools,
-    )
 
 
 def assemble_bounded_core_aten_suite(
