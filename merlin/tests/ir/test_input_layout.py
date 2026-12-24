@@ -268,13 +268,49 @@ def test_later_growth_does_not_hide_an_earlier_caller_write():
         refuse_overlapping_input_aliases(dict(inputs=[original], results=[borrowed, copy, grown]))
 
 
-@pytest.mark.parametrize("stride", [[3, 1], [6, 2]])
-def test_caller_cannot_skip_declared_input_layout(tmp_path, stride):
+def _generated(directory, contract):
+    """The C sources of one small model whose module states ``contract``, by file name."""
+    from merlin.llvmlower.result_layout import module_attribute
+
+    model = directory / "model"
+    model.mkdir(parents=True)
+    stated = "" if contract is None else module_attribute(contract)
+    (model / "model.mlir").write_text(
+        "module" + stated + " { func.func @forward(%a: tensor<2x3xf32>) -> tensor<2x3xf32> "
+        "{ return %a : tensor<2x3xf32> } }"
+    )
+    (model / "weights.safetensors.manifest.json").write_text(json.dumps({"0": {"kind": "input", "name": "a"}}))
+    np.savez(model / "inputs.npz", in0=np.arange(6, dtype=np.float32).reshape(2, 3))
+    generate(model, directory / "cgen", model / "inputs.npz")
+    return {path.name: path.read_bytes() for path in (directory / "cgen").iterdir()}
+
+
+def test_a_contract_for_dense_unshared_storage_changes_nothing(tmp_path):
+    record = dict(shape=[2, 3], stride=[3, 1], storage_offset=0)
+    result = dict(record, alias_inputs=[], alias_results=[], role="user_output")
+    stated = _generated(tmp_path / "stated", dict(inputs=[record], results=[result]))
+    assert stated == _generated(tmp_path / "silent", None)
+
+
+_DENSE = dict(shape=[2, 3], stride=[3, 1], storage_offset=0)
+
+
+@pytest.mark.parametrize(
+    "layout,results",
+    [
+        (dict(stride=[6, 2]), []),
+        (dict(storage_offset=4), []),
+        (dict(minimum_storage_elements=9), []),
+        ({}, [dict(_DENSE, alias_inputs=[0], role="user_output")]),
+        ({}, [dict(_DENSE, alias_inputs=[], role="user_input_mutation", input_index=0)]),
+    ],
+)
+def test_caller_cannot_skip_declared_input_layout(tmp_path, layout, results):
     from merlin.llvmlower.result_layout import module_attribute
 
     model = tmp_path / "model"
     model.mkdir()
-    contract = dict(inputs=[dict(shape=[2, 3], stride=stride, storage_offset=0)], results=[])
+    contract = dict(inputs=[dict(_DENSE, **layout)], results=results)
     source = "module" + module_attribute(contract) + " { func.func @forward(%a: tensor<2x3xf32>) { return } }"
     (model / "model.mlir").write_text(source)
     with pytest.raises(ValueError, match="input-layout contract requires dump_all_outputs=True"):
