@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from merlin.targetgen.capsule_common import validate_interface_tensor_dtypes
+from merlin.targetgen.capsule_common import validate_interface_tensor_dtypes, validate_result_types
 from merlin.targetgen.contract.schemas import ContractViolation
 
 
@@ -47,3 +47,44 @@ def test_interface_dtype_binding_leaves_non_interface_frontends_alone():
         _buffer(dst="bf16"),
         "module { func.func @main(%arg0: tensor<4x8xf32>) -> tensor<4x8xf32> }",
     )
+
+
+_FUNCTION = """module {
+  func.func @forward(%a: tensor<4x8xi8>) -> (tensor<4x8xi8>, tensor<2xi32>) {
+    %b = arith.constant dense<0> : tensor<2xi32>
+    func.return %a, %b : tensor<4x8xi8>, tensor<2xi32>
+  }
+}"""
+
+
+def _function_buffer(first: list[int], second: dict | None = None) -> dict:
+    second = second or {"shape": [2], "dtype": "i32"}
+    return {
+        "tensors": {
+            "a": {"shape": [4, 8], "dtype": "i8", "role": "input"},
+            "p": {"shape": first, "dtype": "i8", "role": "output"},
+            "q": {**second, "role": "output"},
+        },
+        "kernel_abi": {"kind": "whole_program", "args": [], "outputs": ["p", "q"]},
+    }
+
+
+def test_results_keep_the_shape_and_type_the_source_function_returns():
+    validate_result_types(_function_buffer([4, 8]), _FUNCTION)
+    for shape in ([32], [8, 4], [4, 8, 1]):
+        with pytest.raises(ContractViolation, match="'p'.*4, 8"):
+            validate_result_types(_function_buffer(shape), _FUNCTION)
+    with pytest.raises(ContractViolation, match="'q'.*i32.*i64"):
+        validate_result_types(_function_buffer([4, 8], {"shape": [2], "dtype": "i64"}), _FUNCTION)
+
+
+def test_results_keep_the_shape_the_interface_names():
+    cb = _buffer()
+    validate_result_types(cb, _interface())
+    cb["tensors"]["Y0"]["shape"] = [32]
+    with pytest.raises(ContractViolation, match="'Y0'.*4, 8"):
+        validate_result_types(cb, _interface())
+
+
+def test_a_program_whose_result_types_cannot_be_read_is_left_to_its_own_checks():
+    validate_result_types(_function_buffer([32]), "not a module")

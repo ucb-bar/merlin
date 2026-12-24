@@ -96,6 +96,7 @@ logical_kernel_abi:
     access: write_only
     protected_memory: "a program may write only its outputs and its readwrite scratch; the harness fails a
       program that changes an input or the bytes just before or after a tensor."
+  result_types: "every result is declared with the shape and the data type that the source program returns."
   result_names: >-
     A program in the interface dialect names its results; use those names. A plain linalg function does
     not, so declare `operand_naming: positional` in the command buffer and name the outputs freely: the
