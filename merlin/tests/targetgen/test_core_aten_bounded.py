@@ -16,7 +16,13 @@ from merlin.targetgen.core_aten_bounded import (
     contraction_regimes,
     leave_result_type_out,
 )
-from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, eager_case_observation
+from merlin.targetgen.core_aten_cases import (
+    case_document,
+    case_document_from_arguments,
+    core_aten_cases,
+    decode_arguments,
+    eager_case_observation,
+)
 from merlin.targetgen.core_aten_eval import _validate_observation
 from merlin.targetgen.op_form_regimes import Bound, FormBounds, bounds_for_target
 from merlin.targetgen.software_spec import load_software_spec
@@ -179,6 +185,49 @@ def test_an_operator_with_tied_extents_grows_past_the_bounds(overload: str, inte
             assert tensor.shape[-1] == 33
             if integers:
                 assert list(rest[0]) == integers
+
+
+def _selected(pool: dict) -> list[dict]:
+    return [pool["candidates"][name] for name in pool["selected_case_ids"]]
+
+
+def _same_result_with(case: dict, position: int, value) -> bool:
+    """Whether eager gives a case the same result after one of its positional arguments changes."""
+    args, kwargs = decode_arguments(case["arguments"])
+    changed = [*args[:position], value, *args[position + 1 :]]
+    try:
+        other = case_document_from_arguments(case["overload"], changed, kwargs, comparison="exact", rng_seed=0)
+    except Exception:  # noqa: BLE001 -- a refused call is no equal result
+        return False
+    return other["expected"] == case["expected"]
+
+
+@requires_torch
+@pytest.mark.parametrize(
+    ("overload", "position"),
+    [
+        ("aten.constant_pad_nd.default", 1),
+        ("aten.reflection_pad1d.default", 1),
+        ("aten.reflection_pad2d.default", 1),
+        ("aten.replication_pad3d.default", 1),
+        ("aten.as_strided.default", 1),
+        ("aten.convolution.default", 3),
+        ("aten.convolution.default", 4),
+    ],
+)
+def test_no_case_survives_two_swapped_integers_that_can_differ(overload: str, position: int) -> None:
+    for case in _selected(_target_pool(overload)):
+        values = decode_arguments(case["arguments"])[0][position]
+        assert not _same_result_with(case, position, values[::-1])
+        for index in range(0, len(values) - 1, 2):
+            swapped = [*values[:index], values[index + 1], values[index], *values[index + 2 :]]
+            assert not _same_result_with(case, position, swapped)
+
+
+@requires_torch
+def test_no_case_survives_an_integer_read_as_its_default() -> None:
+    cases = _selected(_target_pool("aten.diagonal.default"))
+    assert cases and not any(_same_result_with(case, 1, 0) for case in cases)
 
 
 @requires_torch
