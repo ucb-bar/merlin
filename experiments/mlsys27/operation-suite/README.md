@@ -2,7 +2,15 @@
 
 These cases test the 57 device operations of the frozen Gemmini compiler. A compiler author may run them.
 A case passes when the compiler lowers the program on the device and three checks hold: exact values, host work
-within the grader's budget, and a passing instruction trace. `tier.py` runs the suite as a grading tier.
+within the grader's budget, and a legal instruction trace. `tier.py` runs the suite as a grading tier.
+
+The trace check is generic: decoding, order, fences and addresses. It does not say which instructions a case must use,
+because another correct lowering may use others. The program must also execute at least one accelerator instruction.
+
+`tier.py` names no target. It takes the target, kernel names, toolchain, simulator and opcodes from the contract in
+`MERLIN_TARGET_CONTRACT` and the facts in `MERLIN_RTL_FACTS`, as the capsule grader does. Host-work limits come from the
+contract's optional `host_compute_budget`. Every failure message states what is wrong and what is required, and then
+gives the detail.
 
 | File | Content |
 |---|---|
