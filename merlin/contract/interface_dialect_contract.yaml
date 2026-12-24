@@ -103,14 +103,14 @@ dialect:
       result: "tensor<...xDT2>"
       attrs:
         name: string
-        mode: "window | adaptive | reduce | window_transpose | adaptive_transpose | fold (required)"
+        mode: "window | adaptive | reduce | prefix | window_transpose | adaptive_transpose | fold (required)"
         readout_scale: "f32 > 0 (required)"
         output_dtype: "i8 | i32 (required)"
         kernel: "[int] (window, window_transpose, fold)"
         stride: "[int] (window, window_transpose, fold)"
         padding: "[int] (window, window_transpose, fold)"
         count_include_pad: "bool (window, window_transpose)"
-        dims: "[int] (reduce)"
+        dims: "[int] (reduce, prefix; prefix takes exactly one)"
         average: "bool (reduce)"
         dilation: "[int] (fold)"
         layout: "nhwc (default) | nchw"

@@ -56,6 +56,17 @@ def test_a_padded_pool_divides_each_window_by_its_own_count():
     assert padded[0, 0, 0, 0] == _read(acc, 0.8 / 9)
 
 
+def test_a_prefix_sum_is_the_running_sum_along_one_dimension():
+    x = _RNG.integers(-128, 128, size=(3, 5))
+    attrs = {"mode": "prefix", "dims": [1], "readout_scale": 1.0, "output_dtype": "i32"}
+    out = IO.window_sum(_t(x), attrs, [3, 5])
+    assert _np(out).tolist() == [[int(sum(row[: i + 1])) for i in range(5)] for row in x]
+    assert out.dtype == "i32"
+    for change, shape in (({"dims": [0, 1]}, [3, 5]), ({"dims": [2]}, [3, 5]), ({}, [3, 1]), ({"divisor_override": 2}, [3, 5])):  # fmt: skip
+        with pytest.raises(IO.IntegerOpError, match="prefix sum"):
+            IO.window_sum(_t(x), {**attrs, **change}, shape)
+
+
 def test_adaptive_and_reduce_and_their_divisors():
     x = _RNG.integers(-128, 128, size=(1, 2, 7))  # nchw, one spatial dim
     out = _np(
