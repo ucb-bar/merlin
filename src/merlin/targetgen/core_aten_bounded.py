@@ -129,6 +129,8 @@ class BoundedCoverageProfile:
         """The compiler-test profile of one target: its declared dtypes, shapes that cross its hardware bounds, and
         the calls and scalars its workloads make.
 
+        The canonical case is the one ordinary shape. Every other shape crosses a bound or comes from a workload.
+
         Tensor values and memory layout never reach a captured program, so covering their interactions repeats
         programs. This profile covers dtype, shape and control interactions and gives every case varied values. A
         scalar argument changes the arithmetic, which depends on dtype but not on shape or on other scalars, so each
@@ -140,14 +142,14 @@ class BoundedCoverageProfile:
         shapes, contractions = _shapes_past_bounds(bounds)
         mac_overflow = _shape_past_mac_width(software_spec, bounds)
         missing = [name for name, bound in bounds.bounds().items() if not bound.derived]
-        extents = [*_SHAPE_VALUES.values(), *(value for _name, value in (*shapes, *contractions))]
+        extents = [value for _name, value in (*shapes, *contractions)] or [()]
         return cls(
             name="core-aten-target-programs-v1",
             ranks=tuple(sorted({len(value) for value in extents})),
             extents=tuple(sorted({extent for value in extents for extent in value})),
             max_tensor_elements=max(math.prod(value) for value in extents),
             dtypes=dtypes,
-            shape_partitions=(*cls.shape_partitions, *(name for name, _value in (*shapes, *contractions))),
+            shape_partitions=("broadcast_pair", *(name for name, _value in (*shapes, *contractions))),
             layout_partitions=("contiguous",),
             value_partitions=("varied",),
             scalars_pair_only_with_dtype=True,
