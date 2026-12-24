@@ -58,14 +58,14 @@ ENGINE_PRIORITY: tuple[str, ...] = ("vcs", "gsim", "verilator")
 CAPSULE_WORKER_CAP: dict[str, int] = {"verilator": 4, "gsim": 5, "spike": 8}
 
 
-def _gsim_cap_override() -> int | None:
-    """Operator-declared GSim cap for a dedicated host (the same-user slot count and per-suite cap)."""
-    raw = os.environ.get("MERLIN_GSIM_MAX_SLOTS", "").strip()
+def _rtl_cap_override(variable: str) -> int | None:
+    """Operator-declared cap of one RTL engine for a dedicated host (the same-user slot count and per-suite cap)."""
+    raw = os.environ.get(variable, "").strip()
     if not raw:
         return None
     value = int(raw)
     if not 1 <= value <= (os.cpu_count() or 1):
-        raise ValueError(f"MERLIN_GSIM_MAX_SLOTS={raw} must be between 1 and the host CPU count")
+        raise ValueError(f"{variable}={raw} must be between 1 and the host CPU count")
     return value
 
 
@@ -93,7 +93,7 @@ def _shared_pool_cap() -> int:
 
 
 _pool_cap = _shared_pool_cap()
-if (_override := _gsim_cap_override()) is not None:
+if (_override := _rtl_cap_override("MERLIN_GSIM_MAX_SLOTS")) is not None:
     CAPSULE_WORKER_CAP["gsim"] = _override
 elif _pool_cap:
     CAPSULE_WORKER_CAP["gsim"] = _pool_cap
@@ -101,6 +101,8 @@ if (_override := _spike_cap_override()) is not None:
     CAPSULE_WORKER_CAP["spike"] = _override
 elif _pool_cap:
     CAPSULE_WORKER_CAP["spike"] = _pool_cap
+if (_override := _rtl_cap_override("MERLIN_VERILATOR_MAX_SLOTS")) is not None:
+    CAPSULE_WORKER_CAP["verilator"] = _override
 GSIM_RUNTIME_SLOT_PROTOCOL = "reentrant_per_thread_v1"
 
 # Host runners and selected backends may both guard the same synchronous native

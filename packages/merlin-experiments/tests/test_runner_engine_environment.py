@@ -16,6 +16,7 @@ from merlin.targetgen import target_registry
 
 @pytest.mark.parametrize(("engine_key", "selected"), [
     ("MERLIN_SPIKE_MAX_SLOTS", None), ("MERLIN_SPIKE_MAX_SLOTS", "15"),
+    ("MERLIN_VERILATOR_MAX_SLOTS", None), ("MERLIN_VERILATOR_MAX_SLOTS", "15"),
     ("MERLIN_GSIM_STARTUP_PRELOAD", None), ("MERLIN_GSIM_STARTUP_PRELOAD", "1"),
     ("MERLIN_PUBLIC_SCALE_BATCH_WORKERS", None), ("MERLIN_PUBLIC_SCALE_BATCH_WORKERS", "3"),
     ("MERLIN_SELFCHECK_BROKER_JOBS", None), ("MERLIN_SELFCHECK_BROKER_JOBS", "2"),
