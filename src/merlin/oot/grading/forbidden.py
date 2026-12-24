@@ -6,9 +6,10 @@ A design's ISA may forbid its compilers some instructions (``isa.<instruction>.c
 generated machine dialect, so a compiler can name and recognize them, but a compiled program must
 not issue them. A design that forbids nothing is not scanned.
 
-``merlin oot check`` (the ``format`` tier) compiles one small fresh program of every family the
-manifest accepts with the repository's own driver (under ``codex sandbox`` when grading, that is
-when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wrote:
+``merlin oot check`` (the ``format`` tier) compiles one small fresh program of every accepted
+family that has one with the repository's own driver (under ``codex sandbox`` when grading, that is
+when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wrote.
+A compiler with a build step is not compiled here. The scan reads:
 
 - every stage IR for operations of a forbidden instruction: ``<dialect>.<op>`` with the machine
   dialect's op name (:func:`merlin.contracts.dialects.machine.operations`, the instruction id in lower case),
@@ -225,12 +226,14 @@ def check_assembly(path: Path, policy: Policy, repo: Path, *, timeout_s: float,
 def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float = 60.0, budget_s: float = 90.0,
                      max_dim: int = 32) -> list[tuple[str, str, str]]:
     """``(severity, code, message)`` findings for the ``format`` tier: compile one small fresh program of
-    every accepted family (each within ``timeout_s``, all within ``budget_s``) and scan them.
+    every accepted family that has one (each within ``timeout_s``, all within ``budget_s``) and scan them.
+    A warning names the families without one, or an error if no other is left. Nothing is compiled when the
+    compiler has a build step.
 
     ``design`` is a design directory or its ``spec/``, else ``$MERLIN_OOT_DESIGN``; without one, or
     when it forbids nothing, nothing is checked."""
     from merlin.oot.grading.input import compile_case
-    from merlin.oot.grading.probe import PROGRAMS, _jail, _run, draw, eval_seed
+    from merlin.oot.grading.probe import PROGRAMS, _jail, _run, draw, eval_seed, kinds_for
     from merlin.oot.repository import forms
     from merlin.oot.repository.composition import resolve
     from merlin.oot.repository.manifest import ManifestError
@@ -244,20 +247,23 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
     if policy is None or manifest.kind != "compiler":
         return []
     rules = f"the {len(policy.rules)} instruction(s) the {policy.target} ISA forbids (compiler_use)"
-    if manifest.build:
-        return [("warning", CODE, f"not checked against {rules}: the compiler has a build step; the probe builds it")]
-    kinds = tuple(k for k in manifest.accepts if k in PROGRAMS or forms.is_form(k))
+    kinds = tuple(k for k in kinds_for(None, manifest) if k in PROGRAMS or forms.is_form(k))
+    undrawn = ", ".join(k for k in manifest.accepts if k not in kinds)
+    findings = [("warning" if kinds else "error", CODE,
+                 f"not checked against {rules}: no program can be drawn for {undrawn}")] if undrawn else []
     if not kinds:
-        return []
+        return findings
+    if manifest.build:
+        return [*findings, ("warning", CODE, f"not checked against {rules}: the compiler has a build step; "
+                                             "the probe builds it")]
     programs = draw(len(kinds), eval_seed(None), kinds=kinds, max_dim=max_dim, unit=manifest.target,
                     manifest=manifest, design=design)
     try:
         plan = resolve(repo)
         jail = _jail(()) if os.environ.get("MERLIN_LOOP_DENY") else None
     except Exception as exc:  # noqa: BLE001 - a missing sandbox or chain is reported, not fatal here
-        return [("warning", CODE, f"not checked against {rules}: {exc}")]
+        return [*findings, ("warning", CODE, f"not checked against {rules}: {exc}")]
     deadline = time.monotonic() + budget_s
-    findings = []
     for program in programs:
         left = min(timeout_s, deadline - time.monotonic())
         if left < 1:

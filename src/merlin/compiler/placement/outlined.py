@@ -58,13 +58,22 @@ class Dispatch:
         return self.attributes.get("kind") == builtin.StringAttr("elementwise")
 
     @property
+    def is_move(self) -> bool:
+        return self.attributes.get("kind") == builtin.StringAttr("move")
+
+    @property
     def requires_command_proof(self) -> bool:
-        return self.is_elementwise or (not self.is_tile and bool(
+        return self.is_elementwise or self.is_move or (not self.is_tile and bool(
             isinstance(self.call.parent_op(), (scf.IfOp, scf.ForOp)) or self.schedule or self.retained_operand
             or any(product.scale is not None for product in self.projections())))
 
     def elementwise(self):
         from merlin.compiler.interface.elementwise import recognize
+
+        return recognize(self.block)
+
+    def moves(self):
+        from merlin.compiler.interface.moves import recognize
 
         return recognize(self.block)
 
@@ -90,6 +99,17 @@ def insert(module, operands, result_types, region, attributes, *, names=None):
     function.attributes[PLACEMENT] = builtin.DictionaryAttr(attributes)
     module.body.block.add_op(function)
     return func.CallOp(name, operands, result_types)
+
+
+def insert_boundary(module, operands, region, unit, mapping, kind, sites=(), *, names=None, sha256=None):
+    """Place a computation whose operands and results all cross the host boundary, with the digest of its moves."""
+    empty = builtin.DenseArrayBase.from_list(builtin.i64, [])
+    attributes = {"unit": builtin.StringAttr(unit), "mapping": builtin.StringAttr(mapping),
+                  "kind": builtin.StringAttr(kind), "sites": builtin.ArrayAttr(map(builtin.StringAttr, sites)),
+                  "resident": empty, "resident_results": empty}
+    if sha256 is not None:
+        attributes["sha256"] = builtin.StringAttr(sha256)
+    return insert(module, operands, region.block.last_op.operand_types, region, attributes, names=names)
 
 
 def tile_region(design, mapping, types, *, host=False):
@@ -277,7 +297,7 @@ def verify(module, designs=None, *, tiles=None):
                 or len(function.body.blocks) != 1 or not isinstance(dispatch.block.last_op, func.ReturnOp)):
             raise InterfaceError("placed calls require a private, single-block tensor function")
         attrs = dispatch.attributes
-        if "kind" in attrs and not (dispatch.is_tile or dispatch.is_elementwise):
+        if "kind" in attrs and not (dispatch.is_tile or dispatch.is_elementwise or dispatch.is_move):
             raise InterfaceError("unrecognized placed computation kind")
         unit, mapping = (attrs.get(key) for key in ("unit", "mapping"))
         if (not isinstance(unit, builtin.StringAttr) or unit.data not in units.data
@@ -339,12 +359,24 @@ def _verify_dispatch(dispatch, design, pins):
 
     attrs = dispatch.attributes
     mapping = attrs["mapping"].data
+    if dispatch.is_elementwise or dispatch.is_move:
+        known = {"unit", "mapping", "sites", "kind", "resident", "resident_results"}
+        if (attrs.keys() - (known | {"sha256"} if dispatch.is_move else known)
+                or any(attrs[key].get_values() for key in ("resident", "resident_results"))):
+            raise InterfaceError(f"{attrs['kind'].data} dispatch requires a materialized host boundary and no extra "
+                                 "schedule metadata")
+    if dispatch.is_move:
+        from merlin.compiler.interface.moves import mapping as require_moves
+
+        moves = dispatch.moves()
+        if attrs.get("sha256") != builtin.StringAttr(moves.sha256):
+            raise InterfaceError("a move dispatch differs from the moves that the backend marked")
+        if design is not None:
+            require_moves(design, mapping, moves)
+        return 0
     if dispatch.is_elementwise:
         from merlin.compiler.interface.elementwise import mapping as require_mapping, recognize
 
-        if (attrs.keys() - {"unit", "mapping", "sites", "kind", "resident", "resident_results"}
-                or any(attrs[key].get_values() for key in ("resident", "resident_results"))):
-            raise InterfaceError("elementwise dispatch requires a materialized host boundary and no extra schedule metadata")
         if design is None:
             dispatch.elementwise()
         else:

@@ -184,14 +184,23 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
             **{name: family.program for name, family in families.FAMILIES.items()}}  # fmt: skip
 
 
+def kinds_for(families, manifest) -> tuple[str, ...]:
+    """The requested program classes, or every accepted form but the moves, for which :func:`draw` has no program."""
+    return tuple(families or (form for form in manifest.accepts if form != "dispatch_move"))
+
+
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
          unit: str = "unit", manifest=None, design=None, profile=None) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
     ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
     tile_mappings = getattr(manifest, "tile_mappings", ())
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
-    if unknown or not kinds:
+    if not kinds:
+        raise ValueError("no program class to draw from; dispatch_move has none")
+    if unknown:
         raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)} and dispatch forms")
+    if "dispatch_move" in kinds:
+        raise ValueError("no program can be drawn for dispatch_move, since only a backend's own capture marks moves")
     for kind in kinds:
         if forms.is_form(kind):
             forms.parse_form(kind)
@@ -297,6 +306,7 @@ class ProbeReport:
     results: list[Result] = field(default_factory=list)
     build_error: str | None = None
     programs: list[dict] = field(default_factory=list)
+    not_drawn: list[str] = field(default_factory=list)  # accepted forms that no program of this probe has
 
     @property
     def passed(self) -> bool:
@@ -304,6 +314,7 @@ class ProbeReport:
 
     def to_dict(self) -> dict:
         return {"seed": self.seed, "build_error": self.build_error, "programs": self.programs,
+                "not_drawn": self.not_drawn,
                 "results": [asdict(r) for r in self.results]}  # fmt: skip
 
 
@@ -325,9 +336,11 @@ def probe(
     if plan.problems:
         raise RuntimeError("; ".join(plan.problems))
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), unit=manifest.target,
+    kinds = kinds_for(families, manifest)
+    programs = draw(count, seed, kinds=kinds, unit=manifest.target,
                     manifest=manifest, design=design)
-    report = ProbeReport(seed, programs=[p.describe() for p in programs])
+    report = ProbeReport(seed, programs=[p.describe() for p in programs],
+                         not_drawn=[form for form in manifest.accepts if form not in {p.family for p in programs}])
     jail = _jail(deny) if sandbox else None
     if manifest.build:
         error = _run(manifest.build, repo, {}, timeout_s * 4, jail)

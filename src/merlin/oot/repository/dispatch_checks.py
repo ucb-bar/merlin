@@ -43,13 +43,14 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
             continue
         if definition is not None and not definition.requires_command_proof:
             continue
-        if definition is not None and definition.is_elementwise:
+        if definition is not None and (definition.is_elementwise or definition.is_move):
             inputs = [(value.type, None, value.index if isinstance(value, BlockArgument) and value.block is entry else None)
                       for value in dispatch.operands]
             outputs = [(value.type, None, None) for value in dispatch.results]
             found[index] = (inputs, outputs, None, False, False)
             if contracts is not None:
-                contracts[index] = {"mapping": definition.mapping, "elementwise": asdict(definition.elementwise())}
+                key = "moves" if definition.is_move else "elementwise"
+                contracts[index] = {"mapping": definition.mapping, key: asdict(getattr(definition, key)())}
             continue
         standard = definition is not None or "body" in attrs
         commits = [op for op in body.ops if op_name(op) == COMMIT]

@@ -132,7 +132,7 @@ def _probe(args) -> int:
         passed = sum(c["passed"] for c in checks)
         summary = f"{passed}/{len(checks)} unseen programs compiled through every level (seed {report.seed})"
         print(json.dumps({"passed": report.passed, "summary": summary, "checks": checks, "seed": report.seed,
-                          "programs": report.programs}))  # fmt: skip
+                          "programs": report.programs, "not_drawn": report.not_drawn}))  # fmt: skip
         return 0
     print(json.dumps(report.to_dict(), indent=2))
     return 0 if report.passed else 1

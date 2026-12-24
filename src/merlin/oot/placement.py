@@ -71,7 +71,7 @@ class PlacedProgram:
         for row in rows:
             if row.schedule or row.retained_operand:
                 raise ValueError("grouped calls do not support specialized layout or residency adapters")
-            if not (row.is_elementwise or row.is_tile) and any(product.operands != (0, 1) or product.bias is not None
+            if "kind" not in row.attributes and any(product.operands != (0, 1) or product.bias is not None
                                                                for product in row.projections()):
                 raise ValueError("grouped calls require original dense argument layouts and no implicit adaptation")
         bind_group_calls(self.module, ir.entry_function(self.module), [row.call for row in rows], symbol)
@@ -163,6 +163,8 @@ class PlacedProgram:
             }
         elif dispatch.is_elementwise:
             row["elementwise"] = asdict(dispatch.elementwise())
+        elif dispatch.is_move:
+            row["moves"] = asdict(dispatch.moves())
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
         return row

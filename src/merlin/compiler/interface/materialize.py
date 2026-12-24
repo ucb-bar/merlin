@@ -251,7 +251,7 @@ def _argument_index(value: Any) -> int | None:
 def _elementwise_dispatch(module, unit, region, sites, members, positions, names):
     from merlin.compiler.discovery.elementwise import computation
     from merlin.compiler.interface.elementwise import emit_binary
-    from merlin.compiler.placement.outlined import insert
+    from merlin.compiler.placement.outlined import insert_boundary
 
     sources, recovered, body = computation(members[-1], positions)
     if recovered != tuple(members):
@@ -263,12 +263,7 @@ def _elementwise_dispatch(module, unit, region, sites, members, positions, names
         compute.attributes.update(members[-1].attributes)
         block.add_ops([empty, compute, func.ReturnOp(*compute.results)])
         body = Region(block)
-    attrs = {
-        "unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "kind": StringAttr("elementwise"),
-        "sites": _strings(sites), "resident": DenseArrayBase.from_list(i64, []),
-        "resident_results": DenseArrayBase.from_list(i64, []),
-    }
-    return insert(module, sources, [members[-1].results[0].type], body, attrs, names=names)
+    return insert_boundary(module, sources, body, unit, region["mapping"], "elementwise", sites, names=names)
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
@@ -286,11 +281,15 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     position = {op: i for i, op in enumerate(ops)}
 
     def computation(region):
-        if "elementwise" not in region["parameters"]:
+        if not region["parameters"].keys() & {"elementwise", "moves"}:
             return _computation(ops, region)
         if module is None:
-            raise OutlineError("elementwise dispatch requires the placed-function representation")
+            raise OutlineError("elementwise and move dispatches require the placed-function representation")
         members = [ops[index] for index in region["ops"]]
+        if "moves" in region["parameters"]:
+            from merlin.compiler.discovery.moves import marked_outputs
+
+            return (), marked_outputs(members), members
         return (), list(members[-1].results), members
 
     plans = []
@@ -315,6 +314,15 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         point = InsertPoint.before(max(members, key=position.__getitem__))
         if "elementwise" in region["parameters"]:
             dispatch = _elementwise_dispatch(module, unit, region, sites, members, position, names)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+        elif "moves" in region["parameters"]:
+            from merlin.compiler.discovery.moves import computation as clone
+            from merlin.compiler.placement.outlined import insert_boundary
+
+            sources, body = clone(members, outputs)
+            dispatch = insert_boundary(module, sources, body, unit, region["mapping"], "move", sites, names=names,
+                                       sha256=region["parameters"]["moves"]["sha256"])
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         elif region["parameters"].keys() & PACKING:
@@ -360,19 +368,19 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     if block is entry:
         eliminate_dead(function)
     attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
-    definitions = {}
+    definitions, boundaries = {}, (StringAttr("elementwise"), StringAttr("move"))
     if module is not None:
         from merlin.compiler.placement.outlined import PLACEMENT, dispatches as outlined_dispatches
 
         definitions = {row.call: row.function for row in outlined_dispatches(module)}
         attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
     for dispatch, attributes in attrs.items():
-        if attributes.get("kind") == StringAttr("elementwise"):
+        if attributes.get("kind") in boundaries:
             continue
         unit = attributes["unit"].data
         kept = [i for i, result in enumerate(dispatch.results)
                 if result.uses and all(use.operation in attrs and attrs[use.operation]["unit"].data == unit
-                                       and attrs[use.operation].get("kind") != StringAttr("elementwise")
+                                       and attrs[use.operation].get("kind") not in boundaries
                                        for use in result.uses)]
         attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
         if module is not None:

@@ -14,7 +14,8 @@ when
 * its body does not read its output (a pure map over its inputs);
 * neither operation is a verifier anchor (``prov.int8_conversion``) or part of the
   single-use pointwise chain leaving a contraction. That chain is where a target
-  may absorb the exit into its readout, so its boundaries are left to the target.
+  may absorb the exit into its readout, so its boundaries are left to the target;
+* both operations belong to the same region that a backend marked, or to none.
 
 The fused op keeps the consumer's region identity and the absorbed operations'
 ``prov.op`` values in ``prov.fused``. An origin trace also keeps both ATen call lists.
@@ -32,6 +33,7 @@ from xdsl.ir.affine import AffineMap
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.moves import REGION
 
 ANCHOR = "prov.int8_conversion"
 
@@ -114,6 +116,8 @@ def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> i
     if not (parallel(producer) and parallel(consumer)) or len(producer.results) != 1 or len(producer.outputs) != 1:
         return None
     if any(ANCHOR in op.attributes or id(op) in protected for op in (producer, consumer)):
+        return None
+    if producer.attributes.get(REGION) != consumer.attributes.get(REGION):
         return None
     result = producer.results[0]
     if _count(result.uses) != 1:

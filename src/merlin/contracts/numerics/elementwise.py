@@ -140,6 +140,26 @@ def validate_elementwise(design, instructions):
                                   mapping["max_rows"], forbidden(design))
 
 
+def validate_moves(design, instructions):
+    """A move mapping names its element formats, the tile that it writes, and the instructions that move elements."""
+    mappings = design.software.get("move_mappings", {})
+    if not isinstance(mappings, dict):
+        raise ValueError("move mappings must be a dictionary")
+    taken = design.software["mappings"].keys() | design.software.get("elementwise_mappings", {}).keys()
+    for name, row in mappings.items():
+        if (not isinstance(name, str) or not name.isidentifier() or name in taken
+                or not isinstance(row, dict) or set(row) != {"formats", "tile", "instructions"}):
+            raise ValueError(f"{name}: invalid move mapping fields or name")
+        for key, known in (("formats", design.numerics["formats"]), ("instructions", instructions)):
+            if (not isinstance(row[key], list) or not row[key] or len(set(map(str, row[key]))) != len(row[key])
+                    or any(not isinstance(item, str) or item not in known for item in row[key])):
+                raise ValueError(f"{name}: a move mapping names distinct declared {key}")
+        if (not isinstance(row["tile"], list) or len(row["tile"]) != 2
+                or any(type(size) is not int or size <= 0 for size in row["tile"])):
+            raise ValueError(f"{name}: a move mapping requires two positive tile sizes")
+        refuse(forbidden(design), row["instructions"], f"move mapping {name}")
+
+
 def _validate_instruction(name, binding, instructions, operations, max_rows, policy):
     if (not isinstance(binding, dict)
             or set(binding) != {"id", "payload", "register", "selector", "immediate", "rows", "opcodes"}):

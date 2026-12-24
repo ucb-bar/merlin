@@ -58,8 +58,8 @@ def _row_source(port, address, pitch, offset, width, buffers, ranges):
 
 def verify(design, protocol, row, contract, arguments, events):
     """Check all transfers, readout modes, compute and completion within one call."""
-    if "elementwise" in contract:
-        raise ValueError("elementwise device execution requires a qualified storage and completion verifier")
+    if contract.keys() & {"elementwise", "moves"}:
+        raise ValueError("elementwise or move device execution requires a qualified storage and completion verifier")
     inputs, outputs = row["inputs"], row["outputs"]
     buffers = [Param("", port["element"], tuple(port["shape"])) for port in (*inputs, *outputs)]
     ranges = [(address, address + port.nbytes) for address, port in zip(arguments, buffers, strict=True)]

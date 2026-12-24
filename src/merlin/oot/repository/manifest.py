@@ -314,8 +314,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
     )
     if bool(manifest.tile_mappings) != ("dispatch_tile" in manifest.accepts):
         raise ManifestError("dispatch_tile requires the supported tile_mappings")
-    if "dispatch_elementwise" in manifest.accepts and not manifest.outlined_dispatches:
-        raise ManifestError("dispatch_elementwise requires outlined placed input")
+    for form in ("dispatch_elementwise", "dispatch_move"):
+        if form in manifest.accepts and not manifest.outlined_dispatches:
+            raise ManifestError(f"{form} requires outlined placed input")
     _check_chain(manifest)
     return manifest
 

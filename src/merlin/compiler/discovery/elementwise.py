@@ -2,16 +2,14 @@
 
 from dataclasses import asdict
 
-from xdsl.dialects import arith, func, tensor
+from xdsl.dialects import func, tensor
 from xdsl.dialects.builtin import Float8E4M3FNType, TensorType, bf16, i32
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import Block, Region
 
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.elementwise import complete, mapping, recognize
-
-
-_SETUP = (arith.ConstantOp, tensor.SplatOp, tensor.EmptyOp)
+from merlin.compiler.interface.moves import SETUP
 
 
 def _dependencies(root):
@@ -27,7 +25,7 @@ def _dependencies(root):
         seen.add(value)
         # An i32 tensor that the root reads is always an input, also when a constant or a fill makes it.
         live = value in root.inputs and isinstance(value.type, TensorType) and value.type.element_type == i32
-        if isinstance(owner, _SETUP) and not live:
+        if isinstance(owner, SETUP) and not live:
             selected = setup
         # A lane reads E4M3 codes only as an input, so they end a region.
         elif isinstance(value.type, TensorType) and value.type.element_type in (bf16, i32, Float8E4M3FNType()):

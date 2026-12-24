@@ -55,7 +55,7 @@ from pathlib import Path
 from merlin.common import cpu_pool
 from merlin.common.text import portable_name
 from merlin.oot.grading import run as execution
-from merlin.oot.grading.probe import _jail, _run, draw, eval_seed
+from merlin.oot.grading.probe import _jail, _run, draw, eval_seed, kinds_for
 from merlin.oot.grading.run import Outcome, RunReport, Tools
 from merlin.oot.repository import versions as history
 from merlin.oot.repository.composition import resolve
@@ -460,7 +460,7 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
     costs = {}
     lanes: list[Lane] = []
     for version, manifest in zip(versions, manifests, strict=True):
-        kinds = tuple(families or manifest.accepts)
+        kinds = kinds_for(families, manifest)
         key = (kinds, getattr(manifest, "tile_mappings", ()), manifest.target if "dispatch_tile" in kinds else None)
         if key not in drawn:
             drawn[key] = draw(count, seed, kinds=kinds, max_dim=max_dim, unit=manifest.target,

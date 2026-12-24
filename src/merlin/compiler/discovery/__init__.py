@@ -7,6 +7,7 @@ from .convolution_window import direct_regions
 from .dispatch_proof import dispatch_evidence
 from .elementwise import regions as elementwise_regions
 from .finite_dot import finite_dot_candidates
+from .moves import regions as move_regions
 from .readout_chain import readout_witness
 from .padded_dot import padded_candidates
 from .residency import grouped_product_regions, scaled_shared_regions
@@ -26,6 +27,10 @@ def discover(design, text, *, limit=256, regions_only=False):
         report["elementwise_limit_reached"] = True
     if elementwise:
         report["elementwise"] = elementwise[:limit]
+    moves, refused = move_regions(design, ops)
+    report["refusals"].extend(refused)
+    if moves:
+        report["moves"] = moves
     direct = list(direct_regions(design, ops, report["regions"]))
     if direct:
         report["direct_convolutions"] = direct

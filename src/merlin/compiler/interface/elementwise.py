@@ -371,12 +371,7 @@ def witness(design, name, operation, rows):
         })})
         entry = func.FuncOp("forward", (block.arg_types, [result.type]))
         module.body.block.add_op(entry)
-        attributes = {key: builtin.StringAttr(value) for key, value in
-                      {"unit": design.name, "mapping": name, "kind": "elementwise"}.items()}
-        attributes.update(sites=builtin.ArrayAttr([]),
-                          resident=builtin.DenseArrayBase.from_list(builtin.i64, []),
-                          resident_results=builtin.DenseArrayBase.from_list(builtin.i64, []))
-        call = outlined.insert(module, list(entry.args), [result.type], Region(block), attributes)
+        call = outlined.insert_boundary(module, list(entry.args), Region(block), design.name, name, "elementwise")
         entry.body.block.add_ops((call, func.ReturnOp(*call.results)))
         outlined.verify(module, [design])
         return ir.print_generic(module)
