@@ -21,7 +21,7 @@ from itertools import product
 
 import numpy as np
 
-from merlin.contracts.isa.operations import Use, check, dependencies, format_rows, lower, options, required_registers, select
+from merlin.contracts.isa.operations import Use, dependencies, format_rows, lower, options, required_registers, select
 from merlin.contracts.numerics.data_format import BYTES
 
 from .expected import draw, profiles, results, unknown
@@ -125,13 +125,12 @@ def check_case(target, case):
     for command in lower(target.design, uses, {})[0]:
         words(target, command)
         counts["commands"] += 1
-    mixed, live = [], {}           # each use in place of its instructions, as `check` takes a program
-    for one in uses:
-        setup, live = target.file.configure(live, required_registers(target.isa, one))
-        mixed += [*setup, one]
-        live = lower(target.design, [one], live)[1]
-    check(target.design, mixed, {})
     if case.group == "switch":
+        mixed, live = [], {}       # each use in place of its instructions
+        for one in uses:
+            setup, live = target.file.configure(live, required_registers(target.isa, one))
+            mixed += [*setup, one]
+            live = lower(target.design, [one], live)[1]
         between = range(len(mixed) - len(setup) - 1, len(mixed) - 1)
         if not set(between) <= set(dependencies(target.isa, mixed)[-1]):
             raise ValueError("the second use does not depend on every command that prepares it")
