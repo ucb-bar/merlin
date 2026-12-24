@@ -626,8 +626,6 @@ def _device_result(
 
         return relayout, device_type, ""
     if group.window_mean is not None and device[1] == 1 and have in ([1, device[0]], [device[0]]):
-        from xdsl.dialects.builtin import ArrayAttr, IntegerAttr, i64
-
         def relayout(value) -> list:
             groups = ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in (0, 1)])])
             collapsed = tensor.CollapseShapeOp(
@@ -641,23 +639,13 @@ def _device_result(
             return [collapsed, expanded]
 
         return relayout, device_type, ""
-    transposes = [m for m in members if m.name == "linalg.transpose"]
     positions, features = device
-    # A convolution group's own views and transpose take the device's rows to NCHW; an elementwise
-    # group whose NCHW inputs were handed over as [positions, channels] is read back the same way.
-    views_to_nchw = elementwise or (
-        len(transposes) == 1
-        and _ints(transposes[0], "permutation") == [0, 3, 1, 2]
-        and len(have) == 4
-        and len(_shape(transposes[0].operands[0])) == 4
-        and _shape(transposes[0].operands[0])[0] == 1
-        and _shape(transposes[0].operands[0])[3] == features
-    )
-    if not elementwise and views_to_nchw:
-        n, _features, height, width = order.shape if order is not None and order.ndim == 4 else (0, 0, 0, 0)
-        plane = np.arange(n * height * width * features).reshape(n, height, width, features)
-        views_to_nchw = ordered_as(plane.transpose(0, 3, 1, 2))
-    if len(have) != 4 or have[0] != 1 or have[1] != features or have[2] * have[3] != positions or not views_to_nchw:
+    # A convolution group's own movement takes the device's rows to NCHW; an elementwise group whose
+    # NCHW inputs were handed over as [positions, channels] is read back the same way.
+    to_nchw = elementwise
+    if order is not None and order.ndim == 4 and order.shape[0] == 1 and order.shape[1] == features:
+        to_nchw = ordered_as(np.arange(order.size).reshape(-1, features).T.reshape(order.shape))
+    if len(have) != 4 or have[0] != 1 or have[1] != features or have[2] * have[3] != positions or not to_nchw:
         return None, result_type, f"the group hands the capture {have}, not the device's {device} or its NCHW view"
     nhwc = TensorType(element, [1, have[2], have[3], features])
 
