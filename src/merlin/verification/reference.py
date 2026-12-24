@@ -29,8 +29,9 @@ src/merlin/runtime/linalg_numpy.py and dispatch_runtime.py (``_eval_view``).
 from __future__ import annotations
 
 import math
-from collections import ChainMap
+from collections import ChainMap, Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -77,8 +78,12 @@ def _contiguous(x, dtype=None) -> np.ndarray:
     return array if array.ndim == 0 else np.ascontiguousarray(array)
 
 
+#: The printed name of an element type. Attributes are immutable and compare by value.
+_element_name = lru_cache(maxsize=None)(str)
+
+
 def _elem(t) -> str:
-    return str(getattr(t, "element_type", t))
+    return _element_name(getattr(t, "element_type", t))
 
 
 def storage_dtype(element: str):
@@ -815,8 +820,12 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
 def _extract(op, env):
     source = np.asarray(env[id(op.operands[0])])
     indices = tuple(np.asarray(env[id(value)], dtype=np.int64) for value in op.operands[1:])
-    for index, extent in zip(indices, source.shape, strict=True):
+    for index, extent in zip(indices, source.shape[source.ndim - len(indices):], strict=True):
         _inside(index, extent)
+    if source.ndim > len(indices):  # one operand of several tiles, stacked by _evaluate_tiles
+        if any(index.ndim >= env["tile"].ndim for index in indices):
+            raise ReferenceError("a shared tile run does not read a tensor at an index taken from data")
+        indices = (env["tile"], *indices)
     return _load(source[indices], _elem(op.operands[0].type))
 
 
@@ -909,6 +918,85 @@ def _scf_for(op, env, *, index_of=None, evaluate=None) -> list[Any]:
                     break
                 _eval_body(body, local, index_of=index_of)
     return carried
+
+
+#: The scalar operations that a shared run admits. Each has one right word for every element, whatever loop NumPy picks
+#: for the shape and strides of its operands: integer arithmetic is exact, a comparison gives a bit, and the others copy
+#: words. Float arithmetic stays out, because the sign and payload of a NaN and the sign of a zero depend on that loop.
+_LAYOUT_FREE = frozenset({
+    *(f"arith.{name}" for name in (
+        "addi", "subi", "muli", "andi", "ori", "xori", "shli", "shrsi", "shrui", "maxsi", "minsi", "maxui", "minui",
+        "divsi", "remsi", "divui", "remui", "floordivsi", "extsi", "extui", "trunci", "index_cast",
+        "cmpi", "cmpf", "select", "bitcast", "constant")),
+    "math.absi", "math.ctlz", "linalg.index", "linalg.yield", "scf.for", "scf.yield", "tensor.extract"})
+
+
+def _shares_runs(function) -> bool:
+    """Whether calls can share a run: one looped elementwise body of layout-free operations that reads tensors
+    of static shape only by tensor.extract."""
+    ops = list(function.body.block.ops)
+    if len(ops) < 2:
+        return False
+    generic, end = ops[-2:]
+    inner = [op for op in generic.walk() if op is not generic]
+    read = [value for op in inner if op.name != "tensor.extract" for value in op.operands]
+    return (generic.name == "linalg.generic" and all(op.name == "tensor.empty" for op in ops[:-2])
+            and tuple(end.operands) == tuple(generic.results) and any(op.name == "scf.for" for op in inner)
+            and all(kind.data.value == "parallel" for kind in generic.iterator_types.data)
+            and all(m.data == m.data.identity(m.data.num_dims) for m in generic.indexing_maps.data)
+            and all(op.name in _LAYOUT_FREE for op in inner) and not any(_shape(v.type) for v in read)
+            and all(_shape(arg.type) and arg.type.has_static_shape() for arg in function.body.block.args))
+
+
+def _evaluate_tiles(function, calls: Sequence[Sequence[Any]]) -> list[list[np.ndarray]]:
+    """The results of each call, from one run of the shared body over a leading tile axis."""
+    *empties, generic, _end = function.body.block.ops
+    block, space = generic.body.block, _shape(generic.results[0].type)
+    env = {id(arg): np.stack(values) for arg, values in zip(function.body.block.args, zip(*calls), strict=True)}
+    env |= {id(op.results[0]): np.stack(evaluate_op(op, {}) * len(calls)) for op in empties}
+    env |= {id(arg): env[id(value)] for arg, value in zip(block.args, generic.operands, strict=True)}
+    env["tile"] = np.arange(len(calls)).reshape(-1, *[1] * len(space))
+    for op in list(block.ops)[:-1]:
+        _eval_body(op, env, index_of=_index_of(space))
+    results = [np.broadcast_to(_store(env[id(value)], _elem(result.type)), (len(calls), *space))
+               for value, result in zip(block.last_op.operands, generic.results, strict=True)]
+    return [list(map(np.array, tile)) for tile in zip(*results, strict=True)]
+
+
+def _tile_runs(block, placed, env):
+    """``(stored, results)`` for calls that share runs of up to 64, each joining once ``env`` has all its operands."""
+    shared = {name: function for name, function in placed.items() if _shares_runs(function)}
+    missing, readers, ready, done = {}, defaultdict(list), defaultdict(dict), {}
+    for op in block.ops:
+        if op.name == "func.call" and op.callee.root_reference.data in shared:
+            missing[op] = {id(value) for value in op.operands}
+            for key in missing[op]:
+                readers[key].append(op)
+
+    def stored(key):
+        for op in readers.pop(key, ()):
+            missing[op].remove(key)
+            if not missing[op]:
+                ready[op.callee.root_reference.data][op] = True
+
+    def results(op):
+        waiting = ready[name := op.callee.root_reference.data]
+        if waiting.pop(op, False) and waiting:
+            group = [op, *(waiting.popitem()[0] for _ in range(min(len(waiting), 63)))]
+            try:
+                calls = [[env[id(value)] for value in call.operands] for call in group]
+                done.update(zip(group, _evaluate_tiles(shared[name], calls), strict=True))
+            except ReferenceError:
+                return None  # each call of the group runs alone, so the error names its call
+            for call in group:
+                for result, value in zip(call.results, done[call], strict=True):
+                    env[id(result)] = value
+                    stored(id(result))
+        return done.pop(op, None)
+
+    for key in list(env):
+        stored(key)
+    return stored, results
 
 
 def _region(block, env, evaluate=None) -> list[Any]:
@@ -1133,8 +1221,8 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
              observe: Callable[[Any, int, list[Any]], None] | None = None,
              substitute: Callable[[Any, int, list[Any], Mapping[int, Any]], list[Any] | None] | None = None,
              evaluate_bound: Callable[[Any, Mapping[int, Any]], list[Any] | None] | None = None,
-             observe_placed: Callable[[Any], None] | None = None,
-             ) -> list[np.ndarray]:
+             observe_placed: Callable[[Any], None] | None = None, tile_runs: Counter | None = None,
+             share_runs: bool = False) -> list[np.ndarray]:
     """Every result of the module's single function with a body, on ``arguments``.
 
     ``observe(op, index, results)`` is called after each top-level op.
@@ -1144,6 +1232,9 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     ``evaluate_bound`` can supply the semantics of a top-level operation bound to
     an explicit numerical contract. Returning ``None`` uses the standard interpreter.
     ``observe_placed`` receives each reached placed call in execution order.
+    ``tile_runs`` counts the placed calls that shared a run of their body and those that ran alone.
+    ``share_runs`` lets calls that are ready share runs. Set it only when ``evaluate_bound``
+    answers no placed call and no operation in the body of one, because a shared run does not ask it.
     """
     from merlin.common.placed_ir import PLACEMENT
 
@@ -1152,16 +1243,19 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     if len(entries) != 1:
         raise ReferenceError(f"expected one entry function with a body, found {len(entries)}")
     placed = {op.sym_name.data: op for op in functions if PLACEMENT in op.attributes}
-    return _evaluate_block(entries[0].body.block, arguments, observe, substitute, evaluate_bound, placed, observe_placed)
+    return _evaluate_block(entries[0].body.block, arguments, observe, substitute, evaluate_bound, placed,
+                           observe_placed, Counter() if tile_runs is None else tile_runs, share_runs)
 
 
-def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, placed, observe_placed=None):
+def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, placed, observe_placed=None, tile_runs=None,
+                    share_runs=False):
     if len(arguments) != len(block.args):
         raise ReferenceError(f"the function takes {len(block.args)} arguments, {len(arguments)} were given")
     env: dict[int, Any] = {id(arg): value for arg, value in zip(block.args, arguments, strict=True)}
     released: dict[int, list[int]] = {}
     for key, index in last_uses(block).items():
         released.setdefault(index, []).append(key)
+    stored, shared = _tile_runs(block, placed if share_runs and substitute is None else {}, env)
 
     def run(op, local):
         target = placed.get(op.callee.root_reference.data) if op.name == "func.call" else None
@@ -1170,7 +1264,10 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
         values = evaluate_bound(op, local) if evaluate_bound is not None else None
         if values is None and target is not None:
             args = [local[id(value)] for value in op.operands]
-            values = _evaluate_block(target.body.block, args, observe, None, evaluate_bound, {})
+            early = shared(op) if local is env else None
+            bound = evaluate_bound if early is None else lambda op, _: early if op.name == "linalg.generic" else None
+            tile_runs["alone" if early is None else "shared"] += 1
+            values = _evaluate_block(target.body.block, args, observe, None, bound, {})
         if values is None:
             values = evaluate_op(op, local, evaluate_branch=run if placed else None)
         return values
@@ -1188,6 +1285,7 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
             values = values if replaced is None else replaced
         for result, value in zip(op.results, values, strict=True):
             env[id(result)] = value
+            stored(id(result))
         if observe is not None:
             observe(op, index, values)
         for key in released.get(index, ()):

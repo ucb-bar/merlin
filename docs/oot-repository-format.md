@@ -68,7 +68,9 @@ do not establish numerical equivalence or authorship.
 A shared-host placed compiler can return a grouped call in `compile.json`.
 Each entry in `dispatch_groups` names consecutive placed dispatch indices and
 one defined LLVM symbol. Indices follow lexical order across the entry and its
-structured regions. A group's members share one block. `program_bindings`
+structured regions. A group's members share one block. Members can be bound
+tiles, which keep their call operand order, elementwise calls, and dense
+products. Members with layout adapters or a residency edge are refused. `program_bindings`
 maps remaining singleton indices to symbols, and `dispatch_lowerings` records
 the specialized singletons. Merlin
 reconstructs the host graph from the placed input and selected design, checks

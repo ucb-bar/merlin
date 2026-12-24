@@ -72,7 +72,8 @@ def check(bundle_dir: str | Path, prepared: Any, normalized: Normalized) -> dict
     after, after_conv = run(normalized.text, normalized.bind(arguments))
     outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
                for a, b in zip(before, after, strict=True)]
-    read = read_conversions(prepared.prepared_text, dialects=dialects)
+    # The run above meets every conversion of the prepared program, so without one there is none to read.
+    read = read_conversions(prepared.prepared_text, dialects=dialects) if before_conv else set()
     differing = sorted(k for k in read | (set(after_conv) & set(before_conv))
                        if k not in after_conv or not np.array_equal(before_conv[k], after_conv[k]))
     removed = sorted(set(before_conv) - set(after_conv) - read)

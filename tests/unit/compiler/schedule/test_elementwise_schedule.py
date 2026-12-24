@@ -325,6 +325,24 @@ def test_elementwise_discovery_reports_only_omitted_matches():
     assert [row["original_sites"] for row in exact["elementwise"]] == [[site] for site in sites]
 
 
+def test_placed_setup_does_not_name_the_sites_that_share_it():
+    module, sites = _relu_chain(3)
+    ops = list(ir.entry_function(module).body.block.ops)[:-1]
+    for i, op in enumerate(ops):
+        op.attributes["prov.original_sites"] = builtin.ArrayAttr([builtin.StringAttr(sites[i // 2])])
+    plan = {"schema": "merlin.plan", "placement": {"sites": {sites[1]: "host"}}}
+    source = FrontendProgram.from_prepared_ir("chain", ir.print_generic(module))
+    lowered = ir.parse(lower_prepared(source, [load_design(ATLAS)], plan, outlined=True).text)
+
+    def named(ops):
+        return [(op.name, [site.data for site in op.attributes.get("prov.original_sites", ())])
+                for op in ops if op.name in ("tensor.empty", "linalg.generic")]
+
+    assert [named(dispatch.block.ops) for dispatch in outlined.dispatches(lowered)] == [
+        [("tensor.empty", []), ("linalg.generic", [site])] for site in (sites[0], sites[2])]
+    assert named(ir.entry_function(lowered).body.block.ops) == [("tensor.empty", sites), ("linalg.generic", [sites[1]])]
+
+
 def test_unary_dispatch_checks_the_lane_equation_and_instruction_policy():
     design = load_design(ATLAS)
     source = witness(design, "relu", "clear_negative_bf16", design.software["configuration"]["tile"])
@@ -740,6 +758,68 @@ def atlas_program(build):
     entry.body.block.add_op(func.ReturnOp(*build(tile, lane, *entry.args)))
     entry.update_function_type()
     return design, ir.print_generic(module)
+
+
+def test_bound_tiles_join_connected_groups_with_lane_calls():
+    from xdsl.dialects import bufferization, memref
+
+    from merlin.compiler.schedule import program
+
+    def two_layers(tile, lane, x, w1, w2, seed):
+        hidden = lane("relu", "clear_negative_bf16", tile("mxu1_matmul", x, w1, seed))
+        return [tile("mxu0_matmul", lane("pack_fp8", "scaled_e4m3_rne", hidden), w2), hidden]
+
+    design, source = atlas_program(two_layers)
+    placed = PlacedProgram(source, design)
+    group = placed.bind_group((0, 1, 2, 3), "atlas_layers")
+    assert group == program.group(placed.schedule, (0, 1, 2, 3))
+    # Tile operands keep their call order, and the escaping ReLU result precedes the final tile.
+    assert (group.inputs, group.outputs, group.omitted) == ((0, 1, 3, 2), (5, 7), (4, 6))
+    host, ordinary = placed.host_graph()
+    actual = ir.parse(host, dialects=(bufferization.Bufferization, memref.MemRef))
+    entry = ir.entry_function(actual)
+    call, = [op for op in entry.body.block.ops if isinstance(op, func.CallOp)]
+    assert ordinary == {} and [op.owner.tensor for op in call.operands[:4]] == [entry.args[i] for i in (0, 1, 3, 2)]
+    device = """
+    module {
+      llvm.func @atlas_layers(%a: !llvm.ptr, %b: !llvm.ptr, %c: !llvm.ptr, %d: !llvm.ptr, %e: !llvm.ptr, %out: !llvm.ptr) {
+        llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()
+        llvm.return
+      }
+    }
+    """
+    groups = {(0, 1, 2, 3): "atlas_layers"}
+    receipt = dispatch_checks.verify_grouped_program(source, host, groups, {}, design=design, device_ir=device)
+    assert receipt["groups"][0]["outputs"] == (5, 7)
+    with pytest.raises(ValueError, match="exact bare-pointer"):
+        dispatch_checks.verify_grouped_program(source, host, groups, {}, design=design,
+                                               device_ir=device.replace(", %out: !llvm.ptr", ""))
+
+
+def test_tile_groups_repeat_shared_weights_keep_seeds_private_and_refuse_residency():
+    from merlin.compiler.interface.tiles import SOURCE, TILE, reference_recipe, tile_op, tile_program
+
+    def continued(tile, lane, x, w1, w2, seed):
+        return [tile("mxu1_matmul", w2, w1, tile("mxu1_matmul", x, w1, seed))]
+
+    design, source = atlas_program(continued)
+    group = PlacedProgram(source, design).bind_group((0, 1), "atlas_k64")
+    assert (group.inputs, group.outputs, group.omitted) == ((0, 1, 3, 2, 1), (5,), (4,))
+
+    mapping = "mxu0_matmul"
+    module = ir.parse(tile_program(design, mapping))
+    block = ir.entry_function(module).body.block
+    first, end = block.ops
+    block.insert_op_before(second := tile_op(design, mapping, block.args), end)
+    block.erase_op(end)
+    block.add_op(func.ReturnOp(first.results[0], second.results[0]))
+    ir.entry_function(module).update_function_type()
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {"residency": ["retain_weight"]}}}
+    lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping))
+    assert lowered.program_schedule.record()["residency_requests"][0]["kind"] == "retain_weight"
+    with pytest.raises(ValueError, match="residency edge"):
+        PlacedProgram(lowered.text, design).bind_group((0, 1), "retained")
 
 
 def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypatch):

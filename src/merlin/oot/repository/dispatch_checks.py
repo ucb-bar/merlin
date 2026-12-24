@@ -2,8 +2,9 @@
 
 from collections.abc import Mapping
 from dataclasses import asdict
+from pathlib import Path
 
-from xdsl.dialects import bufferization, func, llvm, memref
+from xdsl.dialects import bufferization, builtin, func, llvm, memref
 from xdsl.ir import BlockArgument
 from xdsl.utils.exceptions import VerifyException
 
@@ -287,6 +288,48 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
             "program_schedule_sha256": expected.schedule.sha256, "host_graph_sha256": sha256_text(host_graph),
             "device_ir_sha256": sha256_text(device_ir), "groups": proof,
             "bindings": [{"index": index, "symbol": symbols[index]} for index in sorted(symbols)]}
+
+
+def verify_image_graph(source: str, selection: Mapping[tuple[int, ...], str], linked, *, design, dialects=(),
+                       program=None):
+    """Check that each linked call runs its canonical slice or host region with the source ports.
+
+    With ``program``, the one whose slices and host regions were compiled, the source has to be that whole module.
+
+    Image and receipt integrity at execution remain with ``link_image_calls``.
+    """
+    from merlin.oot.placement import PlacedProgram
+    from merlin.runtime.device_image import IMAGE, RECEIPT, RECEIPT_DIGEST, load_image
+
+    placed = PlacedProgram(source, design, dialects=dialects)
+    if program is not None and not ir.same_typed_graph(placed.module, program.module):
+        raise ValueError("the placed source does not read back as the program that was compiled")
+    graph, slices, hosts = placed.image_graph(selection)
+    linked = Path(linked).resolve()
+    actual = ir.parse(linked.read_text())
+    actual.verify()
+    declarations = {op.sym_name.data: op for op in actual.ops if isinstance(op, func.FuncOp) and not op.body.blocks}
+    if declarations.keys() != slices.keys() | hosts.keys():
+        raise ValueError("linked image graph declares different calls than its placed source")
+    images = []
+    for symbol, declaration in declarations.items():
+        binary, receipt, digest = (declaration.attributes.pop(key, None) for key in (IMAGE, RECEIPT, RECEIPT_DIGEST))
+        if symbol in hosts:
+            if any(field is not None for field in (binary, receipt, digest)):
+                raise ValueError(f"@{symbol} is a host region but links a device image")
+            continue
+        if not all(isinstance(field, builtin.StringAttr) for field in (binary, receipt, digest)):
+            raise ValueError(f"@{symbol} is not linked to a device image")
+        image = load_image(linked.parent / receipt.data, design, binary=(linked.parent / binary.data).resolve(),
+                           digest=digest.data)
+        if image.record["input_sha256"] != sha256_text(slices[symbol]):
+            raise ValueError(f"@{symbol} links an image compiled from a different slice")
+        images.append({"symbol": symbol, "input_sha256": image.record["input_sha256"],
+                       "compile_sha256": image.compile_sha256})
+    if not ir.same_typed_graph(actual, ir.parse(graph)):
+        raise ValueError("linked image graph disagrees with the canonical calls, symbols, or ports")
+    return {"schema": "merlin.oot.image_graph", "source_sha256": sha256_text(source),
+            "graph_sha256": sha256_text(graph), "images": images, "hosts": sorted(hosts)}
 
 
 def _check_grouped_device_abi(routine, arity):

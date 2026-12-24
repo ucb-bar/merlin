@@ -8,7 +8,7 @@ Both matrix mappings accept a third operand with the previous K32 tile's BF16 re
 
 ## Fields for the backend
 
-Merlin keeps two fields of `SOFTWARE.programming` for the backend and reads neither itself. `separate_port_types` lists the element types whose lanes need a program of their own, and `scaled_pack_headroom` is the exponent of the largest E4M3 binade, which the record of `peak_exponent` subtracts for a pack with a run-time scale.
+Merlin keeps three fields of `SOFTWARE.programming` for the backend and reads none of them itself. `image_capacity` gives the bytes of an argument slot, the instruction memory, the stack frame, and its guard, from which a backend decides which calls fit in one program. `separate_port_types` lists the element types whose lanes need a program of their own, and `scaled_pack_headroom` is the exponent of the largest E4M3 binade, which the record of `peak_exponent` subtracts for a pack with a run-time scale.
 
 ## Generate and verify the dialects
 

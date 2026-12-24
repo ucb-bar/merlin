@@ -169,21 +169,41 @@ def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, resu
     replace_with_call(module, entry, call, symbol, arguments=arguments, result_types=result_types, restore=restore)
 
 
-def bind_group(module, entry, calls, symbol):
-    """Replace an adjacent group inside the same entry or branch block."""
+def group_ports(calls):
+    """Return the operands from outside, one for each use, and the results that something outside reads."""
+    members, local = set(calls), {value for call in calls for value in call.results}
+    return ([value for call in calls for value in call.operands if value not in local],
+            [value for call in calls for value in call.results
+             if not value.uses or any(use.operation not in members for use in value.uses)])
+
+
+def typed_call(module, before, symbol, inputs, outputs):
+    """Declare a function with the types of its ports and call it before an operation."""
+    types = [value.type for value in inputs], [value.type for value in outputs]
+    module.body.block.add_op(func.FuncOp.external(symbol, *types))
+    Rewriter.insert_op(call := func.CallOp(symbol, inputs, types[1]), InsertPoint.before(before))
+    return call.results
+
+
+def bind_group(module, entry, calls, symbol, *, image_ports=None):
+    """Replace an adjacent group inside the same entry or branch block.
+
+    With ``image_ports``, the inputs and outputs of a device image, the calls become one
+    call on tensors. An image can have one member.
+    """
     from merlin.compiler.placement.outlined import in_conditional_scope
 
     members = set(calls)
-    if (len(calls) < 2 or not in_conditional_scope(calls[0], entry.body.block)
+    if (len(calls) < 2 and image_ports is None or not in_conditional_scope(calls[0], entry.body.block)
             or any(left.next_op is not right for left, right in zip(calls[:-1], calls[1:], strict=True))):
         raise ValueError("grouped calls must still be adjacent in one entry or scf.if block")
-    produced = [result for call in calls for result in call.results]
-    local = set(produced)
-    arguments = [value for call in calls for value in call.operands if value not in local]
-    exported = [value for value in produced if not value.uses or any(use.operation not in members for use in value.uses)]
-    declaration, ops, results = _native_call(module, symbol, arguments, [value.type for value in exported])
-    module.body.block.add_op(declaration)
-    Rewriter.insert_op(ops, InsertPoint.before(calls[-1]))
+    arguments, exported = image_ports or group_ports(calls)
+    if image_ports:
+        results = typed_call(module, calls[-1], symbol, arguments, exported)
+    else:
+        declaration, ops, results = _native_call(module, symbol, arguments, [value.type for value in exported])
+        module.body.block.add_op(declaration)
+        Rewriter.insert_op(ops, InsertPoint.before(calls[-1]))
     for old, new in zip(exported, results, strict=True):
         old.replace_uses_with_if(new, lambda use: use.operation not in members)
     for call in reversed(calls):
@@ -237,14 +257,15 @@ def connect(module, contracts, symbols, *, program_schedule=None):
     calls = [dispatch.call for dispatch in dispatches]
     if program_schedule is not None:
         calls = _scheduled_calls(module, entry, calls, program_schedule)
+    if ([(row["index"], row["function"]) for row in contracts]
+            != [(index, call.callee.root_reference.data) for index, call in enumerate(calls)]):
+        raise ValueError("placed dispatch descriptors disagree with lexical order")
     bindings = {}
     for call, row in zip(calls, contracts, strict=True):
-        if call.callee.root_reference.data != row["function"]:
-            raise ValueError("placed dispatch descriptors disagree with lexical order")
         bind_dispatch(module, entry, call, symbols[row["index"]], contract=row)
         if row["command_proof"]:
             bindings[str(row["index"])] = symbols[row["index"]]
-    for dispatch in dispatches:
-        Rewriter.erase_op(dispatch.function)
+    for function in dict.fromkeys(dispatch.function for dispatch in dispatches):
+        Rewriter.erase_op(function)
     return bindings
 

@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,6 +107,48 @@ def test_link_predeclared_multiple_images_checks_source_and_leaves_host_external
     interface.write_text(interface.read_text() + "\n")
     with raises(ValueError, contains="different MLIR interface"):
         device_image.link_runtime_calls(module, bindings, destination, design=design)
+
+
+def test_link_verifies_equal_slices_once_and_checks_each_image(compiled, tmp_path, monkeypatch):
+    from merlin.compiler.frontend import ir
+
+    design, interface, receipt = compiled
+    copy = tmp_path / "copy"
+    shutil.copytree(receipt.parent, copy / "compiled")
+    images = {"first": (interface, receipt),
+              "second": (shutil.copy(interface, copy / "interface.mlir"), copy / "compiled/compile.json")}
+    verified, verify = [], device_image._verified_entry
+    monkeypatch.setattr(device_image, "_verified_entry",
+                        lambda payload, design: verified.append(payload) or verify(payload, design))
+
+    def link(second="tensor<1xi8>"):
+        verified.clear()
+        module = ir.parse(f"""module {{
+          func.func private @first(tensor<1xi8>) -> tensor<1xi8>
+          func.func private @second({second}) -> {second}
+          func.func @forward(%a: tensor<1xi8>, %b: {second}) -> (tensor<1xi8>, {second}) {{
+            %c = func.call @first(%a) : (tensor<1xi8>) -> tensor<1xi8>
+            %d = func.call @second(%b) : ({second}) -> {second}
+            return %c, %d : tensor<1xi8>, {second}
+          }}
+        }}""")
+        device_image.link_runtime_calls(module, images, tmp_path / "linked.mlir", design=design)
+        return (tmp_path / "linked.mlir").read_text()
+
+    text = link()
+    assert '"compiled/compile.json"' in text and '"copy/compiled/compile.json"' in text
+    assert verified == [interface.read_bytes()]
+    with raises(ValueError, contains="interface type differs from the declaration for @second"):
+        link(second="tensor<2xi8>")
+    abi = copy / "compiled/abi.json"
+    abi.write_bytes(abi.read_bytes() + b" ")
+    with raises(ValueError, contains="ABI differs from the compile receipt"):
+        link()
+    abi.write_bytes(abi.read_bytes()[:-1])
+    images["second"][0].write_text(interface.read_text() + "\n")
+    with raises(ValueError, contains="different MLIR interface"):
+        link()
+    assert len(verified) == 2
 
 
 def test_compiled_host_call_waits_for_image_and_preserves_result_order(compiled, tmp_path):

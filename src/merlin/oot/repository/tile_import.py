@@ -189,8 +189,8 @@ def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_
             operands=op.operands, result_types=[op.results[0].type]
         )
         Rewriter.replace_op(op, replacement)
-        if placed:
-            Rewriter.erase_op(placed_calls[op].function)
+    for function in dict.fromkeys(row.function for row in placed_calls.values()):
+        Rewriter.erase_op(function)
     if placed:
         module.attributes.pop(outlined.REUSE, None)
         if requests is not None:

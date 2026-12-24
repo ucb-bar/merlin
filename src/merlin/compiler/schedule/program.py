@@ -274,7 +274,8 @@ def group_ports(schedule: ProgramSchedule, selection: DispatchGroup) -> dict:
     }
 
 
-def _block_graph(block, captures, dispatches, conditionals):
+def block_graph(block, captures, dispatches, conditionals):
+    """Return the operations, values, slots, returned slots, and host and device regions of a block."""
     operations = tuple(block.ops)
     if not operations or not isinstance(operations[-1], (func.ReturnOp, scf.YieldOp)):
         raise ValueError("program schedule requires a standard return or yield")
@@ -331,7 +332,7 @@ def _schedule_block(block, captures, dispatches, conditionals, *, legacy, extern
         body.add_op(terminator.create())
         return body
     originals = (*captures, *(value for value, _ in external))
-    operations, values, slots, returns, regions = _block_graph(block, originals, dispatches, conditionals)
+    operations, values, slots, returns, regions = block_graph(block, originals, dispatches, conditionals)
     scheduled = dict(enumerate((*body.args, *(value for _, value in external))))
     graph_slots = {value: index for index, value in enumerate(scheduled.values())} if not legacy else None
     for row in regions:

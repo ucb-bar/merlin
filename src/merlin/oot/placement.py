@@ -1,15 +1,20 @@
 """Verified placed MLIR for out-of-tree lowering and host/device linkage."""
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from itertools import pairwise
 
+from xdsl.dialects import builtin, func
+from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
 from merlin.compiler.schedule import program
 from merlin.contracts import Design
-from merlin.runtime.device_calls import bind_dispatch, bind_group as bind_group_calls
+from merlin.runtime.device_calls import bind_dispatch, bind_group as bind_group_calls, group_ports, typed_call
+from merlin.runtime.host_phase import outline_host
 
 
 class PlacedProgram:
@@ -17,18 +22,26 @@ class PlacedProgram:
 
     Indices always refer to the original entry's lexical dispatch sequence.
     Backend code owns routine emission and any ABI layout adapters.
+    A module is copied before the checks, so that nothing outside can change what they passed.
     """
 
-    def __init__(self, source: str, design: Design | Sequence[Design], *, dialects=(), schedule: str | None = None):
-        self.module = ir.parse(source, dialects=dialects)
+    def __init__(self, source: str | builtin.ModuleOp, design: Design | Sequence[Design], *, dialects=(),
+                 schedule: str | None = None):
+        self.module = source.clone() if isinstance(source, builtin.ModuleOp) else ir.parse(source, dialects=dialects)
         designs = [design] if isinstance(design, Design) else design
         outlined.verify(self.module, designs)
         self.schedule = (program.build(self.module, verified=True) if schedule is None
                          else program.read(schedule, self.module, verified=True))
-        dispatches = {row.function.sym_name.data: row for row in outlined.dispatches(self.module)}
-        self.dispatches = tuple(dispatches[symbol] for symbol in self.schedule.dispatch_symbols)
+        self.dispatches = tuple(outlined.dispatches(self.module))
+        self._calls = Counter(row.function for row in self.dispatches)
         self._bound: set[int] = set()
         self._bindings: dict[str, str] = {}
+
+    def _release(self, function):
+        """Erase a definition once its last call is bound."""
+        self._calls[function] -= 1
+        if not self._calls[function]:
+            Rewriter.erase_op(function)
 
     def bind(self, index: int, symbol: str, *, arguments=None, result_types=None, restore=None) -> None:
         """Replace one outlined call with a typed bare-pointer device call."""
@@ -38,7 +51,7 @@ class PlacedProgram:
         contract = self._contract(index, dispatch)
         bind_dispatch(self.module, ir.entry_function(self.module), dispatch.call, symbol, contract=contract,
                       arguments=arguments, result_types=result_types, restore=restore)
-        Rewriter.erase_op(dispatch.function)
+        self._release(dispatch.function)
         self._bound.add(index)
         if contract["command_proof"]:
             self._bindings[str(index)] = symbol
@@ -56,16 +69,80 @@ class PlacedProgram:
             raise ValueError("a dispatch group cannot include already materialized dispatches")
         rows = [self.dispatches[index] for index in checked.indices]
         for row in rows:
-            if row.schedule or row.retained_operand or row.is_tile:
+            if row.schedule or row.retained_operand:
                 raise ValueError("grouped calls do not support specialized layout or residency adapters")
-            if not row.is_elementwise and any(product.operands != (0, 1) or product.bias is not None
-                                              for product in row.projections()):
+            if not (row.is_elementwise or row.is_tile) and any(product.operands != (0, 1) or product.bias is not None
+                                                               for product in row.projections()):
                 raise ValueError("grouped calls require original dense argument layouts and no implicit adaptation")
         bind_group_calls(self.module, ir.entry_function(self.module), [row.call for row in rows], symbol)
         for row in rows:
-            Rewriter.erase_op(row.function)
+            self._release(row.function)
         self._bound.update(checked.indices)
         return checked
+
+    @staticmethod
+    def image_ports(rows):
+        """Return external operands, each once, and escaping results in the unit's image ABI order."""
+        arguments, exported = group_ports([row.call for row in rows])
+        return list(dict.fromkeys(arguments)), exported
+
+    def image_graph(self, selection: Mapping[tuple[int, ...], str]) -> tuple[str, dict[str, str], dict[str, str]]:
+        """Return a typed call graph, its placed image slices, and its outlined host regions.
+
+        Each symbol covers adjacent calls of one unit, which need no connection,
+        and each external value gets one port. Slices keep the tensor types and
+        port order for ``link_runtime_calls``. Host spans keep their graph ABI.
+        """
+        if self._bound or self.module.attributes.get(outlined.REUSE, builtin.ArrayAttr([])).data:
+            raise ValueError("an image graph requires an unbound program with materialized residency")
+        ordered = sorted(selection.items())
+        symbols = [symbol for _, symbol in ordered]
+        if ([index for indices, _ in ordered for index in indices] != list(range(len(self.dispatches)))
+                or len(set(symbols)) != len(symbols)):
+            raise ValueError("an image graph requires distinct symbols covering each dispatch once")
+        module = self.module.clone()
+        entry = ir.entry_function(module)
+        block = entry.body.block
+        rows = outlined.dispatches(module)
+        if any(row.call.parent is not block for row in rows):
+            raise ValueError("an image graph requires every dispatch in the entry block")
+        taken = {op.sym_name.data for op in module.ops if isinstance(op, func.FuncOp)}
+        if taken.intersection(symbols):
+            raise ValueError("image symbols must be fresh")
+        slices, hosts = {}, {}
+        for indices, symbol in ordered:
+            members = [rows[index] for index in indices]
+            if any(b.call.prev_op is not a.call or b.unit != a.unit for a, b in pairwise(members)):
+                raise ValueError("an image requires adjacent calls of one unit")
+            slices[symbol], *ports = _typed_slice(module, members, entry.sym_name.data)
+            bind_group_calls(module, entry, [row.call for row in members], symbol, image_ports=ports)
+        for function in dict.fromkeys(row.function for row in rows):
+            Rewriter.erase_op(function)
+        if len(module.ops) != 1 + len(slices):
+            raise ValueError("an image graph supports only placed calls and host operations in its entry")
+
+        devices = {op for op in block.ops if isinstance(op, func.CallOp)}
+        operations, values, _, _, regions = program.block_graph(block, block.args, devices, ())
+        for region in regions:
+            if region["target"] == "device":
+                continue
+            symbol = f"__merlin_host_{len(hosts)}"
+            if symbol in taken or symbol in slices:
+                raise ValueError("host region symbols must be fresh")
+            spans = [operations[key] for key in region["operations"]]
+            inputs, outputs = ([values[slot] for slot in region[port]] for port in ("inputs", "outputs"))
+            hosts[symbol] = outline_host(inputs, outputs, spans)
+            results = typed_call(module, spans[0], symbol, inputs, outputs)
+            for slot, old, new in zip(region["outputs"], outputs, results, strict=True):
+                old.replace_all_uses_with(new)
+                values[slot] = new
+            for op in reversed(spans):
+                Rewriter.erase_op(op)
+        entry.detach()
+        module.body.block.add_op(entry)
+        module.attributes.clear()
+        module.verify()
+        return ir.print_generic(module), slices, hosts
 
     def contracts(self) -> list[dict]:
         """Describe the checked dispatches for a compiler running in a separate sandbox."""
@@ -89,3 +166,41 @@ class PlacedProgram:
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
         return row
+
+
+def _typed_slice(module, rows, entry):
+    """Return the calls of one image as placed MLIR with its call's ports.
+
+    The text states only the computation, so equal images are equal text. Functions are named by
+    call position, and source sites and provenance stay with the program.
+    """
+    inputs, outputs = PlacedProgram.image_ports(rows)
+    names = {}
+    for index, row in enumerate(rows):
+        names.setdefault(row.function, f"__merlin_dispatch_{index}")
+    block = Block(arg_types=[value.type for value in inputs])
+    mapped = dict(zip(inputs, block.args, strict=True))
+    for row in rows:
+        clone = func.CallOp(names[row.function], [mapped[value] for value in row.call.operands], row.call.result_types)
+        mapped.update(zip(row.call.results, clone.results, strict=True))
+        block.add_op(clone)
+    block.add_op(func.ReturnOp(*(mapped[value] for value in outputs)))
+    function = func.FuncOp(entry, ([value.type for value in inputs], [value.type for value in outputs]), Region(block))
+    functions = []
+    for row in {row.function: row for row in rows}.values():
+        # A result returned at the cut is no longer read only by later dispatches on its unit.
+        attributes = dict(row.attributes)
+        kept = [index for index in attributes["resident_results"].get_values()
+                if row.call.results[index] not in outputs]
+        attributes["resident_results"] = builtin.DenseArrayBase.from_list(builtin.i64, kept)
+        attributes["sites"] = builtin.ArrayAttr([])
+        functions.append(row.function.clone())
+        functions[-1].sym_name = builtin.StringAttr(names[row.function])
+        for op in functions[-1].walk():
+            op.attributes = {key: value for key, value in op.attributes.items() if not key.startswith("prov.")}
+        functions[-1].attributes[outlined.PLACEMENT] = builtin.DictionaryAttr(attributes)
+    sliced = builtin.ModuleOp([function, *functions])
+    sliced.attributes.update(module.attributes)
+    unit = rows[0].unit
+    sliced.attributes[outlined.UNITS] = builtin.DictionaryAttr({unit: module.attributes[outlined.UNITS].data[unit]})
+    return ir.print_generic(sliced), inputs, outputs

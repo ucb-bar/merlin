@@ -21,6 +21,11 @@ SPEC = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
 RTL_CHAIN = SPEC.parents[3] / "tests/fixtures/atlas/mxu0-rtl-chain.json"
 
 
+def test_image_capacity_states_the_slot_the_checked_frame_and_instruction_memory():
+    capacity = load_design(SPEC).software["programming"]["image_capacity"]
+    assert capacity == {"slot_bytes": 2048, "imem_bytes": 131072, "frame_bytes": 1048576, "frame_guard_bytes": 32}
+
+
 @pytest.fixture
 def generated(tmp_path):
     root = tmp_path / "oot"

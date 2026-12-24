@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from importlib import import_module
@@ -201,7 +202,7 @@ class Lowered:
 
 
 def _run(
-    text: str, arguments: list[np.ndarray], *, dialects=(), evaluate_bound=None
+    text: str, arguments: list[np.ndarray], *, dialects=(), evaluate_bound=None, tile_runs=None, share_runs=False
 ) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Outputs and every recorded int8 conversion, including those committed inside dispatches."""
     from merlin.verification import reference
@@ -224,14 +225,16 @@ def _run(
             record(op, results[0])
 
     return reference.evaluate(reference.parse(text, dialects=dialects), arguments, observe=observe,
-                              evaluate_bound=evaluate), conversions
+                              evaluate_bound=evaluate, tile_runs=tile_runs, share_runs=share_runs), conversions
 
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
           evaluate_bound=None) -> dict[str, Any]:
     """``text`` (on the normalized signature) against the prepared program, bit for bit."""
     from merlin.compiler.normalize.check import _arguments, read_conversions
+    from merlin.verification.tile import answers_source_tiles_only
 
+    share_runs = evaluate_bound is None or answers_source_tiles_only(evaluate_bound)
     if evaluate_bound is None:
         arguments = _arguments(bundle_dir, prepared.name)
     else:
@@ -242,7 +245,7 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
         arguments = golden.arguments
     options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
     before = before or _run(prepared.prepared_text, arguments, **options)
-    after = _run(text, normalized.bind(arguments), **options)
+    after = _run(text, normalized.bind(arguments), tile_runs=(tile_runs := Counter()), share_runs=share_runs, **options)
     if evaluate_bound is None:
         outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
                    for a, b in zip(before[0], after[0], strict=True)]
@@ -251,14 +254,14 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
         outputs = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]
         against_golden = [exact_words(a, b) and exact_words(a, c)
                           for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)]
-    read = read_conversions(prepared.prepared_text, dialects=prepared.dialects)
+    read = read_conversions(prepared.prepared_text, dialects=prepared.dialects) if before[1] else set()
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
     return {"ok": all(outputs) and not differing and (against_golden is None or all(against_golden)),
             "outputs_bit_exact": outputs,
             **({"cpu_golden_bit_exact": against_golden} if against_golden is not None else {}),
             "conversions_compared": len(read | (set(after[1]) & set(before[1]))),
-            "differing_conversions": differing[:20]}
+            "differing_conversions": differing[:20], "tile_runs": dict(tile_runs)}
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
@@ -285,12 +288,12 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
 
                 materialize_tiles(trial, designs, tile_recipe, host=candidate.host_tiles)
             stamp(trial, prepared.name, candidate.units)
-        trial.verify()
         if outlined:
             from merlin.compiler.placement.outlined import verify as verify_outlined
 
-            verify_outlined(trial, designs)
+            verify_outlined(trial, designs)  # also runs the standard MLIR verifier
         else:
+            trial.verify()
             verify(trial)
         trial_text = ir.print_generic(trial)
         pin = hashlib.sha256(trial_text.encode()).hexdigest()
@@ -429,7 +432,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         stages: dict[str, str] = {}
         units = plan["placement"].get("units", [design.name for design in designs])
         elementwise_designs = [design for design in designs if outlined and design.name in units]
-        normalized = normalize(prepared, elementwise_designs=elementwise_designs,
+        normalized = normalize(prepared, trace_origins=outlined, elementwise_designs=elementwise_designs,
                                supports_region=supports_region)
         lap("normalize")
         if keep_stages:
@@ -478,7 +481,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                     raise ValueError(f"{prepared.name}: {name} changed a value: {report}")
         lap("transform")
         function = ir.entry_function(module)
-        cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
+        cleanup = {"canonicalize": canonicalize(function),
+                   "eliminate-common": eliminate_common(function, trace_origins=outlined),
                    "eliminate-dead": eliminate_dead(function)}
         text = ir.print_generic(module)
         lap("cleanup")
@@ -562,14 +566,15 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 placement.search["tile_reuse_candidates"] = options
                 placement.search["selected_tile_reuse"] = selected_reuse
                 placement.search["tile_reuse_search"] = study
-        module.verify()
+        if not outlined:
+            module.verify()
         lap("materialize")
         schedule = None
         if outlined:
             from merlin.compiler.placement.outlined import verify as verify_outlined
             from merlin.compiler.schedule import program as program_schedule
 
-            census = verify_outlined(module, designs)
+            census = verify_outlined(module, designs, tiles=tiles)  # also runs the standard MLIR verifier
             schedule = program_schedule.build(module, verified=True)
         else:
             census = verify_interface(module, designs)
