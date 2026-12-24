@@ -157,11 +157,22 @@ def _drawn_arguments(overload, canonical_case, profile, dtype: str, index: int, 
     for position, name in enumerate(numbers):
         first = kinds[index % len(kinds)] if position == 0 else draw.choice(kinds)
         for kind in [first] * 8 + draw.sample(kinds, len(kinds)):
-            changed = _replace_argument(overload, args, kwargs, name, SCALAR_KINDS[kind](draw))
-            if _legal(overload, *changed):
+            scalar = SCALAR_KINDS[kind](draw)
+            changed = _replace_argument(overload, args, kwargs, name, scalar)
+            if _fits(scalar, dtype) and _legal(overload, *changed):
                 args, kwargs = changed
                 break
     return args, kwargs
+
+
+def _fits(scalar: int | float, dtype: str) -> bool:
+    """Whether an integer scalar is a value of an integer dtype, as the captured constant must be."""
+    import torch
+
+    exact = getattr(torch, dtype)
+    if type(scalar) is float or exact.is_floating_point:
+        return True
+    return torch.iinfo(exact).min <= scalar <= torch.iinfo(exact).max
 
 
 def _drawn_shape(overload: str, profile: BoundedCoverageProfile, draw: random.Random):
@@ -238,6 +249,9 @@ def _legal(overload: str, args, kwargs) -> bool:
         planned = run(*_map_arguments(overload, args, kwargs, lambda tensor, _name: tensor.to("meta")))
         if not 0 < sum(tensor.numel() for tensor in planned) <= MAX_DRAWN_ELEMENTS:
             return False
-        return all(bool(torch.isfinite(tensor).all()) for tensor in run(*_copies(overload, args, kwargs)))
+        results = run(*_copies(overload, args, kwargs))
+        # The capture worker reads a result as packed bytes. Torch calls a lone element packed at any stride.
+        packed = all(tensor.contiguous().reshape(-1).stride() == (1,) for tensor in results)
+        return packed and all(bool(torch.isfinite(tensor).all()) for tensor in results)
     except Exception:  # noqa: BLE001 -- a refusal is the answer
         return False
