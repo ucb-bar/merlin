@@ -3,7 +3,7 @@
 import pytest
 
 from merlin.compiler.linalg.linalg_mlir import parse_mlir_text
-from merlin.testgen.support.lowering import steps
+from merlin.testgen.support.lowering import flow, steps
 
 E = "tensor<4x6xf32>"
 
@@ -89,6 +89,19 @@ linalg.yield %value, %place : f32, i64
 }} -> (tensor<4xf32>, tensor<4xi64>)
 """
     assert names(found(body, result="tensor<4xi64>")) == ["reduce_max", "argmax"]
+
+
+def test_the_flow_says_where_the_operands_of_each_operation_come_from():
+    square = "tensor<4x4xf32>"
+    text = f"""func.func @forward(%x: {square}, %w: {square}) -> {square} {{
+%empty = tensor.empty() : {square}
+{loop({"a": ("%x", square)}, "%y = math.exp %a : f32 linalg.yield %y : f32", name="%e", out=square)}
+%t = linalg.transpose ins(%e : {square}) outs(%empty : {square}) permutation = [1, 0]
+%r = linalg.matmul ins(%t, %w : {square}, {square}) outs(%empty : {square}) -> {square}
+return %r : {square}
+}}"""
+    assert [(names(own), sources) for own, sources in flow(parse_mlir_text(text))] == [
+        (["exp"], {None}), (["transpose"], {0}), (["matmul"], {1, None})]
 
 
 def test_what_has_no_name_in_the_list_stays_visible():

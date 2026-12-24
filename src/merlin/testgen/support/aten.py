@@ -68,6 +68,11 @@ class Operator:
     others: tuple       # (name, type, may be None, has a default, default)
 
 
+def _names_axes(argument):
+    """Does the argument name axes? PyTorch gives such a name the type of any other string."""
+    return "str" in str(argument.type) and ("dim" in argument.name or argument.name in ("names", "order"))
+
+
 def operators():
     """Every ATen operator that only computes: no in-place form, no gradient, nothing internal to PyTorch, and a kernel
     for the CPU, since the search has to run it."""
@@ -75,7 +80,7 @@ def operators():
         space, _, name = schema.name.partition("::")
         overload = schema.overload_name or "default"
         if space != "aten" or schema.is_mutable or any(
-                a.alias_info and a.alias_info.is_write or "Dimname" in str(a.type) for a in schema.arguments):
+                a.alias_info and a.alias_info.is_write or _names_axes(a) for a in schema.arguments):
             continue        # it writes to an argument, or needs PyTorch's unfinished names for axes
         try:
             call = getattr(getattr(torch.ops.aten, name), overload)

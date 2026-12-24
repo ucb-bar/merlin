@@ -1,20 +1,24 @@
-"""Choose the fewest modules that test what a design can compute, and capture them.
+"""Choose modules that test what a design can compute with as little overlap as possible, and capture them.
 
 1. Capture every module of the library with model2MLIR, and read what it emits (:mod:`.scope`).
-2. Choose modules that the device can run as a whole, until they have every computation and operator that such modules have.
-   Add one that also needs the host only for a computation that is still missing.
-3. Add the modules that are tested in many shapes around a tile, if the device can run them.
-4. Write all of these as an m2m workload, with a bundle: PyTorch's inputs and results, and the lowered programs.
+2. Choose the modules that test each step at least once and repeat as few steps as possible. The one that is tested in many
+   shapes around a tile is always among them, if the device can run it.
+3. Mix the operators at random (:mod:`.mixes`): each one in scope once, and between them some for the host.
+4. Write these as an m2m workload, with a bundle: PyTorch's inputs and results, and the lowered programs.
 5. Check each lowered program against PyTorch's results with Merlin's own evaluator.
 
-The report lists what every module tests, and what no module tests.
+The report lists what every module tests, the operators in scope that nothing calls, and why. Of every module and mix it also
+says how often data goes from the array to the vector unit, to the host, and so on.
 """
 
 from __future__ import annotations
 
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,19 +26,21 @@ import tempfile
 from merlin.common.digest import write_pretty_json
 from merlin.contracts.isa.computations import COMPUTATIONS, CONVOLUTION
 
-from .scope import MOVING, Emitted, emitted, outside, scope
-from .sizes import tile_of
+from .scope import MOVING, Emitted, emitted, hand_offs, outside, scope, untested
+from .sizes import tile_of, usual
 
 STORED = frozenset({"f8E4M3FN", "f8E5M2", "f16", "bf16"})       # element types that Merlin only admits if they are named
 
 
-def write_workload(out, names, files, tile, sweep):
+def write_workload(out, names, files, tile, sweep, mixes):
     """A directory that ``m2m capture`` takes, also with another format or recipe."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "model.py").write_text("from merlin.testgen.modules.library import build  # noqa: F401\n")
     (out / "workload.toml").write_text(
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\nseed = 0\n\n[params]\n'
-        f"names = {json.dumps(names)}\ntile = {tile}\nsweep = {json.dumps(sweep)}\nfiles = {json.dumps([str(Path(file).resolve()) for file in files])}\n")
+        f"names = {json.dumps(names)}\ntile = {tile}\nsweep = {json.dumps(sweep)}\n"
+        f"files = {json.dumps([str(Path(file).resolve()) for file in files])}\n\n[params.mixes]\n"
+        + "".join(f"{name} = {json.dumps(recipe)}\n" for name, recipe in mixes.items()))
 
 
 def capture(workload, bundle, convolutions):
@@ -58,73 +64,130 @@ def verify(bundle):
             for program in prepare(open_bundle(bundle), elements=STORED)}
 
 
-def measure(out, names, files, table, *, tile, whole, sweep):
-    """Capture modules to ``out``. Returns {module: what its programs emit together}."""
+def measure(out, names, files, table, *, tile, whole, sweep, mixes=None):
+    """Capture modules and ``mixes`` to ``out``. Returns {module or mix: what its programs emit together}. The steps are those
+    of its first shape, because another shape does not add any."""
     from .library import cases
 
-    write_workload(out, names, files, tile, sweep)
+    write_workload(out, names, files, tile, sweep, mixes or {})
     rows = {row["name"]: emitted(row, (out / "bundle" / row["dir"] / "model.mlir").read_text(), table)
             for row in capture(out, out / "bundle", whole)}
-    found = {name: [rows[program] for program in cases(name, tile, sweep)] for name in names}
+    found = {name: [rows[program] for program in cases(name, tile, sweep)] for name in names} | {
+        name: [rows[name]] for name in mixes or ()}
     return {name: Emitted(*(frozenset().union(*(getattr(one, part) for one in each)) for part in ("operators", "computations")),
-                          tuple(step for one in each for step in one.steps), frozenset().union(*(one.small for one in each)))
+                          each[0].steps, frozenset().union(*(one.small for one in each)), each[0].flow)
             for name, each in found.items()}
 
 
-def choose(found, limits):
-    """The names of few modules that together test what ``found`` has of the scope of a design."""
-    found = {name: one for name, one in found.items() if one.small <= limits.small}
-    host = {name: len(outside(one.steps, limits.done)) for name, one in found.items()}
-    has = {name: one.computations & limits.computations.keys() | (
-        set() if host[name] else one.operators & limits.operators.keys()) for name, one in found.items()}
-    chosen, done = [], set()
-    for group in ([name for name in found if not host[name]], list(found)):
-        left = set().union(*(has[name] for name in group)) - done
-        while left:
-            best = max(group, key=lambda name: (len(has[name] & left), -host[name]))
-            chosen.append(best)
-            done |= has[best]
-            left -= has[best]
-    wanted = set().union(*(has[name] for name in chosen))
-    for name in chosen[:]:        # a first choice may be covered by the later ones
-        if wanted <= set().union(*(has[other] for other in chosen if other != name)):
-            chosen.remove(name)
-    return chosen
+def measure_each(files, table, *, tile, whole, processes):
+    """What each module of the library emits, and what each operator of the pool emits in a program of its own."""
+    from .library import EXAMPLES
+    from .mixes import alone
+    from .pool import OPERATORS
+
+    pool = {"only_" + re.sub(r"\W", "_", name): name for name in OPERATORS}
+    jobs = [(list(EXAMPLES), {})] + [([], {program: alone(pool[program], usual(tile)) for program in list(pool)[i::processes]})
+                                     for i in range(processes)]
+    with tempfile.TemporaryDirectory() as every, ThreadPoolExecutor(processes) as workers:
+        parts = workers.map(lambda i: measure(Path(every, str(i)), jobs[i][0], files, table, tile=tile, whole=whole, sweep=False,
+                                              mixes=jobs[i][1]), range(len(jobs)))
+        found = {name: one for part in parts for name, one in part.items()}
+    return {name: found[name] for name in EXAMPLES}, {name: found[program] for program, name in pool.items()}
 
 
-def report(design, limits, found, chosen):
-    """What the chosen modules test of a design, and what is missing. An operator that is left may still be in a module that
-    was not chosen, because the device cannot run all of it."""
-    computations = set().union(*(found[name].computations for name in chosen)) & limits.computations.keys()
-    operators = set().union(*(found[name].operators for name in chosen)) & limits.operators.keys()
-    alike = {limits.operators[name] for name in operators}
-    same = {name for name, kind in limits.operators.items() if kind in alike} - operators
+def _cheapest(has, cost):
+    """The names that together have everything at the lowest cost. The search is exact: it always takes a thing that few have,
+    and tries each of those."""
+    owners = {}
+    for name, things in has.items():
+        for thing in things:
+            owners.setdefault(thing, []).append(name)
+    best = [float("inf"), ()]
+
+    def search(left, chosen, spent):
+        if spent >= best[0]:
+            return
+        if not left:
+            best[:] = spent, chosen
+            return
+        rare = min(left, key=lambda thing: (len(owners[thing]), thing))
+        for name in sorted(owners[rare], key=lambda name: (cost[name], name)):
+            search(left - has[name], (*chosen, name), spent + cost[name])
+
+    search(frozenset(owners), (), 0)
+    return best[1]
+
+
+def choose(found, limits, first=()):
+    """The modules that test each step once and repeat as few steps as possible, in the order of ``found``.
+
+    A step is a computation of the design, or one that an operator in scope is lowered to. The modules in ``first`` are taken
+    in any case. A module that also needs the host is only taken for a computation that no other module has."""
+    fits = {name: one for name, one in found.items() if one.small <= limits.small}
+    host = {name for name, one in fits.items() if outside(one.steps, limits.done)}
+    steps = {step["computation"] for ways in limits.operators.values() for way in ways for step in way} | limits.computations.keys()
+    has = {name: one.computations & steps for name, one in fits.items() if name not in host}
+    device = frozenset().union(*has.values())
+    has |= {name: (fits[name].computations & limits.computations.keys()) - device for name in host}
+    done = frozenset().union(*(has.get(name, ()) for name in first))
+    cost = {name: 1 + len(_computing(one)) for name, one in fits.items()}
+    chosen = {*first, *_cheapest({name: things - done for name, things in has.items() if name not in first}, cost)}
+    return [name for name in found if name in chosen]
+
+
+def split(pool, limits):
+    """The operators of a pool that a batch has to use, and those that it can use as work for the host. The first ones run on
+    the device or are in scope, such as a maximum whose position nobody reads. ``pool`` is measured: it has what a program
+    with only that operator emits."""
+    from .pool import full_name
+
+    fits = {name: one for name, one in pool.items() if one.small <= limits.small}
+    use = {name for name, one in fits.items() if not outside(one.steps, limits.done) or full_name(name) in limits.operators}
+    return use, fits.keys() - use
+
+
+def _computing(one):
+    return [step for step in one.steps if step["computation"] not in MOVING]
+
+
+def report(design, limits, found, chosen, mixes=(), reasons=None):
+    """What the chosen modules and the mixes test of a design, how much the modules repeat, and what is missing. ``reasons``
+    says why no program can call an operator."""
+    names = {name: found[name].computations for name in chosen}
+    tests = {name: found[name] for name in (*chosen, *mixes)}
+    tested = frozenset().union(*(one.computations for one in tests.values()))
+    used = frozenset().union(*(one.operators for one in tests.values())) & limits.operators.keys()
+    steps = [step["computation"] for name in chosen for step in _computing(found[name])]
     return {
         "design": design.name,
-        "coverage": {"computations": {"tested": len(computations), "in scope": len(limits.computations)},
-                     "operators": {"tested": len(operators), "same as a tested operator": len(same),
-                                   "in scope": len(limits.operators)}},
+        "coverage": {"computations": {"tested": len(tested & limits.computations.keys()), "in scope": len(limits.computations)},
+                     "operators": {"called": len(used), "in scope": len(limits.operators)},
+                     "steps": {"in all modules": len(steps), "different": len(set(steps))}},
         "modules": {name: {
-            "computations": sorted(found[name].computations & limits.computations.keys()),
+            "only here": sorted(names[name] - frozenset().union(*(names[other] for other in chosen if other != name))),
+            "computations": sorted(names[name] & limits.computations.keys()),
             "operators": sorted(found[name].operators & limits.operators.keys()),
             "moves": sorted({step["computation"] for step in found[name].steps} & MOVING - limits.computations.keys()),
+            "hand-offs": hand_offs(found[name].flow, limits.done),
             "not in the design": sorted(set(outside(found[name].steps, limits.done)))} for name in chosen},
-        "computations": {name: [module for module in chosen if name in found[module].computations]
+        "computations": {name: [test for test, one in tests.items() if name in one.computations]
                          for name in sorted(limits.computations)},
-        "operators": {name: [module for module in chosen if name in found[module].operators] for name in sorted(operators)},
-        "same as a tested operator": sorted(same),
-        "missing": {"computations": {name: formats for name, formats in sorted(limits.computations.items())
-                                     if name not in computations},
-                    "operators": {name: [module for module, one in found.items() if name in one.operators]
-                                  for name in sorted(limits.operators.keys() - operators - same)}},
+        "operators": {name: [test for test, one in tests.items() if name in one.operators] for name in sorted(used)},
+        "missing": {"computations": {name: formats for name, formats in sorted(limits.computations.items()) if name not in tested},
+                    "operators": {name: {"because": (reasons or {}).get(name, "no module or mix calls it"),
+                                         "steps that nothing tests": sorted(untested(ways, tested))}
+                                  for name, ways in sorted(limits.operators.items()) if name not in used}},
     }
 
 
-def run_modules(design, out, table, *, files=(), names=None):
+def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4):
     """Write the module tests of a design to ``out`` and return the report. ``table`` is that of ``merlin design aten``.
 
-    ``files`` register more modules. ``names`` takes these modules instead of choosing."""
+    ``files`` register more modules. ``names`` takes these modules instead of choosing, and no mixes. Another ``seed`` mixes the
+    operators in another way. ``processes`` captures run at the same time."""
     from .library import EXAMPLES, add_files, cases
+    from .mixes import deal
+    from .pool import LEFT_OUT, full_name
 
     out = Path(out)
     if out.exists():
@@ -132,17 +195,26 @@ def run_modules(design, out, table, *, files=(), names=None):
     add_files(files)
     if unknown := set(names or ()) - EXAMPLES.keys():
         raise ValueError(f"there is no module {', '.join(sorted(unknown))}")
-    limits, tile, found = scope(design, table), tile_of(design), {}
+    limits, tile, found, recipes = scope(design, table), tile_of(design), {}, {}
     whole = any(COMPUTATIONS[name].group == CONVOLUTION for name in limits.computations)
     if not names:
-        with tempfile.TemporaryDirectory() as every:
-            found = measure(Path(every), list(EXAMPLES), files, table, tile=tile, whole=whole, sweep=False)
+        found, pool = measure_each(files, table, tile=tile, whole=whole, processes=processes)
+        recipes = deal(*split(pool, limits), usual(tile), seed)
         swept = [name for name, one in found.items() if EXAMPLES[name].sweep and one.small <= limits.small
                  and not outside(one.steps, limits.done)]
-        names = swept + [name for name in choose(found, limits) if name not in swept]
-    chosen = measure(out, list(names), files, table, tile=tile, whole=whole, sweep=True)
+        names = choose(found, limits, swept)
+    chosen = measure(out, list(names), files, table, tile=tile, whole=whole, sweep=True, mixes=recipes)
     checks = verify(out / "bundle")
-    result = {"tile": tile, **report(design, limits, found | chosen, list(chosen))}
+    result = {"tile": tile, "seed": seed, **report(
+        design, limits, found | chosen, list(names), recipes, {full_name(name): why for name, why in LEFT_OUT.items()})}
+    result["mixes"] = {name: {
+        "recipe": recipe,
+        "operators": sorted(chosen[name].operators),
+        "on the host": outside(chosen[name].steps, limits.done),
+        "hand-offs": hand_offs(chosen[name].flow, limits.done),
+        "lowered program equals PyTorch": checks[name]} for name, recipe in recipes.items()}
+    result["hand-offs"] = dict(sorted(sum((Counter(row["hand-offs"]) for part in ("modules", "mixes")
+                                           for row in result[part].values()), Counter()).items()))
     for name, row in result["modules"].items():
         row["programs"] = {program: {"sizes": sizes, "lowered program equals PyTorch": checks[program]}
                            for program, sizes in cases(name, tile).items()}

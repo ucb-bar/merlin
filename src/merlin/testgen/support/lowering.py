@@ -549,30 +549,55 @@ def steps(module):
     return _unique([step for function in functions for step in _block(function.body.block, set())])
 
 
-def _block(block, done):
-    found = []
-    for op in block.ops:
-        name = _operation(op)
-        if name in NOTHING or op.results and all(map(_constant, op.results)):
-            continue
-        if op.name in ("scf.for", "scf.if", "scf.while"):
-            found.append({"computation": None, "mlir": name})
-            found += [step for region in op.regions for inner in region.blocks for step in _block(inner, done)]
-        elif name == "func.call":
-            found.append({"computation": None, "mlir": f"@{op.callee.string_value()}"})
-        elif name.startswith(("arith.", "math.")):
-            if not all(_operation(use.operation).startswith(("arith.", "math.")) for use in op.results[0].uses):
-                found += _expression(op.results[0], done)
-        elif name in ("linalg.generic", "linalg.reduce"):
-            found += _loop(op, done)
-        else:
-            kind = computation_of(name)
-            one = all(isinstance(value.type, TensorType) and value.type.element_count() == 1 or not isinstance(
-                value.type, TensorType) for value in (*op.operands[:1], *op.results))
-            if name in ("tensor.extract", "tensor.from_elements", "tensor.insert"):       # a scalar in a tensor of one element
-                kind = "reshape" if one else {"tensor.extract": "extract", "tensor.insert": "insert_slice"}.get(name, "concat")
-            if kind != "reshape":
-                found.append({"computation": kind, "mlir": name})
+def flow(module):
+    """The operations of a program in order, each as its steps and the numbers of the operations that its operands come from.
+    An operand that comes from outside of the program, such as an input or a weight, has the number None."""
+    found, origin = [], {}
+    for function in (op for op in module.ops if op.name == "func.func" and op.body.blocks):
+        done = set()
+        for op in function.body.block.ops:
+            # A loop also reads values that are not among its operands.
+            read = [value for inner in op.walk() for value in inner.operands
+                    if isinstance(value.type, TensorType) and not _constant(value) and not _made_in(value, op)]
+            sources = set().union(*(origin.get(value, {None}) for value in read))
+            if own := _operation_steps(op, done):
+                found.append((own, sources))
+                sources = {len(found) - 1}
+            origin |= {result: sources for result in op.results}
     return found
+
+
+def _made_in(value, op):
+    """Is it an empty tensor, or a value of a region of ``op``?"""
+    if isinstance(value, BlockArgument):
+        return value.block.parent_op() is not None and op.is_ancestor(value.block)
+    return value.owner.name == "tensor.empty" or value.owner is not op and op.is_ancestor(value.owner)
+
+
+def _block(block, done):
+    return [step for op in block.ops for step in _operation_steps(op, done)]
+
+
+def _operation_steps(op, done):
+    name = _operation(op)
+    if name in NOTHING or op.results and all(map(_constant, op.results)):
+        return []
+    if op.name in ("scf.for", "scf.if", "scf.while"):
+        return [{"computation": None, "mlir": name},
+                *(step for region in op.regions for inner in region.blocks for step in _block(inner, done))]
+    if name == "func.call":
+        return [{"computation": None, "mlir": f"@{op.callee.string_value()}"}]
+    if name.startswith(("arith.", "math.")):
+        if all(_operation(use.operation).startswith(("arith.", "math.")) for use in op.results[0].uses):
+            return []
+        return _expression(op.results[0], done)
+    if name in ("linalg.generic", "linalg.reduce"):
+        return _loop(op, done)
+    kind = computation_of(name)
+    one = all(isinstance(value.type, TensorType) and value.type.element_count() == 1 or not isinstance(
+        value.type, TensorType) for value in (*op.operands[:1], *op.results))
+    if name in ("tensor.extract", "tensor.from_elements", "tensor.insert"):       # a scalar in a tensor of one element
+        kind = "reshape" if one else {"tensor.extract": "extract", "tensor.insert": "insert_slice"}.get(name, "concat")
+    return [] if kind == "reshape" else [{"computation": kind, "mlir": name}]
 
 # endregion

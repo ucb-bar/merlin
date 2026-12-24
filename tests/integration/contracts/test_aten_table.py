@@ -4,7 +4,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from merlin.testgen.support.aten import aten_table  # noqa: E402
+from merlin.testgen.support.aten import aten_table, operators  # noqa: E402
 from merlin.testgen.support.lowering import steps  # noqa: E402
 
 
@@ -47,6 +47,12 @@ def test_operators_that_only_look_alike_are_not_linked(table):
     assert "batch_norm.default" in links(table, "batch_norm")       # its training form overwrites its inputs
     assert not any(entry["op"].startswith(("aten.new_empty", "aten.unique")) for entries in table[0].values()
                    for entry in entries)
+
+
+def test_operators_that_take_the_names_of_axes_are_left_out():
+    names = {operator.name for operator in operators()}
+    assert {"aten.mean.dim", "aten.scatter.reduce", "aten.conv1d.padding"} <= names     # these take other strings, or none
+    assert names.isdisjoint({"aten.mean.names_dim", "aten.sum.dim_DimnameList", "aten.sort.dimname", "aten.rename.default"})
 
 
 def test_number_types_that_pytorch_refuses_are_listed(table):

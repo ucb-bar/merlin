@@ -4,12 +4,16 @@ To add one, write the module and put ``@example`` with its inputs above it. Noth
 operators and computations it emits is measured (:mod:`merlin.testgen.modules.scope`). A module in a file of its own is
 added with ``merlin design module-tests --modules FILE``.
 
-A dimension of an input is a number or the name of a size: ``width`` is one tile of the design, and ``tokens`` is a few rows.
-The constructor gets the sizes that it has parameters for. With ``sweep``, a module is a matrix product with the sizes ``m``,
-``k`` and ``n``, and is tested with many shapes around a tile (:mod:`merlin.testgen.modules.sizes`). One such module is enough.
+A dimension of an input is a number or the name of a size: ``width`` is one tile of the design, ``hidden`` is two, and
+``tokens`` is a few rows. The constructor gets the sizes that it has parameters for. With ``sweep``, a module is a matrix
+product with the sizes ``m``, ``k`` and ``n``, and is tested with many shapes around a tile
+(:mod:`merlin.testgen.modules.sizes`). One such module is enough.
 
-A module has a few operators that belong together, so that a failure says where to look. The modules use the forms that a
-kernel for an accelerator uses: a softmax or a norm multiplies by a reciprocal instead of dividing.
+Each module is one block of a network. An accelerator runs it as a chain: the DMA loads the operands, the array computes the
+matrix products, and the vector unit works on their results, which often go back to the array. So the matrix products repeat
+from module to module, and what the vector unit does between them should not. An operator that only has steps of these modules
+after lowering needs no module. Operators that no network joins are in :mod:`.mixes`. The modules use the forms that a kernel
+for an accelerator uses: a softmax or a norm multiplies by a reciprocal.
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ def positions(count):
     return lambda rng, sizes: torch.arange(*shape([count], sizes), dtype=torch.float32)
 
 
-# region 1. Matrix products
+# region 1. Transformers
 
 @example(("m", "k"), sweep=True)
 class MatmulEdges(nn.Module):
@@ -74,378 +78,187 @@ class MatmulEdges(nn.Module):
         return self.layer(x)
 
 
-@example(("tokens", "width"))
-class LoraLinear(nn.Module):
-    """A layer with a low-rank adapter next to its matrix (LoRA). The rank is one tile."""
+@example(("tokens", "width"), ("width", "width"), ("width", "width"))
+class CachedAttention(nn.Module):
+    """One head of attention: new tokens look up the keys and values of a cache. The softmax is written as its kernel
+    computes it, between two matrix products."""
 
     def __init__(self, width):
         super().__init__()
-        self.base = nn.Linear(width, 2 * width)
-        self.narrow, self.wide = (nn.Parameter(torch.randn(width, size) / width) for size in (width, 2 * width))
+        self.query, self.out, self.scale = nn.Linear(width, width), nn.Linear(width, width, bias=False), width**-0.5
 
-    def forward(self, x):
-        return torch.addmm(self.base(x), x @ self.narrow, self.wide)
-
-
-@example(("tokens", "width"), ("width",), ("width",))
-class FastWeights(nn.Module):
-    """A matrix that remembers a key and its value (Hebbian learning), and answers a few queries."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.memory = nn.Parameter(torch.randn(width, width) * width**-0.5)
-
-    def forward(self, query, key, value):
-        return query @ (self.memory + torch.outer(key, value) * 0.5)
+    def forward(self, x, keys, values):
+        scores = self.query(x) @ keys.transpose(0, 1) * self.scale
+        weights = torch.exp(scores - scores.amax(dim=-1, keepdim=True))
+        weights = weights * weights.sum(dim=-1, keepdim=True).reciprocal()
+        return self.out(weights @ values)
 
 
 @example(("tokens", "width"))
-class ReluAttention(nn.Module):
-    """Self-attention with one head and ReLU in place of the softmax, as in recent vision transformers."""
+class FeedForward(nn.Module):
+    """The feed-forward block of Primer with the norm of Llama: RMS norm, a wider layer, a squared ReLU, and the residual."""
 
-    def __init__(self, width):
+    def __init__(self, width, hidden):
         super().__init__()
-        self.qkv, self.out, self.scale = nn.Linear(width, 3 * width), nn.Linear(width, width), width**-0.5
-
-    def forward(self, x):
-        query, key, value = self.qkv(x).chunk(3, dim=-1)
-        weights = torch.relu(query @ key.transpose(0, 1) * self.scale) * (1 / len(x))
-        return self.out(weights @ value)
-
-# endregion
-
-
-# region 2. Transformers
-
-@example(("tokens", "width"))
-class SoftmaxHead(nn.Module):
-    """A classifier. The softmax is written as its kernel computes it."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.head = nn.Linear(width, width)
-
-    def forward(self, x):
-        x = self.head(x)
-        x = torch.exp(x - x.amax(dim=-1, keepdim=True))
-        return x * x.sum(dim=-1, keepdim=True).reciprocal()
-
-
-@example(("tokens", "width"))
-class RmsNorm(nn.Module):
-    """The norm of Llama: divide each row by the root of its mean square."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.scale = nn.Parameter(torch.ones(width))
+        self.up, self.down = nn.Linear(width, hidden, bias=False), nn.Linear(hidden, width, bias=False)
 
     def forward(self, x):
         mean = x.square().sum(dim=-1, keepdim=True) * (1 / x.shape[-1])
-        return x * torch.rsqrt(mean + 1e-5) * self.scale
+        return x + self.down(torch.relu(self.up(x * torch.rsqrt(mean + 1e-5))).square())
 
 
 @example(("tokens", "width"))
-class GatedFeedForward(nn.Module):
-    """A feed-forward layer with a ReLU gate (ReGLU), and the residual."""
+class GeluFeedForward(nn.Module):
+    """The feed-forward block of GPT-2. Its GELU is made of tanh and a cube."""
 
-    def __init__(self, width):
+    def __init__(self, width, hidden):
         super().__init__()
-        self.gate, self.up, self.down = (nn.Linear(*size, bias=False) for size in (
-            (width, 2 * width), (width, 2 * width), (2 * width, width)))
-
-    def forward(self, x):
-        return x + self.down(torch.relu(self.gate(x)) * self.up(x))
-
-
-@example(("tokens", "width"))
-class GatedLinear(nn.Module):
-    """A gated linear unit (GLU), as in Conformer: half of the features go through a sigmoid and scale the other half."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.layer = nn.Linear(width, 2 * width)
-
-    def forward(self, x):
-        return F.glu(self.layer(x))
-
-
-@example(("tokens", "width"))
-class SquaredRelu(nn.Module):
-    """The activation of Primer after a layer."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.up = nn.Linear(width, 2 * width)
-
-    def forward(self, x):
-        return torch.relu(self.up(x)) ** 2 * 0.5
-
-
-@example(("tokens", "width"))
-class TanhGelu(nn.Module):
-    """The activation of GPT-2 after a layer: a GELU made of tanh and a cube."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.up = nn.Linear(width, 2 * width)
+        self.up, self.down = nn.Linear(width, hidden), nn.Linear(hidden, width)
 
     def forward(self, x):
         x = self.up(x)
-        return 0.5 * x * (1 + torch.tanh((2 / torch.pi) ** 0.5 * (x + 0.044715 * torch.pow(x, 3.0))))
-
-
-@example(positions("tokens"))
-class RotaryAngles(nn.Module):
-    """The angles of a rotary position embedding. The frequencies are powers of two."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.octaves = nn.Parameter(-torch.arange(width) * (13 / width))
-
-    def forward(self, position):
-        angle = torch.outer(position, torch.exp2(self.octaves))
-        return torch.cos(angle), torch.sin(angle)
+        return self.down(0.5 * x * (1 + torch.tanh((2 / torch.pi) ** 0.5 * (x + 0.044715 * torch.pow(x, 3.0)))))
 
 
 @example(("tokens", "width"), ("tokens", "width"), ("tokens", "width"))
-class RotateHalf(nn.Module):
-    """Rotate pairs of features by the angles of a rotary position embedding, as Hugging Face writes it."""
+class RotaryQuery(nn.Module):
+    """The queries of Llama: a layer, then a rotation of pairs of features by angles from a table."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.query = nn.Linear(width, width, bias=False)
 
     def forward(self, x, cos, sin):
+        x = self.query(x)
         a, b = x.chunk(2, dim=-1)
-        return x * cos + torch.cat([-b, a], dim=-1) * sin
+        return torch.addcmul(x * cos, torch.cat([-b, a], dim=-1), sin)
 
 
-@example(("tokens", "width"), ("tokens", "width"))
-class LayerScale(nn.Module):
-    """A residual with one scale for each channel, as in ConvNeXt and DINOv2."""
+@example(positions("tokens"))
+class TimeEmbedding(nn.Module):
+    """The embedding of the time step in a diffusion model: sines and cosines of many frequencies, then a layer. The
+    frequencies are powers of two."""
 
-    def __init__(self, width):
+    def __init__(self, width, hidden):
         super().__init__()
-        self.scale = nn.Parameter(torch.full((width,), 0.5))
+        self.octaves, self.layer = nn.Parameter(-torch.arange(width) * (13 / width)), nn.Linear(hidden, width)
 
-    def forward(self, x, change):
-        return torch.addcmul(x, self.scale, change)
+    def forward(self, time):
+        angle = torch.outer(time, torch.exp2(self.octaves))
+        return self.layer(torch.cat([torch.cos(angle), torch.sin(angle)], dim=-1))
 
 # endregion
 
 
-# region 3. Vision
+# region 2. Vision, signals and losses
 
 @example((1, "width", 8, 8))
-class ConvPool(nn.Module):
-    """A layer of VGG: a convolution, ReLU and max pooling."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.conv = nn.Conv2d(width, width, 3, padding=1)
-
-    def forward(self, x):
-        return F.max_pool2d(torch.relu(self.conv(x)), 2)
-
-
-@example((1, "width", 4, 4))
 class SeparableConv(nn.Module):
-    """A depthwise and a pointwise convolution, as in MobileNet."""
+    """A block of MobileNet: a depthwise convolution, ReLU, a pointwise convolution, ReLU, and max pooling."""
 
     def __init__(self, width):
         super().__init__()
-        self.depthwise, self.pointwise = nn.Conv2d(width, width, 3, padding=1, groups=width), nn.Conv2d(width, width, 1)
+        self.depthwise = nn.Conv2d(width, width, 3, padding=1, groups=width, bias=False)
+        self.pointwise = nn.Conv2d(width, width, 1, bias=False)
 
     def forward(self, x):
-        return self.pointwise(torch.relu(self.depthwise(x)))
-
-
-@example((1, "width", 4, 4))
-class SqueezeExcite(nn.Module):
-    """Scale each channel by a gate that is computed from the mean of all channels."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.squeeze, self.excite = nn.Linear(width, width), nn.Linear(width, width)
-
-    def forward(self, x):
-        mean = x.sum(dim=(2, 3)) * (1 / 16)
-        return x * torch.sigmoid(self.excite(torch.relu(self.squeeze(mean))))[:, :, None, None]
-
-
-@example((1, "width", 4, 4), (1, "width", 2, 2))
-class PyramidFusion(nn.Module):
-    """A feature pyramid: enlarge the coarse features and add them to the fine ones."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.lateral = nn.Conv2d(width, width, 1)
-
-    def forward(self, fine, coarse):
-        return self.lateral(fine) + F.interpolate(coarse, scale_factor=2.0, mode="nearest")
-
-
-@example((1, "width", 4, 4))
-class SegmentationHead(nn.Module):
-    """The end of a segmentation network: a convolution, and a smooth enlargement to the size of the image."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.classes = nn.Conv2d(width, width, 3, padding="same")
-
-    def forward(self, x):
-        return F.interpolate(self.classes(x), scale_factor=2.0, mode="bilinear")
-
-
-@example(("tokens", "width"))
-class PointFeatures(nn.Module):
-    """PointNet: the same layer for every point, batch norm, and the largest value of each feature."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.layer, self.norm = nn.Linear(width, width), nn.BatchNorm1d(width)
-
-    def forward(self, points):
-        return torch.relu(self.norm(self.layer(points))).amax(dim=0)
-
-# endregion
-
-
-# region 4. Signals
-
-@example(("tokens", "width"), ("tokens", "width"))
-class MelFilter(nn.Module):
-    """The power of a spectrum, summed over the bands that people hear."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.filters = nn.Parameter(torch.rand(width, width) / width)
-
-    def forward(self, real, imaginary):
-        return (real.square() + imaginary.square()) @ self.filters
-
-
-@example(("tokens", "width"))
-class LogCompress(nn.Module):
-    """The input stage of Whisper: a logarithm, a limited range, and silence at the end."""
-
-    def forward(self, mel):
-        log = torch.log2(torch.clamp_min(mel, 1e-6))
-        log = (torch.maximum(log, log.amax() - 8) + 4) * 0.25
-        return torch.cat([log, torch.full(log.shape, -1.0)])
+        return F.max_pool2d(torch.relu(self.pointwise(torch.relu(self.depthwise(x)))), 2)
 
 
 @example((1, "width", 8))
 class TemporalConv(nn.Module):
-    """A convolution over time, ReLU and pooling, as in keyword models."""
+    """A block of a temporal convolutional network: a convolution over time, ReLU, and the residual. A design without
+    convolutions gets it as a matrix product of padded windows."""
 
     def __init__(self, width):
         super().__init__()
-        self.conv = nn.Conv1d(width, width, 3, padding="same")
+        self.layer = nn.Conv1d(width, width, 3, padding=1, bias=False)
 
     def forward(self, x):
-        return F.max_pool1d(torch.relu(self.conv(x)), 2)
+        return x + torch.relu(self.layer(x))
 
 
-@example(("tokens", "width"), ("tokens", 1))
-class PeakNorm(nn.Module):
-    """Scale each row of a signal to its peak so far."""
+@example(("tokens", "width"))
+class MelSpectrogram(nn.Module):
+    """The input of Whisper: a Fourier transform as two matrix products, the magnitude, the mel bands as a matrix product, a
+    logarithm with a lower limit, and silence up to the length of the window."""
+
+    def __init__(self, width):
+        super().__init__()
+        angle = torch.outer(torch.arange(width), torch.arange(width)) * (torch.pi / width)
+        self.cos, self.sin = nn.Parameter(torch.cos(angle)), nn.Parameter(torch.sin(angle))
+        self.bands = nn.Parameter(torch.rand(width, width) / width)
+
+    def forward(self, frames):
+        real, imaginary = frames @ self.cos, frames @ self.sin
+        log = torch.log2(torch.clamp_min(torch.sqrt(real.square() + imaginary.square()) @ self.bands, 1e-6))
+        return torch.cat([log, torch.full(log.shape, -20.0)])
+
+
+@example(("tokens", "width"), ("width",))
+class ObservedLayer(nn.Module):
+    """A layer while its quantization is calibrated: an observer keeps the largest magnitude of each feature so far."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.layer = nn.Linear(width, width)
 
     def forward(self, x, peak):
-        peak = torch.maximum(x.abs().amax(dim=-1, keepdim=True), peak)
-        return x * torch.clamp_min(peak, 1e-3).reciprocal()
+        x = self.layer(x)
+        return x, torch.maximum(x.abs().amax(dim=0), peak)
 
 
-@example(("tokens", "width"))
-class DeltaFeatures(nn.Module):
-    """How a signal changes from row to row, with both signs apart (CReLU)."""
+@example(("tokens", "width"), ("width", "width"), ("width", "width"))
+class NearestNegative(nn.Module):
+    """The hardest cases of a contrastive loss: embed the tokens, and find the smallest distance to two groups of negatives."""
 
-    def forward(self, x):
-        change = torch.diff(x, dim=0)
-        return torch.cat([torch.relu(change), torch.relu(-change)], dim=-1)
+    def __init__(self, width):
+        super().__init__()
+        self.embed = nn.Linear(width, width, bias=False)
 
-
-@example(("tokens", "width"))
-class MinMaxScale(nn.Module):
-    """Bring a signal to the range from 0 to 1, as before a quantization."""
-
-    def forward(self, x):
-        low, high = torch.aminmax(x)
-        return (x - low) * (high - low).reciprocal()
+    def forward(self, x, negatives, others):
+        x = self.embed(x)
+        near, other = (1 - x @ group.transpose(0, 1) for group in (negatives, others))
+        return torch.minimum(near.amin(dim=1), other.amin(dim=1))
 
 # endregion
 
 
-# region 5. Losses
-
-@example(("tokens", "width"), ("tokens", "width"))
-class PairwiseDistance(nn.Module):
-    """The distance between all pairs of rows, from their squares and one matrix product."""
-
-    def forward(self, a, b):
-        squares = a.square().sum(dim=1, keepdim=True) + b.square().sum(dim=1) - 2 * (a @ b.transpose(0, 1))
-        return torch.sqrt(torch.relu(squares) + 1e-3)
-
-
-@example(("tokens", "width"), ("tokens", "width"), ("tokens", "width"))
-class HardMining(nn.Module):
-    """The hardest cases of a triplet loss: the furthest positive, and the nearest of two groups of negatives."""
-
-    def forward(self, positive, negative, other):
-        nearest = torch.minimum(negative.amin(dim=1), other.amin(dim=1))
-        return torch.relu(positive.amax(dim=1) - nearest + 1)
-
-
-@example(("tokens", "width"), ("tokens", "width"), ("tokens", "width"), ("tokens", "width"))
-class TranslationLoss(nn.Module):
-    """TransE: a relation moves the first entity to the second one, and further away from a wrong one."""
-
-    def forward(self, head, relation, tail, wrong):
-        moved = head + relation
-        right, wrong = ((moved - entity).square().sum(dim=1) for entity in (tail, wrong))
-        return F.margin_ranking_loss(wrong, right, torch.ones(len(head)), margin=1.0, reduction="none")
-
-# endregion
-
-
-# region 6. Low precision
+# region 3. Low precision
 
 def narrow(x, scale):
     return torch.clamp(torch.round(x.float() * scale), -128, 127).to(torch.int8)
 
 
 @example(int8("tokens", "width"))
-class IntegerLinear(nn.Module):
-    """An int8 matrix product with an int32 bias and ReLU, scaled back to int8."""
+class IntegerFeedForward(nn.Module):
+    """An int8 feed-forward block: a layer with an int32 bias and ReLU, a second layer, and the residual. Each result is scaled
+    back to int8."""
+
+    def __init__(self, width, hidden):
+        super().__init__()
+        for name, size in (("up", (width, hidden)), ("down", (hidden, width))):
+            self.register_buffer(name, torch.randint(-128, 128, size, dtype=torch.int8))
+        self.register_buffer("bias", torch.randint(-1000, 1000, (hidden,), dtype=torch.int32))
+
+    def forward(self, x):
+        up = narrow(torch.relu(x.int() @ self.up.int() + self.bias), 1 / 1024)
+        down = narrow(up.int() @ self.down.int(), 1 / 1024)
+        return narrow(x.int() + down.int(), 0.5)
+
+
+@example(("tokens", "width"), ("tokens", "width"))
+class Float8Keys(nn.Module):
+    """The scores of an attention whose keys are kept as FP8 numbers with one scale. PyTorch does not limit a number that is
+    too large for FP8, so the module does."""
 
     def __init__(self, width):
         super().__init__()
-        self.register_buffer("weight", torch.randint(-128, 128, (width, width), dtype=torch.int8))
-        self.register_buffer("bias", torch.randint(-1000, 1000, (width,), dtype=torch.int32))
+        self.key = nn.Linear(width, width, bias=False)
 
-    def forward(self, x):
-        return narrow(torch.relu(x.int() @ self.weight.int() + self.bias), 1 / 1024)
-
-
-@example(int8("tokens", "width"), int8("tokens", "width"))
-class IntegerResidual(nn.Module):
-    """The sum of two int8 tensors, scaled back to int8."""
-
-    def forward(self, x, residual):
-        return narrow(x.int() + residual.int(), 0.5)
-
-
-@example(("tokens", "width"))
-class Float8Linear(nn.Module):
-    """A layer whose input and weight are stored as FP8 numbers with one scale each. PyTorch does not limit a number that
-    is too large for FP8, so the module does."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.weight, self.bias = nn.Parameter(torch.randn(width, width) * width**-0.5), nn.Parameter(torch.ones(width))
-
-    @staticmethod
-    def stored(x, scale):
-        return torch.clamp(x * (1 / scale), -448, 448).to(torch.float8_e4m3fn).float() * scale
-
-    def forward(self, x):
-        return self.stored(x, 1 / 16) @ self.stored(self.weight, 1 / 256) + self.bias
+    def forward(self, x, query):
+        keys = torch.clamp(self.key(x) * 16, -448, 448).to(torch.float8_e4m3fn)
+        return query @ (keys.float() * (1 / 16)).transpose(0, 1)
 
 # endregion
 
@@ -468,8 +281,10 @@ def cases(name, tile, sweep=True):
 
 def build(params, *, seed):
     """The programs of an m2m workload: ``params`` has the ``names`` of the modules, the ``tile`` of the design, whether to
-    ``sweep`` the shapes around it, and the ``files`` with more modules."""
+    ``sweep`` the shapes around it, the ``files`` with more modules, and the recipes of the ``mixes``."""
     from m2m.workload import Program
+
+    from .mixes import program as mixed
 
     add_files(params.get("files", ()))
     programs = []
@@ -484,4 +299,4 @@ def build(params, *, seed):
             inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng)
                            for draw in one.inputs)
             programs.append(Program(program, module.requires_grad_(False), inputs))
-    return programs
+    return programs + [Program(name, *mixed(recipe, usual(params["tile"]))) for name, recipe in params.get("mixes", {}).items()]

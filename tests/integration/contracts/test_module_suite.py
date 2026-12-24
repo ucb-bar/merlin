@@ -11,6 +11,9 @@ from merlin.contracts import load_design  # noqa: E402
 from merlin.contracts.isa.computations import COMPUTATIONS  # noqa: E402
 from merlin.testgen.modules import run_modules  # noqa: E402
 from merlin.testgen.modules.library import EXAMPLES  # noqa: E402
+from merlin.testgen.modules.mixes import INPUTS, deal, program  # noqa: E402
+from merlin.testgen.modules.pool import full_name  # noqa: E402
+from merlin.testgen.modules.sizes import usual  # noqa: E402
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 NEG = {"op": "aten.neg.default", "arguments": {"self": {"operand": 0}}}
@@ -27,9 +30,28 @@ def test_the_library_tests_every_computation_that_pytorch_can_express(name, miss
     assert not any(row["not in the design"] for row in result["modules"].values())
     programs = {name: one for row in result["modules"].values() for name, one in row["programs"].items()}
     assert all(one["lowered program equals PyTorch"] for one in programs.values())
-    above = result["tile"] + 1
-    assert programs[f"matmul_edges_n{above}"]["sizes"].items() >= {"m": above - 1, "k": above - 1, "n": above}.items()
-    assert sum(len(row["programs"]) > 1 for row in result["modules"].values()) == 1       # only one module sweeps
+    # No block only repeats others. The sweep is there for its shapes.
+    assert all(row["only here"] for name, row in result["modules"].items() if name != "matmul_edges")
+    assert [name for name, row in result["modules"].items() if len(row["programs"]) > 1] == ["matmul_edges"]
+    assert all(row["lowered program equals PyTorch"] for row in result["mixes"].values())
+    # Each entry of the pool calls the operator that it is named after.
+    assert all({full_name(line.split()[0]) for line in row["recipe"] if line not in INPUTS} <= set(row["operators"])
+               for row in result["mixes"].values())
+    assert {"array > vector", "memory > vector", "vector > vector", "vector > array", "vector > host", "host > vector"} <= (
+        result["hand-offs"].keys())
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_batch_uses_every_operator_of_the_device_once_and_follows_from_its_seed(seed):
+    device = {"linear", "relu", "add.Tensor", "exp", "sum.dim_IntList:rows", "cat", "rsqrt", "matmul"}
+    host = {"log2", "where.self"}
+    recipes = deal(device, host, usual(16), seed)
+    used = [line.split()[0] for recipe in recipes.values() for line in recipe if line not in INPUTS]
+    assert sorted(used) == sorted(device | host)
+    assert recipes == deal(device, host, usual(16), seed) != deal(device, host, usual(16), seed + 1)
+    for recipe in recipes.values():
+        module, inputs = program(recipe, usual(16))
+        assert all(value.isfinite().all() for value in module(*inputs))
 
 
 def test_a_file_adds_a_module(tmp_path):
