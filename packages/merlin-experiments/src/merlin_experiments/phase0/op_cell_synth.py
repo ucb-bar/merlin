@@ -180,7 +180,7 @@ def complete_for_builder(entry: dict, binding) -> None:
     """
     from merlin.targetgen.corpus_synth import declare_pool_window, declare_residual_add_params
 
-    declare_pool_window(entry)
+    declare_pool_window(entry, tile=binding.tile_dim)
     declare_residual_add_params(entry)
 
     op = str(entry.get("op") or "")

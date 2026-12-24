@@ -92,18 +92,20 @@ def _resolve_flat_extents(entry: dict, binding) -> dict:
         }
     # A POOLING EPILOGUE NEEDS ITS SPATIAL SHAPE, and this is the first point at which it can be had:
     # the entry's rows are known only after the tile-relative tokens resolve. A synthesized entry
-    # declares the pool WINDOW (a 2x2 with stride 2 is the shape every pooling datapath has) and leaves
-    # the input geometry to be derived, because the number of rows to factor is the target's tile edge.
+    # declares the pool WINDOW and leaves the input geometry to be derived, because the number of rows
+    # to factor is the target's tile edge. Rows with no H x W the window fits in are left without one,
+    # so the builder refuses them with its own message.
     if "maxpool" in [str(x) for x in (resolved.get("epilogue") or ())] and not resolved.get("pool_in_dims"):
-        rows = int(resolved.get("M") or 0)
-        side = int(rows**0.5)
-        if side >= 2 and side * side == rows:
-            resolved = {**resolved, "pool_in_dims": [side, side]}
-        else:
-            # NOT a square number of rows: there is no H x W the rows can mean. Left absent so the
-            # builder refuses with its own message rather than this inventing a geometry that silently
-            # pools over the wrong axis.
-            pass
+        from merlin.targetgen.corpus_shapes import pool_plane
+
+        window = resolved.get("pool_size")
+        plane = (
+            pool_plane(int(resolved.get("M") or 0), window, resolved.get("pool_padding") or (0, 0, 0, 0))
+            if isinstance(window, (list, tuple)) and len(window) == 2
+            else None
+        )
+        if plane is not None:
+            resolved = {**resolved, "pool_in_dims": plane}
     return resolved
 
 

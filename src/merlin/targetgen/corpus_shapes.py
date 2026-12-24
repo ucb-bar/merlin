@@ -1,6 +1,8 @@
 """Derive capsule extents and certification budgets from selected contracts."""
 from __future__ import annotations
 
+from math import isqrt
+
 class SynthesisError(ValueError):
     """A requirement that cannot be turned into a capsule, named so it can be fixed."""
 
@@ -36,6 +38,43 @@ def _tile_int(token, tile: int):
         return int(text)
     except ValueError:
         return None
+
+
+def pool_plane(rows: int, size, padding=(0, 0, 0, 0)) -> list[int] | None:
+    """The most nearly square ``[H, W]`` of ``rows`` positions that a ``size`` window fits in, or ``None``."""
+    top, left, bottom, right = (int(x) for x in padding)
+    for short in range(isqrt(rows), 0, -1):
+        if rows % short:
+            continue
+        for h, w in ((short, rows // short), (rows // short, short)):
+            if h + top + bottom >= size[0] and w + left + right >= size[1]:
+                return [h, w]
+    return None
+
+
+def declared_pool_limits(software_spec: dict | None) -> dict[str, tuple[int, int]] | None:
+    """``{"size": (min, max), "stride": (min, max)}`` that the spec's reviewed rows allow, or ``None``.
+
+    Read from the ``execution.pool_size`` and ``execution.pool_stride`` clauses every such row requires. Rows
+    that disagree are intersected, so the window is legal under each of them.
+    """
+    limits: dict[str, tuple[int, int]] = {}
+    for row in (software_spec or {}).get("operations") or ():
+        if not isinstance(row, dict) or row.get("status", "reviewed") != "reviewed":
+            continue
+        program = (row.get("emission_obligations") or {}).get("execution_program") or {}
+        for clause in (program.get("condition") or {}).get("all") or ():
+            for key in ("size", "stride"):
+                if clause.get("path") != f"execution.pool_{key}" or not {"min", "max"} <= set(clause):
+                    continue
+                low, high = limits.get(key, (clause["min"], clause["max"]))
+                limits[key] = (max(low, clause["min"]), min(high, clause["max"]))
+    if set(limits) != {"size", "stride"}:
+        return None
+    for key, (low, high) in limits.items():
+        if low > high:
+            raise SynthesisError(f"the software spec's reviewed rows allow no common pool {key}")
+    return limits
 
 
 def cap_to_affordable(entry: dict, spec_doc: dict, *, extends: str = "") -> str | None:

@@ -969,6 +969,7 @@ def derive(
             workload_spec=te.workload_spec,
             application_inventory=full,
             capability_contract=selected.contract,
+            software_spec=selected.software_spec,
         )
     except corpus_synth.SynthesisError as exc:
         plan = {"status": "blocked", "reason": str(exc), "capsules": [], "provenance": {}}
