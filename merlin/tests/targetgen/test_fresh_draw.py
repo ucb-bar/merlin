@@ -58,6 +58,15 @@ def test_a_drawn_case_replays_and_stays_small(overload: str) -> None:
         assert tensors.count(",") < 2 * MAX_DRAWN_ELEMENTS
 
 
+def test_drawn_axes_are_sometimes_a_part_and_sometimes_all() -> None:
+    def parts(overload: str) -> set[bool]:
+        calls = (decode_arguments(case["arguments"])[0] for seed in range(8) for case in _draw(overload, seed))
+        return {len(axes) < tensor.ndim for tensor, axes, *_rest in calls if tensor.ndim > 1}
+
+    assert parts("aten.flip.default") == parts("aten.sum.dim_IntList") == {True, False}
+    assert parts("aten.permute.default") == {False}
+
+
 def test_the_first_case_starts_from_a_workload_call() -> None:
     call = json.dumps({"self": {"shape": [1, 7, 3], "dtype": "float32"}})
     cases = _draw("aten.neg.default", 5, (("aten.neg.default", "model_1", call),))

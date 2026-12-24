@@ -229,7 +229,8 @@ def _drawn_options(overload: str, args, kwargs, name: str, value: Any, draw: ran
             return [draw.randint(-rank, rank - 1)]
         if value is None or integers:
             axes = draw.sample(range(rank), rank)
-            return [axes, axes[: draw.randint(1, max(rank, 1))]]
+            # All axes are nearly always legal, so they come last: only a permutation needs them.
+            return [axes[: draw.randint(1, max(rank, 1))], axes]
         return []
     known = _control_options(overload, args, kwargs).get(f"control:{name}")
     if known is not None:
