@@ -247,6 +247,11 @@ def build(run_dir: Path, ws: Path, rnd: int, *, notes_stale: bool = False) -> st
     if joint is not None:
         return joint
     verdicts = _load_verdicts(run_dir)
+    notes = ws / "submission" / "docs" / "iteration_notes.md"
+    body = notes.read_text(encoding="utf-8", errors="replace") if notes.is_file() else ""
+    builds = _public_build_section(run_dir)
+    if not (verdicts or builds or body.strip()):  # The first session has no progress to carry.
+        return "\n".join(_errata_section(run_dir) or ["No round has been graded yet."]) + "\n"
     L = [
         "# Round brief — your progress so far (READ THIS FIRST)",
         "",
@@ -289,10 +294,8 @@ def build(run_dir: Path, ws: Path, rnd: int, *, notes_stale: bool = False) -> st
 
     if verdicts:
         L += _focus_section(verdicts[-1][1])
-    L += _public_build_section(run_dir)
+    L += builds
 
-    notes = ws / "submission" / "docs" / "iteration_notes.md"
-    body = notes.read_text(encoding="utf-8", errors="replace") if notes.is_file() else ""
     if body.strip():
         L += ["## Your iteration_notes.md (carried from prior rounds)", "", "```markdown", body[-4000:], "```", ""]
         if notes_stale:

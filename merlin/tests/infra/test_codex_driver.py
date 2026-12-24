@@ -574,47 +574,16 @@ def test_the_prompt_bytes_are_kept_as_an_artifact(tmp_path):
     assert "submission" in prompt
 
 
-def test_the_default_prompt_requires_narrow_iteration_before_a_full_sweep(tmp_path):
-    """The driver must not turn every source edit into a full-corpus grading job.
-
-    A Gemmini clean-room run followed the former ``--capsules all after each build`` instruction
-    literally: nine full 97-capsule checks in three hours, four invalidated by later edits, and only
-    one focused check.  Pin the feedback-loop policy at the actual prompt seam so a relaunch cannot
-    silently recreate that measurement churn.
-    """
+def test_the_default_prompt_points_to_the_documents_and_says_how_to_begin(tmp_path):
+    """TASK.md owns the check commands and the scored rules, so the prompt only orders the first steps."""
     _rc, tpath, _records = _run(tmp_path, _fake_codex(tmp_path, _stream()))
     prompt = (tpath.parent / "round_00.prompt.txt").read_text()
-
-    assert "check the capsules an edit affects" in prompt
-    assert "only after the focused checks improve" in prompt
-    assert "You may edit submission/ while a self-check runs" in prompt
-    # The recommended focused check is the certifying one: no single-engine screen in the command.
-    assert "`python3 agent_selfcheck.py --submission submission --capsules <names>`" in prompt
-    assert "certified pass/fail per capsule" in prompt
-    assert "--sim spike --capsules" not in prompt
-    assert "submission/manifest.yaml before waiting for a grade" in prompt
-    assert "then use await_verdict.py rather than a poll loop" in prompt
-    assert "do not launch `--capsules all` merely to refresh it" in prompt
-    assert "--capsules all` with your shell after each build" not in prompt
-
-
-def test_rendered_primary_prompt_requires_discovery_before_submission_or_delegation(tmp_path):
-    """The real default stdin prompt must expose pre-edit errata before asking for a manifest."""
-    _rc, tpath, _records = _run(tmp_path, _fake_codex(tmp_path, _stream()))
-    prompt = (tpath.parent / "round_00.prompt.txt").read_text()
-    assert prompt.index("qa/round_brief.md") < prompt.index("TASK.md")
-    assert "Before changing submission/ or delegating compiler edits" in prompt
-    assert "operator errata" in prompt
-    assert "in the main author transcript before any submission mutation" in prompt
-    assert "source does not substitute for required tool execution" in prompt
-    assert "Keep discovery/scaffold outputs outside submission/" in prompt
-    assert "until all required pre-edit tool invocations have completed successfully" in prompt
-    assert prompt.index("mandatory pre-edit discovery/tool invocation") < prompt.index("Then build or")
-    assert "After completing the required pre-edit discovery, promptly build something minimal" in prompt
-    assert "write submission/manifest.yaml FIRST" not in prompt
-    assert "literal quoted heredoc" in prompt
-    assert "read qa/workflow_conformance.json" in prompt
-    assert "before the first submission mutation" in prompt
+    assert prompt.index("qa/round_brief.md") < prompt.index("TASK.md") < prompt.index("startup command")
+    assert "run it yourself before you change submission/ or start a helper" in prompt
+    assert prompt.index("startup command") < prompt.index("submission/manifest.yaml")
+    assert "Check the capsules that an edit affects" in prompt and "keep working while checks run" in prompt
+    assert "--capsules all" not in prompt  # A full sweep after every edit once took most of a session.
+    assert len(prompt.split()) < 150
 
 
 @pytest.mark.parametrize("selected", [True, False])
@@ -706,27 +675,6 @@ def test_opencode_rendered_primary_prompt_preserves_the_same_pre_edit_order(tmp_
     system = OA._system_prompt(None)
     assert system.index("qa/round_brief.md") < system.index("TASK.md")
     assert "mandatory pre-edit discovery before authoring" in system
-
-
-def test_the_default_prompt_teaches_checks_that_do_not_block_the_author(tmp_path):
-    """The author keeps working while checks run, batches capsules and may try variants side by side.
-
-    Measured on one 300-minute run: the author blocked on synchronous self-checks for 224 minutes,
-    sent one to three capsules per request, and the 18-CPU pool averaged a load of 2.7. The client
-    already returned a request id on a short wait budget and resumed with ``--attach``; nothing told
-    the author to use it.
-    """
-    _rc, tpath, _records = _run(tmp_path, _fake_codex(tmp_path, _stream()))
-    prompt = (tpath.parent / "round_00.prompt.txt").read_text()
-
-    assert "`--wait-budget 5`" in prompt and "--attach <id>" in prompt and "`--list`" in prompt
-    assert "Several requests may be in flight at once" in prompt
-    assert "into ONE comma-separated request" in prompt and "per-request overhead dominates" in prompt
-    assert "`--capsules changed`" in prompt and "`--capsules failing`" in prompt
-    assert "`--submission variants/<name>`" in prompt and "copy the winner into submission/" in prompt
-    assert "never graded officially" in prompt
-
-
 
 
 def test_a_missing_codex_binary_fails_the_round_without_raising(tmp_path):

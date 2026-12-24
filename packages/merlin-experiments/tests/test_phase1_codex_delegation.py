@@ -56,7 +56,6 @@ def test_explicit_delegation_user_instruction_preserves_unset_prompt_and_recorde
         assert selected.startswith(prompt)
         assert "I explicitly request native sub-agent delegation" in selected
         assert "at most 1 helper" in selected
-        assert "disjoint source files" in selected
-        assert "before freezing a candidate or requesting a self-check" in selected
+        assert "its own source files" in selected and "You integrate their work" in selected
     with pytest.raises(ValueError, match="positive concurrency"):
         codex_agent.delegation_user_prompt(initial, 0)

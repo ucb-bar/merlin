@@ -614,15 +614,9 @@ def _link_for_aet(run_dir: Path, raw_path: Path, rnd: int) -> Path | None:
 #: rather than spawning a process that will be killed mid-thought.
 #: The standing continuation instruction for a resumed turn (shared verbatim by the Claude CLI author).
 DEFAULT_CONTINUATION_PROMPT = (
-    "Continue. Re-read qa/verdict.json for the latest grade, then keep repairing the "
-    "backend under submission/. Follow TASK.md for the selected engine routing and physical "
-    "qualification gates. With agent_selfcheck, check capsules an edit affects in one request with "
-    "`--wait-budget 5`, keep working, and collect it with `--attach <id>`; several requests "
-    "may be in flight. Check edits by naming capsules (`--capsules changed` is a slow sweep); "
-    "`--capsules failing` re-checks "
-    "what did not pass. Try alternatives with `--submission variants/<name>` and copy the "
-    "winner into submission/. Use `--capsules all` only after focused checks improve. You "
-    "may edit while a check runs; compare the verdict's source digest."
+    "Continue with the goal in qa/round_brief.md and TASK.md. Read qa/verdict.json for the latest grade, repair "
+    "what does not pass, and check it with agent_selfcheck.py. If every check that can run now passes on the "
+    "current submission/, say so and stop."
 )
 _CONTINUE_MIN_S = 120
 #: A backstop so a pathological loop cannot spin against the API for the whole budget.
@@ -640,14 +634,10 @@ def delegation_user_prompt(prompt: str, limit: int | None) -> str:
     if type(limit) is not int or limit < 1:
         raise ValueError("delegation prompt requires an explicit positive concurrency limit")
     return prompt + (
-        "\n\nI explicitly request native sub-agent delegation for this compiler implementation. "
-        f"Keep at most {limit} helper sub-agent(s) active concurrently. Delegate an independent frontend "
-        "or lowering implementation task that advances the functional compiler goal in TASK.md; "
-        "continue an existing helper rather than duplicating its work. Assign disjoint source files "
-        "and a concrete compiler behavior to implement. The parent owns integration and must join "
-        "all helper changes before freezing a candidate or requesting a self-check. Keep helpers "
-        "focused on implementation results, not optional verification or documentation. Follow the "
-        "same task, source obligations, tools and permissions; this request grants no additional access."
+        "\n\nI explicitly request native sub-agent delegation for this compiler. "
+        f"Keep at most {limit} helper sub-agent(s) active concurrently. Give each helper its own source files and "
+        "one behavior to implement. You integrate their work. The same task, rules, tools and permissions apply to "
+        "them."
     )
 
 
