@@ -7,6 +7,9 @@ module docstring. **Do not edit by hand** — run the generator (it's `--check`e
 | package | purpose |
 |---|---|
 | `merlin` | merlin: compiler-centered HW/SW abstraction exploration. |
+| `merlin.agent` | A subset of this package on ``refactor/incremental-migration``; resolve a merge by taking that one. |
+| `merlin.agent.nodes` | The building blocks loops are made of: ``tools/`` (what an agent may use) and ``steps/`` (what a round does). |
+| `merlin.agent.nodes.steps` | A subset of this package on ``refactor/incremental-migration``; resolve a merge by taking that one. |
 | `merlin.agentreport.phase1` | Post-hoc Phase 1 run, treatment and model reports with explicit artifact inputs. |
 | `merlin.baselines` | External-baseline K1-RVV comparison harness. |
 | `merlin.baselines.exo_kernels` | EXO kernel sources for the K1-RVV whole-model baseline arm. |

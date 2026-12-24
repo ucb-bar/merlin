@@ -367,9 +367,10 @@ def main(argv=None):
     )
     ap.add_argument(
         "--suite",
-        choices=("core", "scalability"),
+        choices=("core", "scalability", "operations"),
         default="core",
-        help="core RTL certification or the separately required public Spike-only suite",
+        help="core capsules, the separately required public Spike-only suite, or the public operation suite "
+        "(every device operation: values, host work and instruction trace; whole suite only)",
     )
     # DEFAULTS TO THE CERTIFYING SIM, not the screen. The capsules declare a cycle-accurate cert
     # tier as mandatory, and this ladder runs cheapest-measured-first with fail-fast, so the
@@ -452,6 +453,8 @@ def main(argv=None):
     )
     ap.add_argument("--list", action="store_true", help="list in-flight and recent requests, then exit")
     a = ap.parse_args(argv)
+    if a.suite == "operations":
+        a.sim = "spike"
     if a.suite == "scalability":
         # This shim is standalone inside the author sandbox; the host repeats this gate.
         explicit_sim = any(v == "--sim" or v.startswith("--sim=") for v in (argv or sys.argv[1:]))
