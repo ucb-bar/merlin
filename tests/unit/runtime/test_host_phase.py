@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -6,14 +7,21 @@ from pathlib import Path
 import pytest
 
 from tests.assertions import raises
-from xdsl.dialects.builtin import TensorType, i32
-from xdsl.dialects.tensor import InsertSliceOp
+from xdsl.dialects.arith import ConstantOp
+from xdsl.dialects.builtin import (
+    DYNAMIC_INDEX, ArrayAttr, DenseArrayBase, IntegerAttr, StringAttr, TensorType, i32, i64,
+)
+from xdsl.dialects.tensor import (
+    CollapseShapeOp, ConcatOp, EmptyOp, ExpandShapeOp, ExtractSliceOp, InsertSliceOp, SplatOp,
+)
 from xdsl.ir import Block
 
+from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
 from merlin.runtime.host_math import move_bf16_as_integers, widen_strict_exp
 from merlin.runtime.host_phase import HostProfile, compile_host, outline_host
+from merlin.runtime import toolchain
 from merlin.runtime.toolchain import NativeToolchain, Tools
 
 _LINKER_SCRIPT = "SECTIONS { .startup : { *(.startup) } } INSERT AFTER .text;\n"
@@ -127,6 +135,267 @@ int main(void) {
     executable = tmp_path / "run"
     subprocess.run([cc, runner, artifact, "-o", executable], check=True, capture_output=True)
     subprocess.run([executable], check=True, capture_output=True, timeout=30)
+
+
+def _tools(*names):
+    try:
+        for name in names:
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+
+
+def _buffers(source):
+    """The host module after bufferization, before the buffers are freed."""
+    pipeline = tensor_to_llvm(bare_pointers=True).split(",buffer-deallocation-pipeline,", 1)[0] + ")"
+    return subprocess.run([llvm_tool("mlir-opt"), f"--pass-pipeline={pipeline}"], input=source,
+                          check=True, capture_output=True, text=True).stdout
+
+
+def _run(link, executable):
+    copy = Path(toolchain.__file__).with_name("memref_copy.c")
+    subprocess.run([*link, copy, "-o", executable], check=True, capture_output=True)
+    subprocess.run([executable], check=True, timeout=30)
+
+
+def test_outlined_host_phase_writes_each_part_of_a_nested_join_once(tmp_path, cc):
+    _tools("mlir-opt", "mlir-translate", "llc")
+    tile, strip, whole = (TensorType(i32, shape) for shape in ((2, 3), (2, 6), (4, 6)))
+    block = Block(arg_types=[tile] * 4)
+    strips = [ConcatOp(block.args[i:i + 2], 1, strip) for i in (0, 2)]
+    join = ConcatOp([part.result for part in strips], 0, whole)
+    join.attributes["prov.original_sites"] = ArrayAttr([StringAttr("join")])
+    block.add_ops([*strips, join])
+    source = tmp_path / "source.mlir"
+    source.write_text(outline_host(block.args, [join.result], [*strips, join]))
+    assert source.read_text().count('prov.original_sites = ["join"]') == 2
+    text = _buffers(source.read_text())
+    assert (text.count("memref.copy"), text.count("memref.alloc")) == (4, 0)
+
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    artifact = compile_host(source, tmp_path, 5, 30, profile=HostProfile(target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text("""
+#include <stdint.h>
+extern void forward(const int32_t *, const int32_t *, const int32_t *, const int32_t *, int32_t *);
+int main(void) {
+  int32_t tiles[4][2][3], result[4][6];
+  for (int i = 0; i < 24; ++i) tiles[i / 6][i / 3 % 2][i % 3] = i;
+  forward(&tiles[0][0][0], &tiles[1][0][0], &tiles[2][0][0], &tiles[3][0][0], &result[0][0]);
+  for (int row = 0; row < 4; ++row)
+    for (int column = 0; column < 6; ++column)
+      if (result[row][column] != tiles[row / 2 * 2 + column / 3][row % 2][column % 3]) return 1;
+  return 0;
+}
+""")
+    _run([cc, runner, artifact], tmp_path / "run")
+
+
+def _groups(*sizes):
+    numbers = iter(range(sum(sizes)))
+    return ArrayAttr(ArrayAttr(IntegerAttr(next(numbers), i64) for _ in range(size)) for size in sizes)
+
+
+def _collapse(value, sizes, shape):
+    return CollapseShapeOp.build(operands=[value], result_types=[TensorType(i32, shape)],
+                                 properties={"reassociation": _groups(*sizes)})
+
+
+def _expand(value, sizes, shape):
+    return ExpandShapeOp(value, [], _groups(*sizes), shape, TensorType(i32, shape))
+
+
+@pytest.mark.parametrize("shapes", [1, 3])
+def test_outlined_host_phase_joins_the_parts_of_a_reshaped_result_in_its_memory(tmp_path, cc, shapes):
+    _tools("mlir-opt", "mlir-translate", "llc")
+
+    tile, strip, whole = (TensorType(i32, shape) for shape in ((2, 3), (2, 6), (4, 6)))
+    block = Block(arg_types=[tile] * 4)
+    strips = [ConcatOp(block.args[i:i + 2], 1, strip) for i in (0, 2)]
+    join = ConcatOp([part.result for part in strips], 0, whole)
+    cut = ExtractSliceOp.from_static_parameters(join.result, (0, 0), (4, 5))
+    flat = _collapse(cut.result, [2], (20,))
+    result = _expand(flat.result, [3], (2, 5, 2))
+    ops = [*strips, join, cut, flat, result]
+    block.add_ops(ops)
+    source = tmp_path / "source.mlir"
+    # A join that is also returned as it is stays in that result, and the reshaped ones are copied from it.
+    source.write_text(outline_host(block.args, [result.result, flat.result, cut.result][:shapes], ops))
+    text = _buffers(source.read_text())
+    assert (text.count("memref.copy"), text.count("memref.alloc")) == ({1: 4, 3: 6}[shapes], 0)
+
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    artifact = compile_host(source, tmp_path, 4 + shapes, 30, profile=HostProfile(target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text("""
+#include <stdint.h>
+#if SHAPES == 1
+extern void forward(const int32_t *, const int32_t *, const int32_t *, const int32_t *, int32_t *);
+#else
+extern void forward(const int32_t *, const int32_t *, const int32_t *, const int32_t *,
+                    int32_t *, int32_t *, int32_t *);
+#endif
+int main(void) {
+  int32_t tiles[4][2][3], results[SHAPES][20];
+  for (int i = 0; i < 24; ++i) tiles[i / 6][i / 3 % 2][i % 3] = i;
+#if SHAPES == 1
+  forward(&tiles[0][0][0], &tiles[1][0][0], &tiles[2][0][0], &tiles[3][0][0], results[0]);
+#else
+  forward(&tiles[0][0][0], &tiles[1][0][0], &tiles[2][0][0], &tiles[3][0][0], results[0], results[1], results[2]);
+#endif
+  for (int shape = 0; shape < SHAPES; ++shape)
+    for (int row = 0; row < 4; ++row)
+      for (int column = 0; column < 5; ++column)
+        if (results[shape][5 * row + column] != tiles[row / 2 * 2 + column / 3][row % 2][column % 3]) return 1;
+  return 0;
+}
+""")
+    _run([cc, f"-DSHAPES={shapes}", runner, artifact], tmp_path / "run")
+
+
+@pytest.mark.parametrize(("steps", "temporaries"), [
+    pytest.param([(_collapse, [3, 1], (6, 2))], 0, id="collapse"),
+    pytest.param([(_collapse, [4], (12,)), (_expand, [5], (1, 1, 4, 3, 1))], 0, id="collapse-expand"),
+    pytest.param([(_collapse, [1, 3], (1, 12)), (_expand, [1, 4], (1, 1, 1, 4, 3)), (_collapse, [1, 1, 3], (1, 1, 12)),
+                  (_collapse, [2, 1], (1, 12)), (_expand, [1, 4], (1, 1, 1, 12, 1))],
+                 1, id="longer-chain")])
+def test_outlined_host_phase_copies_no_reshaped_result_onto_itself(tmp_path, steps, temporaries):
+    _tools("mlir-opt")
+    block = Block(arg_types=[TensorType(i32, (1, 1, 3, 2))] * 2)
+    ops = [ConcatOp(block.args, 2, TensorType(i32, (1, 1, 6, 2)))]
+    for reshape, sizes, shape in steps:
+        ops.append(reshape(ops[-1].results[0], sizes, shape))
+    block.add_ops(ops)
+    text = _buffers(outline_host(block.args, ops[-1].results, ops))
+    views = dict(re.findall(r"(%\w+) = memref\.(?:subview|cast|expand_shape|collapse_shape|reinterpret_cast) (%\w+)", text))
+
+    def memory(value):
+        while value in views:
+            value = views[value]
+        return value
+
+    copies = re.findall(r"memref\.copy (%\w+), (%\w+)", text)
+    assert (len(copies), text.count("memref.alloc")) == (2 + temporaries, temporaries)
+    assert all(memory(source) != memory(target) for source, target in copies)
+
+
+@pytest.mark.parametrize(("size", "live"), [
+    pytest.param(DYNAMIC_INDEX, False, id="dynamic"), pytest.param(12, True, id="written-over-an-input")])
+def test_outlined_host_phase_keeps_the_place_of_a_reshaped_insert(size, live):
+    part, whole = TensorType(i32, (2, 3)), TensorType(i32, (4, 3))
+    block = Block(arg_types=[part, whole])
+    empty = EmptyOp((), whole)
+    insert = InsertSliceOp.from_static_parameters(block.args[0], block.args[1] if live else empty.results[0], (0, 0), (2, 3))
+    flat = CollapseShapeOp.build(operands=[insert.result], result_types=[TensorType(i32, (size,))],
+                                 properties={"reassociation": ArrayAttr([ArrayAttr(IntegerAttr(i, i64) for i in range(2))])})
+    block.add_ops([empty, insert, flat])
+    assert "tensor.expand_shape" not in outline_host(block.args, [flat.result], [empty, insert, flat])
+
+
+def test_outlined_host_phase_keeps_a_join_with_a_dynamic_result():
+    part = TensorType(i32, (2, 3))
+    block = Block(arg_types=[part] * 2)
+    join = ConcatOp(block.args, 0, TensorType(i32, (DYNAMIC_INDEX, 3)))
+    block.add_op(join)
+    text = outline_host(block.args, [join.result], [join])
+    assert "tensor.concat" in text and "tensor.insert_slice" not in text
+
+
+def test_outlined_host_phase_reads_tiles_of_a_padded_tensor_from_its_parts(tmp_path, cc):
+    _tools("mlir-opt", "mlir-translate", "llc")
+    part, whole = TensorType(i32, (2, 2)), TensorType(i32, (4, 6))
+    block = Block(arg_types=[part, part])
+    nine = ConstantOp.from_int_and_width(9, i32)
+    fill = SplatOp(nine.result, [], whole)
+    first = InsertSliceOp.from_static_parameters(block.args[0], fill.result, (1, 2), (2, 2))
+    second = InsertSliceOp.from_static_parameters(block.args[1], first.result, (0, 3), (2, 2))
+    # The parts overlap. The tiles lie across both parts, in the padding, across padding and one part, and in the second part.
+    places = (1, 2), (2, 0), (2, 1), (0, 3)
+    tiles = [ExtractSliceOp.from_static_parameters(second.result, place, (2, 2)) for place in places]
+    second.attributes["prov.original_sites"] = ArrayAttr([StringAttr("pad"), StringAttr("tile")])
+    for tile in tiles:
+        tile.attributes["prov.original_sites"] = ArrayAttr([StringAttr("tile")])
+    strip = ExtractSliceOp.from_static_parameters(second.result, (2, 0), (2, 6))
+    row = ExtractSliceOp.from_static_parameters(strip.result, (0, 1), (1, 2))
+    patched = InsertSliceOp.from_static_parameters(row.result, tiles[0].result, (1, 0), (1, 2))
+    ops = [nine, fill, first, second, *tiles, strip, row, patched]
+    block.add_ops(ops)
+    source = tmp_path / "source.mlir"
+    source.write_text(outline_host(block.args, [patched.result, *(tile.result for tile in tiles[1:])], ops))
+    text = _buffers(source.read_text())
+    assert "4x6x" not in text and "2x6x" not in text and '["tile", "pad"]' in source.read_text()
+
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    artifact = compile_host(source, tmp_path, 6, 30, profile=HostProfile(target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text("""
+#include <stdint.h>
+#include <string.h>
+extern void forward(const int32_t *, const int32_t *, int32_t *, int32_t *, int32_t *, int32_t *);
+int main(void) {
+  const int32_t first[4] = {1, 2, 3, 4}, second[4] = {5, 6, 7, 8};
+  const int32_t expected[4][4] = {{1, 7, 9, 3}, {9, 9, 9, 9}, {9, 3, 9, 9}, {5, 6, 7, 8}};
+  int32_t tiles[4][4];
+  forward(first, second, tiles[0], tiles[1], tiles[2], tiles[3]);
+  return memcmp(tiles, expected, sizeof tiles) != 0;
+}
+""")
+    _run([cc, runner, artifact], tmp_path / "run")
+
+
+@pytest.mark.parametrize(("sizes", "strides", "kind", "live"), [
+    pytest.param((2, 2), (1, 2), TensorType(i32, (2, 2)), False, id="strided"),
+    pytest.param((1, 2), (1, 1), TensorType(i32, (2,)), False, id="rank-reduced"),
+    pytest.param((2, 2), (1, 1), TensorType(i32, (2, 2), StringAttr("layout")), False, id="encoded"),
+    pytest.param((2, 2), (1, 1), TensorType(i32, (2, 2)), True, id="whole-result-read"),
+])
+def test_outlined_host_phase_keeps_an_insert_that_its_slices_cannot_replace(sizes, strides, kind, live):
+    block = Block(arg_types=[TensorType(i32, (2, 2)), TensorType(i32, (4, 6))])
+    insert = InsertSliceOp.from_static_parameters(*block.args, (1, 2), (2, 2))
+    tile = ExtractSliceOp.build(operands=[insert.result, [], [], []], result_types=[kind], properties={
+        name: DenseArrayBase.from_list(i64, values)
+        for name, values in (("static_offsets", (0, 1)), ("static_sizes", sizes), ("static_strides", strides))})
+    block.add_ops([insert, tile])
+    text = outline_host(block.args, [tile.result, insert.result][:1 + live], [insert, tile])
+    assert (text.count("tensor.extract_slice"), text.count("tensor.insert_slice")) == (1, 1)
+
+
+def test_outlined_host_phase_keeps_an_insert_with_equal_slices_in_two_blocks():
+    from merlin.compiler.frontend import ir
+
+    block = ir.entry_function(ir.parse("""
+    builtin.module {
+      func.func @forward(%part: tensor<4xf32>, %whole: tensor<6xf32>, %which: i1) -> tensor<2xf32> {
+        %joined = tensor.insert_slice %part into %whole[1] [4] [1] : tensor<4xf32> into tensor<6xf32>
+        %out = scf.if %which -> (tensor<2xf32>) {
+          %slice = tensor.extract_slice %joined[0] [2] [1] : tensor<6xf32> to tensor<2xf32>
+          scf.yield %slice : tensor<2xf32>
+        } else {
+          %slice = tensor.extract_slice %joined[0] [2] [1] : tensor<6xf32> to tensor<2xf32>
+          %negated = arith.negf %slice : tensor<2xf32>
+          scf.yield %negated : tensor<2xf32>
+        }
+        func.return %out : tensor<2xf32>
+      }
+    }
+    """)).body.block
+    *ops, end = block.ops
+    phase = ir.parse(outline_host(block.args, end.operands, ops))
+    phase.verify()
+    assert [ir.op_name(op) for op in phase.walk()].count("tensor.extract_slice") == 2
+
+
+def test_outlined_host_phase_shares_the_slices_of_a_tensor_that_is_inserted_twice():
+    block = Block(arg_types=[TensorType(i32, (4,))])
+    value, ops = block.args[0], []
+    for size in range(4, 12):
+        empty = EmptyOp((), TensorType(i32, (size + 1,)))
+        first = InsertSliceOp.from_static_parameters(value, empty.results[0], (0,), (size,))
+        ops += [empty, first, InsertSliceOp.from_static_parameters(value, first.result, (1,), (size,))]
+        value = ops[-1].result
+    ops.append(ExtractSliceOp.from_static_parameters(value, (0,), (12,)))
+    block.add_ops(ops)
+    assert outline_host(block.args, [ops[-1].result], ops).count("tensor.extract_slice") == 2
 
 
 def test_bf16_values_between_blocks_need_no_conversion_helper(tmp_path):
