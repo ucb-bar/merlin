@@ -19,7 +19,7 @@ import struct
 
 import numpy as np
 
-from ..devir import DIM, GARBAGE, ScalarWord, acc, aff, sp, tiles
+from ..devir import DIM, GARBAGE, ScalarWord, acc, aff, scale_bits, sp, tiles
 from ..mesh_engine import Engine
 from ..program import Decline
 from ..readout import Exit, Seed, parse_epilogue
@@ -165,7 +165,7 @@ def _depthwise(cx, op):
     scale, gains = _live(cx, op)
     scale = r.scale if scale is None else scale
     if gains is None and r.gains is not None:
-        gains = k.const(struct.pack(f"<{C}f", *r.gains), "gains").at(0)
+        gains = k.const(struct.pack(f"<{C}I", *map(scale_bits, r.gains)), "gains").at(0)
     for g0, count, bn in tiles(G, batch):
         with k.loop(count) as b:
             group, ct = aff(b) * batch + g0, bn * Co * KR

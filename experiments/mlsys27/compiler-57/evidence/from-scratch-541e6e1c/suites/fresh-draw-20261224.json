@@ -1,0 +1,14 @@
+{
+  "suite": "operations",
+  "all_pass": false,
+  "n_passed": 308,
+  "n_cases": 309,
+  "summary": "43/44 operations and 308/309 cases pass",
+  "error": null,
+  "failing": [
+    {
+      "case": "div.Scalar/int32/draw_4/other=1703241209",
+      "detail": "declined: this case must run on the accelerator, and declining it does not pass. no lowering for [\"aten.div.Scalar\"] %0=arith.sitofp(?):f32 [as a mixed program: no lowering for [\"aten.div.Scalar\"] %0=arith.sitofp(?):f32]"
+    }
+  ]
+}

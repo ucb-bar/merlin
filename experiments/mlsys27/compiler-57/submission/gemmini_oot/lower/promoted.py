@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import struct
 
+import numpy as np
+
 from ..devir import DIM, acc, sp
 from ..planes import Plane
-from ..program import Decline
+from ..promote import by_position
 from ..registry import lowers
 
 TILE = DIM * DIM
@@ -146,25 +148,41 @@ class _Tile:
                 self.free.append(self.at.pop(p))
 
 
+def _runs(which):
+    """(first element, tiles, arm of each element of a tile) of runs of equal tiles."""
+    out = []
+    for at in range(0, len(which), TILE):
+        arm = tuple(int(a) for a in which[at:at + TILE])
+        if out and out[-1][2] == arm:
+            out[-1][1] += 1
+        else:
+            out.append([at, 1, arm])
+    return out
+
+
 @lowers("promoted_map")
 def _promoted_map(cx, op):
-    circuit, planes = op.attrs["circuit"], op.attrs["planes"]
+    c, arms = op.attrs["circuit"], op.attrs["arms"]
     source, n = cx.tensor(op.operands["src"]), cx.tensor(op.dst).size
     if n < 1:
-        raise Decline("promoted arithmetic without elements", "linalg.generic")
+        return
     k, src, dst, width = cx.k, cx.buf(op.operands["src"]), cx.buf(op.dst), source.elem
     k.hoist_fields = True
-    live = circuit.live(planes)
-    keep = {p.id for p in planes if isinstance(p, Plane)}
     _weights(k, split=width == 4)
     k.fence()
-    temps: list = []
-    for trips, start, count in ((n // TILE, 0, TILE), (int(n % TILE > 0), n - n % TILE, n % TILE)):
-        if not trips:
-            continue
+    which = np.zeros(n, int) if op.attrs["which"] is None else op.attrs["which"]
+    temps, operand = [], tuple(c.inputs)
+    flags, chosen = by_position(c, arms) if which.any() else ((), arms[0])
+    for start, trips, arm in _runs(which):
+        mixed = len(set(arm)) > 1
+        planes = chosen if mixed else arms[arm[0]]
+        keep = {p.id for p in planes if isinstance(p, Plane)} | {f.id for f in flags}
         with k.loop(trips) as i:
             at = i * TILE + start
-            t = _Tile(k, -(-count // DIM), temps)
-            t.split(src.at(at * width), count, width, circuit.inputs)
-            t.run(live, keep)
-            t.join(planes, dst.at(at * 4), count)
+            t = _Tile(k, -(-len(arm) // DIM), temps)
+            if mixed:
+                for a, f in enumerate(flags):
+                    t.at[f.id] = k.const(bytes(127 * int(x == a) for x in arm).ljust(TILE, b"\0"))
+            t.split(src.at(at * width), len(arm), width, operand)
+            t.run(c.live(planes), keep)
+            t.join(planes, dst.at(at * 4), len(arm))

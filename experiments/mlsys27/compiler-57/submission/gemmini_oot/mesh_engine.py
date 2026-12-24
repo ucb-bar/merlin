@@ -20,7 +20,7 @@ import math
 import struct
 from dataclasses import dataclass
 
-from .devir import ACC_ROWS, DIM, GARBAGE, SP_ROWS, Aff, acc, aff, sp, tiles
+from .devir import ACC_ROWS, DIM, GARBAGE, SP_ROWS, Aff, acc, aff, scale_bits, sp, tiles
 from .llvm_emit import HOST_LIMIT, plan_region
 from .program import Decline
 from .readout import Exit, Seed
@@ -592,7 +592,7 @@ class Engine:
         if isinstance(e.gains, Aff):
             table, cut = e.gains, {i: set(range(1, i + 1)) for i in (DIM, self.nn % DIM)}
         else:
-            table, cut = k.const(struct.pack(f"<{self.N}f", *e.gains), "gain").at(0), {}
+            table, cut = k.const(struct.pack(f"<{self.N}I", *map(scale_bits, e.gains)), "gain").at(0), {}
             for lo in range(0, self.N, DIM):
                 g = e.gains[lo: lo + DIM]
                 cut.setdefault(len(g), {len(g)}).update(i + 1 for i in range(len(g) - 1) if g[i] != g[i + 1])

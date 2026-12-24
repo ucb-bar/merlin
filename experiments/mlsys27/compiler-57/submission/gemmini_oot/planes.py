@@ -61,8 +61,8 @@ class Circuit:
         self.nodes: list = []
         self._memo: dict = {}
 
-    def input(self, lo=-128, hi=127) -> Plane:
-        p = Plane(len(self.inputs) + len(self.nodes), lo, hi)
+    def input(self, lo=-128, hi=127, amp=1) -> Plane:
+        p = Plane(len(self.inputs) + len(self.nodes), lo, hi, amp)
         self.inputs.append(p)
         return p
 

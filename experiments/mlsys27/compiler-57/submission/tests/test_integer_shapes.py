@@ -8,6 +8,7 @@ import numpy as np
 
 from devsim import D, NP, lower_program, parse_program, run
 from gemmini_oot import registry
+from gemmini_oot.devir import Kernel
 from gemmini_oot.program import Decline
 
 
@@ -111,6 +112,101 @@ class Maps(unittest.TestCase):
         body = "%z = arith.constant 0 : T\n %c = arith.cmpi slt, %x0, %z : T\n %r = arith.select %c, %x0, %z : T"
         with self.assertRaises((AssertionError, Decline)):       # a comparison left to the host or refused
             run(elementwise("i32", [(4,)], body, "%r"), [values("i32", (4,))])
+
+
+class Booleans(unittest.TestCase):
+    def widened(self, d, shape, body, want):
+        text = elementwise(d, [shape], body, "%s").replace(f"%a0: {ty(shape, d)}", f"%a0: {ty(shape, 'i1')}")
+        text = text.replace(f"ins(%a0 : {ty(shape, d)})", f"ins(%a0 : {ty(shape, 'i1')})").replace(f"%x0: {d}", "%x0: i1")
+        x = np.random.default_rng(len(shape)).random(shape) < 0.5
+        with self.subTest(d=d, shape=shape, body=body):
+            np.testing.assert_array_equal(run(text, [x.astype(np.int8)])[0], want(x.astype(np.int64)).astype(NP[d]))
+
+    def test_widening_a_view(self):
+        text = f"""builtin.module {{
+func.func @f(%a: {ty((3, 5), 'i1')}) -> {ty((5, 3), 'i8')} {{
+  %e = tensor.empty() : {ty((5, 3), 'i1')}
+  %t = linalg.transpose ins(%a : {ty((3, 5), 'i1')}) outs(%e : {ty((5, 3), 'i1')}) permutation = [1, 0]
+  %o = tensor.empty() : {ty((5, 3), 'i8')}
+  %r = linalg.generic {{indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}} ins(%t : {ty((5, 3), 'i1')}) outs(%o : {ty((5, 3), 'i8')}) {{
+  ^bb0(%x: i1, %y: i8):
+    %w = arith.extui %x : i1 to i8
+    linalg.yield %w : i8
+  }} -> {ty((5, 3), 'i8')}
+  func.return %r : {ty((5, 3), 'i8')}
+}}
+}}"""
+        x = (np.random.default_rng(3).random((3, 5)) < 0.5).astype(np.int8)
+        np.testing.assert_array_equal(run(text, [x])[0], x.T)
+
+    def test_widening(self):
+        for d, shape in itertools.product(("i8", "i16", "i32", "i64"), [(), (1,), (3, 1, 5), (65,), (0,)]):
+            self.widened(d, shape, "%s = arith.extui %x0 : i1 to T", lambda x: x)
+            self.widened(d, shape, "%s = arith.extsi %x0 : i1 to T", lambda x: -x)
+            self.widened(d, shape, "%u = arith.extui %x0 : i1 to T\n %c = arith.constant 100 : T\n %m = arith.muli %u, %c : T\n"
+                                   " %s = arith.addi %m, %c : T", lambda x: 100 * x + 100)
+
+
+class Scalars(unittest.TestCase):
+    """Elements read from a tensor and put back into one."""
+
+    def moved(self, args, result, body, inputs, want):
+        head = ", ".join(f"%a{i}: {ty(x.shape, d)}" for i, (x, d) in enumerate(zip(inputs, args)))
+        text = f"""builtin.module {{
+func.func @f({head}) -> {ty(*result)} {{
+  {body}
+  func.return %r : {ty(*result)}
+}}
+}}"""
+        np.testing.assert_array_equal(run(text, inputs)[0], want)
+
+    def test_one_element(self):
+        for d in ("i8", "i32"):
+            x, y = values(d, (3, 5)), values(d, (), 1)
+            read = f"%i = arith.constant 2 : index\n %j = arith.constant 4 : index\n %s = tensor.extract %a0[%i, %j] : {ty((3, 5), d)}\n"
+            self.moved([d], ((), d), read + f" %r = tensor.from_elements %s : {ty((), d)}", [x], x[2, 4])
+            self.moved([d], ((2, 70), d), read + f" %r = tensor.splat %s : {ty((2, 70), d)}", [x], np.full((2, 70), x[2, 4]))
+            self.moved([d, d], ((3, 5), d), f"""%s = tensor.extract %a1[] : {ty((), d)}
+  %t = tensor.from_elements %s : {ty((1, 1), d)}
+  %r = "tensor.insert_slice"(%t, %a0) <{{static_offsets = array<i64: 1, 3>, static_sizes = array<i64: 1, 1>, static_strides = array<i64: 1, 1>, operandSegmentSizes = array<i32: 1, 1, 0, 0, 0>}}> : ({ty((1, 1), d)}, {ty((3, 5), d)}) -> {ty((3, 5), d)}""",
+                       [x, y], np.where(np.arange(15).reshape(3, 5) == 8, y, x))
+
+    def test_several_elements(self):
+        x = values("i32", (4,))
+        self.moved(["i32"], ((3, 1), "i32"), f"""%i = arith.constant 3 : index
+  %j = arith.constant 0 : index
+  %s = tensor.extract %a0[%i] : {ty((4,), 'i32')}
+  %t = tensor.extract %a0[%j] : {ty((4,), 'i32')}
+  %c = arith.constant -7 : i32
+  %r = tensor.from_elements %s, %c, %t : {ty((3, 1), 'i32')}""", [x], [[x[3]], [-7], [x[0]]])
+
+    def test_slice_to_rank_0(self):
+        x = values("i8", (6,))
+        self.moved(["i8"], ((), "i8"), """%s = "tensor.extract_slice"(%a0) <{static_offsets = array<i64: 2>, static_sizes = array<i64: 1>, static_strides = array<i64: 1>, operandSegmentSizes = array<i32: 1, 0, 0, 0>}> : (tensor<6xi8>) -> tensor<1xi8>
+  %r = "tensor.collapse_shape"(%s) <{reassociation = []}> : (tensor<1xi8>) -> tensor<i8>""", [x], x[2])
+
+    def test_an_undefined_callee_declines(self):
+        with self.assertRaisesRegex(Decline, "@g, whose meaning"):
+            parse_program("""builtin.module {
+  func.func private @g(tensor<6xi8>) -> tensor<i8>
+  func.func @f(%a: tensor<6xi8>) -> tensor<i8> {
+    %r = func.call @g(%a) : (tensor<6xi8>) -> tensor<i8>
+    func.return %r : tensor<i8>
+  }
+}""")
+
+
+class ReadoutScale(unittest.TestCase):
+    def test_products_stay_inside_int64(self):
+        """Every product a configured scale can form fits the int64 of Spike, and no int8 result changes."""
+        x = np.array([-2**31, -(2**24) - 1, -128, -1, 0, 1, 127, 2**31 - 1], np.float64)
+        out = lambda s: np.clip(np.rint(x * s), -128, 127)
+        for scale in (1e-40, 0.3, 127.5, 2.0**29, 2.0**31, -2.0**58, 1e30, -3e38):
+            k = Kernel()
+            k.config_st(16, scale=scale)
+            used = float(np.uint32(k.body[-1].rs2.const >> 32).view(np.float32))
+            self.assertLess(np.abs(x * used).max(), 2.0**63)
+            np.testing.assert_array_equal(out(used), out(float(np.float32(scale))))
 
 
 class Sums(unittest.TestCase):

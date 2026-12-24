@@ -75,7 +75,9 @@ quantized reference), and the public whole-program plan check passes.
   convolutions.
 - **Host work above 1.0 integer operation per output** (addresses and loop control only): one-row contractions with deep K,
   about 2.3 to 3.1; `SY_kdepth_fits_double`, 1.24; a few tiny movement chains.
-- **Native f32 arithmetic of an i32 tensor** admits factors +-2^e or zero and dyadic addends (magnitudes up to 112 bits); another
-  factor, two live operands or a permuted operand decline. An int8 operand admits any body with a determined word per code.
+- **Native f32 arithmetic of an integer tensor with literals** (add, sub, mul, div, fma, in chains, after wrapping i32 arithmetic)
+  admits every literal, with subnormal and infinite intermediate values, and bodies which differ by element position. It declines
+  where a NaN may arise (0 / 0, 0 * inf, inf - inf, a NaN literal: the source leaves its payload open), for two live operands, and
+  for a literal divided by the tensor when that is i32. An int8 operand admits any body with a determined word per code.
 - **Declines:** integer shift requantization, `k_chain`, zero points without an exact readout, negative gains on operand sums,
   zero-point convolutions, live float division and max/min, storage-width changes in float maps, dynamic shapes, complex.

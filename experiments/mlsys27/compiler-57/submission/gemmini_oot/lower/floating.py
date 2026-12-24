@@ -24,6 +24,7 @@ from ..devir import DIM, GARBAGE, acc, sp
 from ..float_model import ENTRY_SHIFT, FMT, PieceMap
 from ..program import Decline
 from ..registry import lowers
+from .floating_mesh import LIMIT, admits, emit_map
 
 CHUNK = 64               # accumulator rows of 1024 elements
 
@@ -591,6 +592,13 @@ def _float_map(cx, op):
         emit_copy(cx, copies)
         k.fence()
     fmts, out = [FMT[cx.tensor(x).dtype] for x in names], FMT[cx.tensor(op.dst).dtype]
+    if admits(m) and F == ENTRY_SHIFT and types == {"f32"} and 0 < n % 4096 <= LIMIT:
+        rest = n % 4096                                 # everything, or the small tile behind the full ones
+        n -= rest
+        emit_map(k, dst.at(4 * n), [x.at(4 * n) for x in srcs], m, rest)
+        if not n:
+            return
+        k.fence()
     g = Geometry(k, n, out.bits == 16)
     if getattr(m, "product", 0):                        # zero background of the diagonal matrices
         if n <= 64:

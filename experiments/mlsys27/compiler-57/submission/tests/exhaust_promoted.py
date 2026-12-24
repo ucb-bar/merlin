@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every one of the 2**32 operands of i32 -> f32 chains: the plane circuit against the host's IEEE binary32 unit.
 
-    taskset -c 0-11 python3 tests/exhaust_promoted.py [chain ...]      (chain: comma separated *C and +C stages)
+    taskset -c 0-11 python3 tests/exhaust_promoted.py [chain ...]      (chain: comma separated *C, /C and +C stages)
 
 The circuit is printed as C which performs the device's own steps (exact integer loads, int32 sums, one binary32
 readout) and is compiled with gcc for AVX2.  A chain takes about 15 core minutes."""
@@ -18,26 +18,31 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gemmini_oot.linalg import native_float as nf  # noqa: E402
 from gemmini_oot import promote  # noqa: E402
+from gemmini_oot.planes import Circuit  # noqa: E402
 
 DEFAULT = ["", "*-0.0", "*-0.5", "*2,+0.0", "+0.5", "+1", "+-1", "+2", "+-2", "+4", "+-0.5", "+16777217.5e-1", "*-1,+65536",
-           "*0.25,+0.0000152587890625", "+3,*-4,+-70000"]
+           "*0.25,+0.0000152587890625", "+3,*-4,+-70000",
+           "*0.1", "/0.1", "/3", "*3e38", "/3e38", "*0.1,*1e-38", "/255,+-0.45,/0.225"]
 
 
 def stages(text):
     """(circuit stages by the package's own evaluator, C statements of the source arithmetic)."""
-    v, code = nf.Chain(), []
+    v, code = nf.Chain(nf.LiveInt()), []
     for s in filter(None, text.split(",")):
         c = np.float32(s[1:])
-        v = nf.apply(nf.S.E({"*": "arith.mulf", "+": "arith.addf"}[s[0]], "f32"), [v, nf.Known("f32", nf.words(c))])
+        v = nf.apply(nf.S.E({"*": "arith.mulf", "/": "arith.divf", "+": "arith.addf"}[s[0]], "f32"), [v, nf.Known("f32", nf.words(c))], ())
         code.append(f"y {s[0]}= {float(c).hex()}f;")
     if not isinstance(v, nf.Chain):
         raise SystemExit(f"{text}: outside the rule")
-    return v.stages, " ".join(code)
+    return v, " ".join(code)
 
 
 def program(text):
     st, source = stages(text)
-    c, planes = promote.chain_circuit(st)
+    c = Circuit()
+    for _ in range(4):
+        c.input()
+    planes = promote.chain(c, st)
     body = [f"int32_t v{p.id} = (int8_t)(x >> {8 * i});" for i, p in enumerate(c.inputs)]
     for n in c.live(planes):
         acc = " + ".join([str(n.bias)] + [f"{k} * v{n_.id}" if n_.amp == 1 else f"({k} & -(v{n_.id} != 0))"

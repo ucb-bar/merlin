@@ -167,6 +167,10 @@ class _Out:
             return self.names[v]
         if v in self.made:
             return self.made[v]
+        if _is_const(v) and not hasattr(v.type, "get_shape"):
+            t = ir.dtype(v.type)
+            self.made[v] = self.fill(_scalar(v), self.temp((), t), t)
+            return self.made[v]
         c = 0 if _empty(v) else uniform(v)  # any value refines an undefined one
         if c is None:
             raise _No
@@ -314,9 +318,8 @@ def _insert(out, op, dst, shape, dtype):
     return out.op("insert_slice", {"dest": out.value(dest), "src": s}, dst, dtype, offsets=off, strides=st)
 
 
-def _concat(out, op, dst, shape, dtype):
-    axis = _ints(op, "dim")[0]
-    parts = [(out.value(v), ir.shape(v.type)) for v in op.operands]
+def _concat(out, parts, axis, dst, dtype):
+    """parts: (tensor name, shape) in order along `axis`."""
     while len(parts) > _MAX_CONCAT:
         merged = []
         for i in range(0, len(parts), _MAX_CONCAT):
@@ -336,6 +339,8 @@ def _lower(out, op, dst, shape, dtype):
     n = ir.op_name(op)
     if n in ("arith.constant", "linalg.fill", "tensor.splat"):
         c = uniform(op.results[0])
+        if c is None and n != "arith.constant":
+            return _view(out, out.value(op.operands[0]), (), dtype, dst, shape, [])
         if c is None:
             raise _No
         return out.fill(c, dst, dtype)
@@ -378,7 +383,17 @@ def _lower(out, op, dst, shape, dtype):
     if n == "tensor.insert_slice":
         return _insert(out, op, dst, shape, dtype)
     if n == "tensor.concat":
-        return _concat(out, op, dst, shape, dtype)
+        return _concat(out, [(out.value(v), ir.shape(v.type)) for v in op.operands], _ints(op, "dim")[0], dst, dtype)
+    if n == "tensor.extract":                 # a scalar is a tensor of rank 0
+        v, index = op.operands[0], [_index(x, 0) for x in op.operands[1:]]
+        return _view(out, out.value(v), ir.shape(v.type), dtype, dst, shape, index)
+    if n == "tensor.from_elements":
+        if len(op.operands) == 1:
+            return _reshape(out, out.value(op.operands[0]), (), shape, dtype, dst)
+        parts = [(_reshape(out, out.value(v), (), (1,), dtype, out.temp((1,), dtype)), (1,)) for v in op.operands]
+        flat = len(shape) == 1
+        cat = _concat(out, parts, 0, dst if flat else out.temp((len(parts),), dtype), dtype)
+        return cat if flat else _reshape(out, cat, (len(parts),), shape, dtype, dst)
     if n == "tensor.pad":
         return _pad(out, op, dst, shape, dtype)
     raise _No
@@ -390,7 +405,7 @@ def movement_op(p: Program, op: Operation, names: dict, dst: str | None = None, 
         return False
     r = op.results[0]
     shape, dtype = ir.shape(r.type), ir.dtype(r.type)
-    if not hasattr(r.type, "get_shape") or any(d < 1 for d in shape) or dtype not in DTYPE_BYTES:
+    if not hasattr(r.type, "get_shape") and ir.op_name(op) != "tensor.extract" or any(d < 1 for d in shape) or dtype not in DTYPE_BYTES:
         return False
     if any(hasattr(v.type, "get_shape") and ir.dtype(v.type) != dtype for v in _data_operands(op)):
         return False
@@ -407,7 +422,7 @@ def movement_op(p: Program, op: Operation, names: dict, dst: str | None = None, 
 def _data_operands(op):
     """Tensor operands whose values move (an unread generic input may have any type)."""
     n = ir.op_name(op)
-    if n == "tensor.reshape":
+    if n in ("tensor.reshape", "tensor.extract"):
         return op.operands[:1]
     if n != "linalg.generic":
         return op.operands
@@ -451,7 +466,7 @@ def match(func, text) -> Program | None:
     """The complete program moves values. Every direct op is classified before anything is converted, so a program
     with arithmetic returns None (another matcher owns it) and only pure movement can raise Decline."""
     ops, rets = ir.body_ops(func), ir.returned(func)
-    if not all(is_movement(o) for o in ops):
+    if not all(is_movement(o) or ir.op_name(o) in ("tensor.extract", "tensor.from_elements") for o in ops):
         return None
     if not rets or any(not hasattr(v.type, "get_shape") for v in rets):
         return None
