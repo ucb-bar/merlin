@@ -64,29 +64,40 @@ def test_a_trace_of_another_capture_is_refused(tmp_path) -> None:
         list(captured_calls(inventory, ["aten.neg.default"]))
 
 
-def test_one_call_is_kept_for_each_regime_and_it_is_the_smallest() -> None:
+def test_a_call_is_kept_only_for_a_regime_no_derived_shape_shows() -> None:
     def product(m, k, n):
         return "model", "aten.mm.default", {"self": _tensor(m, k), "mat2": _tensor(k, n)}
 
     shapes = [(8, 8, 8), (16, 16, 16), (8, 16, 8), (8, 24, 8)]
-    kept = distinct_calls([product(*shape) for shape in shapes], BOUNDS)
-    assert [json.loads(call)["self"]["shape"] for _overload, _name, call in kept] == [[8, 8], [8, 16]]
+    # The derived contractions show every regime of these, so only the long row of the last one is new.
+    assert distinct_calls([product(*shape) for shape in shapes], BOUNDS) == ()
+    kept = distinct_calls([product(*shape) for shape in [*shapes, (8, 40, 16), (8, 40, 8)]], BOUNDS)
+    assert [json.loads(call)["self"]["shape"] for _overload, _name, call in kept] == [[8, 40]]
 
 
-def test_a_workload_call_becomes_one_case_per_dtype_with_all_its_arguments() -> None:
+def test_a_conversion_from_truth_values_runs_in_every_dtype() -> None:
+    overload = "aten._to_copy.default"
+    calls = distinct_calls([("model", overload, {"self": {"shape": [2, 3], "dtype": "bool"}})], BOUNDS)
+    profile = BoundedCoverageProfile.for_target(SPEC, BOUNDS, [overload], calls)
+    pool = _one_overload_pool(overload, case_document(core_aten_cases()[overload]), profile)
+    selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]
+    assert sorted(case["dtype"] for case in selected if case["shape"] == "model_1") == ["int32", "int8"]
+
+
+def test_a_workload_call_becomes_one_case_with_all_its_arguments() -> None:
     overload = "aten.permute.default"
-    call = {"self": _tensor(1, 6, 9, 4), "dims": [0, 2, 1, 3]}
+    call = {"self": _tensor(1, 8, 16, 8), "dims": [0, 2, 1, 3]}
     calls = distinct_calls([("model", overload, call)], BOUNDS)
     profile = BoundedCoverageProfile.for_target(SPEC, BOUNDS, [overload], calls)
     assert BoundedCoverageProfile.from_dict(json.loads(json.dumps(profile.to_dict()))) == profile
     pool = _one_overload_pool(overload, case_document(core_aten_cases()[overload]), profile)
     selected = [pool["candidates"][name] for name in pool["selected_case_ids"]]
     cases = [case for case in selected if case["partition_assignment"]["shape"] == "model_1"]
-    assert sorted(case["partition_assignment"]["dtype"] for case in cases) == ["int32", "int8"]
+    assert [case["partition_assignment"]["dtype"] for case in cases] == ["int8"]
     for case in cases:
         (tensor, dims), _kwargs = decode_arguments(case["arguments"])
-        assert tuple(tensor.shape) == (1, 6, 9, 4) and list(dims) == [0, 2, 1, 3]
-        assert case["expected"]["shape"] == [1, 9, 6, 4]
+        assert tuple(tensor.shape) == (1, 8, 16, 8) and list(dims) == [0, 2, 1, 3]
+        assert case["expected"]["shape"] == [1, 16, 8, 8]
 
 
 def test_workload_scalars_join_the_scalar_controls() -> None:

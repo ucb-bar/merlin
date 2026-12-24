@@ -13,10 +13,19 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from merlin.targetgen.core_aten_bounded import _CONTRACTION_AXES, _REDUCTION_PACKETS, _packet
-from merlin.targetgen.core_aten_cases import resolve_overload
+from merlin.targetgen.core_aten_bounded import (
+    _CONTRACTION_AXES,
+    _REDUCTION_PACKETS,
+    MAX_STORED_ELEMENTS,
+    _argument_values,
+    _packet,
+    _shapes_past_bounds,
+    contraction_regimes,
+    takes_truth_values,
+)
+from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, resolve_overload
 from merlin.targetgen.frontend_trace import loads_frontend_trace
-from merlin.targetgen.op_form_regimes import FormBounds, classify_capsule
+from merlin.targetgen.op_form_regimes import UNDERIVABLE, FormBounds, classify_capsule
 
 
 def is_tensor(value: Any) -> bool:
@@ -103,26 +112,46 @@ def call_regimes(overload: str, arguments: Mapping[str, Any], bounds: FormBounds
     return classify_capsule(capsule, bounds, family=family)
 
 
+def _derived_regimes(overload: str, bounds: FormBounds) -> set[tuple[str, str]]:
+    """The regimes the canonical case and the shapes derived from ``bounds`` already show for one overload."""
+    args, kwargs = decode_arguments(case_document(core_aten_cases()[overload])["arguments"])
+    canonical = {
+        name: {"shape": list(value.shape)} if hasattr(value, "shape") else value
+        for name, value in _argument_values(overload, args, kwargs).items()
+    }
+    shapes, contractions = _shapes_past_bounds(bounds)
+    if _packet(overload) in _CONTRACTION_AXES:
+        derived = [contraction_regimes(*extents, bounds) for _name, extents in contractions]
+    else:
+        derived = [call_regimes(overload, {"self": {"shape": extents}}, bounds) for _name, extents in shapes]
+    return {pair for regimes in (call_regimes(overload, canonical, bounds), *derived) for pair in regimes.items()}
+
+
 def distinct_calls(
     calls: Sequence[tuple[str, str, Mapping[str, Any]]], bounds: FormBounds
 ) -> tuple[tuple[str, str, str], ...]:
-    """The smallest call of each regime of each overload, as ``(overload, partition name, arguments JSON)``."""
-    smallest: dict[tuple[str, str], tuple] = {}
+    """The calls that show a form regime or an operand type that no derived shape and no smaller call shows.
+
+    Each is ``(overload, partition name, arguments JSON)``. A call too large to store is left out.
+    """
+    ordered = []
     for label, overload, arguments in calls:
         shapes = [tensor["shape"] for tensor in tensors_of(arguments)]
-        if not shapes or any(0 in shape for shape in shapes):
-            continue
-        regimes = call_regimes(overload, arguments, bounds)
-        encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False)
-        candidate = (sum(map(math.prod, shapes)), encoded, label)
-        key = overload, json.dumps(regimes, sort_keys=True)
-        smallest[key] = min(smallest.get(key, candidate), candidate)
+        elements = sum(map(math.prod, shapes))
+        if elements <= MAX_STORED_ELEMENTS and all(0 not in shape for shape in shapes):
+            encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            ordered.append((overload, elements, encoded, label, arguments))
+    shown: dict[str, set[tuple[str, str]]] = {}
     named, used = [], {}
-    for (overload, _regimes), (_size, encoded, label) in sorted(
-        smallest.items(), key=lambda item: (item[0][0], item[1])
-    ):
-        index = used[overload, label] = used.get((overload, label), 0) + 1
-        named.append((overload, f"{label}_{index}", encoded))
+    for overload, _elements, encoded, label, arguments in sorted(ordered, key=lambda call: call[:4]):
+        if overload not in shown:
+            shown[overload] = _derived_regimes(overload, bounds)
+        regimes = {item for item in call_regimes(overload, arguments, bounds).items() if item[1] != UNDERIVABLE}
+        regimes |= {("operand", "truth values")} if takes_truth_values(arguments) else set()
+        if new := regimes - shown[overload]:
+            shown[overload] |= new
+            index = used[overload, label] = used.get((overload, label), 0) + 1
+            named.append((overload, f"{label}_{index}", encoded))
     return tuple(named)
 
 
