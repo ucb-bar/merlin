@@ -414,6 +414,17 @@ def _case(chain, scheme, label, facts):
     return dict(M=m, K=k, N=n, composition_instance=case)
 
 
+def _bound_patterns(instance, operand_bits):
+    """Inputs that reach the accumulator bound a case is named for: every term of a sum at one end of its type."""
+    if "seed_range" not in instance:
+        return []
+    ends = [-(1 << (operand_bits - 1)), (1 << (operand_bits - 1)) - 1]
+    patterns = [dict(name="A", axis=0, values=ends, offset=0)]
+    if instance["constant_weights"] is None:
+        patterns.append(dict(name="W0", axis=1, values=ends, offset=0))
+    return patterns
+
+
 def entries(software_spec, facts, *, excluded_shapes=None):
     """Each chain under its declared schemes: aligned and tail per scheme, other shapes once."""
     from merlin.targetgen.quantization_spec import resolve_quantization_schemes
@@ -467,6 +478,9 @@ def entries(software_spec, facts, *, excluded_shapes=None):
                     dict(name="Bias", axis=0, values=shape["composition_instance"]["bias_values"], offset=0)
                 )
             instance = shape["composition_instance"]
+            if patterns := _bound_patterns(instance, _positive(facts, "operand_signed_bits")):
+                palette = entry.setdefault("input_palette", dict(schema="merlin.component_input_palette.v1", inputs=[]))
+                palette["inputs"].extend(patterns)
             if instance["producer"] == "operand_sum" and scheme["operand_sum_rounding"] == "single_rounding":
                 # Spread pairs on which source f32 order and one rational rounding disagree.
                 witnesses = operand_sum_rounding_witnesses(

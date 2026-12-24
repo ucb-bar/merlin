@@ -13,6 +13,7 @@ from merlin_experiments.phase0.composition_generation import bind_capsule, prepa
 
 from merlin.common.paths import repo_root
 from merlin.targetgen import corpus_spec as CS
+from merlin.targetgen.capsule_inputs import materialize_capsule_leaves
 from merlin.targetgen.composition_corpus import arbitrary_scale_grid, entries, held_out_shapes
 
 
@@ -159,6 +160,19 @@ def test_os_constants_and_runtime_twin_have_distinct_truth_and_source(software, 
     cap, source = CS.build(runtime, binding)
     assert any(row["role"] == "weight" for row in cap["inputs"])
     assert "%W0 = arith.constant dense<" not in source
+
+
+def test_a_case_named_for_an_accumulator_bound_reaches_it(software, facts, binding):
+    corpus = [e for e in prepare_entries(entries(software, facts)) if "seed_range" in e["composition_instance"]]
+    assert len(corpus) == 3
+    for entry in corpus:
+        leaves = materialize_capsule_leaves(CS.build(entry, binding)[0])
+        operands = {name: np.asarray(leaf.data, dtype=object).reshape(leaf.shape) for name, leaf in leaves.items()}
+        instance = entry["composition_instance"]
+        weights = operands["W0"] if "W0" in operands else np.asarray(instance["constant_weights"], dtype=object)
+        sums = operands["A"] @ weights
+        assert max(abs(sums.min()), abs(sums.max())) == instance["accumulator_range"][1]
+        assert sums.min() < 0 < sums.max()
 
 
 def test_every_selected_scheme_keeps_an_aligned_and_a_tail_case(software, facts):
