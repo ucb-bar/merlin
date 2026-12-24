@@ -199,14 +199,20 @@ class BoundedCoverageProfile:
     def fixed_shapes(self, overload: str) -> dict[str, dict[str, Any]]:
         """Partitions that no control varies: the complete workload calls, and the contractions past a hardware limit.
 
-        A limit belongs to the hardware and not to an operator, so only the plainest contraction crosses each one.
+        Every contraction splits an operand that overflows its store. The accumulator and the multiply-accumulate width
+        belong to the hardware and not to an operator, so only the plainest contraction crosses those.
         """
         fixed = {name: json.loads(call) for owner, name, call in self.workload_calls if owner == overload}
         order = list(_CONTRACTION_AXES)
         contractions = [name for name in self.overloads if _packet(name) in order]
-        if overload in contractions and overload == min(contractions, key=lambda name: order.index(_packet(name))):
+        if overload in contractions:
+            plainest = overload == min(contractions, key=lambda name: order.index(_packet(name)))
             limits = [*self.store_shapes, *([(_PAST_MAC_WIDTH, self.mac_overflow[:3])] if self.mac_overflow else [])]
-            fixed |= {name: dict(zip("mkn", extents, strict=True)) for name, extents in limits}
+            fixed |= {
+                name: dict(zip("mkn", extents, strict=True))
+                for name, extents in limits
+                if plainest or name == _PAST_OPERAND_STORE
+            }
         return fixed
 
     @property
@@ -327,6 +333,7 @@ _TARGET_FIELDS = {
 
 # The contraction past the multiply-accumulate width, and the values of all its operands: the range minimum.
 _PAST_MAC_WIDTH = "past_mac_width"
+_PAST_OPERAND_STORE = "past_operand_store"
 _RANGE_MINIMUM = "range_minimum"
 
 # Software-spec element formats and their torch dtypes: those a recipe can quantize to, other spellings, and the
@@ -358,7 +365,7 @@ def _shapes_past_stores(bounds: FormBounds) -> dict[str, tuple[int, int, int]]:
         shapes["past_accumulator"] = (m, 1, -(-elements // m))
     if bounds.operand_rows is not None and bounds.operand_rows.derived:
         # A row of (k, n) starts a new store row, so one column of k values needs k rows and little test data.
-        shapes["past_operand_store"] = (1, bounds.operand_rows.value + 1, 1)
+        shapes[_PAST_OPERAND_STORE] = (1, bounds.operand_rows.value + 1, 1)
     return shapes
 
 
@@ -1158,17 +1165,36 @@ def _is_call(shape: Any) -> bool:
     return isinstance(shape, Mapping) and not set(shape) == set("mkn")
 
 
-def reads_payload(overload: str) -> bool:
-    """Whether the values of a tensor argument can reach the result."""
-    return _packet(overload).removesuffix("_like") not in _CREATION_PACKETS
+def operand_forms(overload: str, call: Any) -> set[str]:
+    """What is special about the operands of a workload call, beyond its tiling. Such a call runs in every dtype.
+
+    The suite's dtypes replace the number formats of a call but not a bool operand, so each conversion from bool is
+    another program. The addend of a matrix product can be smaller than the product, which then repeats it.
+    """
+    forms = set()
+    # A creation operation reads the shape of its tensor and not the values.
+    reads = _packet(overload).removesuffix("_like") not in _CREATION_PACKETS
+    if reads and "bool" in _call_dtypes(call):
+        forms.add("truth values")
+    axes = _CONTRACTION_AXES.get(_packet(overload), {})
+    given = {name: call[name]["shape"] for name in axes if call.get(name)}
+    extents = {
+        axis: extent
+        for name, shape in given.items()
+        if len(shape) == len(axes[name])
+        for axis, extent in zip(axes[name], shape, strict=True)
+    }
+    if any(None not in axes[name] and math.prod(shape) < math.prod(extents[axis] for axis in axes[name])
+           for name, shape in given.items()):  # fmt: skip
+        forms.add("repeated addend")
+    return forms
 
 
-def takes_truth_values(call: Any) -> bool:
-    """Whether a workload call has a bool operand. The suite's dtypes replace the number formats of a call, not this."""
-    if isinstance(call, Mapping) and "shape" in call:
-        return call["dtype"] == "bool"
-    items = call.values() if isinstance(call, Mapping) else call if isinstance(call, list) else ()
-    return any(map(takes_truth_values, items))
+def _call_dtypes(value: Any) -> set[str]:
+    if isinstance(value, Mapping) and "shape" in value:
+        return {value["dtype"]}
+    items = value.values() if isinstance(value, Mapping) else value if isinstance(value, list) else ()
+    return {dtype for item in items for dtype in _call_dtypes(item)}
 
 
 def _apply_assignment(
@@ -1799,7 +1825,7 @@ def _one_overload_pool(
         budget_exhausted = True
 
     # A workload call fixes every control and shows a shape, which one dtype is enough for: the operand's if eager takes
-    # it. A conversion from truth values differs per dtype.
+    # it. Special operands show themselves in each dtype.
     call = {factor: start[factor] for factor in ("layout", "values")}
     for name, shape in fixed_shapes.items():
         values = _RANGE_MINIMUM if name == _PAST_MAC_WIDTH else start["values"]
@@ -1807,7 +1833,7 @@ def _one_overload_pool(
         for dtype in reversed(profile.dtypes):
             if attempt({**rest, "dtype": dtype, "shape": name}, "fixed_shape"):
                 feasible_domains["shape"].append(name)
-                if _is_call(shape) and not takes_truth_values(shape):
+                if _is_call(shape) and not operand_forms(overload, shape):
                     break
         feasible_domains["shape"] = sorted(set(feasible_domains["shape"]))
 

@@ -75,9 +75,15 @@ def test_a_call_is_kept_only_for_a_regime_no_derived_shape_shows() -> None:
     assert [json.loads(call)["self"]["shape"] for _overload, _name, call in kept] == [[8, 40]]
 
 
-def test_a_conversion_from_truth_values_runs_in_every_dtype() -> None:
-    overload = "aten._to_copy.default"
-    calls = distinct_calls([("model", overload, {"self": {"shape": [2, 3], "dtype": "bool"}})], BOUNDS)
+@pytest.mark.parametrize(
+    ("overload", "call"),
+    [
+        ("aten._to_copy.default", {"self": {"shape": [2, 3], "dtype": "bool"}}),
+        ("aten.addmm.default", {"self": _tensor(4), "mat1": _tensor(2, 8), "mat2": _tensor(8, 4)}),
+    ],
+)
+def test_a_call_with_special_operands_runs_in_every_dtype(overload: str, call: dict) -> None:
+    calls = distinct_calls([("model", overload, call)], BOUNDS)
     profile = BoundedCoverageProfile.for_target(SPEC, BOUNDS, [overload], calls)
     pool = _one_overload_pool(overload, case_document(core_aten_cases()[overload]), profile)
     selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]

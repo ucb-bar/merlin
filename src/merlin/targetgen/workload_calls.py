@@ -21,8 +21,7 @@ from merlin.targetgen.core_aten_bounded import (
     _packet,
     _shapes_past_bounds,
     contraction_regimes,
-    reads_payload,
-    takes_truth_values,
+    operand_forms,
 )
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, resolve_overload
 from merlin.targetgen.frontend_trace import loads_frontend_trace
@@ -148,8 +147,7 @@ def distinct_calls(
         if overload not in shown:
             shown[overload] = _derived_regimes(overload, bounds)
         regimes = {item for item in call_regimes(overload, arguments, bounds).items() if item[1] != UNDERIVABLE}
-        if reads_payload(overload) and takes_truth_values(arguments):
-            regimes.add(("operand", "truth values"))
+        regimes |= {("operand", form) for form in operand_forms(overload, arguments)}
         if new := regimes - shown[overload]:
             shown[overload] |= new
             index = used[overload, label] = used.get((overload, label), 0) + 1

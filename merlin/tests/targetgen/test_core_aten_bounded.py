@@ -119,7 +119,7 @@ def test_contractions_overflow_each_store_the_facts_size() -> None:
     m, _k, n = dict(profile.store_shapes)["past_accumulator"]
     assert m * n > 80 >= m * (n - 1)
     assert set(profile.fixed_shapes("aten.mm.default")) == {"past_accumulator", "past_operand_store"}
-    assert profile.fixed_shapes("aten.bmm.default") == {}
+    assert set(profile.fixed_shapes("aten.bmm.default")) == {"past_operand_store"}
 
 
 @requires_torch
