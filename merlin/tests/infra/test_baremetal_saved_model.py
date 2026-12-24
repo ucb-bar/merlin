@@ -239,6 +239,24 @@ def test_executed_profile_is_read_from_console_and_table_mutation_refuses(tmp_pa
         assert report["operations"][0]["execution_owner"] == "unknown"
 
 
+@pytest.mark.parametrize("declares_machine", [True, False])
+def test_a_model_runs_on_the_machine_its_elf_declares(tmp_path, monkeypatch, declares_machine):
+    """A target may fix its simulator command for kernels; a saved model brings its own ISA and memory."""
+    inputs, out = _fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(BM.spike_model, "build", _fake_build)
+
+    def fixed_machine(elf, *, simulator, timeout, capture_bytes=False):
+        assert not declares_machine, "the kernel command's machine is not the one this model was built for"
+        return _console()
+
+    extension = SimpleNamespace(spike_extension=lambda: (["--extension=sample"], tmp_path), run_elf=fixed_machine)
+    if declares_machine:
+        extension.run_declared_model_elf = lambda elf, *, timeout, capture_bytes=False: _console()
+    monkeypatch.setattr(BM, "_spike_extension_backend", lambda target: extension)
+    receipt = BM.compile_saved_model(**inputs, output=out / "run", run="spike", reference_file="golden.npy")
+    assert receipt["status"] == "verified_complete_output"
+
+
 def test_compile_only_and_native_engine_reuse_one_saved_elf(tmp_path, monkeypatch):
     inputs, out = _fixture(tmp_path, monkeypatch)
     selected_device = DeviceRouting("sample", tmp_path / "device", "i8", "i32")
