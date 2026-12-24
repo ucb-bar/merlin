@@ -538,16 +538,19 @@ def aten_table(names=None, processes=4, patience=60):
         for function, entry in found[name] or ():
             table[function].append(entry)
     for name, entries in table.items():
-        entries.sort(key=_plain)
+        entries.sort(key=lambda entry: _plain(entry, by_name[entry["op"]].call._schema))
         if name == "copy":      # x * 1 is a copy, but nobody writes it
             table[name] = [entry for entry in entries if not _fixed(entry)]
     return table, sorted(name for name in lost if found[name] is None)
 
 
-def _plain(entry):
-    """The most usual operator first: complete, in PyTorch's core set, right for special values, without fixed values."""
+def _plain(entry, schema):
+    """The most usual operator first: complete, in PyTorch's core set, right for special values, without fixed values, a
+    result of its own instead of a view, and few arguments."""
     roles = entry["arguments"].values()
     return ("when" in entry, "operands" in entry, len(entry.get("without", ())), not entry["core"], not entry["special"],
-            sum("literal" in role for role in roles), sum("scalar" in role for role in roles), len(roles), entry["op"])
+            sum("literal" in role for role in roles), sum("scalar" in role for role in roles),
+            any("operands" in role for role in roles), any(value.alias_info for value in schema.returns),
+            len(schema.arguments), len(roles), entry["op"])
 
 # endregion
