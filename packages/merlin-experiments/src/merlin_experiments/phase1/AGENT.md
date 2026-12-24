@@ -147,6 +147,11 @@ must finish before the first submission mutation. It does not execute source, re
 to backdate evidence, or make opaque shell/Python behavior pass. Unsupported forms remain explicit
 unattributed evidence; the numerical, offload and final formal gates remain separate.
 
+`conformance_rules.py` is the one table of scored working rules: which checks apply to a tool set and the
+sentence each author reads about them. `conformance.compute` scores it and `task_staging` writes it into
+TASK.md, so add or change a rule there and nowhere else. `conformance_shell.py` splits a recorded shell
+command into the commands it runs; quoted text, heredoc bodies and comments are never commands.
+
 `treatments.py` owns invocation-local callback selection and attribution for the native
 fullsuite/RTL adapters. Callback owners must belong to the existing implementation source
 inventory; record references in the native environment receipt, never a second source seal.

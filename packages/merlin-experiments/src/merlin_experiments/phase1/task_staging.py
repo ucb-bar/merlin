@@ -794,14 +794,24 @@ def _build_task(
     shutil.copy(ws_task, run_dir / "TASK.md")  # archive the exact task served, for the record
 
 
+def scored_rules_block(config: TaskStagingConfig, arm: str) -> str:
+    """What the workflow score will check for this run, from the table the score itself uses."""
+    from .conformance_rules import author_block, endpoint_kind
+
+    tools = resolved_tools(
+        config.bundle_id, bundle_dir=config.bundle_dir, add_tools=config.add_tools, drop_tools=config.drop_tools
+    )
+    target = config.context.target
+    return author_block(target, arm, endpoint_kind(target), tools)
+
+
 def build_task(arm, ws, run_dir, sandbox="bwrap", *, config, task_scope=None, policy_root=None):
     _build_selected_task(arm, ws, run_dir, sandbox, config=config, task_scope=task_scope, policy_root=policy_root)
     from .feedback.public_scalability import prompt_block
     from . import joint_control
 
     block = prompt_block(load_target_experiment(config.context.descriptor)) + joint_control.prompt_block()
-    if block:
-        task = ws / "TASK.md"
-        task.write_text(task.read_text() + block)
-        (run_dir / "TASK.md").write_bytes(task.read_bytes())
+    task = ws / "TASK.md"
+    task.write_text(task.read_text() + scored_rules_block(config, arm) + block)
+    (run_dir / "TASK.md").write_bytes(task.read_bytes())
     verify_shared_pass_prompt(config, ws, run_dir)

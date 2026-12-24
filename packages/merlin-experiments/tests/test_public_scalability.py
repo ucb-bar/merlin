@@ -421,7 +421,8 @@ def test_prompt_selected_and_custody_checked_without_changing_legacy(tmp_path, m
     ws, run = tmp_path / "workspace", tmp_path / "run"
     ws.mkdir()
     run.mkdir()
-    config = SimpleNamespace(context=context, shared_pass_requirement=None)
+    config = SimpleNamespace(context=context, shared_pass_requirement=None, bundle_id="merlin_assisted_public_v0",
+                             bundle_dir=tmp_path, add_tools=(), drop_tools=())
 
     def original(*args, **kwargs):
         (ws / "TASK.md").write_text("Original task body\n")

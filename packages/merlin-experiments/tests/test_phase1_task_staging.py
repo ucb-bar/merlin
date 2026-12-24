@@ -180,6 +180,27 @@ def test_callbacks_are_actual_inventoried_source_functions(tmp_path):
         assert identity["source_input"] == "phase1:source:task_staging.py"
 
 
+def test_staged_task_states_the_rules_scored_for_the_selected_tools(tmp_path, monkeypatch):
+    from merlin_experiments.phase1 import conformance_rules as R
+
+    monkeypatch.setattr(TS, "load_target_experiment", lambda _: object())
+    full = "merlin_infra\nxdsl_kit\ncca_spine\nisa_tools\ncca_tools\nrtl_generators\nrtl_facts\n"
+    for name, tools in (("full", full), ("small", "xdsl_kit\n")):
+        conf = replace(config(tmp_path / name, "gemmini"), experiment="full")
+        (conf.bundle_dir / "tools.txt").write_text(tools)
+        ws, run = conf.context.repo / "workspace", conf.context.repo / "run"
+        ws.mkdir()
+        run.mkdir()
+        scope = {"required_public_dev_capsules": 120, "held_out_capsules": 20}
+        TS.build_task("merlin_assisted", ws, run, config=conf, task_scope=scope)
+        task = (ws / "TASK.md").read_text()
+        block = R.author_block("gemmini", "merlin_assisted", R.endpoint_kind("gemmini"), tools.split())
+        assert task.count(block) == 1 and task.count("## Scored working rules") == 1
+        assert (run / "TASK.md").read_text() == task
+        assert ("derived_levers(target_profile" in task) == (name == "full")
+        assert len(task.encode()) <= 12 * 1024
+
+
 @pytest.mark.parametrize("experiment", ["realistic", "full"])
 @pytest.mark.parametrize("arm", ["raw_baseline", "merlin_assisted"])
 @pytest.mark.parametrize("objective", ["correctness", "device-coverage"])

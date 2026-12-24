@@ -103,13 +103,13 @@ CHECKS = (
 
 
 def endpoint_kind(target: str) -> str:
-    """The target's endpoint, or "" without a contract; then the assembler rule is neither stated nor scored."""
+    """The target's endpoint, or "" when its contract names none; then no assembler rule is stated or scored."""
     from merlin.targetgen.target_experiment import load_capability_manifest
     from merlin.targetgen.target_registry import TargetContractMissing
 
     try:
         return load_capability_manifest(target).endpoint_kind
-    except TargetContractMissing:
+    except (TargetContractMissing, ValueError):  # Absent, or too small to describe a device.
         return ""
 
 
