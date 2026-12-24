@@ -33,19 +33,18 @@ gives the detail.
 
 | Operations | Exact integers | Shape past the array | Other forms |
 |---|---|---|---|
-| `as_strided`, `clone`, `constant_pad_nd`, `copy`, `diagonal`, `expand`, `flip`, `full_like`, `neg`, `reflection_pad1d`, `reflection_pad2d`, `reflection_pad3d`, `relu`, `repeat`, `replication_pad2d`, `replication_pad3d`, `select.int`, `select_scatter`, `slice.Tensor`, `slice_scatter`, `split_with_sizes`, `unsqueeze` | int32, int8 | yes | none |
+| `as_strided`, `clone`, `constant_pad_nd`, `diagonal`, `expand`, `flip`, `full_like`, `neg`, `reflection_pad1d`, `reflection_pad2d`, `reflection_pad3d`, `relu`, `repeat`, `replication_pad2d`, `replication_pad3d`, `select.int`, `slice.Tensor`, `split_with_sizes`, `unsqueeze` | int32, int8 | yes | none |
 | `_adaptive_avg_pool2d`, `_adaptive_avg_pool2d_backward`, `_adaptive_avg_pool3d`, `adaptive_avg_pool1d`, `avg_pool1d`, `avg_pool2d`, `avg_pool2d_backward`, `avg_pool3d`, `mean`, `mean.dim`, `upsample_nearest2d.vec` | no | no | i8 to int8 |
 | `alias`, `bmm`, `convolution`, `fill.Scalar`, `mm`, `permute`, `squeeze.dim`, `squeeze.dims`, `view` | int32, int8 | yes | i8 to int32 |
+| `addmm`, `copy`, `select_scatter`, `slice_scatter` | int32, int8 | yes | i32+i8 to int8 |
 | `add.Scalar`, `mul.Scalar`, `sub.Scalar` | int32, int8 | yes | i32 to float32, i8 to float32, i8 to int32 |
 | `add.Tensor`, `cat`, `sub.Tensor` | int32, int8 | yes | i32+i8 to int32 |
 | `col2im`, `convolution_backward` | no | no | i8 to int32 |
+| `cumsum`, `sum.dim_IntList` | int32, int8 | yes | i32 to int8, i8 to int32, i8 to int64 |
 | `_to_copy` | int32, int8 | yes | i1 to int32, i1 to int8, i32 to int8, i8 to int32 |
-| `addmm` | int32, int8 | yes | i32+i8 to int8 |
-| `cumsum` | int32, int8 | yes | i8 to int32, i8 to int64 |
 | `div.Scalar` | int32, int8 | yes | f32 to float32, i32 to float32, i8 to float32 |
 | `full` | int32, int8 | yes | none to int64 |
 | `scalar_tensor` | int32, int8 | no | none |
-| `sum.dim_IntList` | int32, int8 | yes | i32 to int8, i8 to int32, i8 to int64 |
 
 "Shape past the array" means a case in each dtype whose shape crosses the array size and, for a pointwise or movement
 operation, also one transfer. "Other forms" gives the input and result types of the form cases, and of the generated
@@ -90,9 +89,9 @@ A case stays only if it shows something new about its operation:
   with every operand at the end of its range. The device can then compute the exact result, and only the finished
   values are widened.
 - A result can have another integer type than its operands, and that is another program. PyTorch wraps a value that does
-  not fit in the narrower type, where a device often saturates, and it widens the narrower of two operands. Each
-  operation that can convert gets one case for each such pair of declared types. An int32 to int8 case exists only
-  if the result depends on the operand and some value wraps.
+  not fit in the narrower type, where a device often saturates. It widens the narrower of two operands, but a copy or
+  an insertion keeps the type of its first operand. Each operation that can convert gets one case for each such pair
+  of declared types. An int32 to int8 case exists only if the result depends on the operand and some value wraps.
 - One convolution has two groups, because the spec declares independent batches for a contraction and does not exclude
   groups. All 19 convolutions of the workloads have one group, so one case is enough.
 - A form case stays if the generator does not reach its operation. Otherwise one form stays for each combination of
@@ -134,9 +133,6 @@ The suite file counts those calls by reason in `refused_draws`.
 - `scalar_tensor` without a result type does not appear, and a fresh draw does not reach it either. Its default type is
   always float32, and the spec does not declare float32.
 - PyTorch has no integer reference for a dilated convolution, so the dilation is always 1.
-- The frontend has no program for a `cumsum` from int32 to int8. `capture_cases.py` prints the case and skips it. It
-  captures `copy` and `slice_scatter` with operands of two types as programs with ill-typed operations, so those pairs
-  have no case.
 - A workload call that is too large to store, or that has no element, gives no case. The profile counts such calls by
   reason in `dropped_calls`: 207 calls of 14 operations are too large, and 6 sums are empty.
 - No pointwise or movement case exceeds an on-chip store.
