@@ -232,10 +232,9 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         kind = kinds[i % len(kinds)]
         if kind == "dispatch_elementwise":
             from merlin.compiler.interface.elementwise import witness
-            from merlin.contracts.numerics.elementwise import UNARY
 
             name, row, operation = elementwise[(i // len(kinds)) % len(elementwise)]
-            rows = row["max_rows"] if operation in UNARY else rng.randint(1, min(max_dim, row["max_rows"]))
+            rows = row["max_rows"] if set(row["instruction"]) == {"id"} else rng.randint(1, min(max_dim, row["max_rows"]))
             shape = {"rows": rows, "columns": row["columns"]}
             programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
                                     shape, kind, design=design, interface=True))

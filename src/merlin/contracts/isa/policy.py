@@ -88,6 +88,10 @@ def instruction_uses(design, mapping: str | None = None, exit: str | None = None
     for name, row in (sw.get("elementwise_mappings") or {}).items():
         if mapping is None or name == mapping:
             uses.setdefault(row["instruction"]["id"], []).append(f"software.elementwise_mappings.{name}")
+    for name, program in sw.get("row_programs", {}).items():
+        if mapping is None or name == mapping:
+            for index, stage in enumerate(program["stages"]):
+                uses.setdefault(stage[1], []).append(f"software.row_programs.{name}.stages[{index}]")
     for name, forms in (sw.get("readout_bindings") or {}).items():
         if mapping is not None and name != mapping:
             continue

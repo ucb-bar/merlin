@@ -15,14 +15,17 @@ from .tile_rows import row_candidates
 
 def discover(design, text, *, limit=256, regions_only=False):
     """Inspect the original SSA graph. Only directly dispatchable regions enter partitions."""
-    if type(limit) != int or limit < 1:
+    if not (regions_only and limit is None) and (type(limit) != int or limit < 1):
         raise ValueError("positive enumeration limit required")
     module = ir.parse(text) if isinstance(text, str) else text
     module.verify()
     ops = list(ir.entry_function(module).body.block.ops)
     report = dispatch_candidates(design, ops, limit=limit, regions_only=regions_only)
-    if elementwise := elementwise_regions(design, ops, limit=limit):
-        report["elementwise"] = elementwise
+    elementwise = elementwise_regions(design, ops, limit=None if limit is None else limit + 1)
+    if limit is not None and len(elementwise) > limit:
+        report["elementwise_limit_reached"] = True
+    if elementwise:
+        report["elementwise"] = elementwise[:limit]
     direct = list(direct_regions(design, ops, report["regions"]))
     if direct:
         report["direct_convolutions"] = direct

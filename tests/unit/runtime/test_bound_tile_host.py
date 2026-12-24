@@ -50,7 +50,7 @@ def tile_inputs(signature):
 
 @pytest.mark.parametrize(("target", "mapping", "seeded"), [
     ("gemmini", "matmul", False), ("atlas", "mxu0_matmul", False), ("atlas", "mxu1_matmul", False),
-    ("atlas", "mxu1_matmul", True), ("mx_gemmini", "projection", False),
+    ("atlas", "mxu0_matmul", True), ("atlas", "mxu1_matmul", True), ("mx_gemmini", "projection", False),
     ("mx_gemmini", "matmul_fp4", False), ("mx_gemmini", "matmul_fp6_lut", False),
 ])
 def test_verified_tile_host_body_matches_independent_words(tmp_path, target, mapping, seeded):
@@ -83,6 +83,9 @@ def test_verified_tile_host_body_matches_independent_words(tmp_path, target, map
     if seeded:
         values = np.arange(np.prod(signature.shapes[-1]), dtype=np.int32) % 15 - 7
         raw.append(values.astype(storage_dtype("bf16")).reshape(signature.shapes[-1]))
+        if mapping == "mxu0_matmul":
+            raw[0][0] = 0
+            raw[2][0, 0] = -0.0
     cases = [raw]
     if not seeded:
         zero_lhs = raw[0].copy()

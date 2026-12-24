@@ -62,7 +62,7 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings"},
+            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings", "row_programs"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
@@ -253,10 +253,11 @@ class Design:
                     elif not isinstance(control["selector"], str) or not control["selector"]:
                         raise ValueError("stage selector must name a scheduling parameter")
         from .numerics.readout import validate_readouts
-        from .numerics.elementwise import validate_elementwise
+        from .numerics.elementwise import validate_elementwise, validate_row_programs
 
         validate_readouts(self)
         validate_elementwise(self, instructions)
+        validate_row_programs(self, instructions)
         seen = set()
         generators = self.application.get("reference_kernels", {})
         if not isinstance(generators, dict):

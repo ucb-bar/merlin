@@ -170,7 +170,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         bound[position] = attrs
         if supports_host(design, attrs["mapping"]):
             host_tiles.add(position)
-    discovered = [(design, discover(design, module, regions_only=True)) for design in designs]
+    discovered = [(design, discover(design, module, regions_only=True, limit=None)) for design in designs]
     scalar_regions = ({row["ops"][-1] for _, report in discovered for row in report.get("elementwise", ())}
                       if elementwise else set())
     indices = [i for i, op in enumerate(ops)

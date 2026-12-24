@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 @pytest.mark.parametrize("target,mapping,seeded", [
     ("atlas", "mxu0_matmul", False),
+    ("atlas", "mxu0_matmul", True),
     ("atlas", "mxu1_matmul", True),
     ("mx_gemmini", "projection", False),
     ("mx_gemmini", "matmul_fp4", False),
@@ -57,6 +58,9 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
             data[1][-1, :] = rng.integers(125, 130, n, dtype=np.uint8)
     if seeded:
         data.append(rng.integers(0x3e00, 0x4200, (m, n), dtype=np.uint16))
+        if mapping == "mxu0_matmul":
+            data[0][0] = 0
+            data[2][0, 0] = 0x8000
     text = tile_program(design, mapping, seeded=seeded, outlined=True)
     assert "merlin_iface" not in text
     module = ir.parse(text)
@@ -210,12 +214,12 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
         compile(repo, source, tmp_path / "invalid-residency", through="tile")
 
 
-def test_generated_driver_preserves_a_seeded_partial(tmp_path):
+@pytest.mark.parametrize("mapping", ["mxu0_matmul", "mxu1_matmul"])
+def test_generated_driver_preserves_a_seeded_partial(tmp_path, mapping):
     from merlin.contracts.dialects.tile_runner import run_program
 
     view = ROOT / "examples/designs/atlas/spec"
     design = load_design(view)
-    mapping = "mxu1_matmul"
     repo = tmp_path / "oot"
     create(repo, target=design.name, flavor="xdsl", levels=None, design=view, input="merlin_iface")
     lhs, rhs = ir.entry_function(ir.parse(tile_program(design, mapping))).function_type.inputs.data

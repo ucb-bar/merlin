@@ -4,6 +4,12 @@ Merlin reads the compiler views in `spec/` directly. [isa.py](spec/isa.py) descr
 
 The virtual tile dialect models MXU0's ordered FP8-to-BF16 multiply-add and MXU1's anchored reduction. Their numerical contracts specify where rounding happens and when a continuation consumes a BF16 partial. The machine dialect describes encoded instructions and operand constraints. A backend supplies tile allocation, scheduling and executable code generation.
 
+Both matrix mappings accept a third operand with the previous K32 tile's BF16 result. MXU0 rounds after each product addition. A zero product preserves the partial, including negative zero, while exact cancellation produces positive zero (atlas-torchao `eea3fae`, `src/mxu/accum_torch.py`, `sa_prod_add_bf16`). Run `python -m pytest tests/unit/contracts/test_atlas_stages.py` from the Merlin checkout for a seeded example and a replay of the stored K256 chain.
+
+## Fields for the backend
+
+Merlin keeps two fields of `SOFTWARE.programming` for the backend and reads neither itself. `separate_port_types` lists the element types whose lanes need a program of their own, and `scaled_pack_headroom` is the exponent of the largest E4M3 binade, which the record of `peak_exponent` subtracts for a pack with a run-time scale.
+
 ## Generate and verify the dialects
 
 From the Merlin checkout:
@@ -36,3 +42,34 @@ CIRCT extraction identifies decoder masks, operand fields, memories and compute 
 For aligned DMA and vector moves, the analysis reports exact VMEM and matrix-register row ranges. A DMA command reaches a consumer only after the wait for its channel. The modeled MXU commands expose their matrix-register operands while marking weight and accumulator slots unresolved, so the analysis stops any retention claim at those instructions. [Atlas effect bindings and RTL provenance](cca.json)
 
 [Simulator configuration](sims/) · [Source provenance](provenance/)
+
+## Evaluate row operations
+
+Run the Atlas reference from the Merlin checkout with NumPy.
+
+```python
+import numpy as np
+from examples.designs.atlas.spec.rows import evaluate
+
+x = np.array([[0, -0., -1000, -np.inf]], dtype=np.float32)
+assert evaluate("softmax", x).tolist() == [[0x3f00, 0x3f00, 0, 0]]
+```
+
+The [reference](spec/rows.py) accepts FP32 or raw BF16 rows and returns BF16 words.
+For `residual_add`, pass raw BF16 tiles of the same shape as `data` and `residual`.
+It reuses the truncating `bias` mapping with two tile inputs to `VADD_BF16`.
+Pass the exported `epsilon` for `layer_norm` and `rms_norm`.
+Both GELU approximations use `gelu_tanh`, with two multiplies for the cube.
+For `sigmoid` and `silu`, subtract the input from zero, floor at -128, apply VEXP, add one, and take the reciprocal.
+SiLU multiplies this gate by the original input.
+For a sinusoidal embedding, compute `angle = evaluate("phase", steps, frequencies=freq)` once.
+VMUL rounds both operands before multiplication.
+Pass the BF16 words to the unary tables with `evaluate("sin", angle)` and `evaluate("cos", angle)`.
+The software view lists each program's inputs and ordered instructions in `row_programs`.
+For a row that does not fill one tile, `rows.span(program, width)` generates the program for that width from the same declared stages.
+Each reduction produces one BF16 word per register pair before reducing the partials.
+The unary references contain every little-endian BF16 output in input word order, compressed with XZ.
+With the pinned reference submodules of atlas-torchao `eea3fae` initialized and its `src` on `PYTHONPATH`, run `python examples/designs/atlas/check_tables.py` to compare all words.
+VSIN and VCOS use Penguin `6184baa` RTL words.
+Atlas-torchao differs on 1,024 encodings per table starting at magnitude 65,536.
+The check pins the exact differences across all inputs.

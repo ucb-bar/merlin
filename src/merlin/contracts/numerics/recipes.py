@@ -128,12 +128,22 @@ def recipe(
     return result
 
 
+# The finite-operand proofs cover these E4M3FN exponent domains.
+PROVED_EXPONENT_RANGES = ([1, 14], [1, 15])
+
+
+def e4m3fn_maximum(high):
+    """Largest finite E4M3FN magnitude up to exponent field ``high``; FN spends the top code on NaN."""
+    return (1 + (6 if high == 15 else 7) / 8) * 2.0 ** (high - 7)
+
+
 def floating_recipe(design, mapping):
     """A guarded raw FP8 quantizer for a finite, ordered BF16 contraction."""
     from ..dialects.virtual import virtual_tile_signatures
 
     signature = virtual_tile_signatures(design).get(mapping)
-    if (signature is None or signature.seeded or signature.element != "f8E4M3FN" or signature.result != "bf16"
+    if (signature is None or design.reduction_policy(mapping).get("model") != {"engine": "finite_binary_reference"}
+            or signature.element != "f8E4M3FN" or signature.result != "bf16"
             or design.software["mappings"][mapping]["operation"] != "matmul"
             or not design.tile_storage(mapping)["fits"]):
         return None
@@ -143,7 +153,7 @@ def floating_recipe(design, mapping):
     bias, mantissa_bits = 7, 3
     smallest = 2.0 ** (low - bias)
     step = smallest / (1 << mantissa_bits)
-    maximum = (2.0 - 2.0**-mantissa_bits) * 2.0 ** (high - bias)
+    maximum = e4m3fn_maximum(high)
     return {
         "operand_dtype": signature.element, "accumulator_dtype": signature.result,
         "readout_dtype": signature.result, "rounding": policy["rounding"],

@@ -1,16 +1,17 @@
 """Recognize exact BF16 elementwise dispatches from isolated typed tensor bodies."""
 
 from dataclasses import dataclass
+from itertools import product
 import struct
 
 from xdsl.dialects import arith, func, tensor
-from xdsl.dialects.builtin import FloatAttr, NoneAttr, TensorType, bf16, f32
+from xdsl.dialects.builtin import FloatAttr, IntegerAttr, NoneAttr, TensorType, bf16, f32, i16
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
-from xdsl.ir import Operation
+from xdsl.ir import Block, Operation, Region
 from xdsl.ir.affine import AffineMap
 
 from merlin.compiler.interface import InterfaceError
-from merlin.contracts.numerics.elementwise import PREDICATES, UNARY
+from merlin.contracts.numerics.elementwise import BINARY, EXACT, PREDICATES, UNARY, is_nan, reference_table, table_operation
 
 
 @dataclass(frozen=True)
@@ -147,25 +148,165 @@ def scalar(block):
     return Scalar(operation, bits >> 16, shape)
 
 
+@dataclass(frozen=True)
+class Binary:
+    operation: str
+    shape: tuple[int, int]
+    rounding: str
+    nan: int | None = None
+    immediate_bits: int | None = None
+    immediate_index: int | None = None
+
+
+def lane_graph(block, *, budget=80):
+    """Compare exact lane bodies independently of source provenance."""
+    if len(tuple(block.walk())) > budget:
+        raise InterfaceError("lane body exceeds the scalar proof budget")
+    graph = Block(arg_types=block.arg_types)
+    values = dict(zip(block.args, graph.args, strict=True))
+    graph.add_ops(op.clone(values) for op in block.ops)
+    for op in graph.walk():
+        op.attributes = {key: attr for key, attr in op.attributes.items() if not key.startswith("prov.")}
+    return graph
+
+
+def nan_words(graph):
+    """Return the BF16 NaN words that a lane body names."""
+    words = [op.value.value.data & 0xffff for op in graph.walk()
+             if isinstance(op, arith.ConstantOp) and isinstance(op.value, IntegerAttr)]
+    return list(dict.fromkeys(filter(is_nan, words)))
+
+
+def emit_binary(semantics, lhs, rhs):
+    """Build the lane equation of one design row with a tile, row, or raw BF16 literal."""
+    from xdsl.dialects.builtin import AffineMapAttr, StringAttr, i32
+    from xdsl.dialects.linalg.attrs import IteratorTypeAttr
+
+    from merlin.compiler.lower.quant.anchored import Scalar as Builder
+
+    operation, = semantics["operations"]
+    _require(all(0 <= v <= 65535 for v in (lhs, rhs) if type(v) is int), "invalid BF16 literal")
+    inputs = [v for v in (lhs, rhs) if type(v) is not int]
+    _require(operation in EXACT or "nan" in semantics, f"{operation}: the design names no NaN word")
+    _require(operation in BINARY and inputs and all(isinstance(v.type, TensorType)
+             and v.type.element_type == bf16 and isinstance(v.type.encoding, NoneAttr) for v in inputs),
+             "binary mapping requires dense BF16 inputs")
+    typ = inputs[0].type
+    shape = typ.get_shape()
+    _require(len(shape) == 2 and min(shape) > 0 and (inputs[-1].type == typ or
+             operation == "add" and inputs[-1].type.get_shape() == shape[1:]),
+             "expected a tile and a matching tile or row")
+    identity = AffineMapAttr(AffineMap.identity(2))
+    maps = [identity if v.type == typ else AffineMapAttr(AffineMap.from_callable(lambda i, j: (j,)))
+            for v in inputs]
+    empty = tensor.EmptyOp([], typ)
+    block = Block(arg_types=[bf16] * (len(inputs) + 1))
+    b = Builder(block)
+    e = b.emit
+    args = iter(block.args)
+    x, y = [e(arith.BitcastOp, b.constant(v, i16), bf16) if type(v) is int else next(args)
+            for v in (lhs, rhs)]
+    if operation in EXACT:
+        def key(value):
+            bits = e(arith.BitcastOp, value, i16)
+            sign = e(arith.ShRSIOp, bits, b.constant(15, i16))
+            return e(arith.XOrIOp, bits, e(arith.AndIOp, sign, b.constant(0x7fff, i16)))
+
+        order = "sgt" if operation == "maximum" else "slt"
+        result = e(arith.SelectOp, e(arith.CmpiOp, key(x), key(y), order), x, y)
+    else:
+        op = {"add": arith.AddfOp, "subtract": arith.SubfOp, "multiply": arith.MulfOp}[operation]
+        total = e(op, e(arith.ExtFOp, x, f32), e(arith.ExtFOp, y, f32))
+        nan = e(arith.CmpfOp, total, total, "uno")
+        if semantics["rounding"] == "nearest_even":
+            result = e(arith.SelectOp, nan, e(arith.BitcastOp, b.constant(semantics["nan"], i16), bf16),
+                       e(arith.TruncFOp, total, bf16))
+        else:
+            high = e(arith.ShRUIOp, e(arith.BitcastOp, total, i32), b.constant(16))
+            bits = e(arith.SelectOp, nan, b.constant(semantics["nan"]), high)
+            result = e(arith.BitcastOp, e(arith.TruncIOp, bits, i16), bf16)
+    block.add_op(YieldOp(result))
+    doc = None if operation == "add" and len(inputs) == 2 and lhs is not rhs else StringAttr(operation)
+    return empty, GenericOp(inputs, [empty.tensor], Region(block), [*maps, identity],
+                            [IteratorTypeAttr.parallel()] * 2, [typ], doc=doc)
+
+
+def _binary(block, operation):
+    from merlin.compiler.frontend import ir
+
+    body = block.last_op.prev_op
+    _require(isinstance(body, GenericOp) and len(block.args) in (1, 2), "expected binary lane operands")
+    graph = lane_graph(block)
+    bits = None
+    if len(body.inputs) == 1:
+        literal = body.body.block.first_op
+        _require(isinstance(literal, arith.ConstantOp) and isinstance(literal.value, IntegerAttr)
+                 and literal.value.type == i16 and len(block.args) == 1, "missing BF16 literal")
+        bits = literal.value.value.data & 0xffff
+    rounding = ("exact" if operation in EXACT else
+                "nearest_even" if any(isinstance(op, arith.TruncFOp) for op in graph.walk()) else "truncate")
+    nans = [None] if operation in EXACT else nan_words(graph)
+    for nan, index in product(nans, (0, 1) if bits is not None else (None,)):
+        expected = Block(arg_types=block.arg_types)
+        args = list(expected.args)
+        if index is not None:
+            args.insert(index, bits)
+        elif len(args) == 1:
+            args *= 2
+        empty, op = emit_binary({"operations": [operation], "rounding": rounding, "nan": nan}, *args)
+        expected.add_ops([empty, op, func.ReturnOp(*op.results)])
+        if ir.same_typed_graph(expected, graph):
+            return Binary(operation, block.args[0].type.get_shape(), rounding, nan, bits, index)
+    raise InterfaceError("lane body differs from its declared arithmetic")
+
+
+def complete(design, name, result):
+    """A plain scalar operation leaves its NaN word open, so a placed one takes the word of its mapping."""
+    nan = design.numerics["elementwise"][design.software["elementwise_mappings"][name]["semantics"]].get("nan")
+    if nan is None or not isinstance(result, Scalar):
+        return result
+    return Binary(result.operation, result.shape, result.rounding, nan, result.immediate_bits, 1)
+
+
 def mapping(design, name, result):
     """Bind the observed computation to a declaration, never to source labels."""
     declared = design.software.get("elementwise_mappings", {}).get(name)
     _require(declared is not None, "elementwise dispatch requires a declared elementwise mapping")
     arithmetic = design.numerics["elementwise"][declared["semantics"]]
+    digest = arithmetic.get("sha256")
+    if arithmetic["rounding"] == "function":
+        from merlin.compiler.interface.functions import function_sha256
+
+        digest = function_sha256(design, arithmetic)
     rows, columns = result.shape
     _require(columns == declared["columns"] and rows <= declared["max_rows"]
              and result.operation in arithmetic["operations"]
-             and result.rounding == arithmetic["rounding"],
+             and result.rounding == arithmetic["rounding"]
+             and getattr(result, "sha256", None) == digest
+             and getattr(result, "nan", None) == arithmetic.get("nan")
+             and getattr(result, "reduction", None) == arithmetic.get("reduction"),
              "elementwise body exceeds the mapping's shape or numerical limits")
-    if result.operation in UNARY:
-        _require(rows == declared["max_rows"], "unary mapping requires the complete declared tile")
+    if isinstance(result, Binary):
+        _require(set(declared["instruction"]) == {"id"}, "binary lanes require a direct mapping")
+    if set(declared["instruction"]) == {"id"}:
+        _require(rows == declared["max_rows"], "direct mapping requires the complete declared tile")
     return declared
 
 
 def recognize(block, operations=None):
     """Recognize strict numerical semantics from the isolated computation."""
+    body = block.last_op.prev_op if isinstance(block.last_op, func.ReturnOp) else None
+    if isinstance(body, GenericOp) and body.doc is not None and body.doc.data in BINARY:
+        operation = body.doc.data
+        _require(operations is None or operation in operations, "binary operation differs from mapping")
+        return _binary(block, operation)
     if operations is None:
         operations = (*PREDICATES, *sorted(UNARY))
+        # Without a selected mapping the body suggests a name. Match still checks the full graph.
+        if isinstance(body, GenericOp) and body.doc is not None and table_operation(body.doc.data):
+            operations = (body.doc.data,)
+    if len(block.args) == 2 and "add" in operations and block.args[1].type.element_type == bf16:
+        return _binary(block, "add")
     rejection = None
     if set(operations) & PREDICATES.keys():
         try:
@@ -174,11 +315,11 @@ def recognize(block, operations=None):
                 return result
         except InterfaceError as error:
             rejection = error
-    if set(operations) & UNARY:
+    if set(operations) - PREDICATES.keys():
         from merlin.compiler.interface.unary import match
 
         for operation in operations:
-            if operation in UNARY:
+            if operation not in PREDICATES:
                 try:
                     return match(block, operation)
                 except InterfaceError:
@@ -194,23 +335,41 @@ def witness(design, name, operation, rows):
     from merlin.compiler.placement import outlined
 
     declared = design.software.get("elementwise_mappings", {}).get(name)
-    _require(declared is not None and operation in PREDICATES.keys() | UNARY,
+    _require(declared is not None and operation in design.numerics["elementwise"][declared["semantics"]]["operations"],
              "unknown elementwise probe mapping or operation")
-    if operation in UNARY:
+    arithmetic = design.numerics["elementwise"][declared["semantics"]]
+    if operation not in PREDICATES or "nan" in arithmetic:
         from xdsl.dialects import builtin
-        from xdsl.ir import Block, Region
 
-        from merlin.compiler.interface.unary import emit
+        from merlin.compiler.interface.functions import emit_function
+        from merlin.compiler.interface.unary import SOURCES, emit
 
-        typ = TensorType(bf16, (rows, declared["columns"]))
-        block = Block(arg_types=[typ])
-        empty, compute = emit(block.args[0], operation, scale_code=127 if operation == "scaled_e4m3_rne" else None)
-        result = compute.results[0]
-        block.add_ops([empty, compute, func.ReturnOp(result)])
+        columns, function = declared["columns"], arithmetic["rounding"] == "function"
+        # The widths of the ports of a lane function. A signed lane is one cell, and a tile is filled from two of them.
+        lane, *cell = ([bits for _, bits, _ in design.numerics["functions"][arithmetic["function"]]["arguments"]]
+                       if function else [16])
+        signed = TensorType(builtin.i32, (1, 1))
+        typ = signed if lane == 32 else TensorType(SOURCES.get(operation, bf16), (rows, columns))
+        inputs = [typ]
+        if operation in BINARY and operation != "multiply":
+            inputs.append(TensorType(bf16, (columns,)) if operation == "add" else typ)
+        elif cell == [32]:
+            inputs.append(signed)
+        block = Block(arg_types=inputs)
+        if operation in BINARY:
+            ops = emit_binary(arithmetic, block.args[0], *(block.args[1:] or [0x3f90]))
+        elif function:
+            ops = emit_function(design, declared["semantics"], *block.args, *[127] * (cell == [8]),
+                                shape=(rows, columns) if lane == 32 else None)
+        else:
+            table = reference_table(arithmetic) if arithmetic["rounding"] == "table" else None
+            ops = emit(block.args[0], operation, table=table, nan=arithmetic.get("nan"))
+        result = ops[-1].results[0]
+        block.add_ops([*ops, func.ReturnOp(result)])
         module = builtin.ModuleOp([], {outlined.UNITS: builtin.DictionaryAttr({
             design.name: builtin.StringAttr(design.sha256),
         })})
-        entry = func.FuncOp("forward", ([typ], [result.type]))
+        entry = func.FuncOp("forward", (block.arg_types, [result.type]))
         module.body.block.add_op(entry)
         attributes = {key: builtin.StringAttr(value) for key, value in
                       {"unit": design.name, "mapping": name, "kind": "elementwise"}.items()}
@@ -221,6 +380,13 @@ def witness(design, name, operation, rows):
         entry.body.block.add_ops((call, func.ReturnOp(*call.results)))
         outlined.verify(module, [design])
         return ir.print_generic(module)
+    return _scalar_witness(design, name, operation, rows, declared)
+
+
+def _scalar_witness(design, name, operation, rows, declared):
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
+
     shape = f"tensor<{rows}x{declared['columns']}xbf16>"
     alu = PREDICATES[operation]
     direct_body = f"""

@@ -17,7 +17,9 @@ def schemes_for(oot, design):
         raise ValueError("quantization provider and design target differ")
     schemes = hooks.load_schemes(root, backend)
     if schemes.get("schema") in SCHEMAS and design.sha256 not in design_contracts(schemes):
-        raise ValueError("OOT numerical contracts were generated from a different design")
+        declared = ", ".join(sorted(schemes.get("designs", [schemes.get("design_sha256")])))
+        raise ValueError("OOT numerical contracts were generated from a different design: "
+                         f"{root / hooks.SCHEMES} declares {declared}, and the selected design is {design.sha256}")
     return schemes
 
 

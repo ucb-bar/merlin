@@ -141,10 +141,10 @@
       "role": "Original reference_hw quantizer, model47 integer arithmetic and native phase exporter for the Atlas experiments"
     },
     "atlas-functional-model": {
-      "repository": "https://github.com/ucb-ee194-tapeout/npu_model.git",
-      "commit": "b97b2f5a97e432141c4ef8504bec396651d77a8f",
-      "tree": "dbc20dff9df7a45bcfeb6cb7af1ced11c2e4c451",
-      "role": "Physical instruction definitions and functional model used by the qualified Atlas execution backend"
+      "repository": "https://github.com/ucb-ee194-tapeout/penguin-perfmodel.git",
+      "commit": "6184baa9c659e76b5cc6c053dfd2dac0b04f77b9",
+      "tree": "bba29ba8a83b162149a1156808e8091d54da958a",
+      "role": "Atlas functional and performance reference model (Rust, built with rtl-numerics) used by the Atlas execution backend"
     }
   },
   "integration_status": "The model2MLIR frontend and Atlas OOT compiler are integrated locally. The complete TinyLlama prefill and decode, SmolVLA action trajectory and ResNet-50 classification runs reproduce independent quantized outputs on their recorded inputs. Dataset-level quality and board performance require separate evaluation."

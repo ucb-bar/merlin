@@ -518,8 +518,9 @@ def _output_from_space(value: np.ndarray, amap, shape: Sequence[int]) -> np.ndar
     from xdsl.ir.affine import AffineDimExpr
 
     dims = [int(e.position) for e in amap.results if isinstance(e, AffineDimExpr)]
-    if len(dims) != len(amap.results):
-        raise LinalgNumpyError("an output map with a constant result is not evaluated")
+    fixed = [axis for axis, e in enumerate(amap.results) if not isinstance(e, AffineDimExpr)]
+    if any(shape[axis] != 1 for axis in fixed):
+        raise LinalgNumpyError("an output map with a constant result needs an axis of extent one")
     array = np.asarray(value)
     keep = sorted(dims)
     # One axis per iteration dim; a dim the output does not name was reduced to extent one.
@@ -530,7 +531,7 @@ def _output_from_space(value: np.ndarray, amap, shape: Sequence[int]) -> np.ndar
         array = np.squeeze(array, axis=dropped)
     order = [keep.index(d) for d in dims]
     array = np.transpose(array, order) if array.ndim > 1 else array
-    return np.broadcast_to(array, tuple(shape))
+    return np.broadcast_to(np.expand_dims(array, fixed), tuple(shape))
 
 
 _COMBINERS = {

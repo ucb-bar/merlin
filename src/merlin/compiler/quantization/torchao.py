@@ -4,12 +4,12 @@ import torch
 
 from merlin.common.digest import canonical_sha256
 from merlin.compiler.interface.tiles import reference_recipe
-from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
 from merlin.contracts.numerics.recipes import floating_recipe
 
 
 def pack_finite_fp8(value, profile):
-    """Atlas's identity-scale E4M3 conversion, using TorchAO for the cast."""
+    """Identity-scale E4M3 conversion, using TorchAO for the cast."""
     from torchao.float8.float8_utils import to_fp8_saturated
 
     limit = profile["max_magnitude"]
@@ -52,7 +52,7 @@ class FloatingTileQuantization(torch.nn.Module):
     def __init__(self, design, mapping):
         super().__init__()
         self.signature = virtual_tile_signatures(design).get(mapping)
-        if self.signature is None or self.signature.result != "bf16" or self.signature.seeded:
+        if self.signature is None or self.signature.result != "bf16" or is_anchored(design, mapping):
             raise ValueError(f"{design.name}.{mapping} needs a separate numerical provider")
         self.recipe = reference_recipe(design, mapping)
         self.identity = (design.name, mapping, design.sha256, self.recipe["contract_sha256"])

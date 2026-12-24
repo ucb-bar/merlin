@@ -1,13 +1,18 @@
 """Atlas lane equations for FP8 conversion and BF16 matrix accumulation."""
 
+from base64 import b64encode
 from dataclasses import dataclass
+from pathlib import Path
 
-from merlin.contracts import floating
+from merlin.contracts import floating, scalar, signed
 
 OPERAND, ACCUMULATOR = floating("fp8.e4m3.raw", 8), floating("bf16.raw", 16)
+EXPONENT = signed(32)
 
-# MXU0 admits normal operand exponents 1–14 and signed zeros, flushing subnormals.
-MXU0_RAW_OPERAND_EXPONENT_RANGE = (1, 14)
+# MXU0 admits normal operand exponents 1–15 and signed zeros, flushing subnormals. Field 15 reaches
+# ±448, and the E4M3FN NaN codes 0x7F and 0xFF stay outside. The multiplier decodes every nonzero
+# field alike (sp26-fp-units 9a0cc09 E4M3Mul.scala, under atlas-npu 0079c054), so 0x7F would multiply as 480.
+MXU0_RAW_OPERAND_EXPONENT_RANGE = (1, 15)
 MXU0_FLUSH_SUBNORMAL_OPERANDS = True
 MXU0_PRESERVE_SIGNED_ZERO = True
 
@@ -16,6 +21,11 @@ MXU0_PRESERVE_SIGNED_ZERO = True
 PACK_EXPONENT_RANGE = (-6, 7)
 PACK_DROPPED_FRACTION_BITS = 4
 E8M0_MAX_FINITE = 254
+# A pack scale of 2^e saturates in this range, which an E8M0 byte holds as e + 127.
+SCALE_EXPONENT_RANGE = (-127, 127)
+# The exponent of the largest E4M3 binade. A pack that is scaled at run time takes its peak exponent less this.
+SCALED_PACK_HEADROOM = 8
+ABSENT = -1 << 31  # the exponent of a tile with no finite nonzero lane
 
 
 @dataclass(frozen=True)
@@ -58,7 +68,7 @@ class AtlasMath:
             "operand_dtype": "fp8_e4m3", "accumulator_dtype": "bf16", "readout_dtype": "bf16",
             "encoding": {"admitted_codes": [[0, 0], [8, 126], [136, 254]], "finite_max": 448,
                          "rounding": "rne", "underflow": "flush_after_rounding", "zero": "positive"},
-            "scale": {"kind": "power_of_two", "exponent": [-127, 127], "sum": [-133, 127],
+            "scale": {"kind": "power_of_two", "exponent": list(SCALE_EXPONENT_RANGE), "sum": [-133, 127],
                       "constant_over": "reduction", "restore": "after_last_readout",
                       "restored_domain": "finite_normal_or_zero", "bias": "after_output_cast"},
             "reduction_order": "index_sequential", "reduction_cadence": "per_instruction",
@@ -94,10 +104,97 @@ class AtlasMath:
         }
 
 
-# Portable names for the lane equations of relu_bf16 and VFP8PACK.
+# Raw little-endian BF16 words indexed by the input encoding, from Penguin
+# 6184baa rtl-math. check_tables.py compares each against atlas-torchao eea3fae.
+TABLES = {
+    "sin": ("sin", "4d79d2af9d2cf5fe6f843356e3fd35dd76414dbd6990c2666c2ddda4b1e9e925"),
+    "cos": ("cos", "0e3fd07a75e0c0dd99727787e388a956fb74b2493da2dc5a47116796692e754d"),
+    "tanh": ("tanh", "b3aa936ac8b5591f3cf38ded8b7d383b9c6729a3ab304d0b53f029af55accbc6"),
+    "square": ("square", "6f08614d1fe61cbfd7b4f4275808cf1b5e79c4da403194fb08b9a98965ddba17"),
+    "sqrt": ("sqrt", "7bd5222d1e3af2b82b6a5fc56c3c763fc8d1aa231bd8104790368c663148eed9"),
+    "exp": ("exp", "2a7c2926e33679d733be4da69c15e9bdd790c9399dcefdbfaa4bc5059a34b59c"),
+    "reciprocal": ("rcp", "c61286dc1754fcd6be2cb578042df5162395050ae300f064206863060e2c0109"),
+}
+
+
+def _reference(name):
+    file, digest = TABLES[name]
+    compressed = (Path(__spec__.origin).parent / "tables" / f"{file}.bin.xz").read_bytes()
+    return {"format": "result", "rounding": "table", "operations": [name],
+            "sha256": digest, "words_xz": b64encode(compressed).decode("ascii")}
+
+
+# VMUL_BF16 restores the scale after the last readout. VADD_BF16 adds bias
+# in f32 after the output cast, then keeps bits 31:16. Both canonicalize
+# every NaN result, including negative NaNs, and preserve signed zeros.
+NAN = 0x7fc0
+
+def _pack(name, parameter, scale, **constants):
+    """VFP8PACK rounds a BF16 fraction to three bits, ties to even, and subtracts the biased scale.
+
+    A subnormal, NaN, or underflowing lane packs to zero, and any other excess to the largest finite code.
+    """
+    exponent, fraction = "(x >> 7 & 255)", "(x & 127)"
+    kept = f"(({fraction} | 128) >> 4)"
+    rounded = f"({kept} + ({fraction} >> 3 & (({fraction} & 7 | {kept} & 1) != 0)))"
+    packed = f"({exponent} - {scale} + ({rounded} == 16) + 7)"
+    zero = f"({exponent} == 0) | ({exponent} == 255) & ({fraction} != 0) | ({exponent} != 255) & ({packed} < 1)"
+    code = f"126 if {exponent} == 255 else min({packed} * 8 | {rounded} & 7, 126)"
+    return scalar(name, [("x", 16, False), parameter], [8, False], f"0 if {zero} else x >> 8 & 128 | ({code})", constants)
+
+
+def _exponent():
+    """floor(log2(|x|)) less the headroom, or the least i32 for a zero, infinite, or NaN lane, which no maximum takes."""
+    magnitude, field = "(x & 32767)", "(x >> 7 & 255)"
+    leading = f"{field} + 7"
+    for bit in range(7, 0, -1):  # a subnormal has its leading one below bit 7
+        leading = f"({bit} if {magnitude} < {1 << bit} else {leading})"
+    return scalar("exponent", [("x", 16, False)], [32, True],
+                  f"absent if ({field} == 255) | ({magnitude} == 0) else {leading} - {134 + SCALED_PACK_HEADROOM}",
+                  {"absent": ABSENT})
+
+
+def _power():
+    """2 to the sum of two exponents, rounded to BF16. An absent one adds 0, and the sum wraps as the scalar core adds."""
+    total = "((0 if left == absent else left) + (0 if right == absent else right) + half & 4294967295) - half"
+    word = f"0 if {total} < -133 else ({total} + 127) * 128"
+    for bit in range(7):  # a subnormal is one bit
+        word = f"({1 << bit} if {total} == {bit - 133} else {word})"
+    return scalar("power", [("left", 32, True), ("right", 32, True)], [16, False], f"32640 if {total} > 127 else {word}",
+                  {"absent": ABSENT, "half": 1 << 31})
+
+
+FUNCTIONS = {row["name"]: row for row in (
+    scalar("relu", [("x", 16, False)], [16, False], "0 if x >= 32768 else x"),
+    _pack("pack", ("code", 8, False), f"min(code, {E8M0_MAX_FINITE})"),
+    _pack("pack_scaled", ("exponent", 32, True), "(min(max(exponent, low), high) + 127)",
+          low=SCALE_EXPONENT_RANGE[0], high=SCALE_EXPONENT_RANGE[1]),
+    _exponent(),
+    _power(),
+)}
+
+
+def _function(operation, function, output, *, lane="result", **extra):
+    return {"format": lane, "rounding": "function", "operations": [operation], "function": function,
+            "output": output, **extra}
+
+
+# Portable names for the lane equations of the vector unit.
 ELEMENTWISE = {
-    "relu": {"format": "result", "rounding": "nearest_even", "operations": ["clear_negative_bf16"]},
-    "pack_fp8": {"format": "result", "rounding": "nearest_even", "operations": ["scaled_e4m3_rne"]},
+    **{name: _reference(name) for name in TABLES},
+    "peak": {"format": "result", "rounding": "exact", "operations": ["row_max_total_broadcast"]},
+    "sum": {"format": "result", "rounding": "nearest_even", "nan": NAN, "operations": ["row_sum_f32_tree_broadcast"]},
+    "maximum": {"format": "result", "rounding": "exact", "operations": ["maximum"]},
+    "minimum": {"format": "result", "rounding": "exact", "operations": ["minimum"]},
+    "subtract": {"format": "result", "rounding": "truncate", "nan": NAN, "operations": ["subtract"]},
+    "scale": {"format": "result", "rounding": "nearest_even", "nan": NAN, "operations": ["multiply"]},
+    "bias": {"format": "result", "rounding": "truncate", "nan": NAN, "operations": ["add"]},
+    "relu": _function("clear_negative_bf16", "relu", "result"),
+    "pack_fp8": _function("scaled_e4m3_rne", "pack", "operand"),
+    "peak_exponent": _function("finite_peak_exponent", "exponent", "exponent", reduction="maximum"),
+    "pack_scaled": _function("exponent_scaled_e4m3_rne", "pack_scaled", "operand"),
+    "power_of_two": _function("power_of_two_bf16", "power", "result", lane="exponent"),
+    "transpose": {"format": "operand", "rounding": "exact", "operations": ["transpose_e4m3"]},
 }
 
 
@@ -110,8 +207,9 @@ def numerics(tile):
     math = AtlasMath(tile)
     return {
         "schema": "merlin.design.nums", "target": "atlas",
-        "formats": {"operand": OPERAND, "partial_sum": ACCUMULATOR, "accumulator": ACCUMULATOR, "result": ACCUMULATOR},
-        "functions": {},
+        "formats": {"operand": OPERAND, "partial_sum": ACCUMULATOR, "accumulator": ACCUMULATOR, "result": ACCUMULATOR,
+                    "exponent": EXPONENT},
+        "functions": FUNCTIONS,
         "reductions": {
             "fp8_bf16_systolic": _reduction(
                 unsupported="FP8/BF16 matrix arithmetic is not implemented by the public integer reference."),
