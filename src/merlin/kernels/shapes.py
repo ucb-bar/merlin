@@ -156,11 +156,6 @@ def _shaped(value) -> "tuple[list[int], str] | None":
     return list(shape), str(dtype)
 
 
-def _shape_of(value) -> "list[int] | None":
-    got = _shaped(value)
-    return None if got is None else got[0]
-
-
 def _iterator_types(op) -> "list[str] | None":
     """``["parallel", ..., "reduction"]`` for a ``linalg.generic``, or None when unreadable."""
     from ..common.mlir_query import _attr_tables
@@ -215,84 +210,36 @@ def _dim_position(expr) -> "int | None":
 def _generic_contraction(op) -> "ContractionShape | None":
     """A ``linalg.generic`` read as a contraction, or None when it is not one.
 
-    Contraction test (structural): 2 shaped inputs + 1 shaped output, iterator types are some
-    parallel dims followed by exactly one reduction dim, the output rank equals the number of
-    parallel dims — i.e. the output covers every parallel dim, which is what makes the trailing pair
-    the register-blockable (M, N) — and the two INPUT MAPS both contract over the reduction dim, with
-    the A operand carrying it LAST. The body must be exactly ``acc + ext(a) * ext(b)``
-    (:func:`.products.sum_of_products`); whether the operands are signed, and whether the maps state a
-    transpose, is for a caller that replaces the operation to ask.
+    The body and the maps must be exactly ``acc + ext(a) * ext(b)`` (:func:`.products.sum_of_products`) over some
+    parallel dims followed by one reduction dim. The output and the A operand each have as many axes as there are
+    parallel dims, and A carries the reduction dim last, because its extent is read from there. Whether the operands
+    are signed, and whether the maps state a transpose, is for a caller that replaces the operation to ask.
 
-    That last clause is not decoration; it is the assumption the reduction extent is read under. The
-    test used to be ranks only, and a rank is not enough: an ``aten.bucketize`` boundary search has
-    the identical signature — iterator types ``[parallel, parallel, reduction]``, output rank 2, and a
-    rank-2 A operand — but its A map is ``(d0, d1, d2) -> (d0, d1)``, which does not mention the
-    reduction dim at all. It was therefore reported as ``linalg.matmul`` with parallel (1, 32) and a
-    reduction extent of 32 read off A's LAST dim, which is N, not K; its real reduction extent is the
-    31 of its rank-1 boundary operand.
-
-    A phantom is not a harmless over-report, because the block policy and the TAGGER are downstream of
-    two different things: the policy prices this list, and the tagger runs after
-    ``linalg-specialize-generic-ops``, which (correctly) refuses to name a bucketize a matmul. So a
-    phantom is priced and can never be tagged, and ``perop_blocks.BlockAgreementError`` fails the whole
-    build — MEASURED on smolvla int8: ``1 contraction(s) were priced by the block policy but not
-    tagged: ['linalg.matmul:1x32:32']``, with the tagger reporting no untagged geometry at all because
-    the op it was asked about is not a named contraction anywhere in the module.
-
-    Checking the maps is what makes this observer classify the way the specialization pass does, which
-    is what the two sides have to agree on. It is derived, not a shape allowlist: no extent appears in
-    the test, so an M=1 contraction that IS one still prices and still tags.
+    ``linalg-specialize-generic-ops`` names the same operations. One that this function reports and that pass does not
+    name gets a price in the block policy and no tag, and the build then fails with ``BlockAgreementError``.
     """
-    its = _iterator_types(op)
-    if not its or its.count("reduction") != 1 or its[-1] != "reduction":
-        return None
-    n_par = len(its) - 1
-    if n_par < 2:
-        return None
-    ins = [s for s in (_shaped(v) for v in op.operands) if s is not None]
-    outs = [s for s in (_shaped(v) for v in getattr(op, "results", ())) if s is not None]
-    if len(ins) < 3 or not outs:
-        return None
-    out, out_dtype = outs[0]
-    if len(out) != n_par:
-        return None
-    op_class = _GENERIC_AS.get(n_par - 2)
-    if op_class is None:
-        return None
-    # The single reduction extent is the input dim the output does not carry: for both classes the
-    # A operand is (batch..., M, K), so its last dim is K and its RANK equals the parallel-dim count
-    # (2 for a matmul, 3 for a batch_matmul). Requiring that rank is what separates a contraction
-    # from a reduce-with-broadcast generic that merely shares the iterator-type signature — without
-    # it bitvla reported 33 "contractions" where `linalg-specialize-generic-ops` finds 19, and the
-    # 14 phantoms (parallel (1, 32)) dragged the derived M block down to 1.
-    a, a_dtype = ins[0]
-    if len(a) != n_par:
-        return None
-    # ... and the rank is STILL not enough (see the docstring): both inputs must actually contract
-    # over the reduction dim, and A must carry it in the position the extent is read from. Unreadable
-    # maps fail CLOSED — an observer that cannot see the maps has not verified anything, and pricing
-    # an unverified op is what produced the un-taggable phantom.
-    maps = indexing_maps(op)
-    if maps is None or len(maps) < 3:
-        return None
-    red = n_par  # the reduction dim's position (it is the last one)
-    if not maps[0] or _dim_position(maps[0][-1]) != red:
-        return None
-    if all(_dim_position(r) != red for r in maps[1]):
-        return None
-    # ... and the body has to be the accumulation the name asserts. A zero point, a doubled product or a
-    # product that wraps has the same signature and the same maps, and computes something else.
     from .products import NotAProduct, sum_of_products
 
+    kinds = _iterator_types(op)
+    if not kinds or kinds.count("reduction") != 1 or kinds[-1] != "reduction":
+        return None
     try:
-        sum_of_products(op)
+        lhs, rhs, out = sum_of_products(op).maps
     except NotAProduct:
         return None
+    parallel = summed = len(kinds) - 1
+    op_class = _GENERIC_AS.get(parallel - 2)
+    if op_class is None or len(out) != parallel or len(lhs) != parallel or lhs[-1] != summed or summed not in rhs:
+        return None
+    shaped = [_shaped(value) for value in (*op.operands, op.results[0])]
+    if None in shaped:
+        return None
+    (a, a_dtype), (_b, b_dtype), _start, (result, out_dtype) = shaped
     return ContractionShape(
         op=op_class,
-        parallel=tuple(int(d) for d in out),
+        parallel=tuple(int(d) for d in result),
         reduction=(int(a[-1]),),
-        dtypes=(a_dtype, ins[1][1], out_dtype),
+        dtypes=(a_dtype, b_dtype, out_dtype),
     )
 
 
