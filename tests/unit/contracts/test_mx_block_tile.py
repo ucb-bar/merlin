@@ -96,7 +96,7 @@ def test_changed_scale_abi_disables_this_evaluator(selected):
 
 def test_the_product_rule_in_nums_is_the_one_the_evaluator_uses():
     numerics = load_design(DESIGN).numerics
-    rule, kind = numerics["policy"]["product"], DataFormat.from_record("mxfp8", numerics["formats"]["mxfp8"]).element
+    rule, kind = numerics["products"]["mesh"], DataFormat.from_record("mxfp8", numerics["formats"]["mxfp8"]).element
     values = np.array([value for code in range(256) if np.isfinite(value := kind.decode(code)) and value > 0])
     exact = np.outer(values, values)
     fraction, exponent = np.frexp(exact)

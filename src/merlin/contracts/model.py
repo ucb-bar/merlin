@@ -65,7 +65,7 @@ class Design:
             "sw": {"readout_bindings", "storage_resources", "elementwise_mappings"},
             "app": {"formats", "reference_kernels"},
             "isa": {"stream", "configuration_sha256", "csrs", "operations"},
-            "nums": {"readouts", "regression", "elementwise", "tolerances"},  # absent budgets select exact comparison
+            "nums": {"readouts", "regression", "elementwise", "tolerances", "products", "scale_rules"},  # without a budget, exact
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
             fields = set(view) if isinstance(view, dict) else set()
@@ -252,6 +252,7 @@ class Design:
                             raise ValueError("stage control constant does not fit its field")
                     elif not isinstance(control["selector"], str) or not control["selector"]:
                         raise ValueError("stage selector must name a scheduling parameter")
+        from .block_scales import validate_scales
         from .format_choice import validate_formats
         from .isa.csr import validate_csrs
         from .isa.operations import validate_operations
@@ -263,6 +264,7 @@ class Design:
         validate_csrs(self.isa)
         validate_operations(self)
         validate_formats(self)
+        validate_scales(self)
         seen = set()
         generators = self.application.get("reference_kernels", {})
         if not isinstance(generators, dict):

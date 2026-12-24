@@ -8,10 +8,10 @@ from math import exp, fsum, isfinite
 # names, as in {"mxfp4": ["*.mlp.*"]}. The hardware multiplies every format in config.py, so changing these changes
 # programs, not the design.
 # "scales" is how software computes the block scales. A format that is not listed uses TorchAO's default, which spreads a
-# block over the whole format. That suits FP4. The partial sums of the mesh end near 500, so FP8 up to 448 and FP6 up to 28
-# overflow in almost every product. They use the rule of the hardware's own converter: a largest element of 1 to 2.
+# block over the whole format. Merlin refuses that for FP8 and FP6, because the mesh cannot add such products. They follow
+# the requantizer of the hardware, whose rule is in nums.py.
 FORMATS = {"default": "mxfp8", "alternatives": {},
-           "scales": {"mxfp8": "hardware", "mxfp6": "hardware", "mxfp6_lut": "hardware"}}
+           "scales": {"mxfp8": "requantizer", "mxfp6": "requantizer", "mxfp6_lut": "requantizer"}}
 MODEL = "tiny"
 
 # region 1. Decoder layer inputs and projection shapes

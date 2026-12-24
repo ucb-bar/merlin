@@ -68,7 +68,21 @@ The number is written once, in `config.py`. Another build of the hardware change
 
 **Choosing formats.** `APPLICATION.formats` picks the formats of the matrix products: one default, and alternatives for the layers whose names match a pattern, as in `{"default": "mxfp8", "alternatives": {"mxfp4": ["*.mlp.*"]}}`. The two products inside an attention have the name of the attention itself, so `*.self_attn*` finds them and `*.self_attn.*` does not. Merlin refuses a format that no operation of the design multiplies ([`format_choice.py`](../src/merlin/contracts/format_choice.py)).
 
-**Choosing block scales.** When software converts data to a block-scaled format, the default rule for the scales is the one of TorchAO's MX inference config (`rceil`): the smallest power of two that keeps the block inside the format. `APPLICATION.formats["scales"]` picks another rule for a format, as in `{"mxfp8": "hardware", "mxfp4": {"mode": "floor", "max_exp": 1}}`. `"hardware"` is the rule of the design's own converter, from `numerics.policy.operand_scale`. A dictionary names one of TorchAO's modes (`floor`, `ceil`, `even`, `rceil`), and can lower the largest value it scales to (`max_exp`, or `max_pos` for `rceil`). That leaves headroom when the hardware adds products in a small format. `scale_rule(design, name)` returns the rule with every number filled in.
+**Block scales: what software chooses and what the hardware fixes.** Elements of a block-scaled format share one scale per block. Whoever converts the data picks the scales. The three parts are written in three places:
+
+| What | Decided by | Written in |
+| --- | --- | --- |
+| The scales of data that software converts: the weights, and activations that the host converts | software | `formats["scales"]` in `app.py` |
+| The scales of data that the device converts | hardware | `scale_rules` in `nums.py`. An operation names its rule with `scale_rule` |
+| How products are rounded and added, and where a partial sum ends | hardware | `products` in `nums.py`. A contraction names its rule with `product` |
+
+In `app.py`, a format that is not listed gets the default of TorchAO's MX inference config (`rceil`): the smallest power of two that keeps the block inside the format. `{"mxfp8": "requantizer"}` follows a rule of `nums.py`. `{"mxfp4": {"mode": "rceil", "max_pos": 4.0}}` names one of TorchAO's modes (`floor`, `ceil`, `even`, `rceil`), here with a smaller largest value. `{"mxfp4": {"activations": "requantizer"}}` sets one operand and leaves the other at the default.
+
+[`block_scales.py`](../src/merlin/contracts/block_scales.py) connects the two sides:
+
+- `scale_rule(design, name, operand)` gives the rule of software with every number filled in.
+- `device_conversions(design, name, rule)` lists the operations that can do this conversion on the device. A rule that differs from the hardware's has none, so the host has to convert.
+- `headroom(design, name)` says how many products of the largest elements the hardware can add before the sum becomes infinite. Merlin refuses a choice without room for a single one. `merlin design inspect` prints the number for every format in use.
 
 ## Authoring
 

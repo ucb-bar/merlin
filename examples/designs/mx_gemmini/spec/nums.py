@@ -107,7 +107,11 @@ class BlockScale:
         return ldexp(1.0, code - self.bias)
 
 
-E8M0_SCALE = BlockScale()  # the rule of the converter in the hardware, SPAD_REQUANT; app.py picks the one of software
+# The requantizer puts the largest element of a block between 1 and 2, for every format, so that the products of data it
+# converted stay in range (MxRequantizer.scala). No command changes that. app.py picks the rule for what software converts.
+E8M0_SCALE = BlockScale()
+SCALE_RULES = {"requantizer": {"mode": "floor", "max_exp": E8M0_SCALE.exponent_shift,
+                               "smallest_peak": E8M0_SCALE.minimum_absmax}}
 
 
 # endregion
@@ -205,6 +209,14 @@ REDUCTIONS = {
 }
 
 
+def products(dim):
+    """How the mesh multiplies and adds. A product is truncated to ``fraction_bits``. One below ``flush_below`` becomes
+    zero, and one at or above ``limit`` becomes ``limit``. ``sums`` has the type of the partial sum after each product of
+    one tile, as (exponent bits, fraction bits). With four exponent bits a sum ends at 248 to 254."""
+    return {"mesh": {"fraction_bits": PRODUCT_FORMAT.fraction_bits, "rounding": "toward_zero", "flush_below": 2.0**-16,
+                     "limit": 448.0, "sums": [list(lane) for lane in lane_precision(dim)], "overflow": "infinity"}}
+
+
 def numerical_spec():
     group = 1 << FP6_LUT.codebook_log2_rows
     return {
@@ -218,10 +230,6 @@ def numerical_spec():
         },
         "input_scale_direction": "divide",
         "output_scale_direction": "multiply",
-        # A product is truncated to this many fraction bits. One below flush_below becomes zero, and one at or above
-        # limit becomes limit.
-        "product": {"fraction_bits": PRODUCT_FORMAT.fraction_bits, "rounding": "toward_zero",
-                    "flush_below": 2.0**-16, "limit": 448.0},
         "lane_precision_by_mesh": {str(mesh): [list(lane) for lane in lane_precision(mesh)]
                                    for mesh in (4, 8, 16, 32)},
         "reduction": "round the incoming sum and the product to lane precision (nearest even), add them, and "
@@ -258,11 +266,11 @@ def numerical_spec():
     }
 
 
-def numerics():
+def numerics(dim):
     return {
         "schema": "merlin.design.nums", "target": "mx_gemmini",
         "formats": FORMATS, "functions": {}, "reductions": REDUCTIONS,
-        "tolerances": {"vector": VECTOR_TOLERANCE},
+        "tolerances": {"vector": VECTOR_TOLERANCE}, "products": products(dim), "scale_rules": SCALE_RULES,
         "policy": numerical_spec(),
         "unresolved": ["Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
                        "The FP4 expert-weight policy pairs FP4 weights with FP8 activations. No processing element "
