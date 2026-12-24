@@ -347,20 +347,6 @@ def declared_modules(origin: str, *, items: tuple[ModuleAccess, ...] = MODULE_AC
     return tuple(dict.fromkeys(module for item in items if item.origin == origin for module in item.modules))
 
 
-def module_paths(item: ModuleAccess) -> tuple[str, ...]:
-    """All supported source locations, including both sides of a staged compatibility cutover."""
-    paths: list[str] = []
-    for module in item.modules:
-        for source in PYTHON_SOURCE_ROOTS:
-            if not module_matches(module, source.namespace):
-                continue
-            tail = module[len(source.namespace) :].lstrip(".").replace(".", "/")
-            base = str(PurePosixPath(source.path) / tail)
-            # A module may become a package without changing its import identity.
-            paths.extend((base,) if item.directory else (base + ".py", base))
-    return tuple(dict.fromkeys(paths))
-
-
 def _runtime_search_paths(root: Path) -> tuple[Path, ...]:
     """Checkout and Python search roots, including the checkout's bound environment."""
     search = [root.absolute(), *(Path(entry or ".").absolute() for entry in sys.path)]

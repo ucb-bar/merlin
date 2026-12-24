@@ -506,16 +506,6 @@ def reduced_axis(family: str) -> str:
     return "k" if "contraction" in sf.primitives_of(family) else "n"
 
 
-def operand_rows_grow_with(family: str) -> str:
-    """Which extent grows the live operand set most cheaply for ``family``.
-
-    For a contraction, K: both operands carry it, so rows rise as ``2K`` while MACs rise as ``K`` alone.
-    For a family whose operands are two ``[M, N]`` tensors there is no K, and M is the only axis that
-    grows rows without also multiplying the output.
-    """
-    return "k" if "contraction" in sf.primitives_of(family) else "m"
-
-
 def smallest_shape_for(axis: str, regime: str, bounds: FormBounds, *, family: str = "contraction") -> dict | None:
     """A small candidate ``(m, k, n)`` that lands on ``axis`` in ``regime``; ``None`` when no bound places it.
 
