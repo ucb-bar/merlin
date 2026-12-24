@@ -104,6 +104,14 @@ def _payload_elements(buffer: Mapping[str, Any]) -> tuple[int, int]:
     return elements, width
 
 
+def _uncounted(name: str, outcome: str, why: str) -> dict[str, Any]:
+    """A program without a count: unknown, unless it declared that it does not run on a unit."""
+    from merlin.verify import host_compute_audit as HA
+
+    declared = outcome in DECLARED_HOST_OUTCOMES
+    return {"program": name, "verdict": HA.DECLARED_HOST if declared else HA.UNKNOWN, "why": why}
+
+
 def host_compute_row(
     name: str, buffer: Mapping[str, Any], artifact_text: str, outcome: str,
     *, input_preparation=None, target=None,
@@ -129,15 +137,12 @@ def host_compute_row(
             context.load_dialect(dialect)
         module = Parser(context, artifact_text).parse_module()
     except Exception as exc:  # noqa: BLE001 -- not LLVM-dialect MLIR: nothing here can count it
-        return {
-            "program": name,
-            "verdict": HA.UNKNOWN,
-            "why": f"the lowered artifact is not host LLVM this reader parses ({type(exc).__name__})",
-        }
+        return _uncounted(name, outcome, f"the lowered artifact is not host LLVM this reader parses "
+                                         f"({type(exc).__name__})")
     callees = HA.module_callees(module)
     functions = callees.functions
     if not functions:
-        return {"program": name, "verdict": HA.UNKNOWN, "why": "the lowered artifact defines no function with a body"}
+        return _uncounted(name, outcome, "the lowered artifact defines no function with a body")
     elements, width = _payload_elements(buffer)
     placement = HA.HOST if outcome in DECLARED_HOST_OUTCOMES else "accelerator"
     budget = HA.budget_for(target)
@@ -157,6 +162,8 @@ def host_compute_row(
     order = (HA.HOST_COMPUTE, HA.UNKNOWN, HA.NOT_EMITTED, HA.DECLARED_HOST, HA.CLEAN)
     worst = min(rows, key=lambda row: (order.index(row["verdict"]), -(row.get("host_total_arithmetic") or 0)
                                        - (row.get("host_raw_payload_bytes") or 0)))
+    if worst["verdict"] == HA.UNKNOWN:
+        worst.update(_uncounted(name, outcome, worst["why"]))
     return {
         "program": name,
         **{
@@ -245,6 +252,7 @@ def _summary(*, target: str, rows: list[dict[str, Any]], artifacts: list[str],
         "host_compute_vetoed": [
             row["program"] for row in audits if row["verdict"] == "host_compute_in_accelerator_group"
         ],
+        "host_work_not_countable": [row["program"] for row in audits if row["verdict"] == "unknown"],
     }
 
 
@@ -487,12 +495,31 @@ def census_of_corpus(
 #: Set to ``0`` to report the host-compute audit beside a grade without letting it fail a capsule.
 VETO_ENV = "MERLIN_HOST_COMPUTE_VETO"
 VETO_CATEGORY = "host_compute_in_accelerator_group"
+UNCOUNTED_CATEGORY = "host_work_not_countable"
+VETO_CATEGORIES = frozenset({VETO_CATEGORY, UNCOUNTED_CATEGORY})
+
+
+def only_unavailable_tiers_open(result: Mapping[str, Any]) -> bool:
+    """Whether every tier that ran passed and the one open question is a tier that could not run."""
+    failure = result.get("failure") or {}
+    ran = [
+        row.get("status")
+        for row in (result.get("tiers") or {}).values()
+        if isinstance(row, Mapping) and row.get("status") not in (None, "skipped", "unavailable")
+    ]
+    return (
+        failure.get("category") == "NOT_RUN_IS_NOT_PASS"
+        and failure.get("tier_status") == "unavailable"
+        and bool(ran)
+        and all(status == "pass" for status in ran)
+    )
 
 
 def apply_host_compute_veto(
     results: list[dict[str, Any]], suite_runs: Path, *, capsules=None, target=None,
 ) -> list[dict[str, Any]]:
-    """Fail every PASSING capsule whose program does the unit's arithmetic on the host.
+    """Fail every PASSING capsule whose program does the unit's arithmetic on the host, or whose host
+    work cannot be counted. A capsule that passed every tier this grade could run counts as passing.
 
     A program can pass numerics and the instruction-trace check while a host loop loads, computes
     and stores every element of work it claims to put on a unit: the trace shows the unit was
@@ -505,8 +532,9 @@ def apply_host_compute_veto(
     in memory reached it as a bare fail with no plane, no category and no sentence (measured on
     the first campaign it ran in: 22 capsules failed that way). Only a program that REACHED a unit is judged: one that
     declared itself host-only or declined says so and is reported, not penalised, and a whole-model
-    capsule legitimately owns host regions. A program whose artifacts cannot be read is left as the
-    grade found it; this can fail a pass, never manufacture one. Returns the rows it vetoed.
+    capsule legitimately owns host regions. A capsule that must accelerate gives a program that issues
+    commands no such excuse. A run that left no host artifact (another kind of target program) is left
+    as the grade found it; this can fail a pass, never manufacture one. Returns the rows it vetoed.
     """
     import json
     import os
@@ -517,25 +545,29 @@ def apply_host_compute_veto(
     vetoed: list[dict[str, Any]] = []
     originals = {capsule["name"]: capsule for capsule in capsules or ()}
     for result in results:
-        if result.get("status") != "pass" or result.get("kind") == "model":
+        if result.get("kind") == "model" or not (result.get("status") == "pass" or only_unavailable_tiers_open(result)):
             continue
         generated = Path(suite_runs) / str(result.get("capsule")) / "generated"
         buffer_path, artifact_path = generated / "command_buffer.json", generated / "lowered.llvm.mlir"
         if not (buffer_path.is_file() and artifact_path.is_file()):
             continue
+        name, capsule = str(result.get("capsule")), originals.get(result.get("capsule"), {})
         try:
             buffer = json.loads(buffer_path.read_text(encoding="utf-8"))
-            row = program_row(str(result.get("capsule")), buffer)
+            row = program_row(name, buffer)
+            outcome = row["outcome"]
+            if outcome == "host_only" and row["commands"] and (capsule.get("semantic") or {}).get("must_accelerate"):
+                outcome = "offloaded"
             audit = _source_host_compute(
-                str(result.get("capsule")), originals.get(result.get("capsule"), {}),
-                buffer, artifact_path.read_text(encoding="utf-8"), row["outcome"], target=target,
+                name, capsule, buffer, artifact_path.read_text(encoding="utf-8"), outcome, target=target
             )
-        except Exception:  # noqa: BLE001 -- an unreadable artifact is not evidence of host compute
-            continue
+        except Exception as failure:  # noqa: BLE001 -- work nobody could count has not been shown clean
+            audit = {"program": name, "verdict": HA.UNKNOWN,
+                     "why": f"the audit stopped: {type(failure).__name__}: {str(failure)[:200]}"}
         result["host_compute"] = {
             key: audit.get(key) for key in ("verdict", "why", "symbol", "dominant_block", "input_preparation")
         }
-        if audit.get("verdict") != HA.HOST_COMPUTE:
+        if audit.get("verdict") not in (HA.HOST_COMPUTE, HA.UNKNOWN):
             continue
         vetoed.append(audit)
         if os.environ.get(VETO_ENV, "1") == "0":
@@ -543,6 +575,15 @@ def apply_host_compute_veto(
             continue
         result["status"] = "fail"
         result["failure"] = {
+            "plane": "host_compute",
+            "category": UNCOUNTED_CATEGORY,
+            "detail": (
+                f"the program passes numerics and the grader cannot count its CPU work: {audit.get('why')} "
+                f"(function {audit.get('symbol')!r}). The CPU work of a program must be countable from its "
+                f"emitted LLVM: loops with constant bounds, calls to functions the module defines, and "
+                f"known LLVM operations. Inline assembly may only issue accelerator commands and fences."
+            ),
+        } if audit["verdict"] == HA.UNKNOWN else {
             "plane": "host_compute",
             "category": VETO_CATEGORY,
             "detail": (

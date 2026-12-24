@@ -194,6 +194,7 @@ def _acceleratable_coverage(results: list[dict], cap_by_name: dict, target: str 
     result rather than a fake 1.0."""
     from . import eligibility as _el
     from .expected_refusal import validated_result
+    from .offload_census import VETO_CATEGORIES
     from .owned_host_leaf_execution import selected_host_leaf
 
     tier_sim, _, policy_error = _selected_tiers(target)
@@ -267,7 +268,7 @@ def _acceleratable_coverage(results: list[dict], cap_by_name: dict, target: str 
             eligible, family, reason = v.eligible, v.family, v.reason
             is_undetermined = v.undetermined
         accelerated = any(_tier_status((r.get("tiers") or {}).get(t)) == "pass" for t in sim_tiers)
-        if selected_host_leaf(cap) or (r.get("failure") or {}).get("category") == "host_compute_in_accelerator_group":
+        if selected_host_leaf(cap) or (r.get("failure") or {}).get("category") in VETO_CATEGORIES:
             accelerated = False
         must = bool(sem.get("must_accelerate"))
         axis = sem.get("generalization_axis", "unspecified")

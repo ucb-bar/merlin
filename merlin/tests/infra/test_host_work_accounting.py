@@ -194,3 +194,74 @@ def test_assembly_that_is_not_a_command_is_not_countable(monkeypatch) -> None:
         assert judge("fence", helper=helper)["verdict"] == HA.CLEAN
         row = judge("lb t0, 0($0); sb t0, 1($0)", helper=helper)
         assert row["verdict"] == HA.UNKNOWN and "lb t0" in row["why"]
+
+
+_OUTPUT_BUFFER = {
+    "tensors": {"y": {"shape": [_BYTES], "dtype": "i8"}},
+    "kernel_abi": {"kind": "whole_program", "args": [], "outputs": ["y"]},
+    "commands": [{"opcode": "COMMIT", "operands": {"dst": "y"}}],
+}
+_UNRUN = {"plane": "oracle_unavailable", "category": "NOT_RUN_IS_NOT_PASS", "tier": "L3", "tier_status": "unavailable"}
+
+
+def _graded(tmp_path, entry: str, *, result: dict, buffer: dict = _OUTPUT_BUFFER, capsule=None, artifact=None) -> dict:
+    """The row of one graded capsule after the veto read the files its run left behind."""
+    import json
+
+    from merlin.targetgen import offload_census as OC
+
+    generated = tmp_path / "p" / "generated"
+    generated.mkdir(parents=True)
+    (generated / "command_buffer.json").write_text(json.dumps(buffer), encoding="utf-8")
+    (generated / "lowered.llvm.mlir").write_text(artifact or str(_module(entry)), encoding="utf-8")
+    row = {"capsule": "p", "kind": "layer", **result}
+    (tmp_path / "p" / "capsule_result.json").write_text(json.dumps(row), encoding="utf-8")
+    OC.apply_host_compute_veto([row], tmp_path, capsules=[{"name": "p", **(capsule or {})}])
+    assert json.loads((tmp_path / "p" / "capsule_result.json").read_text())["status"] == row["status"]
+    return row
+
+
+def test_a_program_whose_host_work_cannot_be_counted_does_not_pass(tmp_path) -> None:
+    from merlin.targetgen import offload_census as OC
+
+    row = _graded(tmp_path, '"llvm.some_future_operation"() : () -> ()', result={"status": "pass"})
+    assert (row["status"], row["failure"]["category"]) == ("fail", OC.UNCOUNTED_CATEGORY)
+    assert "llvm.some_future_operation" in row["failure"]["detail"]
+
+
+def test_an_artifact_the_audit_cannot_read_does_not_pass(tmp_path) -> None:
+    from merlin.targetgen import offload_census as OC
+
+    row = _graded(tmp_path, "", artifact="not a module", result={"status": "pass"})
+    assert row["failure"]["category"] == OC.UNCOUNTED_CATEGORY
+
+
+def test_a_declined_program_has_no_host_work_to_count(tmp_path) -> None:
+    buffer = {**_OUTPUT_BUFFER, "commands": [], "declined": {"reason": "not supported"}}
+    assert _graded(tmp_path, "", artifact="module {}", buffer=buffer, result={"status": "pass"})["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("tiers", "judged"),
+    [
+        ({"L2": {"status": "pass"}, "L3": {"status": "unavailable"}}, True),
+        ({"L2": {"status": "fail"}, "L3": {"status": "unavailable"}}, False),
+        ({"L3": {"status": "unavailable"}}, False),
+    ],
+)
+def test_a_grade_with_one_tier_unavailable_is_judged_too(tmp_path, tiers: dict, judged: bool) -> None:
+    from merlin.targetgen import offload_census as OC
+
+    row = _graded(tmp_path, _COPY, result={"status": "incomplete", "failure": dict(_UNRUN), "tiers": tiers})
+    assert (row["failure"]["category"] == OC.VETO_CATEGORY) is judged
+    assert row["status"] == ("fail" if judged else "incomplete")
+
+
+def test_a_host_declaration_does_not_excuse_a_program_that_must_run_on_the_unit(tmp_path) -> None:
+    from merlin.targetgen import offload_census as OC
+
+    declared = {**_OUTPUT_BUFFER, "params": {"lane_placement": [{"region": "r", "lane": "host", "reason": "x"}]}}
+    required = {"semantic": {"must_accelerate": True}}
+    row = _graded(tmp_path / "a", _COPY, buffer=declared, capsule=required, result={"status": "pass"})
+    assert row["failure"]["category"] == OC.VETO_CATEGORY
+    assert _graded(tmp_path / "b", _COPY, buffer=declared, result={"status": "pass"})["status"] == "pass"

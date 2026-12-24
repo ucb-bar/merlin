@@ -24,6 +24,7 @@ def _successful_expected_refusal(result: dict) -> bool:
 def _operator_structural_feedback(result, capsule, *, target):
     """Qualification requires original applicable structure, independently of numerical screens."""
     from merlin.targetgen.expected_refusal import validated_result
+    from merlin.targetgen.offload_census import VETO_CATEGORIES
     from merlin.targetgen.owned_host_leaf_execution import qualified_host_result, selected_host_leaf
     from merlin.targetgen.trace_check import requirements_complete
 
@@ -31,7 +32,7 @@ def _operator_structural_feedback(result, capsule, *, target):
         return {"status": "unavailable", "component": "original_capsule_binding"}
     if validated_result(capsule, result):
         return {"status": "pass", "component": "original_expected_refusal"}
-    if (result.get("failure") or {}).get("category") == "host_compute_in_accelerator_group":
+    if (result.get("failure") or {}).get("category") in VETO_CATEGORIES:
         return {"status": "failed", "component": "host_accelerator_placement"}
     if selected_host_leaf(capsule):
         return {
@@ -54,26 +55,14 @@ def _operator_structural_feedback(result, capsule, *, target):
 def _operator_feedback_state(result, capsule, *, target, barrier_status):
     """Keep numerical screens separate from original applicable qualification."""
     from merlin.targetgen.expected_refusal import validated_result
+    from merlin.targetgen.offload_census import only_unavailable_tiers_open
 
     refusal = isinstance(capsule, dict) and validated_result(capsule, result)
     structural = _operator_structural_feedback(result, capsule, target=target)
     numeric_native_pass = result.get("status") == "pass" and barrier_status == "pass"
     certified = refusal or (numeric_native_pass and structural["status"] == "pass")
-    failure = result.get("failure") or {}
-    selection_blocked = failure.get("category") == "NOT_RUN_IS_NOT_PASS" and failure.get("tier_status") == "unavailable"
-    ran = {
-        tier: row.get("status")
-        for tier, row in (result.get("tiers") or {}).items()
-        if isinstance(row, dict) and row.get("status") not in (None, "skipped", "unavailable")
-    }
     screened = not certified and (
-        (
-            selection_blocked
-            and bool(ran)
-            and all(status == "pass" for status in ran.values())
-            and barrier_status in ("pass", None)
-        )
-        or numeric_native_pass
+        (only_unavailable_tiers_open(result) and barrier_status in ("pass", None)) or numeric_native_pass
     )
     return certified, screened, refusal, structural
 
@@ -377,7 +366,8 @@ def _offload_census(
         "A host loop that loads, computes and stores "
         "every element of a program that claims to run on the unit is "
         "`host_compute_in_accelerator_group`, named with its dominant block. Such a program passes "
-        "numerics and the trace check and spends its time on the host. If the unit cannot apply a "
+        "numerics and the trace check and spends its time on the host. `host_work_not_countable` lists "
+        "programs whose CPU work the audit cannot count, and such a program does not pass. If the unit cannot apply a "
         "stage, place that stage on the host and SAY so; it is reported as declared host work. "
         "Required accelerator coverage remains mandatory."
     )
@@ -385,4 +375,5 @@ def _offload_census(
     print(txt)
     if out_path:
         Path(out_path).write_text(txt)
-    return 0 if report.get("all_accounted") and not report.get("host_compute_vetoed") else 1
+    clean = not report.get("host_compute_vetoed") and not report.get("host_work_not_countable")
+    return 0 if report.get("all_accounted") and clean else 1

@@ -177,7 +177,8 @@ whole_program_attribution:
   host_compute_boundary: >-
     In an accepted device task, scalar addressing, loop control and dispatch are
     legitimate host instructions; arithmetic on tensor elements is not. Helper
-    functions remain inside the same audit boundary. Explicit host tasks may
+    functions remain inside the same audit boundary. A program whose host work the
+    audit cannot count from its emitted LLVM does not pass. Explicit host tasks may
     compute only independently ineligible work; moving eligible source operations
     into host tasks does not waive accelerator placement. Missing or opaque
     computation ownership remains unverified, never implicitly clean.

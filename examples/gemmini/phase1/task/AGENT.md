@@ -52,7 +52,8 @@ when the selected shared-pass compiler library grants it.
    output byte. Fixed prologues can exceed the budget on small outputs: check
    rank 0, one element, and shapes smaller than a tile row. Address math is not
    free: only independently proved address/control subsets are excluded; raw
-   counts remain reported. Basis: `host_compute_audit.Budget`,
+   counts remain reported. A program whose CPU work the audit cannot count from
+   its emitted LLVM does not pass. Basis: `host_compute_audit.Budget`,
    `arithmetic_per_element`, `value_arithmetic_per_element`, `payload_ratio`.
 8. **Keep scalar data memory out of accelerator kernels.** Avoid host
    `load`/`store` and data `alloca`. Use the zero-load path for zeros; keep
