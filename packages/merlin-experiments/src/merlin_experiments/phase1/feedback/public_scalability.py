@@ -452,20 +452,14 @@ def prompt_block(te):
     if selection is None:
         return ""
     root, record = selection
+    from ..joint_control import selected as joint_campaign
+
     policy = policy_of(record)
+    early = " Start these cases early: their results guide the compiler architecture." if joint_campaign() else ""
     return (
         f"\n\n## Required public {_label(policy)} scalability suite\n"
-        f"Mathematical sources and exact source-group policy: {root / 'public_sources/suite.json'}.\n"
-        f"This separately selected suite has {len(record['cases'])} cases and is required for completion. "
-        "Use `python agent_selfcheck.py --suite scalability --capsules NAME1,NAME2 --wait-budget 5` "
-        "for affected cases; collect asynchronous requests with `--attach ID`. "
-        "Use `--capsules all` when ready for the complete functional denominator. "
-        f"Only {_label(policy)} {'/'.join(policy['tiers'])} is permitted here; gSIM and L3 requests are refused. "
-        "A subset, unavailable contract or unrun case cannot complete this suite. "
-        "Its passes give no RTL or timing credit. Core RTL requirements remain unchanged; "
-        "hidden and full-model validation remain separate. "
-        "Full-model execution follows the separately selected campaign window. "
-        "In a joint campaign, start these cases immediately: their failures and performance "
-        "feedback guide compiler architecture while core correctness is still evolving. "
-        "Timing estimates, when explicitly selected, carry their own qualification status.\n"
+        f"This separate suite has {len(record['cases'])} cases, and every one must pass. "
+        f"Its programs are listed in {root / 'public_sources/suite.json'}. Run it with "
+        "`python3 agent_selfcheck.py --suite scalability --capsules all`, or name the affected cases. "
+        f"It runs {_label(policy)} {'/'.join(policy['tiers'])} only.{early}\n"
     )

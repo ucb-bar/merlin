@@ -133,8 +133,8 @@ def _guidance(selected_fixture, monkeypatch, tmp_path, *, joint):
 def test_ordinary_run_does_not_name_the_joint_only_scheduling_tool(selected, monkeypatch, tmp_path):
     record, text = _guidance(selected, monkeypatch, tmp_path, joint=False)
     assert "read_scheduling_contracts" not in text
-    assert f"Use this readable data leaf; the original backend tree remains withheld." in text
-    assert record["path"] in text
+    assert record["path"] in text and record["sha256"] in text
+    assert "`software-spec.yaml` in the workspace root is not readable" in text
 
 
 def test_joint_task_text_is_byte_identical_to_the_historical_text(selected, monkeypatch, tmp_path):

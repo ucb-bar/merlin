@@ -124,6 +124,7 @@ def run(
         shared_pass_requirement=requirement,
         shared_pass_library=compiler_library_selection,
         objective=getattr(options, "objective", "correctness"),
+        validation_scope=getattr(options, "validation_scope", "full"),
     )
     callbacks = task_staging.callbacks(task_config)
     if options.with_tool or options.without_tool:

@@ -432,7 +432,8 @@ def test_prompt_selected_and_custody_checked_without_changing_legacy(tmp_path, m
     T.build_task("fixture", ws, run, config=config)
     body = (ws / "TASK.md").read_text()
     assert body.startswith("Original task body\n") and "--suite scalability" in body
-    assert "hidden and full-model validation remain separate" in body
+    assert "every one must pass" in body
+    assert ("Start these cases early" in body) == joint
     assert body.count("## Joint compiler development campaign") == int(joint)
     T.verify_shared_pass_prompt(config, ws, run)
     (ws / "TASK.md").write_text("Original task body\n")
