@@ -127,23 +127,45 @@ def _derived_regimes(overload: str, bounds: FormBounds) -> set[tuple[str, str]]:
     return {pair for regimes in (call_regimes(overload, canonical, bounds), *derived) for pair in regimes.items()}
 
 
+def _elements(arguments: Mapping[str, Any]) -> int:
+    return sum(math.prod(tensor["shape"]) for tensor in tensors_of(arguments))
+
+
+def _unusable(arguments: Mapping[str, Any]) -> str | None:
+    """Why no case can hold this call, or None."""
+    if any(0 in tensor["shape"] for tensor in tensors_of(arguments)):
+        return "an operand has no element"
+    if _elements(arguments) > MAX_STORED_ELEMENTS:
+        return f"the operands have more than the {MAX_STORED_ELEMENTS} elements a case stores"
+    return None
+
+
+def dropped_calls(
+    calls: Sequence[tuple[str, str, Mapping[str, Any]]],
+) -> tuple[tuple[str, int, tuple[str, ...]], ...]:
+    """The calls no case can hold, as ``(reason, number of calls, their overloads)`` for each distinct reason."""
+    dropped: dict[str, list[str]] = {}
+    for _label, overload, arguments in calls:
+        if reason := _unusable(arguments):
+            dropped.setdefault(reason, []).append(overload)
+    return tuple((reason, len(found), tuple(sorted(set(found)))) for reason, found in sorted(dropped.items()))
+
+
 def distinct_calls(
     calls: Sequence[tuple[str, str, Mapping[str, Any]]], bounds: FormBounds
 ) -> tuple[tuple[str, str, str], ...]:
     """The calls that show a form regime or an operand type that no derived shape and no smaller call shows.
 
-    Each is ``(overload, partition name, arguments JSON)``. A call too large to store is left out.
+    Each is ``(overload, partition name, arguments JSON)``. ``dropped_calls`` records the calls no case can hold.
     """
     ordered = []
     for label, overload, arguments in calls:
-        shapes = [tensor["shape"] for tensor in tensors_of(arguments)]
-        elements = sum(map(math.prod, shapes))
-        if elements <= MAX_STORED_ELEMENTS and all(0 not in shape for shape in shapes):
+        if _unusable(arguments) is None:
             encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            ordered.append((overload, elements, encoded, label, arguments))
+            ordered.append((overload, _elements(arguments), encoded, label, arguments))
     shown: dict[str, set[tuple[str, str]]] = {}
     named, used = [], {}
-    for overload, _elements, encoded, label, arguments in sorted(ordered, key=lambda call: call[:4]):
+    for overload, _size, encoded, label, arguments in sorted(ordered, key=lambda call: call[:4]):
         if overload not in shown:
             shown[overload] = _derived_regimes(overload, bounds)
         regimes = {item for item in call_regimes(overload, arguments, bounds).items() if item[1] != UNDERIVABLE}

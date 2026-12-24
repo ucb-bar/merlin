@@ -97,6 +97,8 @@ class BoundedCoverageProfile:
     # Calls of captured workloads, each its overload, partition name and arguments as JSON, and their scalar values.
     workload_calls: tuple[tuple[str, str, str], ...] = ()
     workload_scalars: tuple[tuple[str, str, tuple[float, ...]], ...] = ()
+    # Workload calls that no case can hold: the reason, how many calls, and their overloads.
+    dropped_calls: tuple[tuple[str, int, tuple[str, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.target and self.ranks != (0, 1, 2, 3, 4):
@@ -128,6 +130,7 @@ class BoundedCoverageProfile:
         overloads: Sequence[str],
         workload_calls: tuple[tuple[str, str, str], ...] = (),
         workload_scalars: tuple[tuple[str, str, tuple[float, ...]], ...] = (),
+        dropped_calls: tuple[tuple[str, int, tuple[str, ...]], ...] = (),
     ) -> BoundedCoverageProfile:
         """The compiler-test profile of one target: its declared dtypes, shapes that cross its hardware bounds, and
         the calls and scalars its workloads make.
@@ -168,6 +171,7 @@ class BoundedCoverageProfile:
             mac_overflow=mac_overflow,
             workload_calls=workload_calls,
             workload_scalars=workload_scalars,
+            dropped_calls=dropped_calls,
         )
 
     @classmethod
@@ -190,6 +194,9 @@ class BoundedCoverageProfile:
         values["workload_calls"] = tuple(map(tuple, values.get("workload_calls", ())))
         values["workload_scalars"] = tuple(
             (overload, argument, tuple(scalars)) for overload, argument, scalars in values.get("workload_scalars", ())
+        )
+        values["dropped_calls"] = tuple(
+            (reason, count, tuple(overloads)) for reason, count, overloads in values.get("dropped_calls", ())
         )
         return cls(**values)
 
@@ -332,6 +339,7 @@ _TARGET_FIELDS = {
     "mac_overflow",
     "workload_calls",
     "workload_scalars",
+    "dropped_calls",
 }
 
 # The contraction past the multiply-accumulate width, and the values of all its operands: the range minimum.

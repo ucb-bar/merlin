@@ -9,7 +9,7 @@ import pytest
 
 from merlin.targetgen.core_aten_bounded import BoundedCoverageProfile
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, eager_case_observation
-from merlin.targetgen.fresh_draw import MAX_DRAWN_ELEMENTS, SCALAR_KINDS, fresh_cases
+from merlin.targetgen.fresh_draw import MAX_DRAWN_ELEMENTS, SCALAR_KINDS, Refusals, fresh_cases
 from merlin.targetgen.op_form_regimes import Bound, FormBounds
 
 pytestmark = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="requires torch")
@@ -18,9 +18,9 @@ SPEC = {"numerical_semantics": {"operand_dtype": "int8", "accumulator_dtype": "i
 BOUNDS = FormBounds("toy", array_rows=Bound("array_rows", 8, "test"), array_cols=Bound("array_cols", 8, "test"))
 
 
-def _draw(overload: str, seed: int, calls: tuple = ()) -> list[dict]:
+def _draw(overload: str, seed: int, calls: tuple = (), refusals: Refusals | None = None) -> list[dict]:
     profile = BoundedCoverageProfile.for_target(SPEC, BOUNDS, [overload], calls)
-    return fresh_cases(overload, case_document(core_aten_cases()[overload]), profile, seed)
+    return fresh_cases(overload, case_document(core_aten_cases()[overload]), profile, seed, refusals)
 
 
 @pytest.mark.parametrize(
@@ -74,8 +74,24 @@ def test_the_first_case_starts_from_a_workload_call() -> None:
     assert [case["expected"]["shape"] for case in first] == [[1, 7, 3], [1, 7, 3]]
 
 
-def test_an_operation_without_an_integer_form_draws_nothing() -> None:
-    assert _draw("aten.avg_pool2d.default", 0) == []
+def test_an_operation_without_an_integer_form_draws_nothing_and_says_why() -> None:
+    refusals = Refusals()
+    assert _draw("aten.avg_pool2d.default", 0, refusals=refusals) == []
+    recorded = refusals.to_list()
+    assert recorded and all(entry["reason"] and entry["count"] >= len(entry["calls"]) for entry in recorded)
+    assert {call for entry in recorded for call in entry["calls"]} == {
+        "aten.avg_pool2d.default/int8",
+        "aten.avg_pool2d.default/int32",
+    }
+
+
+def test_a_draw_records_each_distinct_refusal_once() -> None:
+    refusals = Refusals()
+    for seed in range(6):
+        _draw("aten.reflection_pad2d.default", seed, refusals=refusals)
+    recorded = refusals.to_list()
+    assert max(entry["count"] for entry in recorded) > 1
+    assert len({entry["reason"] for entry in recorded}) == len(recorded) < 8
 
 
 @pytest.mark.parametrize("overload", ["aten.sum.dim_IntList", "aten.cumsum.default", "aten.full.default"])
