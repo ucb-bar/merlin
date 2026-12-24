@@ -16,7 +16,7 @@ from pathlib import Path
 import yaml
 
 from merlin.common.paths import artifacts_dir, repo_root
-from merlin.targetgen import core_aten_bounded, core_aten_cover, core_aten_eqsat, workload_calls
+from merlin.targetgen import core_aten_bounded, core_aten_cover, core_aten_eqsat, fresh_draw, workload_calls
 from merlin.targetgen import core_aten_cases as case_registry
 from merlin.targetgen._aten_opset_worker import core_opset
 from merlin.targetgen.application_inventory import application_demand_inventory
@@ -40,7 +40,14 @@ def _generator_digest() -> str:
         _HERE,
         *(
             Path(module.__file__)
-            for module in (core_aten_bounded, case_registry, core_aten_cover, core_aten_eqsat, workload_calls)
+            for module in (
+                core_aten_bounded,
+                case_registry,
+                core_aten_cover,
+                core_aten_eqsat,
+                fresh_draw,
+                workload_calls,
+            )
         ),
     ):
         digest.update(path.name.encode())
@@ -102,6 +109,24 @@ def _target_profile(args: argparse.Namespace) -> BoundedCoverageProfile:
     )
 
 
+def _write_fresh_draw(profile: BoundedCoverageProfile, seed: int, pytorch_version: str, destination: Path) -> int:
+    registry = core_aten_cases()
+    cases = [
+        case
+        for overload in profile.overloads
+        for case in fresh_draw.fresh_cases(overload, case_document(registry[overload]), profile, seed)
+    ]
+    document = fresh_draw.fresh_suite(
+        cases, pytorch_version=pytorch_version, profile=profile, generator_sha256=_generator_digest(), seed=seed
+    )
+    destination.mkdir(parents=True, exist_ok=True)
+    path = destination / "fresh_draw_suite.json"
+    path.write_bytes(json_bytes(document))
+    print(f"{len(cases)} cases drawn with seed {seed}; none for {len(document['without_cases'])} overload dtypes")
+    print(f"artifact: {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -122,6 +147,11 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--contract", type=Path, help="target contract file, instead of the one of the spec's target")
     target.add_argument("--workloads", type=Path, help="phase 0 workload roster: names the captures that may be read")
     target.add_argument("--captures", type=Path, help="directory with one LABEL/linalg.mlir per roster workload")
+    target.add_argument(
+        "--draw-seed",
+        type=int,
+        help="write random cases drawn with this seed instead of the fixed suite, for a final grading run",
+    )
     parser.add_argument("--jobs", type=int, default=4, help="isolated overload workers to run concurrently")
     parser.add_argument("--worker-timeout", type=int, default=900, help="seconds allowed per overload worker")
     parser.add_argument("--no-resume", action="store_true", help="regenerate matching per-overload pool shards")
@@ -152,11 +182,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--software-spec, --facts and --operations go together")
     if bool(args.workloads) != bool(args.captures) or (args.workloads and not all(given)):
         parser.error("--workloads and --captures go together and need a target")
+    if args.draw_seed is not None and not all(given):
+        parser.error("--draw-seed needs a target")
     profile = _target_profile(args) if all(given) else BoundedCoverageProfile()
     names = list(profile.overloads) or opset["ops"]
     if unknown := sorted(set(names) - set(opset["ops"])):
         parser.error(f"--operations names overloads outside the Core ATen opset: {unknown}")
     profile = replace(profile, maximum_candidates_per_overload=args.maximum_candidates_per_overload)
+    if args.draw_seed is not None:
+        return _write_fresh_draw(profile, args.draw_seed, opset["torch"], destination)
     destination.mkdir(parents=True, exist_ok=True)
     pool_root = destination / "pools"
     pool_root.mkdir(parents=True, exist_ok=True)
