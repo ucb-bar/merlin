@@ -57,7 +57,12 @@ def digits(w: int) -> list[int]:
     return out
 
 
-def _flat(n: int, loads: int, period=1):
+def _loads(w: int, narrow: int, wide: int) -> int:
+    """Load commands of one tile of w columns: an int8 row is one transfer, an int32 row one per block."""
+    return narrow + wide * -(-w // DIM)
+
+
+def _flat(n: int, narrow: int, wide: int, period=1):
     """Best row width for n contiguous elements, a multiple of `period`: (width, tiles)."""
     best = None
     for w in range(period, LANES + 1, period):
@@ -65,7 +70,7 @@ def _flat(n: int, loads: int, period=1):
         if not r:
             continue
         g = [Tiles(c, m, w, i * w, DIM * w) for i, c, m in tiles(r, DIM)] + ([Tiles(1, 1, t, r * w)] if t else [])
-        cost = sum(x.count * (loads + (x.cols + DIM - 1) // DIM) for x in g)
+        cost = sum(x.count * (_loads(x.cols, narrow, wide) + (x.cols + DIM - 1) // DIM) for x in g)
         key = (cost, w % DIM != 0, -w)
         if best is None or key < best[0]:
             best = (key, w, g)
@@ -91,7 +96,8 @@ def linear(cx, dst, dst_dtype, outer: int, inner: int, terms, constant=0, act=0,
     constant = tuple((c + 2 ** 31) % 2 ** 32 - 2 ** 31 for c in (constant if isinstance(constant, tuple) else (constant,)))
     period = len(constant)
     constant = constant if any(constant) else ()
-    loads = len(terms) + bool(constant or not terms)
+    wide = sum(t.dtype == "i32" for t in terms) + bool(constant or not terms)
+    narrow = sum(t.dtype != "i32" for t in terms)
     out_es = 4 if dst_dtype == "i32" else 1
 
     # Diagonals, one per distinct digit, resident for the whole operation.
@@ -106,11 +112,11 @@ def linear(cx, dst, dst_dtype, outer: int, inner: int, terms, constant=0, act=0,
         k.config_ld(DIM, id=2)
         k.mvin(k.const(bytes(m), "diag").at(0), sp(row), DIM, DIM, id=2)
 
-    width, flat = _flat(inner, loads, period)
+    width, flat = _flat(inner, narrow, wide, period)
     grid_cost = None
     if outer > 1:
-        a = sum(c * n * (loads + (w + DIM - 1) // DIM) for _, c, w in tiles(inner, LANES) for _, n, _ in tiles(outer, DIM))
-        b = outer * sum(x.count * (loads + (x.cols + DIM - 1) // DIM) for x in flat)
+        a = sum(c * n * (_loads(w, narrow, wide) + (w + DIM - 1) // DIM) for _, c, w in tiles(inner, LANES) for _, n, _ in tiles(outer, DIM))
+        b = outer * sum(x.count * (_loads(x.cols, narrow, wide) + (x.cols + DIM - 1) // DIM) for x in flat)
         grid_cost = a if a <= b else None
     if grid_cost is not None:       # rows follow the leading extent, columns the broadcast vector
         for c0, nc, w in tiles(inner, LANES):

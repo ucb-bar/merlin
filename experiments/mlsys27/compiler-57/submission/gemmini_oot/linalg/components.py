@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from xdsl.ir.affine import AffineConstantExpr
+
 from ..program import Decline, Op, Program, prod
 from ..spelling import FULL, I32, LinearSpelling, publish_in_order, substitute
 from ..wholeprog import bind_single_task
@@ -52,7 +54,7 @@ class Builder:
         self.index = 0
         for a in func.body.block.args:
             n = ir.arg_name(a)
-            if ir.dtype(a.type) not in INTEGERS or not ir.shape(a.type):
+            if ir.dtype(a.type) not in INTEGERS:
                 raise NotMine(f"argument {n}: {a.type}")
             self.p.add(n, ir.shape(a.type), ir.dtype(a.type), "input")
             self.env[a] = Val(ir.shape(a.type), ir.dtype(a.type), n)
@@ -196,6 +198,9 @@ class Builder:
             if n in ("tensor.collapse_shape", "tensor.expand_shape", "tensor.cast"):
                 self.env[o.results[0]] = self.reshape(self.value(o.operands[0]), ir.shape(o.results[0].type))
                 continue
+            if n in ("tensor.extract", "tensor.from_elements") and prod(ir.shape(o.results[0].type)) == 1 == prod(ir.shape(o.operands[0].type)):
+                self.env[o.results[0]] = self.reshape(self.value(o.operands[0]), ir.shape(o.results[0].type))
+                continue            # the only element of a tensor, as a scalar and back
             g = S.structured(o)
             if g is None:
                 raise NotMine(ir.describe(o))
@@ -275,6 +280,8 @@ class Builder:
         shape, dtype = ir.shape(g.op.results[j].type), ir.dtype(g.op.results[j].type)
         if dtype not in INTEGERS:
             raise NotMine(f"result type {dtype}")
+        if 0 in shape:
+            return Val(shape, dtype, const=0)       # no element to compute
         om = g.maps[out]
         if None in om or len(set(om)) != len(om):
             raise NotMine("a result map which is not a projected permutation")
@@ -296,15 +303,26 @@ class Builder:
             if e.op == "const":
                 return Val(shape, dtype, const=e.value)
             return self.elementwise(e, args, om, g.extents, dtype)
+        if any(n == 0 for n, i in zip(g.extents, g.iterators) if i == "reduction"):
+            return self.value(g.outs[j])            # no iteration: the initial value is the result
         f = self._accumulated(e, out)
         if f is None:
             raise Decline(f"a reduction with scalar body {e} has no exact device form here"[:900], ir.op_name(g.op))
         init = self.value(g.outs[j])
         return self.reduction(g, f, om, shape, dtype, init)
 
+    def read(self, g: S.Struct, i: int) -> tuple[Val, tuple]:
+        """Operand i and its loop dims.  A unit axis read at constant index 0 names no loop and is dropped."""
+        v, m = self.value((g.ins + g.outs)[i]), g.maps[i]
+        if None not in m or not g.raw_maps:
+            return v, m
+        zero = lambda x: isinstance(x, AffineConstantExpr) and x.value == 0
+        keep = [a for a, x in enumerate(g.raw_maps[i].results) if not (v.shape[a] == 1 and zero(x))]
+        return self.reshape(v, tuple(v.shape[a] for a in keep)), tuple(m[a] for a in keep)
+
     def operands(self, g: S.Struct, e: E):
         """The body over what the operands really hold: uniform values fold, a pending widening moves into the body."""
-        args = {i: (self.value((g.ins + g.outs)[i]), g.maps[i]) for i in g.used(e)}
+        args = {i: self.read(g, i) for i in g.used(e)}
         for i, (v, m) in list(args.items()):
             leaf = next(x for x in e.leaves() if x.op == "arg" and x.value == i)
             if v.const is not None:
@@ -395,6 +413,13 @@ class Builder:
         if f is None:
             used = sorted({x.value for x in e.leaves() if x.op == "arg"})
             fit = S.fit_i8(e, used) if used and all(args[i][0].dtype == "i8" for i in used) else None
+            inner = _rectified(e) if fit is None else None
+            if inner is not None:
+                v = self.combine([(1, "s", *args[inner.value])], 0, om, extents, shape, dtype) if inner.op == "arg" else \
+                    self.elementwise(inner, args, om, extents, dtype)
+                if v.const is not None:
+                    return replace(v, const=max(v.const, 0))
+                return self.device("wide_relu", {"src": self.mat(v).name}, {}, shape, dtype)
             peak = 0 if fit is None else abs(fit.constant) + sum(128 * abs(w) for w in fit.weights)
             if fit is None or peak >= 1 << 23 or dtype == "i32" or max(map(abs, fit.weights)) > 381:
                 raise Decline(f"elementwise body {e} has no proven integer map on this unit"[:900], "linalg.generic")
@@ -711,6 +736,24 @@ def _byte_leaf(e: E):
             if x.op == "const" and x.value == 1:
                 return _byte_leaf(y)
     return None
+
+
+def _rectified(e: E) -> E | None:
+    """x when e == max(x, 0) in the signed order of its type, however the comparison is written."""
+    zero = lambda x: x.op == "const" and x.value == 0
+    if e.op == "arith.maxsi":
+        return next((x for x, z in (e.args, e.args[::-1]) if zero(z)), None)
+    if e.op != "arith.select" or e.args[0].op != "arith.cmpi":
+        return None
+    c, yes, no = e.args
+    p, (x, z) = c.value, c.args
+    if zero(x):
+        p, x, z = {"slt": "sgt", "sle": "sge", "sgt": "slt", "sge": "sle"}.get(p), z, x
+    below = {"slt": True, "sle": True, "sgt": False, "sge": False}.get(p)
+    if below is None or not zero(z):
+        return None
+    dropped, kept = (yes, no) if below else (no, yes)
+    return x if zero(dropped) and kept == x else None
 
 
 def _rename_args(e: E, to: dict) -> E:

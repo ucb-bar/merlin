@@ -44,6 +44,7 @@ quantized reference), and the public whole-program plan check passes.
 - `wholeprog.py`: explicit whole-program boundary where the command vocabulary cannot state the source exactly.
 - `hostgen.py`, `hostmath.py`, `linalg/mixed.py`: declared scalar host tasks (with inline elementary functions) between mesh
   contractions of a whole model.
+- `linalg/native_float.py`, `promote.py`, `planes.py`: native f32 arithmetic of one int8 or i32 tensor, as circuits over int8 planes.
 - `numerics.approximations` is empty: no kernel is declared approximate.
 
 ## Limitations and judgement calls
@@ -54,6 +55,9 @@ quantized reference), and the public whole-program plan check passes.
   tensors above 56 elements; host islands and their elementary functions; sums over an axis of 512 or more with at most 16
   results; the `attention_qk`/`attention_pv`, interface `affine_map` and `bias_add` operations as such.
   Transposed weight loads and the general scaled-sum forms were forced onto public capsules in variants and passed on Spike.
+- **Load limit found on RTL:** one load row moves at most 64 bytes, so 16 int32 lanes. A wider row makes the reader's six-bit
+  progress counter wrap and trips `DMACommandTracker`; Spike accepts it. `Kernel.mvin` splits such loads and `lower_program`
+  refuses any kernel which still holds one (`Kernel.illegal_load`).
 - **RTL risks to check first:** int32 partial sums reloaded from an address one byte earlier (unaligned DMA) in scaled sums; a
   one-cell pooling window used as a wide store in float kernels; the output-stationary path; ordering hazards, which the
   author's simulator checks against the contract's compiler obligations.
@@ -71,5 +75,7 @@ quantized reference), and the public whole-program plan check passes.
   convolutions.
 - **Host work above 1.0 integer operation per output** (addresses and loop control only): one-row contractions with deep K,
   about 2.3 to 3.1; `SY_kdepth_fits_double`, 1.24; a few tiny movement chains.
+- **Native f32 arithmetic of an i32 tensor** admits factors +-2^e or zero and dyadic addends (magnitudes up to 112 bits); another
+  factor, two live operands or a permuted operand decline. An int8 operand admits any body with a determined word per code.
 - **Declines:** integer shift requantization, `k_chain`, zero points without an exact readout, negative gains on operand sums,
   zero-point convolutions, live float division and max/min, storage-width changes in float maps, dynamic shapes, complex.
