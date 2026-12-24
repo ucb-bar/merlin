@@ -109,15 +109,29 @@ def _attribute_source(verdict: dict, ws: Path, snapshot_digest, *, stage: str) -
 
 
 def compiler_execution(inputs, *, candidate, run_dir):
+    from . import inrun_execution
     from .compiler_profile_runtime import original_compiler_execution
 
-    return original_compiler_execution(
-        inputs.compiler_profile_service,
-        target_experiment=(
-            None if inputs.compiler_profile_service is None else load_target_experiment(inputs.context.descriptor)
-        ),
+    service = inputs.compiler_profile_service
+    work_root = Path(run_dir).resolve() / "_qa_work/profile_package_execution"
+
+    def original():
+        return original_compiler_execution(
+            service,
+            target_experiment=None if service is None else load_target_experiment(inputs.context.descriptor),
+            candidate=candidate,
+            work_root=work_root,
+        )
+
+    if service is None or not inrun_execution.enabled() or not inrun_execution.supports(candidate):
+        return original()
+    return inrun_execution.execution(
+        manifest=service.bundle_manifest,
+        workspace=service.workspace,
+        descriptor=inputs.context.descriptor,
         candidate=candidate,
-        work_root=Path(run_dir).resolve() / "_qa_work/profile_package_execution",
+        work_root=work_root,
+        original=original,
     )
 
 

@@ -192,13 +192,36 @@ def original_compiler_imports(service):
 
 @contextlib.contextmanager
 def selfcheck_execution(bundle_manifest, *, context, submission, work_root):
-    """Close setup custody before grading; keep original execution scopes alive."""
-    from merlin.common.bundle_snapshot import verified_snapshot_scope
-    from merlin.targetgen.target_experiment import load_target_experiment
+    """Select an author check's executor; a recorded sandbox needs no repeated setup custody."""
+    from . import inrun_execution
 
     if bundle_manifest is None:
         yield
         return
+    original = functools.partial(
+        _original_selfcheck_execution, bundle_manifest, context=context, submission=submission, work_root=work_root
+    )
+    if not inrun_execution.enabled() or not inrun_execution.supports(submission):
+        with original():
+            yield
+        return
+    with inrun_execution.execution(
+        manifest=bundle_manifest,
+        workspace=Path.cwd(),
+        descriptor=context.descriptor,
+        candidate=submission,
+        work_root=work_root,
+        original=original,
+    ):
+        yield
+
+
+@contextlib.contextmanager
+def _original_selfcheck_execution(bundle_manifest, *, context, submission, work_root):
+    """Close setup custody before grading; keep original execution scopes alive."""
+    from merlin.common.bundle_snapshot import verified_snapshot_scope
+    from merlin.targetgen.target_experiment import load_target_experiment
+
     workspace = Path.cwd()
     bundle = yaml.safe_load(Path(bundle_manifest).read_bytes())
     with contextlib.ExitStack() as execution:

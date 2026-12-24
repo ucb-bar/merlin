@@ -6504,6 +6504,8 @@ def _run_suite(
         contract = str(Path(contract).resolve())
     from merlin_experiments.phase1.feedback import operator_child as _operator_child
 
+    from .package_runtime import active_package_executor
+
     process_operators = _operator_child.enabled() and any(cap.get("kind") != "model" for cap in capsules)
     if process_operators:
         _operator_child.validate(target=target, adapters=oracle_adapters, config=config, perf_extractor=perf_extractor)
@@ -6534,6 +6536,13 @@ def _run_suite(
                 return _operator_child.grade(cap, package_dir, runs_root=runs_root, contract=contract,
                     target=target, suite=suite, dtype=dtype, adapters=oracle_adapters,
                     timeout=timeout, workers=workers, no_oracle=no_oracle)
+        in_processes = getattr(active_package_executor(), "grade_capsule", None)
+        if in_processes is not None and _pass_recorder is None and config is None and perf_extractor is None:
+            row = in_processes(cap, package_dir, runs_root=runs_root, contract=contract, target=target, suite=suite,
+                               dtype=dtype, adapters=oracle_adapters, timeout=timeout, workers=workers,
+                               no_oracle=no_oracle)
+            if row is not None:
+                return row
         if _pass_recorder is None:
             return run_capsule(
                 cap,
