@@ -4,10 +4,11 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from math import exp, fsum, isfinite
 
-# The formats of the matrix products, and the decoder layer the examples run. An alternative lists patterns of layer
-# names, as in {"mxfp4": ["*.mlp.*"]}. The hardware multiplies every format in config.py, so changing these changes
-# programs, not the design.
-FORMATS = {"default": "mxfp8", "alternatives": {}}
+# The formats of the matrix products, and the decoder layer the examples run. An alternative is a format with patterns of
+# layer names, as in ("mxfp4", ["*.mlp.*"]), and the first one that matches a layer applies. The hardware multiplies every
+# format in config.py, so changing these changes programs, not the design. The default also names the tile of the examples,
+# so it has to be one of the PROJECTIONS in nums.py. Plain mxfp6 is not, and can only be an alternative.
+FORMATS = {"default": "mxfp8", "alternatives": []}
 MODEL = "tiny"
 
 # region 1. Decoder layer inputs and projection shapes

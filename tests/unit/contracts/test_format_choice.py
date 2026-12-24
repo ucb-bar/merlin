@@ -22,15 +22,18 @@ def test_the_isa_says_which_formats_can_be_chosen():
 
 
 def test_a_layer_gets_the_first_matching_alternative_or_the_default():
-    design = choose(default="mxfp8", alternatives={"mxfp4": ["*.mlp.*"], "mxfp6": ["layers.0.*"]})
+    alternatives = [("mxfp4", ["*.mlp.*"]), ("mxfp6", ["layers.0.*"])]
+    design = choose(default="mxfp8", alternatives=alternatives)
     assert [format_of(design, layer) for layer in ("layers.0.mlp.up", "layers.0.attn.q", "layers.1.attn.q")] == [
         "mxfp4", "mxfp6", "mxfp8"]
+    # The order decides, so it is part of the design.
+    assert design.sha256 != choose(default="mxfp8", alternatives=alternatives[::-1]).sha256
 
 
 @pytest.mark.parametrize("formats, message", (
     ({"default": "int8"}, "does not multiply int8; it has mxfp8, mxfp6, mxfp4, mxfp6_lut"),
-    ({"default": "mxfp8", "alternatives": {"mxfp4": []}}, "needs the patterns"),
-    ({"alternatives": {"mxfp4": ["*"]}}, "needs a default"),
+    ({"default": "mxfp8", "alternatives": [("mxfp4", [])]}, "with the patterns"),
+    ({"alternatives": [("mxfp4", ["*"])]}, "needs a default"),
 ))
 def test_an_impossible_choice_is_refused(formats, message):
     with pytest.raises(ValueError, match=message):
