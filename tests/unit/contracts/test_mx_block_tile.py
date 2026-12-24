@@ -12,6 +12,8 @@ from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import (
     evaluate_virtual_tile, mx_fp8_tile_signature, sample_virtual_tile, virtual_tile_signatures, with_tile_reduction,
 )
+from merlin.contracts.numerics import mx_block
+from merlin.contracts.numerics.data_format import DataFormat
 
 
 DESIGN = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec"
@@ -90,6 +92,19 @@ def test_changed_scale_abi_disables_this_evaluator(selected):
     changed = deepcopy(original)
     changed.numerics["policy"]["operand_scale"]["bias"] = 126
     assert mx_fp8_tile_signature(changed, mapping) is None
+
+
+def test_the_product_rule_in_nums_is_the_one_the_evaluator_uses():
+    numerics = load_design(DESIGN).numerics
+    rule, kind = numerics["policy"]["product"], DataFormat.from_record("mxfp8", numerics["formats"]["mxfp8"]).element
+    values = np.array([value for code in range(256) if np.isfinite(value := kind.decode(code)) and value > 0])
+    exact = np.outer(values, values)
+    fraction, exponent = np.frexp(exact)
+    kept = np.ldexp(np.floor(np.ldexp(fraction, rule["fraction_bits"] + 1)), exponent - rule["fraction_bits"] - 1)
+    expected = np.where(kept < rule["flush_below"], 0, np.minimum(kept, rule["limit"]))
+    pairs = [(numerator, 1 - denominator.bit_length()) for numerator, denominator in map(float.as_integer_ratio, values)]
+    products = [[mx_block._mx_product(a, b) for b in pairs] for a in pairs]
+    assert np.array_equal([[m * 2.0**e for m, e in row] for row in products], expected)
 
 
 @pytest.mark.parametrize(("second", "expected"), [

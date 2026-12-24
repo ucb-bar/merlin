@@ -108,6 +108,10 @@ class BlockScale:
 
 
 E8M0_SCALE = BlockScale()
+# How software scales a block, where that differs from E8M0_SCALE, which is also the rule of the hardware converter
+# (SPAD_REQUANT). E2M1 reaches 6. With the largest element in [2, 4) instead of [1, 2), the steps between its values are
+# half as large relative to that element.
+SOFTWARE_SCALES = {FP4_QUAD.name: BlockScale(exponent_shift=1)}
 
 
 # endregion
@@ -216,9 +220,13 @@ def numerical_spec():
                       "clamped to [0,254]; nonfinite inputs use 255",
             "decode": "2**(code - bias), for codes 0 through 254",
         },
+        "software_scale": {name: asdict(scale) for name, scale in SOFTWARE_SCALES.items()},
         "input_scale_direction": "divide",
         "output_scale_direction": "multiply",
-        "product": "truncate to three fraction bits, flush below 2^-16 and saturate at magnitude 448",
+        # A product is truncated to this many fraction bits. One below flush_below becomes zero, and one at or above
+        # limit becomes limit.
+        "product": {"fraction_bits": PRODUCT_FORMAT.fraction_bits, "rounding": "toward_zero",
+                    "flush_below": 2.0**-16, "limit": 448.0},
         "lane_precision_by_mesh": {str(mesh): [list(lane) for lane in lane_precision(mesh)]
                                    for mesh in (4, 8, 16, 32)},
         "reduction": "round the incoming sum and the product to lane precision (nearest even), add them, and "
