@@ -213,6 +213,12 @@ def test_a_shape_past_the_bounds_runs_in_every_dtype(overload: str) -> None:
 
 
 @requires_torch
+def test_an_empty_input_is_kept_only_where_it_gives_a_result() -> None:
+    assert "empty" in _target_pool("aten.sum.dim_IntList")["feasible_domains"]["shape"]
+    assert "empty" not in _target_pool("aten.neg.default")["feasible_domains"]["shape"]
+
+
+@requires_torch
 def test_a_scalar_counts_only_where_the_other_scalars_keep_it() -> None:
     pool = _target_pool("aten.add.Scalar")
     selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]

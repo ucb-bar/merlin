@@ -132,7 +132,8 @@ class BoundedCoverageProfile:
         """The compiler-test profile of one target: its declared dtypes, shapes that cross its hardware bounds, and
         the calls and scalars its workloads make.
 
-        The canonical case is the one ordinary shape. Every other shape crosses a bound or comes from a workload.
+        The canonical case is the one ordinary shape. Every other shape crosses a bound or comes from a workload, except
+        an empty input to an operation that still gives a result, such as a sum.
 
         Tensor values and memory layout never reach a captured program, so every case gets varied values instead. Each
         derived shape is checked in each dtype, and so is each scalar that rounds. An axis, a flag or an exact scalar is
@@ -151,7 +152,7 @@ class BoundedCoverageProfile:
             extents=tuple(sorted({extent for value in extents for extent in value})),
             max_tensor_elements=max(math.prod(value) for value in extents),
             dtypes=dtypes,
-            shape_partitions=("broadcast_pair", *(name for name, _value in (*shapes, *contractions))),
+            shape_partitions=("broadcast_pair", "empty", *(name for name, _value in (*shapes, *contractions))),
             layout_partitions=("contiguous",),
             value_partitions=("varied",),
             pair_only_with_dtype=True,
@@ -1157,6 +1158,11 @@ def _is_call(shape: Any) -> bool:
     return isinstance(shape, Mapping) and not set(shape) == set("mkn")
 
 
+def reads_payload(overload: str) -> bool:
+    """Whether the values of a tensor argument can reach the result."""
+    return _packet(overload).removesuffix("_like") not in _CREATION_PACKETS
+
+
 def takes_truth_values(call: Any) -> bool:
     """Whether a workload call has a bool operand. The suite's dtypes replace the number formats of a call, not this."""
     if isinstance(call, Mapping) and "shape" in call:
@@ -1429,7 +1435,11 @@ def _pair_counts(left: str, left_value: str, right: str, right_value: str, scala
 
 def _rounds(scalar: float) -> bool:
     """Whether a product with the scalar, or a quotient by it, can need rounding: it is no power of two."""
-    return math.isfinite(scalar) and scalar != 0 and abs(math.frexp(scalar)[0]) != 0.5
+    if scalar == 0 or not math.isfinite(scalar):
+        return False
+    power = math.log2(abs(scalar))
+    # A partition name keeps twelve digits of its scalar.
+    return not math.isclose(power, round(power), abs_tol=1e-9)
 
 
 def _result_elements(expected: Any) -> int:
@@ -1576,6 +1586,8 @@ def _attempt(
         elements = _result_elements(first["expected"]) + sum(
             tensor.numel() for tensor in _payload_tensors(overload, args, kwargs)
         )
+        if profile.target and not _result_elements(first["expected"]):
+            raise ValueError("the result has no element to check")
         if profile.target and elements > MAX_STORED_ELEMENTS:
             raise ValueError(f"{elements} payload and result elements exceed the {MAX_STORED_ELEMENTS} a case stores")
         args, kwargs = _apply_assignment(overload, canonical_case, assignment, baseline, domains)
