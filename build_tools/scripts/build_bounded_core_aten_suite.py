@@ -89,6 +89,8 @@ def _workload_calls(roster: Path, captures: Path, target: str, contract: dict | 
     paths = {label: captures / label / "linalg.mlir" for label in labels}
     if missing := sorted(label for label, path in paths.items() if not path.is_file()):
         print("workloads without a capture:", ", ".join(missing))
+    if len(missing) == len(paths):
+        raise SystemExit(f"no workload of {roster} has LABEL/linalg.mlir below {captures}")
     paths = {label: path for label, path in paths.items() if path.is_file()}
     inventory = application_demand_inventory(paths, target, detailed=True, capability_contract=contract)
     return list(workload_calls.captured_calls(inventory, overloads))
