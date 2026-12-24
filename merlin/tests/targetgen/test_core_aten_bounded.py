@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 
 import pytest
 
@@ -12,6 +13,7 @@ from merlin.targetgen.core_aten_bounded import (
 )
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, eager_case_observation
 from merlin.targetgen.core_aten_eval import _validate_observation
+from merlin.targetgen.op_form_regimes import Bound, FormBounds
 
 requires_torch = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="requires torch")
 
@@ -46,6 +48,108 @@ def test_v2_profile_includes_int8_and_refuses_a_misleading_custom_bound() -> Non
     assert BoundedCoverageProfile().dtypes == dtypes
     with pytest.raises(ValueError, match="fixed ranks"):
         BoundedCoverageProfile(ranks=(0,))
+
+
+SPEC = {"numerical_semantics": {"operand_dtype": "int8", "accumulator_dtype": "i32"}}
+
+
+def _bounds(edge: int = 8, transfer: int | None = 32) -> FormBounds:
+    def bound(name, value):
+        return Bound(name, value, "test") if value else Bound(name, None, "", reason="not declared")
+
+    return FormBounds(
+        "toy", array_rows=bound("array_rows", edge), array_cols=bound("array_cols", edge),
+        dma_max_bytes=bound("dma_max_bytes", transfer),
+    )  # fmt: skip
+
+
+def _target_pool(overload: str, bounds: FormBounds | None = None) -> dict:
+    profile = BoundedCoverageProfile.for_target(SPEC, bounds or _bounds(), [overload])
+    return _one_overload_pool(overload, case_document(core_aten_cases()[overload]), profile)
+
+
+def test_target_fields_leave_the_general_profile_digest_alone() -> None:
+    document = BoundedCoverageProfile().to_dict()
+    assert "target" not in document and "contraction_shapes" not in document
+    profile = BoundedCoverageProfile.for_target(SPEC, _bounds(), ["aten.mm.default"])
+    assert BoundedCoverageProfile.from_dict(json.loads(json.dumps(profile.to_dict()))) == profile
+
+
+@pytest.mark.parametrize("edge", [4, 8])
+def test_target_shapes_follow_the_hardware_bounds(edge: int) -> None:
+    profile = BoundedCoverageProfile.for_target(SPEC, _bounds(edge, 32), ["aten.mm.default"])
+    assert dict(profile.target_shapes)["past_transfer"] == (2, 33)
+    assert all(extent > edge for extent in dict(profile.target_shapes)["past_array"])
+    assert {max(shape) for _name, shape in profile.contraction_shapes} >= {edge, 2 * edge}
+
+
+def test_a_bound_the_target_does_not_state_is_recorded_and_not_guessed() -> None:
+    profile = BoundedCoverageProfile.for_target(SPEC, _bounds(8, None), ["aten.mm.default"])
+    assert profile.missing_bounds == ("dma_max_bytes",)
+    assert "past_transfer" not in profile.shape_partitions
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.mm.default", "aten.bmm.default", "aten.addmm.default"])
+def test_contractions_reach_every_derived_shape(overload: str) -> None:
+    pool = _target_pool(overload)
+    profile = BoundedCoverageProfile.for_target(SPEC, _bounds(), [overload])
+    assert {name for name, _shape in profile.contraction_shapes} <= set(pool["feasible_domains"]["shape"])
+
+
+def _payload_leaves(case: dict) -> list[list]:
+    def leaves(value):
+        return [leaf for item in value for leaf in leaves(item)] if isinstance(value, list) else [value]
+
+    def tensors(value):
+        if isinstance(value, list):
+            return [tensor for item in value for tensor in tensors(item)]
+        if not isinstance(value, dict):
+            return []
+        if value.get("kind") == "tensor":
+            return [leaves(value["values"])]
+        return [tensor for item in value.values() for tensor in tensors(item)]
+
+    return tensors(case["arguments"])
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.add.Tensor", "aten.div.Scalar", "aten.neg.default", "aten.mm.default"])
+def test_target_programs_vary_every_payload_and_only_program_factors(overload: str) -> None:
+    pool = _target_pool(overload)
+    assert pool["feasible_domains"]["dtype"] == ["int32", "int8"]
+    assert pool["feasible_domains"]["values"] == ["varied"]
+    assert pool["feasible_domains"]["layout"] == ["contiguous"]
+    for case in pool["candidates"].values():
+        for values in _payload_leaves(case):
+            assert len(values) > 200 or len(set(values)) == len(values)
+            assert len(values) == 0 or set(values) != {0}
+        first, *rest = _payload_leaves(case)
+        assert not first or first not in rest
+
+
+@requires_torch
+def test_scalar_controls_include_values_that_round() -> None:
+    pool = _target_pool("aten.div.Scalar")
+    assert {"0.1", "3"} <= set(pool["feasible_domains"]["control:other"])
+    selected = [pool["candidates"][name] for name in pool["selected_case_ids"]]
+    several = [case["partition_assignment"] for case in selected if len(_payload_leaves(case)[0]) > 1]
+    for dtype in ("int8", "int32"):
+        assert {"0.1", "3"} <= {case["control:other"] for case in several if case["dtype"] == dtype}
+    domains = pool["feasible_domains"]
+    assert len(selected) < len(domains["shape"]) * len(domains["control:other"])
+
+
+@requires_torch
+def test_integer_ties_are_repeated_nonzero_values() -> None:
+    canonical = case_document(core_aten_cases()["aten.neg.default"])
+    pool = _one_overload_pool("aten.neg.default", canonical, BoundedCoverageProfile())
+    ties = [
+        case
+        for case in pool["candidates"].values()
+        if case["partition_assignment"]["values"] == "ties" and case["partition_assignment"]["dtype"] == "int8"
+    ]
+    assert ties and all(0 not in values for case in ties for values in _payload_leaves(case))
 
 
 def test_bounded_summary_qualifies_the_claim() -> None:
