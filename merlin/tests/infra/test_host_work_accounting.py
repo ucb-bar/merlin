@@ -147,3 +147,26 @@ def test_the_program_is_charged_for_its_helpers_wherever_the_work_sits() -> None
     call = "llvm.call @one(%p, %q) : (!llvm.ptr, !llvm.ptr) -> ()"
     row = OC.host_compute_row("p", buffer, str(_module(_repeat(_BYTES, call), _ONE_ELEMENT)), "offloaded")
     assert (row["verdict"], row["symbol"]) == (HA.HOST_COMPUTE, "entry")
+
+
+@pytest.mark.parametrize("extra", ["; lw t0, 0($0); sw t0, 0($1)", "\\n lb t0, 0($0)", "\\0Aret", ", $0"])
+def test_a_template_with_anything_beside_its_one_command_is_not_a_command(extra: str, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from merlin.targetgen.rocc import decode
+
+    semantics = SimpleNamespace(
+        isa_constants=lambda target: {"CUSTOM_OPCODE": 0x2B, "FUNCT3": 3},
+        decode_instruction=lambda funct, rs1, rs2, isa: ("COMMAND", {}),
+    )
+    monkeypatch.setattr(decode, "_semantics", lambda target: semantics)
+    command = (
+        '"llvm.inline_asm"(%len, %one) <{{asm_string = ".insn r 0x2b, 3, 2, x0, $0, $1{}", constraints = "r,r"}}>'
+        " : (i64, i64) -> ()"
+    )
+
+    def classes(text: str) -> list[str]:
+        return [row["class"] for row in decode.decode_module(_module(text), target="unit0")["instructions"]]
+
+    assert classes(command.format("")) == ["COMMAND"]
+    assert classes(command.format(extra)) == ["UNKNOWN"]
