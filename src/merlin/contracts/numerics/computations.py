@@ -42,7 +42,7 @@ def shift_right_logical(a, b):
 
 def _length(x):
     """The position of the highest bit that is set, counted from 1."""
-    return np.frexp(_bits(x).astype(np.float64))[1]
+    return BIT_LENGTH(_bits(x))
 
 
 def _erfinv(x):
@@ -55,6 +55,7 @@ def _lgamma(x):
     return inf if abs(x) == inf or x <= 0 and x == floor(x) else lgamma(x)
 
 
+BIT_LENGTH = np.vectorize(int.bit_length, otypes=[int])
 ERF, ERFC, ERFINV, LGAMMA = (np.vectorize(function, otypes=[float]) for function in (erf, erfc, _erfinv, _lgamma))
 
 ELEMENTWISE = dict(
@@ -98,7 +99,7 @@ def _reduction(function, x, axes=None):
 REDUCTIONS = {f"reduce_{name}": partial(_reduction, function) for name, function in dict(
     sum=np.sum, max=np.max, min=np.min, prod=np.prod, mean=np.mean, variance=np.var, std=np.std,
     l1=lambda x, axis: np.sum(np.abs(x), axis=axis), l2=lambda x, axis: np.sqrt(np.sum(x * x, axis=axis)),
-    logsumexp=lambda x, axis: np.log(np.sum(np.exp(x), axis=axis)), **{"and": np.all, "or": np.any}).items()}
+    logsumexp=np.logaddexp.reduce, **{"and": np.all, "or": np.any}).items()}
 REDUCTIONS |= dict(argmax=np.argmax, argmin=np.argmin, cumulative_sum=np.cumsum, cumulative_prod=np.cumprod,
                    cumulative_max=np.maximum.accumulate, cumulative_min=np.minimum.accumulate)
 
@@ -166,6 +167,11 @@ def softmax(x, axis=-1):
     return e / np.sum(e, axis=axis, keepdims=True)
 
 
+def log_softmax(x, axis=-1):
+    x = x - np.max(x, axis=axis, keepdims=True)
+    return x - np.logaddexp.reduce(x, axis=axis, keepdims=True)
+
+
 def _normalize(x, mean, variance, epsilon, scale=1, bias=0):
     return (x - mean) / np.sqrt(variance + epsilon) * scale + bias
 
@@ -193,7 +199,7 @@ def attention(q, k, v):
     return softmax(q @ np.swapaxes(k, -1, -2) / np.sqrt(q.shape[-1])) @ v
 
 
-NORMALIZATIONS = dict(softmax=softmax, log_softmax=lambda x, axis: np.log(softmax(x, axis)), layer_norm=layer_norm,
+NORMALIZATIONS = dict(softmax=softmax, log_softmax=log_softmax, layer_norm=layer_norm,
                       rms_norm=rms_norm, batch_norm=batch_norm, group_norm=group_norm, attention=attention)
 
 # endregion

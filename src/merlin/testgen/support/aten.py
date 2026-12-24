@@ -166,7 +166,7 @@ class Case:
         self.sizes = {**dict(zip(names, small)), **{"c": (6, 4, 8)[trial % 3]}, "d": 2, "h": 3 - trial % 2, "w": 2 + trial % 2,
                       "D": 7, "H": 8 + trial % 2, "W": 9 - trial % 3}
         self.sizes["i"] = self.sizes.get("i", 3 + trial % 3)
-        self.shape = ((4, 6), (3, 2, 4), (24,))[trial % 3]
+        self.shape = ((4, 6), (3, 2, 4), (24,), (4, 6), (1, 24, 1), (24,))[trial % 6]     # squeeze is not a copy
         self.attributes = {}
         for name, values in form.attributes:
             values = values(self.sizes) if callable(values) else values
