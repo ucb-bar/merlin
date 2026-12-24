@@ -13,7 +13,8 @@ MX = load_design(DESIGNS / "mx_gemmini/spec")
 
 
 def choose(**formats):
-    return replace(MX, application={**MX.application, "formats": formats})
+    scales = MX.application["formats"]["scales"]
+    return replace(MX, application={**MX.application, "formats": {"scales": scales, **formats}})
 
 
 def test_the_isa_says_which_formats_can_be_chosen():

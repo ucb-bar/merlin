@@ -23,7 +23,7 @@ def build(profile=None):
                            "alternate scale codecs have no operation.",
                            "Only the order that registers impose is stated. Checks do not prove legal scheduling."],
         },
-        "nums": nums.numerics(),
+        "nums": nums.numerics(cfg.dim),
         "sw": target.software(configuration["parameters"]),
         "app": app.application(applications, nums.QUALITY_METRIC, projection=projection.name,
                                mapping=sw.PROJECTION_MAPPINGS[projection.name],

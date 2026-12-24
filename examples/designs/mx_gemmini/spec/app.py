@@ -7,7 +7,11 @@ from math import exp, fsum, isfinite
 # The formats of the matrix products, and the decoder layer the examples run. An alternative lists patterns of layer
 # names, as in {"mxfp4": ["*.mlp.*"]}. The hardware multiplies every format in config.py, so changing these changes
 # programs, not the design.
-FORMATS = {"default": "mxfp8", "alternatives": {}}
+# "scales" is how software computes the block scales. A format that is not listed uses TorchAO's default, which spreads a
+# block over the whole format. Merlin refuses that for FP8 and FP6, because the mesh cannot add such products. They follow
+# the requantizer of the hardware, whose rule is in nums.py.
+FORMATS = {"default": "mxfp8", "alternatives": {},
+           "scales": {"mxfp8": "requantizer", "mxfp6": "requantizer", "mxfp6_lut": "requantizer"}}
 MODEL = "tiny"
 
 # region 1. Decoder layer inputs and projection shapes

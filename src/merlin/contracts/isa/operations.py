@@ -42,6 +42,11 @@ scale if the step takes one. ``constants`` fixes an operand, as in relu = max(x,
 contraction starts from. ``tolerance`` names an entry of ``tolerances`` in ``nums.py``: how far a result may be from the
 exact one. Without it a result has to be equal.
 
+Two more names of entries in ``nums.py`` say what the hardware does with numbers, and no program can change. ``product``,
+from ``products``, is how a contraction rounds each product and each partial sum, and so where its sums end. ``scale_rule``,
+from ``scale_rules``, is how an operation computes the scales of a block-scaled result. An operation without one takes the
+scales as an argument, and software computes them.
+
 ``optional`` lists instructions that carry arguments an operation can do without. A format row may add its own
 ``instructions``, ``csr_reads`` and ``limits``. ``csr_writes`` gives registers the operation itself changes, with
 ``None`` for a value the program does not know.
@@ -59,8 +64,8 @@ from .effect_expression import EffectError, Expr
 from .computations import COMPUTATIONS
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
-_OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "axes", "storage", "sizes", "arguments", "registers",
-             "optional", "fields", "limits", "csr_reads", "csrs", "csr_writes", "note"}
+_OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "product", "scale_rule", "axes", "storage", "sizes",
+             "arguments", "registers", "optional", "fields", "limits", "csr_reads", "csrs", "csr_writes", "note"}
 _ROW = {"csrs", "csr_reads", "csr_writes", "fields", "instructions", "limits", "note"}
 # What an argument can say about an operand besides its address.
 _PARTS = ("pitch", "scales", "scales.pitch", "codebook")
@@ -205,7 +210,6 @@ def validate_operations(design):
               *(r["register_file"] for mode in isa["instructions"] for r in mode.get("register_operands", ())), *file.bits}
     formats = {*design.numerics["formats"], BYTES}
     constants = (design.configuration or {}).get("constants", {})
-    tolerances = design.numerics.get("tolerances", {})
     for name, operation in operations(isa).items():
         def refuse(reason):
             raise ValueError(f"operation {name}: {reason}")
@@ -224,8 +228,9 @@ def validate_operations(design):
             refuse("unknown storage")
         if not {*operation.get("constants", {}), *filter(None, [operation.get("init")])} <= set(operands):
             refuse("a constant or an initial value is not one of its operands")
-        if operation.get("tolerance") not in (None, *tolerances):
-            refuse("nums.py has no tolerance of this name")
+        for key in ("tolerance", "product", "scale_rule"):
+            if operation.get(key) not in (None, *design.numerics.get(f"{key}s", {})):
+                refuse(f"nums.py has no {key.replace('_', ' ')} of this name")
         if not set(operation.get("sizes", {})) <= set(indices(operation)):
             refuse("a size belongs to an index of its operands")
         axes = operation.get("axes", {})

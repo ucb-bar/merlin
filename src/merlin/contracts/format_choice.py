@@ -8,6 +8,8 @@ which. The application view picks from them in ``formats``::
 A name is the format of both inputs of a product. A layer gets the first alternative that has a pattern matching its
 name, and otherwise the default. The names go to the quantizer, come back as the formats of each operation in the
 program, and select a format row of the ISA. That row says which CSR values the operation needs.
+
+``formats`` may also have ``scales``, the rule for the block scales of a format: see :mod:`merlin.contracts.block_scales`.
 """
 
 from fnmatch import fnmatchcase
@@ -38,8 +40,8 @@ def validate_formats(design):
     choice = design.application.get("formats")
     if choice is None:
         return
-    if not isinstance(choice, dict) or not {"default"} <= set(choice) <= {"default", "alternatives"}:
-        raise ValueError("formats needs a default, and may have alternatives")
+    if not isinstance(choice, dict) or not {"default"} <= set(choice) <= {"default", "alternatives", "scales"}:
+        raise ValueError("formats needs a default, and may have alternatives and scales")
     alternatives = choice.get("alternatives", {})
     if not isinstance(alternatives, dict) or any(
             not isinstance(patterns, (list, tuple)) or not patterns or any(not isinstance(p, str) or not p for p in patterns)

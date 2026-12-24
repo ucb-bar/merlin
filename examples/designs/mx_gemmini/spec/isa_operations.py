@@ -109,7 +109,7 @@ def mesh_formats(pairs, results, sizes, *, limits, registers=lambda packing: {},
 # region 3. Operations
 
 MATMUL = {"kind": "matmul", "unit": "mesh", "operands": {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]},
-          "results": ["c"], "init": "c",
+          "results": ["c"], "init": "c", "product": "mesh",
           "axes": {"a": {"block": "k", "group": "m"}, "b": {"block": "k", "group": "n"},
                    "c": {"block": "n", "group": "m"}}}
 # Loop options the MX operand layouts do not support: bias, transposes, residual addition, and K or N padding.
@@ -242,7 +242,7 @@ def matmuls(dim, pairs):
             "csr_reads": ["execute", *(f"scale_memory.{name}" for name in (
                 "i", "j", "k", "act_half", "weight_half", *LOOP_LAYOUTS))],
             "csrs": {**EXECUTE_LOOP, **{f"scale_memory.{name}": 0 for name in LOOP_LAYOUTS}},
-            "formats": local_formats,
+            "formats": local_formats, "scale_rule": "requantizer",
             "note": "Operand scales and codebooks are in the scale memory and the codebook tables already, in the "
                     "halves that act_half and weight_half name. The scales of a block-scaled result go to host "
                     "memory, and with resident set also to the activation half that this loop does not read.",
@@ -357,7 +357,7 @@ def moves(dim):
                     "MX_LOAD_SCALES.rows": "row", "MX_LOAD_SCALES.row_bytes": "column"}
     quantized = copy("store", "MVOUT", "accumulator", "host", [("bf16", "mxfp8"), ("bf16", "mxfp4")], **result,
                      axes={"y": {"block": "column", "group": "row"}})
-    quantized["kind"] = "quantize"
+    quantized |= {"kind": "quantize", "scale_rule": "requantizer"}
     for row in quantized["formats"]:
         row |= stored[row["y"]] | CONVERSION.get(row["y"], {})
     return {
@@ -412,7 +412,7 @@ def requantize(dim, *, resident):
     formats[0]["csr_reads"] = [*formats[0].get("csr_reads", ()), "codebooks"]
     formats[0]["csrs"] = formats[0].get("csrs", {}) | {f"codebooks[{bank}].enabled": 0 for bank in range(3)}
     return {
-        "kind": "quantize", "unit": "requantizer", "instructions": ["SPAD_REQUANT"],
+        "kind": "quantize", "unit": "requantizer", "instructions": ["SPAD_REQUANT"], "scale_rule": "requantizer",
         "operands": {"x": ["m", "n"], "y": ["m", "n"]}, "results": ["y"],
         "axes": {"y": {"block": "n", "group": "m"}},
         "storage": {"x": ["scratchpad"], "y": ["scratchpad"]}, "formats": formats,
