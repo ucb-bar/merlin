@@ -1737,44 +1737,59 @@ def credit_executed_required_lanes(report: dict | None, capsule: dict, lane_exec
 
 
 def _bind_positional_output_name(cb: dict, capsule: dict) -> None:
-    """Rename the sole explicitly positional output, preserving pointer order.
+    """Give explicitly positional outputs the capsule's result names, preserving pointer order.
 
-    This is the existing name adapter, not a source/semantic qualification.
-    Multi-output bindings retain their independent protocols; actual command
-    interpretation, trace, ABI and numerical checks still run.
+    The k-th output in pointer order is the k-th result of the source function. A buffer whose output
+    count differs from the capsule's is left alone, so the missing result is reported by name later.
+    This is a name adapter, not a source/semantic qualification: actual command interpretation, trace,
+    ABI and numerical checks still run.
     """
     if cb.get("operand_naming") != "positional" and cb.get("interface") != "linalg_positional":
         return
-    target = ((capsule.get("operation") or {}).get("attributes") or {}).get("out")
+    from merlin.targetgen.contract.harness_render import logical_abi, logical_outputs
+
+    attributes = (capsule.get("operation") or {}).get("attributes") or {}
+    declared = attributes.get("outs") or [attributes.get("out")]
     tensors = cb.get("tensors") or {}
-    outputs = [name for name, spec in tensors.items() if spec.get("role") == "output"]
-    if not target or len(outputs) != 1 or outputs[0] == target:
+    kernel = cb.get("kernel_abi") if isinstance(cb.get("kernel_abi"), dict) else {}
+    ordered = kernel.get("outputs") or logical_outputs(cb, logical_abi().published_by)
+    outputs = [name for name in ordered if (tensors.get(name) or {}).get("role") == "output"]
+    complete = sum((spec or {}).get("role") == "output" for spec in tensors.values()) == len(outputs) == len(declared)
+    if not all(declared) or not complete or outputs == list(declared):
         return
-    previous = outputs[0]
-    if target in tensors:
+    renamed = dict(zip(outputs, declared, strict=True))
+    if len(set(declared)) != len(declared) or any(name in tensors and name not in renamed for name in declared):
         raise CertFailure("positional_output_binding", _cat("PROTOCOL_VIOLATION"),
                           "positional output name collides with another emitted tensor")
     pointer = cb.get("compiler_pointer_abi")
     if pointer is not None:
         arguments = pointer.get("arguments") if isinstance(pointer, dict) else None
         if (not isinstance(pointer, dict) or pointer.get("version") != 1 or not isinstance(arguments, list)
-                or arguments.count(previous) != 1
+                or any(arguments.count(name) != 1 for name in outputs)
                 or any(not isinstance(name, str) or name not in tensors for name in arguments)
                 or len(set(arguments)) != len(arguments)):
             raise CertFailure("positional_output_binding", _cat("PROTOCOL_VIOLATION"),
                               "positional output requires a complete consistent compiler pointer declaration")
+
+    def new(name):
+        return renamed.get(name, name) if isinstance(name, str) else name
+
     # Preserve tensor iteration order: the logical harness may derive pointer
     # order from the emitted roster. Reinsert-at-end would change that ABI.
-    cb["tensors"] = {target if name == previous else name: spec for name, spec in tensors.items()}
-    for field in ("outputs", "arg_order"):
-        if field in cb:
-            cb[field] = [target if name == previous else name for name in cb[field]]
-    if pointer is not None:
-        pointer["arguments"] = [target if name == previous else name for name in pointer["arguments"]]
+    cb["tensors"] = {new(name): spec for name, spec in tensors.items()}
+    plan = (cb.get("params") or {}).get("global_program_plan")
+    plan = plan if isinstance(plan, dict) else {}
+    for holder, field in ((cb, "outputs"), (cb, "arg_order"), (kernel, "outputs"), (plan, "output_bindings"),
+                          (pointer or {}, "arguments"), *((task, key) for task in plan.get("tasks") or []
+                                                          for key in ("reads", "writes"))):
+        if isinstance(holder.get(field), list):
+            holder[field] = [new(name) for name in holder[field]]
+    for row in (*(kernel.get("args") or []), *(plan.get("source_values") or [])):
+        if isinstance(row, dict) and "tensor" in row:
+            row["tensor"] = new(row["tensor"])
     for command in cb.get("commands", []):
         for key, value in (command.get("operands") or {}).items():
-            if value == previous:
-                command["operands"][key] = target
+            command["operands"][key] = new(value)
 
 
 def _absent_output_detail(nrep: dict, sim_name: str, expected: dict, observed: dict) -> str | None:

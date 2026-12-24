@@ -52,6 +52,37 @@ def test_positional_invalid_names_refuse_before_any_mutation(change):
     assert cb == before
 
 
+def whole_program():
+    tensors = {n: {'role': r, 'shape': [2], 'dtype': 'i8'} for n, r in
+               (('a', 'input'), ('r0', 'output'), ('tmp', 'intermediate'), ('r1', 'output'))}
+    task = {'reads': ['a', 'tmp'], 'writes': ['r0', 'r1']}
+    values = [{'op_index': i, 'result_index': 0, 'tensor': n} for i, n in enumerate(('r0', 'r1'))]
+    return {
+        'operand_naming': 'positional', 'tensors': tensors, 'commands': [],
+        'kernel_abi': {'kind': 'whole_program', 'outputs': ['r0', 'r1'],
+                       'args': [{'tensor': n, 'access': 'read' if n == 'a' else 'write'} for n in tensors]},
+        'params': {'global_program_plan': {'tasks': [task], 'source_values': values, 'output_bindings': ['r0', 'r1']}},
+    }
+
+
+def test_several_results_take_the_declared_names_in_result_order():
+    cb = whole_program()
+    _bind_positional_output_name(cb, {'operation': {'attributes': {'outs': ['first', 'second']}}})
+    assert list(cb['tensors']) == ['a', 'first', 'tmp', 'second']
+    assert [arg['tensor'] for arg in cb['kernel_abi']['args']] == ['a', 'first', 'tmp', 'second']
+    plan = cb['params']['global_program_plan']
+    assert cb['kernel_abi']['outputs'] == plan['output_bindings'] == ['first', 'second']
+    assert plan['tasks'] == [{'reads': ['a', 'tmp'], 'writes': ['first', 'second']}]
+    assert [value['tensor'] for value in plan['source_values']] == ['first', 'second']
+
+
+def test_a_missing_result_is_not_renamed():
+    cb = whole_program()
+    before = deepcopy(cb)
+    _bind_positional_output_name(cb, {'operation': {'attributes': {'outs': ['first', 'second', 'third']}}})
+    assert cb == before
+
+
 def test_no_flag_no_inferred_output_names_or_multioutput_reordering():
     cb = fixture(); del cb['operand_naming']; before = deepcopy(cb)
     _bind_positional_output_name(cb, {'operation': {'attributes': {'out': 'Y0'}}})

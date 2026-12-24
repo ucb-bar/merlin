@@ -5,7 +5,13 @@ version: "0.1"
 schema: schemas/command_buffer.schema.json
 top_level:
   required: [abi_version, target, commands]
-  optional: [backend, tensors, kernel_abi, params, metrics_requested, resources]
+  optional: [backend, tensors, kernel_abi, params, metrics_requested, resources, operand_naming, outputs, declined]
+  operand_naming: >-
+    `positional` when the source gives its results no names (a plain linalg function). The k-th output in
+    pointer order is then the k-th value the function returns, whatever the buffer calls it. Without it,
+    each output tensor must have the name the source declares for that result.
+  outputs: "[tensor_name, ...]; which declared output tensors are results. Omit it when all of them are"
+  declined: "{op, reason}; the package states that it has no lowering for this program"
 tensors:
   description: "name -> {shape:[..], dtype: i8|i16|i32|f16|f32|bf16|fp8_e4m3|fp8_e5m2, role: input|weight|bias|output|scale|intermediate, base?: int}"
   note: >

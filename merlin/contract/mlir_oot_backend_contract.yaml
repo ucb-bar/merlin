@@ -92,6 +92,10 @@ logical_kernel_abi:
     # an output the kernel does not write (or wrote only during warm-up) cannot match by accident.
     poison_byte: 165
     access: write_only
+  result_names: >-
+    A program in the interface dialect names its results; use those names. A plain linalg function does
+    not, so declare `operand_naming: positional` in the command buffer and name the outputs freely: the
+    k-th output in pointer order is then the k-th value the function returns.
   completion: "the kernel returns when its results are visible in memory; the harness then executes the
     target's declared host completion instruction (target contract logical_harness.completion_asm)
     before the closing cycle read and before any readback."
