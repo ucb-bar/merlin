@@ -3,18 +3,21 @@
 An ISA view declares them in ``csrs``. A CSR is a named register made of fields, and ``count`` gives it several
 copies that an instruction field selects::
 
-    "csrs": {"execute": {"meaning": "...", "fields": {"a_format": 2, "b_format": 2}},
-             "load": {"meaning": "...", "count": 3, "fields": {"byte_stride": 64}}}
+    "csrs": {"formats": {"meaning": "...", "fields": {"a_format": 2, "b_format": 2}},
+             "load_settings": {"meaning": "...", "count": 3, "fields": {"byte_stride": 64}}}
+
+The name says which settings the register holds. It is never an instruction or an operation: a load is an operation, and
+the row stride it uses is a setting that an earlier instruction left in ``load_settings``.
 
 An instruction, or one payload form of it, lists what it writes in ``csr_writes``::
 
-    [{"csr": "load", "index": "stream", "fields": {"byte_stride": "byte_stride"}},
-     {"csr": "execute", "fields": {"a_format": "a_format"}, "unless": {"strides_only": 1}}]
+    [{"csr": "load_settings", "index": "stream", "fields": {"byte_stride": "byte_stride"}},
+     {"csr": "formats", "fields": {"a_format": "a_format"}, "unless": {"strides_only": 1}}]
 
 A field takes the value of an instruction field (a name), a constant (an integer), or a value nobody can know before
 run time (``None``). Without ``index``, a write reaches every copy. ``unless`` names instruction field values with which
-the write does not happen. One field of one copy is a register, written ``execute.a_format`` or
-``load[1].byte_stride``. A CSR keeps its value until the next write. Reading one is an ordinary dependency on the
+the write does not happen. One field of one copy is a register, written ``formats.a_format`` or
+``load_settings[1].byte_stride``. A CSR keeps its value until the next write. Reading one is an ordinary dependency on the
 instruction that wrote it last.
 """
 

@@ -11,9 +11,9 @@ only make sense together, such as the commands that carry a loop's arguments and
         "storage": {"a": ["host"], "b": ["host"], "c": ["host"]},
         "axes": {"a": {"block": "k"}, "b": {"block": "k"}},
         "limits": {"SCRATCHPAD_ROWS": ["(m + n) * k / 16"]},   what it takes of the sizes in config.py
-        "csr_reads": ["execute", "load[0]"],      the state it depends on
-        "csrs": {"execute.ws": 1},                the values that state must have
-        "formats": [{"a": "mxfp8", "b": "mxfp8", "c": "bf16", "csrs": {"execute.a_format": 0, ...}}, ...]}
+        "csr_reads": ["formats", "load_settings[0]"],   the state it depends on
+        "csrs": {"mesh_settings.ws": 1},          the values that state must have
+        "formats": [{"a": "mxfp8", "b": "mxfp8", "c": "bf16", "csrs": {"formats.a_format": 0, ...}}, ...]}
 
 * The **arguments** of an operation are passed with every use: the size of each index (``m``), the address of each
   operand (``a``), its row pitch (``a.pitch``), and the addresses of the scales and codebooks of a block-scaled
@@ -461,20 +461,3 @@ def dependencies(isa, program):
         writer.update(dict.fromkeys(changed, position))
         result.append(sorted(needs))
     return result
-
-
-def check(design, program, live=None):
-    """Follow the CSRs through commands and uses. Raises where a use finds a register unset or with another value."""
-    isa = design.isa
-    file = CsrFile(isa)
-    live = dict(file.reset if live is None else live)
-    for position, item in enumerate(program):
-        if isinstance(item, Use):
-            for register, value in required_registers(isa, item).items():
-                if live.get(register) != value:
-                    held = "is not known" if register not in live else f"is {live[register]}"
-                    raise ValueError(f"step {position}: {item.operation} needs {register} = {value}, but it {held}")
-            _, live = lower(design, [item], live)
-        else:
-            live = file.after(live, item)
-    return live

@@ -39,7 +39,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 **Formats.** `nums.py` describes every number format with one class, [`DataFormat`](../src/merlin/contracts/numerics/data_format.py): an element type (any exponent and mantissa split, or an integer), optional shared scales, and an optional codebook. A scale covers a block of elements, along any axes. MXFP8 is E4M3 with one E8M0 scale per 32 elements; per-tensor int8 is an integer with one scale over all axes. The name `bytes` stands for data that an instruction does not interpret.
 
-**CSRs.** `ISA.csrs` lists the state that a device keeps from one instruction to the next, such as the operand formats that MX-Gemmini's `CONFIG` sets. Each instruction lists the CSR fields it writes ([`csr.py`](../src/merlin/contracts/isa/csr.py)).
+**CSRs.** `ISA.csrs` lists the state that a device keeps from one instruction to the next, such as the operand formats that MX-Gemmini's `CONFIG` sets. A CSR is named after the settings it holds, such as `formats` or `load_settings`. A load itself is an operation, and it reads `load_settings`. Each instruction lists the CSR fields it writes ([`csr.py`](../src/merlin/contracts/isa/csr.py)).
 
 **Operations.** `ISA.operations` says what the instructions compute ([`operations.py`](../src/merlin/contracts/isa/operations.py)). An operation has:
 
@@ -51,7 +51,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - the CSRs it reads. An instruction that writes one of them must come before the operation, and nothing else has to be said about their order.
 - `formats`, one row for each combination of operand formats the hardware has, with the CSR and field values that select it.
 
-`lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value. `check(design, program)` follows a finished program and refuses an operation that finds a wrong value.
+`lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value.
 
 **Size limits.** `config.py` holds every size of the hardware: the rows of each memory, the bytes of one transfer, and what one hardware loop can use of a memory it shares with the next loop. An operation names these constants and says how much it takes of each, as an expression over its arguments:
 
