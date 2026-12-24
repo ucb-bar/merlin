@@ -1649,8 +1649,8 @@ def _one_overload_pool(
     # Every other case varies this one. Its scalars change the result and keep all operands in it.
     start = dict(baseline)
     for factor in sorted((scalars or frozenset()) & set(proposed_domains)):
-        changing = [value for value in proposed_domains[factor] if 1 < abs(_scalar(value)) < math.inf]
-        for value in sorted(changing, key=lambda value: (abs(float(value)), value)):
+        changing = [value for value in proposed_domains[factor] if 1 <= abs(_scalar(value)) < math.inf]
+        for value in sorted(changing, key=lambda value: (abs(float(value)) == 1, abs(float(value)), value)):
             if attempt({**start, factor: value}, "single"):
                 start[factor] = value
                 break

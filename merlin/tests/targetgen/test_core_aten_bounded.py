@@ -202,6 +202,14 @@ def test_every_shape_is_covered_by_a_case_whose_scalars_keep_all_operands() -> N
 
 
 @requires_torch
+@pytest.mark.parametrize("overload", ["aten.constant_pad_nd.default", "aten.add.Scalar", "aten.fill.Scalar"])
+def test_a_shape_past_the_bounds_runs_in_every_dtype(overload: str) -> None:
+    pool = _target_pool(overload)
+    selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]
+    assert {case["dtype"] for case in selected if case["shape"] == "past_bounds"} == {"int8", "int32"}
+
+
+@requires_torch
 def test_a_scalar_counts_only_where_the_other_scalars_keep_it() -> None:
     pool = _target_pool("aten.add.Scalar")
     selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]
