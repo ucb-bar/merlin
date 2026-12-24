@@ -79,14 +79,3 @@ class TestForgeryIsStillRejected:
     def test_a_mention_is_not_an_invocation(self, cmd):
         assert "load_facts" not in C._python_call_names(_call(cmd))
         assert "derived_levers" not in C._python_call_names(_call(cmd))
-
-
-class TestABracketLaterInTheOutputCannotHideAnEarlierList:
-    def test_a_valid_list_is_found_despite_a_trailing_bracket(self):
-        """``_literal_string_list`` spanned the FIRST "[" to the LAST "]", so a composed command whose
-        second half also printed a bracket swallowed the first half's list and parsed as nothing."""
-        text = "LEVERS ['a.b', 'c.d']\n=== facts ===\n{ \"legal\": [1, 2, 3] }"
-        assert C._literal_string_list(text) == ["a.b", "c.d"]
-
-    def test_a_result_with_no_string_list_still_returns_none(self):
-        assert C._literal_string_list('{ "legal": [1, 2, 3] }') is None

@@ -11,6 +11,8 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .conformance_shell import tokens as tokenize
+
 MAX_SOURCE_BYTES = 256 * 1024
 MAX_SCRIPTS = 64
 
@@ -72,7 +74,7 @@ def _path(value, cwd):
     return str(path)
 
 
-def _commands(command, tokenize):
+def _commands(command):
     """Recognize simple sequential statements and quoted heredocs, retaining their source."""
     if "`" in command or "$(" in command:
         return None
@@ -139,7 +141,7 @@ def _expand_literals(commands, text):
     return out
 
 
-def _strict_unwrap(command, tokenize):
+def _strict_unwrap(command):
     for _ in range(4):
         tokens = tokenize(command)
         if not tokens or Path(tokens[0]).name not in {"bash", "sh", "dash", "zsh", "ksh"}:
@@ -170,7 +172,7 @@ def _python_source(tokens, body, files, cwd):
     return None
 
 
-def attribute(calls, *, unwrap, tokenize):
+def attribute(calls):
     """One source attribution per call, using only prior completed literal write evidence."""
     files = {}
     result = []
@@ -193,8 +195,8 @@ def attribute(calls, *, unwrap, tokenize):
         if overlap:
             files.clear()
         command = str(call.input.get("command") or call.input.get("cmd") or "")
-        unwrapped = _strict_unwrap(command, tokenize)
-        commands = _commands(unwrapped, tokenize) if unwrapped else None
+        unwrapped = _strict_unwrap(command)
+        commands = _commands(unwrapped) if unwrapped else None
         if commands is None:
             files.clear()
             result.append(Attribution(reason="unattributable_command"))

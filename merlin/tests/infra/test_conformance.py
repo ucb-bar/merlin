@@ -871,7 +871,7 @@ def test_a_composed_command_still_yields_its_python_evidence(tmp_path):
     )
     calls = C._tool_calls(tp)
     assert "facts.load_facts" in C._python_call_names(calls[0])
-    assert C._rtl_facts_evidence(calls[0]) is True
+    assert "facts" in C._discovery_calls(calls[0])
 
 
 def test_echoed_api_text_is_still_not_evidence(tmp_path):
@@ -885,7 +885,7 @@ def test_echoed_api_text_is_still_not_evidence(tmp_path):
     )
     calls = C._tool_calls(tp)
     assert C._python_call_names(calls[0]) == ()
-    assert C._rtl_facts_evidence(calls[0]) is False
+    assert "facts" not in C._discovery_calls(calls[0])
 
 
 def test_facts_evidence_does_not_depend_on_print_style(tmp_path):
@@ -898,7 +898,7 @@ def test_facts_evidence_does_not_depend_on_print_style(tmp_path):
             ],
             outputs={0: body},
         )
-        assert C._rtl_facts_evidence(C._tool_calls(tp)[0]) is True, body
+        assert "facts" in C._discovery_calls(C._tool_calls(tp)[0]), body
 
 
 def test_running_the_selfcheck_is_not_the_same_as_passing_it(tmp_path):

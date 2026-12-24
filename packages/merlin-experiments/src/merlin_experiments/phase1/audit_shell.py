@@ -3,19 +3,10 @@
 from __future__ import annotations
 
 import ast
-import shlex
 from pathlib import Path
 
+from .conformance_shell import tokens as _tokens
 from .conformance_sources import _commands, _strict_unwrap
-
-
-def _tokens(command: str) -> list[str]:
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        return list(lexer)
-    except ValueError:
-        return []
 
 
 def _data_assignment(statement: ast.stmt) -> bool:
@@ -126,8 +117,8 @@ def read_view(command: str) -> str:
     """
     if len(command) > 256 * 1024:
         return command
-    unwrapped = _strict_unwrap(command, _tokens)
-    commands = _commands(unwrapped, _tokens) if unwrapped is not None else None
+    unwrapped = _strict_unwrap(command)
+    commands = _commands(unwrapped) if unwrapped is not None else None
     if commands is None:
         return command
     projected = unwrapped
@@ -168,7 +159,7 @@ def read_view(command: str) -> str:
 
 def public_feedback_context(command: str) -> bool:
     """Recognize simple content/listing commands that cannot change their own cwd."""
-    unwrapped = _strict_unwrap(command, _tokens)
+    unwrapped = _strict_unwrap(command)
     if unwrapped is None or "\n" in unwrapped or "$(" in unwrapped or "`" in unwrapped:
         return False
     tokens = _tokens(unwrapped)

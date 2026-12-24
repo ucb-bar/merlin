@@ -41,7 +41,7 @@ def call(command, i=0, *, success=True, end=None, ctx=None):
 
 
 def recover(calls):
-    return S.attribute(calls, unwrap=C._unwrap_shell, tokenize=C._shell_tokens)
+    return S.attribute(calls)
 
 
 def write(path, source=SCRIPT):
@@ -223,6 +223,6 @@ def test_malformed_first_init_context_is_never_downgraded_to_legacy(tmp_path, ma
     command = 'python -c '+shlex.quote(
         "from merlin.targetgen.rtl.facts import load_facts; load_facts('fixture')")
     bad = transcript(tmp_path/'invalid.jsonl', [command], malformed)
-    assert C._rtl_facts_evidence(C._tool_calls(bad)[0]) is False
+    assert 'facts' not in C._discovery_calls(C._tool_calls(bad)[0])
     historical = transcript(tmp_path/'historical.jsonl', [command], None)
-    assert C._rtl_facts_evidence(C._tool_calls(historical)[0]) is True
+    assert 'facts' in C._discovery_calls(C._tool_calls(historical)[0])

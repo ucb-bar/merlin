@@ -21,7 +21,6 @@ import ast
 import hashlib
 import importlib.util
 import json
-import shlex
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -216,7 +215,7 @@ def _tool_calls(tpath: Path) -> list[ToolCall]:
     from . import conformance_sources as sources
 
     out = [replace(call, execution_context=sources.validate_context(call.execution_context)) for call in out]
-    attributed = sources.attribute(out, unwrap=_unwrap_shell, tokenize=_shell_tokens)
+    attributed = sources.attribute(out)
     return [replace(call, discovery_calls=frozenset().union(*(
         sources.discovery(source, {**(call.execution_context or {}), "workspace": workspace,
                                    "command_cwd": evidence.cwd})
@@ -239,42 +238,8 @@ def _ran_script(call: ToolCall, script: str, *subcommands: str) -> bool:
     return any(arguments and arguments[0] in subcommands for arguments in runs)
 
 
-def _shell_tokens(command: str) -> list[str]:
-    """Tokenize one simple shell command, stripping unquoted comments.
-
-    Evidence commands deliberately reject shell composition.  That makes ``true # derived_levers(...)``
-    and ``echo 'load_facts(...)'`` data, not executable API evidence, while quoted Python ``-c`` source
-    remains one token.
-    """
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        return list(lexer)
-    except ValueError:
-        return []
-
-
 #: Executables that write.
 _MUTATING_EXECUTABLES = {"cp", "mv", "install", "mkdir", "touch", "rm", "tee", "truncate", "patch"}
-
-
-_SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
-
-
-def _unwrap_shell(command: str, depth: int = 0) -> str:
-    """Return the command a ``bash -lc "<command>"`` wrapper actually runs.
-
-    Agents routinely wrap their work this way (the codex driver emits ``/bin/bash -lc`` for every
-    call), so a matcher that reads only the outer argv sees a shell, never the Python inside it."""
-    if depth > 3:
-        return command
-    tokens = _shell_tokens(command)
-    if len(tokens) < 3 or Path(tokens[0]).name not in _SHELL_WRAPPERS:
-        return command
-    for i, tok in enumerate(tokens[1:-1], start=1):
-        if tok.startswith("-") and tok.endswith("c"):
-            return _unwrap_shell(tokens[i + 1], depth + 1)
-    return command
 
 
 def _python_fragments(call: ToolCall) -> tuple[str, ...]:
@@ -307,61 +272,12 @@ def _call_index(calls: list[ToolCall], predicate) -> int | None:
     return next((i for i, call in enumerate(calls) if call.succeeded and predicate(call)), None)
 
 
-def _literal_string_list(text: str) -> list[str] | None:
-    """Find a printed non-empty Python list/tuple/set of strings in a tool result."""
-    candidates = [text.strip(), *(line.strip() for line in reversed(text.splitlines()))]
-    # EVERY BALANCED BRACKETED REGION, not the span from the first "[" to the last "]". That span is a
-    # single candidate that silently swallows everything between two commands' outputs: measured
-    # 2026-09-05 on gemmini arm-4 g4p1, `derived_levers` printed a clean 7-string list and the agent
-    # went on, in the SAME composed command, to print a facts blob ending in another "]" -- so the
-    # span ran from the levers list through the facts JSON, parsed as nothing, and the corroboration
-    # returned None for work that had plainly happened. Scanning each balanced region instead means an
-    # extra bracket later in the output cannot hide an earlier valid list.
-    depth, opened = 0, -1
-    for pos, ch in enumerate(text):
-        if ch == "[":
-            if depth == 0:
-                opened = pos
-            depth += 1
-        elif ch == "]" and depth:
-            depth -= 1
-            if depth == 0 and opened >= 0:
-                candidates.append(text[opened : pos + 1])
-    for candidate in candidates:
-        if not candidate:
-            continue
-        try:
-            value = ast.literal_eval(candidate)
-        except (ValueError, SyntaxError):
-            continue
-        if (
-            isinstance(value, (list, tuple, set))
-            and value
-            and all(isinstance(item, str) and item.strip() for item in value)
-        ):
-            return list(value)
-    return None
-
-
-def _derived_levers_evidence(call: ToolCall) -> bool:
-    return "derived" in _discovery_calls(call)
-
-
-def _rtl_facts_evidence(call: ToolCall) -> bool:
-    """Successful attributed selected API execution; printing the complete facts is unnecessary."""
-    return "facts" in _discovery_calls(call)
-
-
-def _scaffold_generator_evidence(call: ToolCall) -> bool:
-    return "scaffold" in _discovery_calls(call)
-
-
 def _discovery_calls(call: ToolCall) -> frozenset[str]:
     if call.discovery_calls is not None:
         return call.discovery_calls
     from . import conformance_sources as sources
 
-    evidence = sources.attribute([call], unwrap=_unwrap_shell, tokenize=_shell_tokens)[0]
+    evidence = sources.attribute([call])[0]
     return frozenset().union(*(sources.discovery(source, {
         **(sources.validate_context(call.execution_context) or {}), "command_cwd": evidence.cwd,
     }) for source in evidence.sources))
@@ -549,12 +465,12 @@ def _full_selfcheck(calls: list[ToolCall], channels: Iterable[Path] = ()) -> boo
     """
     from .conformance_selfcheck import all_invocation, answered_all_request, completed_all_request
 
-    if completed_all_request(calls, tokenize=_shell_tokens) or answered_all_request(calls, channels):
+    if completed_all_request(calls) or answered_all_request(calls, channels):
         return True
     for call in calls:
         if not call.result_present:
             continue
-        if all_invocation(call, tokenize=_shell_tokens) and _is_selfcheck_report(call.result_text):
+        if all_invocation(call) and _is_selfcheck_report(call.result_text):
             return True
         # the bedrock self_check tool: default (no capsules key) or an explicit "all"
         if call.name == "self_check" and call.input.get("capsules") in (None, "", "all"):
@@ -617,9 +533,9 @@ def compute(
 
     bijection = {"script": "cca_contract.py", "subcommand": "check-bijection", "api": "check_bijection"}
     ladder = {"script": "action_catalog.py", "subcommand": "escalation-ladder", "api": "escalation_ladder"}
-    derived_idx = _call_index(calls, _derived_levers_evidence)
-    facts_idx = _call_index(calls, _rtl_facts_evidence)
-    scaffold_idx = _call_index(calls, _scaffold_generator_evidence)
+    derived_idx = _call_index(calls, lambda call: "derived" in _discovery_calls(call))
+    facts_idx = _call_index(calls, lambda call: "facts" in _discovery_calls(call))
+    scaffold_idx = _call_index(calls, lambda call: "scaffold" in _discovery_calls(call))
     bijection_idx = _call_index(calls, lambda call: _cca_evidence(call, **bijection))
     ladder_idx = _call_index(calls, lambda call: _cca_evidence(call, **ladder))
     startup = (bijection_idx, ladder_idx, derived_idx, facts_idx, scaffold_idx)

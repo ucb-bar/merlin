@@ -8,6 +8,7 @@ follow yields no commands at all.
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -237,6 +238,19 @@ def _read(text: str, depth: int) -> list[Command]:
         else:
             out.append(command)
     return out
+
+
+def tokens(command: str) -> list[str]:
+    """The tokens of one simple command without its comments, or none if a quote stays open.
+
+    A quoted ``python -c`` source is one token, so text that is echoed or commented out never becomes a call.
+    """
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return []
 
 
 def commands(text: str) -> list[Command]:

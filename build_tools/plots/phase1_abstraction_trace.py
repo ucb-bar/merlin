@@ -84,6 +84,7 @@ def abstraction_markers(metrics: dict[str, Any], agent_path: str) -> list[dict[s
             succeeded,
             str(item.get("aggregated_output") or ""),
         )
+        discovered = conformance._discovery_calls(call)
         evidence = {
             "cca_bijection": conformance._cca_evidence(
                 call,
@@ -97,9 +98,9 @@ def abstraction_markers(metrics: dict[str, Any], agent_path: str) -> list[dict[s
                 subcommand="escalation-ladder",
                 api="escalation_ladder",
             ),
-            "derived_levers": conformance._derived_levers_evidence(call),
-            "rtl_facts": conformance._rtl_facts_evidence(call),
-            "scaffold": conformance._scaffold_generator_evidence(call),
+            "derived_levers": "derived" in discovered,
+            "rtl_facts": "facts" in discovered,
+            "scaffold": "scaffold" in discovered,
             "direct_facts_file_inspection": _direct_facts_read(call),
         }
         actions = _isa_actions(call)

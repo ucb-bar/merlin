@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .conformance_shell import tokens as tokenize
 
-def _arguments(call, tokenize):
+
+def _arguments(call):
     if call.name.lower() not in {"bash", "shell", "exec_command", "run_shell", "shell_command", "run_command"}:
         return None
     command = call.input.get("command") or call.input.get("cmd")
@@ -65,8 +67,8 @@ def _response(text):
     return value if isinstance(value, dict) else {}
 
 
-def all_invocation(call, *, tokenize):
-    arguments = _arguments(call, tokenize)
+def all_invocation(call):
+    arguments = _arguments(call)
     return (
         arguments is not None
         and _option(arguments, "--capsules") == "all"
@@ -105,12 +107,12 @@ def _completed(body, request_id):
     )
 
 
-def completed_all_request(calls, *, tokenize):
+def completed_all_request(calls):
     """Workflow evidence only: a nonzero completed grade still counts, never a partial response."""
     pending = {}
     ambiguous = set()
     for call in calls:
-        arguments = _arguments(call, tokenize)
+        arguments = _arguments(call)
         if arguments is None or not call.result_present:
             continue
         body = _response(call.result_text)
@@ -126,7 +128,7 @@ def completed_all_request(calls, *, tokenize):
                 ):
                     return True
         elif (
-            all_invocation(call, tokenize=tokenize)
+            all_invocation(call)
             and body.get("status") == "in_progress"
             and body.get("submission") == _option(arguments, "--submission", "submission")
         ):
