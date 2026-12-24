@@ -57,9 +57,8 @@ RULES = (
     ),
     Rule(
         ("no_regex_ok",),
-        "Use no regular expressions (Python's `re`) in `submission/`, also where a contract document "
-        "mentions a regex parser. Parse with xDSL or a small tokenizer: a pattern that is slightly too "
-        "narrow drops valid input without an error.",
+        "Use no regular expressions (Python's `re`) in `submission/`. Parse with xDSL or a small tokenizer: "
+        "a pattern that is slightly too narrow drops valid input without an error.",
     ),
     Rule(
         ("isa_tools_used",),
