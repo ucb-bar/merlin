@@ -92,6 +92,14 @@ def register(subparsers):
     isa_tests.add_argument("--aten", type=Path, metavar="TABLE",
                            help="the file of `merlin design aten`: PyTorch checks the results a second time")
     isa_tests.set_defaults(func=_checked(_isa_tests))
+    modules = subparsers.add_parser("module-tests", help="choose and capture small PyTorch modules that test a design")
+    modules.add_argument("spec", type=Path)
+    modules.add_argument("--aten", required=True, type=Path, metavar="TABLE", help="the file of `merlin design aten`")
+    modules.add_argument("--out", required=True, type=Path)
+    modules.add_argument("--modules", action="append", default=[], type=Path, metavar="FILE",
+                         help="a Python file with more modules (repeatable)")
+    modules.add_argument("--module", action="append", metavar="NAME", help="take this module instead of choosing (repeatable)")
+    modules.set_defaults(func=_checked(_module_tests))
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
@@ -356,6 +364,32 @@ def _isa_tests(args):
         print(f"wrong: {problem}")
     print(f"{args.out / 'report.json'}: {len(report['problems'])} problems")
     return 1 if report["problems"] else 0
+
+
+def _module_tests(args):
+    try:
+        import torch  # noqa: F401
+        import m2m  # noqa: F401
+    except ModuleNotFoundError as error:
+        raise ValueError("run this command in an environment with PyTorch, model2MLIR and Merlin installed") from error
+    from merlin.testgen.modules import run_modules
+
+    result = run_modules(load_design(args.spec), args.out, json.loads(args.aten.read_text()),
+                         files=args.modules, names=args.module)
+    for name, row in result["modules"].items():
+        print(f"{name}: {', '.join(op.removeprefix('aten.').removesuffix('.default') for op in row['operators'])}"
+              + (f" (in {len(row['programs'])} shapes)" if len(row["programs"]) > 1 else "")
+              + (f" (not in the design: {', '.join(row['not in the design'])})" if row["not in the design"] else ""))
+    computations, operators = result["coverage"]["computations"], result["coverage"]["operators"]
+    print(f"{len(result['modules'])} modules, with a tile of {result['tile']}, test {computations['tested']} of "
+          f"{computations['in scope']} computations. Of {operators['in scope']} ATen operators in scope they use "
+          f"{operators['tested']}, and {operators['same as a tested operator']} more compute the same as one of these")
+    for name, formats in result["missing"]["computations"].items():
+        print(f"not tested: {name}, with results in {', '.join(formats)}")
+    wrong = [program for row in result["modules"].values() for program, one in row["programs"].items()
+             if not one["lowered program equals PyTorch"]]
+    print(f"{args.out / 'report.json'}: {len(wrong)} programs differ from PyTorch after lowering{': ' * bool(wrong)}{', '.join(wrong)}")
+    return 1 if wrong else 0
 
 
 def _support(args):
