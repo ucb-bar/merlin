@@ -116,6 +116,29 @@ def _commands(command, tokenize):
     return commands
 
 
+def _expand_literals(commands, text):
+    """Resolve ``W=/abs/dir`` followed by ``$W/file``; anything less literal keeps its ``$`` and is refused."""
+    values, out = {}, []
+    for tokens, body in commands:
+        if len(tokens) == 1 and body is None:
+            name, assigned, value = tokens[0].partition("=")
+            if assigned and name.isidentifier() and not any(c in value for c in "$`~*?["):
+                values[name] = value
+                continue
+        expanded = []
+        for token in tokens:
+            if "'" + token not in text:  # Single quotes keep a dollar sign literal.
+                for name, value in values.items():
+                    token = token.replace("${" + name + "}", value)
+                    head, *tail = token.split("$" + name)
+                    token = head + "".join(
+                        ("$" + name if part[:1].isalnum() or part[:1] == "_" else value) + part for part in tail
+                    )
+            expanded.append(token)
+        out.append((expanded, body))
+    return out
+
+
 def _strict_unwrap(command, tokenize):
     for _ in range(4):
         tokens = tokenize(command)
@@ -133,6 +156,9 @@ def _python_source(tokens, body, files, cwd):
     args = tokens[1:]
     while args and args[0] in {"-B", "-I", "-u"}:
         args = args[1:]
+    # Saving the output elsewhere does not change which source ran.
+    if len(args) > 2 and args[-2] == ">" and _path(args[-1], cwd or "/") not in {None, *files}:
+        args = args[:-2]
     if args == ["-"] and body is not None:
         return body, None
     if len(args) == 2 and args[0] == "-c" and body is None:
@@ -173,6 +199,7 @@ def attribute(calls, *, unwrap, tokenize):
             files.clear()
             result.append(Attribution(reason="unattributable_command"))
             continue
+        commands = _expand_literals(commands, unwrapped)
         if commands and commands[0][0][:1] == ["cd"]:
             prefix = tokenize(unwrapped.split("&&", 1)[0].strip())
             if len(prefix) == 2 and prefix == commands[0][0] and _path(prefix[1], None):
@@ -243,7 +270,7 @@ def discovery(source, context=None):
     except (SyntaxError, ValueError):
         return frozenset()
     aliases, values, found, shadowed = {}, {}, set(), set()
-    opaque = False
+    opaque = wrote = False
     context = context or {}
     if context.get("invalid"):
         return frozenset()
@@ -275,6 +302,21 @@ def discovery(source, context=None):
         return node.args[position] if len(node.args) > position else next(
             (k.value for k in node.keywords if k.arg == keyword), None)
 
+    def harmless(node, name):
+        """Startup scripts put the workspace on the path and save what they fetched."""
+        nonlocal wrote
+        if name == "sys.path.insert" and len(node.args) == 2:
+            return context.get("workspace") is not None and literal(node.args[1]) == context["workspace"]
+        base = node.func.value if isinstance(node.func, ast.Attribute) else None
+        if not isinstance(base, ast.Call) or qualified(node.func):
+            return False
+        saves = (
+            node.func.attr == "write" and isinstance(base.func, ast.Name) and base.func.id == "open"
+            and "open" not in shadowed and len(base.args) == 2 and literal(base.args[1]) == "w"
+        ) or (node.func.attr == "write_text" and qualified(base.func) == "pathlib.Path")
+        wrote = wrote or saves
+        return saves
+
     def expression(node):
         nonlocal opaque
         if opaque:
@@ -288,14 +330,16 @@ def discovery(source, context=None):
             ):
                 opaque = True
                 return None
+            name = qualified(node.func)
+            safe = harmless(node, name)
             if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
-                expression(node.func.value)
+                for child in node.func.value.args if safe else (node.func.value,):
+                    expression(child)
             # Arguments execute before the callee. Comprehensions are handled separately below.
             for child in (*node.args, *(k.value for k in node.keywords)):
                 expression(child)
-            if opaque:
+            if opaque or safe:
                 return None
-            name = qualified(node.func)
             if name in {"builtins.exec", "builtins.eval", "exec", "eval"} or (
                 isinstance(node.func, ast.Name) and node.func.id in {"exec", "eval", "__import__"}
             ):
@@ -392,7 +436,9 @@ def discovery(source, context=None):
         for statement in statements:
             if opaque:
                 break
-            if isinstance(statement, ast.Import):
+            if wrote and isinstance(statement, (ast.Import, ast.ImportFrom)):
+                opaque = True  # The file just written may be the module being imported.
+            elif isinstance(statement, ast.Import):
                 for alias in statement.names:
                     local = alias.asname or alias.name.split(".")[0]
                     aliases[local] = alias.name if alias.asname else alias.name.split(".")[0]

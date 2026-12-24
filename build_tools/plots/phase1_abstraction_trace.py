@@ -19,20 +19,15 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from merlin_experiments.phase1 import conformance
+from merlin_experiments.phase1 import conformance, conformance_shell
 
 
 def _isa_actions(call: conformance.ToolCall) -> set[str]:
     actions = set()
-    for exe, argv in conformance._resolved_commands(call.input["command"]):
-        if exe in {"python", "python3"}:
-            if len(argv) < 2 or Path(argv[0]).name not in {"isa_tools", "isa_tools.py"}:
-                continue
-            argv = argv[1:]
-        elif exe not in {"isa_tools", "isa_tools.py"}:
-            continue
-        if argv and argv[0] in {"asm", "disasm", "lint", "debug"}:
-            actions.add(argv[0])
+    for command in conformance_shell.commands(call.input["command"]):
+        arguments = conformance_shell.script_arguments(command, "isa_tools.py")
+        if arguments and arguments[0] in {"asm", "disasm", "lint", "debug"}:
+            actions.add(arguments[0])
     return actions
 
 
@@ -59,9 +54,9 @@ def _direct_facts_read(call: conformance.ToolCall) -> bool:
             read_mode = mode is None or (isinstance(mode, ast.Constant) and mode.value in {"r", "rb"})
             if path.name == "facts.json" and "rtl_facts" in path.parts and read_mode:
                 return True
-    for exe, argv in conformance._resolved_commands(call.input["command"]):
-        if exe in {"cat", "head", "tail", "sed", "jq"} and any(
-            Path(arg).name == "facts.json" and "rtl_facts" in Path(arg).parts for arg in argv
+    for command in conformance_shell.commands(call.input["command"]):
+        if command.program in {"cat", "head", "tail", "sed", "jq"} and any(
+            Path(arg).name == "facts.json" and "rtl_facts" in Path(arg).parts for arg in command.argv[1:]
         ):
             return True
     return False

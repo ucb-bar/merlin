@@ -10,18 +10,8 @@ Every signal derives from PERSISTED artifacts — the round transcript + the fro
 it is computable post-hoc on any recorded run and needs no live sandbox. Fully target-agnostic (no
 accelerator name, no golden); the structural AST scanner is shared with Merlin core.
 
-Checks (each TOOL-SET-APPLICABLE — skipped where the resolved bundle does not grant the tool, so it is
-never a false fail):
-  * no_regex_ok    — the submission's own .py author no regex (the repo cardinal rule)
-  * isa_tools_used — an assisted arm exercised the derived ISA dev tools (lint/disasm/asm/debug) at all
-  * asm_used       — an external_backend arm assembled words via `isa_tools asm` (external_backend only)
-  * cca_used       — the CCA lever-set enumeration ran (check_bijection / escalation_ladder, CLI or API)
-  * full_selfcheck — a self-check covering ALL capsules ran (not just one capsule)
-  * rtl_derived_levers_used — an RTL-tools bundle actually derived its backend levers
-  * rtl_facts_used — an RTL-tools bundle loaded its target's frozen RTL facts
-  * scaffold_generators_used — an RTL-tools bundle ran a real scaffold generator (not merely read it)
-  * rtl_checks_read — an RTL-tools bundle successfully read the harness's ``rtl_checks`` feedback
-  * arm4_discovery_before_submission_mutation — CCA + RTL discovery + scaffold preceded the first edit
+``conformance_rules`` names the checks, decides which apply to a tool set, and writes the matching text in
+the author's TASK.md; this module only observes whether each one holds.
 ``conformant`` is the AND of the applicable checks.
 """
 
@@ -38,7 +28,8 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
-_ASSISTED = ("merlin_assisted", "merlin_rtlchecks")
+from . import conformance_rules as rules
+from . import conformance_shell as shell
 
 
 def _load_scan_file():
@@ -171,10 +162,12 @@ def _tool_calls(tpath: Path) -> list[ToolCall]:
     )
     results: dict[str, dict] = {}
     result_positions = {}
-    execution_context = next(
-        (e.get("conformance_context") for e in events
-         if e.get("type") == "system" and e.get("subtype") == "init"), None
-    )
+    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
+    execution_context = init.get("conformance_context")
+    # Clients without a bound context still record the directory they were started in.
+    workspace = (
+        execution_context.get("workspace") if isinstance(execution_context, dict) else None
+    ) or init.get("cwd")
     for position, e in enumerate(events):
         if e.get("type") != "user":
             continue
@@ -224,7 +217,8 @@ def _tool_calls(tpath: Path) -> list[ToolCall]:
     out = [replace(call, execution_context=sources.validate_context(call.execution_context)) for call in out]
     attributed = sources.attribute(out, unwrap=_unwrap_shell, tokenize=_shell_tokens)
     return [replace(call, discovery_calls=frozenset().union(*(
-        sources.discovery(source, {**(call.execution_context or {}), "command_cwd": evidence.cwd})
+        sources.discovery(source, {**(call.execution_context or {}), "workspace": workspace,
+                                   "command_cwd": evidence.cwd})
         for source in evidence.sources
     )), source_attribution=evidence.reason, source_mutation=any(
         sources.mutates_submission(source)
@@ -232,17 +226,16 @@ def _tool_calls(tpath: Path) -> list[ToolCall]:
     )) for call, evidence in zip(out, attributed)]
 
 
-def _exec_str(call: ToolCall) -> str:
-    """The COMMAND actually executed by this tool call — the bash command, not a written file's content.
-    (Matching the whole serialized input would count a tool named only in prose inside a write_file, which
-    is exactly the false positive we must avoid: an agent that WRITES 'run isa_tools.py asm' in its plan but
-    never runs it is not conformant.)"""
-    cmd = call.input.get("command") or call.input.get("cmd") or call.input.get("_raw") or ""
-    return f"{call.name} {cmd}"
+def _command_text(call: ToolCall) -> str:
+    return str(call.input.get("command") or call.input.get("cmd") or "")
 
 
-def _any(calls: list[ToolCall], *needles: str) -> bool:
-    return any(call.succeeded and any(n in _exec_str(call) for n in needles) for call in calls)
+def _ran_script(call: ToolCall, script: str, *subcommands: str) -> bool:
+    """A successful call that runs ``script SUBCOMMAND``, wherever it sits in a composed command."""
+    if not call.succeeded:
+        return False
+    runs = (shell.script_arguments(command, script) for command in shell.commands(_command_text(call)))
+    return any(arguments and arguments[0] in subcommands for arguments in runs)
 
 
 def _shell_tokens(command: str) -> list[str]:
@@ -260,28 +253,8 @@ def _shell_tokens(command: str) -> list[str]:
         return []
 
 
-_SHELL_CONTROLS = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<"}
-
-#: Executables that WRITE. One source of truth: the composed-command path and the simple-command
-#: path must agree on what counts as mutating, or the discovery boundary moves depending on how the
-#: agent happened to spell an equivalent command.
+#: Executables that write.
 _MUTATING_EXECUTABLES = {"cp", "mv", "install", "mkdir", "touch", "rm", "tee", "truncate", "patch"}
-
-
-def _executable(tokens: list[str]) -> tuple[str, list[str]] | None:
-    """Return (basename, argv) for an uncomposed command, allowing env assignments and timeout."""
-    if not tokens or any(t in _SHELL_CONTROLS for t in tokens):
-        return None
-    i = 0
-    if tokens and tokens[0] == "env":
-        i += 1
-    while i < len(tokens) and "=" in tokens[i] and not tokens[i].startswith(("/", "./")):
-        i += 1
-    if i < len(tokens) and tokens[i] == "timeout":
-        i += 2  # timeout + duration
-    if i >= len(tokens):
-        return None
-    return Path(tokens[i]).name, tokens[i + 1 :]
 
 
 _SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -303,112 +276,9 @@ def _unwrap_shell(command: str, depth: int = 0) -> str:
     return command
 
 
-def _simple_commands(tokens: list[str]) -> list[list[str]]:
-    """Split a token list on shell control operators into individual simple commands."""
-    out: list[list[str]] = [[]]
-    for tok in tokens:
-        if tok in _SHELL_CONTROLS:
-            out.append([])
-        else:
-            out[-1].append(tok)
-    return [seg for seg in out if seg]
-
-
-def _resolved_commands(command: str) -> list[tuple[str, list[str]]]:
-    """``(basename, argv)`` for EVERY simple command in a possibly-composed shell string.
-
-    ``_executable`` returns None the moment it sees a shell control operator, so a single redirect
-    (``... check-bijection <target> > /tmp/b.json``) or two steps joined by a newline made the whole
-    call yield no evidence. ``_python_fragments`` already decomposes instead of rejecting, for the
-    Python-API spelling of the same work; the SCRIPT spelling kept the all-or-nothing rule, so the
-    identical honest command was credited one way and refused the other.
-
-    Anti-forgery is unchanged: each segment is still resolved structurally, so ``echo
-    'cca_contract.py check-bijection'`` resolves to ``echo`` and yields nothing.
-    """
-    out: list[tuple[str, list[str]]] = []
-    # A NEWLINE IS A COMMAND SEPARATOR and shlex drops it, so a heredoc body merges every command
-    # that follows it into one segment whose "executable" is the heredoc delimiter. Measured on the
-    # atlas arm-4 run of 2026-09-07: three real `action_catalog.py escalation-ladder` invocations
-    # ended up inside a segment resolving to `PY`, and the ladder index stayed None. Tokenising per
-    # physical line keeps each real command its own; a line that cannot tokenise yields nothing.
-    for line in _unwrap_shell(command).splitlines():
-        if not line.strip():
-            continue
-        for segment in _simple_commands(_shell_tokens(line)):
-            resolved = _executable(segment)
-            if resolved is not None:
-                out.append(resolved)
-    return out
-
-
 def _python_fragments(call: ToolCall) -> tuple[str, ...]:
-    """Every executable Python source fragment in a call's command.
-
-    Composition is DECOMPOSED rather than rejected. The anti-forgery property that motivated the
-    original all-or-nothing rule is unchanged and comes from AST-parsing each fragment: ``echo
-    'load_facts(...)'`` and ``true # derived_levers(...)`` are not Python invocations, so they yield
-    no fragment and no call names. What the old rule additionally rejected was HONEST work -- a
-    ``bash -lc`` wrapper, or two discovery steps joined by ``;`` -- which it read as no evidence at
-    all. Measured on the atlas arm-4 run of 2026-09-04: the agent ran load_facts, target_profile and
-    derived_levers in one composed command, and all five RTL conformance checks reported False.
-    """
-    command = _unwrap_shell(str(call.input.get("command") or call.input.get("cmd") or ""))
-    lines = command.splitlines()
-    frags: list[str] = []
-    i = 0
-    while i < len(lines):
-        tokens = _shell_tokens(lines[i])
-        # A `-c` SOURCE IS ONE ARGUMENT, and a shell quotes a multi-line source as a single token that
-        # SPANS lines. Reading line by line cuts that token in half: the first line is `python3 -c "`,
-        # whose unbalanced quote tokenizes to NOTHING, so the fragment -- and every call name in it --
-        # disappears silently. Rejoining from here re-forms the argument.
-        #
-        # MEASURED 2026-09-05 on gemmini arm-4 `merlincirct_g4p1_20260905`: the agent selected
-        # `rtl_checks` out of `qa/verdict.json` and called `derived_levers` from multi-line
-        # `python3 -c` probes, and four RTL conformance checks (rtl_facts_used,
-        # rtl_derived_levers_used, scaffold_generators_used, rtl_checks_read) reported False for all
-        # six rounds of the run. The SINGLE-line spelling parsed correctly the whole time, which is
-        # why the earlier fix for this same check family tested green and left this open.
-        if not tokens and lines[i].strip():
-            # Rejoin only as far as it takes to BALANCE the quote, never to the end of the command. A
-            # newline is a command separator, and shlex drops it, so swallowing the whole tail merges
-            # the next command into this one's argv: measured, a second `python3 -c` holding the
-            # `load_facts` call was lost that way because the pipe that followed the first one made
-            # its segment resolve to `tail`.
-            span = next((j for j in range(i + 1, len(lines) + 1) if _shell_tokens("\n".join(lines[i:j]))), None)
-            if span is None:
-                i += 1
-                continue
-            tokens = _shell_tokens("\n".join(lines[i:span]))
-            for segment in _simple_commands(tokens):
-                resolved = _executable(segment)
-                if resolved is None or resolved[0] not in {"python", "python3"}:
-                    continue
-                argv = resolved[1]
-                if "-c" in argv and argv.index("-c") + 1 < len(argv):
-                    frags.append(argv[argv.index("-c") + 1])
-            i = span
-            continue
-        if "<<" in tokens:
-            hi = tokens.index("<<")
-            delimiter = tokens[hi + 1] if hi + 1 < len(tokens) else None
-            heir = _simple_commands(tokens[:hi])
-            resolved = _executable(heir[-1]) if heir else None
-            end = next((j for j in range(i + 1, len(lines)) if lines[j].strip() == delimiter), len(lines))
-            if delimiter and resolved is not None and resolved[0] in {"python", "python3"}:
-                frags.append("\n".join(lines[i + 1 : end]))
-            i = end + 1
-            continue
-        for segment in _simple_commands(tokens):
-            resolved = _executable(segment)
-            if resolved is None or resolved[0] not in {"python", "python3"}:
-                continue
-            argv = resolved[1]
-            if "-c" in argv and argv.index("-c") + 1 < len(argv):
-                frags.append(argv[argv.index("-c") + 1])
-        i += 1
-    return tuple(frags)
+    """Every inline Python source the command runs; a quoted or echoed mention is not one."""
+    return shell.python_sources(_command_text(call))
 
 
 def _qualname(node: ast.AST) -> str:
@@ -500,17 +370,21 @@ def _cca_evidence(call: ToolCall, *, script: str, subcommand: str, api: str) -> 
     discovery = "cca_bijection" if api == "check_bijection" else "cca_ladder"
     if discovery in _discovery_calls(call):
         return True
-    # UNWRAP: codex issues `/bin/bash -lc "python cca_contract.py ..."`, so the outer argv is `bash`
-    # and the mandated CCA call goes uncredited -- which then makes arm4_discovery_before_submission
-    # _mutation unsatisfiable, because two of its five discovery indices are None. Third place the
-    # same wrapper blindness had to be fixed.
-    command = str(call.input.get("command") or call.input.get("cmd") or "")
-    for exe, argv in _resolved_commands(command):
-        if exe not in {"python", "python3"}:
-            continue
-        if len(argv) >= 2 and Path(argv[0]).name == script and argv[1] == subcommand:
-            return True
-    return False
+    return _ran_script(call, script, subcommand)
+
+
+def _cca_ran(calls: list[ToolCall], *, script: str, subcommand: str, api: str) -> bool:
+    """The contract tool ran at some point; unlike startup discovery, its order and form are free."""
+    return any(
+        _cca_evidence(call, script=script, subcommand=subcommand, api=api)
+        or (call.succeeded and any(name.rpartition(".")[2] == api for name in _python_call_names(call)))
+        for call in calls
+    )
+
+
+def _names_submission(word: str) -> bool:
+    """The word is a path at or below ``submission``, or assigns one (``S=submission``, ``--out=submission/x``)."""
+    return "submission" in Path(word.rpartition("=")[2]).parts
 
 
 def _submission_mutation(call: ToolCall) -> bool:
@@ -525,35 +399,36 @@ def _submission_mutation(call: ToolCall) -> bool:
     if targets_submission and name in {"write", "edit", "multiedit", "write_file", "apply_patch"}:
         return True
 
-    command = _unwrap_shell(str(call.input.get("command") or call.input.get("cmd") or ""))
-    tokens = _shell_tokens(command)
-    mentions_submission = (
-        "submission/" in command
-        or "/submission/" in command
-        or any(token.rstrip("/") == "submission" for token in tokens)
-    )
-    if not mentions_submission:
+    text = _command_text(call)
+    commands = shell.commands(text)
+    if not commands:
+        return "submission" in text  # Nothing unprovable is waved through.
+    words = [word for command in commands for word in (*command.words, *command.writes)]
+    if "submission/" not in text and not any(_names_submission(word) for word in words):
         return False
-    if any(t in {">", ">>"} for t in tokens):
-        return True
-    resolved = _executable(tokens)
-    if resolved is None:
-        # COMPOSED, NOT NECESSARILY WRITING. Treating every composition as the boundary made
-        # `pwd && rg --files -g 'submission/**' | sort` -- a pure listing, and typically an agent's
-        # FIRST call -- the first "mutation", which puts the boundary at index 0 and makes
-        # arm4_discovery_before_submission_mutation unsatisfiable no matter what the agent then does
-        # (measured, atlas arm-4 2026-09-07). Resolve each simple command instead: the boundary is a
-        # segment that actually runs a mutating tool. A segment that cannot be resolved at all is
-        # still treated as the boundary, so nothing unprovable is waved through.
-        segments = _resolved_commands(str(call.input.get("command") or call.input.get("cmd") or ""))
-        if not segments:
+    moved = any(command.program == "cd" for command in commands)
+
+    def in_submission(path: str) -> bool:
+        if path == "/dev/null":
+            return False
+        return _names_submission(path) or "$" in path or (moved and not path.startswith("/"))
+
+    # A command that only mentions the tree is not an edit: `ls submission 2>/dev/null` is typically an
+    # author's first call, and reading it as one makes the order rule impossible to satisfy.
+    for command in commands:
+        if any(in_submission(path) for path in command.writes):
             return True
-        return any(exe in _MUTATING_EXECUTABLES for exe, _ in segments)
-    exe, _ = resolved
-    if exe in _MUTATING_EXECUTABLES:
+        argv = command.argv
+        if (command.program in _MUTATING_EXECUTABLES or (command.program == "sed" and "-i" in argv)) and any(
+            in_submission(word) for word in argv[1:]
+        ):
+            return True
+    from . import conformance_sources as sources
+
+    if any(sources.mutates_submission(source) for source in _python_fragments(call)):
         return True
-    if exe == "sed" and "-i" in tokens:
-        return True
+    if len(commands) > 1:
+        return False
     names = _python_call_names(call)
     if any(
         name.endswith((".write_text", ".write_bytes", ".mkdir", ".unlink", ".rename"))
@@ -563,7 +438,7 @@ def _submission_mutation(call: ToolCall) -> bool:
         return True
     # Unknown commands touching the answer tree fail closed.  These are the simple readers/checkers the
     # workflow legitimately runs before authoring; everything else establishes the edit boundary.
-    return exe not in {
+    return commands[0].program not in {
         "cat",
         "jq",
         "grep",
@@ -605,15 +480,12 @@ def _rtl_checks_read(calls: list[ToolCall]) -> bool:
         # Direct file-read tools are evidence.  Shell evidence must be one simple read operation; echo,
         # comments and composed commands cannot turn a fabricated string into readback evidence.
         direct_read = name in {"read", "read_file", "open_file"}
-        # UNWRAP FIRST. Codex issues every command as `/bin/bash -lc "<real command>"`, so reading the
-        # outer argv sees `bash` and never the `jq`/`cat` that did the readback -- the same blindness
-        # that hid this arm's discovery evidence, surviving in a second place.
         readers = {"cat", "jq", "grep", "rg", "head", "tail", "sed", "awk", "python", "python3"}
-        resolved = next((r for r in _resolved_commands(command) if r[0] in readers), None) if command else None
-        shell_read = resolved is not None
+        reader = next((c.program for c in shell.commands(command) if c.program in readers), None)
+        shell_read = reader is not None
         if not direct_read and not shell_read:
             continue
-        if shell_read and resolved[0] in {"python", "python3"}:
+        if shell_read and reader in {"python", "python3"}:
             calls_in_source = _python_call_names(call)
             if not any(name == "open" or name.endswith((".read_text", ".read_bytes")) for name in calls_in_source):
                 continue
@@ -621,8 +493,7 @@ def _rtl_checks_read(calls: list[ToolCall]) -> bool:
         # jq/awk may print just the selected list (without its key); require a non-empty structured
         # readback.  Whole-file reads must visibly contain the exact key, not ``rtl_checks_error``.
         if (
-            resolved is not None
-            and resolved[0] in {"jq", "awk", "python", "python3"}
+            reader in {"jq", "awk", "python", "python3"}
             and "rtl_checks" in ex
             and result.lower() not in {"", "null", "none", "[]", "{}"}
         ):
@@ -630,10 +501,13 @@ def _rtl_checks_read(calls: list[ToolCall]) -> bool:
         result_lower = result.lower()
         if '"rtl_checks"' in result_lower or "'rtl_checks'" in result_lower:
             return True
+        # A loop that prints every key of the verdict shows it unquoted: `rtl_checks : [...]`.
+        if any(line.partition(":")[0].strip() == "rtl_checks" for line in result_lower.splitlines()):
+            return True
     return False
 
 
-def _full_selfcheck(calls: list[ToolCall]) -> bool:
+def _full_selfcheck(calls: list[ToolCall], channels: Iterable[Path] = ()) -> bool:
     """Did the agent run the self-check over the WHOLE capsule set?
 
     This is a workflow check, so it reads the INVOCATION and the fact that a real report came back --
@@ -643,9 +517,9 @@ def _full_selfcheck(calls: list[ToolCall]) -> bool:
     it had in fact performed 76 times (measured, atlas arm-4, 2026-09-04). Forgery is still excluded,
     because a fabricated echo does not produce a capsule report.
     """
-    from .conformance_selfcheck import all_invocation, completed_all_request
+    from .conformance_selfcheck import all_invocation, answered_all_request, completed_all_request
 
-    if completed_all_request(calls, tokenize=_shell_tokens):
+    if completed_all_request(calls, tokenize=_shell_tokens) or answered_all_request(calls, channels):
         return True
     for call in calls:
         if not call.result_present:
@@ -664,6 +538,26 @@ def _is_selfcheck_report(result: str) -> bool:
     return "n_capsules" in body and ("n_passed" in body or "all_pass" in body)
 
 
+def _selfcheck_channels(tpath: Path, sub_dir: Path) -> tuple[Path, ...]:
+    """Where the self-check broker's answers are: the live workspace, or the copy a finished run retains."""
+    return (
+        sub_dir.parent / ".qa_channel",
+        tpath.parent.parent / "agent_evidence_snapshot" / ".qa_channel",
+    )
+
+
+def _startup_preceded_editing(calls: list[ToolCall], startup: tuple[int | None, ...]) -> bool:
+    """Every startup call ran, and had finished when the first change to the submission began."""
+    if any(index is None for index in startup):
+        return False
+    first_edit = next((call for call in calls if _submission_mutation(call)), None)
+    if first_edit is None:
+        return True
+    return first_edit.start_event is not None and all(
+        calls[i].end_event is not None and calls[i].end_event < first_edit.start_event for i in startup
+    )
+
+
 def compute(
     tpath: Path, sub_dir: Path, arm: str, endpoint_kind: str, *, resolved_tools: Iterable[str] | None = None
 ) -> dict:
@@ -676,21 +570,12 @@ def compute(
     treatment.  ``None`` retains replay compatibility for old runs that predate the persisted tool set.
     """
     tools = None if resolved_tools is None else frozenset(str(t) for t in resolved_tools)
-    assisted = (
-        arm in _ASSISTED
-        if tools is None
-        else bool(tools & {"merlin_infra", "xdsl_kit", "cca_spine", "isa_tools", "cca_tools"})
-    )
-    xdsl = assisted if tools is None else "xdsl_kit" in tools
-    isa = assisted if tools is None else "isa_tools" in tools
-    cca = assisted if tools is None else bool(tools & {"cca_spine", "cca_tools"})
-    rtl_surface = frozenset({"rtl_generators", "rtl_facts"})
-    el4_rtl_treatment = False if tools is None else bool(tools & rtl_surface)
-    external = endpoint_kind == "external_backend"
+    applies = rules.applicable(arm, endpoint_kind, tools)
+    el4_rtl_treatment = "arm4_toolset_complete" in applies
     calls = _tool_calls(tpath)
     regex_hits, vendored_regex = [], []
     regex_scan_error = None
-    if xdsl:
+    if "no_regex_ok" in applies:
         try:
             regex_hits, vendored_regex = _submission_regex_evidence(sub_dir)
         except Exception as exc:  # noqa: BLE001 — an applicable but unavailable gate cannot pass
@@ -700,75 +585,34 @@ def compute(
     # still be frozen. A MODIFIED file under a directory named `xdsl` stays charged.
     has_py = bool(list(sub_dir.rglob("*.py"))) if sub_dir.exists() else False
 
-    checks: dict = {}
-    # no-regex applies only where the arm is mandated to author in xDSL AND actually wrote python
-    checks["no_regex_ok"] = False if regex_scan_error else (not regex_hits) if (xdsl and has_py) else None
-    checks["isa_tools_used"] = (
-        _any(
-            calls,
-            "isa_tools.py asm",
-            "isa_tools.py disasm",
-            "isa_tools.py lint",
-            "isa_tools.py debug",
-            "isa_tools asm",
-            "isa_tools disasm",
-            "isa_tools lint",
-            "isa_tools debug",
-        )
-        if isa
-        else None
-    )
-    checks["asm_used"] = _any(calls, "isa_tools.py asm", "isa_tools asm") if (isa and external) else None
-    checks["cca_used"] = (
-        (
-            _any(calls, "cca_contract.py check-bijection", "check_bijection")
-            and _any(calls, "action_catalog.py escalation-ladder", "escalation_ladder")
-        )
-        if cca
-        else None
-    )
-    checks["full_selfcheck"] = _full_selfcheck(calls)
-    # A partial RTL surface is a malformed EL4 treatment, not EL3. Fail closed so
-    # removing one of the two grants cannot silently downgrade its contract.
-    # The serialized check name remains stable for historical receipts.
-    checks["arm4_toolset_complete"] = (rtl_surface <= tools) if el4_rtl_treatment else None
-    derived_idx = _call_index(calls, _derived_levers_evidence) if el4_rtl_treatment else None
-    facts_idx = _call_index(calls, _rtl_facts_evidence) if el4_rtl_treatment else None
-    scaffold_idx = _call_index(calls, _scaffold_generator_evidence) if el4_rtl_treatment else None
-    checks["rtl_derived_levers_used"] = derived_idx is not None if el4_rtl_treatment else None
-    checks["rtl_facts_used"] = facts_idx is not None if el4_rtl_treatment else None
-    checks["scaffold_generators_used"] = scaffold_idx is not None if el4_rtl_treatment else None
-    checks["rtl_checks_read"] = _rtl_checks_read(calls) if el4_rtl_treatment else None
-    if el4_rtl_treatment:
-        bijection_idx = _call_index(
-            calls,
-            lambda call: _cca_evidence(
-                call, script="cca_contract.py", subcommand="check-bijection", api="check_bijection"
-            ),
-        )
-        ladder_idx = _call_index(
-            calls,
-            lambda call: _cca_evidence(
-                call, script="action_catalog.py", subcommand="escalation-ladder", api="escalation_ladder"
-            ),
-        )
-        checks["arm4_cca_bijection_used"] = bijection_idx is not None
-        checks["arm4_cca_escalation_ladder_used"] = ladder_idx is not None
-        mutation_idx = next((i for i, call in enumerate(calls) if _submission_mutation(call)), None)
-        discovery = (bijection_idx, ladder_idx, derived_idx, facts_idx, scaffold_idx)
-        checks["arm4_discovery_before_submission_mutation"] = all(i is not None for i in discovery) and (
-            mutation_idx is None or max(i for i in discovery if i is not None) < mutation_idx
-        )
-        if mutation_idx is not None and checks["arm4_discovery_before_submission_mutation"]:
-            mutation_start = calls[mutation_idx].start_event
-            checks["arm4_discovery_before_submission_mutation"] = all(
-                calls[i].end_event is not None and mutation_start is not None
-                and calls[i].end_event < mutation_start for i in discovery
-            )
-    else:
-        checks["arm4_cca_bijection_used"] = None
-        checks["arm4_cca_escalation_ladder_used"] = None
-        checks["arm4_discovery_before_submission_mutation"] = None
+    bijection = {"script": "cca_contract.py", "subcommand": "check-bijection", "api": "check_bijection"}
+    ladder = {"script": "action_catalog.py", "subcommand": "escalation-ladder", "api": "escalation_ladder"}
+    derived_idx = _call_index(calls, _derived_levers_evidence)
+    facts_idx = _call_index(calls, _rtl_facts_evidence)
+    scaffold_idx = _call_index(calls, _scaffold_generator_evidence)
+    bijection_idx = _call_index(calls, lambda call: _cca_evidence(call, **bijection))
+    ladder_idx = _call_index(calls, lambda call: _cca_evidence(call, **ladder))
+    startup = (bijection_idx, ladder_idx, derived_idx, facts_idx, scaffold_idx)
+    observed = {
+        # Only an arm that wrote Python can have written a regex in it.
+        "no_regex_ok": False if regex_scan_error else (not regex_hits) if has_py else None,
+        "isa_tools_used": any(_ran_script(call, "isa_tools.py", "asm", "disasm", "lint", "debug") for call in calls),
+        "asm_used": any(_ran_script(call, "isa_tools.py", "asm") for call in calls),
+        "cca_used": _cca_ran(calls, **bijection) and _cca_ran(calls, **ladder),
+        "full_selfcheck": _full_selfcheck(calls, _selfcheck_channels(tpath, sub_dir)),
+        # A partial RTL surface is a malformed EL4 treatment, not EL3. Fail closed so
+        # removing one of the two grants cannot silently downgrade its contract.
+        "arm4_toolset_complete": tools is not None and rules.RTL_TOOLS <= tools,
+        "rtl_derived_levers_used": derived_idx is not None,
+        "rtl_facts_used": facts_idx is not None,
+        "scaffold_generators_used": scaffold_idx is not None,
+        "rtl_checks_read": _rtl_checks_read(calls),
+        "arm4_cca_bijection_used": bijection_idx is not None,
+        "arm4_cca_escalation_ladder_used": ladder_idx is not None,
+        rules.ORDER_CHECK: _startup_preceded_editing(calls, startup),
+    }
+    # The rule table decides what is scored, so nothing is scored that the author was not told.
+    checks = {name: observed[name] if name in applies else None for name in rules.CHECKS}
 
     applicable = [v for v in checks.values() if v is not None]
     conformant = all(applicable) if applicable else True

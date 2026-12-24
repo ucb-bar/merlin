@@ -136,3 +136,40 @@ def completed_all_request(calls, *, tokenize):
                     ambiguous.add(request_id)
                 pending[request_id] = call
     return False
+
+
+def _record(path):
+    if path.is_symlink() or not path.is_file():
+        return {}
+    return _response(path.read_text(encoding="utf-8", errors="replace"))
+
+
+def answered_all_request(calls, channels):
+    """A full request the author made, joined to the broker's own complete answer.
+
+    Authors submit from loops, pipelines and background jobs, and often save the report instead of
+    printing it, so the transcript may show only the request id. The id contains a random part, so
+    seeing it shows that the author handled that request; the broker's answer shows what it covered. An
+    id without an answer, or an answer the author never handled, proves nothing. The author's own client
+    reads the same answer files, so they are as trustworthy as a report it prints.
+    """
+    records = {}
+    for channel in channels:
+        for path in sorted(Path(channel).glob("resp_*.json")):
+            records.setdefault(path.stem.removeprefix("resp_"), path)
+    if not records:
+        return False
+    seen = [text for call in calls if call.result_present for text in (json.dumps(call.input), call.result_text)]
+    for request_id, path in records.items():
+        if not any(request_id in text for text in seen):
+            continue
+        request, answer = _record(path.with_name(f"req_{request_id}.json")), _record(path)
+        if (
+            request.get("request_id") == request_id
+            and request.get("capsules") == "all"
+            and request.get("suite") in {None, "core"}  # Clients name only the optional suites.
+            and answer.get("scope") == "all"
+            and _completed(answer, request_id)
+        ):
+            return True
+    return False
