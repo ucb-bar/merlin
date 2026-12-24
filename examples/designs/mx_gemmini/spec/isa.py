@@ -6,7 +6,7 @@ from merlin.contracts.isa.encoding import validate_modes
 
 from . import isa_operations as state
 from .config import MxGemminiConfig
-from .isa_encoding import MxGemminiEncoding, SourceRegisters
+from .isa_encoding import SCALE_ADDRESS_BITS, SCALE_PITCH_BITS, SCALE_WORD_BYTES, MxGemminiEncoding, SourceRegisters
 
 # Whether a compiler for this design may emit the hardware loops.
 HARDWARE_LOOP = {
@@ -124,8 +124,8 @@ class MxGemminiISA(InstructionCatalog):
         self.vector_commands(encoding.vector)
         self.compiler_policy(HARDWARE_LOOP, *(i.name for i in self.instructions if i.name.startswith("LOOP_")))
 
-    def register_pair(self, mnemonic, funct, rs1, rs2, effect, *, requirement=None):
-        self.command(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2),
+    def register_pair(self, mnemonic, funct, rs1, rs2, effect, *, requirement=None, **bound):
+        self.command(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2, **bound),
                      requirement=requirement)
 
     def config_and_tiles(self, config, tiles):
@@ -232,9 +232,11 @@ class MxGemminiISA(InstructionCatalog):
     def mixed_precision_loop(self, encoding, scales):
         command, pair = self.command, self.register_pair
         pair("LOOP_WS_CONFIG_SCALES", 31, "a", "b", "Bind scale planes to the loop.",
-             requirement="Addresses are multiples of 8 bytes. 0 means the loop does not manage scales.")
+             requirement="Addresses are multiples of 8 bytes. 0 means the loop does not manage scales.",
+             step=SCALE_WORD_BYTES, maximum=(1 << SCALE_ADDRESS_BITS) - SCALE_WORD_BYTES)
         pair("LOOP_WS_CONFIG_SCALE_STRIDES", 32, "a_stride", "b_stride", "Bind scale byte pitches.",
-             requirement="Pitches are multiples of 8 bytes.")
+             requirement="Pitches are multiples of 8 bytes.",
+             step=SCALE_WORD_BYTES, maximum=(1 << SCALE_PITCH_BITS) - SCALE_WORD_BYTES)
         pair("LOOP_WS_CONFIG_LUTS", 35, "a", "b", "Bind activation and weight codebooks.",
              requirement="Needs loop-managed scales bound by LOOP_WS_CONFIG_SCALES.")
         command("LOOP_WS_CONFIG_KMIX", "Select alternate B and direct FP6 subformat.", funct=36,

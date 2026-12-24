@@ -9,8 +9,9 @@ from merlin.contracts.isa import encode_payload
 from merlin.contracts.isa.operations import Use, refusal
 from merlin.contracts.model import canonical
 
-from .config import SCALE_BLOCK, SCALE_MEMORY_BANKS, SCALE_MEMORY_BYTES, MxGemminiConfig, constants
-from .isa_encoding import FULL_PRECISION, VECTOR_ROW_LENGTH_BITS, VPU_OPS
+from .config import (SCALE_BLOCK, SCALE_MEMORY_BANKS, SCALE_MEMORY_BYTES, VECTOR_GROUP_ROWS, MxGemminiConfig,
+                     constants)
+from .isa_encoding import FULL_PRECISION, VPU_OPS
 from .isa_operations import operations
 from .nums import BF16, PROJECTIONS, SCALAR_VPU_ARITHMETIC, ProjectionFormat
 
@@ -87,7 +88,7 @@ class DecoderSchedule:
             if (layer.hidden % columns == 0
                     and columns * input_bytes <= mesh.bank_bytes
                     and columns * output_bytes + 16 * mesh.dim <= mesh.bank_bytes
-                    and columns // lanes <= (1 << VECTOR_ROW_LENGTH_BITS)):
+                    and columns // lanes <= VECTOR_GROUP_ROWS):
                 break
         else:
             raise ValueError("no RMS reduction chunk fits the banks and VPU row counter")

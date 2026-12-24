@@ -15,6 +15,8 @@ LOOP_BUFFERS = 2
 # Counters of the RTL: rows of scales one loop loads per operand (LoopMatmul.scala), and scales of one SPAD_REQUANT
 # (SpadRequant.scala).
 LOOP_SCALE_ROWS, REQUANTIZE_SCALES = 255, 2048
+# The most scratchpad rows in one group of a VPU_EXEC.
+VECTOR_GROUP_ROWS = 1024
 
 
 @dataclass(frozen=True)
@@ -110,7 +112,7 @@ def constants(cfg):
         "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,
         "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "SCRATCHPAD_BANKS": cfg.scratchpad_banks,
         "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "SCRATCHPAD_BANK_BYTES": cfg.bank_bytes,
-        "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes,
+        "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes, "VECTOR_GROUP_ROWS": VECTOR_GROUP_ROWS,
         "SCRATCHPAD_ADDRESS_BITS": cfg.scratchpad_address_bits, "CODEBOOK_TABLES": cfg.codebook_tables,
         "MIXED_PRODUCTS": cfg.mixed_products, "SIGNIFICAND_FRAGMENT_BITS": cfg.significand_fragment_bits,
         "ACCUMULATOR_BYTES": cfg.accumulator_bytes, "ACCUMULATOR_ROWS": cfg.accumulator_rows,

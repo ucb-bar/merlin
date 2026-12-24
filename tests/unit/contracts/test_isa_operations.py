@@ -87,6 +87,9 @@ def test_a_field_that_counts_in_steps_refuses_a_size_between_them():
     # Four tiles share a group of accumulator rows, and a narrow result leaves most of each group empty.
     ("mxfp8", {"m": 256, "n": 64}, None), ("mxfp8", {"m": 288, "n": 32}, "288 of LOOP_ACCUMULATOR_ROWS, which is 256"),
     ("mxfp4", {"m": 512, "n": 32}, None), ("mxfp4", {"m": 544, "n": 32}, "272 of LOOP_ACCUMULATOR_ROWS, which is 256"),
+    # One set of weight codebooks serves the whole loop, or each block of 32 along k has its own.
+    ("mxfp6_lut", {"n": 256, "k": 128}, None),
+    ("mxfp6_lut", {"n": 256, "k": 128, "LOOP_WS.lut_per_k_block": 1}, "64 of CODEBOOKS_PER_HALF, which is 32"),
 ))
 def test_a_use_that_takes_more_than_config_py_gives_is_refused(name, change, message):
     reason = refusal(MX, loop(name, **change))
@@ -100,6 +103,27 @@ def test_the_largest_size_is_the_last_one_that_is_accepted(name, index):
     legal = [size for size in range(1, 700) if not refusal(MX, replace(use, arguments={**use.arguments, index: size}))]
     for most in (32, 48, 100, 699):
         assert largest(MX, use, index, most) == max((size for size in legal if size <= most), default=None)
+
+
+def test_a_store_counts_result_rows_and_pairs_of_columns():
+    """The commands of fp8.c in gemmini-rocc-tests and of the store unit of the hardware loop, for 32 x 32 results."""
+    tile = {"x": 0, "y": 4096, "row": 32}
+    to_host, = commands(MX, Use("store_result", {"x": "bf16", "y": "bf16"}, {**tile, "y.pitch": 64}))
+    assert (to_host.fields["source_rows"], to_host.fields["source_columns"]) == (32, 16)
+    # 32 results fill four scratchpad rows. The command gives the step from one pair of result rows to the next.
+    local = Use("move_result", {"x": "bf16", "y": "bf16"}, {**tile, "y.pitch": 4})
+    assert commands(MX, local)[0].fields["stride"] == (1 << 31) + 8
+    last = MX.configuration["constants"]["SCRATCHPAD_ROWS"] - 32 * 4
+    assert refusal(MX, replace(local, arguments={**local.arguments, "y": last})) is None
+    assert "SCRATCHPAD_ROWS" in str(refusal(MX, replace(local, arguments={**local.arguments, "y": last + 1})))
+
+
+def test_the_longest_vector_group_is_encoded_as_zero():
+    def reduction(elements):
+        return Use("vpu_rsum", {"x": "bf16", "y": "bf16"}, {"x": 0, "y": 2048, "group": 1, "element": elements})
+
+    assert commands(MX, reduction(8192))[0].fields["row_length"] == 0
+    assert largest(MX, reduction(8), "element", 1 << 16) == 8192
 
 
 def test_a_size_that_no_register_holds_is_refused():
