@@ -117,10 +117,6 @@ def validate_scales(design):
     for name, rule in design.numerics.get("scale_rules", {}).items():
         if set(rule) != {"mode", SCALE_MODES.get(rule.get("mode")), "smallest_peak"}:
             raise ValueError(f"scale rule {name} needs a mode, its parameter and the smallest peak")
-    for name, rule in design.numerics.get("products", {}).items():
-        if set(rule) != {"fraction_bits", "rounding", "flush_below", "limit", "sums", "overflow"} or not rule["sums"] or (
-                rule["rounding"], rule["overflow"]) != ("toward_zero", "infinity"):
-            raise ValueError(f"product {name}: unknown arithmetic")
     choice = design.application.get("formats") or {}
     scales, offered = choice.get("scales", {}), multiplied_formats(design)
     if not isinstance(scales, dict):

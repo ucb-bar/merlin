@@ -64,18 +64,14 @@ FORMAT_CODES = {"mxfp8": MX_FP8, "mxfp6": MX_FP6, "mxfp6_lut": MX_FP6, "mxfp4": 
 
 PACKING = {fmt.name: fmt.elements_per_byte for fmt in PROJECTIONS}
 
-# What a conversion from BF16 does beyond one rounding to the nearest element, ties to even.
-CONVERSION = {
-    "mxfp4": {"note": "Elements are rounded to E3M1 first and then to E2M1. Negative zero becomes zero."},
-    "mxfp6_lut": {"note": "Elements are rounded to E3M2 first. Of equally near codebook entries the first is taken."},
-}
 
-
-def mesh_formats(pairs, results, sizes, *, limits, registers=lambda packing: {}, loads_codebooks=False):
+def mesh_formats(pairs, results, sizes, *, limits, registers=lambda packing: {}, layout=lambda packing: {},
+                 loads_codebooks=False):
     """The format rows of a matmul: every operand pair of the mesh with every result it can be stored as.
 
     ``sizes`` gives the fields that hold m and n, and ``registers`` the CSR values that follow from the arguments, for
-    the number of elements in one byte. ``limits`` gives the room a product takes, for that number and the result.
+    the number of elements in one byte. ``limits`` gives the room a product takes, for that number and the result, and
+    ``layout`` the order of the operands in memory.
     ``loads_codebooks`` is for a loop that brings its own operand codebooks.
     """
     rows = []
@@ -88,7 +84,8 @@ def mesh_formats(pairs, results, sizes, *, limits, registers=lambda packing: {},
             packing = PACKING.get(a, 1)
             values = {"execute.a_format": FORMAT_CODES[a], "execute.b_format": FORMAT_CODES[b],
                       "execute.out_format": FORMAT_CODES[c], "execute.lut": int(bool(indexed)), **registers(packing)}
-            row = {"a": a, "b": b, "c": c, "csrs": values, "fields": sizes(packing), "limits": limits(packing, c)}
+            row = {"a": a, "b": b, "c": c, "csrs": values, "fields": sizes(packing), "limits": limits(packing, c),
+                   "layout": layout(packing)}
             if indexed:
                 values["scale_memory.lut_log2_rows"] = FP6_LUT.codebook_log2_rows
             if loads_codebooks and indexed:
@@ -101,7 +98,7 @@ def mesh_formats(pairs, results, sizes, *, limits, registers=lambda packing: {},
                 needed = range(3) if c in ("mxfp8", "mxfp6_lut") else (WEIGHTS, ACTIVATIONS)
                 values |= {f"codebooks[{bank}].enabled": int(bank in indexed) for bank in needed}
             row["csr_reads"] = [name for name in values if name.startswith(("scale_memory", "codebooks"))]
-            rows.append(row | CONVERSION.get(c, {}))
+            rows.append(row)
     return rows
 
 # endregion
@@ -168,6 +165,12 @@ def matmuls(dim, pairs):
         return {"LOOP_SCRATCHPAD_ROWS": [f"{rows} // (1 + (LOOP_WS.a_half == 1 and LOOP_WS.b_half == 2))"],
                 **loop_room(packing), "LOOP_SCALE_ROWS": [f"k / {SCALE_BLOCK}"]}
 
+    def host_layout(packing):
+        """Four-bit elements put two rows of a, or two columns of b, in one byte. Scales have one row for each block."""
+        packed = {} if packing == 1 else {"a": [f"m / {packing}", "k", f"m % {packing}"],
+                                          "b": ["k", f"n / {packing}", f"n % {packing}"]}
+        return {**packed, "a.scales": ["k", "m"], "b.scales": ["k", "n"]}
+
     def local_room(packing, result):
         stored = {"bf16": 2}.get(result, f"1 / {PACKING.get(result, 1)}")
         return {"SCRATCHPAD_ROWS": [f"a + ({tile_rows(packing)}) * k / {dim}", f"b + n / {packing} * k / {dim}",
@@ -228,7 +231,7 @@ def matmuls(dim, pairs):
             "csr_reads": ["execute", "load[0]", "load[1]", "store.pool_size", "store.byte_stride"],
             "csrs": {**EXECUTE_LOOP, **streams, "store.pool_size": 0},
             "csr_writes": {f"scale_memory.{name}": None for name in SCALE_WINDOWS},
-            "formats": mesh_formats(pairs, ["bf16"], loop_sizes, loads_codebooks=True, limits=host_room,
+            "formats": mesh_formats(pairs, ["bf16"], loop_sizes, loads_codebooks=True, limits=host_room, layout=host_layout,
                                     registers=lambda packing: {
                                         "store.byte_stride": "c.pitch" if packing == 1 else f"{packing} * c.pitch"}),
             "note": "The loop moves the operands, their scales and codebooks, and the result by itself. A result "
@@ -299,10 +302,11 @@ def vpu_operation(op, lanes, *, broadcast=False):
         fields["VPU_EXEC.immediate"] = "sum"
     operands |= results
     rows = {name: fields["VPU_EXEC.rows"] if index == group else "group" for name, index in operands.items() if index}
+    layout = {name: group if index == group else ["group", lanes] for name, index in operands.items() if index}
     return {
         **({"kind": steps[0]} if len(steps) == 1 else {"steps": steps}), "unit": "vpu", "instructions": ["VPU_EXEC"],
         "operands": operands, "results": list(results), "tolerance": "vector",
-        "storage": {name: ["scratchpad"] for name in rows}, "fields": fields,
+        "storage": {name: ["scratchpad"] for name in rows}, "layout": layout, "fields": fields,
         "limits": {"SCRATCHPAD_ROWS": [f"{name} + {count}" for name, count in rows.items()]},
         "formats": [dict.fromkeys(operands, "bf16")],
     }
@@ -325,11 +329,13 @@ def moves(dim):
     transfer = {"MESH_DIM": ["row"], "DMA_MAX_BYTES": ["column"]}
     blocks = f"((column + {dim - 1}) // {dim} - 1)"  # blocks of columns, as wide as the mesh, after the first one
     # An accumulator row holds the results of two rows.
+    order = [f"column / {dim}", "row % {}", f"column % {dim}"]
     exits = {"MESH_DIM": ["row"], "BF16_RESULTS_PER_ROW": ["2 * column"], "ACCUMULATOR_ROWS": ["x + (row + 1) // 2"]}
     plain = {"csr_reads": ["store.pool_size", "store.byte_stride"],
              "csrs": {"store.pool_size": 0, "store.byte_stride": "y.pitch"}}
     block = {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."}
     loads = {name: copy("load", mnemonic, "host", "scratchpad", [("bytes", "bytes")], arguments=block,
+                        layout={"y": [entry.format("block_stride") for entry in order]},
                         fields={f"{mnemonic}.host_address": "x",
                                 **local(f"{mnemonic}.destination", "y", "row", "column")},
                         csr_reads=[f"load[{stream}]"],
@@ -359,11 +365,12 @@ def moves(dim):
                      axes={"y": {"block": "column", "group": "row"}})
     quantized |= {"kind": "quantize", "scale_rule": "requantizer"}
     for row in quantized["formats"]:
-        row |= stored[row["y"]] | CONVERSION.get(row["y"], {})
+        row |= stored[row["y"]]
     return {
         **loads,
         "move_out": copy("store", "MVOUT", "scratchpad", "host", [("bytes", "bytes")],
                          fields={"MVOUT.host_address": "y", **store("MVOUT")}, **plain,
+                         layout={"x": [entry.format(dim) for entry in order]},
                          limits={**transfer, "SCRATCHPAD_ROWS": [f"x + {blocks} * {dim} + row"]}),
         "store_result": copy("store", "MVOUT", "accumulator", "host", [("bf16", "bf16")],
                              **{**result, "csrs": {**result["csrs"], "execute.out_format": FULL_PRECISION}}),
@@ -401,7 +408,9 @@ def requantize(dim, *, resident):
             result |= {"csr_reads": ["execute.a_format", "execute.alt_format"],
                        "csrs": {"execute.a_format": FORMAT_CODES[name], "execute.alt_format": 0}}
         rows = f"y + (m + -m % {packed(name) * dim} * SPAD_REQUANT.tiled) * n / {packed(name) * dim}"
-        return result | {"limits": {"SCRATCHPAD_ROWS": [f"x + m * n / {dim // 2}", rows]}} | CONVERSION.get(name, {})
+        order = ["m", "n"] if packed(name) == 1 else [f"m / {packed(name)}", "n", f"m % {packed(name)}"]
+        return result | {"limits": {"SCRATCHPAD_ROWS": [f"x + m * n / {dim // 2}", rows]},
+                         "layout": {"x": ["m", "n"], "y": order, "y.scales": ["n", "m"]}}
 
     def packed(name):
         return PACKING[name]

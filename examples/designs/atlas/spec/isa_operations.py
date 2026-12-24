@@ -47,9 +47,9 @@ def matmuls():
 
         rows |= {
             f"{name}_matmul": operation(name, [f"VMATMUL_{engine}"], product, ["c"], formats, inputs, kind="matmul",
-                                        storage=where),
+                                        product=name, storage=where),
             f"{name}_matmul_accumulate": operation(name, [f"VMATMUL_ACC_{engine}"], product, ["c"], formats, inputs,
-                                                   kind="matmul", init="c", storage=where),
+                                                   kind="matmul", init="c", product=name, storage=where),
             f"{name}_load_weights": move("VMATPUSH_W", ["mreg"], ["mxu_weight_slot"], "fp8", "fp8",
                                          {"source": "x", "weight_slot": "y"}),
             f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push),
@@ -129,9 +129,9 @@ def moves(bank_lines):
             "registers": {"x_register": "x", "y_register": "y", "size_register": "byte"}}
 
     return {
-        "load": copy("vector_memory", "VLOAD", "vector", "mreg", {"rs1": "x_register", "destination": "y"},
+        "load": copy("vector_memory", "VLOAD", "vmem", "mreg", {"rs1": "x_register", "destination": "y"},
                      **lines("VLOAD", "x")),
-        "store": copy("vector_memory", "VSTORE", "mreg", "vector", {"source": "x", "rs1": "y_register"},
+        "store": copy("vector_memory", "VSTORE", "mreg", "vmem", {"source": "x", "rs1": "y_register"},
                       **lines("VSTORE", "y")),
         "transfer_in": copy("dma", "DMA_LOAD_ANY", "host", "vmem", {
             "size_register": "size_register", "host_address_register": "x_register",

@@ -214,7 +214,13 @@ def products(dim):
     zero, and one at or above ``limit`` becomes ``limit``. ``sums`` has the type of the partial sum after each product of
     one tile, as (exponent bits, fraction bits). With four exponent bits a sum ends at 248 to 254."""
     return {"mesh": {"fraction_bits": PRODUCT_FORMAT.fraction_bits, "rounding": "toward_zero", "flush_below": 2.0**-16,
-                     "limit": 448.0, "sums": [list(lane) for lane in lane_precision(dim)], "overflow": "infinity"}}
+                     "limit": 448.0, "sums": [list(lane) for lane in lane_precision(dim)], "overflow": "infinity",
+                     "total": "bf16"}}
+
+
+# What a conversion from BF16 does besides one rounding to the nearest element: an FP4 element is rounded to E3M1 first and
+# has no negative zero, and one with a codebook is rounded to E3M2 before the nearest entry is searched.
+CONVERSIONS = {"mxfp4": {"rounded_first_to": [3, 1], "negative_zero": False}, "mxfp6_lut": {"rounded_first_to": [3, 2]}}
 
 
 def numerical_spec():
@@ -271,6 +277,7 @@ def numerics(dim):
         "schema": "merlin.design.nums", "target": "mx_gemmini",
         "formats": FORMATS, "functions": {}, "reductions": REDUCTIONS,
         "tolerances": {"vector": VECTOR_TOLERANCE}, "products": products(dim), "scale_rules": SCALE_RULES,
+        "conversions": CONVERSIONS,
         "policy": numerical_spec(),
         "unresolved": ["Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
                        "The FP4 expert-weight policy pairs FP4 weights with FP8 activations. No processing element "

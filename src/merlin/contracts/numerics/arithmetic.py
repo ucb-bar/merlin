@@ -121,6 +121,25 @@ def validate_scalar(record: dict) -> None:
     check(record["expression"])
 
 
+def validate_product(name: str, record: dict) -> None:
+    """How the hardware adds up products, an entry of ``products`` in nums.py.
+
+    ``sums`` has the type of the partial sum after each product: [exponent bits, fraction bits], or the width of an integer.
+    The list repeats, and each pass over it is a window whose sum is then added to the ``total``, a format of the design.
+    ``overflow`` says what happens to a partial sum that leaves its type. ``operands`` lists the element codes the multiplier
+    takes, as ranges. All finite ones are taken without it. A product is exact, unless it is cut to ``fraction_bits``,
+    set to zero ``flush_below`` a number, and held at a ``limit``. ``model`` names a reference in Merlin that evaluates
+    what these fields cannot say.
+    """
+    rounding = {"fraction_bits", "rounding", "flush_below", "limit"}
+    if not {"sums", "overflow", "total"} <= set(record) <= {"sums", "overflow", "total", "operands", "model"} | rounding:
+        raise ValueError(f"product {name}: unknown fields")
+    if rounding & set(record) and (not rounding <= set(record) or record["rounding"] != "toward_zero"):
+        raise ValueError(f"product {name}: a rounded product needs {', '.join(sorted(rounding))}, with rounding toward_zero")
+    if not record["sums"] or record["overflow"] not in ("infinity", "saturate", "wrap"):
+        raise ValueError(f"product {name}: unknown arithmetic")
+
+
 def _word(bits, is_signed):
     if type(bits) is not int or not 1 <= bits <= 32 or type(is_signed) is not bool:
         raise ValueError("scalar ports require a 1 to 32-bit width and explicit signedness")

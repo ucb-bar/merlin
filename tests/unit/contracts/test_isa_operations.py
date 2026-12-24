@@ -266,6 +266,7 @@ LOOP = ("operations", "loop_matmul")
     (_edit((*LOOP, "fields", "LOOP_WS.activation"), 1), "cannot be fixed"),
     (_edit((*LOOP, "fields", "LOOP_WS.accumulate"), "depth"), "not a field, operand or constant"),
     (_edit((*LOOP, "storage", "a"), ["dram"]), "unknown storage"),
+    (_edit((*LOOP, "layout"), {"a": ["m"]}), "must place each of its indices"),
     (_edit(("csrs", "status"), {"meaning": "Nothing writes it.", "fields": {"busy": 1}}), "no instruction writes"),
     (_edit(("csrs", "load", "reset"), {"shrunk": 2}), "invalid reset"),
 ))

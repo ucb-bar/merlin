@@ -12,6 +12,10 @@ FORMATS = {"fp8": DataFormat("fp8", E4M3).record("fp8.e4m3.raw"), "bf16": DataFo
 MXU0_RAW_OPERAND_EXPONENT_RANGE = (1, 14)
 MXU0_FLUSH_SUBNORMAL_OPERANDS = True
 MXU0_PRESERVE_SIGNED_ZERO = True
+# The same as ranges of E4M3 codes, for each sign. MXU1 also takes exponent 15, but no negative zero.
+MXU0_OPERANDS = [[sign + low, sign + high] for sign in (0, 128) for low, high in (
+    (0, 0), (MXU0_RAW_OPERAND_EXPONENT_RANGE[0] << 3, (MXU0_RAW_OPERAND_EXPONENT_RANGE[1] << 3) + 7))]
+MXU1_OPERANDS = [[0, 0], [8, 126], [136, 254]]
 
 # VFP8PACK packs a BF16 value exactly when its exponent minus the scale lies in [-6, 7]
 # and the four fraction bits E4M3 cannot hold are zero.
@@ -58,7 +62,7 @@ class AtlasMath:
         return {
             "model": {"engine": "anchored_integer_dot", "version": 47},
             "operand_dtype": "fp8_e4m3", "accumulator_dtype": "bf16", "readout_dtype": "bf16",
-            "encoding": {"admitted_codes": [[0, 0], [8, 126], [136, 254]], "finite_max": 448,
+            "encoding": {"admitted_codes": MXU1_OPERANDS, "finite_max": 448,
                          "rounding": "rne", "underflow": "flush_after_rounding", "zero": "positive"},
             "scale": {"kind": "power_of_two", "exponent": [-127, 127], "sum": [-133, 127],
                       "constant_over": "reduction", "restore": "after_last_readout",
@@ -123,6 +127,12 @@ def numerics(tile):
                 unsupported="FP8/BF16 matrix arithmetic is not implemented by the public integer reference."),
             "anchored_dot": _reduction(
                 policy=math.mxu1, unsupported="Uses the anchored instruction oracle supplied by the backend."),
+        },
+        # MXU0 rounds the running sum to BF16 after every product, MXU1 aligns all products of a tile first.
+        "products": {
+            "mxu0": {"sums": [[8, 7]], "overflow": "saturate", "total": "bf16", "operands": MXU0_OPERANDS},
+            "mxu1": {"sums": [[8, 7]], "overflow": "saturate", "total": "bf16", "operands": MXU1_OPERANDS,
+                     "model": "anchored_integer_dot"},
         },
         "policy": math.policy, "elementwise": ELEMENTWISE, "tolerances": {"vector": VECTOR_TOLERANCE},
         "unresolved": ["Other vector numerics and application quality limits are not migrated."],

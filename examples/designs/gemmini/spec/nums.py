@@ -99,6 +99,7 @@ def numerics():
         "functions": {"mac": math.MAC, "add": math.ADD, "readout": math.READOUT},
         "reductions": {"raw_i8": {"operand": "int8", "partial_sum": "int20", "accumulator": "int32", "result": "int32",
                                  "mac": "mac", "add": "add", "readout": "readout", "unsupported": None}},
+        "products": {"mesh": {"sums": [PARTIAL_SUM_BITS], "overflow": "wrap", "total": "int32"}},
         "policy": {
             "model": {"engine": "integer_reference"}, "operand_dtype": "int8",
             "accumulator_dtype": "i32", "readout_dtype": "i32", "subnormal_operand_flush": False,

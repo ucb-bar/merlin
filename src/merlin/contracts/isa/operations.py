@@ -34,6 +34,12 @@ only make sense together, such as the commands that carry a loop's arguments and
   combination without a row does not exist in the hardware.
 * ``storage`` lists the places an operand can be in: an address space, a register file, or a CSR for a scalar.
 * ``axes`` says which index of an operand each axis of its block-scaled formats runs along.
+* ``layout`` gives the order of an operand's elements in memory, outermost first, as in ``{"a": ["m / 2", "k", "m % 2"]}``:
+  two rows of ``a`` share a byte. ``"k % 16"`` always takes 16 places, so the next row starts at a multiple of 16. A
+  number repeats every element that many times. ``a.scales`` and ``a.codebook`` have layouts of their own. In host memory
+  the first entry counts the rows, which are ``a.pitch`` bytes apart. An operand there without a layout has the order of
+  its indices. An element takes the next power of two of bits, so one of six bits has a byte of its own. Only the entries
+  of a codebook follow each other without a gap.
 
 What it computes is a ``kind``, or ``steps``: several kinds that one instruction does in a row. The first step takes the
 first operands. Each later one takes the result so far, then the next operand that no step has used. Of two results,
@@ -48,7 +54,7 @@ from ``scale_rules``, is how an operation computes the scales of a block-scaled 
 scales as an argument, and software computes them.
 
 ``optional`` lists instructions that carry arguments an operation can do without. A format row may add its own
-``instructions``, ``csr_reads`` and ``limits``. ``csr_writes`` gives registers the operation itself changes, with
+``instructions``, ``csr_reads``, ``limits`` and ``layout``. ``csr_writes`` gives registers the operation itself changes, with
 ``None`` for a value the program does not know.
 """
 
@@ -65,8 +71,8 @@ from .computations import COMPUTATIONS
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
 _OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "product", "scale_rule", "axes", "storage", "sizes",
-             "arguments", "registers", "optional", "fields", "limits", "csr_reads", "csrs", "csr_writes", "note"}
-_ROW = {"csrs", "csr_reads", "csr_writes", "fields", "instructions", "limits", "note"}
+             "arguments", "registers", "optional", "fields", "limits", "csr_reads", "csrs", "csr_writes", "layout", "note"}
+_ROW = {"csrs", "csr_reads", "csr_writes", "fields", "instructions", "layout", "limits", "note"}
 # What an argument can say about an operand besides its address.
 _PARTS = ("pitch", "scales", "scales.pitch", "codebook")
 
@@ -114,6 +120,22 @@ def fields(operation, row):
 def csr_values(operation, row):
     """The registers an operation determines: {register: integer or expression}."""
     return {**operation.get("csrs", {}), **row.get("csrs", {})}
+
+
+def layouts(operation, row):
+    """The layouts that are given: {"a": [("m", "/", 2), ("k", "", ""), 8]}, with a number or a name after / and %."""
+    given = {**operation.get("layout", {}), **row.get("layout", {})}
+    return {name: [_place(entry) for entry in entries] for name, entries in given.items()}
+
+
+def _place(entry):
+    if type(entry) is int and entry > 0:
+        return entry
+    found = re.fullmatch(r"([A-Za-z_]\w*)(?: ([/%]) (\w+))?", entry) if isinstance(entry, str) else None
+    if found is None:
+        raise ValueError(f"{entry!r} is no part of a layout")
+    name, sign, size = found.groups(default="")
+    return name, sign, int(size) if size.isdecimal() else size
 
 
 def limits(operation, row):
@@ -260,6 +282,11 @@ def validate_operations(design):
                 if key.partition(".")[0] not in carriers or record is None or not isinstance(value, str) and (
                         type(value) is not int or not _fits(record, value)):
                     refuse(f"{key} cannot be fixed to {value}")
+            for key, entries in layouts(operation, row).items():
+                operand, _, part = key.partition(".")
+                used = {entry[0] for entry in entries if not isinstance(entry, int)}
+                if part not in ("", "scales", "codebook") or used != set(operands.get(operand, ())):
+                    refuse(f"the layout of {key} must place each of its indices")
             try:
                 arguments(operation, row)
                 amounts = [(limit, _amount(operation, row, amount)) for limit, amount in limits(operation, row)]

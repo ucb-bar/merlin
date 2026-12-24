@@ -45,7 +45,7 @@ CONFIG_STORE = (_write("store", STORE), _write("store", (SCALE,), unless={SCALE:
 # region 2. Operations
 
 TILE = ["row", "column"]
-MATMUL = {"kind": "matmul", "unit": "mesh", "init": "c", "results": ["c"],
+MATMUL = {"kind": "matmul", "unit": "mesh", "init": "c", "results": ["c"], "product": "mesh",
           "operands": {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]}}
 WEIGHT_STATIONARY = {"execute.dataflow": 1, "execute.transpose_a": 0, "execute.transpose_b": 0}
 NO_OPERAND = {"row": 0x3FFF, "garbage": 1, "norm_command": 7, "read_full": 1, "accumulate": 1, "is_accumulator": 1}
@@ -59,9 +59,20 @@ def local(prefix, row, rows, columns, **flags):
     return {f"{prefix}_{key}": value for key, value in values.items() if value is not None}
 
 
+def tile_layout(dim, **operands):
+    """A tile has one local row for each index in front."""
+    return {name: [first, f"{second} % {dim}"] for name, (first, second) in operands.items()}
+
+
+def block_layout(dim, stride):
+    """Blocks of columns as wide as the mesh, one below the other."""
+    return [f"column / {dim}", f"row % {stride}", f"column % {dim}"]
+
+
 def tile_matmuls(dim):
     """One mesh tile. PRELOAD names the weights and the result, the compute command the activations."""
     tile = {**MATMUL, "csr_reads": MESH_READS, "csrs": WEIGHT_STATIONARY,
+            "layout": tile_layout(dim, a="mk", b="kn", c="mn"),
             "formats": [{"a": "int8", "b": "int8", "c": "int32"}]}
 
     def room(**rows):
@@ -80,6 +91,7 @@ def tile_matmuls(dim):
     def transposed(name, index):
         """One operand is stored transposed. The commands still give its shape as the product sees it."""
         return {**plain, "operands": {**plain["operands"], name: index},
+                "layout": {**plain["layout"], **tile_layout(dim, **{name: index})},
                 "limits": room(**{"a": "m", "b": "k", name: index[0]}),
                 "csrs": {**plain["csrs"], f"execute.transpose_{name}": 1}}
 
@@ -110,7 +122,8 @@ def loads(mnemonic, stream, suffix, dim):
     """What one load command does. Its stream decides the scale and the element width."""
     scale, shrink = f"load[{stream}].scale_bits", f"load[{stream}].shrink"
     base = {"unit": "load", "instructions": [mnemonic], "results": ["y"], "csr_reads": [f"load[{stream}]"],
-            "arguments": {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."}}
+            "arguments": {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."},
+            "layout": {"y": block_layout(dim, "block_stride")}}
     # Every use passes its own pitches.
     pitch = {f"load[{stream}].host_stride_bytes": "x.pitch", f"load[{stream}].block_stride": "block_stride",
              f"load[{stream}].pixel_repeats": 1}
@@ -128,7 +141,7 @@ def loads(mnemonic, stream, suffix, dim):
             "storage": {"x": ["host"], "y": ["scratchpad"]}, "csrs": {**pitch, **identity, shrink: 0},
             "limits": scratchpad, "formats": [{"x": "bytes", "y": "bytes", **row_bytes(1)}]},
         f"move_in_scaled{suffix}": {
-            "kind": "mul", **base, "operands": {"a": TILE, "b": [], "y": TILE}, "fields": fields("a"),
+            "steps": ["mul", "quantize"], **base, "operands": {"a": TILE, "b": [], "y": TILE}, "fields": fields("a"),
             "storage": {"a": ["host"], "b": [scale], "y": ["scratchpad"]}, "csrs": {**scaled, scale: "b", shrink: 0},
             "limits": scratchpad, "formats": [{"a": "int8", "b": "fp32", "y": "int8", **row_bytes(1)}]},
         f"load_accumulator{suffix}": {
@@ -151,7 +164,7 @@ def loads(mnemonic, stream, suffix, dim):
 def stores(dim):
     """MVOUT copies bytes, or narrows the accumulator with the scale and activation of the store register."""
     scale = f"store.{SCALE}"
-    base = {"unit": "store", "instructions": ["MVOUT"], "results": ["y"]}
+    base = {"unit": "store", "instructions": ["MVOUT"], "results": ["y"], "layout": {"x": block_layout(dim, dim)}}
     scratchpad, accumulator = (transfer(memory, "x", dim, dim) for memory in ("SCRATCHPAD_ROWS", "ACCUMULATOR_ROWS"))
 
     def fields(**flags):
@@ -176,12 +189,14 @@ def stores(dim):
                       "formats": [{"x": "int32", "y": "int32", **row_bytes(4)}]},
         "store_scaled": {"steps": ["mul", "quantize"], **base, **tile,
                          "csrs": {**flat["csrs"], "store.activation": 0, scale: "scale"}},
-        "store_scaled_relu": {"steps": ["mul", "quantize", "max"], **base, **tile,
-                              "operands": {**tile["operands"], "zero": []}, "constants": {"zero": 0},
-                              "formats": [{**tile["formats"][0], "zero": "int8"}],
-                              "csrs": {**flat["csrs"], "store.activation": 1, scale: "scale"}},
+        "store_scaled_relu": {"steps": ["max", "mul", "quantize"], **base, **tile,
+                              "operands": {"x": TILE, "zero": [], "scale": [], "y": TILE}, "constants": {"zero": 0},
+                              "formats": [{**tile["formats"][0], "zero": "int32"}],
+                              "csrs": {**flat["csrs"], "store.activation": 1, scale: "scale"},
+                              "note": "The RTL applies relu before the scale and Spike after it, so they differ for a "
+                                      "negative scale."},
         "store_max_pool": {
-            "kind": "pooling_nhwc_max", **base, "storage": {"x": ["scratchpad"], "y": ["host"]},
+            "kind": "pooling_nhwc_max", **base, "layout": {}, "storage": {"x": ["scratchpad"], "y": ["host"]},
             "operands": {"x": ["row * stride + window_row - upper_padding",
                                "column * stride + window_column - left_padding", "channel"],
                          "y": ["row", "column", "channel"]},

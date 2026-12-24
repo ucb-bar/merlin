@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from .numerics.arithmetic import validate_scalar
+from .numerics.arithmetic import validate_product, validate_scalar
 from .isa.policy import validate as validate_forbidden
 from .isa.encoding import validate_modes
 from .isa.stream import stream_rules
@@ -65,7 +65,8 @@ class Design:
             "sw": {"readout_bindings", "storage_resources", "elementwise_mappings"},
             "app": {"formats", "reference_kernels"},
             "isa": {"stream", "configuration_sha256", "csrs", "operations"},
-            "nums": {"readouts", "regression", "elementwise", "tolerances", "products", "scale_rules"},  # without a budget, exact
+            "nums": {"readouts", "regression", "elementwise", "tolerances", "products", "scale_rules",
+                     "conversions"},  # without a budget, exact
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
             fields = set(view) if isinstance(view, dict) else set()
@@ -119,6 +120,14 @@ class Design:
             validate_scalar(equation)
             if name != equation["name"]:
                 raise ValueError("scalar function name differs from its dictionary key")
+        for name, record in self.numerics.get("products", {}).items():
+            validate_product(name, record)
+            if record["total"] not in self.numerics["formats"]:
+                raise ValueError(f"product {name}: unknown format {record['total']}")
+        for name, record in self.numerics.get("conversions", {}).items():
+            if name not in self.numerics["formats"] or not {"rounded_first_to"} <= set(record) <= {
+                    "rounded_first_to", "negative_zero"}:
+                raise ValueError(f"conversion to {name}: unknown format or fields")
         memories = self.software["memories"]
         for name, address in self.software["address_spaces"].items():
             if set(address) != {"unit", "bytes_per_unit"} or not isinstance(address["unit"], str) or not address["unit"]:
