@@ -3,7 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 import importlib.util
-from itertools import product
+from itertools import permutations, product
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -12,8 +12,8 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import Command, CsrFile, encode_command
-from merlin.contracts.isa.operations import (TooLarge, Use, commands, dependencies, largest, lower, operations,
-                                             refusal, select, steps, unbound, unplaced_instructions)
+from merlin.contracts.isa.operations import (TooLarge, Use, commands, dependencies, largest, lower, operation_of,
+                                             operations, refusal, select, steps, unbound, unplaced_instructions)
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 MX = load_design(DESIGNS / "mx_gemmini/spec")
@@ -102,6 +102,11 @@ def test_the_largest_size_is_the_last_one_that_is_accepted(name, index):
         assert largest(MX, use, index, most) == max((size for size in legal if size <= most), default=None)
 
 
+def test_a_size_that_no_register_holds_is_refused():
+    pitch = Use("move_out", {"x": "bytes", "y": "bytes"}, {"row": 16, "column": 16, "y.pitch": 1 << 32})
+    assert isinstance(refusal(MX, pitch), TooLarge)
+
+
 def test_a_smaller_memory_in_config_py_gives_smaller_loops():
     smaller = replace(MX, configuration=deepcopy(MX.configuration))
     smaller.configuration["constants"]["LOOP_SCRATCHPAD_ROWS"] //= 2
@@ -162,6 +167,26 @@ def test_an_operation_depends_on_the_last_writer_of_each_register():
     setters = [command for command in program if CsrFile(MX.isa).writes(command)]
     sequence = [*setters, loop("mxfp8"), setters[0], loop("mxfp8")]
     assert dependencies(MX.isa, sequence) == [[], [], [], [], [0, 1, 2, 3], [], [1, 2, 3, 5]]
+
+
+def test_an_operation_can_also_set_a_register():
+    codebooks = Use("load_codebooks", {"x": "e3m2", "y": "e3m2"}, {"x": 4096, "row": 2, "MX_LOAD_LUT.bank": 0})
+    scales = Use("load_weight_scales", {"x": "e8m0", "y": "e8m0"},
+                 {"x": 8192, "x.pitch": 32, "y": 0, "row": 1, "column": 32})
+    other = replace(codebooks, arguments={**codebooks.arguments, "MX_LOAD_LUT.bank": 1})
+    assert dependencies(MX.isa, [codebooks, other, scales]) == [[], [], [0]]
+    assert operation_of(MX.isa, ["CONFIG", "MX_LOAD_LUT"]) == "load_codebooks"
+
+
+@pytest.mark.parametrize("live", ({}, {0: 1, 2: 1}))
+def test_a_command_that_clears_every_copy_comes_before_one_that_sets_a_copy(live):
+    """MX_LUT_DISABLE clears all three codebook flags, and MX_LOAD_LUT sets one."""
+    wanted = {"codebooks[0].enabled": 1, "codebooks[1].enabled": 0, "codebooks[2].enabled": 0}
+    for order in permutations(wanted):
+        program, after = CsrFile(MX.isa).configure({f"codebooks[{bank}].enabled": bit for bank, bit in live.items()},
+                                                   {register: wanted[register] for register in order})
+        assert [command.instruction for command in program] == ["MX_LUT_DISABLE", "MX_LOAD_LUT"]
+        assert after == wanted
 
 
 def test_a_use_is_refused_when_the_hardware_or_the_state_lacks_it():

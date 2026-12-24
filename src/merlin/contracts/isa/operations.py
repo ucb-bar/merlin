@@ -11,7 +11,7 @@ only make sense together, such as the commands that carry a loop's arguments and
         "storage": {"a": ["host"], "b": ["host"], "c": ["host"]},
         "axes": {"a": {"block": "k"}, "b": {"block": "k"}},
         "limits": {"SCRATCHPAD_ROWS": ["(m + n) * k / 16"]},   what it takes of the sizes in config.py
-        "csr_reads": ["formats", "load_settings[0]"],   the state it depends on
+        "csr_reads": ["formats", "mesh_settings", "load_settings[0]"],   the state it depends on
         "csrs": {"mesh_settings.ws": 1},          the values that state must have
         "formats": [{"a": "mxfp8", "b": "mxfp8", "c": "bf16", "csrs": {"formats.a_format": 0, ...}}, ...]}
 
@@ -43,8 +43,9 @@ contraction starts from. ``tolerance`` names an entry of ``tolerances`` in ``num
 exact one. Without it a result has to be equal.
 
 ``optional`` lists instructions that carry arguments an operation can do without. A format row may add its own
-``instructions``, ``csr_reads`` and ``limits``. ``csr_writes`` gives registers the operation itself changes, with
-``None`` for a value the program does not know.
+``instructions``, ``csr_reads`` and ``limits``. An instruction of an operation can also set a CSR, as one that loads
+codebooks and turns them on does. ``csr_writes`` gives registers that change without such a write, with ``None`` for a
+value the program does not know.
 """
 
 from __future__ import annotations
@@ -183,6 +184,14 @@ def changes(file, operation, row):
             for register in file.registers(name)}
 
 
+def _instruction_writes(file, operation, row, use):
+    """The registers that the instructions of a use set. A field that takes an argument counts as not known."""
+    given = {key: None if isinstance(value, str) else value for key, value in fields(operation, row).items()}
+    chosen = {key: value for key, value in use.arguments.items() if key.partition(".")[0] in _carriers(operation, row)}
+    return dict.fromkeys(register for command in _filled(file.modes, operation, row, {**chosen, **given})
+                         for register in file.writes(command))
+
+
 def unplaced_instructions(isa):
     """Instructions that belong to no operation and write no CSR: control, and gaps in the description."""
     used = {name for operation in operations(isa).values()
@@ -194,11 +203,11 @@ def unplaced_instructions(isa):
 
 def operation_of(isa, instructions):
     """The operation that a sequence of instructions carries out, or None. The sequence may also write CSRs."""
-    modes = {mode["id"]: mode for mode in isa["instructions"]}
-    body = {name for name in instructions if not any(entries for _, _, entries in forms(modes[name]))}
+    modes, given = {mode["id"]: mode for mode in isa["instructions"]}, set(instructions)
+    setters = {name for name in given if any(entries for _, _, entries in forms(modes[name]))}
     for name, operation in operations(isa).items():
-        if set(operation["instructions"]) <= body and any(body <= set(_carriers(operation, row))
-                                                          for row in operation["formats"]):
+        if set(operation["instructions"]) <= given and any(given <= {*_carriers(operation, row), *setters}
+                                                           for row in operation["formats"]):
             return name
     return None
 
@@ -292,6 +301,12 @@ def _fits(record, value):
             and not value % record.get("step", 1))
 
 
+def _bits(isa, register):
+    """The width of one register, such as ``load_settings[1].byte_stride``."""
+    name, _, key = register.partition(".")
+    return isa["csrs"][name.partition("[")[0]]["fields"][key]
+
+
 def _field(isa, name):
     instruction, _, key = name.partition(".")
     mode = next((mode for mode in isa["instructions"] if mode["id"] == instruction), None)
@@ -371,6 +386,19 @@ def required_registers(isa, use):
     return {register: values[register] for register in needed}
 
 
+def _filled(modes, operation, row, given):
+    """The instructions of one use, in order. A field that ``given`` does not name has its smallest value."""
+    wanted = {key.partition(".")[0] for key in given}
+    needed = {*operation["instructions"], *row.get("instructions", ())}
+    order = [name for name in (*operation.get("optional", ()), *row.get("instructions", ()), *operation["instructions"])
+             if name in needed or name in wanted]
+    result = []
+    for name in dict.fromkeys(order):
+        form, layout, _ = forms(modes[name])[0]
+        result.append(Command(name, {f["name"]: given.get(f"{name}.{f['name']}", f.get("minimum", 0)) for f in layout}, form))
+    return result
+
+
 def commands(design, use):
     """The instructions of one use, in order, with all their fields. Refuses a use the hardware has no room for."""
     isa = design.isa
@@ -380,20 +408,13 @@ def commands(design, use):
     chosen = {key: value for key, value in use.arguments.items() if key not in names}
     if unknown := set(chosen) - set(options(isa, use.operation, row)) - set(row.get("fields", {})):
         raise ValueError(f"{use.operation} has no option {sorted(unknown)}")
-    given = {**chosen, **_evaluate(use, operation, row, fields(operation, row))}
-    wanted = {key.partition(".")[0] for key in given}
-    needed = {*operation["instructions"], *row.get("instructions", ())}
-    order = [name for name in (*operation.get("optional", ()), *row.get("instructions", ()), *operation["instructions"])
-             if name in needed or name in wanted]
-    result = []
-    for name in dict.fromkeys(order):
-        form, layout, _ = forms(modes[name])[0]
-        values = {f["name"]: given.get(f"{name}.{f['name']}", f.get("minimum", 0)) for f in layout}
-        for f in layout:
-            if (value := values[f["name"]]) is not None and not _fits(f, value):
+    result = _filled(modes, operation, row, {**chosen, **_evaluate(use, operation, row, fields(operation, row))})
+    for command in result:
+        for f in forms(modes[command.instruction])[0][1]:
+            if (value := command.fields[f["name"]]) is not None and not _fits(f, value):
                 small = value <= f.get("maximum", (1 << f["width"]) - 1)
-                raise (ValueError if small else TooLarge)(f"{use.operation}: {value} does not fit {name}.{f['name']}")
-        result.append(Command(name, values, form))
+                raise (ValueError if small else TooLarge)(
+                    f"{use.operation}: {value} does not fit {command.instruction}.{f['name']}")
     for name, amount, size in taken(design, use):
         if amount is not None and amount > size:
             raise TooLarge(f"{use.operation} takes {amount} of {name}, which is {size}")
@@ -406,8 +427,15 @@ def refusal(design, use):
     A compiler asks this while it chooses sizes. What it does not know yet, such as the addresses, may be left out.
     """
     try:
-        unknown = dict.fromkeys(arguments(operations(design.isa)[use.operation], select(design.isa, use)))
-        commands(design, replace(use, arguments=unknown | use.arguments))
+        operation, row = operations(design.isa)[use.operation], select(design.isa, use)
+        unknown = [name for name in arguments(operation, row) if name not in operation.get("sizes", {})]
+        use = replace(use, arguments=dict.fromkeys(unknown) | use.arguments)
+        commands(design, use)
+        # Loading the design checked the fixed values. The others depend on the arguments.
+        passed = {key: value for key, value in csr_values(operation, row).items() if isinstance(value, str)}
+        for register, value in _evaluate(use, operation, row, passed).items():
+            if value is not None and value >> _bits(design.isa, register):
+                raise TooLarge(f"{use.operation}: {value} does not fit {register}")
     except ValueError as error:
         return error
 
@@ -458,7 +486,8 @@ def lower(design, uses, live=None):
 def dependencies(isa, program):
     """For each position, the earlier positions whose CSR writes it reads.
 
-    ``program`` holds commands and uses in order. A use reads its ``csr_reads``; a command only writes.
+    ``program`` holds commands and uses in order. A use reads its ``csr_reads``, and writes what its instructions set
+    and what ``csr_writes`` lists. A command only writes.
     """
     file, writer, result = CsrFile(isa), {}, []
     for position, item in enumerate(program):
@@ -466,7 +495,7 @@ def dependencies(isa, program):
         if isinstance(item, Use):
             operation, row = operations(isa)[item.operation], select(isa, item)
             needs = {writer[register] for register in reads(file, operation, row) if register in writer}
-            changed = set(changes(file, operation, row))
+            changed = {*changes(file, operation, row), *_instruction_writes(file, operation, row, item)}
         else:
             changed = set(file.writes(item))
         writer.update(dict.fromkeys(changed, position))

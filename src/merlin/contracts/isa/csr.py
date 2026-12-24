@@ -116,22 +116,26 @@ class CsrFile:
         """The commands that make every required register hold its value, and the values known afterwards.
 
         A register that already holds its value costs nothing. A command that also writes other registers keeps their
-        known or required values.
+        known or required values. If none can, as for an instruction that clears every copy of a CSR, the command goes
+        first, and what it undid is set again.
         """
-        commands, live = [], dict(live)
+        commands, start, live = [], dict(live), dict(live)
         required = {register: value for register, value in required.items()}
         for register, value in required.items():
             if register not in self.bits or type(value) is not int or not 0 <= value < 1 << self.bits[register]:
                 raise ValueError(f"{register}: no such CSR field, or a value that does not fit it")
         while missing := [name for name, value in required.items() if live.get(name) != value]:
-            command = max((found for found in map(lambda row: self._writer(row, missing[0], live, required),
-                                                  self._entries(missing[0])) if found is not None),
-                          key=lambda found: sum(self.writes(found).get(name) == required[name] for name in missing),
-                          default=None)
-            if command is None:
+            # The instruction that sets the most registers, first among those that undo nothing.
+            undoes, _, command = max(
+                ((undone, sum(self.writes(found).get(name) == required[name] for name in missing), found)
+                 for found, undone in self._writers(missing[0], live, required)),
+                key=lambda found: (not found[0], found[1]), default=(False, 0, None))
+            if command is None or undoes and command in commands:
                 raise ValueError(f"no instruction sets {missing[0]} to {required[missing[0]]}")
-            commands.append(command)
-            live = self.after(live, command)
+            commands.insert(0 if undoes else len(commands), command)
+            live = start
+            for command in commands:
+                live = self.after(live, command)
         return commands, live
 
     def _entries(self, register):
@@ -144,8 +148,17 @@ class CsrFile:
                 if any(entry["csr"] == csr[1] and csr[3] in entry["fields"] for entry in entries):
                     yield mode, name, layout, entries, form.get("selector")
 
+    def _writers(self, register, live, required):
+        """The commands that set the register, one for each form of an instruction, and whether they undo another."""
+        for row in self._entries(register):
+            command = self._writer(row, register, live, required)
+            if command is not None:
+                written = self.writes(command)
+                yield command, any(written.get(other, value) != value for other, value in required.items()
+                                   if live.get(other) == value)
+
     def _writer(self, row, register, live, required):
-        """One command of this form that sets the register and leaves the others as they are or should be."""
+        """One command of this form that sets the register, and gives the others their required or known values."""
         mode, name, layout, entries, selector = row
         fields = {f["name"]: _default(f) for f in layout}
         if selector:
@@ -163,9 +176,7 @@ class CsrFile:
         limits = {f["name"]: f for f in layout}
         fits = all(_default(limits[key]) <= value <= limits[key].get("maximum", (1 << limits[key]["width"]) - 1)
                    for key, value in fields.items())
-        written = self.writes(command)
-        undone = any(written.get(other, value) != value for other, value in required.items() if live.get(other) == value)
-        return command if fits and written.get(register) == required[register] and not undone else None
+        return command if fits and self.writes(command).get(register) == required[register] else None
 
 
 def decode_command(mode, values):
