@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from merlin.targetgen._recipe_quantizer import _TORCH_DTYPE
 from merlin.targetgen.core_aten_cases import (
     case_document,
     case_document_from_arguments,
@@ -327,14 +328,14 @@ _TARGET_FIELDS = {
 _PAST_MAC_WIDTH = "past_mac_width"
 _RANGE_MINIMUM = "range_minimum"
 
-# Software-spec element formats and their torch dtypes. A format without one has no eager reference.
-_TORCH_DTYPES = {
-    "int8": "int8",
+# Software-spec element formats and their torch dtypes: those a recipe can quantize to, other spellings, and the
+# floating formats a recipe refuses. A format without a torch dtype has no eager reference.
+_TORCH_DTYPES = _TORCH_DTYPE | {
     "i32": "int32",
-    "int32": "int32",
+    "fp16": "float16",
     "bf16": "bfloat16",
     "f32": "float32",
-    "fp8_e4m3": "float8_e4m3fn",
+    "fp32": "float32",
 }
 
 # The axis of the contraction (m, k) x (k, n) that each tensor dimension carries. None keeps the canonical extent.
