@@ -1,0 +1,231 @@
+"""The test cases of a design, from its operations alone.
+
+    shape         each index at its smallest size and around one tile, the others at one tile
+    limit         an index at its largest size, if that is more than a few tiles: only turned into commands
+    values        the value profiles that the formats of a row call for
+    option        each instruction field that a use may set, set to 1: only turned into commands
+    switch        two uses that need different values in the same CSR. A small set covers every change of a register that a
+                  use can meet. Leaving out one of the commands in between has to be noticed by ``check``
+    no such row   operand formats that the hardware does not have: asking for them has to be refused
+    skipped       a format row the generator cannot use, with the reason
+
+``generate`` lists them, ``check_case`` lowers one and checks the commands, and ``device_programs`` turns those with a known
+result into programs for a simulator.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, replace
+from itertools import product
+
+import numpy as np
+
+from merlin.contracts.isa.operations import Use, check, dependencies, format_rows, lower, options, required_registers, select
+from merlin.contracts.numerics.data_format import BYTES
+
+from .expected import draw, profiles, results, unknown
+from .program import Program
+from .sizes import SHORT, Unsupported, extents, lowers, shapes, short, use, words
+
+# region 1. The cases
+
+
+@dataclass
+class Case:
+    group: str
+    operation: str
+    row: dict
+    detail: str
+    sizes: dict = field(default_factory=dict)
+    turns: int = 1
+    options: dict = field(default_factory=dict)
+    before: Case | None = None         # the use that a switch comes from
+
+    def formats(self, target):
+        return {name: self.row[name] for name in target.operations[self.operation]["operands"]}
+
+    def uses(self, target):
+        first = self.before.uses(target) if self.before else []
+        return [*first, use(target, self.operation, self.row, self.sizes, options=self.options)]
+
+    def title(self, target):
+        return f"{self.operation} {' x '.join(self.formats(target).values())}"
+
+    def label(self, target):
+        return f"{self.title(target)}, {self.detail}"
+
+
+def generate(target, only=None):
+    """All cases of a design, or of the operations in ``only``."""
+    tiles = []
+    for operation in only or target.operations:
+        rows = format_rows(target.operations[operation])
+        for _, row in rows:
+            if target.forbidden(operation):
+                yield Case("skipped", operation, row, "the design forbids compilers to use it")
+                continue
+            try:
+                extent = extents(target, operation, row)
+                tile = Case("tile", operation, row, "one tile", {name: e.tile for name, e in extent.items()})
+                target.file.configure({}, required_registers(target.isa, *tile.uses(target)))
+            except ValueError as reason:
+                yield Case("skipped", operation, row, str(reason))
+                continue
+            tiles.append(tile)
+            for sizes, label in shapes(target, operation, row, extent):
+                yield Case("shape" if short(extent, sizes) else "limit", operation, row, label, sizes)
+            if unknown(target, operation, row) is None:
+                wide = {name: min(SHORT * e.tile, e.maximum) for name, e in extent.items()}
+                wide = wide if lowers(target, operation, row, wide) else tile.sizes
+                for profile, turns in profiles(target, operation, row, wide).items():
+                    yield Case("values", operation, row, profile, wide if profile == "every code" else tile.sizes, turns)
+            for option, record in options(target.isa, operation, row).items():
+                if record.get("maximum", 1):       # a reserved field only takes 0
+                    yield Case("option", operation, row, option, tile.sizes, options={option: 1})
+        yield from _missing_rows(target, operation, [formats for formats, _ in rows])
+    yield from _switches(target, tiles)
+
+
+def _missing_rows(target, operation, rows):
+    """A row with another format for one operand. All combinations would be far more, and would show nothing else."""
+    if len(rows) == 1 and set(rows[0].values()) == {BYTES}:
+        return
+    neighbours = {tuple((row | {operand: other}).items()) for row in rows for operand in row for other in target.formats}
+    for key in sorted(neighbours):
+        if (formats := dict(key)) not in rows:
+            yield Case("no such row", operation, formats, "")
+
+
+def _switches(target, tiles):
+    uses = [one for tile in tiles for one in tile.uses(target)]
+    needed = [required_registers(target.isa, one) for one in uses]
+    left = [lower(target.design, [one], {})[1] for one in uses]
+    for second, wanted in enumerate(needed):
+        changes = {first: {(name, before[name], value) for name, value in wanted.items()
+                           if name in before and before[name] != value} for first, before in enumerate(left)}
+        missing = set().union(*changes.values())
+        while missing:
+            first = max(changes, key=lambda number: len(changes[number] & missing))
+            names = sorted(name for name, _, _ in changes[first])
+            yield Case("switch", tiles[second].operation, tiles[second].row, f"after {tiles[first].title(target)}: "
+                       f"{', '.join(names)}", tiles[second].sizes, before=tiles[first])
+            missing -= changes[first]
+
+
+def check_case(target, case):
+    """Lower a case and check its commands. Returns counts, and raises ValueError when something is wrong."""
+    if case.group == "no such row":
+        try:
+            select(target.isa, Use(case.operation, case.row))
+        except ValueError:
+            return Counter({"unsupported formats refused": 1})
+        raise ValueError("the hardware does not have these formats, but they are accepted")
+    uses, counts = case.uses(target), Counter({f"{case.group} cases": 1})
+    for command in lower(target.design, uses, {})[0]:
+        words(target, command)
+        counts["commands"] += 1
+    mixed, live = [], {}           # each use in place of its instructions, as `check` takes a program
+    for one in uses:
+        setup, live = target.file.configure(live, required_registers(target.isa, one))
+        mixed += [*setup, one]
+        live = lower(target.design, [one], live)[1]
+    check(target.design, mixed, {})
+    if case.group == "switch":
+        between = range(len(mixed) - len(setup) - 1, len(mixed) - 1)
+        if not set(between) <= set(dependencies(target.isa, mixed)[-1]):
+            raise ValueError("the second use does not depend on every command that prepares it")
+        for left_out in between:
+            try:
+                check(target.design, [item for place, item in enumerate(mixed) if place != left_out], {})
+            except ValueError:
+                counts["programs without a CSR write refused"] += 1
+            else:
+                raise ValueError(f"the program without {mixed[left_out]} is accepted")
+    return counts
+
+
+# endregion
+
+# region 2. Cases with operands and results
+
+
+@dataclass
+class Example:
+    """One use with the codes of its operands and results."""
+    case: Case
+    turn: int
+    drawn: dict                # {operand: planes}
+    results: dict              # {operand: Result}
+
+    def label(self, target):
+        return self.case.label(target) + (f" ({self.turn})" if self.case.turns > 1 else "")
+
+
+def example(target, case, rng, turn=0):
+    drawn = draw(target, case.operation, case.row, case.sizes, rng, case.detail if case.group == "values" else "random", turn)
+    return Example(case, turn, drawn, results(target, case.operation, case.row, case.sizes, drawn))
+
+
+def examples(target, case, number):
+    """The uses of a case with operands and results, one list for each turn. ``number`` seeds the operands."""
+    chain = [case.before, case] if case.before else [case]
+    for turn in range(case.turns):
+        yield [example(target, one, np.random.default_rng([number, turn]), turn) for one in chain]
+
+
+def cannot_run(target, operation, row):
+    """Why a format row cannot be checked on a device, or None."""
+    if reason := unknown(target, operation, row):
+        return reason
+    try:
+        sizes = {name: e.tile for name, e in extents(target, operation, row).items()}
+        Program(target).add(example(target, Case("tile", operation, row, "", sizes), np.random.default_rng(0)))
+    except Unsupported as reason:
+        return str(reason)
+    return None
+
+
+def device_programs(target, cases, *, most=48, megabytes=8):
+    """({name: Program}, {operation and formats: why it cannot run}). A program holds up to ``most`` uses of a group."""
+    programs, refused, known = {}, {}, {}
+
+    def runs(case):
+        key = case.operation, tuple(case.formats(target).items())
+        if key not in known:
+            known[key] = cannot_run(target, case.operation, case.row)
+            if known[key]:
+                refused[case.title(target)] = known[key]
+        return known[key] is None
+
+    current = {}
+    for number, case in enumerate(cases):
+        if case.group not in ("shape", "values", "switch") or not all(map(runs, filter(None, (case.before, case)))):
+            continue
+        for chain in examples(target, case, number):
+            program = current.get(case.group)
+            if program is None or len(program.examples) + len(chain) > most or (
+                    len(program.data) + program.size > megabytes << 20):
+                program = current[case.group] = Program(target)
+                programs[f"{case.group}{sum(name.startswith(case.group) for name in programs)}"] = program
+            for one in chain:
+                program.add(one, spacing=number % 3)
+    return programs, refused
+
+
+def known_examples(target, cases):
+    """The value cases as the description says they end, for a check that needs no device."""
+    return [one for number, case in enumerate(cases) if case.group == "values" for chain in examples(target, case, number)
+            for one in chain]
+
+
+def written_examples(program, found):
+    """The examples of a program with the elements that the device wrote. ``found`` is what ``Program.compare`` gave."""
+    written = [replace(one, results=dict(one.results)) for one in program.examples]
+    for region, result in zip(program.regions, found):
+        if region.plane == "elements":
+            results = written[region.example].results
+            results[region.name] = replace(results[region.name], planes={"elements": result["codes"]})
+    return written
+
+# endregion

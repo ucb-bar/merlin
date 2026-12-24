@@ -53,6 +53,14 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 `lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value. `check(design, program)` follows a finished program and refuses an operation that finds a wrong value.
 
+**What tests need.** `merlin design isa-tests SPEC --out DIR` writes the tests of a design from its operations, and `--run` runs them on the functional simulator. Besides what is listed above, it reads:
+
+- the `layout` of an operand: the order of its elements in memory, outermost first. Two rows of four-bit elements in one byte are `["m / 2", "k", "m % 2"]`. An operand without a layout has the order of its indices.
+- `products` in `nums.py`: `sums` has the type of the partial sum after each product, as `[exponent bits, fraction bits]` or as a number of integer bits. `overflow` says what a sum beyond its type becomes (`infinity`, `saturate` or `wrap`), and `total` names the format in which the sum ends.
+- `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one.
+
+A result that the description does not determine is not tested, and the report gives the reason.
+
 **Size limits.** `config.py` holds every size of the hardware: the rows of each memory, the bytes of one transfer, and what one hardware loop can use of a memory it shares with the next loop. An operation names these constants and says how much it takes of each, as an expression over its arguments:
 
 ```python

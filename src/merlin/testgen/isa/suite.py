@@ -1,0 +1,74 @@
+"""Generate the tests of a design, check them, and run them if there is a simulator."""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+from merlin.common.digest import write_pretty_json
+
+from .cases import check_case, device_programs, generate, known_examples, written_examples
+from .program import execute_all
+from .sizes import Description
+
+
+def _run(target, programs, out, tools, engine, processes):
+    """({operation and formats: {"results", "elements", "wrong"}}, [what went wrong], [the examples as the device ran them])"""
+    rows, problems, written = {}, [], []
+    for name, found in execute_all(programs, out, tools, engine, processes).items():
+        if isinstance(found, str):
+            problems.append(found)
+            continue
+        program = programs[name]
+        written += written_examples(program, found)
+        for region, result in zip(program.regions, found):
+            example = program.examples[region.example]
+            row = rows.setdefault(example.case.title(target), {"results": 0, "elements": 0, "wrong": 0})
+            wrong = bool(result["problems"])
+            row["results"], row["elements"], row["wrong"] = (
+                row["results"] + 1, row["elements"] + result["judged"], row["wrong"] + wrong)
+            if wrong:
+                problems.append(f"{name}: {example.label(target)}: {'; '.join(result['problems'])}")
+    return rows, problems, written
+
+
+def run_suite(design, out, *, only=None, tools=None, engine=None, processes=4, table=None):
+    """Write the cases of a design and their device programs to ``out``, and return the report that is written there too.
+
+    ``only`` picks operations. With an ``engine`` the programs run on it. ``table`` has the ATen operators of each
+    computation, and then PyTorch checks the results a second time: those of the device, or the expected ones of an
+    operation that did not run."""
+    target, out = Description(design), Path(out)
+    if unknown := set(only or ()) - set(target.operations):
+        raise ValueError(f"{design.name} has no operation {', '.join(sorted(unknown))}")
+    cases, checks, problems = list(generate(target, only)), Counter(), []
+    skipped = {case.title(target): case.detail for case in cases if case.group == "skipped"}
+    cases = [case for case in cases if case.group != "skipped"]
+    for case in cases:
+        try:
+            checks += check_case(target, case)
+        except ValueError as error:
+            problems.append(f"{case.label(target)}: {error}")
+    programs, refused = device_programs(target, cases)
+    for name, program in programs.items():
+        (out / name).mkdir(parents=True, exist_ok=True)
+        program.write(out / name / f"{name}.c")
+    write_pretty_json(out / "cases.json", [
+        {"group": case.group, "operation": case.operation, "formats": case.formats(target), "case": case.detail,
+         "sizes": case.sizes, **({"options": case.options} if case.options else {})} for case in cases],
+                      mkdir=True)
+    report = {"design": design.name, "checks": dict(sorted(checks.items())), "skipped": skipped, "not run": refused}
+    examples = []
+    if engine:
+        report["device"], wrong, examples = _run(target, programs, out, tools, engine, processes)
+        problems += wrong
+    if table is not None:
+        from .pytorch import compare
+        ran = {one.case.title(target) for one in examples}
+        report["pytorch"] = compare(target, examples + known_examples(
+            target, [case for case in cases if case.title(target) not in ran]), table)
+        problems += [f"{title} is not what PyTorch computes: {row}" for title, row in report["pytorch"].items()
+                     if isinstance(row, dict) and row["wrong"]]
+    report["problems"] = problems
+    write_pretty_json(out / "report.json", report)
+    return report

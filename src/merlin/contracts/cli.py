@@ -82,6 +82,16 @@ def register(subparsers):
     aten.add_argument("--out", required=True, type=Path)
     aten.add_argument("--processes", type=int, default=4)
     aten.set_defaults(func=_checked(_aten))
+    isa_tests = subparsers.add_parser("isa-tests", help="generate tests from the operations of the ISA, check and run them")
+    isa_tests.add_argument("spec", type=Path)
+    isa_tests.add_argument("--out", required=True, type=Path)
+    isa_tests.add_argument("--operation", action="append", help="only this operation (repeatable)")
+    isa_tests.add_argument("--run", action="store_true", help="run the programs on the functional simulator of the design")
+    isa_tests.add_argument("--unpinned", action="store_true", help="accept a simulator build that is not the pinned one")
+    isa_tests.add_argument("--processes", type=int, default=4, help="simulators at the same time")
+    isa_tests.add_argument("--aten", type=Path, metavar="TABLE",
+                           help="the file of `merlin design aten`: PyTorch checks the results a second time")
+    isa_tests.set_defaults(func=_checked(_isa_tests))
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
@@ -312,6 +322,37 @@ def _aten(args):
     print(f"{args.out}: {sum(bool(row['whole']) for row in rows)} of {len(rows)} computations equal an ATen operator, "
           f"{sum(bool(row['whole'] or row['part_of']) for row in rows)} equal one or are a part of one")
     print(f"{sum(bool(row['whole'] or row['lowerings']) for row in operators)} of {len(operators)} operators are linked")
+
+
+def _isa_tests(args):
+    from merlin.testgen.isa import run_suite
+
+    design, tools, engine, table = load_design(args.spec), None, None, None
+    if args.aten:
+        table = {name: row["whole"] for name, row in json.loads(args.aten.read_text())["computations"].items()}
+    if args.run:
+        from merlin.oot.engines import select
+        from merlin.runtime.toolchain import Tools
+        tools = Tools.find()
+        engine = select(design.name, fidelity="functional", tools=tools, unpinned=args.unpinned,
+                        design=args.spec.resolve().parent).engine
+    report = run_suite(design, args.out, only=args.operation, tools=tools, engine=engine, processes=args.processes, table=table)
+    print(", ".join(f"{count} {name}" for name, count in report["checks"].items()))
+    for part in ("skipped", "not run"):
+        for reason in dict.fromkeys(report[part].values()):
+            titles = [title for title, why in report[part].items() if why == reason]
+            print(f"{part}, because {reason}: {'; '.join(titles)}")
+    if engine:
+        rows = report["device"].values()
+        print(f"{engine.name}: {sum(row['results'] for row in rows)} results of {len(rows)} format rows, "
+              f"{sum(row['elements'] for row in rows)} elements, {sum(row['wrong'] for row in rows)} results wrong")
+    if table:
+        rows = [row for row in report["pytorch"].values() if isinstance(row, dict)]
+        print(f"PyTorch: {len(rows)} format rows, {sum(bool(row['wrong']) for row in rows)} not within 5 %")
+    for problem in report["problems"][:20]:
+        print(f"wrong: {problem}")
+    print(f"{args.out / 'report.json'}: {len(report['problems'])} problems")
+    return 1 if report["problems"] else 0
 
 
 def _support(args):
