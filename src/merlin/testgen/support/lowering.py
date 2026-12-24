@@ -14,8 +14,9 @@ form one step, and ``made_of`` lists what is inside::
 Such an entry is found by its values, not by how it is written. A step without a ``computation`` has no name in the list.
 
 Some things are no step. Constants are known before the program runs. A reshape moves nothing. A cast between two floating
-or two integer types belongs to the formats of the computation around it. Arithmetic on positions, such as the index of a
-lookup, belongs to the lookup.
+or two integer types belongs to the formats of the computation around it, unless floating point is converted to or from a
+type of 8 bits or less: that is ``quantize``, together with the rounding and the limits right before it, or ``dequantize``.
+Arithmetic on positions, such as the index of a lookup, belongs to the lookup.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ NOTHING = {"tensor.empty", "tensor.dim", "tensor.cast", "arith.constant", "func.
            "cf.assert"}
 REDUCTIONS = {"add": "sum", "mul": "prod", "max": "max", "min": "min", "maxnum": "max", "minnum": "min",
               "logical_and": "and", "logical_or": "or"}
+LIMITS = ("arith.select", "arith.max", "arith.min", "math.roundeven", "math.round", "math.floor", "math.ceil", "math.trunc")
 # What one operation on scalars computes.
 ELEMENTARY = {computation_of(op.name) for dialect in (Arith, Math) for op in dialect.operations}
 POINTS = 600
@@ -59,15 +61,36 @@ def _operation(op):
     return op.op_name.data if op.name == "builtin.unregistered" else op.name
 
 
+def _element(value):
+    return value.type.element_type if isinstance(value.type, TensorType) else value.type
+
+
 def _type(value):
     """f for floating point, i for integers, b for truth values."""
-    kind = value.type.element_type if isinstance(value.type, TensorType) else value.type
+    kind = _element(value)
     return "f" if isinstance(kind, AnyFloat) else "b" if kind == IntegerType(1) else "i"
+
+
+def _conversion(op):
+    """quantize from floating point to 8 bits or less, dequantize for the way back, or None."""
+    name = _operation(op)
+    if name in ("arith.fptosi", "arith.fptoui", "arith.truncf") and 1 < _element(op.results[0]).bitwidth <= 8:
+        return "quantize"
+    if name in ("arith.sitofp", "arith.uitofp", "arith.extf") and 1 < _element(op.operands[0]).bitwidth <= 8:
+        return "dequantize"
+    return None
+
+
+def _resizes(op):
+    """Does it only change the type, which belongs to the formats of the computation around it?"""
+    return _operation(op) in RESIZING and _conversion(op) is None
 
 
 def _named(op):
     """The computation of one scalar operation."""
     name = _operation(op)
+    if conversion := _conversion(op):
+        return conversion
     if name in ("arith.cmpf", "arith.cmpi"):
         return (FLOAT_PREDICATES if name.endswith("f") else INTEGER_PREDICATES)[op.predicate.value.data]
     name = computation_of(name)
@@ -163,14 +186,19 @@ def _leaf(value):
     return isinstance(value, BlockArgument) or not _operation(value.owner).startswith(("arith.", "math."))
 
 
+def _quantized(value):
+    """Is it the result of a conversion to 8 bits or less? An expression starts there: what comes before is rounded away."""
+    return not isinstance(value, BlockArgument) and _conversion(value.owner) == "quantize"
+
+
 def _cone(value, stop=()):
     """The operations of an expression from the last to the first, its varying leaves and its constants."""
-    inside, leaves, constants, pending = [], [], [], [value]
+    inside, leaves, constants, pending, first = [], [], [], [value], _source(value)
     while pending:
         value = _source(pending.pop(0))
         if number(value) is not None:
             constants.append(number(value))
-        elif value in stop or _leaf(value):
+        elif value in stop or _leaf(value) or value is not first and _quantized(value):
             leaves.append(value)
         else:
             inside.append(value)
@@ -258,7 +286,7 @@ def _entries(value, stop=()):
     """The entries of the list that this expression computes, or None if it changes nothing. A single operation counts if
     it computes something with fewer operands, such as the square of a number."""
     inside, leaves, constants = _cone(value, stop)
-    inside = [part for part in inside if _operation(part.owner) not in RESIZING]
+    inside = [part for part in inside if not _resizes(part.owner)]
     if not inside or not 1 <= len(leaves) <= 3 or len(inside) == 1 and len(leaves) >= len(inside[0].owner.operands):
         return []
     try:
@@ -270,10 +298,17 @@ def _entries(value, stop=()):
     return _recognize(values, kinds, beyond, constants if len(inside) > 1 else ())
 
 
+def _last(value):
+    """The step for the last operation of an expression. With a constant it can have its own entry, such as 1 / x."""
+    op = value.owner
+    names = _entries(value, {_source(operand) for operand in op.operands if number(operand) is None})
+    return _group(names or [], [{"computation": _named(op), "mlir": _operation(op)}])
+
+
 def _finest(value, stop=()):
     """One step for each operation of an expression, from the first to the last."""
-    inside = [part.owner for part in _cone(value, stop)[0] if _operation(part.owner) not in RESIZING]
-    return _unique([{"computation": _named(op), "mlir": _operation(op)} for op in reversed(inside)])
+    inside = [part for part in _cone(value, stop)[0] if not _resizes(part.owner)]
+    return _unique([step for part in reversed(inside) for step in _last(part)])
 
 
 def _expression(value, done):
@@ -282,8 +317,32 @@ def _expression(value, done):
     if value in done or number(value) is not None or _leaf(value) or isinstance(value.type, IndexType):
         return []
     done.add(value)
+    if _conversion(value.owner) == "quantize":
+        source, limits = _limited(value.owner.operands[0])
+        return _expression(source, done) + [{"computation": "quantize", "mlir": _operation(value.owner),
+                                             **({"made_of": limits} if limits else {})}]
+    stored = [leaf for leaf in _cone(value)[1] if _quantized(leaf)]
+    before = [step for leaf in stored for step in _expression(leaf, done)]
     names = _entries(value)
-    return [] if names is None else _group(names, _parts(value, set() if names else done))
+    return before + ([] if names is None else _group(names, _parts(value, set(stored) if names else done)))
+
+
+def _limited(value):
+    """The value before it is rounded and limited, and the steps that do this."""
+    steps, value = [], _source(value)
+    while not _leaf(value) and (name := _operation(value.owner)).startswith(LIMITS):
+        inner = {_source(operand) for operand in value.owner.operands if number(operand) is None}
+        if name == "arith.select":      # it chooses between a limit and the value that it has compared
+            inner -= {condition := _source(value.owner.operands[0])}
+            if _leaf(condition) or not _operation(condition.owner).startswith("arith.cmp") or not inner >= {
+                    _source(operand) for operand in condition.owner.operands if number(operand) is None}:
+                break
+            steps.append(condition.owner)
+        if len(inner) != 1:
+            break
+        steps.append(value.owner)
+        value, = inner
+    return value, _unique([{"computation": _named(op), "mlir": _operation(op)} for op in reversed(steps)])
 
 
 def _group(names, parts):
@@ -302,7 +361,7 @@ def _parts(value, done):
             return _expression(middle, done) + _group(names, _finest(value, {middle}))
     op = value.owner
     parts = [step for operand in op.operands for step in _expression(operand, done)]
-    return parts + ([] if _operation(op) in RESIZING else [{"computation": _named(op), "mlir": _operation(op)}])
+    return parts if _resizes(op) else parts + _last(value)
 
 
 def _unique(steps):
@@ -347,9 +406,14 @@ def _contraction(value, kept):
     maps = [_maps(factor.block.parent_op())[factor.index] for factor in factors]
     axes = [[_axes(entry) for entry in amap.results] for amap in maps]
     first, second = (set().union(*entries) for entries in axes)
-    if window := {axis for entry in (*axes[0], *axes[1]) if len(entry) > 1 for axis in entry} - kept:
+    groups = first & second & kept        # an entry with such an axis counts channels, and no window moves over them
+    if window := {axis for entry in (*axes[0], *axes[1]) if len(entry) > 1 and not entry & groups for axis in entry} - kept:
         layout, kernel = {1: ("nwc", "w"), 2: ("nhwc", "hw"), 3: ("ndhwc", "dhw")}[len(window)]
-        depthwise = (first & second) - window and (first & second) - window <= kept
+        single = {axis for factor, entries in zip(factors, axes) for entry, size in zip(
+            entries, factor.block.parent_op().operands[factor.index].type.get_shape()) if size == 1 for axis in entry}
+        depthwise = bool(groups)
+        if depthwise and not (first & second) - window - single <= kept:
+            return None         # several channels in each group
         return f"{'depthwise_' if depthwise else ''}conv_{len(window)}d_{layout}_{kernel}{'c' if depthwise else 'cf'}"
     summed, only_first, only_second = (first & second) - kept, bool(first - second), bool(second - first)
     if first & second & kept:
