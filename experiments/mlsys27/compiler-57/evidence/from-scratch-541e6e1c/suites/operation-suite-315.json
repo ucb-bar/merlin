@@ -1,0 +1,18 @@
+{
+  "suite": "operations",
+  "all_pass": false,
+  "n_passed": 313,
+  "n_cases": 315,
+  "summary": "55/57 operations and 313/315 cases pass",
+  "error": null,
+  "failing": [
+    {
+      "case": "cumsum.default/int8/past_bounds/dim=1,dtype=none",
+      "detail": "declined: this case must run on the accelerator, and declining it does not pass. no lowering for prefix_sum on tensor<20x65xi64> [as a mixed program: no device contraction in this program]"
+    },
+    {
+      "case": "sum.dim_IntList/int8/past_bounds/dim=[0],dtype=none,keepdim=false",
+      "detail": "declined: this case must run on the accelerator, and declining it does not pass. no lowering for linear combination on tensor<20x65xi64> [as a mixed program: no device contraction in this program]"
+    }
+  ]
+}
