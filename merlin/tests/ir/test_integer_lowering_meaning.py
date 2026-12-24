@@ -14,7 +14,7 @@ from captured_program import capture, dequantize, matmul, quantize, tensor, tran
 from merlin.frontends.linalg_mlir import parse_mlir_file
 from merlin.llvmlower.calibrated_operand import zero_arguments
 from merlin.llvmlower.passes_quant_int import lower_contraction_int8, lower_conv_int8
-from merlin.llvmlower.passes_xdsl import lower_quant_ext
+from merlin.llvmlower.passes_xdsl import lower_bf16_matmul_f32acc, lower_quant_ext
 from merlin.runtime import linalg_numpy
 from merlin.runtime.linalg_numpy import evaluate
 
@@ -241,6 +241,39 @@ def test_a_convolution_keeps_its_offsets_signs_and_start(tmp_path, monkeypatch, 
     patches = np.lib.stride_tricks.sliding_window_view(_values(x, 0.5)[0], (2, 2), axis=(1, 2))
     np.testing.assert_array_equal(answer[0], np.einsum("cyxhw,fchw->fyx", patches, kernel) + start[0])
     assert count == int(codes == "int8" and not any(offsets))
+
+
+@pytest.mark.parametrize("kind", ["f16", "bf16"])
+def test_a_half_precision_contraction_accumulates_from_its_start(tmp_path, kind):
+    a, b, out = (tensor(shape, kind) for shape in _SHAPES)
+    casts = "".join(
+        f"""  %{name}e = tensor.empty() : {tensor(shape, kind)}
+  %{name}h = linalg.generic {{indexing_maps = [affine_map<(i, j) -> (i, j)>, affine_map<(i, j) -> (i, j)>],
+      iterator_types = ["parallel", "parallel"]}} ins(%{name} : {tensor(shape, "f32")})
+      outs(%{name}e : {tensor(shape, kind)}) {{
+  ^bb0(%{name}v: f32, %{name}o: {kind}):
+    %{name}t = arith.truncf %{name}v : f32 to {kind}
+    linalg.yield %{name}t : {kind}
+  }} -> {tensor(shape, kind)}
+"""
+        for name, shape in zip("pqb", _SHAPES, strict=True)
+    )
+    widen = f"""  %we = tensor.empty() : {tensor(_SHAPES[2], "f32")}
+  %y = linalg.generic {{indexing_maps = [affine_map<(i, j) -> (i, j)>, affine_map<(i, j) -> (i, j)>],
+      iterator_types = ["parallel", "parallel"]}} ins(%mm : {out}) outs(%we : {tensor(_SHAPES[2], "f32")}) {{
+  ^bb0(%v: {kind}, %o: f32):
+    %t = arith.extf %v : {kind} to f32
+    linalg.yield %t : f32
+  }} -> {tensor(_SHAPES[2], "f32")}"""
+    body = f"{casts}  %mm = linalg.matmul ins(%ph, %qh : {a}, {b}) outs(%bh : {out}) -> {out}\n{widen}"
+    rng = np.random.default_rng(5)
+    p, q, start = (rng.integers(-3, 4, shape).astype(np.float32) for shape in _SHAPES)
+    path = capture(tmp_path, [("p", p, False), ("q", q, False), ("b", start, False)], body, tensor(_SHAPES[2], "f32"))
+    module = parse_mlir_file(path)
+    assert lower_bf16_matmul_f32acc(module) == 1
+    module.verify()
+    (answer,) = evaluate(module, [p, q, start])
+    np.testing.assert_array_equal(answer, p @ q + start)
 
 
 def test_a_closed_range_that_starts_at_zero_is_read(tmp_path):
