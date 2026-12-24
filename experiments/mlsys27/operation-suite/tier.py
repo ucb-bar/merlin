@@ -153,6 +153,21 @@ def with_inputs(cb, names, inputs):
     return view
 
 
+def check_result_types(case, cb, names):
+    """Values alone cannot tell an int32 result from the int64 result the program declares."""
+    from merlin.common.quant_formats import get
+
+    expected = case["expected"]
+    declared = expected["items"] if isinstance(expected, dict) and expected["kind"] == "tuple" else expected
+    for name, result in zip(names, declared if isinstance(declared, list) else [declared], strict=False):
+        stored = cb["tensors"][name]["dtype"]
+        if get(stored) != get(result["dtype"]):
+            raise Rejected(
+                "wrong result type: every output tensor must have the type the program returns. "
+                f"{name} must be {result['dtype']}, and it is declared {stored}"
+            )
+
+
 def compare(case, names, outputs):
     several = isinstance(case["expected"], list) or case["expected"].get("kind") == "tuple"
     golden = case["golden"] if several else [case["golden"]]
@@ -260,6 +275,7 @@ def grade_case(case, work):
         with required("the compiled program failed: it must build with the grader's harness and run to its end"):
             run = oracle(view, artifact, work / "lowered", TIMEOUT)
     compare(case, results, run["outputs"])
+    check_result_types(case, cb, results)
     if not executed_on_device(backend, run["elf"], target, work / "trace.log"):
         raise Rejected(f"{ON_CPU}, and the program executed no accelerator instruction")
     check_host_work(case, cb, artifact, target)
