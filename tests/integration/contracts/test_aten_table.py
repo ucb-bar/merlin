@@ -11,7 +11,8 @@ from merlin.testgen.support.aten import aten_table  # noqa: E402
 def table():
     names = {"add.Tensor", "relu.default", "clamp.default", "ge.Scalar", "fmax.default", "mm.default", "linear.default",
              "conv2d.default", "max.dim", "batch_norm.default", "layer_norm.default", "sum.dim_IntList",
-             "new_empty.default", "unique_consecutive.default", "slow_conv3d.default"}
+             "new_empty.default", "unique_consecutive.default", "slow_conv3d.default", "mode.default", "transpose.int",
+             "narrow.default", "quantile.scalar"}
     return aten_table({f"aten.{name}" for name in names}, processes=2)
 
 
@@ -38,10 +39,17 @@ def test_a_constant_operand_links_the_operator_made_for_it(table):
 def test_operators_that_only_look_alike_are_not_linked(table):
     assert links(table, "greater_equal").keys() == {"ge.Scalar"} and not links(table, "greater")    # equal numbers
     assert not links(table, "relu6")                                                                # numbers above 6
+    assert links(table, "reduce_min").keys() == {"quantile.scalar"}         # the most frequent number is another one
+    assert not links(table, "copy") and links(table, "slice").keys() == {"narrow.default"}      # more than one axis
     assert links(table, "maxnum").keys() == {"fmax.default"} and "fmax.default" not in links(table, "max")      # NaN
     assert "batch_norm.default" in links(table, "batch_norm")       # its training form overwrites its inputs
     assert not any(entry["op"].startswith(("aten.new_empty", "aten.unique")) for entries in table[0].values()
                    for entry in entries)
+
+
+def test_number_types_that_pytorch_refuses_are_listed(table):
+    refused = {entry["op"]: entry.get("refuses") for entry in table[0]["reduce_max"]}
+    assert refused == {"aten.max.dim": None, "aten.quantile.scalar": ["float16", "bfloat16"]}
 
 
 def test_an_operator_that_crashes_does_not_stop_the_search(table):

@@ -21,7 +21,7 @@ An argument that is not listed keeps its default. ``when`` names the operands th
 one operand is 0. ``without`` names the parameters and ``operands`` the number of operands that the operator covers, if it
 is not all of them. ``result`` is the position of the result, if the operator gives several, and ``result_axes`` its
 order of axes. ``elements`` says for which numbers the results agree, as in the list of functions. ``special`` is False
-if they differ for infinities or NaN.
+if they differ for infinities or NaN. ``refuses`` lists the number types that the operator does not take.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ import numpy as np
 import torch
 
 from merlin.contracts.isa.functions import (CONTRACTION, CONVERSION, CONVOLUTION, ELEMENTWISE, FUNCTIONS, MOVEMENT,
-                                            POOLING)
+                                            POOLING, REDUCTION)
 from merlin.contracts.numerics.functions import REFERENCES
 
 SEED, TRIALS = 0, 6
@@ -48,6 +48,9 @@ WINDOW = "window"        # convolutions and pooling, whose axes PyTorch orders i
 LITERALS = {"int": (0, 1, 2, -1), "float": (0.0, 1.0, 2.0), "number": (0, 1, 2, -1, 0.5, -0.5), "bool": (False, True),
             "str": ("none", "tanh", "trunc", "floor"), "List[int]": ([], [0])}
 CONSTANTS = (0, 1, 2, -1)
+TYPES = {"f": ("float32", "float16", "bfloat16"), "i": ("int8", "uint8", "int32"), "b": ()}
+STORED = ("float8_e4m3fn", "float8_e5m2")      # PyTorch can move these, but not compute with them
+ERRORS = (RuntimeError, ValueError, TypeError, IndexError, NotImplementedError, AssertionError)
 NUMPY = {"f": np.float64, "i": np.int32, "b": np.bool_}
 # Values that tell functions apart: ties for rounding, both sides of every bend, and numbers that also occur as a scalar.
 GRID = np.array([0.5, 1.5, 2.5, -0.5, -1.5, 0.0, 1.0, -1.0, 2.0, 7.5, -7.5])
@@ -127,13 +130,13 @@ def forms():
         if function.name not in REFERENCES:
             continue
         group = WINDOW if function.group in (CONVOLUTION, POOLING) else function.group
-        group = group if group in (ELEMENTWISE, CONTRACTION, WINDOW, MOVEMENT) else ""
+        group = group if group in (ELEMENTWISE, CONTRACTION, WINDOW, MOVEMENT, REDUCTION) else ""
         droppable = [name for name, values in function.attributes.items() if not callable(values) and values[0] is None]
         for count in range(len(function.operands) - function.optional, len(function.operands) + 1):
             operands = function.operands[:count]
             plain = [i for i, axes in enumerate(operands) if not axes]
             scalars = [s for size in range(len(plain)) for s in combinations(plain, size)] if group == ELEMENTWISE else [()]
-            scalars = [(0,)] if group == MOVEMENT and operands == ("",) else scalars
+            scalars = [(0,)] if operands == (":number",) else scalars
             for numbers, without in product(scalars, (w for n in range(len(droppable) + 1) for w in combinations(droppable, n))):
                 attributes = tuple((name, values if callable(values) else tuple(map(_frozen, (v for v in values if v is not None))))
                                    for name, values in function.attributes.items() if name not in without)
@@ -193,6 +196,8 @@ class Case:
         value = np.array(rng.uniform(-3, 3, shape))
         if self.form.group == MOVEMENT and self.trial == 3:
             return np.full_like(value, 1.25)       # dropping repeated values is not a copy
+        if self.form.group == REDUCTION and self.trial % 2:
+            value = np.round(value)                # the most frequent value is not the smallest
         if not axes:
             some = rng.choice(value.size, len(GRID), replace=False)
             value.flat[some] = rng.permutation(GRID)
@@ -309,7 +314,8 @@ def _parameters(operator, form):
                                 if role.get("literal", form) != standard)
 
 
-def _run(operator, arguments, case):
+def _values(arguments, case):
+    """The arguments of a call."""
     values = {}
     for name, role in arguments.items():
         if "operands" in role:
@@ -327,12 +333,33 @@ def _run(operator, arguments, case):
             values[name] = sizes if isinstance(role["size"], list) else sizes[0]
         else:
             values[name] = role["literal"]
+    return values
+
+
+def _run(operator, arguments, case):
     try:
-        result = operator.call(**values)
+        result = operator.call(**_values(arguments, case))
         return [value.numpy() if isinstance(value, torch.Tensor) and value.layout == torch.strided else None
                 for value in (result if isinstance(result, (tuple, list)) else [result])]
-    except (RuntimeError, ValueError, TypeError, IndexError, NotImplementedError, AssertionError):
+    except ERRORS:
         return []
+
+
+def _refused(operator, form, arguments, element, single):
+    """The number types of this kind that the operator does not take."""
+    given = _values(arguments, _case(form, 0, element, False, single))
+    main = torch.from_numpy(np.empty(0, NUMPY[element])).dtype
+
+    def typed(value, dtype):
+        if isinstance(value, list):
+            return [typed(part, dtype) for part in value]
+        return value.to(dtype) if isinstance(value, torch.Tensor) and value.dtype == main else value
+
+    for name in TYPES[element] + (STORED if element == "f" and form.group == MOVEMENT else ()):
+        try:
+            operator.call(**{key: typed(value, getattr(torch, name)) for key, value in given.items()})
+        except ERRORS:
+            yield name
 
 
 def _same(actual, expected, exact_type):
@@ -371,12 +398,17 @@ def _wanted(form, meanings):
     case = _case(form, 0, form.elements[0])
     for meaning in meanings:
         function, value = FUNCTIONS[meaning.function], case.expected(meaning)
-        if meaning.when and (np.array_equal(value, case.operands[0], equal_nan=True) or _constant(value)):
-            continue        # x + 0 and x * 0 are nothing to look for
+        if meaning.when and (_unchanged(case, meaning) or _constant(value)) or meaning.without and all(
+                _unchanged(_case(form, trial, form.elements[0]), meaning) for trial in range(3)):
+            continue        # x + 0, x * 0 and a slice without bounds are nothing to look for
         orders = _orders(form, function.result) if function.result and form.group == WINDOW or any(
             letter.isupper() for letter in function.result) else [None]
         for axes in orders:
             yield meaning, axes, _reordered(value, function.result, axes) if axes else value
+
+
+def _unchanged(case, meaning):
+    return bool(case.operands) and _same(case.expected(meaning), np.asarray(case.operands[0]), False)
 
 
 def _constant(value):
@@ -389,12 +421,18 @@ def search(operator, wanted):
     certain = {_call(entry) for _, entry in found if entry["special"]}
     general = {function for function, entry in found if "when" not in entry}
     for function, entry in found:
-        fixed = any(role.get("literal") not in (None, False) for role in entry["arguments"].values())
-        if "when" in entry and (function in general or fixed):
+        if "when" in entry and (function in general or _fixed(entry)):
             continue        # the general form covers it
+        if torch.Tag.nondeterministic_seeded in operator.call.tags and _fixed(entry):
+            continue        # random numbers without any spread
         if not entry["special"] and _call(entry) in certain:
             continue        # it is another function, which differs only for infinities and NaN
         yield function, entry
+
+
+def _fixed(entry):
+    """Does it need a value that somebody has to think of?"""
+    return any(role.get("literal") is not None and role["literal"] is not False for role in entry["arguments"].values())
 
 
 def _call(entry):
@@ -433,6 +471,9 @@ def _entry(operator, form, meaning, arguments, place, axes):
     entry = {"op": operator.name, "core": operator.core,
              "arguments": {a.name: roles[a.name] for a in operator.call._schema.arguments if a.name in roles},
              "elements": form.elements[0] + "".join(also), "special": bool(special)}
+    single = tuple(sorted(role["attribute"] for role in arguments.values() if role.get("single")))
+    if refused := [name for element in entry["elements"] for name in _refused(operator, form, arguments, element, single)]:
+        entry["refuses"] = refused
     if constant:
         entry["when"] = constant
     if meaning.without:
@@ -498,9 +539,8 @@ def aten_table(names=None, processes=4, patience=60):
             table[function].append(entry)
     for name, entries in table.items():
         entries.sort(key=_plain)
-        fixed = [any(role.get("literal") not in (None, False) for role in entry["arguments"].values()) for entry in entries]
-        if FUNCTIONS[name].group == MOVEMENT and not all(fixed):     # x * 1 is a copy, but nobody would write it
-            table[name] = [entry for entry, extra in zip(entries, fixed) if not extra]
+        if name == "copy":      # x * 1 is a copy, but nobody writes it
+            table[name] = [entry for entry in entries if not _fixed(entry)]
     return table, sorted(name for name in lost if found[name] is None)
 
 
