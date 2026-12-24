@@ -51,14 +51,26 @@ def test_a_wrong_result_says_where_and_not_what_was_expected():
 
 def test_a_result_in_another_type_does_not_pass():
     def message(stored, *results):
-        expected = [dict(kind="tensor", dtype=name) for name in results]
+        expected = [dict(kind="tensor", dtype=name, shape=[3]) for name in results]
         case = dict(CASE, expected=dict(kind="tuple", items=expected) if len(results) > 1 else expected[0])
         cb = dict(tensors={f"out{i}": dict(dtype=name) for i, name in enumerate(stored)})
-        return tier.check_result_types(case, cb, list(cb["tensors"])) or "passes"
+        return tier.check_declared_results(case, cb, list(cb["tensors"])) or "passes"
 
     assert message(["i64"], "int64") == message(["i8", "f32"], "int8", "float32") == "passes"
     assert rejection(message, ["i32"], "int64").endswith("out0 must be int64, and it is declared i32")
     assert rejection(message, ["i8", "i8"], "int8", "int32").endswith("out1 must be int32, and it is declared i8")
+
+
+def test_a_result_in_another_shape_does_not_pass():
+    def message(declared):
+        case = dict(CASE, expected=dict(kind="tensor", dtype="int8", shape=[2, 3]))
+        return (
+            tier.check_declared_results(case, dict(tensors=dict(out=dict(dtype="i8") | declared)), ["out"]) or "passes"
+        )
+
+    assert message(dict(shape=[2, 3])) == message({}) == "passes"
+    assert rejection(message, dict(shape=[3, 2])).endswith("out must be [2, 3], and it is declared [3, 2]")
+    assert rejection(message, dict(shape=[6])).startswith("wrong result shape: ")
 
 
 def test_nan_equals_nan_and_nothing_else():
