@@ -37,6 +37,12 @@ validation_notes: >-
   When present, `merlin.targetgen.rtl.introspect.validate_against_contract` cross-checks the units'
   dtypes/accumulators against the RTL-derived `datapaths`.
 
+  OPTIONAL `host_compute_budget` replaces any of the three limits the host-work audit applies to a
+  program placed on the accelerator, per output element: `arithmetic_per_element` (default 1.0),
+  `value_arithmetic_per_element` (floating-point and conversion operations, default 0.25) and
+  `payload_bytes_per_element_byte` (scalar bytes moved per output byte, default 0.5). Each is a finite
+  number of at least 0; an unknown name is refused (`merlin.verify.host_compute_audit.budget_for`).
+
   OPTIONAL `rtl_extraction` declares source-location vocabulary for fallback RTL readers, not
   hardware facts. `scala_funct_block` has `start_comment` and `stop_declaration`; if absent,
   no Scala binding is presumed legal, and decoder-derived codes remain authoritative.

@@ -27,8 +27,9 @@ placement from the compute-group plan, and the join from the function symbol.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 SCHEMA = "host_compute_audit_v1"
@@ -56,12 +57,36 @@ class Budget:
     for a tiled unit costs tens of host operations per COMMAND and a command covers a tile of
     elements, so it lands well under one operation per element; per-element host arithmetic costs
     a load, the operation and a store at the very least, so it lands at three or more. A target
-    with a smaller tile declares a looser budget in its contract rather than editing this.
+    with a smaller tile declares other numbers in its contract (:func:`budget_for`).
     """
 
     arithmetic_per_element: float = 1.0
     value_arithmetic_per_element: float = 0.25
     payload_bytes_per_element_byte: float = 0.5
+
+
+def budget_for(target: str | None) -> Budget:
+    """The defaults, with each number the target contract's optional ``host_compute_budget`` states.
+
+    A malformed block raises: a misspelled limit must not read as the default one.
+    """
+    if target is None:
+        return Budget()
+    from merlin.targetgen.target_registry import TargetContractMissing, load_contract
+
+    try:
+        declared = load_contract(target).get("host_compute_budget")
+    except TargetContractMissing:
+        return Budget()
+    if declared is None:
+        return Budget()
+    names = {field.name for field in fields(Budget)}
+    if not isinstance(declared, Mapping) or not declared or set(declared) - names:
+        raise ValueError(f"{target}: host_compute_budget must map one or more of {sorted(names)} to a limit")
+    for name, limit in declared.items():
+        if type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0:
+            raise ValueError(f"{target}: host_compute_budget.{name} must be a finite number of at least 0")
+    return Budget(**{name: float(limit) for name, limit in declared.items()})
 
 
 @dataclass(frozen=True)
@@ -186,9 +211,10 @@ def _command_only_integer_orchestration(function: Any, target: str | None) -> bo
 
 
 def audit_group(
-    site: GroupSite, function: Any | None, budget: Budget = Budget(), *, input_preparation=None, target=None
+    site: GroupSite, function: Any | None, budget: Budget | None = None, *, input_preparation=None, target=None
 ) -> dict[str, Any]:
-    """One group's verdict, with the numbers it rests on."""
+    """One group's verdict, with the numbers it rests on; ``budget`` defaults to the target's own."""
+    budget = budget or budget_for(target)
     row: dict[str, Any] = {
         "group": site.group,
         "placement": site.placement,
@@ -362,9 +388,10 @@ def compact_signature(signature: Any, *, limit: int = 160) -> str:
 
 
 def audit(
-    module: Any, sites: Sequence[GroupSite], budget: Budget = Budget(), *, input_preparation=None, target=None
+    module: Any, sites: Sequence[GroupSite], budget: Budget | None = None, *, input_preparation=None, target=None
 ) -> dict[str, Any]:
     """Audit every group site against the functions of an emitted LLVM-dialect module."""
+    budget = budget or budget_for(target)
     functions = _functions(module)
     rows = [
         audit_group(
