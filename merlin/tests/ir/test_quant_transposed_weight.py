@@ -1,13 +1,15 @@
 """A constant quantized weight transpose must not become per-inference dequant/requant work."""
 
+import numpy as np
 import pytest
 
 from merlin.frontends.linalg_mlir import parse_mlir_text
 from merlin.llvmlower.passes_quant_int import lower_contraction_int8
-from merlin.llvmlower.passes_xdsl import lower_bf16_matmul_f32acc
+from merlin.llvmlower.passes_xdsl import lower_bf16_matmul_f32acc, lower_quant_ext
 from merlin.llvmlower.quant_scope import captured_quantized_contraction
 from merlin.runtime.backends.zephyr_model import _prepare_model_mlir
 from merlin.runtime.dispatch_runtime import _normalize_model_module
+from merlin.runtime.linalg_numpy import evaluate
 from merlin.xdsl_dialects._common import text as mlir_text
 
 IR = r"""builtin.module {
@@ -84,12 +86,14 @@ def test_per_tensor_quantized_transpose_keeps_calibrated_bytes_and_scalar_scale(
     assert any(len(am.data.results) == 0 for am in requant.indexing_maps)
 
 
-def test_nonzero_per_tensor_zero_point_is_not_reused():
+def test_a_nonzero_per_tensor_zero_point_is_subtracted_from_the_reused_codes():
     module = parse_mlir_text(_per_tensor_ir(3))
     report = {}
     assert lower_contraction_int8(module, report_out=report) == 1
-    assert not report.get("transposed_quantized_weight_reused", 0)
-    assert sum(op.name == "math.roundeven" for op in module.walk()) == 2
+    assert report["transposed_quantized_weight_reused"] == 1
+    assert report["zero_point_subtracted"] == 1
+    # Only the activation, whose zero point is an argument, is quantized again.
+    assert sum(op.name == "math.roundeven" for op in module.walk()) == 1
 
 
 @pytest.mark.parametrize("zero_point", [0, 3])
@@ -110,9 +114,15 @@ def test_static_activation_keeps_scale_through_flatten_and_expand(zero_point):
     module = parse_mlir_text(source)
     report = {}
     assert lower_contraction_int8(module, report_out=report) == 1
-    assert report.get("static_activation_reshape_reused", 0) == int(zero_point == 0)
-    assert sum(op.name == "math.roundeven" for op in module.walk()) == int(zero_point != 0)
+    assert report["static_activation_reshape_reused"] == 1
+    assert not any(op.name == "math.roundeven" for op in module.walk())
+    lower_quant_ext(module)
     module.verify()
+    rng = np.random.default_rng(0)
+    codes, weight = (rng.integers(-128, 128, shape).astype(np.int8) for shape in ((1, 1, 8), (4, 8)))
+    scales, unused = np.float32(0.5), np.int64(0)
+    (answer,) = evaluate(module, [codes, scales, unused, weight, np.float32(0.25), unused])
+    np.testing.assert_array_equal(answer, (codes[0] - np.float32(zero_point)) @ weight.T.astype(np.float32) * 0.125)
 
 
 def test_captured_bf16_dequant_contraction_reaches_integer_path():

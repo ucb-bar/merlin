@@ -22,6 +22,10 @@ attention/batched generics); anything else is left for the f32 fallback (``lower
 
 from __future__ import annotations
 
+from merlin.kernels.products import NotAProduct, signed_refusal, sum_of_products
+
+from .calibrated_operand import NotReusable
+from .calibrated_operand import read as read_calibrated
 from .passes_quant_rsqrt import lower_rsqrt_int as lower_rsqrt_int
 from .quant_scope import prequantized_source
 
@@ -81,70 +85,6 @@ def _is_dequant_per_tensor(op) -> bool:
         and name is not None
         and name.data == "quant_ext.dequantize_per_tensor"
     )
-
-
-def _constant_int(value) -> int | None:
-    """Read an integer constant through a rank-0 tensor.splat, if exact."""
-    owner = getattr(value, "owner", None)
-    if getattr(owner, "name", None) == "tensor.splat" and owner.operands:
-        owner = getattr(owner.operands[0], "owner", None)
-    if getattr(owner, "name", None) != "arith.constant":
-        return None
-    attr = getattr(owner, "value", None)
-    raw = getattr(getattr(attr, "value", None), "data", None)
-    return int(raw) if isinstance(raw, int) else None
-
-
-def _per_tensor_dequant_through_reshape(value):
-    """Reuse symmetric calibrated bytes through statically proven reshapes.
-
-    A scalar dequantization scale commutes with element-preserving reshape.
-    Replaying only those layouts in i8 avoids requantizing a calibrated input
-    merely because a framework flattened it before a matrix multiplication.
-    """
-    import math
-
-    from xdsl.dialects.builtin import TensorType, i8
-
-    layouts = []
-    current = value
-    seen = set()
-    while getattr(current.owner, "name", None) in {"tensor.collapse_shape", "tensor.expand_shape", "tensor.cast"}:
-        op = current.owner
-        if id(op) in seen or len(op.results) != 1 or not op.operands:
-            return None
-        seen.add(id(op))
-        src, dst = op.operands[0].type, current.type
-        if not isinstance(src, TensorType) or not isinstance(dst, TensorType):
-            return None
-        ss, ds = src.get_shape(), dst.get_shape()
-        if any(d < 0 for d in (*ss, *ds)) or math.prod(ss) != math.prod(ds):
-            return None
-        layouts.append(op)
-        current = op.operands[0]
-    deq = current.owner
-    if not (
-        _is_dequant_per_tensor(deq)
-        and len(deq.operands) >= 3
-        and _constant_int(deq.operands[2]) == 0
-        and isinstance(deq.operands[0].type, TensorType)
-        and deq.operands[0].type.element_type == i8
-        and isinstance(deq.operands[1].type, TensorType)
-        and deq.operands[1].type.get_shape() == ()
-    ):
-        return None
-    quantized = deq.operands[0]
-    ops = []
-    for layout in reversed(layouts):
-        replay = type(layout).create(
-            operands=[quantized, *layout.operands[1:]],
-            result_types=[TensorType(i8, layout.results[0].type.get_shape())],
-            attributes=dict(layout.attributes),
-            properties=dict(layout.properties),
-        )
-        ops.append(replay)
-        quantized = replay.results[0]
-    return quantized, deq.operands[1], ops
 
 
 def _is_canonical_matmul(ndim: int, in_maps, out_dims, red_flags) -> bool:
@@ -644,6 +584,133 @@ def _emit_prequant_gather(gather, reshapes):
     return cur, s_a.results[0], pre, dead, mode
 
 
+def _calibrated_operands(op, in_maps, red_flags, zero_arguments) -> list:
+    """The captured codes behind each input of ``op`` (``None`` for one that has none).
+
+    Raises :class:`NotReusable` when an integer contraction over them would not be the capture's.
+    """
+    found = [read_calibrated(value, zero_arguments) for value in op.inputs]
+    for operand, dims in zip(found, in_maps):
+        if operand is not None and operand.axis is not None and red_flags[dims[operand.axis]]:
+            raise NotReusable("the operand's scale runs over the reduction")
+    offset = [index for index, operand in enumerate(found) if operand is not None and operand.zero is not None]
+    if len(offset) == 2:
+        raise NotReusable("both operands have a zero point that is not proved to be zero")
+    for index in offset:
+        other = in_maps[1 - index]
+        if sorted(d for d in other if red_flags[d]) != [d for d, reduced in enumerate(red_flags) if reduced]:
+            raise NotReusable("the other operand does not run over the whole reduction once")
+    return found
+
+
+def _generic(inputs, start, body, maps, kinds):
+    """A ``linalg.generic`` over ``maps`` given as lists of loop dims, reducing where ``kinds`` is true."""
+    from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Region
+    from xdsl.ir.affine import AffineDimExpr, AffineMap
+
+    return L.GenericOp(
+        inputs=tuple(inputs),
+        outputs=(start,),
+        body=Region(body),
+        indexing_maps=ArrayAttr(
+            [AffineMapAttr(AffineMap(len(kinds), 0, tuple(AffineDimExpr(d) for d in dims))) for dims in maps]
+        ),
+        iterator_types=ArrayAttr(
+            [L.IteratorTypeAttr(L.IteratorType.REDUCTION if k else L.IteratorType.PARALLEL) for k in kinds]
+        ),
+        result_types=(start.type,),
+    )
+
+
+def _subtract_zero_point(total, zero, zero_dims: list[int], codes, places: list[int | None]):
+    """``total - zero * (the other operand's codes summed over the reduction)``, exact in i32.
+
+    ``sum_k a[k] * (b[k] - z) = sum_k a[k] * b[k] - z * sum_k a[k]`` when ``z`` does not run over the
+    reduction. ``places`` gives, per axis of ``codes``, its place in the result, or ``None`` for a
+    reduced one; ``zero_dims`` the place the zero point runs over. Returns ``(value, ops)``.
+    """
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects.builtin import TensorType, i32
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Block
+
+    kept = [axis for axis, place in enumerate(places) if place is not None]
+    sum_t = TensorType(i32, [codes.type.get_shape()[axis] for axis in kept])
+    empty = tensor.EmptyOp((), sum_t)
+    nothing = arith.ConstantOp.from_int_and_width(0, 32)
+    start = L.FillOp(inputs=[nothing.results[0]], outputs=[empty.results[0]], res=[sum_t])
+    body = Block(arg_types=[codes.type.element_type, i32])
+    wide = arith.ExtSIOp(body.args[0], i32)
+    step = arith.AddiOp(wide.result, body.args[1])
+    body.add_ops([wide, step, L.YieldOp(step.result)])
+    summed = _generic([codes], start.results[0], body, [range(len(places)), kept], [place is None for place in places])
+
+    rank = len(total.type.get_shape())
+    out = tensor.EmptyOp((), total.type)
+    kind = zero.type.element_type
+    body = Block(arg_types=[i32, i32, kind, i32])
+    accumulated, share, offset, _ = body.args
+    ops = []
+    if kind != i32:
+        ops.append((arith.TruncIOp if kind.width.data > 32 else arith.ExtSIOp)(offset, i32))
+        offset = ops[0].results[0]
+    owed = arith.MuliOp(share, offset)
+    left = arith.SubiOp(accumulated, owed.result)
+    body.add_ops([*ops, owed, left, L.YieldOp(left.result)])
+    corrected = _generic(
+        [total, summed.results[0], zero],
+        out.results[0],
+        body,
+        [range(rank), [places[axis] for axis in kept], zero_dims, range(rank)],
+        [False] * rank,
+    )
+    return corrected.results[0], [empty, nothing, start, summed, out, corrected]
+
+
+def _requant_body(scales: list):
+    """``f32(acc) * scale * ...``, computed in f64 when the capture holds a scale in f64."""
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import f32, f64, i32
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Block
+
+    body = Block(arg_types=[i32, *scales, f32])
+    compute = f64 if f64 in scales else f32
+    current = arith.SIToFPOp(body.args[0], compute)
+    ops = [current]
+    for scale in body.args[1:-1]:
+        if scale.type != compute:
+            ops.append(arith.ExtFOp(scale, compute))
+            scale = ops[-1].results[0]
+        current = arith.MulfOp(current.results[0], scale)
+        ops.append(current)
+    if compute != f32:
+        current = arith.TruncFOp(current.results[0], f32)
+        ops.append(current)
+    body.add_ops([*ops, L.YieldOp(current.results[0])])
+    return body
+
+
+def _add_start(product, start) -> list:
+    """The ops adding a contraction's starting value to its product; none for a start that holds nothing."""
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Block
+
+    from merlin.xdsl_dialects.lowering.interface_lowering import init_contributes_nothing
+
+    if init_contributes_nothing(start):
+        return []
+    rank = len(product.type.get_shape())
+    empty = tensor.EmptyOp((), product.type)
+    body = Block(arg_types=[product.type.element_type] * 3)
+    total = arith.AddfOp(body.args[0], body.args[1])
+    body.add_ops([total, L.YieldOp(total.result)])
+    return [empty, _generic([product, start], empty.results[0], body, [range(rank)] * 3, [False] * rank)]
+
+
 def lower_contraction_int8(
     module,
     *,
@@ -651,6 +718,7 @@ def lower_contraction_int8(
     select=None,
     prequant_gather: bool = False,
     report_out: "dict | None" = None,
+    zero_arguments=(),
 ) -> int:
     """Rewrite f32-accumulator contractions into i8×i8→i32 + requant. Returns count.
 
@@ -660,6 +728,11 @@ def lower_contraction_int8(
     per-parallel-row one. See the block comment above ``_RESHAPE_OPS`` for the algebra, the exactness
     argument for both abs-max modes, and what this does NOT preserve (it is a genuine numeric change
     against the per-row scheme -- not bit-identical, and it must not be reported as such).
+
+    ``zero_arguments`` are the function arguments known to hold only zeros
+    (:func:`.calibrated_operand.zero_arguments`). A zero point that is not proved to be zero is kept:
+    its share of the sum is taken off the accumulator. A quantized operand whose codes cannot stand for
+    it exactly leaves the contraction in float, and ``report_out`` says why.
 
     ``report_out``, when given, is filled with counters: ``prequant_gather_rewrites``, one
     ``prequant_gather_mode_*`` per abs-max mode taken, one ``prequant_gather_refused_*`` per reason an
@@ -691,37 +764,24 @@ def lower_contraction_int8(
 
     def contraction_view(op):
         """(ndim, in_maps[list of dim-index lists], out_dims, iters[bool reduction])
-        for a linalg.matmul or a mul(f|i)+add(f|i)-bodied reduction generic; else None."""
-        if op.name == "linalg.matmul":
-            # standard 2-D: (m,n,k); lhs (m,k), rhs (k,n), out (m,n)
-            return 3, [[0, 2], [2, 1]], [0, 1], [False, False, True]
-        if op.name != "linalg.generic" or len(op.inputs) != 2:
+        for a linalg.matmul or a generic that is exactly a sum of products; else None."""
+        if op.name not in ("linalg.matmul", "linalg.generic") or len(op.inputs) != 2:
+            return None
+        try:
+            product = sum_of_products(op)
+        except NotAProduct:
             return None
         # conv / non-projection contractions (input map carries a stride/dilation affine
         # expression like (d2*16+d5)) are handled by lower_conv_int8, which preserves the
         # exact maps — the matmul rebuild below would drop the compound terms.
-        if any(not isinstance(r, AffineDimExpr) for m in op.indexing_maps for r in m.data.results):
+        if any(product.unsigned) or any(dim is None for dims in product.maps for dim in dims):
             return None
-        iters = [getattr(a, "data", a) for a in op.iterator_types]
-        if not any(i == red for i in iters):
-            return None
-        bn = [b.name for b in op.body.blocks[0].ops]
-        if not (("arith.mulf" in bn and "arith.addf" in bn) or ("arith.muli" in bn and "arith.addi" in bn)):
-            return None
-        maps = list(op.indexing_maps)
-        ndim = maps[0].data.num_dims
-
-        def dimlist(m):
-            return [r.position for r in m.data.results if isinstance(r, AffineDimExpr)]
-
-        in_maps = [dimlist(maps[0]), dimlist(maps[1])]
-        out_dims = dimlist(maps[-1])
-        red_flags = [it == red for it in iters]
+        lhs, rhs, out = map(list, product.maps)
+        red_flags = [dim in product.reduced for dim in range(product.loops)]
         # only identity-projection outputs (out = the parallel dims, in order)
-        par_dims = [d for d in range(ndim) if not red_flags[d]]
-        if out_dims != par_dims:
+        if out != [d for d in range(product.loops) if not red_flags[d]]:
             return None
-        return ndim, in_maps, out_dims, red_flags
+        return product.loops, [lhs, rhs], out, red_flags
 
     targets = []
     for op in module.walk():
@@ -758,6 +818,13 @@ def lower_contraction_int8(
         d_par = AffineMap.identity(P).results
         # output-position of each iterator dim (parallel dims only)
         pos_of = {d: out_dims.index(d) for d in out_dims}
+        try:
+            calibrated = _calibrated_operands(op, in_maps, red_flags, zero_arguments)
+        except NotReusable as why:
+            # The float fallback (`lower_quant_ext`) computes the capture's own statement.
+            _bump(report_out, "left_in_float")
+            _bump(report_out, f"left_in_float: {why}")
+            continue
         pre = []  # ops to insert before `op`
 
         i8_inputs = []
@@ -773,57 +840,20 @@ def lower_contraction_int8(
             sc_t = TensorType(f32, sc_shape)
             r = len(shp)
 
-            # A linear layer commonly reaches linalg as
-            #   transpose(dequantize_per_channel(i8_weight)).
-            # Treating the transpose result as an arbitrary f32 operand would dequantize the
-            # whole constant, scan it for a new max, and requantize it on every inference.  The
-            # transpose is pure data movement and commutes exactly with dequantization, so retain
-            # the calibrated i8 bytes/scales and transpose those bytes instead.  A later target
-            # packer may hoist this sole-use constant layout offline; scalar/RVV paths still see
-            # the explicit, target-neutral i8 transpose.
-            transpose = operand.owner if getattr(operand.owner, "name", None) == "linalg.transpose" else None
-            transposed_deq = (
-                transpose.inputs[0].owner
-                if transpose is not None and list(transpose.permutation.get_values()) == [1, 0]
-                else None
-            )
-            transposed_scalar_scale = (
-                _is_dequant_per_tensor(transposed_deq)
-                and len(transposed_deq.operands) >= 3
-                and _constant_int(transposed_deq.operands[2]) == 0
-            )
-            if (
-                (_is_dequant(transposed_deq) or transposed_scalar_scale)
-                and isinstance(transposed_deq.operands[0].type, TensorType)
-                and transposed_deq.operands[0].type.element_type == i8
-                and len(shp) == 2
-            ):
-                i8_t = TensorType(i8, shp)
-                tr_empty = tensor.EmptyOp((), i8_t)
-                tr_i8 = L.TransposeOp(transposed_deq.operands[0], tr_empty.results[0], transpose.permutation, i8_t)
-                pre += [tr_empty, tr_i8]
-                i8_inputs.append(tr_i8.results[0])
-                # Per-tensor PT2E weights carry one scalar scale; preserving it
-                # avoids a second, numerically different dynamic quantization.
-                scale_vals.append((transposed_deq.operands[1], [] if transposed_scalar_scale else par_outpos))
-                _bump(report_out, "transposed_quantized_weight_reused")
-                continue
-
-            if _is_dequant(operand.owner):
-                # weight: use i8 source directly; per-channel scale (already over par dims)
-                deq = operand.owner
-                i8_inputs.append(deq.operands[0])
-                scale_vals.append((deq.operands[1], par_outpos))
-                continue
-            static_input = _per_tensor_dequant_through_reshape(operand)
-            if static_input is not None:
-                quantized, scale, layout_ops = static_input
-                pre += layout_ops
-                i8_inputs.append(quantized)
-                scale_vals.append((scale, []))
-                _bump(report_out, "static_activation_reused")
-                if layout_ops:
-                    _bump(report_out, "static_activation_reshape_reused")
+            # A quantized operand keeps its captured codes and scale, moved the way the capture moves
+            # them. Dequantizing it and quantizing the result again would scan a whole constant on
+            # every inference, and would replace a calibrated scale by one read off the current input.
+            found = calibrated[oi]
+            if found is not None:
+                pre += found.ops
+                i8_inputs.append(found.codes)
+                scale_vals.append((found.scale, [] if found.axis is None else [pos_of[dims[found.axis]]]))
+                if found.steps == ("linalg.transpose",):
+                    _bump(report_out, "transposed_quantized_weight_reused")
+                elif found.axis is None:
+                    _bump(report_out, "static_activation_reused")
+                    if found.steps and set(found.steps) <= {*_RESHAPE_OPS, "tensor.cast"}:
+                        _bump(report_out, "static_activation_reshape_reused")
                 continue
             if operand.type.element_type != f32:
                 if isinstance(operand.type.element_type, (BFloat16Type, Float16Type)):
@@ -988,6 +1018,18 @@ def lower_contraction_int8(
                 result_types=(acc_t,),
             )
 
+        total, zero_ops = i8mm.results[0], []
+        for oi, found in enumerate(calibrated):
+            if found is not None and found.zero is not None:
+                total, zero_ops = _subtract_zero_point(
+                    total,
+                    found.zero,
+                    [] if found.axis is None else [pos_of[in_maps[oi][found.axis]]],
+                    i8_inputs[1 - oi],
+                    [None if red_flags[d] else pos_of[d] for d in in_maps[1 - oi]],
+                )
+                _bump(report_out, "zero_point_subtracted")
+
         # requant: out_f32 = sitofp(acc) * scale_lhs * scale_rhs
         sc_inputs, sc_maps = [], [amap(P, d_par)]
         for ssa, outpos in scale_vals:
@@ -996,18 +1038,9 @@ def lower_contraction_int8(
             sc_inputs.append(ssa)
             sc_maps.append(amap(P, [d_par[p] for p in outpos]))
         out_e = tensor.EmptyOp((), out_t)
-        wb = Block(arg_types=[i32] + [f32] * len(sc_inputs) + [f32])
-        accv = wb.args[0]
-        svs = wb.args[1 : 1 + len(sc_inputs)]
-        cur = arith.SIToFPOp(accv, f32)
-        ops_w = [cur]
-        for sv in svs:
-            m = arith.MulfOp(cur.result, sv)
-            ops_w.append(m)
-            cur = m
-        wb.add_ops(ops_w + [L.YieldOp(cur.result)])
+        wb = _requant_body([scale.type.element_type for scale in sc_inputs])
         requant = L.GenericOp(
-            inputs=(i8mm.results[0], *sc_inputs),
+            inputs=(total, *sc_inputs),
             outputs=(out_e.results[0],),
             body=Region(wb),
             indexing_maps=ArrayAttr(sc_maps + [amap(P, d_par)]),
@@ -1016,9 +1049,10 @@ def lower_contraction_int8(
         )
         _carry_prov(op, contraction=i8mm, requant=requant)
 
-        for new in pre + [acc_e, zi, acc_f, i8mm, out_e, requant]:
+        added = _add_start(requant.results[0], op.outputs[0])
+        for new in pre + [acc_e, zi, acc_f, i8mm, *zero_ops, out_e, requant, *added]:
             block.insert_op_before(new, op)
-        op.results[0].replace_all_uses_with(requant.results[0])
+        op.results[0].replace_all_uses_with((added or [requant])[-1].results[0])
         block.detach_op(op)
         n += 1
 
@@ -1042,7 +1076,7 @@ def lower_contraction_int8(
 lower_matmul_int8 = lower_contraction_int8
 
 
-def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) -> int:
+def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None, zero_arguments=()) -> int:
     """Rewrite an f32 conv (``linalg.generic`` whose input map carries stride/dilation affine
     expressions, ``prov.op = conv2d``) into an i8×i8→i32 conv: the activation is dynamically
     quantized **per-tensor** (a conv pixel feeds many outputs, so a per-output-row act scale is
@@ -1080,48 +1114,6 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
     def amap(n, dims):
         return AffineMapAttr(AffineMap(n, 0, tuple(dims)))
 
-    def static_activation(act):
-        """Recover PT2E's calibrated i8 activation, commuting through zero-padding.
-
-        Returns ``(i8_value, scale, ops_to_insert)``. Refuses any non-zero
-        zero-point: padding q=0 is exact only for the symmetric W8A8 contract.
-        """
-        from xdsl.dialects.tensor import InsertSliceOp
-
-        owner = getattr(act, "owner", None)
-        pad = None
-        if _is_dequant_per_tensor(owner):
-            deq = owner
-        elif getattr(owner, "name", None) == "tensor.insert_slice":
-            source_owner = getattr(owner.source, "owner", None)
-            if not _is_dequant_per_tensor(source_owner):
-                return None
-            deq, pad = source_owner, owner
-        else:
-            return None
-        if len(deq.operands) < 3 or _constant_int(deq.operands[2]) != 0:
-            return None
-        qvalue, scale = deq.operands[0], deq.operands[1]
-        if not (isinstance(qvalue.type, TensorType) and qvalue.type.element_type == i8):
-            return None
-        if pad is None:
-            return qvalue, scale, []
-
-        # The frontend pads real zero using splat+insert_slice. For symmetric
-        # quantization zero maps exactly to i8 zero, so form the same view in i8
-        # instead of scanning and dynamically requantizing the padded f32 tensor.
-        padded_t = TensorType(i8, list(act.type.get_shape()))
-        zero = arith.ConstantOp.from_int_and_width(0, 8)
-        base = tensor.SplatOp(zero.results[0], [], padded_t)
-        inserted = InsertSliceOp.from_static_parameters(
-            qvalue,
-            base.results[0],
-            list(pad.static_offsets.iter_values()),
-            list(pad.static_sizes.iter_values()),
-            list(pad.static_strides.iter_values()),
-        )
-        return inserted.results[0], scale, [zero, base, inserted]
-
     targets = []
     n_generics = n_compound = n_windowed = n_conv_prov = 0
     for op in module.walk():
@@ -1154,8 +1146,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         out_t = op.results[0].type
         if not (isinstance(out_t, TensorType) and out_t.element_type == f32):
             continue
-        bn = [b.name for b in op.body.blocks[0].ops]
-        if not (("arith.mulf" in bn and "arith.addf" in bn) or ("arith.muli" in bn and "arith.addi" in bn)):
+        if signed_refusal(op) is not None:
             continue
         # operand 0 = activation (compound map); operand 1 = weight (dequant i8, or plain f32 —
         # torchao leaves conv weights f32, so we dynamically per-output-channel quantize them).
@@ -1169,6 +1160,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
 
     n = 0
     n_static_activation = 0
+    refused: dict[str, int] = {}
     for op in targets:
         block = op.parent_block()
         maps = list(op.indexing_maps)
@@ -1181,6 +1173,16 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         r = len(ash)
         pre = []
 
+        try:
+            recovered, weight = read_calibrated(act, zero_arguments), read_calibrated(wt, zero_arguments)
+            if any(found is not None and found.zero is not None for found in (recovered, weight)):
+                raise NotReusable("a convolution operand has a zero point that is not proved to be zero")
+            if recovered is not None and recovered.axis is not None:
+                raise NotReusable("the activation's scale runs over an axis")
+        except NotReusable as why:
+            _bump(refused, f"left_in_float: {why}")
+            continue
+
         # --- weight -> i8 + per-output-channel scale s_w ---
         wt_exprs = list(maps[1].data.results)  # iterator expression per weight axis
         # A grouped direct conv indexes weight axis 0 as ``g * (F/G) + fg``.  That compound
@@ -1192,9 +1194,14 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
             terms, _const = _affine_terms(expr)
             if terms and all(0 <= d < len(red_flags) and not red_flags[d] for d, _coeff in terms):
                 wt_keep.append(ax)
-        if _is_dequant(wt.owner):
-            deq = wt.owner
-            wt_i8, s_w = deq.operands[0], deq.operands[1]  # already i8 + per-channel scale
+        if weight is not None:
+            if weight.axis is None:
+                wt_keep = []  # one scale for the whole weight
+            elif [weight.axis] != wt_keep:
+                _bump(refused, "left_in_float: the weight's scale does not run over its output channels")
+                continue
+            wt_i8, s_w = weight.codes, weight.scale  # already i8 + its captured scale
+            pre += weight.ops
         else:
             # dynamically per-output-channel quantize the f32 weight (reduce over its kernel axes)
             wsh = list(wt.type.get_shape())
@@ -1258,10 +1265,9 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
             wt_i8 = wq.results[0]
             pre += [w_amx_e, wzero, w_amx_f, w_amx, ws_e, wc127, s_w_g, *reciprocal_ops, wq_e, wc127n, wq]
 
-        recovered = static_activation(act)
         if recovered is not None:
-            q_value, s_a_value, static_ops = recovered
-            pre += static_ops
+            q_value, s_a_value = recovered.codes, recovered.scale
+            pre += recovered.ops
             n_static_activation += 1
         else:
             # Dynamic fallback for legacy weight-only captures. A PT2E static
@@ -1348,7 +1354,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         d_par = AffineMap.identity(P).results
         # weight's (single) parallel iterator dim -> output channel position
         scale_exprs = [wt_exprs[ax] for ax in wt_keep]
-        if not scale_exprs:
+        if not scale_exprs and weight is None:
             continue
         # The output map is an identity projection of the parallel iterator prefix for every
         # admitted direct conv. Reusing the weight's parallel expression therefore maps a rank-1
@@ -1356,12 +1362,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         if out_dims != list(range(P)):
             continue
         out_e = tensor.EmptyOp((), out_t)
-        wb = Block(arg_types=[i32, f32, f32, f32])
-        accv, sav, swv, _ = wb.args
-        cur = arith.SIToFPOp(accv, f32)
-        m1 = arith.MulfOp(cur.result, sav)
-        m2 = arith.MulfOp(m1.result, swv)
-        wb.add_ops([cur, m1, m2, L.YieldOp(m2.result)])
+        wb = _requant_body([s_a_value.type.element_type, s_w.type.element_type])
         requant = L.GenericOp(
             inputs=(i8cv.results[0], s_a_value, s_w),
             outputs=(out_e.results[0],),
@@ -1372,9 +1373,10 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         )
         _carry_prov(op, contraction=i8cv, requant=requant)
 
-        for new in pre + [acc_e, zi, acc_f, i8cv, out_e, requant]:
+        added = _add_start(requant.results[0], op.outputs[0])
+        for new in pre + [acc_e, zi, acc_f, i8cv, out_e, requant, *added]:
             block.insert_op_before(new, op)
-        op.results[0].replace_all_uses_with(requant.results[0])
+        op.results[0].replace_all_uses_with((added or [requant])[-1].results[0])
         block.detach_op(op)
         n += 1
     if report_out is not None:
@@ -1387,6 +1389,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
                 "lowered": n,
                 "static_activation_reused": n_static_activation,
                 "dynamic_activation_quantized": n - n_static_activation,
+                **refused,
             }
         )
     # SAY SO when a module is full of convolutions and this pass found none of them. Silence here is
