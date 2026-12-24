@@ -18,6 +18,7 @@ gives the detail.
 | `form-cases.jsonl` | 115 quantized and exact forms, generated on 2026-11-09 by an older script that is not in this repository |
 | `device_operations.json` | The operations a target must run. This is an input, not a derived list |
 | `capture_cases.py` | Records the generated cases |
+| `admission_report.py` | Compares `device_operations.json` with what the software spec, contract and facts admit |
 
 ## How the spec cases are derived
 
@@ -47,4 +48,4 @@ include both ends of its range.
 - No case exceeds the scratchpad or the accumulator.
 - Operations without an integer form in PyTorch, such as the pools, appear only in `form-cases.jsonl`.
 - `device_operations.json` lists overload names. The software spec admits operations by signature, so the list cannot
-  yet be computed from it.
+  yet be computed from it. `admission_report.py` prints where the two agree, conflict or cannot be compared.
