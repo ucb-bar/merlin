@@ -103,7 +103,7 @@ def main():
     with ThreadPoolExecutor(args.workers) as pool:
         captured = list(pool.map(lambda case: capture(case, args.m2m, args.m2m_python), checked))
     semantics = load_software_spec(args.software_spec)["numerical_semantics"]
-    excluded = semantics["native_unit_contract"]["excluded_constructions"]
+    excluded = semantics.get("native_unit_contract", {}).get("excluded_constructions", [])
     seed = {"draw_seed": suite["draw_seed"]} if "draw_seed" in suite else {}
     rows, refused = {}, 0
     for case, result in zip(checked, captured, strict=True):

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from pathlib import Path
 
 import pytest
+import yaml
 
 from merlin.targetgen.core_aten_bounded import (
     CANONICAL_CONTRACTION,
@@ -15,7 +17,8 @@ from merlin.targetgen.core_aten_bounded import (
 )
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, eager_case_observation
 from merlin.targetgen.core_aten_eval import _validate_observation
-from merlin.targetgen.op_form_regimes import Bound, FormBounds
+from merlin.targetgen.op_form_regimes import Bound, FormBounds, bounds_for_target
+from merlin.targetgen.software_spec import load_software_spec
 
 requires_torch = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="requires torch")
 
@@ -357,3 +360,25 @@ def test_runtime_value_masking_matches_the_documented_patterns(message: str, exp
     from merlin.targetgen.core_aten_bounded import mask_runtime_values
 
     assert mask_runtime_values(message) == expected
+
+
+PHANTOM = Path(__file__).parents[1] / "fixtures/phantom_target/phantom5"
+
+
+@requires_torch
+def test_the_public_inputs_of_another_target_give_its_own_shapes_and_dtypes() -> None:
+    spec = load_software_spec(PHANTOM / "software-spec.yaml")
+    facts = json.loads((PHANTOM / "contracts/rtl_facts/facts.json").read_text())
+    contract = yaml.safe_load((PHANTOM / "contracts/target_contract.yaml").read_text())
+    bounds = bounds_for_target(spec["target"], facts=facts, contract=contract)
+    overload = "aten.mm.default"
+    profile = BoundedCoverageProfile.for_target(spec, bounds, [overload])
+    assert profile.dtypes == ("float32", "float16")
+    assert profile.missing_bounds == ("dma_max_bytes", "mac_result_bits")
+    assert dict(profile.store_shapes)["past_operand_store"][1] == bounds.operand_rows.value + 1
+    pool = _one_overload_pool(overload, case_document(core_aten_cases()[overload]), profile)
+    selected = [pool["candidates"][name] for name in pool["selected_case_ids"]]
+    shapes = {tuple(decode_arguments(case["arguments"])[0][0].shape) for case in selected}
+    assert {(m, k) for _name, (m, k, _n) in (*profile.contraction_shapes, *profile.store_shapes)} <= shapes
+    assert bounds.tile_edge == 8 and profile.contraction_shapes[0][1] == (8, 8, 16)
+    assert {case["expected"]["dtype"] for case in selected} == {"float32", "float16"}

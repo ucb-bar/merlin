@@ -1,0 +1,18 @@
+# Software spec of the synthetic phantom5 target: the element formats its contract states, with IEEE arithmetic.
+schema: merlin.software_spec.v1
+target: phantom5
+numerical_semantics:
+  model: {engine: specir_fp_reduce}
+  operand_dtype: fp16
+  accumulator_dtype: f32
+  readout_dtype: f32
+  product_rounding: accumulator_format
+  rounding: rne
+  reduction_order: index_sequential
+  reduction_cadence: per_step
+  subnormal_operand_flush: false
+operations:
+  contraction:
+    placement: accelerator
+    operand_dtypes: [fp16]
+    accumulator_dtype: f32

@@ -82,7 +82,7 @@ def _worker(args: argparse.Namespace) -> int:
     return 0
 
 
-def _workload_calls(roster: Path, captures: Path, target: str, overloads: list[str]) -> list:
+def _workload_calls(roster: Path, captures: Path, target: str, contract: dict | None, overloads: list[str]) -> list:
     """The operator calls of the roster's captures. The inventory refuses a capture of a held-out model."""
     document = yaml.safe_load(roster.read_text())
     labels = [*document["applications"], *document.get("performance_applications", ())]
@@ -90,7 +90,7 @@ def _workload_calls(roster: Path, captures: Path, target: str, overloads: list[s
     if missing := sorted(label for label, path in paths.items() if not path.is_file()):
         print("workloads without a capture:", ", ".join(missing))
     paths = {label: path for label, path in paths.items() if path.is_file()}
-    inventory = application_demand_inventory(paths, target, detailed=True)
+    inventory = application_demand_inventory(paths, target, detailed=True, capability_contract=contract)
     return list(workload_calls.captured_calls(inventory, overloads))
 
 
@@ -99,7 +99,9 @@ def _target_profile(args: argparse.Namespace) -> BoundedCoverageProfile:
     contract = yaml.safe_load(args.contract.read_text()) if args.contract else None
     bounds = bounds_for_target(spec["target"], facts=json.loads(args.facts.read_text()), contract=contract)
     overloads = json.loads(args.operations.read_text())
-    calls = _workload_calls(args.workloads, args.captures, spec["target"], overloads) if args.workloads else []
+    calls = (
+        _workload_calls(args.workloads, args.captures, spec["target"], contract, overloads) if args.workloads else []
+    )
     return BoundedCoverageProfile.for_target(
         spec,
         bounds,
