@@ -11,7 +11,7 @@ from merlin.targetgen.core_aten_bounded import (
     _one_overload_pool,
     bounded_summary,
 )
-from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, eager_case_observation
+from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, eager_case_observation
 from merlin.targetgen.core_aten_eval import _validate_observation
 from merlin.targetgen.op_form_regimes import Bound, FormBounds
 
@@ -95,6 +95,42 @@ def test_contractions_reach_every_derived_shape(overload: str) -> None:
     pool = _target_pool(overload)
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(), [overload])
     assert {name for name, _shape in profile.contraction_shapes} <= set(pool["feasible_domains"]["shape"])
+
+
+@requires_torch
+@pytest.mark.parametrize(
+    ("overload", "integers"),
+    [
+        ("aten.permute.default", None),
+        ("aten.reflection_pad2d.default", None),
+        ("aten.squeeze.dims", None),
+        ("aten.expand.default", [2, 33]),
+        ("aten.view.default", [33, 4]),
+        ("aten.split_with_sizes.default", [13, 20]),
+    ],
+)
+def test_an_operator_with_tied_extents_grows_past_the_bounds(overload: str, integers) -> None:
+    pool = _target_pool(overload)
+    assert {"past_array", "past_transfer"} <= set(pool["feasible_domains"]["shape"])
+    for case in pool["candidates"].values():
+        if case["partition_assignment"]["shape"] == "past_transfer":
+            (tensor, *rest), _kwargs = decode_arguments(case["arguments"])
+            assert tensor.shape[-1] == 33
+            if integers:
+                assert list(rest[0]) == integers
+
+
+@requires_torch
+def test_a_grown_call_keeps_a_changed_control() -> None:
+    pool = _target_pool("aten.cat.default")
+    shapes = {
+        case["partition_assignment"]["control:dim"]: [tuple(tensor.shape) for tensor in tensors]
+        for case in pool["candidates"].values()
+        if case["partition_assignment"]["shape"] == "past_transfer"
+        for tensors in [decode_arguments(case["arguments"])[0][0]]
+    }
+    assert set(shapes) == {"-2", "0", "1"}
+    assert shapes["0"][1][1] == 33 and shapes["1"][1][0] == 2
 
 
 def _payload_leaves(case: dict) -> list[list]:

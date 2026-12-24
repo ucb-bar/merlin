@@ -288,6 +288,9 @@ _SHAPE_VALUES: dict[str, tuple[int, ...]] = {
 # A 32-bit integer takes at most twelve bytes of JSON, so a stored case stays below one megabyte.
 _MAX_STORED_ELEMENTS = 1_000_000 // 12
 
+# Grown calls to try for one operator, before it is recorded as an operator that cannot take the shape.
+_MAX_GROWTH_ATTEMPTS = 4096
+
 _TARGET_FIELDS = {
     "scalars_pair_only_with_dtype",
     "target",
@@ -595,6 +598,89 @@ def _resize_contraction(overload: str, args, kwargs, shape: Mapping[str, int]):
     return _map_arguments(overload, args, kwargs, resize)
 
 
+def _grows(overload: str, partition: str) -> bool:
+    """Whether a hardware-bound shape reaches this overload by growing its canonical call.
+
+    The shape grammar covers operators whose payloads all take one shape. Any other operator ties its extents to each
+    other or to its integer arguments.
+    """
+    known = _POINTWISE_PACKETS | _REDUCTION_PACKETS | _CREATION_PACKETS | set(_CONTRACTION_AXES)
+    return partition not in {"broadcast_pair", *_SHAPE_VALUES} and _packet(overload) not in known
+
+
+def _map_integers(overload: str, args, kwargs, change):
+    """Pass each payload extent, and each integer argument that does not name an axis, through ``change`` in order."""
+    import torch
+
+    def visit(value, argument):
+        if isinstance(value, torch.Tensor):
+            return _fill_for_shape(value, tuple(map(change, value.shape))) if _payload(argument.name) else value
+        if isinstance(value, (list, tuple)):
+            return type(value)(visit(item, argument) for item in value)
+        counts = type(value) is int and str(argument.type) != "number" and not argument.name.startswith("dim")
+        return change(value) if counts else value
+
+    schema = resolve_overload(overload)._schema.arguments
+    named = {argument.name: argument for argument in schema}
+    positional = tuple(visit(value, argument) for value, argument in zip(args, schema, strict=False))
+    return positional, {name: visit(value, named[name]) for name, value in kwargs.items()}
+
+
+def _grow_call(overload: str, args, kwargs, shape: tuple[int, ...]):
+    """The canonical call with ``shape`` on the last extents of its first tensor, except extents of one.
+
+    Every other integer keeps its value or grows in proportion to one of those extents. Of the calls eager accepts, the
+    first choice is a result as long as the grown tensor, then the fewest changed integers, then the largest result.
+    """
+    import torch
+
+    integers: list[int] = []
+    _map_integers(overload, args, kwargs, lambda value: integers.append(value) or value)
+    first = _first_payload_tensor(overload, _argument_values(overload, args, kwargs))
+    grown = [axis for axis, extent in enumerate(first.shape) if extent > 1][-len(shape) :] if first is not None else []
+    if not grown:
+        raise ValueError("no extent of the first payload tensor can grow")
+    growth = {axis: (integers[axis], new) for axis, new in zip(grown, shape[-len(grown) :], strict=True)}
+    options = [[growth[axis][1]] if axis in growth else [integers[axis]] for axis in range(first.ndim)]
+    for value in integers[first.ndim :]:
+        scaled = {size for old, new in growth.values() for size in (value * new // old, -(-value * new // old))}
+        options.append([value, *sorted(scaled - {value, 0})])
+
+    def grow(choice):
+        sizes = iter(choice)
+        return _map_integers(overload, args, kwargs, lambda _value: next(sizes))
+
+    def result_size(choice) -> tuple[int, int] | None:
+        call_args, call_kwargs = grow(choice)
+        try:
+            with torch.no_grad():
+                result = resolve_overload(overload)(*call_args, **call_kwargs)
+        except (RuntimeError, IndexError, ValueError):
+            return None
+        shapes = [tuple(item.shape) for item in (result if isinstance(result, (list, tuple)) else [result])]
+        return max((extent for shape in shapes for extent in shape), default=1), sum(map(math.prod, shapes))
+
+    longest = max(new for _old, new in growth.values())
+    free = [index for index, choices in enumerate(options) if len(choices) > 1]
+    best, tried = None, 0
+    for changes in range(len(free) + 1):
+        for changed in itertools.combinations(free, changes):
+            for values in itertools.product(*(options[index][1:] for index in changed)):
+                if (tried := tried + 1) > _MAX_GROWTH_ATTEMPTS:
+                    break
+                choice = [choices[0] for choices in options]
+                for index, value in zip(changed, values, strict=True):
+                    choice[index] = value
+                if size := result_size(choice):
+                    rank = min(size[0], longest), -changes, size[1]
+                    best = max(best or (rank, choice), (rank, choice), key=lambda item: item[0])
+        if best and best[0][0] == longest:
+            break
+    if best is None:
+        raise ValueError(f"eager accepts none of the {min(tried, _MAX_GROWTH_ATTEMPTS)} calls grown to {shape}")
+    return grow(best[1])
+
+
 def _captured_arguments(overload: str, call: Mapping[str, Any]):
     """The arguments of one workload call, with empty payloads for the value partition to fill."""
     import torch
@@ -619,6 +705,8 @@ def _transform_shape(overload: str, args, kwargs, partition: str, shape):
 
     if isinstance(shape, Mapping):
         return _resize_contraction(overload, args, kwargs, shape)
+    if _grows(overload, partition):
+        return _grow_call(overload, args, kwargs, shape)
     packet = _packet(overload)
     changed = False
     if partition == "broadcast_pair":
@@ -994,12 +1082,20 @@ def _apply_assignment(
         args, kwargs = _captured_arguments(overload, domains["shape"][shape])
     if dtype != baseline["dtype"] or captured:
         args, kwargs = _transform_dtype(overload, args, kwargs, dtype)
+    # A grown call fits its extents to the other arguments, so those are set before the shape.
+    grows = shape != baseline["shape"] and not captured and _grows(overload, shape)
+    if grows:
+        args, kwargs = _set_controls(overload, args, kwargs, assignment, baseline, domains)
     if shape != baseline["shape"] and not captured:
         args, kwargs = _transform_shape(overload, args, kwargs, shape, domains["shape"][shape])
     if values != "ordinary":
         args, kwargs = _transform_values(overload, args, kwargs, values)
     if layout != baseline["layout"]:
         args, kwargs = _transform_layout(overload, args, kwargs, layout)
+    return (args, kwargs) if grows else _set_controls(overload, args, kwargs, assignment, baseline, domains)
+
+
+def _set_controls(overload: str, args, kwargs, assignment, baseline, domains):
     for factor in sorted(name for name in assignment if name.startswith("control:")):
         if assignment[factor] == baseline[factor]:
             continue
@@ -1148,6 +1244,10 @@ def _validate_assignment_witness(
                 # A convolution has no m axis: its input keeps the canonical spatial extents.
                 if _packet(overload) != "convolution":
                     raise ValueError(f"contraction shape {shape!r} is not present in the payloads")
+        elif _grows(overload, shape):
+            grown = [extent for extent in tensors[0].shape if extent > 1][-len(shapes[shape]) :] if tensors else []
+            if not grown or grown != list(shapes[shape][-len(grown) :]):
+                raise ValueError(f"shape partition {shape!r} is not present in the primary payload")
         elif _packet(overload) in _CREATION_PACKETS:
             expected = shapes[shape]
             actual = _argument_values(overload, args, kwargs).get("size")
