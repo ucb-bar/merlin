@@ -12,7 +12,7 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import Command, CsrFile, encode_command
-from merlin.contracts.isa.operations import (TooLarge, Use, check, commands, dependencies, largest, lower, operations,
+from merlin.contracts.isa.operations import (TooLarge, Use, commands, dependencies, largest, lower, operations,
                                              refusal, select, steps, unbound, unplaced_instructions)
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
@@ -162,9 +162,6 @@ def test_an_operation_depends_on_the_last_writer_of_each_register():
     setters = [command for command in program if CsrFile(MX.isa).writes(command)]
     sequence = [*setters, loop("mxfp8"), setters[0], loop("mxfp8")]
     assert dependencies(MX.isa, sequence) == [[], [], [], [], [0, 1, 2, 3], [], [1, 2, 3, 5]]
-    check(MX, sequence, NO_CODEBOOKS)
-    with pytest.raises(ValueError, match="needs execute.a_format = 2, but it is 0"):
-        check(MX, [*setters, loop("mxfp4")], NO_CODEBOOKS)
 
 
 def test_a_use_is_refused_when_the_hardware_or_the_state_lacks_it():

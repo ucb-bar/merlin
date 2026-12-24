@@ -51,7 +51,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - the CSRs it reads. An instruction that writes one of them must come before the operation, and nothing else has to be said about their order.
 - `formats`, one row for each combination of operand formats the hardware has, with the CSR and field values that select it.
 
-`lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value. `check(design, program)` follows a finished program and refuses an operation that finds a wrong value.
+`lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value.
 
 **Size limits.** `config.py` holds every size of the hardware: the rows of each memory, the bytes of one transfer, and what one hardware loop can use of a memory it shares with the next loop. An operation names these constants and says how much it takes of each, as an expression over its arguments:
 

@@ -472,20 +472,3 @@ def dependencies(isa, program):
         writer.update(dict.fromkeys(changed, position))
         result.append(sorted(needs))
     return result
-
-
-def check(design, program, live=None):
-    """Follow the CSRs through commands and uses. Raises where a use finds a register unset or with another value."""
-    isa = design.isa
-    file = CsrFile(isa)
-    live = dict(file.reset if live is None else live)
-    for position, item in enumerate(program):
-        if isinstance(item, Use):
-            for register, value in required_registers(isa, item).items():
-                if live.get(register) != value:
-                    held = "is not known" if register not in live else f"is {live[register]}"
-                    raise ValueError(f"step {position}: {item.operation} needs {register} = {value}, but it {held}")
-            _, live = lower(design, [item], live)
-        else:
-            live = file.after(live, item)
-    return live
