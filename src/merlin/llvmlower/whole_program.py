@@ -175,6 +175,28 @@ def _integer_source(operand) -> Any | None:
     return value if isinstance(element, IntegerType) else None
 
 
+def _moves_a_matrix(group, stated) -> bool:
+    """The command would read an activation, or write the result, in another order than the capture holds.
+
+    A windowed activation is exempt: its command reads the image, and the result is the device's own
+    ``[positions, features]``. A stored operand is laid out by the prepack.
+    """
+    from merlin.xdsl_dialects.lowering import compute_groups as CG
+
+    if group.root is None:
+        return False
+    read = [i for i in range(2) if i != stated.stored_operand]
+    adapters = [op for i in read for op in CG._input_chain(list(group.root.operands)[i])[0]]
+    if any(CG._is_windowed(op) for op in adapters):
+        return False
+    after = group.members[group.members.index(group.root) :]
+    return (
+        stated.transposed
+        or bool(CG.moving_adapters(adapters))
+        or any(CG.classify(op).kind == CG.MOVEMENT for op in after)
+    )
+
+
 def _stored_argument(value) -> Any:
     """The model argument ``value`` is a relayout of, looking back through views and movement only;
     ``value`` itself when there is none (the caller then refuses it)."""
@@ -1087,6 +1109,11 @@ def whole_program_buffer(
         if stated.result_bounds:
             raise WholeProgramError(
                 f"group {group.index} closes on {list(stated.result_bounds)}, and no command of this buffer clamps"
+            )
+        if _moves_a_matrix(group, stated):
+            raise WholeProgramError(
+                f"group {group.index} reads or commits a matrix transposed or sliced, which no command of this "
+                "buffer states"
             )
         if stated.batch_shape:
             raise WholeProgramError(

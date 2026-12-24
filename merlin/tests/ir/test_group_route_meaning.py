@@ -26,8 +26,11 @@ from merlin.frontends.linalg_mlir import parse_mlir_file
 from merlin.llvmlower import device_shim
 from merlin.llvmlower.device_offload import rewrite_groups_to_device
 from merlin.llvmlower.passes_xdsl import lower_quant_ext
+from merlin.llvmlower.whole_program import WholeProgramError, whole_program_buffer
 from merlin.runtime.linalg_numpy import evaluate
+from merlin.system import offload
 
+_SQUARE = (4, 4, 4)
 _SIZES = [pytest.param((4, 4, 4), id="square"), pytest.param((3, 5, 4), id="rectangular")]
 
 
@@ -185,6 +188,32 @@ def test_a_narrower_closing_range_is_kept(route, bounds):
     answer, moved, why = route([("w", w, True), ("x", x, False)], _layer((3, 5, 4), bounds=bounds), "tensor<3x4xi8>")
     assert moved == 1, why
     np.testing.assert_array_equal(answer, _readout(_wide(x) @ _wide(w), bounds))
+
+
+_STATEMENTS = {
+    "as stated": (_layer(_SQUARE), None),
+    "stored weight transposed": (_layer(_SQUARE, before=transpose("%wt", "%wd", (4, 4)), w="%wt"), None),
+    "stored weight on the left": (_layer(_SQUARE, x="%wd", w="%xd"), "transposed"),
+    "activation transposed": (_layer(_SQUARE, before=transpose("%xt", "%xd", (4, 4)), x="%xt"), "transposed"),
+    "result transposed": (_layer(_SQUARE, after=transpose("%mt", "%mm", (4, 4)), closing="%mt"), "transposed"),
+    "narrower closing range": (_layer(_SQUARE, bounds=(-127, 127)), "clamps"),
+}
+
+
+@pytest.mark.parametrize("name", _STATEMENTS)
+def test_a_command_buffer_states_a_layer_as_it_is_or_refuses_it(tmp_path, monkeypatch, name):
+    # No command names a transpose or bounds, and square matrices give a lost one the right shapes.
+    monkeypatch.setattr(offload, "device_dtype_triples", lambda _device: (("i8", "i8", "i32"),))
+    body, refusal = _STATEMENTS[name]
+    arguments = [("w", _codes(4, 4), True), ("x", _codes(4, 4, seed=1), False)]
+    path = capture(tmp_path, arguments, body, tensor((4, 4), "i8"))
+    manifest = {"0": {"kind": "weight", "weight": "w"}, "1": {"kind": "input", "name": "x"}}
+    options = dict(weight_args=(0,), oracle=Oracle(), manifest=manifest, capture=path, open_model=True)
+    if refusal is None:
+        assert whole_program_buffer(parse_mlir_file(path), "synthetic", **options)["commands"]
+    else:
+        with pytest.raises(WholeProgramError, match=refusal):
+            whole_program_buffer(parse_mlir_file(path), "synthetic", **options)
 
 
 def test_a_factor_beside_the_readouts_scales_is_refused_by_name(route):
