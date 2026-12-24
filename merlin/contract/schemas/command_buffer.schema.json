@@ -443,7 +443,8 @@
                 "type": "string"
               },
               "activation": {
-                "type": "array",
+                "description": "AFFINE_MAP: one name, none or relu. Every other command: a list of names.",
+                "type": ["string", "array"],
                 "items": {
                   "type": "string"
                 }
@@ -455,6 +456,9 @@
             "additionalProperties": true
           }
         },
+        "if": {"properties": {"opcode": {"const": "AFFINE_MAP"}}},
+        "then": {"properties": {"attributes": {"properties": {"activation": {"enum": ["none", "relu"]}}}}},
+        "else": {"properties": {"attributes": {"properties": {"activation": {"type": "array"}}}}},
         "additionalProperties": false
       }
     },
