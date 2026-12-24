@@ -31,6 +31,8 @@ from pathlib import Path
 
 import yaml
 
+from merlin.common.yaml import fast_safe_load
+
 from .schemas import contract_dir
 
 # The complete capsule bundle (see generate_corpus.py / AGENT.md).  The PyTorch/linalg sources are
@@ -284,7 +286,7 @@ def declared_oracle_tiers(*roots: str | Path) -> set[str]:
             continue
         for cap_yaml in sorted(root.rglob("capsule.yaml")):
             try:
-                cap = yaml.safe_load(cap_yaml.read_text(encoding="utf-8")) or {}
+                cap = fast_safe_load(cap_yaml.read_text(encoding="utf-8")) or {}
             except yaml.YAMLError:
                 continue
             tiers = cap.get("required_oracle_tiers")
