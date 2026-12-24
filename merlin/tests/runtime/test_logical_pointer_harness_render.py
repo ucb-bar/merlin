@@ -492,6 +492,60 @@ def test_multi_result_gradient_chain_keeps_the_contract_result_order(contract):
     assert "tensor_6" not in source
 
 
+def _two_results(*, intermediate=False):
+    """``first`` is declared first and written second; neither command consumes a result."""
+    tensors = {
+        "X": {"shape": [1, 2], "dtype": "i8", "role": "input"},
+        "first": {"shape": [1, 2], "dtype": "i8", "role": "output"},
+        "second": {"shape": [1, 2], "dtype": "i8", "role": "output"},
+    }
+    source = "X"
+    commands = []
+    if intermediate:
+        tensors["view"] = {"shape": [1, 2], "dtype": "i8", "role": "intermediate"}
+        commands.append({"opcode": "MOVEMENT", "operands": {"src": "X", "dst": "view"}, "attributes": {}})
+        source = "view"
+    commands += [
+        {"opcode": "MOVEMENT", "operands": {"src": source, "dst": name}, "attributes": {}}
+        for name in ("second", "first")
+    ]
+    return {"tensors": tensors, "commands": commands, "params": {}, "outputs": ["first", "second"]}
+
+
+@pytest.mark.parametrize("intermediate", [False, True])
+def test_default_roster_passes_results_in_publishing_order(contract, intermediate):
+    from merlin.targetgen.contract.harness_render import kernel_arg_order
+
+    cb = _two_results(intermediate=intermediate)
+    normalized, slots = H._roster(cb)
+    assert list(slots) == kernel_arg_order(cb) == ["X", "second", "first"]
+    assert normalized["kernel_abi"]["outputs"] == ["second", "first"]
+    source = H.render_harness(cb, target="synthetic", inputs={"X": [[1, 2]]}, contract=contract)
+    assert source.index("OUT_B64_BEGIN v1 second") < source.index("OUT_B64_BEGIN v1 first")
+
+
+def test_default_roster_passes_an_unpublished_result_after_the_published_ones():
+    cb = _two_results()
+    cb["commands"][1] = {"opcode": "FILL", "operands": {"dst": "first"}, "attributes": {"value_code": 9}}
+    assert list(H._roster(cb)[1]) == ["X", "second", "first"]
+
+
+def test_explicit_whole_program_order_is_kept_as_declared():
+    cb = _two_results()
+    cb["kernel_abi"] = {
+        "kind": "whole_program",
+        "args": [
+            {"tensor": "first", "access": "write"},
+            {"tensor": "X", "access": "read"},
+            {"tensor": "second", "access": "write"},
+        ],
+        "outputs": ["first", "second"],
+    }
+    normalized, slots = H._roster(cb)
+    assert list(slots) == ["first", "X", "second"]
+    assert normalized["kernel_abi"] is cb["kernel_abi"]
+
+
 def test_role_inference_agrees_with_the_contract_on_an_ordinary_roster(program):
     from merlin.targetgen.contract.harness_render import kernel_arg_order
 
