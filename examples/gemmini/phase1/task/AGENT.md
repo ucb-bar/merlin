@@ -49,7 +49,8 @@ when the selected shared-pass compiler library grants it.
 7. **Budget host work per output element.** The published default limits are
    1.0 total arithmetic operations (integer, float and conversion), with at most
    0.25 float/conversion operations, and 0.5 bytes of host scalar payload per
-   output byte. Fixed prologues can exceed the budget on small outputs: check
+   output byte. Only the program's results count as output, not intermediates.
+   Fixed prologues can exceed the budget on small outputs: check
    rank 0, one element, and shapes smaller than a tile row. Address math is not
    free: only independently proved address/control subsets are excluded; raw
    counts remain reported. A program whose CPU work the audit cannot count from

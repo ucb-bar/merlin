@@ -20,6 +20,7 @@ import tempfile
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from math import prod
 from pathlib import Path
 from typing import Any
 
@@ -74,34 +75,25 @@ def program_row(name: str, buffer: Mapping[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _payload_elements(buffer: Mapping[str, Any]) -> tuple[int, int]:
-    """``(elements, element bytes)`` of the program's payload: what element-scale host work scales with.
+def _result_elements(buffer: Mapping[str, Any]) -> tuple[int, float]:
+    """``(elements, bytes per element)`` of the program's results: what its host-work budget scales with.
 
-    The tensors the commands write, where the buffer declares them. A buffer often declares only
-    what it reads (the results live in handles the commands name), and then the largest tensor it
-    reads stands in: a host loop over the payload is at least that long.
+    Only the results count. The graders compare their sizes with the source program's, so a buffer
+    cannot raise its budget with a tensor the program never returns. ``(0, 1)`` when a result has no
+    derivable size: the audit then has nothing to compare the work with.
     """
     from merlin.common.mlir_query import _DTYPE_BYTES
+    from merlin.targetgen.contract import harness_render as harness
 
-    tensors = buffer.get("tensors") if isinstance(buffer.get("tensors"), Mapping) else {}
-    written = {
-        str(cmd.get("operands", {}).get("dst"))
-        for cmd in buffer.get("commands") or ()
-        if isinstance(cmd, Mapping) and isinstance(cmd.get("operands"), Mapping)
-    }
     abi = buffer.get("kernel_abi") if isinstance(buffer.get("kernel_abi"), Mapping) else {}
-    outputs = ({str(name) for name in abi.get("outputs") or ()} | written) & set(tensors)
-
-    def size(name: str) -> int:
-        total = 1
-        for extent in tensors[name].get("shape") or ():
-            total *= int(extent)
-        return total
-
-    chosen = sorted(outputs) or sorted(tensors, key=size)[-1:]
-    elements = sum(size(name) for name in chosen) if outputs else max((size(name) for name in chosen), default=0)
-    width = max((_DTYPE_BYTES.get(str(tensors[name].get("dtype")), 1) for name in chosen), default=1)
-    return elements, width
+    try:
+        names = abi.get("outputs") or harness.logical_outputs(buffer, harness.logical_abi().published_by)
+        results = [harness._output_buffer(buffer, name) for name in names]
+    except (harness.HarnessRenderError, AttributeError, KeyError, TypeError, ValueError):
+        return 0, 1
+    elements = sum(prod(result.shape) for result in results)
+    size = sum(prod(result.shape) * _DTYPE_BYTES.get(result.dtype, 1) for result in results)
+    return elements, size / elements if elements else 1
 
 
 def _uncounted(name: str, outcome: str, why: str) -> dict[str, Any]:
@@ -143,7 +135,7 @@ def host_compute_row(
     functions = callees.functions
     if not functions:
         return _uncounted(name, outcome, "the lowered artifact defines no function with a body")
-    elements, width = _payload_elements(buffer)
+    elements, width = _result_elements(buffer)
     placement = HA.HOST if outcome in DECLARED_HOST_OUTCOMES else "accelerator"
     budget = HA.budget_for(target)
     rows = [

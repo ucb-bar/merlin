@@ -99,7 +99,7 @@ class GroupSite:
     placement: str
     symbol: str
     elements: int
-    element_bytes: int = 1
+    element_bytes: float = 1
     stages: tuple[str, ...] = ()
 
 

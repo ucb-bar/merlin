@@ -265,3 +265,28 @@ def test_a_host_declaration_does_not_excuse_a_program_that_must_run_on_the_unit(
     row = _graded(tmp_path / "a", _COPY, buffer=declared, capsule=required, result={"status": "pass"})
     assert row["failure"]["category"] == OC.VETO_CATEGORY
     assert _graded(tmp_path / "b", _COPY, buffer=declared, result={"status": "pass"})["status"] == "pass"
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_the_budget_follows_the_results_and_not_every_tensor_a_command_writes(explicit: bool) -> None:
+    from merlin.targetgen import offload_census as OC
+
+    # The commands also claim a large tensor that is no result of the program.
+    buffer = {
+        "tensors": {
+            "x": {"shape": [16], "dtype": "i8", "role": "input"},
+            "big": {"shape": [64, 64], "dtype": "i32", "role": "intermediate"},
+            "y": {"shape": [16], "dtype": "i8", "role": "output"},
+            "z": {"shape": [4], "dtype": "i32", "role": "output"},
+        },
+        "commands": [{"opcode": "A", "operands": {"dst": "big"}}, {"opcode": "COMMIT", "operands": {"dst": "y"}}],
+    }
+    if explicit:
+        buffer["kernel_abi"] = {"kind": "whole_program", "outputs": ["y", "z"]}
+    copy = str(_module("%few = llvm.mlir.constant(16 : i64) : i64\n    " + _COPY.replace("%len", "%few")))
+    row = OC.host_compute_row("p", buffer, copy, "offloaded")
+    assert (row["verdict"], row["elements"]) == (HA.HOST_COMPUTE, 20)
+    assert row["payload_ratio"] == 1.0  # 32 bytes moved for 16 + 4 * 4 bytes of results
+    del buffer["tensors"]["y"], buffer["tensors"]["z"]
+    row = OC.host_compute_row("p", buffer, copy, "offloaded")
+    assert row["verdict"] == HA.UNKNOWN and "element count" in row["why"]
