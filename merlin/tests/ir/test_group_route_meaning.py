@@ -176,3 +176,30 @@ def test_unsigned_operands_are_not_handed_to_a_signed_unit(route, widen):
         _wide(value.view(np.uint8) if kind == "extui" else value) for value, kind in zip((x, w), widen, strict=True)
     )
     np.testing.assert_array_equal(answer, left @ right)
+
+
+@pytest.mark.parametrize("bounds", [(-3, 2), (0, 5), (-127, 127)])
+def test_a_narrower_closing_range_is_refused_by_name(route, bounds):
+    x, w = np.full((3, 5), -128, np.int8), np.full((5, 4), 127, np.int8)
+    x[0] = 127
+    answer, moved, why = route([("w", w, True), ("x", x, False)], _layer((3, 5, 4), bounds=bounds), "tensor<3x4xi8>")
+    assert moved == 0 and "saturates" in why
+    np.testing.assert_array_equal(answer, _readout(_wide(x) @ _wide(w), bounds))
+
+
+def test_a_factor_beside_the_readouts_scales_is_refused_by_name(route):
+    x, w = _codes(3, 5), _codes(5, 4, seed=1)
+    halve = """  %he = tensor.empty() : tensor<3x4xf32>
+  %h = linalg.generic {indexing_maps = [affine_map<(m, n) -> (m, n)>, affine_map<(m, n) -> (m, n)>],
+      iterator_types = ["parallel", "parallel"]} ins(%mm : tensor<3x4xf32>) outs(%he : tensor<3x4xf32>) {
+  ^bb0(%p: f32, %o: f32):
+    %half = arith.constant 5.000000e-01 : f32
+    %q = arith.mulf %p, %half : f32
+    linalg.yield %q : f32
+  } -> tensor<3x4xf32>
+"""
+    answer, moved, why = route(
+        [("w", w, True), ("x", x, False)], _layer((3, 5, 4), after=halve, closing="%h"), "tensor<3x4xi8>"
+    )
+    assert moved == 0 and "factor" in why
+    np.testing.assert_array_equal(answer, _readout(_wide(x) @ _wide(w), factor=0.5))

@@ -196,6 +196,29 @@ def _require_followed_operands(
                 )
 
 
+def _require_whole_readout(group: CG.Group, numerics: GN.GroupNumerics) -> None:
+    """Refuse a readout that does more than the statement's bias, one multiplier, relu and saturation.
+
+    The device saturates to its output type, so narrower bounds would be lost, and the multiplier is
+    the three scales of the group's own quantize and dequantizes.
+    """
+    stages = [CG.classify(member) for member in group.members]
+    kinds = [stage.kind for stage in stages if stage is not None]
+    if CG.DEQUANTIZE in kinds and CG.SCALE in kinds:
+        raise CG.NoCapsuleForm("the group multiplies its result by a factor the readout's scales do not hold")
+    if CG.CLAMP in kinds:
+        raise CG.NoCapsuleForm(
+            "the group clamps its result before the closing quantize, and the statement holds no bounds"
+        )
+    _shape, dtype = mq.type_shape_dtype(group.members[-1].results[0].type)
+    if not str(dtype).startswith("i"):
+        raise CG.NoCapsuleForm(f"the group closes as {dtype}, not as an integer readout")
+    top = (1 << (int(str(dtype)[1:]) - 1)) - 1
+    low, high = numerics.clamp
+    if high != top or not (low == -top - 1 or (numerics.activation == "relu" and -top - 1 <= low <= 0)):
+        raise CG.NoCapsuleForm(f"the closing quantize saturates to [{low}, {high}], not to the range of {dtype}")
+
+
 def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgram:
     """A contraction over two runtime-bound operands in their captured orientation.
 
@@ -243,6 +266,7 @@ def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgr
             raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
         if numerics.multiplier is None:
             raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
+        _require_whole_readout(group, numerics)
         entry["acc_scale"] = float(numerics.multiplier)
     return GroupProgram(
         entry=entry,
@@ -643,6 +667,7 @@ def program(
             raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
         if numerics.multiplier is None:
             raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
+        _require_whole_readout(group, numerics)
         entry["acc_scale"] = float(numerics.multiplier)
     if stored == 0:
         notes.append("the capture computes the transpose: the stored tensor is its left operand")
