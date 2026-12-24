@@ -1,0 +1,257 @@
+"""Seeded random calls of the target's operations, for a grading run whose seed no compiler could know.
+
+The inputs are those of the fixed target suite: the dtypes of the software spec, extents up to the largest one the
+hardware facts give, and the calls of the workloads. The seed decides the rest: shapes, integer arguments, scalars and
+tensor values. Eager PyTorch decides which calls are legal, and gives every expected result.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from merlin.targetgen.core_aten_bounded import (
+    _CONTRACTION_AXES,
+    _CREATION_PACKETS,
+    BoundedCoverageProfile,
+    _argument_values,
+    _captured_arguments,
+    _case_id,
+    _control_options,
+    _first_payload_tensor,
+    _in_profile_dtype,
+    _json_name,
+    _map_arguments,
+    _packet,
+    _payload,
+    _payload_tensors,
+    _replace_argument,
+    _transform_dtype,
+    _transform_shape,
+    bounded_suite_digest,
+)
+from merlin.targetgen.core_aten_cases import case_document_from_arguments, decode_arguments, resolve_overload
+
+# A drawn case stays small, because the fixed suite already overflows the on-chip stores.
+MAX_DRAWN_ELEMENTS = 1 << 14
+CASES_WITHOUT_SCALARS = 3
+_MAX_TRIES = 40
+
+# One case of an operation and dtype starts from each kind, so its scalars span all the kinds that eager accepts.
+SCALAR_KINDS: dict[str, Callable[[random.Random], int | float]] = {
+    "negative": lambda draw: draw.choice([-draw.randint(1, 100), -draw.uniform(0.01, 100)]),
+    "integer": lambda draw: draw.randint(2, 127),
+    "fractional": lambda draw: draw.choice([draw.uniform(0.01, 1), draw.uniform(1, 100)]),
+    "tiny": lambda draw: draw.choice([-1, 1]) * 10 ** draw.uniform(-30, -6),
+    "huge": lambda draw: draw.choice([draw.randint(1 << 20, (1 << 31) - 1), 10 ** draw.uniform(5, 30)]),
+}
+
+
+def fresh_cases(
+    overload: str, canonical_case: Mapping[str, Any], profile: BoundedCoverageProfile, seed: int
+) -> list[dict[str, Any]]:
+    """Three cases for each dtype eager accepts, or one for each kind of scalar if the operation takes a number."""
+    canonical_case = _in_profile_dtype(overload, canonical_case, profile)
+    count = len(SCALAR_KINDS) if _number_arguments(overload) else CASES_WITHOUT_SCALARS
+    cases = []
+    for dtype in profile.dtypes:
+        if not _takes_dtype(overload, canonical_case, dtype):
+            continue
+        for index in range(count):
+            for attempt in range(_MAX_TRIES):
+                draw = random.Random(f"{seed}/{overload}/{dtype}/{index}/{attempt}")
+                # The first case starts from a workload call. The canonical call replaces one that has no such dtype.
+                calls = profile.workload_calls if index == 0 and attempt < _MAX_TRIES // 4 else ()
+                bases = [json.loads(call) for owner, _name, call in calls if owner == overload]
+                if case := _drawn_case(overload, canonical_case, profile, dtype, index, draw, bases):
+                    cases.append(case)
+                    break
+    return cases
+
+
+def _takes_dtype(overload: str, canonical_case: Mapping[str, Any], dtype: str) -> bool:
+    try:
+        return _legal(overload, *_transform_dtype(overload, *decode_arguments(canonical_case["arguments"]), dtype))
+    except ValueError:
+        return False
+
+
+def fresh_suite(
+    cases: Sequence[Mapping[str, Any]],
+    *,
+    pytorch_version: str,
+    profile: BoundedCoverageProfile,
+    generator_sha256: str,
+    seed: int,
+) -> dict[str, Any]:
+    drawn = {(case["overload"], case["partition_assignment"]["dtype"]) for case in cases}
+    document = {
+        "schema_version": 1,
+        "name": "core-aten-fresh-draw-v1",
+        "draw_seed": seed,
+        "pytorch_version": pytorch_version,
+        "profile": profile.to_dict(),
+        "profile_sha256": profile.sha256,
+        "generator_sha256": generator_sha256,
+        "without_cases": sorted({f"{name}/{dtype}" for name in profile.overloads for dtype in profile.dtypes}
+                                - {f"{name}/{dtype}" for name, dtype in drawn}),
+        "selected_count": len(cases),
+        "selected_cases": list(cases),
+    }  # fmt: skip
+    return document | {"suite_sha256": bounded_suite_digest(document)}
+
+
+def _number_arguments(overload: str) -> list[str]:
+    schema = resolve_overload(overload)._schema.arguments
+    return [argument.name for argument in schema if str(argument.type) in {"number", "Optional[number]"}]
+
+
+def _drawn_case(overload, canonical_case, profile, dtype: str, index: int, draw: random.Random, bases: Sequence):
+    try:
+        args, kwargs = _drawn_arguments(overload, canonical_case, profile, dtype, index, draw, bases)
+        if not _legal(overload, args, kwargs):
+            return None
+        given = _argument_values(overload, args, kwargs)
+        documents = [
+            case_document_from_arguments(
+                overload,
+                *_copies(overload, args, kwargs),
+                comparison=str(canonical_case["comparison"]),
+                rng_seed=int(canonical_case["rng_seed"]),
+            )
+            for _run in range(2)
+        ]
+    except Exception:  # noqa: BLE001 -- eager decides which drawn calls are legal
+        return None
+    if json.dumps(documents[0], sort_keys=True) != json.dumps(documents[1], sort_keys=True):
+        return None
+    controls = {f"control:{name}": _json_name(given[name]) for name in _number_arguments(overload) if name in given}
+    assignment = {"dtype": dtype, "layout": "contiguous", "shape": f"draw_{index}", "values": "drawn", **controls}
+    return {**documents[0], "case_id": _case_id(overload, assignment), "partition_assignment": assignment}
+
+
+def _drawn_arguments(overload, canonical_case, profile, dtype: str, index: int, draw: random.Random, bases: Sequence):
+    if bases:
+        args, kwargs = _transform_dtype(overload, *_captured_arguments(overload, draw.choice(bases)), dtype)
+    else:
+        args, kwargs = _transform_dtype(overload, *decode_arguments(canonical_case["arguments"]), dtype)
+        if _packet(overload) in _CREATION_PACKETS or _payload_tensors(overload, args, kwargs):
+            args, kwargs = _transform_shape(overload, args, kwargs, "drawn", _drawn_shape(overload, profile, draw))
+    args, kwargs = _map_arguments(
+        overload, args, kwargs, lambda tensor, name: _drawn_values(tensor, draw) if _payload(name) else tensor
+    )
+    numbers = _number_arguments(overload)
+    # Each drawn argument stays only if eager accepts the call with it.
+    for name, value in _argument_values(overload, args, kwargs).items():
+        if name in numbers:
+            continue
+        for option in _drawn_options(overload, args, kwargs, name, value, draw):
+            changed = _replace_argument(overload, args, kwargs, name, option)
+            if _legal(overload, *changed):
+                args, kwargs = changed
+                break
+    kinds = list(SCALAR_KINDS)
+    for position, name in enumerate(numbers):
+        first = kinds[index % len(kinds)] if position == 0 else draw.choice(kinds)
+        for kind in [first] * 8 + draw.sample(kinds, len(kinds)):
+            scalar = SCALAR_KINDS[kind](draw)
+            changed = _replace_argument(overload, args, kwargs, name, scalar)
+            if _fits(scalar, dtype) and _legal(overload, *changed):
+                args, kwargs = changed
+                break
+    return args, kwargs
+
+
+def _fits(scalar: int | float, dtype: str) -> bool:
+    """Whether an integer scalar is a value of an integer dtype, as the captured constant must be."""
+    import torch
+
+    exact = getattr(torch, dtype)
+    if type(scalar) is float or exact.is_floating_point:
+        return True
+    return torch.iinfo(exact).min <= scalar <= torch.iinfo(exact).max
+
+
+def _drawn_shape(overload: str, profile: BoundedCoverageProfile, draw: random.Random):
+    contraction = _packet(overload) in _CONTRACTION_AXES
+    shapes = profile.contraction_shapes if contraction else profile.target_shapes
+    longest = max((extent for _name, shape in shapes for extent in shape), default=max(profile.extents, default=8))
+
+    def extent() -> int:
+        # Uniform in the logarithm: a small extent is as likely as a large one.
+        return min(longest, int(math.exp(draw.uniform(0, math.log(longest + 1)))))
+
+    if contraction:
+        return {axis: extent() for axis in "mkn"}
+    return tuple(extent() for _axis in range(draw.randint(1, 4)))
+
+
+def _drawn_values(tensor, draw: random.Random):
+    import torch
+
+    count = tensor.numel()
+    if tensor.dtype == torch.bool:
+        values = [draw.random() < 0.5 for _ in range(count)]
+    elif tensor.is_floating_point():
+        values = [draw.choice([draw.uniform(-1, 1), draw.uniform(-1000, 1000)]) for _ in range(count)]
+    else:
+        info = torch.iinfo(tensor.dtype)
+        small = min(info.max, 127)
+        ranges = [(info.min, info.max), (max(info.min, -small), small)]
+        values = [draw.choice([info.min, info.max]) if draw.random() < 0.05 else draw.randint(*draw.choice(ranges))
+                  for _ in range(count)]  # fmt: skip
+    return torch.tensor(values, dtype=tensor.dtype).reshape(tensor.shape)
+
+
+def _drawn_options(overload: str, args, kwargs, name: str, value: Any, draw: random.Random) -> list[Any]:
+    """Values to try for one argument that is no number: its partitions, drawn axes or drawn integers."""
+    first = _first_payload_tensor(overload, _argument_values(overload, args, kwargs))
+    rank = first.ndim if first is not None else 0
+    integers = isinstance(value, (list, tuple)) and all(type(item) is int for item in value)
+    if name.startswith("dim"):
+        if type(value) is int and rank:
+            return [draw.randint(-rank, rank - 1)]
+        if value is None or integers:
+            axes = draw.sample(range(rank), rank)
+            return [axes, axes[: draw.randint(1, max(rank, 1))]]
+        return []
+    known = _control_options(overload, args, kwargs).get(f"control:{name}")
+    if known is not None:
+        return draw.sample(list(known.values()), len(known))
+    longest = max(first.shape, default=1) if first is not None else 1
+
+    def integer(old: int) -> int:
+        return draw.choice([old, draw.randint(0, 3), draw.randint(0, longest)])
+
+    if type(value) is int:
+        return [integer(value) for _try in range(4)]
+    return [type(value)(map(integer, value)) for _try in range(8)] if integers and value else []
+
+
+def _copies(overload: str, args, kwargs):
+    return _map_arguments(overload, args, kwargs, lambda tensor, _name: tensor.clone())
+
+
+def _legal(overload: str, args, kwargs) -> bool:
+    """Whether eager accepts the call and gives a small finite result that is not empty."""
+    import torch
+
+    def run(call_args, call_kwargs):
+        with torch.no_grad():
+            result = resolve_overload(overload)(*call_args, **call_kwargs)
+        return list(result) if isinstance(result, (list, tuple)) else [result]
+
+    try:
+        # The meta device gives the result's size before any memory is spent on it.
+        planned = run(*_map_arguments(overload, args, kwargs, lambda tensor, _name: tensor.to("meta")))
+        if not 0 < sum(tensor.numel() for tensor in planned) <= MAX_DRAWN_ELEMENTS:
+            return False
+        results = run(*_copies(overload, args, kwargs))
+        # The capture worker reads a result as packed bytes. Torch calls a lone element packed at any stride.
+        packed = all(tensor.contiguous().reshape(-1).stride() == (1,) for tensor in results)
+        return packed and all(bool(torch.isfinite(tensor).all()) for tensor in results)
+    except Exception:  # noqa: BLE001 -- a refusal is the answer
+        return False

@@ -610,7 +610,12 @@ def evaluate_bounded_core_aten_suite(
         args, kwargs = decode_arguments(case["arguments"])
         for equivalent_assignment in equivalent_assignments:
             _validate_assignment_witness(
-                overload, args, kwargs, equivalent_assignment, pool["baseline"], profile.shapes()
+                overload,
+                args,
+                kwargs,
+                equivalent_assignment,
+                pool["baseline"],
+                profile.shapes() | profile.fixed_shapes(overload),
             )
         expected_bytes = (
             json.dumps(case.get("expected"), sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"

@@ -266,6 +266,11 @@ def _out_of_range_reason(sim: str, idx, size) -> str:
     )
 
 
+def _wall_budget_expired(error: BaseException) -> bool:
+    """Whether the oracle stopped on the clock: a killed run, a simulator queue or a shared deadline."""
+    return isinstance(error, TimeoutError) or "timed out after" in str(error)
+
+
 def _oracle_timeout_reason(sim: str, msg: str) -> str:
     """The tier ``reason`` for a wall-clock timeout without a correctness verdict.
 
@@ -5651,7 +5656,7 @@ def run_capsule(
                 _trapped = ("*** FAILED ***" in _msg) and not _did_not_halt
                 # WALL-CLOCK, not cycle-cap. `subprocess.TimeoutExpired` stringifies as "Command '...'
                 # timed out after N seconds"; `did not halt` is the other, opposite condition and wins.
-                _timed_out = ("timed out after" in _msg) and not _did_not_halt
+                _timed_out = _wall_budget_expired(e) and not _did_not_halt
                 # THIRD CASE, same lesson as the two above. A simulator that aborts with a C++
                 # std::out_of_range / _M_range_check is reporting the AGENT indexing an on-chip resource
                 # one past its end -- the sim dies instead of returning a verdict, so it surfaces as an

@@ -2,18 +2,23 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from pathlib import Path
 
 import pytest
+import yaml
 
 from merlin.targetgen.core_aten_bounded import (
+    CANONICAL_CONTRACTION,
     BoundedCoverageProfile,
     _greedy_pairwise_rows,
     _one_overload_pool,
     bounded_summary,
+    contraction_regimes,
 )
-from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, eager_case_observation
+from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, eager_case_observation
 from merlin.targetgen.core_aten_eval import _validate_observation
-from merlin.targetgen.op_form_regimes import Bound, FormBounds
+from merlin.targetgen.op_form_regimes import Bound, FormBounds, bounds_for_target
+from merlin.targetgen.software_spec import load_software_spec
 
 requires_torch = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="requires torch")
 
@@ -78,15 +83,70 @@ def test_target_fields_leave_the_general_profile_digest_alone() -> None:
 @pytest.mark.parametrize("edge", [4, 8])
 def test_target_shapes_follow_the_hardware_bounds(edge: int) -> None:
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(edge, 32), ["aten.mm.default"])
-    assert dict(profile.target_shapes)["past_transfer"] == (2, 33)
-    assert all(extent > edge for extent in dict(profile.target_shapes)["past_array"])
-    assert {max(shape) for _name, shape in profile.contraction_shapes} >= {edge, 2 * edge}
+    ((_name, (rows, row_length)),) = profile.target_shapes
+    assert edge < rows < 2 * edge and row_length == 33
+
+
+@pytest.mark.parametrize("edge", [4, 8])
+def test_two_contractions_and_the_canonical_one_show_every_regime(edge: int) -> None:
+    bounds = _bounds(edge)
+    profile = BoundedCoverageProfile.for_target(SPEC, bounds, ["aten.mm.default"])
+    assert len(profile.contraction_shapes) == 2
+    shapes = [CANONICAL_CONTRACTION, *(shape for _name, shape in profile.contraction_shapes)]
+    shown = [contraction_regimes(*shape, bounds) for shape in shapes]
+    assert {regimes["occupancy"] for regimes in shown} == {"aligned", "partial", "sub_tile"}
+    assert {regimes["aspect"] for regimes in shown} == {"square", "tall_thin", "wide"}
+    assert {regimes["reduction_depth"] for regimes in shown} == {"single_pass", "multi_pass"}
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.mm.default", "aten.bmm.default", "aten.addmm.default"])
+def test_the_registry_products_have_the_canonical_extents(overload: str) -> None:
+    args, _kwargs = decode_arguments(case_document(core_aten_cases()[overload])["arguments"])
+    left, right = args[-2:]
+    assert (*left.shape[-2:], right.shape[-1]) == CANONICAL_CONTRACTION
+
+
+def test_contractions_overflow_each_store_the_facts_size() -> None:
+    bounds = _bounds()
+    bounds.operand_rows = Bound("operand_rows", 100, "test")
+    bounds.accumulator_rows = Bound("accumulator_rows", 10, "test")
+    without_width = dict(BoundedCoverageProfile.for_target(SPEC, bounds, ["aten.mm.default"]).store_shapes)
+    assert without_width["past_operand_store"] == (1, 101, 1)
+    assert "past_accumulator" not in without_width
+    bounds.accumulator_row_elements = 8
+    profile = BoundedCoverageProfile.for_target(SPEC, bounds, ["aten.mm.default", "aten.bmm.default"])
+    m, _k, n = dict(profile.store_shapes)["past_accumulator"]
+    assert m * n > 80 >= m * (n - 1)
+    assert set(profile.fixed_shapes("aten.mm.default")) == {"past_accumulator", "past_operand_store"}
+    assert set(profile.fixed_shapes("aten.bmm.default")) == {"past_operand_store"}
+
+
+@requires_torch
+@pytest.mark.parametrize("bits", [20, 18])
+def test_one_contraction_overflows_the_multiply_accumulate_result(bits: int) -> None:
+    arithmetic = {
+        "signed_operand_bits": 8,
+        "mac_result_bits": bits,
+        "mac_result_overflow": f"wrap_to_{bits}_bits",
+        "full_operation_overflow_policy": "bounded_exact_requires_each_partial_sum",
+    }
+    spec = {"numerical_semantics": {**SPEC["numerical_semantics"], "internal_arithmetic": arithmetic}}
+    profile = BoundedCoverageProfile.for_target(spec, _bounds(), ["aten.mm.default"])
+    pool = _one_overload_pool("aten.mm.default", case_document(core_aten_cases()["aten.mm.default"]), profile)
+    constant = [case for case in pool["candidates"].values() if case["partition_assignment"]["values"] != "varied"]
+    assert {case["partition_assignment"]["dtype"] for case in constant} == {"int8", "int32"}
+    for case in constant:
+        assert {value for values in _payload_leaves(case) for value in values} == {-128}
+        (left, _right), _kwargs = decode_arguments(case["arguments"])
+        depth = left.shape[1]
+        assert depth * 128 * 128 >= 1 << (bits - 1) > (depth - 1) * 128 * 128
 
 
 def test_a_bound_the_target_does_not_state_is_recorded_and_not_guessed() -> None:
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(8, None), ["aten.mm.default"])
-    assert profile.missing_bounds == ("dma_max_bytes",)
-    assert "past_transfer" not in profile.shape_partitions
+    assert profile.missing_bounds == ("dma_max_bytes", "mac_result_bits")
+    assert profile.target_shapes == (("past_bounds", (10, 10)),)
 
 
 @requires_torch
@@ -95,6 +155,75 @@ def test_contractions_reach_every_derived_shape(overload: str) -> None:
     pool = _target_pool(overload)
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(), [overload])
     assert {name for name, _shape in profile.contraction_shapes} <= set(pool["feasible_domains"]["shape"])
+
+
+@requires_torch
+@pytest.mark.parametrize(
+    ("overload", "integers"),
+    [
+        ("aten.permute.default", None),
+        ("aten.reflection_pad2d.default", None),
+        ("aten.squeeze.dims", None),
+        ("aten.expand.default", [2, 33]),
+        ("aten.view.default", [33, 20]),
+        ("aten.split_with_sizes.default", [13, 20]),
+    ],
+)
+def test_an_operator_with_tied_extents_grows_past_the_bounds(overload: str, integers) -> None:
+    pool = _target_pool(overload)
+    assert "past_bounds" in pool["feasible_domains"]["shape"]
+    for case in pool["candidates"].values():
+        if case["partition_assignment"]["shape"] == "past_bounds":
+            (tensor, *rest), _kwargs = decode_arguments(case["arguments"])
+            assert tensor.shape[-1] == 33
+            if integers:
+                assert list(rest[0]) == integers
+
+
+@requires_torch
+def test_a_grown_call_keeps_a_changed_control() -> None:
+    pool = _target_pool("aten.cat.default")
+    shapes = {
+        case["partition_assignment"]["control:dim"]: [tuple(tensor.shape) for tensor in tensors]
+        for case in pool["candidates"].values()
+        if case["partition_assignment"]["shape"] == "past_bounds"
+        for tensors in [decode_arguments(case["arguments"])[0][0]]
+    }
+    assert set(shapes) == {"-2", "0", "1"}
+    assert shapes["0"][1][1] == 33 and shapes["1"][1][0] == 10
+
+
+@requires_torch
+def test_every_shape_is_covered_by_a_case_whose_scalars_keep_all_operands() -> None:
+    pool = _target_pool("aten.addmm.default")
+    selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]
+    # Integer addmm truncates a scale of one half to zero.
+    kept = [case for case in selected if not {"0", "0.5"} & {case["control:alpha"], case["control:beta"]}]
+    covered = {(case["shape"], case["dtype"]) for case in kept}
+    shapes = [name for name, _shape in BoundedCoverageProfile.for_target(SPEC, _bounds(), []).contraction_shapes]
+    assert {(shape, dtype) for shape in shapes for dtype in ("int8", "int32")} <= covered
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.constant_pad_nd.default", "aten.add.Scalar", "aten.fill.Scalar"])
+def test_a_shape_past_the_bounds_runs_in_every_dtype(overload: str) -> None:
+    pool = _target_pool(overload)
+    selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]
+    assert {case["dtype"] for case in selected if case["shape"] == "past_bounds"} == {"int8", "int32"}
+
+
+@requires_torch
+def test_an_empty_input_is_kept_only_where_it_gives_a_result() -> None:
+    assert "empty" in _target_pool("aten.sum.dim_IntList")["feasible_domains"]["shape"]
+    assert "empty" not in _target_pool("aten.neg.default")["feasible_domains"]["shape"]
+
+
+@requires_torch
+def test_a_scalar_counts_only_where_the_other_scalars_keep_it() -> None:
+    pool = _target_pool("aten.add.Scalar")
+    selected = [pool["candidates"][name]["partition_assignment"] for name in pool["selected_case_ids"]]
+    kept = {(case["control:other"], case["dtype"]) for case in selected if case["control:alpha"] != "0"}
+    assert {(other, dtype) for other in ("0.1", "3") for dtype in ("int8", "int32")} <= kept
 
 
 def _payload_leaves(case: dict) -> list[list]:
@@ -136,6 +265,7 @@ def test_scalar_controls_include_values_that_round() -> None:
     several = [case["partition_assignment"] for case in selected if len(_payload_leaves(case)[0]) > 1]
     for dtype in ("int8", "int32"):
         assert {"0.1", "3"} <= {case["control:other"] for case in several if case["dtype"] == dtype}
+    # Exact scalars ride on cases that exist for a shape or a rounding scalar.
     domains = pool["feasible_domains"]
     assert len(selected) < len(domains["shape"]) * len(domains["control:other"])
 
@@ -236,3 +366,25 @@ def test_runtime_value_masking_matches_the_documented_patterns(message: str, exp
     from merlin.targetgen.core_aten_bounded import mask_runtime_values
 
     assert mask_runtime_values(message) == expected
+
+
+PHANTOM = Path(__file__).parents[1] / "fixtures/phantom_target/phantom5"
+
+
+@requires_torch
+def test_the_public_inputs_of_another_target_give_its_own_shapes_and_dtypes() -> None:
+    spec = load_software_spec(PHANTOM / "software-spec.yaml")
+    facts = json.loads((PHANTOM / "contracts/rtl_facts/facts.json").read_text())
+    contract = yaml.safe_load((PHANTOM / "contracts/target_contract.yaml").read_text())
+    bounds = bounds_for_target(spec["target"], facts=facts, contract=contract)
+    overload = "aten.mm.default"
+    profile = BoundedCoverageProfile.for_target(spec, bounds, [overload])
+    assert profile.dtypes == ("float32", "float16")
+    assert profile.missing_bounds == ("dma_max_bytes", "mac_result_bits")
+    assert dict(profile.store_shapes)["past_operand_store"][1] == bounds.operand_rows.value + 1
+    pool = _one_overload_pool(overload, case_document(core_aten_cases()[overload]), profile)
+    selected = [pool["candidates"][name] for name in pool["selected_case_ids"]]
+    shapes = {tuple(decode_arguments(case["arguments"])[0][0].shape) for case in selected}
+    assert {(m, k) for _name, (m, k, _n) in (*profile.contraction_shapes, *profile.store_shapes)} <= shapes
+    assert bounds.tile_edge == 8 and profile.contraction_shapes[0][1] == (8, 8, 16)
+    assert {case["expected"]["dtype"] for case in selected} == {"float32", "float16"}

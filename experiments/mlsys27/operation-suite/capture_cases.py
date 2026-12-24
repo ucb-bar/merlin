@@ -8,6 +8,8 @@
 
 The generator chooses every case and value; this step only records them.  It skips cases without any result element,
 programs the software spec excludes from the accelerator, and cases that repeat another one exactly after capture.
+A fresh draw (``--draw-seed`` of the generator writes ``fresh_draw_suite.json``) is captured the same way, and every
+case records its seed.
 Run with merlin's ``src`` on PYTHONPATH.
 """
 
@@ -101,7 +103,8 @@ def main():
     with ThreadPoolExecutor(args.workers) as pool:
         captured = list(pool.map(lambda case: capture(case, args.m2m, args.m2m_python), checked))
     semantics = load_software_spec(args.software_spec)["numerical_semantics"]
-    excluded = semantics["native_unit_contract"]["excluded_constructions"]
+    excluded = semantics.get("native_unit_contract", {}).get("excluded_constructions", [])
+    seed = {"draw_seed": suite["draw_seed"]} if "draw_seed" in suite else {}
     rows, refused = {}, 0
     for case, result in zip(checked, captured, strict=True):
         if reasons := excluded_reasons(result["program"], excluded):
@@ -109,7 +112,8 @@ def main():
             refused += 1
             continue
         key = case["overload"], canonical(result["program"]), json.dumps(result["inputs"])
-        rows.setdefault(key, dict(name=case_name(case), overload=case["overload"], case_id=case["case_id"], **result))
+        named = dict(name=case_name(case), overload=case["overload"], case_id=case["case_id"], **seed)
+        rows.setdefault(key, named | result)
     ordered = sorted(rows.values(), key=lambda row: (row["name"], row["case_id"]))
     args.out.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in ordered))
     repeated = len(checked) - refused - len(ordered)

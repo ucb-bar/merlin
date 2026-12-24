@@ -1,8 +1,9 @@
 # Public operation suite
 
-These cases test the 57 device operations of the frozen Gemmini compiler. A compiler author may run them.
-A case passes when the compiler lowers the program on the device and three checks hold: exact values, host work
-within the grader's budget, and a legal instruction trace. `tier.py` runs the suite as a grading tier.
+These cases show that the accelerator can run each of the 57 device operations in some way, with exact values. They
+do not measure speed. A compiler author may run them. A case passes when the compiler lowers the program on the device
+and three checks hold: exact values, host work within the grader's budget, and a legal instruction trace. `tier.py`
+runs the suite as a grading tier.
 
 The trace check is generic: decoding, order, fences and addresses. It does not say which instructions a case must use,
 because another correct lowering may use others. The program must also execute at least one accelerator instruction.
@@ -14,38 +15,89 @@ gives the detail.
 
 | File | Content |
 |---|---|
-| `spec-cases.jsonl` | Generated integer cases: program, inputs, PyTorch result |
-| `form-cases.jsonl` | 115 quantized and exact forms, generated on 2026-11-09 by an older script that is not in this repository |
+| `spec-cases.jsonl` | Generated cases: program, inputs, PyTorch result |
+| `form-cases.jsonl` | Quantized and exact forms. An older script that is not in this repository made them on 2026-11-09 |
 | `device_operations.json` | The operations a target must run. This is an input, not a derived list |
 | `capture_cases.py` | Records the generated cases |
 | `admission_report.py` | Compares `device_operations.json` with what the software spec, contract and facts admit |
+| `reduce_forms.py` | Drops the form cases that the generated cases cover |
+| `coverage_table.py` | Prints the table below |
 
-## How the spec cases are derived
+## What is proven
+
+| Operations | Exact integers | Shape past the array | Other forms |
+|---|---|---|---|
+| `add.Tensor`, `as_strided`, `cat`, `clone`, `constant_pad_nd`, `copy`, `diagonal`, `expand`, `flip`, `full`, `full_like`, `neg`, `reflection_pad1d`, `reflection_pad2d`, `reflection_pad3d`, `relu`, `repeat`, `replication_pad2d`, `replication_pad3d`, `select.int`, `select_scatter`, `slice.Tensor`, `slice_scatter`, `split_with_sizes`, `sub.Tensor`, `unsqueeze` | int32, int8 | yes | none |
+| `_to_copy`, `add.Scalar`, `alias`, `bmm`, `convolution`, `cumsum`, `fill.Scalar`, `mm`, `mul.Scalar`, `permute`, `squeeze.dim`, `squeeze.dims`, `sub.Scalar`, `sum.dim_IntList`, `view` | int32, int8 | yes | i8 to int32 |
+| `_adaptive_avg_pool2d`, `_adaptive_avg_pool2d_backward`, `_adaptive_avg_pool3d`, `adaptive_avg_pool1d`, `avg_pool1d`, `avg_pool2d`, `avg_pool2d_backward`, `avg_pool3d`, `mean`, `mean.dim`, `upsample_nearest2d.vec` | no | no | i8 to int8 |
+| `col2im`, `convolution_backward` | no | no | i8 to int32 |
+| `addmm` | int32, int8 | yes | i32+i8 to int8 |
+| `div.Scalar` | int32, int8 | yes | f32 to float32 |
+| `scalar_tensor` | int32, int8 | no | none |
+
+"Shape past the array" means a case in each dtype whose shape crosses the array size and, for a pointwise or movement
+operation, also one transfer. "Other forms" gives the input and result types of the form cases. A
+form that several operations share as one program is listed under the first of them.
+
+## How the cases are derived
 
     build_tools/scripts/build_bounded_core_aten_suite.py \
         --software-spec examples/gemmini/target/software-spec.yaml --facts FACTS.json \
-        --operations experiments/mlsys27/operation-suite/device_operations.json --output-dir DIR
+        --operations experiments/mlsys27/operation-suite/device_operations.json \
+        --workloads examples/gemmini/target/phase0-workloads.yaml --captures CAPTURES --output-dir DIR
     experiments/mlsys27/operation-suite/capture_cases.py --suite DIR/bounded_core_aten_suite.json \
         --software-spec examples/gemmini/target/software-spec.yaml \
         --m2m MODEL2MLIR --m2m-python PYTHON --out spec-cases.jsonl
+    experiments/mlsys27/operation-suite/reduce_forms.py --forms form-cases.jsonl \
+        --spec-cases spec-cases.jsonl --out form-cases.jsonl
 
 No case is edited after generation. The inputs decide the cases:
 
-- **Software spec.** The operand and accumulator dtypes. Its `excluded_constructions` decide which captured programs
-  the accelerator does not have to run.
-- **Hardware facts.** The array size gives the contraction shapes and one pointwise shape past the array. The largest
-  transfer gives a row longer than one transfer. A bound the facts do not state is recorded in the profile.
+- **Software spec.** The operand and accumulator dtypes, and the width of one multiply-accumulate. Its
+  `excluded_constructions` decide which captured programs the accelerator does not have to run.
+- **Hardware facts.** The array size, the largest transfer and the sizes of the two on-chip stores. Every generated
+  shape crosses one of these bounds, except the canonical one of each operation and an empty input to a sum. The
+  profile records a bound the facts do not state.
+- **Workloads.** `CAPTURES/LABEL/linalg.mlir` for each label of the roster. The capture inventory refuses held-out
+  models. A workload gives calls with their arguments, and scalars.
 - **PyTorch.** The operation schemas, their controls and every expected result.
 
-The generator covers each pair of dtype, shape and control with the fewest cases. Tensor values and memory layout do
-not reach a captured program, so they do not multiply the cases. Each payload instead gets distinct values that
-include both ends of its range.
+A case stays only if it shows something new about its operation:
+
+- Each operation runs its canonical shape and one shape past the bounds, in each dtype. Contractions run the fewest
+  shapes that show every tiling regime.
+- Every matrix product crosses the operand store. Only the plainest one crosses the accumulator and the
+  multiply-accumulate width, because those limits belong to the hardware and not to an operation.
+- A workload call stays only if no other shape shows its regime. One dtype is enough, except for a bool operand or an
+  addend that the product repeats.
+- A scalar that rounds, such as 0.1 or 3, runs in each dtype. Exact scalars, axes and flags ride on other cases.
+- A form case stays if the generator does not reach its operation. Otherwise one form stays for each combination of
+  types and input ranks, if no generated case of the operation has those types.
+
+Each input gets distinct values that include both ends of its range. Only the multiply-accumulate cases use one value,
+the range minimum, because nothing smaller overflows.
+
+## Fresh draw
+
+The fixed suite is public, so a compiler could fit it. For a final grading run, choose a seed then and record it:
+
+    build_bounded_core_aten_suite.py ... --draw-seed SEED --output-dir DIR
+    capture_cases.py --suite DIR/fresh_draw_suite.json ... --out spec-cases.jsonl
+
+This draws three cases per operation and dtype, or five if the operation takes a number. Shapes, integer arguments and
+values are random. The scalars span negative, integer, fractional, tiny and huge values, as far as PyTorch accepts them
+and the result stays finite. The same seed gives the same cases, and each case stores its seed.
 
 ## Limits
 
-- No shape or scalar comes from a workload capture yet.
-- 18 operations, all movement except `scalar_tensor`, keep the one shape in the case registry.
-- No case exceeds the scratchpad or the accumulator.
-- Operations without an integer form in PyTorch, such as the pools, appear only in `form-cases.jsonl`.
+- 13 operations have no integer form in PyTorch, such as the pools. They appear only in `form-cases.jsonl`, with small
+  shapes, and a fresh draw does not reach them.
+- No pointwise or movement case exceeds an on-chip store.
+- A convolution past the operand store would need 557,100 stored numbers, so the generator refuses it. A compact tensor
+  encoding would allow it.
+- The int8 multiply-accumulate case detects saturation but not a wrap: the error is a multiple of 256. The int32 case
+  detects both.
+- The roster's `residual_cnn_scale` has no capture.
 - `device_operations.json` lists overload names. The software spec admits operations by signature, so the list cannot
-  yet be computed from it. `admission_report.py` prints where the two agree, conflict or cannot be compared.
+  yet be computed from it.
+- Another target needs a software spec, a contract and hardware facts, and dtypes that PyTorch can compute with.
