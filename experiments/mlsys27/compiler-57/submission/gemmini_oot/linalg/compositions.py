@@ -613,12 +613,11 @@ class Builder:
         size = lambda g: prod(layout.extent(d) for d in g)
         want = (size(batch), size(x), size(y))
         need({d for d in axes if d is not None and layout.extent(d) > 1} == {d for g in groups for d in g if layout.extent(d) > 1})
+        order = [d for g in groups for d in g if d in axes]
+        perm = [i for i, a in enumerate(axes) if a not in order] + [axes.index(d) for d in order]     # unit axes first
         lit = tensor_literal(v)
         if lit is not None:
-            keep = [i for i, a in enumerate(axes) if a is not None]
-            arr = np.array(lit, np.int64).reshape([shape[i] for i in keep])
-            have = [axes[i] for i in keep]
-            arr = arr.transpose([have.index(d) for g in groups for d in g if d in have]).reshape(want)
+            arr = np.array(lit, np.int64).reshape(shape).transpose(perm).reshape(want)
             return self.literal(arr, "i8", "weight"), 0, False
         name, level = self.operand(v)
         if layout.order(axes, batch, x, y):
@@ -629,8 +628,6 @@ class Builder:
             out = self.scratch(want, "i8")
             self.step(level, Op("transpose_i8", {"src": name, "dst": out}, {"shape": (want[0], want[2], want[1])}, (), []))
             return out, level, False
-        order = [d for g in groups for d in g if d in axes]
-        perm = [i for i, a in enumerate(axes) if a is None] + [axes.index(d) for d in order]
         out = self.scratch([shape[i] for i in perm], "i8")
         self.step(level, Op("movement", {"src": name, "dst": out}, {"form": "permute", "perm": perm, "output_dtype": "i8"}, (), []))
         return out, level, False

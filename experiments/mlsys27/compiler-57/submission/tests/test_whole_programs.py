@@ -1,4 +1,4 @@
-"""Run-time readout bounds and the result order of the pointer ABI.
+"""Run-time readout bounds, literal operands and the result order of the pointer ABI.
 
 Expected values are NumPy arithmetic.  Run: python -m unittest discover -s tests"""
 import unittest
@@ -7,6 +7,7 @@ import numpy as np
 
 from devsim import lower_program, parse_program, run
 from gemmini_oot.cmdbuf import command_buffer
+from test_integer_shapes import ty
 
 # Commands whose destination the pointer ABI lists as a result, in program order (logical_kernel_abi.published_by).
 PUBLISHING = {"COMMIT", "BIAS_ADD", "RESIDUAL_ADD", "ATTENTION_QK", "ATTENTION_PV", "CONV2D", "BATCHED_MATMUL", "MOVEMENT"}
@@ -86,6 +87,42 @@ class ResultOrder(unittest.TestCase):
         body = f"  %k = arith.constant 9 : i8\n  %f = \"tensor.splat\"(%k) : (i8) -> tensor<2xi8>\n  %b = {self.SLICE.format(2)}"
         self.assertEqual(self.moved(body, ["%f", "%b"]), [[9, 9], [3, 4]])
         self.assertEqual(self.moved(body, ["%b", "%f"]), [[3, 4], [9, 9]])
+
+
+def product(left, right, literal):
+    """b x m x p x n products whose operands are stored in the given axis orders; unit batches are stored too."""
+    size = dict(b=1, m=3, p=2, n=5, k=4)
+    shapes = [[size[d] for d in order] for order in (left, right, "bmpn")]
+    index = [f"affine_map<(b, m, p, n, k) -> ({', '.join(order)})>" for order in (left, right, "bmpn")]
+    a, w, out = ty(shapes[0], "i8"), ty(shapes[1], "i8"), ty(shapes[2], "i32")
+    held = "" if literal is None else f"  %w = arith.constant dense<{literal.tolist()}> : {w}\n"
+    return f"""func.func @f(%x: {a}{f', %w: {w}' if literal is None else ''}) -> {out} {{
+{held}  %z = arith.constant 0 : i32
+  %e = "tensor.splat"(%z) : (i32) -> {out}
+  %r = linalg.generic {{indexing_maps = [{', '.join(index)}], iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction"]}} ins(%x, %w : {a}, {w}) outs(%e : {out}) {{
+  ^bb0(%p: i8, %q: i8, %acc: i32):
+    %pe = arith.extsi %p : i8 to i32
+    %qe = arith.extsi %q : i8 to i32
+    %m = arith.muli %pe, %qe : i32
+    %s = arith.addi %acc, %m : i32
+    linalg.yield %s : i32
+  }} -> {out}
+  func.return %r : {out}
+}}""", shapes
+
+
+class UnitBatches(unittest.TestCase):
+    def test_operands_in_every_order(self):
+        rng = np.random.default_rng(3)
+        for left in ("bmpk", "mpbk", "kbmp", "mkbp", "pbkm"):
+            for right in ("bkn", "bnk", "kbn", "nbk", "knb"):
+                shapes = product(left, right, None)[1]
+                x, w = (rng.integers(-128, 128, s, dtype=np.int8) for s in shapes[:2])
+                want = np.einsum(f"{left},{right}->bmpn", x.astype(np.int32), w.astype(np.int32))
+                for literal in (None, w):
+                    with self.subTest(left=left, right=right, literal=literal is not None):
+                        got, = run(product(left, right, literal)[0], [x, w] if literal is None else [x])
+                        np.testing.assert_array_equal(got, want)
 
 
 if __name__ == "__main__":
