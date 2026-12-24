@@ -55,12 +55,14 @@ Run p12-m27f-claude-full-20261224T125003Z: Claude Opus 5.6, high effort, up to 6
 - **Hardware simulation.** 302 of the 320 core capsules produce code, and the other 18 are intended refusals. In the
   run's own grade, 283 matched on Verilator and 19 did not finish: they waited too long for a simulator slot or reached
   the time limit. Run again without a limit, all 19 match Spike (`l3/unlimited.csv`).
-- **Workflow score.** The run is marked "not conformant". The author parsed the interface text with regular expressions,
-  which the workflow forbids, and left some of the offered tools unused. The access check is marked "not clean", but each
-  hit is the author reading or writing its own workspace.
-- **A leak in the specification.** Its evidence notes name four operations that passed the official harness, and give
-  the constant of the harness's `div.Scalar` case (2.0). They do not say how to lower anything. Remove them before the
-  next run.
+- **Workflow score.** The run is recorded as "not conformant", and that stands. The author used regular expressions and
+  skipped some offered tools. But its task text did not state most of the scored rules, and our interface document
+  recommended a regex parser. Three of the failed checks were detector errors. Future task texts state every scored rule,
+  and the detectors and the document are fixed. The access check is marked "not clean", but each hit is the author reading
+  or writing its own workspace.
+- **A leak in the specification.** The evidence notes that this author could read named operations that passed the
+  official harness, and gave the constant of the harness's `div.Scalar` case (2.0). They did not say how to lower
+  anything. The notes are now removed.
 - **An earlier launch stopped during setup**, because the stage lacked an input folder. The author had not started.
 
 ## What changed in `submission/` since daae760e
