@@ -1084,6 +1084,10 @@ def whole_program_buffer(
                 raise CG.NoCapsuleForm("its contraction has a starting value, which no command of this buffer adds")
         except CG.NoCapsuleForm as refusal:
             raise WholeProgramError(f"group {group.index} cannot be stated as a device program: {refusal}") from refusal
+        if stated.result_bounds:
+            raise WholeProgramError(
+                f"group {group.index} closes on {list(stated.result_bounds)}, and no command of this buffer clamps"
+            )
         if stated.batch_shape:
             raise WholeProgramError(
                 f"group {group.index} has batch shape {stated.batch_shape}: this command buffer "

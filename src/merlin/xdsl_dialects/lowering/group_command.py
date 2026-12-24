@@ -23,7 +23,7 @@ reason (:class:`~.compute_groups.NoCapsuleForm`); nothing here knows a target.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from merlin.common import mlir_query as mq
@@ -59,6 +59,9 @@ class GroupProgram:
     notes: tuple[str, ...] = field(default_factory=tuple)
     #: Disjoint matrix slices. The entry itself describes ONE slice, not flattened batch rows.
     batch_shape: tuple[int, ...] = ()
+    #: Bounds the closing quantize has inside its type's range. The entry does not hold them: the
+    #: caller owes the capture this clamp of the integers the program returns, which is exact.
+    result_bounds: tuple[int, int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         record = {
@@ -73,6 +76,8 @@ class GroupProgram:
         }
         if self.batch_shape:
             record["batch_shape"] = list(self.batch_shape)
+        if self.result_bounds:
+            record["result_bounds"] = list(self.result_bounds)
         return record
 
 
@@ -196,27 +201,45 @@ def _require_followed_operands(
                 )
 
 
-def _require_whole_readout(group: CG.Group, numerics: GN.GroupNumerics) -> None:
-    """Refuse a readout that does more than the statement's bias, one multiplier, relu and saturation.
+def _state_readout(group: CG.Group, entry: dict[str, Any]) -> None:
+    """State the readout's multiplier: the three scales of the group's own quantize and dequantizes.
 
-    The device saturates to its output type, so narrower bounds would be lost, and the multiplier is
-    the three scales of the group's own quantize and dequantizes.
+    Refuses a readout that does more than the statement's bias, that multiplier, relu and the closing bounds.
     """
-    stages = [CG.classify(member) for member in group.members]
-    kinds = [stage.kind for stage in stages if stage is not None]
+    try:
+        numerics = GN.numerics_of(group)
+    except GN.GroupNumericsError as error:
+        # Unreadable arithmetic is a group no capsule can state, said with its reason -- never an
+        # exception that takes the whole capture's census down with it.
+        raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
+    if numerics.multiplier is None:
+        raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
+    kinds = [CG.classify(member).kind for member in group.members]
     if CG.DEQUANTIZE in kinds and CG.SCALE in kinds:
         raise CG.NoCapsuleForm("the group multiplies its result by a factor the readout's scales do not hold")
+    _shape, dtype = mq.type_shape_dtype(group.members[-1].results[0].type)
+    if not str(dtype).startswith("i"):
+        raise CG.NoCapsuleForm(f"the group closes as {dtype}, not as an integer readout")
+    entry["acc_scale"] = float(numerics.multiplier)
+
+
+def _result_bounds(group: CG.Group) -> tuple[int, int] | None:
+    """The bounds of ``group``'s closing quantize, or ``None`` if saturation to its type applies them."""
+    kinds = [CG.classify(member).kind for member in group.members]
+    if CG.QUANTIZE not in kinds:
+        return None
     if CG.CLAMP in kinds:
         raise CG.NoCapsuleForm(
             "the group clamps its result before the closing quantize, and the statement holds no bounds"
         )
-    _shape, dtype = mq.type_shape_dtype(group.members[-1].results[0].type)
-    if not str(dtype).startswith("i"):
-        raise CG.NoCapsuleForm(f"the group closes as {dtype}, not as an integer readout")
+    quantize = group.members[kinds.index(CG.QUANTIZE)]
+    low, high = GN._int_attr(quantize, "quant_min"), GN._int_attr(quantize, "quant_max")
+    _shape, dtype = mq.type_shape_dtype(quantize.results[0].type)
     top = (1 << (int(str(dtype)[1:]) - 1)) - 1
-    low, high = numerics.clamp
-    if high != top or not (low == -top - 1 or (numerics.activation == "relu" and -top - 1 <= low <= 0)):
-        raise CG.NoCapsuleForm(f"the closing quantize saturates to [{low}, {high}], not to the range of {dtype}")
+    if low is None or high is None or not -top - 1 <= low <= high <= top:
+        raise CG.NoCapsuleForm(f"the closing quantize saturates to [{low}, {high}], outside the range of {dtype}")
+    saturates = high == top and (low == -top - 1 or (CG.RELU in kinds and low <= 0))
+    return None if saturates else (low, high)
 
 
 def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgram:
@@ -258,16 +281,7 @@ def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgr
         raise CG.NoCapsuleForm("a pooled contraction of two activations is not stated")
     entry.update({"op": "matmul", "M": rows, "K": reduced, "N": columns, STATIONARY_KEY: STATIONARY_ACTIVATION})
     if "acc_scale" in entry["epilogue"]:
-        try:
-            numerics = GN.numerics_of(group)
-        except GN.GroupNumericsError as error:
-            # Unreadable arithmetic is a group no capsule can state, said with its reason -- never an
-            # exception that takes the whole capture's census down with it.
-            raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
-        if numerics.multiplier is None:
-            raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
-        _require_whole_readout(group, numerics)
-        entry["acc_scale"] = float(numerics.multiplier)
+        _state_readout(group, entry)
     return GroupProgram(
         entry=entry,
         stored_operand=None,
@@ -557,12 +571,18 @@ def program(
     ``extents`` is the module's contraction-extent table (``model_coverage._contraction_extents``); a
     caller stating every group of one module passes it, because without it each call walks the whole
     module again (quadratic in the model: 69% of a 1551-group statement's time)."""
-    from merlin.runtime.commandbuffer import EPILOGUE_STAGES
-
     if group.fusion and group.fusion.get("cut") != "bare":
         from .group_output_program import program as output_program
 
         return output_program(group, weight_args=weight_args, name=name, extents=extents)
+    stated = _statement(group, weight_args, name, extents)
+    return replace(stated, result_bounds=_result_bounds(group))
+
+
+def _statement(group: CG.Group, weight_args, name, extents) -> GroupProgram:
+    """The entry of a group whose readout is its own, without the closing bounds."""
+    from merlin.runtime.commandbuffer import EPILOGUE_STAGES
+
     base = CG.capsule_entry(group, name=name, extents=extents)  # the stage names, and the refusals that go with them
     if group.window_mean is not None:
         return GroupProgram(
@@ -659,16 +679,7 @@ def program(
             spatial, _ = mq.type_shape_dtype(member.results[0].type)
             raise CG.NoCapsuleForm(f"a pooled contraction over {list(spatial)} needs its input plane stated")
     if "acc_scale" in entry["epilogue"]:
-        try:
-            numerics = GN.numerics_of(group)
-        except GN.GroupNumericsError as error:
-            # Unreadable arithmetic is a group no capsule can state, said with its reason -- never an
-            # exception that takes the whole capture's census down with it.
-            raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
-        if numerics.multiplier is None:
-            raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
-        _require_whole_readout(group, numerics)
-        entry["acc_scale"] = float(numerics.multiplier)
+        _state_readout(group, entry)
     if stored == 0:
         notes.append("the capture computes the transpose: the stored tensor is its left operand")
     return GroupProgram(

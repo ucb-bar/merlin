@@ -178,12 +178,12 @@ def test_unsigned_operands_are_not_handed_to_a_signed_unit(route, widen):
     np.testing.assert_array_equal(answer, left @ right)
 
 
-@pytest.mark.parametrize("bounds", [(-3, 2), (0, 5), (-127, 127)])
-def test_a_narrower_closing_range_is_refused_by_name(route, bounds):
+@pytest.mark.parametrize("bounds", [(-3, 2), (0, 5), (-127, 127), (5, 9)])
+def test_a_narrower_closing_range_is_kept(route, bounds):
     x, w = np.full((3, 5), -128, np.int8), np.full((5, 4), 127, np.int8)
     x[0] = 127
     answer, moved, why = route([("w", w, True), ("x", x, False)], _layer((3, 5, 4), bounds=bounds), "tensor<3x4xi8>")
-    assert moved == 0 and "saturates" in why
+    assert moved == 1, why
     np.testing.assert_array_equal(answer, _readout(_wide(x) @ _wide(w), bounds))
 
 

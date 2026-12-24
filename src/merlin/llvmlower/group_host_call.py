@@ -663,26 +663,45 @@ def _device_result(
 
 def _add_seed(value, seed) -> list:
     """``[empty, add]`` giving ``value + seed`` element by element, in their one integer type."""
-    from xdsl.dialects import arith, linalg, tensor
+    from xdsl.dialects import arith
+
+    return _pointwise([value, seed], lambda left, right: [arith.AddiOp(left, right)])
+
+
+def _clamp(value, low: int, high: int) -> list:
+    """``[empty, clamp]`` giving ``min(max(value, low), high)`` element by element, for signed integers."""
+    from xdsl.dialects import arith
+
+    def body(element):
+        least, most = (arith.ConstantOp.from_int_and_width(bound, element.type) for bound in (low, high))
+        raised = arith.MaxSIOp(element, least)
+        return [least, most, raised, arith.MinSIOp(raised, most)]
+
+    return _pointwise([value], body)
+
+
+def _pointwise(values, body) -> list:
+    """``[empty, generic]`` applying ``body`` to ``values`` of one type; its last operation is the result."""
+    from xdsl.dialects import linalg, tensor
     from xdsl.dialects.builtin import AffineMapAttr
     from xdsl.ir import Block, Region
     from xdsl.ir.affine import AffineMap
 
-    kind = value.type
-    rank = len(_shape(value))
+    kind = values[0].type
+    rank = len(_shape(values[0]))
     empty = tensor.EmptyOp((), kind)
-    block = Block(arg_types=[kind.get_element_type()] * 3)
-    total = arith.AddiOp(block.args[0], block.args[1])
-    block.add_ops([total, linalg.YieldOp(total.results[0])])
-    add = linalg.GenericOp(
-        [value, seed],
+    block = Block(arg_types=[kind.get_element_type()] * (len(values) + 1))
+    ops = body(*block.args[:-1])
+    block.add_ops([*ops, linalg.YieldOp(ops[-1].results[0])])
+    generic = linalg.GenericOp(
+        values,
         [empty.results[0]],
         Region(block),
-        [AffineMapAttr(AffineMap.identity(rank))] * 3,
+        [AffineMapAttr(AffineMap.identity(rank))] * (len(values) + 1),
         [linalg.IteratorTypeAttr(linalg.IteratorType.PARALLEL)] * rank,
         [kind],
     )
-    return [empty, add]
+    return [empty, generic]
 
 
 #: Value-semantic ops that compute nothing but their result: erased once nothing reads them.

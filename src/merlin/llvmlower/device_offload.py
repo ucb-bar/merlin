@@ -928,6 +928,7 @@ def _rewrite_groups_to_device(
 
     from .group_host_call import (
         _add_seed,
+        _clamp,
         _device_result,
         _erase_dead,
         _host_window_gather,
@@ -1251,6 +1252,9 @@ def _rewrite_groups_to_device(
         last.parent.insert_op_before(destination, last)
         last.parent.insert_op_before(call, last)
         produced = call.results[0]
+        for op in _clamp(produced, *stated.result_bounds) if stated.result_bounds else ():
+            last.parent.insert_op_before(op, last)
+            produced = op.results[0]
         for op in relayout(produced) if relayout is not None else ():
             last.parent.insert_op_before(op, last)
             views.append(op)
