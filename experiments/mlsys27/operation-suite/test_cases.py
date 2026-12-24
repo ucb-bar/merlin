@@ -61,9 +61,25 @@ def test_a_constant_input_overflows_one_multiply_accumulate():
         assert len(left[0]) * low * low >= limit > (len(left[0]) - 1) * low * low
 
 
+def test_a_result_that_shows_less_says_so():
+    """An expected result with equal elements passes a compiler that puts them in the wrong places."""
+    for case in SPEC:
+        values = leaves([case["golden"]])
+        if len(values) > 1 and len(set(values)) == 1:
+            assert "result" in case["not_shown"], case["name"]
+
+
+def test_an_operand_and_a_result_of_other_types_appear_in_both_directions():
+    pairs = {
+        (frozenset(reduce_forms.input_types(case["program"])), *reduce_forms.result_types(case["expected"]))
+        for case in SPEC
+    }
+    assert {(frozenset({"i32"}), "int8"), (frozenset({"i8", "i32"}), "int32")} <= pairs
+
+
 def test_a_second_reduction_of_the_forms_changes_nothing():
     assert reduce_forms.reduce_forms(FORMS, SPEC) == FORMS
-    assert len(SPEC + FORMS) <= 310
+    assert len(SPEC + FORMS) <= 320
 
 
 def test_the_readme_states_what_the_cases_prove():

@@ -17,6 +17,13 @@ def load(name):
     return [json.loads(line) for line in (HERE / name).read_text().splitlines()]
 
 
+def converts(case, exact):
+    """Whether a generated case has another result type than its operands, or one that no exact case has."""
+    results = set(result_types(case["expected"]))
+    operands = {name.replace("i", "int", 1) for name in input_types(case["program"])}
+    return not results <= exact or bool(operands) and operands != results
+
+
 def coverage(spec, forms):
     """``{operation: (exact dtypes, whether each of them has a shape past the hardware bounds, form types)}``."""
     proven = {}
@@ -27,8 +34,7 @@ def coverage(spec, forms):
                 _name, dtype, shape = case["name"].split("/")[:3]
                 shapes.setdefault(dtype, set()).add(shape)
         past = bool(shapes) and all(any("past_" in s or "_pass" in s for s in found) for found in shapes.values())
-        # A generated case that leaves its result type out has a type that no exact case has.
-        other = [case for case in spec if not result_types(case["expected"]) <= set(shapes)]
+        other = [case for case in spec if converts(case, set(shapes))]
         kinds = {
             f"{'+'.join(sorted(input_types(case['program']))) or 'none'} to {'+'.join(result_types(case['expected']))}"
             for case in forms + other
