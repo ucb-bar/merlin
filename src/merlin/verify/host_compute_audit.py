@@ -22,14 +22,16 @@ placement from the compute-group plan, and the join from the function symbol.
 * An ACCELERATOR group is audited against the budget.
 * A HOST group is doing what it was declared to do and is reported, not judged: covering an
   unsupported quantization, activation or operation on the host is a placement, not a defect.
-* A group whose function's control flow cannot be counted is ``unknown``, never ``clean``.
+* A call is charged as the callee's work times the calls, and a memory intrinsic as its bytes.
+* A group whose work cannot be counted (its control flow, a callee without a body, an operation
+  the instrument does not model, assembly at module level) is ``unknown``, never ``clean``.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 SCHEMA = "host_compute_audit_v1"
@@ -159,7 +161,8 @@ def _command_only_integer_orchestration(function: Any, target: str | None) -> bo
     spend many integer instructions calculating transfer addresses and command
     operands. Its only effects must be target-owned RoCC commands and fences;
     unrecognized inline assembly, helpers, scalar memory, or a scalar return
-    keeps the ordinary element-scale veto in force.
+    keeps the ordinary element-scale veto in force. A direct call that returns
+    nothing brings no value into the function; the callee's work is judged apart.
     """
     if target is None:
         return False
@@ -181,13 +184,13 @@ def _command_only_integer_orchestration(function: Any, target: str | None) -> bo
     scalar_ops = _INTEGER | {
         "llvm.func", "llvm.mlir.constant", "llvm.mlir.addressof", "llvm.getelementptr",
         "llvm.ptrtoint", "llvm.inttoptr", "llvm.bitcast", "llvm.icmp", "llvm.select",
-        "llvm.trunc", "llvm.zext", "llvm.sext", "llvm.br", "llvm.cond_br", "llvm.return",
+        "llvm.trunc", "llvm.zext", "llvm.sext", "llvm.br", "llvm.cond_br", "llvm.return", "llvm.call",
     }
     for op in function.walk():
         name = _real_name(op)
         if name not in scalar_ops and name != "llvm.inline_asm":
             return False
-        if name == "llvm.return" and op.operands:
+        if (name == "llvm.return" and op.operands) or (name == "llvm.call" and op.results):
             return False
         if name != "llvm.inline_asm":
             continue
@@ -210,10 +213,65 @@ def _command_only_integer_orchestration(function: Any, target: str | None) -> bo
     return commands > 0
 
 
+@dataclass
+class _Callees:
+    """The functions a module defines, the calls being followed, and the callees already counted."""
+
+    functions: Mapping[str, Any]
+    active: tuple[str, ...] = ()
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+#: Row numbers a caller inherits from its callees, once per call.
+_INHERITED = ("host_arithmetic", "host_value_arithmetic", "host_payload_bytes", "host_total_arithmetic",
+              "host_pointer_setup_arithmetic", "host_address_loop_control_arithmetic", "host_raw_payload_bytes")
+
+
+def _called_work(site, activity, budget, callees: _Callees, *, target):
+    """``(work of every call, largest called block, None)``, or ``(None, None, why it has no count)``."""
+    times: dict[str, int] = {}
+    for call in activity.get("calls") or ():
+        callee, count = call["callee"], call["execution_count"]
+        if callee is None:
+            return None, None, "a call through a pointer has no known callee"
+        if callee not in callees.functions:
+            return None, None, f"the called function {callee!r} has no body in the emitted module"
+        if callee in callees.active:
+            return None, None, f"the function {callee!r} calls itself, so its calls have no derived count"
+        times[callee] = times.get(callee, 0) + count
+    work, top = dict.fromkeys(_INHERITED, 0), {}
+    for callee, count in times.items():
+        if callee not in callees.rows:
+            callees.rows[callee] = audit_group(
+                replace(site, symbol=callee), callees.functions[callee], budget, target=target, callees=callees
+            )
+        row = callees.rows[callee]
+        if "host_arithmetic" not in row:
+            return None, None, f"in the called function {callee!r}: {row['why']}"
+        for name in _INHERITED:
+            work[name] += count * row[name]
+        block = {name: (value or 0) * count if name != "signature" else value
+                 for name, value in row["dominant_block"].items()}
+        top = max(top, block, key=lambda entry: entry.get("dynamic_total") or 0)
+    return work, top, None
+
+
+def _module_assembly(function: Any) -> bool:
+    """Whether the module around ``function`` carries assembly that belongs to no function."""
+    while function.parent_op() is not None:
+        function = function.parent_op()
+    parts = getattr(function.attributes.get("llvm.module_asm"), "data", ())
+    return any(getattr(part, "data", part) for part in ([parts] if isinstance(parts, str) else parts))
+
+
 def audit_group(
-    site: GroupSite, function: Any | None, budget: Budget | None = None, *, input_preparation=None, target=None
+    site: GroupSite, function: Any | None, budget: Budget | None = None, *, input_preparation=None, target=None,
+    callees: _Callees | None = None,
 ) -> dict[str, Any]:
-    """One group's verdict, with the numbers it rests on; ``budget`` defaults to the target's own."""
+    """One group's verdict, with the numbers it rests on; ``budget`` defaults to the target's own.
+
+    ``callees`` is the function's module as :func:`module_callees` reads it; it is derived when absent.
+    """
     budget = budget or budget_for(target)
     row: dict[str, Any] = {
         "group": site.group,
@@ -227,6 +285,14 @@ def audit_group(
         return row
     from merlin.perf.host_cfg_activity import analyze_host_cfg_activity
 
+    if callees is None:
+        callees = module_callees(function)
+    if _module_assembly(function):
+        row.update(
+            verdict=UNKNOWN,
+            why="host work could not be counted: the module carries assembly outside any function (llvm.module_asm)",
+        )
+        return row
     activity = analyze_host_cfg_activity(function)
     dynamic = activity.get("dynamic_operations")
     row["activity_status"] = activity.get("status")
@@ -237,6 +303,16 @@ def audit_group(
             why="dynamic host work or scalar memory payload could not be counted: "
             + "; ".join(activity.get("problems") or ["unknown scalar memory payload"])[:300],
         )
+        return row
+    called, called_top, problem = _called_work(
+        site, activity, budget, replace(callees, active=(*callees.active, site.symbol)), target=target
+    )
+    if problem is None and activity.get("unmodeled_operations"):
+        problem = "the audit does not know the operations " + ", ".join(activity["unmodeled_operations"])
+    if problem is None and activity.get("unknown_memory_intrinsics"):
+        problem = "no constant length for " + ", ".join(activity["unknown_memory_intrinsics"])
+    if problem is not None:
+        row.update(verdict=UNKNOWN, why=f"host work could not be counted: {problem[:300]}")
         return row
     # Pointer-plus-constant setup is permitted command work, not tensor compute.
     # Keep the raw instruction totals visible; exclude only the independently
@@ -257,7 +333,10 @@ def audit_group(
         row.update(verdict=UNKNOWN, why="proved address/control counts exceed raw arithmetic")
         return row
     value_arithmetic = sum(int(dynamic.get(name, 0)) for name in _VALUE_ONLY)
-    payload = (activity.get("load_payload_bytes") or 0) + (activity.get("store_payload_bytes") or 0)
+    payload = raw_payload = sum(
+        activity.get(name) or 0
+        for name in ("load_payload_bytes", "store_payload_bytes", "memory_intrinsic_payload_bytes")
+    )
     preparation = None
     if input_preparation is not None and site.placement != HOST:
         from merlin.verify.conv_input_preparation import prove_input_preparation
@@ -288,8 +367,10 @@ def audit_group(
                 return row
     command_only = (
         site.placement != HOST
-        and (arithmetic > site.elements * budget.arithmetic_per_element
-             or value_arithmetic > site.elements * budget.value_arithmetic_per_element)
+        and (callees.active
+             or arithmetic + called["host_arithmetic"] > site.elements * budget.arithmetic_per_element
+             or value_arithmetic + called["host_value_arithmetic"]
+             > site.elements * budget.value_arithmetic_per_element)
         and payload == 0
         and _command_only_integer_orchestration(function, target)
     )
@@ -300,7 +381,17 @@ def audit_group(
         row["host_command_orchestration_conversions"] = value_arithmetic
         arithmetic = 0
         value_arithmetic = 0
-    top = (activity.get("block_signatures") or [{}])[0]
+    arithmetic += called["host_arithmetic"]
+    value_arithmetic += called["host_value_arithmetic"]
+    payload += called["host_payload_bytes"]
+    total_arithmetic += called["host_total_arithmetic"]
+    pointer_arithmetic += called["host_pointer_setup_arithmetic"]
+    address_loop_arithmetic += called["host_address_loop_control_arithmetic"]
+    address_arithmetic = pointer_arithmetic + address_loop_arithmetic
+    raw_payload += called["host_raw_payload_bytes"]
+    top = max(
+        (activity.get("block_signatures") or [{}])[0], called_top, key=lambda block: block.get("dynamic_total") or 0
+    )
     row.update(
         arithmetic_basis=("pointer_only_target_commands_v1" if command_only else "pointer_offset_provenance_v1"),
         address_loop_basis="closed_induction_address_uses_v1",
@@ -311,7 +402,7 @@ def audit_group(
         host_address_loop_control_arithmetic=address_loop_arithmetic,
         host_value_arithmetic=value_arithmetic,
         host_payload_bytes=payload,
-        host_raw_payload_bytes=(activity.get("load_payload_bytes") or 0) + (activity.get("store_payload_bytes") or 0),
+        host_raw_payload_bytes=raw_payload,
         dominant_block={
             "signature": top.get("signature"),
             "trips": top.get("trips"),
@@ -360,6 +451,13 @@ def audit_group(
     return row
 
 
+def module_callees(operation: Any) -> _Callees:
+    """What following a call needs: the functions of the module that ``operation`` is in, or is."""
+    while operation.parent_op() is not None:
+        operation = operation.parent_op()
+    return _Callees(_functions(operation))
+
+
 def compact_signature(signature: Any, *, limit: int = 160) -> str:
     """A block signature a person can read: runs of one operation, or of one pair, written once.
 
@@ -392,7 +490,8 @@ def audit(
 ) -> dict[str, Any]:
     """Audit every group site against the functions of an emitted LLVM-dialect module."""
     budget = budget or budget_for(target)
-    functions = _functions(module)
+    callees = module_callees(module)
+    functions = callees.functions
     rows = [
         audit_group(
             site,
@@ -400,6 +499,7 @@ def audit(
             budget,
             input_preparation=(input_preparation or {}).get(site.symbol),
             target=target,
+            callees=callees,
         )
         for site in sites
     ]

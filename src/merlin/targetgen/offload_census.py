@@ -134,7 +134,8 @@ def host_compute_row(
             "verdict": HA.UNKNOWN,
             "why": f"the lowered artifact is not host LLVM this reader parses ({type(exc).__name__})",
         }
-    functions = HA._functions(module)
+    callees = HA.module_callees(module)
+    functions = callees.functions
     if not functions:
         return {"program": name, "verdict": HA.UNKNOWN, "why": "the lowered artifact defines no function with a body"}
     elements, width = _payload_elements(buffer)
@@ -147,12 +148,15 @@ def host_compute_row(
             input_preparation=(input_preparation if input_preparation is not None
                                and input_preparation["entry_symbol"] == symbol else None),
             target=target,
+            callees=callees,
         )
         for symbol, function in functions.items()
     ]
-    # The program's verdict is its worst function's: one host loop at element scale is enough.
+    # The program's verdict is its worst function's, callees included: one host loop at element scale
+    # is enough. Among equals the function with the most work is named.
     order = (HA.HOST_COMPUTE, HA.UNKNOWN, HA.NOT_EMITTED, HA.DECLARED_HOST, HA.CLEAN)
-    worst = min(rows, key=lambda row: order.index(row["verdict"]))
+    worst = min(rows, key=lambda row: (order.index(row["verdict"]), -(row.get("host_total_arithmetic") or 0)
+                                       - (row.get("host_raw_payload_bytes") or 0)))
     return {
         "program": name,
         **{

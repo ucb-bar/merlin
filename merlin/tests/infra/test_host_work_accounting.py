@@ -1,0 +1,149 @@
+"""Host work the audit cannot see is reported as not countable; what it understands is counted."""
+
+from __future__ import annotations
+
+import pytest
+from xdsl.context import Context
+from xdsl.dialects import builtin, func, llvm
+from xdsl.parser import Parser
+
+from merlin.verify import host_compute_audit as HA
+
+_BYTES = 1024
+_COPY = '"llvm.intr.memcpy"(%out, %in, %len) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()'
+_ONE_ELEMENT = """
+  llvm.func @one(%p: !llvm.ptr, %q: !llvm.ptr) {
+    %v = llvm.load %p : !llvm.ptr -> i8
+    llvm.store %v, %q : i8, !llvm.ptr
+    llvm.return
+  }"""
+
+
+def _module(entry: str, more: str = "", attributes: str = ""):
+    text = f"""module {attributes} {{{more}
+  llvm.func @entry(%in: !llvm.ptr, %out: !llvm.ptr, %dyn: i64) {{
+    %len = llvm.mlir.constant({_BYTES} : i64) : i64
+    %zero = llvm.mlir.constant(0 : i64) : i64
+    %one = llvm.mlir.constant(1 : i64) : i64
+    %byte = llvm.mlir.constant(0 : i8) : i8
+    %mask = llvm.mlir.constant(dense<true> : vector<64xi1>) : vector<64xi1>
+    {entry}
+    llvm.return
+  }}
+}}"""
+    context = Context(allow_unregistered=True)
+    for dialect in (builtin.Builtin, llvm.LLVM, func.Func):
+        context.load_dialect(dialect)
+    return Parser(context, text).parse_module()
+
+
+def _repeat(trips: int, body: str) -> str:
+    """``body`` (which may use %p and %q, the i-th input and output byte) run ``trips`` times."""
+    return f"""%n = llvm.mlir.constant({trips} : i64) : i64
+    llvm.br ^head(%zero : i64)
+  ^head(%i: i64):
+    %more = llvm.icmp "slt" %i, %n : i64
+    llvm.cond_br %more, ^body, ^exit
+  ^body:
+    %p = llvm.getelementptr %in[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %q = llvm.getelementptr %out[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    {body}
+    %next = llvm.add %i, %one : i64
+    llvm.br ^head(%next : i64)
+  ^exit:"""
+
+
+def _judge(module, *, elements: int = _BYTES) -> dict:
+    site = HA.GroupSite(group=0, placement="unit0", symbol="entry", elements=elements)
+    return HA.audit(module, [site])["groups"][0]
+
+
+@pytest.mark.parametrize(
+    ("copy", "moved"),
+    [
+        (_COPY, 2 * _BYTES),
+        (_COPY.replace("memcpy", "memmove"), 2 * _BYTES),
+        (f'"llvm.intr.memcpy.inline"(%out, %in) <{{len = {_BYTES} : i64}}> : (!llvm.ptr, !llvm.ptr) -> ()', 2 * _BYTES),
+        ('"llvm.intr.memset"(%out, %byte, %len) : (!llvm.ptr, i8, i64) -> ()', _BYTES),
+    ],
+)
+def test_a_memory_intrinsic_moves_its_length(copy: str, moved: int) -> None:
+    row = _judge(_module(copy))
+    assert (row["verdict"], row["host_payload_bytes"]) == (HA.HOST_COMPUTE, moved)
+
+
+def test_a_small_copy_stays_within_the_budget_and_an_unknown_length_is_not_countable() -> None:
+    assert _judge(_module(_COPY), elements=8 * _BYTES)["verdict"] == HA.CLEAN
+    row = _judge(_module(_COPY.replace("%len", "%dyn")))
+    assert row["verdict"] == HA.UNKNOWN and "llvm.intr.memcpy" in row["why"]
+
+
+def test_masked_vector_accesses_move_the_whole_vector() -> None:
+    body = """%v = "llvm.intr.masked.load"(%p, %mask) <{alignment = 1 : i32}>
+       : (!llvm.ptr, vector<64xi1>) -> vector<64xi8>
+    "llvm.intr.masked.store"(%v, %q, %mask) <{alignment = 1 : i32}> : (vector<64xi8>, !llvm.ptr, vector<64xi1>) -> ()"""
+    row = _judge(_module(_repeat(16, body)))
+    assert (row["verdict"], row["host_payload_bytes"]) == (HA.HOST_COMPUTE, 2 * _BYTES)
+
+
+def test_a_call_counts_as_the_callees_work_times_the_calls() -> None:
+    call = "llvm.call @one(%p, %q) : (!llvm.ptr, !llvm.ptr) -> ()"
+    row = _judge(_module(_repeat(_BYTES, call), _ONE_ELEMENT))
+    assert (row["verdict"], row["host_payload_bytes"]) == (HA.HOST_COMPUTE, 2 * _BYTES)
+    nested = """
+  llvm.func @two(%p: !llvm.ptr, %q: !llvm.ptr) {
+    llvm.call @one(%p, %q) : (!llvm.ptr, !llvm.ptr) -> ()
+    llvm.call @one(%p, %q) : (!llvm.ptr, !llvm.ptr) -> ()
+    llvm.return
+  }"""
+    row = _judge(_module(_repeat(_BYTES, call.replace("@one", "@two")), _ONE_ELEMENT + nested))
+    assert row["host_payload_bytes"] == 4 * _BYTES
+    # A few calls are command-scale work like any other.
+    assert _judge(_module(_repeat(4, call), _ONE_ELEMENT))["verdict"] == HA.CLEAN
+
+
+@pytest.mark.parametrize(
+    ("entry", "more", "named"),
+    [
+        ("llvm.call @elsewhere(%in) : (!llvm.ptr) -> ()", "\n  llvm.func @elsewhere(!llvm.ptr)", "elsewhere"),
+        (
+            "%f = llvm.mlir.addressof @one : !llvm.ptr\n    llvm.call %f() : !llvm.ptr, () -> ()",
+            _ONE_ELEMENT,
+            "pointer",
+        ),
+        ("llvm.call @again(%in) : (!llvm.ptr) -> ()",
+         "\n  llvm.func @again(%p: !llvm.ptr) {\n    llvm.call @again(%p) : (!llvm.ptr) -> ()\n    llvm.return\n  }",
+         "again"),
+        ('"llvm.some_future_operation"(%in, %out) : (!llvm.ptr, !llvm.ptr) -> ()', "", "llvm.some_future_operation"),
+        ('"llvm.call_intrinsic"(%in) <{intrin = "llvm.riscv.x"}> : (!llvm.ptr) -> ()', "", "llvm.call_intrinsic"),
+    ],
+)
+def test_work_the_audit_does_not_understand_is_named_and_never_clean(entry: str, more: str, named: str) -> None:
+    row = _judge(_module(entry, more))
+    assert row["verdict"] == HA.UNKNOWN and named in row["why"], row
+
+
+def test_module_assembly_makes_the_program_not_countable() -> None:
+    row = _judge(_module("", attributes='attributes {llvm.module_asm = ["work: ret"]}'))
+    assert row["verdict"] == HA.UNKNOWN and "module" in row["why"]
+    assert _judge(_module("", attributes="attributes {llvm.module_asm = []}"))["verdict"] == HA.CLEAN
+
+
+def test_value_intrinsics_are_arithmetic() -> None:
+    body = """%x = llvm.mlir.constant(1.0 : f32) : f32
+    %s = "llvm.intr.fma"(%x, %x, %x) : (f32, f32, f32) -> f32"""
+    row = _judge(_module(_repeat(_BYTES, body)))
+    assert (row["verdict"], row["host_value_arithmetic"]) == (HA.HOST_COMPUTE, _BYTES)
+
+
+def test_the_program_is_charged_for_its_helpers_wherever_the_work_sits() -> None:
+    from merlin.targetgen import offload_census as OC
+
+    buffer = {
+        "tensors": {"y": {"shape": [_BYTES], "dtype": "i8"}},
+        "kernel_abi": {"kind": "whole_program", "args": [], "outputs": ["y"]},
+        "commands": [{"opcode": "COMMIT", "operands": {"dst": "y"}}],
+    }
+    call = "llvm.call @one(%p, %q) : (!llvm.ptr, !llvm.ptr) -> ()"
+    row = OC.host_compute_row("p", buffer, str(_module(_repeat(_BYTES, call), _ONE_ELEMENT)), "offloaded")
+    assert (row["verdict"], row["symbol"]) == (HA.HOST_COMPUTE, "entry")

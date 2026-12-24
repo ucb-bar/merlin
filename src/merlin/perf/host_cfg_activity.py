@@ -60,6 +60,42 @@ _CAST = frozenset(
     }
 )
 
+#: Value intrinsics: one arithmetic operation per execution, like the plain operations above. They
+#: stay out of ``_INTEGER``, which other proofs read as the operations they can evaluate.
+_INTEGER_INTRINSICS = frozenset(
+    "llvm.intr." + name
+    for name in (
+        "abs", "bitreverse", "bswap", "ctlz", "ctpop", "cttz", "fshl", "fshr", "sadd.sat", "smul.fix",
+        "smul.fix.sat", "sshl.sat", "ssub.sat", "uadd.sat", "ushl.sat", "usub.sat", "sadd.with.overflow",
+        "smul.with.overflow", "ssub.with.overflow", "uadd.with.overflow", "umul.with.overflow",
+        "usub.with.overflow",
+    )
+)
+_FLOAT_INTRINSICS = frozenset(
+    "llvm.intr." + name
+    for name in (
+        "ceil", "copysign", "cos", "exp", "exp10", "exp2", "fabs", "floor", "fma", "fmuladd", "ldexp",
+        "llrint", "llround", "log", "log10", "log2", "lrint", "lround", "maximum", "maxnum", "minimum",
+        "minnum", "nearbyint", "pow", "powi", "rint", "round", "roundeven", "sin", "sqrt", "tan", "tanh",
+        "trunc", "fptosi.sat", "fptoui.sat",
+    )
+)
+#: Operations known to move no memory payload and do no arithmetic.
+_NO_WORK = frozenset(
+    {
+        "llvm.addrspacecast", "llvm.extractelement", "llvm.extractvalue", "llvm.fence", "llvm.freeze",
+        "llvm.insertelement", "llvm.insertvalue", "llvm.mlir.addressof", "llvm.mlir.none", "llvm.mlir.poison",
+        "llvm.mlir.undef", "llvm.mlir.zero", "llvm.select", "llvm.shufflevector", "llvm.unreachable",
+        "llvm.intr.assume", "llvm.intr.dbg.declare", "llvm.intr.dbg.label", "llvm.intr.dbg.value",
+        "llvm.intr.expect", "llvm.intr.experimental.noalias.scope.decl", "llvm.intr.lifetime.end",
+        "llvm.intr.lifetime.start", "llvm.intr.prefetch", "llvm.intr.stackrestore", "llvm.intr.stacksave",
+    }
+)
+_COPIES = frozenset({"llvm.intr.memcpy", "llvm.intr.memcpy.inline", "llvm.intr.memmove"})
+_FILLS = frozenset({"llvm.intr.memset", "llvm.intr.memset.inline"})
+_VECTOR_LOADS = frozenset({"llvm.intr.masked.load", "llvm.intr.masked.gather", "llvm.intr.masked.expandload"})
+_VECTOR_STORES = frozenset({"llvm.intr.masked.store", "llvm.intr.masked.scatter", "llvm.intr.masked.compressstore"})
+
 
 def _integer_attr(attr: Any) -> int | None:
     value = getattr(getattr(attr, "value", None), "data", None)
@@ -118,6 +154,38 @@ def _category(name: str) -> str:
         "llvm.alloca": "allocation",
         "llvm.inline_asm": "opaque_inline_asm",
     }.get(name, "other")
+
+
+def _work_category(name: str) -> str:
+    """:func:`_category`, with ``other`` split into what is understood and what is ``unmodeled``."""
+    category = _category(name)
+    if category != "other":
+        return category
+    if name in _INTEGER_INTRINSICS:
+        return "integer_arithmetic"
+    if name in _FLOAT_INTRINSICS:
+        return "floating_arithmetic"
+    if name in _COPIES | _FILLS | _VECTOR_LOADS | _VECTOR_STORES:
+        return "memory_intrinsic"
+    if name == "llvm.call":
+        return "call"
+    return "other" if name in _NO_WORK else "unmodeled"
+
+
+def _intrinsic_payload_bytes(operation: Any, name: str) -> int | None:
+    """Bytes one memory intrinsic loads plus stores; ``None`` when its length is not constant.
+
+    A masked access is charged for its whole vector: which lanes are active is a run-time value.
+    """
+    operands = operation.operands
+    if name in _VECTOR_LOADS:
+        return _payload_bytes(operation.results[0].type)
+    if name in _VECTOR_STORES:
+        return _payload_bytes(operands[0].type)
+    length = constant_integer(operands[2]) if len(operands) > 2 else _integer_attr(operation.properties.get("len"))
+    if length is None or length < 0:
+        return None
+    return length if name in _FILLS else 2 * length
 
 
 def _posttested_single_block_loop(header, latch, nodes, predecessors, positions):
@@ -514,6 +582,10 @@ def analyze_host_cfg_activity(function: Any, *, prepared_cfg: PreparedHostCFG | 
     buffer_tasks = defaultdict(set)
     op_index = {op: i for i, op in enumerate(function.walk())}
     unknown_payload = []
+    intrinsic_payload = 0
+    unknown_intrinsics = []
+    calls = []
+    unmodeled = []
 
     def pointer_root(value):
         seen = set()
@@ -533,7 +605,8 @@ def analyze_host_cfg_activity(function: Any, *, prepared_cfg: PreparedHostCFG | 
     for block in blocks:
         count = multiplicity[block]
         for operation in block.ops:
-            category = _category(_real_name(operation))
+            name = _real_name(operation)
+            category = _work_category(name)
             owner = _integer_attr(operation.attributes.get("merlin.global_task"))
             task = tasks[str(owner) if owner is not None else "unowned"]
             static[category] += 1
@@ -545,6 +618,17 @@ def analyze_host_cfg_activity(function: Any, *, prepared_cfg: PreparedHostCFG | 
                     dynamic_pointer_setup += count
                 if operation in address_updates:
                     dynamic_address_updates += count
+            if category == "call":
+                callee = operation.properties.get("callee")
+                calls.append({"callee": None if callee is None else callee.string_value(), "execution_count": count})
+            elif category == "unmodeled":
+                unmodeled.append(name)
+            elif category == "memory_intrinsic":
+                payload = _intrinsic_payload_bytes(operation, name)
+                if payload is None or count is None:
+                    unknown_intrinsics.append(name)
+                else:
+                    intrinsic_payload += payload * count
             if category in {"load", "store"}:
                 ty = operation.results[0].type if category == "load" else operation.operands[0].type
                 payload = _payload_bytes(ty)
@@ -658,6 +742,13 @@ def analyze_host_cfg_activity(function: Any, *, prepared_cfg: PreparedHostCFG | 
         "load_payload_bytes": sum(row["load_payload_bytes"] for row in tasks.values()) if payload_known else None,
         "store_payload_bytes": sum(row["store_payload_bytes"] for row in tasks.values()) if payload_known else None,
         "unknown_memory_operation_indices": unknown_payload,
+        # Work of this function that is not in the totals above: the bytes its memory intrinsics move
+        # (None names the ones without a constant length), each call by callee (None for a call
+        # through a pointer), and the operations this instrument has no accounting for.
+        "memory_intrinsic_payload_bytes": None if unknown_intrinsics else intrinsic_payload,
+        "unknown_memory_intrinsics": sorted(set(unknown_intrinsics)),
+        "calls": calls,
+        "unmodeled_operations": sorted(set(unmodeled)),
         "tasks": task_rows,
         "buffer_payload": dict(buffers) if payload_known else None,
         "allocations": allocations,
