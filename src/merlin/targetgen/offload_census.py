@@ -20,6 +20,7 @@ import tempfile
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from dataclasses import replace
 from math import prod
 from pathlib import Path
 from typing import Any
@@ -138,9 +139,11 @@ def host_compute_row(
     elements, width = _result_elements(buffer)
     placement = HA.HOST if outcome in DECLARED_HOST_OUTCOMES else "accelerator"
     budget = HA.budget_for(target)
+    site = HA.GroupSite(group=0, placement=placement, symbol="", elements=elements, element_bytes=width)
     rows = [
         HA.audit_group(
-            HA.GroupSite(group=0, placement=placement, symbol=symbol, elements=elements, element_bytes=width), function,
+            replace(site, symbol=symbol),
+            function,
             budget,
             input_preparation=(input_preparation if input_preparation is not None
                                and input_preparation["entry_symbol"] == symbol else None),
@@ -149,6 +152,7 @@ def host_compute_row(
         )
         for symbol, function in functions.items()
     ]
+    HA.judge_together(rows, site, budget, callees)
     # The program's verdict is its worst function's, callees included: one host loop at element scale
     # is enough. Among equals the function with the most work is named.
     order = (HA.HOST_COMPUTE, HA.UNKNOWN, HA.NOT_EMITTED, HA.DECLARED_HOST, HA.CLEAN)

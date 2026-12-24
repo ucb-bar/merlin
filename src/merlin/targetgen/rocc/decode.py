@@ -221,9 +221,11 @@ def _resolve(val, _depth: int = 0, *, _word_bits: int | None = None, _bindings=N
 
 def _asm_template(op) -> str:
     """The instruction TEMPLATE an ``llvm.inline_asm`` op carries (``.insn …`` / ``fence``), read from its
-    ``asm_string`` property — the same place in the parsed op regardless of surface spelling."""
-    s = getattr(op, "properties", {}).get("asm_string")
-    return (getattr(s, "data", "") or "").strip()
+    ``asm_string`` property — the same place in the parsed op regardless of surface spelling. Comments, empty
+    statements and the braces of ``${0}`` are dropped; several statements stay several, joined by ``;``."""
+    text = getattr(getattr(op, "properties", {}).get("asm_string"), "data", "") or ""
+    statements = (part.strip() for line in text.splitlines() for part in line.split("#", 1)[0].split(";"))
+    return "; ".join(filter(None, statements)).replace("${", "$").replace("}", "")
 
 
 def _parse_insn(template: str, custom_opcode: int | None) -> tuple[int, bool] | None:

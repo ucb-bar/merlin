@@ -155,18 +155,32 @@ def _functions(module) -> dict[str, Any]:
     return found
 
 
-def _command_only_integer_orchestration(function: Any, target: str | None) -> bool:
+def _command_only_integer_orchestration(symbol: str, callees: _Callees, target: str | None) -> bool:
     """Prove a high instruction count cannot be host tensor computation.
 
     A pointer-only kernel with no scalar memory access or value arithmetic can
     spend many integer instructions calculating transfer addresses and command
     operands. Its only effects must be target-owned RoCC commands and fences;
-    unrecognized inline assembly, helpers, scalar memory, or a scalar return
-    keeps the ordinary element-scale veto in force. A direct call that returns
-    nothing brings no value into the function; the callee's work is judged apart.
+    unrecognized inline assembly or scalar memory keeps the ordinary
+    element-scale veto in force. Splitting such a kernel into functions changes
+    nothing: every function that calls connect to ``symbol`` must qualify, and
+    those that nothing calls must take only pointers and return nothing.
     """
     if target is None:
         return False
+    if symbol not in callees.command_only:
+        group = callees.connected(symbol)
+        called = {callee for _, callee in callees.edges}
+        counts = [_command_count(callees.functions[name], target, inner=name in called) for name in group]
+        callees.command_only.update(dict.fromkeys(group, None not in counts and sum(counts) > 0))
+    return callees.command_only[symbol]
+
+
+def _command_count(function: Any, target: str, *, inner: bool) -> int | None:
+    """Commands in ``function``, or ``None`` when it does more than issue commands at computed addresses.
+
+    ``inner`` says that another function calls it, so its scalar arguments come from there.
+    """
     from xdsl.dialects.builtin import UnitAttr
     from xdsl.dialects.llvm import LLVMPointerType, LLVMVoidType
 
@@ -177,10 +191,10 @@ def _command_only_integer_orchestration(function: Any, target: str | None) -> bo
         isa = isa_constants(target)
         opcode, classes = isa["CUSTOM_OPCODE"], isa["FUNCT_CLASS"]
     except (KeyError, TypeError, ValueError):
-        return False
-    blocks = tuple(function.body.blocks)
-    if not blocks or not blocks[0].args or not all(isinstance(arg.type, LLVMPointerType) for arg in blocks[0].args):
-        return False
+        return None
+    arguments = function.body.blocks[0].args
+    if not inner and not (arguments and all(isinstance(arg.type, LLVMPointerType) for arg in arguments)):
+        return None
     commands = 0
     scalar_ops = _INTEGER | {
         "llvm.func", "llvm.mlir.constant", "llvm.mlir.addressof", "llvm.getelementptr",
@@ -190,9 +204,9 @@ def _command_only_integer_orchestration(function: Any, target: str | None) -> bo
     for op in function.walk():
         name = _real_name(op)
         if name not in scalar_ops and name != "llvm.inline_asm":
-            return False
-        if (name == "llvm.return" and op.operands) or (name == "llvm.call" and op.results):
-            return False
+            return None
+        if name == "llvm.return" and op.operands and not inner:
+            return None
         if name != "llvm.inline_asm":
             continue
         void_result = (len(op.results) == 1 and isinstance(op.results[0].type, LLVMVoidType)
@@ -201,17 +215,17 @@ def _command_only_integer_orchestration(function: Any, target: str | None) -> bo
             (op.results and not void_result) or not isinstance(op.has_side_effects, UnitAttr)
             or "~{memory}" not in op.constraints.data.split(",")
         ):
-            return False
+            return None
         template = _asm_template(op)
         if template == "fence":
             if op.operands:
-                return False
+                return None
             continue
         parsed = _parse_insn(template, opcode)
         if parsed is None or not parsed[1] or parsed[0] not in classes or len(op.operands) != 2:
-            return False
+            return None
         commands += 1
-    return commands > 0
+    return commands
 
 
 @dataclass
@@ -219,8 +233,18 @@ class _Callees:
     """The functions a module defines, the calls being followed, and the callees already counted."""
 
     functions: Mapping[str, Any]
+    edges: frozenset[tuple[str, str]]  # (caller, callee) of each direct call between two of them
     active: tuple[str, ...] = ()
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    command_only: dict[str, bool] = field(default_factory=dict)
+
+    def connected(self, symbol: str) -> set[str]:
+        """Every function that calls connect to ``symbol``, in either direction."""
+        group, more = set(), {symbol}
+        while more:
+            group |= more
+            more = {name for edge in self.edges if group & set(edge) for name in edge} - group
+        return group
 
 
 #: Row numbers a caller inherits from its callees, once per call.
@@ -288,6 +312,54 @@ def _module_assembly(function: Any) -> bool:
         function = function.parent_op()
     parts = getattr(function.attributes.get("llvm.module_asm"), "data", ())
     return any(getattr(part, "data", part) for part in ([parts] if isinstance(parts, str) else parts))
+
+
+def _judge(row: dict[str, Any], site: GroupSite, budget: Budget) -> list[str]:
+    """Add the work per element to a counted ``row``, and return the limits it breaks."""
+    per_element = row["host_arithmetic"] / site.elements
+    value_per_element = row["host_value_arithmetic"] / site.elements
+    payload_ratio = row["host_payload_bytes"] / (site.elements * max(site.element_bytes, 1))
+    row.update(
+        arithmetic_per_element=round(per_element, 4),
+        value_arithmetic_per_element=round(value_per_element, 4),
+        payload_ratio=round(payload_ratio, 4),
+    )
+    breaches = []
+    if per_element > budget.arithmetic_per_element:
+        breaches.append(
+            f"{per_element:.2f} host arithmetic operations per element (budget {budget.arithmetic_per_element})"
+        )
+    if value_per_element > budget.value_arithmetic_per_element:
+        breaches.append(
+            f"{value_per_element:.2f} float or conversion operations per element "
+            f"(budget {budget.value_arithmetic_per_element})"
+        )
+    if payload_ratio > budget.payload_bytes_per_element_byte:
+        breaches.append(
+            f"scalar loads and stores move {payload_ratio:.2f}x the group's output "
+            f"through the host (budget {budget.payload_bytes_per_element_byte})"
+        )
+    return breaches
+
+
+def judge_together(rows: Sequence[dict[str, Any]], site: GroupSite, budget: Budget, callees: _Callees) -> None:
+    """Judge the functions that no other calls as one program: the harness calls more than one of them.
+
+    ``rows`` are their audits, each clean alone. When their sum is not, the largest row says so.
+    """
+    called = {callee for _, callee in callees.edges}
+    roots = [row for row in rows if row["symbol"] not in called]
+    if len(roots) < 2 or any(row["verdict"] != CLEAN for row in roots):
+        return
+    names = ("host_arithmetic", "host_value_arithmetic", "host_payload_bytes")
+    total = {name: sum(row[name] for row in roots) for name in names}
+    if breaches := _judge(total, site, budget):
+        symbols = ", ".join(row["symbol"] for row in roots)
+        max(roots, key=lambda row: row["host_total_arithmetic"] + row["host_raw_payload_bytes"]).update(
+            total,
+            verdict=HOST_COMPUTE,
+            why=f"the functions {symbols} together work at element scale on the host: " + "; ".join(breaches),
+        )
 
 
 def audit_group(
@@ -397,7 +469,7 @@ def audit_group(
              or value_arithmetic + called["host_value_arithmetic"]
              > site.elements * budget.value_arithmetic_per_element)
         and payload == 0
-        and _command_only_integer_orchestration(function, target)
+        and _command_only_integer_orchestration(site.symbol, callees, target)
     )
     if command_only:
         # The raw dynamic count remains visible. Only the proven pointer-only
@@ -443,29 +515,7 @@ def audit_group(
     if site.elements <= 0:
         row.update(verdict=UNKNOWN, why="the group's element count is unknown, so host work cannot be compared with it")
         return row
-    per_element = arithmetic / site.elements
-    value_per_element = value_arithmetic / site.elements
-    payload_ratio = payload / (site.elements * max(site.element_bytes, 1))
-    row.update(
-        arithmetic_per_element=round(per_element, 4),
-        value_arithmetic_per_element=round(value_per_element, 4),
-        payload_ratio=round(payload_ratio, 4),
-    )
-    breaches = []
-    if per_element > budget.arithmetic_per_element:
-        breaches.append(
-            f"{per_element:.2f} host arithmetic operations per element (budget {budget.arithmetic_per_element})"
-        )
-    if value_per_element > budget.value_arithmetic_per_element:
-        breaches.append(
-            f"{value_per_element:.2f} float or conversion operations per element "
-            f"(budget {budget.value_arithmetic_per_element})"
-        )
-    if payload_ratio > budget.payload_bytes_per_element_byte:
-        breaches.append(
-            f"scalar loads and stores move {payload_ratio:.2f}x the group's output "
-            f"through the host (budget {budget.payload_bytes_per_element_byte})"
-        )
+    breaches = _judge(row, site, budget)
     if breaches:
         row.update(
             verdict=HOST_COMPUTE,
@@ -489,7 +539,14 @@ def module_callees(operation: Any) -> _Callees:
     """What following a call needs: the functions of the module that ``operation`` is in, or is."""
     while operation.parent_op() is not None:
         operation = operation.parent_op()
-    return _Callees(_functions(operation))
+    functions = _functions(operation)
+    edges = {
+        (caller, op.properties["callee"].string_value())
+        for caller, function in functions.items()
+        for op in function.walk()
+        if op.name == "llvm.call" and op.properties.get("callee") is not None
+    }
+    return _Callees(functions, frozenset(edge for edge in edges if edge[1] in functions))
 
 
 def compact_signature(signature: Any, *, limit: int = 160) -> str:

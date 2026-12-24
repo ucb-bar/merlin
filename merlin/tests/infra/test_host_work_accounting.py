@@ -149,7 +149,7 @@ def test_the_program_is_charged_for_its_helpers_wherever_the_work_sits() -> None
     assert (row["verdict"], row["symbol"]) == (HA.HOST_COMPUTE, "entry")
 
 
-@pytest.mark.parametrize("extra", ["; lw t0, 0($0); sw t0, 0($1)", "\\n lb t0, 0($0)", "\\0Aret", ", $0"])
+@pytest.mark.parametrize("extra", ["; lw t0, 0($0); sw t0, 0($1)", "\\n lb t0, 0($0)", " # one\\n lb t0, 0($0)", "\\0Aret", ", $0"])
 def test_a_template_with_anything_beside_its_one_command_is_not_a_command(extra: str, monkeypatch) -> None:
     from types import SimpleNamespace
 
@@ -168,7 +168,9 @@ def test_a_template_with_anything_beside_its_one_command_is_not_a_command(extra:
     def classes(text: str) -> list[str]:
         return [row["class"] for row in decode.decode_module(_module(text), target="unit0")["instructions"]]
 
-    assert classes(command.format("")) == ["COMMAND"]
+    for same in ("", ";", " # one command", "\\n"):
+        assert classes(command.format(same)) == ["COMMAND"]
+    assert classes(command.format("").replace("$0", "${0}")) == ["COMMAND"]
     assert classes(command.format(extra)) == ["UNKNOWN"]
 
 
@@ -194,6 +196,65 @@ def test_assembly_that_is_not_a_command_is_not_countable(monkeypatch) -> None:
         assert judge("fence", helper=helper)["verdict"] == HA.CLEAN
         row = judge("lb t0, 0($0); sb t0, 1($0)", helper=helper)
         assert row["verdict"] == HA.UNKNOWN and "lb t0" in row["why"]
+
+
+_ISSUE = """"llvm.inline_asm"(%at, %at) <{asm_string = ".insn r 0x2b, 3, 2, x0, $0, $1",
+      constraints = "r,r,~{memory}", has_side_effects}> : (i64, i64) -> ()"""
+
+
+def _commands_through_helpers(load: str = "") -> str:
+    """A pointer-only entry that calls a loader with computed addresses; ``load`` goes before the call."""
+    return f"""module {{
+  llvm.func @address(%base: i64, %offset: i64) -> i64 {{
+    %at = llvm.add %base, %offset : i64
+    llvm.return %at : i64
+  }}
+  llvm.func @issue(%base: i64, %offset: i64) {{
+    %at = llvm.call @address(%base, %offset) : (i64, i64) -> i64
+    {_ISSUE}
+    llvm.return
+  }}
+  llvm.func @entry(%in: !llvm.ptr) {{
+    %offset = llvm.mlir.constant(64 : i64) : i64
+    %base = llvm.ptrtoint %in : !llvm.ptr to i64
+    {load}
+    llvm.call @issue(%base, %offset) : (i64, i64) -> ()
+    llvm.call @issue(%base, %offset) : (i64, i64) -> ()
+    llvm.return
+  }}
+}}"""
+
+
+@pytest.mark.parametrize(
+    ("load", "arithmetic"),
+    [("", 0), ("%value = llvm.load %in : !llvm.ptr -> i64", 2)],
+    ids=["addresses_only", "a_value_from_memory"],
+)
+def test_commands_issued_through_helpers_are_judged_as_if_inlined(load: str, arithmetic: int, monkeypatch) -> None:
+    from merlin.targetgen.rocc import decode
+
+    monkeypatch.setattr(decode, "isa_constants", lambda target: {"CUSTOM_OPCODE": 0x2B, "FUNCT_CLASS": {2: "COMMAND"}})
+    context = Context(allow_unregistered=True)
+    for dialect in (builtin.Builtin, llvm.LLVM, func.Func):
+        context.load_dialect(dialect)
+    module = Parser(context, _commands_through_helpers(load)).parse_module()
+    site = HA.GroupSite(group=0, placement="unit0", symbol="entry", elements=1)
+    row = HA.audit(module, [site], target="unit0")["groups"][0]
+    assert (row["host_total_arithmetic"], row["host_arithmetic"]) == (2, arithmetic), row["why"]
+
+
+def test_work_split_over_two_entry_points_is_judged_together() -> None:
+    from merlin.targetgen import offload_census as OC
+
+    some = """
+  llvm.func @finish(%in: !llvm.ptr, %out: !llvm.ptr) {
+    %len = llvm.mlir.constant(200 : i64) : i64
+    """
+    entry = "%few = llvm.mlir.constant(200 : i64) : i64\n    " + _COPY.replace("%len", "%few")
+    split = str(_module(entry, some + _COPY + "\n    llvm.return\n  }"))
+    assert OC.host_compute_row("p", _OUTPUT_BUFFER, str(_module(entry)), "offloaded")["verdict"] == HA.CLEAN
+    row = OC.host_compute_row("p", _OUTPUT_BUFFER, split, "offloaded")
+    assert row["verdict"] == HA.HOST_COMPUTE and "together" in row["why"]
 
 
 _OUTPUT_BUFFER = {
