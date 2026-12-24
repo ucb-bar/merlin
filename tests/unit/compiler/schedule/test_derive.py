@@ -9,6 +9,7 @@ from merlin.compiler.schedule import (BlockScheduleError, DecodeDisagreement, fr
                                       load_facts)
 from merlin.compiler.schedule.kernel_ir.machine import GeometryDisagreement
 from merlin.contracts import load_design, write_design
+from merlin.contracts.isa.operations import limiting_sizes
 from merlin.tools.circt.facts import Fact, FactSet
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
@@ -27,6 +28,13 @@ def test_row_addressed_stationary_design_projects_to_a_block_geometry():
     assert (g.block, g.operand_rows, g.operand_bank_rows, g.accumulator_rows, g.separate_accumulator_space) == (
         16, 16384, 4096, 1024, True)
     assert not m.unknowns
+
+
+def test_a_block_schedule_and_the_operations_of_the_design_have_the_same_memory():
+    for name in ("gemmini", "mx_gemmini"):
+        geometry, sizes = geometry_from_machine(machine(name)), limiting_sizes(load_design(DESIGNS / name / "spec"))
+        assert (geometry.block, geometry.operand_rows, geometry.accumulator_rows) == (
+            sizes["MESH_DIM"], sizes["SCRATCHPAD_ROWS"], sizes["ACCUMULATOR_ROWS"])
 
 
 def test_design_without_an_accumulator_store_is_refused_by_the_block_schedule():

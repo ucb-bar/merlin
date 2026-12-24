@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 import importlib.util
+from itertools import product
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -119,6 +120,16 @@ def test_a_smaller_memory_in_config_py_gives_smaller_loops():
 def test_every_target_states_its_limits(name, use, message):
     reason = refusal(load_design(DESIGNS / name / "spec"), use)
     assert reason is None if message is None else isinstance(reason, TooLarge) and message in str(reason)
+
+
+def test_a_gemmini_loop_fits_exactly_when_its_c_library_says_so():
+    """The rule of tiled_matmul_auto in gemmini.h, with every size in tiles of 16."""
+    gemmini, formats = load_design(DESIGNS / "gemmini" / "spec"), {"a": "int8", "b": "int8", "d": "int32", "c": "int8"}
+    for i, j in product((1, 2, 5, 16, 31, 32, 33), repeat=2):
+        for k in {1, 512 // (i + j), 512 // (i + j) + 1}:
+            fits = (i * k + k * j) * 16 <= 4 * 4096 // 2 and i * j * 16 <= 1024 // 2
+            use = Use("loop_matmul", formats, {"m": 16 * i, "n": 16 * j, "k": 16 * k})
+            assert (refusal(gemmini, use) is None) == fits, (i, j, k)
 
 
 def test_a_format_switch_writes_only_what_changes():
