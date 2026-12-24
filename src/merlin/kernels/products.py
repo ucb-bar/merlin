@@ -25,7 +25,7 @@ _WIDENINGS = {"arith.extsi": False, "arith.extui": True, "arith.extf": False}
 _PRODUCTS = {"arith.muli": "arith.addi", "arith.mulf": "arith.addf"}
 
 #: The index maps a named contraction has by definition, for a module whose text does not print them.
-_NAMED_MAPS: dict[str, tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]] = {
+NAMED_MAPS: dict[str, tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]] = {
     "linalg.matmul": ((0, 2), (2, 1), (0, 1)),
     "linalg.matmul_transpose_a": ((2, 0), (2, 1), (0, 1)),
     "linalg.matmul_transpose_b": ((0, 2), (1, 2), (0, 1)),
@@ -140,18 +140,18 @@ def sum_of_products(op) -> SumOfProducts:
         raise NotAProduct(f"{name} reads {inputs} inputs, not two")
     maps = KS.indexing_maps(op)
     if maps is None:
-        if name not in _NAMED_MAPS:
+        if name not in NAMED_MAPS:
             raise NotAProduct(f"{name} states no index maps")
-        dims = _NAMED_MAPS[name]
+        dims = NAMED_MAPS[name]
     else:
         if len(maps) != 3:
             raise NotAProduct(f"{name} states {len(maps)} index maps, not three")
         dims = tuple(tuple(KS._dim_position(expr) for expr in results) for results in maps)
     kinds = KS._iterator_types(op)
     if kinds is None:
-        if name not in _NAMED_MAPS:
+        if name not in NAMED_MAPS:
             raise NotAProduct(f"{name} states no iterator types")
-        kinds = ["reduction" if dim not in _NAMED_MAPS[name][2] else "parallel" for dim in range(len(dims[2]) + 1)]
+        kinds = ["reduction" if dim not in NAMED_MAPS[name][2] else "parallel" for dim in range(len(dims[2]) + 1)]
     reduced = frozenset(dim for dim, kind in enumerate(kinds) if kind == "reduction")
     if not reduced:
         raise NotAProduct(f"{name} sums over nothing")

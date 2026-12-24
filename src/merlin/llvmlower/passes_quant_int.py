@@ -22,7 +22,7 @@ attention/batched generics); anything else is left for the f32 fallback (``lower
 
 from __future__ import annotations
 
-from merlin.kernels.products import NotAProduct, signed_refusal, sum_of_products
+from merlin.kernels.products import NAMED_MAPS, NotAProduct, signed_refusal, sum_of_products
 
 from .calibrated_operand import NotReusable
 from .calibrated_operand import read as read_calibrated
@@ -74,33 +74,6 @@ def _is_dequant(op) -> bool:
         getattr(op, "name", None) == "builtin.unregistered"
         and name is not None
         and name.data == "quant_ext.dequantize_per_channel"
-    )
-
-
-def _is_dequant_per_tensor(op) -> bool:
-    """Whether ``op`` is model2MLIR's PT2E activation dequantize boundary."""
-    name = getattr(op, "op_name", None)
-    return (
-        getattr(op, "name", None) == "builtin.unregistered"
-        and name is not None
-        and name.data == "quant_ext.dequantize_per_tensor"
-    )
-
-
-def _is_canonical_matmul(ndim: int, in_maps, out_dims, red_flags) -> bool:
-    """Is this exactly ``C[m,n] += A[m,k] * B[k,n]`` -- the convention ``linalg.matmul`` asserts?
-
-    Checked STRUCTURALLY against the contraction view, never assumed from the op's origin. A named
-    op is a promise about indexing: emitting one for a contraction whose maps differ (a transposed
-    B, a batched or reduced-rank form) would silently change what the op means, which is a
-    correctness bug rather than a missed optimization. Everything that does not match keeps the
-    generic form and simply stays out of reach of the named-op schedules.
-    """
-    return (
-        ndim == 3
-        and list(red_flags) == [False, False, True]
-        and [list(m) for m in in_maps] == [[0, 2], [2, 1]]
-        and list(out_dims) == [0, 1]
     )
 
 
@@ -728,8 +701,7 @@ def lower_contraction_int8(
     from xdsl.ir import Block
 
     def contraction_view(op):
-        """(ndim, in_maps[list of dim-index lists], out_dims, iters[bool reduction])
-        for a linalg.matmul or a generic that is exactly a sum of products; else None."""
+        """The sum of products a linalg.matmul or a generic computes; else None."""
         if op.name not in ("linalg.matmul", "linalg.generic") or len(op.inputs) != 2:
             return None
         try:
@@ -741,12 +713,10 @@ def lower_contraction_int8(
         # exact maps — the matmul rebuild below would drop the compound terms.
         if any(product.unsigned) or any(dim is None for dims in product.maps for dim in dims):
             return None
-        lhs, rhs, out = map(list, product.maps)
-        red_flags = [dim in product.reduced for dim in range(product.loops)]
         # only identity-projection outputs (out = the parallel dims, in order)
-        if out != [d for d in range(product.loops) if not red_flags[d]]:
+        if list(product.maps[2]) != [d for d in range(product.loops) if d not in product.reduced]:
             return None
-        return product.loops, [lhs, rhs], out, red_flags
+        return product
 
     targets = []
     for op in module.walk():
@@ -776,7 +746,9 @@ def lower_contraction_int8(
 
     n = 0
     dead_chain_ops: list = []
-    for op, (ndim, in_maps, out_dims, red_flags) in targets:
+    for op, product in targets:
+        *in_maps, out_dims = product.maps
+        red_flags = [dim in product.reduced for dim in range(product.loops)]
         block = op.parent_block()
         out_t = op.results[0].type
         P = len(out_dims)  # output / parallel rank
@@ -894,7 +866,7 @@ def lower_contraction_int8(
         # (batch, conv, transposed or otherwise non-canonical maps) keeps the generic: a named op
         # asserts an indexing convention, and claiming one the op does not have would be a
         # correctness bug, not a missed optimization.
-        if named_contraction and _is_canonical_matmul(ndim, in_maps, out_dims, red_flags):
+        if named_contraction and product.loops == 3 and product.maps == NAMED_MAPS["linalg.matmul"]:
             i8mm = L.MatmulOp(inputs=tuple(i8_inputs), outputs=(acc_f.results[0],), res=(acc_t,))
         else:
             i8mm = _generic(i8_inputs, acc_f.results[0], mb, [*in_maps, out_dims], red_flags)
