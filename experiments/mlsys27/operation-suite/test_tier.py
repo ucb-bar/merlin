@@ -84,3 +84,18 @@ def test_the_trace_command_keeps_the_declared_machine_and_drops_the_register_log
     pinned = SimpleNamespace(execution_argv_template=lambda engine: ("--isa=x", "{elf}"))
     assert tier.traced_command(pinned, "/a.elf", "unit0")[0] == ["engine", "--extension", "-l", "--isa=x", "/a.elf"]
     assert tier.traced_command(object(), "/a.elf", "unit0")[0] == ["engine", "--extension", "-l", "/a.elf"]
+
+
+def test_a_tensor_without_a_declared_source_is_the_compilers_failure(monkeypatch, tmp_path):
+    from merlin.targetgen import capsule_lane_evidence
+
+    def refuse(*_, **__):
+        raise ValueError("materialized tensors lack source or temporary provenance")
+
+    monkeypatch.setattr(tier, "grader", lambda *_: ("unit0", None, None, None, None))
+    monkeypatch.setattr(tier, "lower", lambda *_: ({}, ""))
+    monkeypatch.setattr(tier, "pointer_names", lambda *_: ([], []))
+    monkeypatch.setattr(tier, "with_inputs", lambda *_: {})
+    monkeypatch.setattr(capsule_lane_evidence, "oracle_source_scope", refuse)
+    case = dict(CASE, compiler=("package", "calls"), inputs=[])
+    assert rejection(tier.grade_case, case, tmp_path).startswith("wrong interface: every tensor in the command buffer")

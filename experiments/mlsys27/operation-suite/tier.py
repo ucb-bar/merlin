@@ -30,6 +30,9 @@ WORKERS = int(os.environ.get("OPERATION_TIER_WORKERS", "4"))
 TIMEOUT = 120
 # No case starts after this many seconds, so a slow compiler still gets a verdict before the caller's own limit.
 START_LIMIT = float(os.environ.get("OPERATION_TIER_START_LIMIT", "300"))
+OWNED_TENSORS = (
+    "wrong interface: every tensor in the command buffer must be a program value or a declared compiler temporary"
+)
 ON_CPU = "computed on the CPU: this case must run on the accelerator"
 
 
@@ -253,7 +256,7 @@ def grade_case(case, work):
     inputs, results = pointer_names(cb)
     view = with_inputs(cb, inputs, case["inputs"])
     source = {"interface_mlir": "program.mlir", "__dir__": str(work)}
-    with oracle_source_scope(source, view, artifact, target=target):
+    with required(OWNED_TENSORS), oracle_source_scope(source, view, artifact, target=target):
         with required("the compiled program failed: it must build with the grader's harness and run to its end"):
             run = oracle(view, artifact, work / "lowered", TIMEOUT)
     compare(case, results, run["outputs"])
