@@ -480,8 +480,11 @@ def grade(
                 ):
                     verdict["all_pass"] = False
                     verdict["not_converged_reason"] = "selected public compilation resource ladder is incomplete"
+            from . import operation_tier
             from .public_scalability import attach as attach_scalability
 
+            if background_guard is None or background_guard.ended_reason() is None:
+                operation_tier.attach(verdict, operation_tier.grade(cand, work_root=run_dir / "_qa_work"))
             if JTS.focused():
                 verdict["public_scalability"] = {"status": "pending", "reason": "use focused scalability selfchecks; full ladder at milestone"}
             else:
@@ -962,9 +965,10 @@ def fast_grade(
     rolling = (joint_curriculum.admission(curriculum, timeout=timeout,
         remaining_s=joint_control.remaining(drain=True), history=history)
         if curriculum is not None else nullcontext(timeout))
-    from . import grade_pool
+    from . import grade_pool, operation_tier
     from .completion_processing import CompletionProcessing
 
+    operations = None
     try:
         with (rolling as case_timeout,
               compiler_execution(inputs, candidate=cand, run_dir=run_dir),
@@ -995,6 +999,8 @@ def fast_grade(
                 )
                 or {}
             )
+            if _fast_score.get("per_capsule") and background_guard.ended_reason() is None:
+                operations = operation_tier.grade(cand, work_root=cand.parent)
             if scalability is not None:
                 scalability.verify()
     except Exception as e:  # noqa: BLE001 — a partial readback is still feedback, and every tier the
@@ -1013,6 +1019,7 @@ def fast_grade(
         structural_evidence=_fast_score.get("structural_evidence_all_pass"),
         cohort_complete=_qc._original_cohort_complete(_fast_score),
     )
+    operation_tier.attach(verdict, operations)
     if scale_feedback is not None:
         scale_feedback.project(verdict)
     if _fast_score.get("failure"):

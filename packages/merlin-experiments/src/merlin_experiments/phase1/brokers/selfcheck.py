@@ -959,10 +959,15 @@ def main(
                     raise ValueError("no required public scalability suite is selected")
             except (ValueError, TypeError) as exc:
                 suite_error = f"public scalability request refused ({type(exc).__name__})"
+        elif suite == "operations":
+            from ..feedback import operation_tier
+
+            if operation_tier.selected() is None:
+                suite_error = "no public operation suite is selected"
         elif suite != "core":
             suite_error = "unknown public suite"
         sim = None if inspection else str(r.get("sim") or _default_sim() or "") or None
-        if suite == "scalability":
+        if suite != "core":
             sim = "spike"
         policy_error = suite_error or (_sim_policy_error(sim) if sim and suite == "core" else None)
         if policy_error:
