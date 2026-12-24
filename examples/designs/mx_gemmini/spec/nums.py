@@ -107,11 +107,7 @@ class BlockScale:
         return ldexp(1.0, code - self.bias)
 
 
-E8M0_SCALE = BlockScale()
-# How software scales a block, where that differs from E8M0_SCALE, which is also the rule of the hardware converter
-# (SPAD_REQUANT). E2M1 reaches 6. With the largest element in [2, 4) instead of [1, 2), the steps between its values are
-# half as large relative to that element.
-SOFTWARE_SCALES = {FP4_QUAD.name: BlockScale(exponent_shift=1)}
+E8M0_SCALE = BlockScale()  # the rule of the converter in the hardware, SPAD_REQUANT; app.py picks the one of software
 
 
 # endregion
@@ -220,7 +216,6 @@ def numerical_spec():
                       "clamped to [0,254]; nonfinite inputs use 255",
             "decode": "2**(code - bias), for codes 0 through 254",
         },
-        "software_scale": {name: asdict(scale) for name, scale in SOFTWARE_SCALES.items()},
         "input_scale_direction": "divide",
         "output_scale_direction": "multiply",
         # A product is truncated to this many fraction bits. One below flush_below becomes zero, and one at or above
