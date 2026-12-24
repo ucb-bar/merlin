@@ -311,7 +311,10 @@ def _aten(args):
     rows, operators = table["computations"].values(), table["operators"].values()
     print(f"{args.out}: {sum(bool(row['whole']) for row in rows)} of {len(rows)} computations equal an ATen operator, "
           f"{sum(bool(row['whole'] or row['part_of']) for row in rows)} equal one or are a part of one")
-    print(f"{sum(bool(row['whole'] or row['lowerings']) for row in operators)} of {len(operators)} operators are linked")
+    # A lowered operator is linked only if one of its steps has a name in the list.
+    linked = sum(bool(row["whole"]) or any(step["computation"] for found in row["lowerings"] for step in found)
+                 for row in operators)
+    print(f"{linked} of {len(operators)} operators are linked")
 
 
 def _support(args):
