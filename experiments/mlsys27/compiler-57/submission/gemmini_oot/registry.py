@@ -85,6 +85,15 @@ def _lower_op(cx: Context, i: int) -> None:
 
 
 def lower_program(program: Program) -> Context:
+    """Lower every operation.  Both artifacts are written from the returned kernel, so its loads are checked here."""
+    cx = _lower_program(program)
+    why = cx.k.illegal_load()
+    if why:
+        raise Decline(f"the lowered program holds an illegal load: {why}")
+    return cx
+
+
+def _lower_program(program: Program) -> Context:
     cx = Context(program)
     k = cx.k
     if program.tasks is not None:

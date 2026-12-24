@@ -1,0 +1,10 @@
+251a164 Loren Hung <lorenhung@berkeley.edu> Merge branch 'scalar'
+0ecaa7d Loren Hung <lorenhung@berkeley.edu> Merge branch 'shapes'
+3369184 Loren Hung <lorenhung@berkeley.edu> State the cost of the exhaustive chain check
+9a8cbc8 Loren Hung <lorenhung@berkeley.edu> Admit every i32 chain up to a scaling of 2^64
+55712ab Loren Hung <lorenhung@berkeley.edu> Test integer shapes and the load limit on a functional model
+3b3f1ed Loren Hung <lorenhung@berkeley.edu> Lower integer maps and sums of every shape, and rectifiers of any width
+99095ea Loren Hung <lorenhung@berkeley.edu> Count split accumulator loads in the plans of wide sums and scans
+fb3e608 Loren Hung <lorenhung@berkeley.edu> Count split accumulator loads in the tile costs of linear maps
+2403806 Loren Hung <lorenhung@berkeley.edu> Lower f32 arithmetic of int8 and int32 tensors
+1c774cf Loren Hung <lorenhung@berkeley.edu> Split accumulator loads wider than the DMA transfer and refuse illegal ones

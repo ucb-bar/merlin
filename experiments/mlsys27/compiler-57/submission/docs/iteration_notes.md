@@ -70,3 +70,19 @@ Inferences, not specified facts (recheck if a sealed variant fails):
   devtools/fuzz_text.py (token corruption).
 - devtools/fuzz.py gained `pool` (fused max pooling on commit/conv2d) and `widemove` (i16/i32/i64/f16/f32 movement).
 - devtools/probe_wide.py: wide-integer and zero-point forms, device vs host.
+
+## Shapes and RTL loads (after the freeze)
+- Seven public int cases passed Spike and failed RTL: int32 accumulator loads of more than 16 lanes. The unaligned reload one byte
+  early was not the cause; a 64-byte row at any address needs at most two requests. A zero fill of accumulator rows through a
+  shrinking lane is illegal too (it is answered as 32-bit words) and is refused by the same check.
+- Integer components accept rank 0, unit axes read at constant index 0, one-element extract/from_elements, empty results and
+  reductions over no element. max(x, 0) of any integer width runs on the device (`wide_relu`).
+- Tests: `python -m unittest discover -s tests` (functional model in tests/devsim.py, no toolchain needed).
+
+## Native f32 arithmetic of integer tensors (2026-12-23)
+- linalg/promoted.py runs after every other device matcher (PRIORITY 90): sitofp, then add/sub/mul/div/fma with literals.
+- int8 bodies are tabulated and replayed on all 256 codes at compile time. i32 chains are correct by construction; every node checks
+  its loads and accumulator range, and tests/exhaust_promoted.py compares a chain with the host's binary32 unit on all 2^32 operands.
+- RTL: tensor bytes move only as aligned int8 rows, joined and split by 0/1 mesh weights. Do not zero-fill the accumulator through a
+  shrunk load state (the zero writer reports four times the allocated bytes and trips DMACommandTracker).
+- Tests: python3 -m unittest discover -s tests.

@@ -18,6 +18,7 @@ DIM = 16
 SP_ROWS = 16384
 ACC_ROWS = 1024
 MAX_BLOCK_LEN = 4  # an mvin of at most 4 blocks = 64 lanes of 16 rows
+DMA_BYTES = 64     # bytes one load row may transfer: the reader's progress counter has six bits (DMA.scala bytesRequested)
 
 F_CONFIG, F_MVIN2, F_MVIN, F_MVOUT, F_COMPUTE_PRE, F_COMPUTE_ACC, F_PRELOAD, F_FLUSH = range(8)
 F_MVIN3 = 14
@@ -139,6 +140,11 @@ def acc(row, accumulate=False, full=False) -> Aff:
     return aff(row) + (ACC_BIT | (ACCUMULATE_BIT if accumulate else 0) | (FULL_BIT if full else 0))
 
 
+def _is_zero(a: Aff) -> bool:
+    """DRAM address 0: the load writes zeros without reading memory."""
+    return a.base is None and not a.terms and a.const == 0
+
+
 class Kernel:
     """Builder for one device program."""
 
@@ -150,6 +156,7 @@ class Kernel:
         self.body: list = []
         self._stack = [self.body]
         self._nvar = 0
+        self._lanes: dict = {}      # load lane -> (shrink, block stride) of its latest configuration
         self.regions: list = []     # (first, end, outputs): top-level nodes producing that many elements
 
     # ---- buffers -------------------------------------------------------------------------------
@@ -215,6 +222,7 @@ class Kernel:
         if not 0 <= stride < 1 << 32:
             raise ValueError(f"load stride {stride} outside the unsigned register")
         rs1 = (f32_bits(scale) << 32) | (block_stride << 16) | (pixel_repeats << 8) | (id << 3) | (int(shrink) << 2) | 1
+        self._lanes[id] = (bool(shrink), block_stride)
         self.cmd(F_CONFIG, rs1, stride, "config_ld")
 
     def config_st(self, stride, act=0, scale=1.0, pool_stride=0, pool_size=0, pool_out_dim=0,
@@ -228,9 +236,18 @@ class Kernel:
         self.cmd(F_CONFIG, rs1, rs2, "config_st")
 
     def mvin(self, dram, laddr, cols, rows, id=0):
-        """dram may be 0 (an Aff without base) for a zero fill."""
+        """dram may be 0 (an Aff without base) for a zero fill.
+
+        A row of 32-bit accumulator words fills the DMA's transfer limit with one block, so a wider load is issued
+        block by block, each where the wide form would have placed it."""
         assert 1 <= cols <= DIM * MAX_BLOCK_LEN and 1 <= rows <= DIM, (cols, rows)
-        self.cmd((F_MVIN, F_MVIN2, F_MVIN3)[id], dram, aff(laddr) + ((rows << 48) | (cols << 32)), "mvin")
+        dram, laddr = aff(dram), aff(laddr)
+        shrink, pitch = self._lanes.get(id, (False, DIM))
+        step = DIM if laddr.const & ACC_BIT and not shrink else cols
+        for j, at in enumerate(range(0, cols, step)):
+            src = dram if _is_zero(dram) else dram + 4 * at
+            self.cmd((F_MVIN, F_MVIN2, F_MVIN3)[id], src,
+                     laddr + j * pitch + ((rows << 48) | (min(step, cols - at) << 32)), "mvin")
 
     def mvout(self, dram, laddr, cols, rows):
         assert 1 <= cols <= DIM and 0 <= rows <= DIM, (cols, rows)
@@ -251,6 +268,36 @@ class Kernel:
             yield n
             if isinstance(n, Loop):
                 yield from self.walk(n.body)
+
+    def illegal_load(self) -> str | None:
+        """Why some load of the finished program violates the load controller's byte accounting, else None.
+
+        The controller expects rows * cols * width bytes and asserts that no more come back.  A row of more than
+        DMA_BYTES wraps the reader's progress counter and is requested forever.  A zero fill of accumulator rows is
+        always answered as 32-bit words, so the lane must not be in its shrinking int8 state."""
+        lanes: dict = {}
+
+        def visit(nodes):
+            for n in nodes:
+                if isinstance(n, Loop):
+                    before = dict(lanes)
+                    why = visit(n.body)
+                    if not why and lanes != before:       # later iterations enter in the state the body leaves
+                        why = visit(n.body)
+                    if why:
+                        return why
+                elif isinstance(n, Cmd) and n.funct == F_CONFIG and n.rs1.const & 3 == 1:
+                    lanes[n.rs1.const >> 3 & 3] = bool(n.rs1.const >> 2 & 1)
+                elif isinstance(n, Cmd) and n.funct in (F_MVIN, F_MVIN2, F_MVIN3):
+                    cols, wide = n.rs2.const >> 32 & 0xFFFF, bool(n.rs2.const & ACC_BIT)
+                    shrink = lanes.get((F_MVIN, F_MVIN2, F_MVIN3).index(n.funct), False)
+                    size = cols * (4 if wide and not shrink else 1)
+                    if size > DMA_BYTES:
+                        return f"a load row of {size} bytes exceeds the {DMA_BYTES}-byte DMA transfer"
+                    if wide and shrink and _is_zero(n.rs1):
+                        return "a zero fill of the accumulator through a shrinking load state"
+            return None
+        return visit(self.body)
 
     def dynamic_count(self, nodes=None) -> int:
         return sum(n.var.count * self.dynamic_count(n.body) if isinstance(n, Loop) else 1

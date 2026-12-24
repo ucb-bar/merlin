@@ -92,7 +92,7 @@ def bytemap(k, dst, out: int, n: int, srcs, seed=None, scale=1.0, full=False):
         r, tail = divmod(n, per_row)
         groups = [(i * per_row, c, m, per_row) for i, c, m in tiles(r, DIM)] + ([(r * per_row, 1, 1, tail)] if tail else [])
         t = lambda els: -(-els * out // DIM)
-        cost = sum(c * (sum(-(-els * s.size // LANES) for s in srcs) + t(els) * (1 + 2 * passes) + (seeded and -(-t(els) // 4))) for _, c, _, els in groups)
+        cost = sum(c * (sum(-(-els * s.size // LANES) for s in srcs) + t(els) * (1 + 2 * passes) + seeded * t(els)) for _, c, _, els in groups)
         if best is None or cost < best[0]:
             best = (cost, per_row, groups)
     _, per_row, groups = best
@@ -406,6 +406,24 @@ def _wide_linear(cx, op):
     map_any(cx, cx.buf(d.name), d.elem, outer, inner, arrays, op.attrs["constant"])
 
 
+@lowers("wide_relu")
+def _wide_relu(cx, op):
+    """dst = max(src, 0) of any integer width, on raw bytes.
+
+    N = 127 * [byte < 0], so N of the top byte tells the sign of the element.  A byte b becomes
+    clip(b + 3 N) - N:  b - 0 for a nonnegative element, and 127 - 127 = 0 for a negative one, as b + 381 > 127."""
+    k, d = cx.k, cx.tensor(op.dst)
+    src, size, n = cx.buf(op.operands["src"]), d.elem, d.size
+    sign, part = k.temp(n * size, "sign"), k.temp(n * size, "bytes")
+    linear(cx, sign, "i8", 1, n * size, [Term(src, -1)], 0, 1, 127.0)
+    k.fence()
+    top = lambda w: Bytes(sign, size, {(size - 1, j): w for j in range(size)})
+    keep = {(j, j): 1 for j in range(size)}
+    bytemap(k, part, size, n, [Bytes(src, size, keep), top(3)])
+    k.fence()
+    bytemap(k, cx.buf(d.name), size, n, [Bytes(part, size, keep), top(-1)])
+
+
 # ---- sums and prefix sums over one axis ----------------------------------------------------------
 class _Rows:
     """Accumulator tile set of rows of at most 64 words: `rows` rows of `width` words, then one row of `last`."""
@@ -483,9 +501,10 @@ def _sum_layers(cx, dst, src, outer, count, width, tail):
 
 def _layer_cost(outer, count, width, tail):
     if outer > 1 and width <= LANES:
-        t = -(-outer // DIM)
-        return (count + bool(tail)) * (t + 1) + t * -(-width // DIM)
-    return outer * ((count + bool(tail)) * (-(-width // (DIM * LANES)) + 1) + -(-width // (DIM * DIM)) + 2)
+        t = -(-outer // DIM) * -(-width // DIM)
+        return (count + bool(tail)) * (t + 1) + t
+    t = -(-width // (DIM * DIM))
+    return outer * ((count + bool(tail)) * (t + 1) + t + 2)
 
 
 def _fold_plan(outer, r, inner):
@@ -522,10 +541,9 @@ def scan_words(cx, dst, src, outer, r, inner):
         return linear(cx, dst, "i32", 1, outer * inner, [Term(src, 1, "i32")])
     grid = outer > 1 and inner <= LANES
     lanes = lambda w: -(-w // DIM)
-    running = r * (-(-outer // DIM) * (1 + lanes(inner)) if grid else
-                   outer * (-(-inner // (DIM * LANES)) + -(-inner // (DIM * DIM))))
+    running = 2 * r * (-(-outer // DIM) * lanes(inner) if grid else outer * -(-inner // (DIM * DIM)))
     levels = (r - 1).bit_length()
-    row = -(-outer // DIM) * (3 + lanes(whole)) if whole <= LANES else outer * whole * 7 // 1024 + 4 * outer
+    row = 4 * (-(-outer // DIM) * lanes(whole) if whole <= LANES else outer * -(-whole // (DIM * DIM)))
     if running <= levels * row:                       # the accumulator holds the running sum, stored at every step
         def body(rows, _, s0, sp_, d0, dp):
             rows.load(src, s0, sp_, False)
