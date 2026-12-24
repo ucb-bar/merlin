@@ -13,10 +13,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from pathlib import Path
 
+import yaml
+
 from merlin.common.paths import artifacts_dir, repo_root
-from merlin.targetgen import core_aten_bounded, core_aten_cover, core_aten_eqsat
+from merlin.targetgen import core_aten_bounded, core_aten_cover, core_aten_eqsat, workload_calls
 from merlin.targetgen import core_aten_cases as case_registry
 from merlin.targetgen._aten_opset_worker import core_opset
+from merlin.targetgen.application_inventory import application_demand_inventory
 from merlin.targetgen.core_aten_bounded import (
     BoundedCoverageProfile,
     _one_overload_pool,
@@ -35,7 +38,10 @@ def _generator_digest() -> str:
     digest = hashlib.sha256()
     for path in (
         _HERE,
-        *(Path(module.__file__) for module in (core_aten_bounded, case_registry, core_aten_cover, core_aten_eqsat)),
+        *(
+            Path(module.__file__)
+            for module in (core_aten_bounded, case_registry, core_aten_cover, core_aten_eqsat, workload_calls)
+        ),
     ):
         digest.update(path.name.encode())
         digest.update(b"\0")
@@ -69,10 +75,31 @@ def _worker(args: argparse.Namespace) -> int:
     return 0
 
 
-def _target_profile(software_spec: Path, facts: Path, operations: Path) -> BoundedCoverageProfile:
-    spec = load_software_spec(software_spec)
-    bounds = bounds_for_target(spec["target"], facts=json.loads(facts.read_text()))
-    return BoundedCoverageProfile.for_target(spec, bounds, json.loads(operations.read_text()))
+def _workload_calls(roster: Path, captures: Path, target: str, overloads: list[str]) -> list:
+    """The operator calls of the roster's captures. The inventory refuses a capture of a held-out model."""
+    document = yaml.safe_load(roster.read_text())
+    labels = [*document["applications"], *document.get("performance_applications", ())]
+    paths = {label: captures / label / "linalg.mlir" for label in labels}
+    if missing := sorted(label for label, path in paths.items() if not path.is_file()):
+        print("workloads without a capture:", ", ".join(missing))
+    paths = {label: path for label, path in paths.items() if path.is_file()}
+    inventory = application_demand_inventory(paths, target, detailed=True)
+    return list(workload_calls.captured_calls(inventory, overloads))
+
+
+def _target_profile(args: argparse.Namespace) -> BoundedCoverageProfile:
+    spec = load_software_spec(args.software_spec)
+    contract = yaml.safe_load(args.contract.read_text()) if args.contract else None
+    bounds = bounds_for_target(spec["target"], facts=json.loads(args.facts.read_text()), contract=contract)
+    overloads = json.loads(args.operations.read_text())
+    calls = _workload_calls(args.workloads, args.captures, spec["target"], overloads) if args.workloads else []
+    return BoundedCoverageProfile.for_target(
+        spec,
+        bounds,
+        overloads,
+        workload_calls.distinct_calls(calls, bounds),
+        workload_calls.distinct_scalars(calls),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -92,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--software-spec", type=Path, help="the target's software spec: dtypes")
     target.add_argument("--facts", type=Path, help="the target's hardware facts: bounds that shapes must cross")
     target.add_argument("--operations", type=Path, help="JSON list of the overloads the target must run")
+    target.add_argument("--contract", type=Path, help="target contract file, instead of the one of the spec's target")
+    target.add_argument("--workloads", type=Path, help="phase 0 workload roster: names the captures that may be read")
+    target.add_argument("--captures", type=Path, help="directory with one LABEL/linalg.mlir per roster workload")
     parser.add_argument("--jobs", type=int, default=4, help="isolated overload workers to run concurrently")
     parser.add_argument("--worker-timeout", type=int, default=900, help="seconds allowed per overload worker")
     parser.add_argument("--no-resume", action="store_true", help="regenerate matching per-overload pool shards")
@@ -120,7 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     given = [args.software_spec, args.facts, args.operations]
     if any(given) and not all(given):
         parser.error("--software-spec, --facts and --operations go together")
-    profile = _target_profile(*given) if all(given) else BoundedCoverageProfile()
+    if bool(args.workloads) != bool(args.captures) or (args.workloads and not all(given)):
+        parser.error("--workloads and --captures go together and need a target")
+    profile = _target_profile(args) if all(given) else BoundedCoverageProfile()
     names = list(profile.overloads) or opset["ops"]
     if unknown := sorted(set(names) - set(opset["ops"])):
         parser.error(f"--operations names overloads outside the Core ATen opset: {unknown}")

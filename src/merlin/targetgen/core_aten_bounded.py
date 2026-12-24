@@ -88,6 +88,9 @@ class BoundedCoverageProfile:
     target_shapes: tuple[tuple[str, tuple[int, ...]], ...] = ()
     contraction_shapes: tuple[tuple[str, tuple[int, int, int]], ...] = ()
     missing_bounds: tuple[str, ...] = ()
+    # Calls of captured workloads, each its overload, partition name and arguments as JSON, and their scalar values.
+    workload_calls: tuple[tuple[str, str, str], ...] = ()
+    workload_scalars: tuple[tuple[str, str, tuple[float, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.target and self.ranks != (0, 1, 2, 3, 4):
@@ -113,9 +116,15 @@ class BoundedCoverageProfile:
 
     @classmethod
     def for_target(
-        cls, software_spec: Mapping[str, Any], bounds: FormBounds, overloads: Sequence[str]
+        cls,
+        software_spec: Mapping[str, Any],
+        bounds: FormBounds,
+        overloads: Sequence[str],
+        workload_calls: tuple[tuple[str, str, str], ...] = (),
+        workload_scalars: tuple[tuple[str, str, tuple[float, ...]], ...] = (),
     ) -> BoundedCoverageProfile:
-        """The compiler-test profile of one target: its declared dtypes, and shapes that cross its hardware bounds.
+        """The compiler-test profile of one target: its declared dtypes, shapes that cross its hardware bounds, and
+        the calls and scalars its workloads make.
 
         Tensor values and memory layout never reach a captured program, so covering their interactions repeats
         programs. This profile covers dtype, shape and control interactions and gives every case varied values. A
@@ -142,6 +151,8 @@ class BoundedCoverageProfile:
             target_shapes=shapes,
             contraction_shapes=contractions,
             missing_bounds=tuple(name for name, bound in bounds.bounds().items() if not bound.derived),
+            workload_calls=workload_calls,
+            workload_scalars=workload_scalars,
         )
 
     @classmethod
@@ -161,6 +172,10 @@ class BoundedCoverageProfile:
             values[name] = tuple(values.get(name, ()))
         for name in ("target_shapes", "contraction_shapes"):
             values[name] = tuple((label, tuple(extents)) for label, extents in values.get(name, ()))
+        values["workload_calls"] = tuple(map(tuple, values.get("workload_calls", ())))
+        values["workload_scalars"] = tuple(
+            (overload, argument, tuple(scalars)) for overload, argument, scalars in values.get("workload_scalars", ())
+        )
         return cls(**values)
 
     def shapes(self) -> dict[str, Any]:
@@ -168,6 +183,10 @@ class BoundedCoverageProfile:
         contractions = {name: dict(zip("mkn", extents, strict=True)) for name, extents in self.contraction_shapes}
         known = _SHAPE_VALUES | dict(self.target_shapes) | contractions
         return {name: known.get(name) for name in self.shape_partitions}
+
+    def calls(self, overload: str) -> dict[str, dict[str, Any]]:
+        """The complete workload calls of one overload, by partition name."""
+        return {name: json.loads(call) for owner, name, call in self.workload_calls if owner == overload}
 
     @property
     def sha256(self) -> str:
@@ -266,6 +285,9 @@ _SHAPE_VALUES: dict[str, tuple[int, ...]] = {
     "rank4": (1, 2, 3, 5),
 }
 
+# A 32-bit integer takes at most twelve bytes of JSON, so a stored case stays below one megabyte.
+_MAX_STORED_ELEMENTS = 1_000_000 // 12
+
 _TARGET_FIELDS = {
     "scalars_pair_only_with_dtype",
     "target",
@@ -273,6 +295,8 @@ _TARGET_FIELDS = {
     "target_shapes",
     "contraction_shapes",
     "missing_bounds",
+    "workload_calls",
+    "workload_scalars",
 }
 
 # Software-spec element formats and their torch dtypes. A format without one has no eager reference.
@@ -569,6 +593,24 @@ def _resize_contraction(overload: str, args, kwargs, shape: Mapping[str, int]):
         return _fill_for_shape(tensor, tuple(extents))
 
     return _map_arguments(overload, args, kwargs, resize)
+
+
+def _captured_arguments(overload: str, call: Mapping[str, Any]):
+    """The arguments of one workload call, with empty payloads for the value partition to fill."""
+    import torch
+
+    def build(value):
+        if isinstance(value, list):
+            return [build(item) for item in value]
+        if isinstance(value, Mapping):
+            return torch.zeros(value["shape"], dtype=getattr(torch, value["dtype"]))
+        return value
+
+    schema = resolve_overload(overload)._schema.arguments
+    given = [index for index, argument in enumerate(schema) if argument.name in call]
+    positional = [argument for argument in schema[: max(given) + 1] if not argument.kwarg_only]
+    args = tuple(build(call[item.name]) if item.name in call else item.default_value for item in positional)
+    return args, {item.name: build(call[item.name]) for item in schema if item.kwarg_only and item.name in call}
 
 
 def _transform_shape(overload: str, args, kwargs, partition: str, shape):
@@ -909,13 +951,17 @@ def _factor_domains(overload: str, case: Mapping[str, Any], profile: BoundedCove
         baseline["values"] = profile.value_partitions[0]
     domains: dict[str, dict[str, Any]] = {
         "dtype": {name: name for name in profile.dtypes},
-        "shape": profile.shapes(),
+        "shape": profile.shapes() | profile.calls(overload),
         "layout": {name: name for name in profile.layout_partitions},
         "values": {name: name for name in profile.value_partitions},
     }
     for factor, value in baseline.items():
         domains[factor].setdefault(value, value)
     domains.update(_control_options(overload, args, kwargs))
+    for owner, argument, scalars in profile.workload_scalars:
+        if owner == overload and argument in values:
+            known = domains.get(f"control:{argument}", {}) | {_json_name(values[argument]): values[argument]}
+            domains[f"control:{argument}"] = {_json_name(scalar): scalar for scalar in scalars} | known
     for factor, controls in list(domains.items()):
         baseline_value = baseline.get(factor)
         if factor.startswith("control:"):
@@ -924,6 +970,11 @@ def _factor_domains(overload: str, case: Mapping[str, Any], profile: BoundedCove
             baseline[factor] = baseline_value
         domains[factor] = dict(sorted(controls.items()))
     return baseline, domains
+
+
+def _is_call(shape: Any) -> bool:
+    """Whether a shape partition is a complete workload call rather than extents or an (m, k, n) mapping."""
+    return isinstance(shape, Mapping) and not set(shape) == set("mkn")
 
 
 def _apply_assignment(
@@ -938,9 +989,12 @@ def _apply_assignment(
     shape = assignment.get("shape", baseline["shape"])
     values = assignment.get("values", baseline["values"])
     layout = assignment.get("layout", baseline["layout"])
-    if dtype != baseline["dtype"]:
+    captured = _is_call(domains["shape"].get(shape))
+    if captured:
+        args, kwargs = _captured_arguments(overload, domains["shape"][shape])
+    if dtype != baseline["dtype"] or captured:
         args, kwargs = _transform_dtype(overload, args, kwargs, dtype)
-    if shape != baseline["shape"]:
+    if shape != baseline["shape"] and not captured:
         args, kwargs = _transform_shape(overload, args, kwargs, shape, domains["shape"][shape])
     if values != "ordinary":
         args, kwargs = _transform_values(overload, args, kwargs, values)
@@ -1043,6 +1097,17 @@ def _value_partition_is_witnessed(tensors, partition: str) -> bool:
     raise ValueError(f"unknown value partition {partition!r}")
 
 
+def _matches_call(call: Any, value: Any) -> bool:
+    """Whether concrete arguments have the tensor shapes and the other argument values of a workload call."""
+    if isinstance(call, Mapping) and "shape" in call:
+        return tuple(value.shape) == tuple(call["shape"])
+    if isinstance(call, Mapping):
+        return all(_matches_call(item, value[name]) for name, item in call.items())
+    if isinstance(call, list):
+        return len(call) == len(value) and all(map(_matches_call, call, value))
+    return call == value
+
+
 def _validate_assignment_witness(
     overload: str,
     args,
@@ -1074,6 +1139,9 @@ def _validate_assignment_witness(
                 raise ValueError("broadcast_pair payloads are not broadcast-compatible") from exc
             if all(result_shape == tuple(tensor.shape) for tensor in tensors):
                 raise ValueError("broadcast_pair does not expand any payload")
+        elif _is_call(shapes[shape]):
+            if not _matches_call(shapes[shape], concrete):
+                raise ValueError(f"workload call {shape!r} is not present in the concrete arguments")
         elif isinstance(shapes[shape], Mapping):
             present = {extent for tensor in tensors for extent in tensor.shape}
             if not set(shapes[shape].values()) <= present:
@@ -1267,6 +1335,11 @@ def _attempt(
             comparison=str(canonical_case["comparison"]),
             rng_seed=int(canonical_case["rng_seed"]),
         )
+        elements = _result_elements(first["expected"]) + sum(
+            tensor.numel() for tensor in _payload_tensors(overload, args, kwargs)
+        )
+        if profile.target and elements > _MAX_STORED_ELEMENTS:
+            raise ValueError(f"{elements} payload and result elements exceed the {_MAX_STORED_ELEMENTS} a case stores")
         args, kwargs = _apply_assignment(overload, canonical_case, assignment, baseline, domains)
         _validate_assignment_witness(overload, args, kwargs, assignment, baseline, domains["shape"])
         second = case_document_from_arguments(
@@ -1303,6 +1376,7 @@ def _one_overload_pool(
 ) -> dict[str, Any]:
     canonical_case = _in_profile_dtype(overload, canonical_case, profile)
     baseline, proposed_domains = _factor_domains(overload, canonical_case, profile)
+    calls = profile.calls(overload)
     scalars = frozenset(_scalar_controls(overload) if profile.scalars_pair_only_with_dtype else ())
     accepted: dict[str, dict[str, Any]] = {}
     rejected: list[dict[str, Any]] = []
@@ -1338,7 +1412,7 @@ def _one_overload_pool(
     for factor in sorted(proposed_domains):
         feasible = [baseline[factor]]
         for value in sorted(proposed_domains[factor]):
-            if value == baseline[factor]:
+            if value == baseline[factor] or (factor == "shape" and value in calls):
                 continue
             assignment = {**baseline, factor: value}
             if attempt(assignment, "single"):
@@ -1463,6 +1537,12 @@ def _one_overload_pool(
             raise RuntimeError(f"pairwise packing made no progress for {overload}")
     if uncovered_pairs:
         budget_exhausted = True
+
+    # A workload call fixes every argument, so only the dtype varies.
+    fixed = {factor: baseline[factor] for factor in ("layout", "values")}
+    for name in calls:
+        if any([attempt({**fixed, "dtype": dtype, "shape": name}, "workload") for dtype in profile.dtypes]):
+            feasible_domains["shape"].append(name)
 
     raw_candidate_count = len(accepted)
     accepted, eqsat = quotient_observational_equivalents(accepted)
