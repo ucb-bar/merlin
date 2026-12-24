@@ -648,6 +648,19 @@ def _map_arguments(overload: str, args: tuple[Any, ...], kwargs: Mapping[str, An
     return positional, keywords
 
 
+def _named_payloads(overload: str, args, kwargs) -> list[tuple[str, Any]]:
+    """Each payload tensor of a call with the name of its argument, in the order of the arguments."""
+    found = []
+
+    def collect(tensor, name):
+        if _payload(name):
+            found.append((name, tensor))
+        return tensor
+
+    _map_arguments(overload, args, kwargs, collect)
+    return found
+
+
 def _payload(argument_name: str) -> bool:
     return argument_name not in _INDEX_ARGUMENTS and not argument_name.startswith("running_")
 
@@ -717,16 +730,15 @@ def what_a_result_hides(overload: str, args, kwargs) -> dict[str, str]:
         changed = _map_arguments(overload, args, kwargs, lambda tensor, _name: other if tensor is operand else tensor)
         return not _same_results(_results(overload, *changed), current)
 
-    names: list[str] = []
-    _map_arguments(overload, args, kwargs, lambda tensor, name: names.append(name) if _payload(name) else tensor)
+    operands = _named_payloads(overload, args, kwargs)
     hidden = {}
-    for name, operand in zip(names, _payload_tensors(overload, args, kwargs), strict=True):
+    for name, operand in operands:
         if operand.numel() and not changes(operand, "zero"):
             others = any(changes(operand, pattern) for pattern in ("varied", "finite_extrema", "ties"))
             hidden[name] = _ACTS_AS_ZERO if others else _NEVER_READ
     elements = [tensor.unique().numel() for tensor in current if tensor.numel() > 1]
     if elements and max(elements) == 1:
-        read = any(tensor.numel() for tensor in _payload_tensors(overload, args, kwargs))
+        read = any(tensor.numel() for _name, tensor in operands)
         read = read and _NEVER_READ not in hidden.values()
         hidden["result"] = _EQUAL_BY_CHANCE if read else _EQUAL_ALWAYS
     return hidden
@@ -848,7 +860,7 @@ def _grow_call(overload: str, args, kwargs, shape: tuple[int, ...]):
 
     integers: list[int] = []
     _map_integers(overload, args, kwargs, lambda value: integers.append(value) or value)
-    first = _first_payload_tensor(overload, _argument_values(overload, args, kwargs))
+    first = _first_payload_tensor(overload, args, kwargs)
     grown = [axis for axis, extent in enumerate(first.shape) if extent > 1][-len(shape) :] if first is not None else []
     if not grown:
         raise ValueError("no extent of the first payload tensor can grow")
@@ -1121,22 +1133,6 @@ def _transform_layout(overload: str, args, kwargs, partition: str):
     return args, kwargs
 
 
-def _first_payload_tensor(overload: str, values: Mapping[str, Any]):
-    import torch
-
-    def find(value: Any):
-        if isinstance(value, torch.Tensor):
-            return value
-        if isinstance(value, (tuple, list)):
-            return next((found for item in value if (found := find(item)) is not None), None)
-        return None
-
-    for name, value in values.items():
-        if _payload(name) and (tensor := find(value)) is not None:
-            return tensor
-    return None
-
-
 def _control_options(overload: str, args, kwargs) -> dict[str, dict[str, Any]]:
     """Return finite semantic control partitions that can be represented by the exact schema."""
 
@@ -1144,7 +1140,7 @@ def _control_options(overload: str, args, kwargs) -> dict[str, dict[str, Any]]:
 
     schema = resolve_overload(overload)._schema
     values = _argument_values(overload, args, kwargs)
-    primary = _first_payload_tensor(overload, values)
+    primary = _first_payload_tensor(overload, args, kwargs)
     rank = primary.ndim if primary is not None else 0
     options: dict[str, dict[str, Any]] = {}
     for argument in schema.arguments:
@@ -1212,11 +1208,10 @@ def _control_options(overload: str, args, kwargs) -> dict[str, dict[str, Any]]:
     return options
 
 
-def _baseline_axis_values(overload: str, arguments: Mapping[str, Any]) -> dict[str, str]:
-
-    tensor = _first_payload_tensor(overload, arguments)
+def _baseline_axis_values(overload: str, args, kwargs) -> dict[str, str]:
+    tensor = _first_payload_tensor(overload, args, kwargs)
     if tensor is None:
-        dtype = arguments.get("dtype")
+        dtype = _argument_values(overload, args, kwargs).get("dtype")
         dtype_name = _json_name(dtype) if dtype is not None else "implicit"
         shape_name = "canonical"
     else:
@@ -1230,7 +1225,7 @@ def _baseline_axis_values(overload: str, arguments: Mapping[str, Any]) -> dict[s
 def _in_profile_dtype(overload: str, case: Mapping[str, Any], profile: BoundedCoverageProfile) -> Mapping[str, Any]:
     """The canonical case, converted to the first profile dtype eager accepts when its own is not in the profile."""
     args, kwargs = decode_arguments(case["arguments"])
-    current = _baseline_axis_values(overload, _argument_values(overload, args, kwargs))["dtype"]
+    current = _baseline_axis_values(overload, args, kwargs)["dtype"]
     if current in (*profile.dtypes, "implicit"):
         return case
     for dtype in profile.dtypes:
@@ -1249,7 +1244,7 @@ def _in_profile_dtype(overload: str, case: Mapping[str, Any], profile: BoundedCo
 def _factor_domains(overload: str, case: Mapping[str, Any], profile: BoundedCoverageProfile):
     args, kwargs = decode_arguments(case["arguments"])
     values = _argument_values(overload, args, kwargs)
-    baseline = _baseline_axis_values(overload, values)
+    baseline = _baseline_axis_values(overload, args, kwargs)
     if "ordinary" not in profile.value_partitions and _payload_tensors(overload, args, kwargs):
         baseline["values"] = profile.value_partitions[0]
     domains: dict[str, dict[str, Any]] = {
@@ -1426,29 +1421,12 @@ def _narrow_first_operand(overload: str, args, kwargs, dtype_name: str):
     return args, kwargs
 
 
-def _payload_tensors(overload: str, args, kwargs):
-    import torch
+def _payload_tensors(overload: str, args, kwargs) -> list[Any]:
+    return [tensor for _name, tensor in _named_payloads(overload, args, kwargs)]
 
-    schema = resolve_overload(overload)._schema
-    found = []
 
-    def collect(value: Any, name: str) -> None:
-        if isinstance(value, torch.Tensor):
-            if _payload(name):
-                found.append(value)
-            return
-        if isinstance(value, (tuple, list)):
-            for item in value:
-                collect(item, name)
-        elif isinstance(value, dict):
-            for item in value.values():
-                collect(item, name)
-
-    for index, value in enumerate(args):
-        collect(value, schema.arguments[index].name)
-    for name, value in kwargs.items():
-        collect(value, name)
-    return found
+def _first_payload_tensor(overload: str, args, kwargs):
+    return next(iter(_payload_tensors(overload, args, kwargs)), None)
 
 
 def _value_partition_is_witnessed(tensors, partition: str) -> bool:
@@ -1625,9 +1603,9 @@ def _case_id(overload: str, assignment: Mapping[str, str]) -> str:
     return f"{overload}::{digest}"
 
 
-def _scalar_controls(overload: str) -> set[str]:
+def _number_arguments(overload: str) -> list[str]:
     arguments = resolve_overload(overload)._schema.arguments
-    return {f"control:{item.name}" for item in arguments if str(item.type) in {"number", "Optional[number]"}}
+    return [item.name for item in arguments if str(item.type) in {"number", "Optional[number]"}]
 
 
 def _scalar(name: str | None) -> float:
@@ -1703,7 +1681,8 @@ def _obligations(
 
 
 def _counted_scalars(overload: str, profile: BoundedCoverageProfile) -> frozenset[str] | None:
-    return frozenset(_scalar_controls(overload)) if profile.pair_only_with_dtype else None
+    scalars = frozenset(f"control:{name}" for name in _number_arguments(overload))
+    return scalars if profile.pair_only_with_dtype else None
 
 
 def case_obligations(

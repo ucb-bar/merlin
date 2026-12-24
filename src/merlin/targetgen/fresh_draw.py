@@ -30,10 +30,12 @@ from merlin.targetgen.core_aten_bounded import (
     _in_profile_dtype,
     _json_name,
     _map_arguments,
+    _number_arguments,
     _packet,
     _payload,
     _payload_tensors,
     _replace_argument,
+    _results,
     _takes_result_type,
     _transform_dtype,
     _transform_shape,
@@ -42,7 +44,7 @@ from merlin.targetgen.core_aten_bounded import (
     require_shown,
     what_a_result_hides,
 )
-from merlin.targetgen.core_aten_cases import case_document_from_arguments, decode_arguments, resolve_overload
+from merlin.targetgen.core_aten_cases import case_document_from_arguments, decode_arguments
 
 # A drawn case stays small, because the fixed suite already overflows the on-chip stores.
 MAX_DRAWN_ELEMENTS = 1 << 14
@@ -162,11 +164,6 @@ def fresh_suite(
     return document | {"suite_sha256": bounded_suite_digest(document)}
 
 
-def _number_arguments(overload: str) -> list[str]:
-    schema = resolve_overload(overload)._schema.arguments
-    return [argument.name for argument in schema if str(argument.type) in {"number", "Optional[number]"}]
-
-
 def _drawn_case(
     overload,
     canonical_case,
@@ -189,7 +186,7 @@ def _drawn_case(
     documents = [
         case_document_from_arguments(
             overload,
-            *_copies(overload, args, kwargs),
+            *_map_arguments(overload, args, kwargs, lambda tensor, _name: tensor.clone()),
             comparison=str(canonical_case["comparison"]),
             rng_seed=int(canonical_case["rng_seed"]),
         )
@@ -282,7 +279,7 @@ def _drawn_values(tensor, draw: random.Random):
 
 def _drawn_options(overload: str, args, kwargs, name: str, value: Any, draw: random.Random) -> list[Any]:
     """Values to try for one argument that is no number: its partitions, drawn axes or drawn integers."""
-    first = _first_payload_tensor(overload, _argument_values(overload, args, kwargs))
+    first = _first_payload_tensor(overload, args, kwargs)
     rank = first.ndim if first is not None else 0
     integers = isinstance(value, (list, tuple)) and all(type(item) is int for item in value)
     if name.startswith("dim"):
@@ -306,10 +303,6 @@ def _drawn_options(overload: str, args, kwargs, name: str, value: Any, draw: ran
     return [type(value)(map(integer, value)) for _try in range(8)] if integers and value else []
 
 
-def _copies(overload: str, args, kwargs):
-    return _map_arguments(overload, args, kwargs, lambda tensor, _name: tensor.clone())
-
-
 def _legal(overload: str, args, kwargs, refuse: Refuse) -> bool:
     try:
         _require_legal(overload, args, kwargs)
@@ -323,19 +316,14 @@ def _require_legal(overload: str, args, kwargs) -> None:
     """Raise unless eager accepts the call and gives a small finite result that is not empty."""
     import torch
 
-    def run(call_args, call_kwargs):
-        with torch.no_grad():
-            result = resolve_overload(overload)(*call_args, **call_kwargs)
-        return list(result) if isinstance(result, (list, tuple)) else [result]
-
     # The meta device gives the result's size before any memory is spent on it.
-    planned = run(*_map_arguments(overload, args, kwargs, lambda tensor, _name: tensor.to("meta")))
+    planned = _results(overload, *_map_arguments(overload, args, kwargs, lambda tensor, _name: tensor.to("meta")))
     elements = sum(tensor.numel() for tensor in planned)
     if not elements:
         raise ValueError("the result has no element to check")
     if elements > MAX_DRAWN_ELEMENTS:
         raise ValueError("the result has more elements than a drawn case may have")
-    results = run(*_copies(overload, args, kwargs))
+    results = _results(overload, args, kwargs)
     # The capture worker reads a result as packed bytes. Torch calls a lone element packed at any stride.
     if not all(tensor.contiguous().reshape(-1).stride() == (1,) for tensor in results):
         raise ValueError("the capture cannot read the layout of the result")

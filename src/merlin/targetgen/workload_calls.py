@@ -18,6 +18,7 @@ from merlin.targetgen.core_aten_bounded import (
     _REDUCTION_PACKETS,
     MAX_STORED_ELEMENTS,
     _argument_values,
+    _number_arguments,
     _packet,
     _shapes_past_bounds,
     contraction_regimes,
@@ -183,9 +184,8 @@ def distinct_scalars(
     """Every finite value the calls give each number argument, as ``(overload, argument, values)``."""
     found: dict[tuple[str, str], set[float]] = {}
     for _label, overload, arguments in calls:
-        for argument in resolve_overload(overload)._schema.arguments:
-            value = arguments.get(argument.name)
-            numeric = str(argument.type) in {"number", "Optional[number]"} and type(value) in {int, float}
-            if numeric and math.isfinite(value):
-                found.setdefault((overload, argument.name), set()).add(value)
+        for name in _number_arguments(overload):
+            value = arguments.get(name)
+            if type(value) in {int, float} and math.isfinite(value):
+                found.setdefault((overload, name), set()).add(value)
     return tuple((*key, tuple(sorted(values))) for key, values in sorted(found.items()))
