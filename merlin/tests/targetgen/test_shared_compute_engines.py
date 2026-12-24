@@ -164,10 +164,7 @@ def test_actual_build_boundary_reuses_native_compute_lease(shared_pool, tmp_path
 
     with policy.simulation_runtime_slot("spike", wait_timeout_s=1):
         result = invoke()
-        if owner == "llvm":
-            assert result is None
-        else:
-            assert result.stdout == "original output"
+        assert result.stdout == "original output"
 
 
 def test_standalone_spike_launch_uses_the_common_compute_lease(shared_pool, monkeypatch):

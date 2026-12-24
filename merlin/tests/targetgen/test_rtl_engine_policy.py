@@ -123,7 +123,7 @@ def test_gsim_has_five_cross_process_runtime_slots(tmp_path, monkeypatch):
     root = tmp_path / "slots"
     assert P.capsule_worker_cap("gsim") == 5
     with _held_by_processes(root, 5) as processes:
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=root):
                 pass
         # An abrupt worker exit releases the kernel lock without a stale PID lease.
@@ -249,7 +249,7 @@ def test_external_native_census_and_pending_reservation_share_five_slots(tmp_pat
 
 def test_five_external_native_processes_refuse_any_new_slot(tmp_path, monkeypatch):
     _stub_native_count(monkeypatch, 5)
-    with pytest.raises(TimeoutError, match="five GSim slots"):
+    with pytest.raises(TimeoutError, match="5 GSim slots"):
         with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=tmp_path / "slots"):
             pass
 
@@ -258,7 +258,7 @@ def test_external_census_and_legacy_file_lock_fail_closed(tmp_path, monkeypatch)
     root = tmp_path / "slots"
     _stub_native_count(monkeypatch, 4)
     with _held_by_processes(root, 1):
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=root):
                 pass
 
@@ -460,7 +460,7 @@ def test_verified_overlap_still_counts_pending_and_uncoordinated_natives(tmp_pat
     _stub_native_count(monkeypatch, 5, (P._ProcessIdentity(1, 2, 3), P._ProcessIdentity(4, 5, 6)))
     monkeypatch.setattr(P, "_verified_native_slot_overlap", lambda *_args, **_kwargs: 2)
     with _held_by_processes(root, 2):
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=root):
                 pass
 
@@ -686,7 +686,7 @@ def test_verified_live_empty_argv_consumes_native_capacity(tmp_path, monkeypatch
         with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=tmp_path / "slots"):
             pass
     else:
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=tmp_path / "slots"):
                 pass
 
