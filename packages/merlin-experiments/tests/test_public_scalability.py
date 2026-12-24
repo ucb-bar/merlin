@@ -18,6 +18,10 @@ from merlin.targetgen import capsule_grade as CG
 from merlin.targetgen.target_experiment import load_target_experiment
 
 
+#: What a contract that declares one functional simulator selects.
+POLICY = S.policy_for("fixture-device", contract={"runner": {"tier_sim": {"L2": "spike", "L3": "elaborated_rtl"}}})
+
+
 def selection(tmp_path, *, count=2):
     source = tmp_path / "selected"
     rows = []
@@ -41,7 +45,7 @@ def selection(tmp_path, *, count=2):
                 "schema": S.SCHEMA,
                 "target": "fixture-device",
                 "origin": "operator_requested",
-                "policy": S.POLICY,
+                "policy": POLICY,
                 "members": rows,
                 "provenance": {"path": str(provenance), "sha256": sha256_file(provenance)},
             }
@@ -56,7 +60,7 @@ def staged(tmp_path):
     descriptor.write_text("target: fixture-device\nsim_via: chipyard\n")
     te = load_target_experiment(descriptor)
     root = tmp_path / "frozen"
-    binding = S.stage(source, root, te=te)
+    binding = S.stage(source, root, te=te, policy=POLICY)
     doc = yaml.safe_load(descriptor.read_text())
     doc["workload_spec"] = {S.KEY: binding}
     descriptor.write_text(yaml.safe_dump(doc))
@@ -75,8 +79,48 @@ def score(names=("case0", "case1")):
         "per_capsule": [{"capsule": name, "status": "pass"} for name in names],
         "numeric_all_exact": True,
         "structural_evidence_all_pass": True,
-        "tier_reached": {t: n for t in S.POLICY["tiers"]},
+        "tier_reached": {t: n for t in POLICY["tiers"]},
     }
+
+
+@pytest.mark.parametrize(
+    "tier_sim, oracles, engine",
+    [
+        ({"L2": "spike", "L3": "elaborated_rtl", "L4": "firesim"}, None, "spike"),
+        ({"L2": "spike"}, {"L2": "spike", "L3": "verilator"}, "spike"),
+        (None, {"L2": "npu_model", "L3": "verilator"}, "npu_model"),
+    ],
+)
+def test_the_engine_comes_from_the_contract_or_the_recipe(tier_sim, oracles, engine):
+    contract = {"runner": {"tier_sim": tier_sim}} if tier_sim else {}
+    policy = S.policy_for("fixture-device", contract=contract, oracles=oracles)
+    assert policy == {"required": True, "engine": engine, "tiers": ["L0", "L1", "L2"]}
+    assert F.request_policy(policy=policy) == (engine, policy["tiers"])
+    with pytest.raises(ValueError, match="accepts only"):
+        F.request_policy("another", policy=policy)
+
+
+@pytest.mark.parametrize(
+    "contract, oracles",
+    [
+        (None, None),
+        ({"runner": {"tier_sim": {"L3": "elaborated_rtl"}}}, {"L3": "verilator"}),
+        ({"runner": {"tier_sim": {"L2": "gsim"}}}, None),
+        ({"runner": {"tier_sim": {"L2": "spike"}}}, {"L2": "npu_model"}),
+    ],
+)
+def test_a_target_without_one_functional_simulator_is_refused(contract, oracles):
+    with pytest.raises((SpecError, ValueError)):
+        S.policy_for("fixture-device", contract=contract, oracles=oracles)
+
+
+def test_a_selection_for_another_engine_cannot_be_staged(tmp_path):
+    policy = {**POLICY, "engine": "npu_model"}
+    source = selection(tmp_path)
+    descriptor = tmp_path / "other.yaml"
+    descriptor.write_text("target: fixture-device\n")
+    with pytest.raises(SpecError, match="differs from the one"):
+        S.stage(source, tmp_path / "other-stage", te=load_target_experiment(descriptor), policy=policy)
 
 
 def observations(names=("case0", "case1")):
@@ -173,11 +217,11 @@ def test_explicit_host_control_is_source_bound_and_not_accelerator_credit(tmp_pa
 )
 def test_server_refuses_wrong_engine_tiers_and_probes(sim, tiers, inspection):
     with pytest.raises(ValueError):
-        F.request_policy(sim, tiers, inspection=inspection)
+        F.request_policy(sim, tiers, inspection=inspection, policy=POLICY)
 
 
 def test_server_default_and_legacy_absence(tmp_path, monkeypatch):
-    assert F.request_policy() == ("spike", ["L0", "L1", "L2"])
+    assert F.request_policy(policy=POLICY) == ("spike", ["L0", "L1", "L2"])
     descriptor = tmp_path / "descriptor.yaml"
     descriptor.write_text("target: fixture-device\n")
     context = SimpleNamespace(descriptor=descriptor)
@@ -202,7 +246,7 @@ def test_strict_selection_mutations(tmp_path, mutation):
     if mutation == "split":
         doc["members"][1]["split"] = "test"
     if mutation == "rtl":
-        doc["policy"] = {**S.POLICY, "engine": "gsim"}
+        doc["policy"] = {**POLICY, "engine": "gsim"}
     if mutation == "pending":
         doc["origin"] = "pending_admission"
     if mutation == "reference":
@@ -271,7 +315,7 @@ def test_completion_is_exact_required_roster_and_actual_functional_engine(mutati
         s["numeric_all_exact"] = False
     if mutation == "deferred":
         s["n_gated_deferred"] = 1
-    assert F.complete(s, observed, names={"case0", "case1"}) is (mutation == "none")
+    assert F.complete(s, observed, names={"case0", "case1"}, policy=POLICY) is (mutation == "none")
 
 
 def test_actual_observed_call_and_publication_recheck(tmp_path, monkeypatch):
@@ -458,7 +502,7 @@ def test_partial_pass_and_wrong_adapter_cannot_issue_full_completion(tmp_path, m
     adapter._merlin_simulator_engine = "gsim"
     monkeypatch.setattr(selfcheck, "_adapters", lambda *a, **kw: ({"L2": adapter}, "spike"))
     monkeypatch.setattr(F, "_readback", lambda _: {})
-    with pytest.raises(ValueError, match="Spike-only"):
+    with pytest.raises(ValueError, match="no exact spike functional adapter"):
         F.grade(
             submission,
             root=root,
@@ -487,7 +531,14 @@ def test_partial_pass_and_wrong_adapter_cannot_issue_full_completion(tmp_path, m
 
 @pytest.fixture
 def suite_release_fixture(tmp_path, monkeypatch):
-    return _release_fixture.__wrapped__(tmp_path, monkeypatch)
+    fixture = _release_fixture.__wrapped__(tmp_path, monkeypatch)
+    derive = tmp_path / "derive.py"  # the derivation also exports the contract that names the simulator
+    contract = "name: fixture-device\nrunner: {tier_sim: {L2: spike}}\n"
+    derive.write_text(
+        derive.read_text()
+        + f"(output/'software').mkdir()\n(output/'software/contract.yaml').write_text({contract!r})\n"
+    )
+    return fixture
 
 
 def test_selected_suite_missing_producer_is_a_publication_failure(tmp_path, monkeypatch):
@@ -527,7 +578,13 @@ def test_host_source_alias_cannot_enter_public_suite(tmp_path):
     descriptor = tmp_path / "descriptor.yaml"
     descriptor.write_text("target: fixture-device\n")
     with pytest.raises(RuntimeError, match="hardlink alias"):
-        S.stage(path, tmp_path / "bad-stage", te=load_target_experiment(descriptor), private_roots=(private,))
+        S.stage(
+            path,
+            tmp_path / "bad-stage",
+            te=load_target_experiment(descriptor),
+            policy=POLICY,
+            private_roots=(private,),
+        )
 
 
 def test_stock_prepare_refuses_alias_to_explicit_private_baseline(suite_release_fixture, capsys):

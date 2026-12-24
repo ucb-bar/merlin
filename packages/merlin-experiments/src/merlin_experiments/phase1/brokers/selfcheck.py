@@ -947,16 +947,20 @@ def main(
             continue
         inspection = r.get("caller_layout") or r.get("candidate_diagnostics") or r.get("compile_only")
         suite = r.get("suite", "core")
-        suite_error = None
+        suite_error, suite_engine = None, "spike"
         if suite == "scalability":
-            from ..feedback.public_scalability import request_policy, selected
+            from ..feedback.public_scalability import policy_of, request_policy, selected
 
             try:
-                request_policy(
-                    r.get("sim"), r.get("tiers"), inspection=bool(inspection or any(r.get(k) for k in FORWARDED_PROBES))
-                )
-                if selected(context) is None:
+                selection = selected(context)
+                if selection is None:
                     raise ValueError("no required public scalability suite is selected")
+                suite_engine, _ = request_policy(
+                    r.get("sim"),
+                    r.get("tiers"),
+                    policy=policy_of(selection[1]),
+                    inspection=bool(inspection or any(r.get(k) for k in FORWARDED_PROBES)),
+                )
             except (ValueError, TypeError) as exc:
                 suite_error = f"public scalability request refused ({type(exc).__name__})"
         elif suite == "operations":
@@ -968,7 +972,7 @@ def main(
             suite_error = "unknown public suite"
         sim = None if inspection else str(r.get("sim") or _default_sim() or "") or None
         if suite != "core":
-            sim = "spike"
+            sim = suite_engine
         policy_error = suite_error or (_sim_policy_error(sim) if sim and suite == "core" else None)
         if policy_error:
             doc = _decorate_response(
@@ -989,7 +993,7 @@ def main(
             _atomic_write(resp, json.dumps(doc))
             _atomic_write(ch / f"done_{rid}", "err")
             continue
-        sim = grade_selection_for(sim) if suite == "core" else "spike"
+        sim = grade_selection_for(sim) if suite == "core" else suite_engine
         to = int(r.get("timeout", 1800))
         from .. import joint_control
         if joint_control.selected() is not None and sim == "gsim":
@@ -1017,7 +1021,7 @@ def main(
         ]
         if suite != "core":
             argv2 += ["--suite", suite]
-        if sim:
+        if sim and suite != "scalability":  # that suite's frozen policy names its one engine
             argv2 += ["--sim", sim]
         if str(r.get("tiers") or "").strip():
             argv2 += ["--tiers", str(r["tiers"]).strip()]

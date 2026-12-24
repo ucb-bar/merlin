@@ -229,7 +229,9 @@ def test_joint_task_and_standing_prompt_describe_actual_routing(tmp_path, monkey
     state = {"policy": {"final_only_capsules": [f"model_{i}" for i in range(6)]}}
     monkeypatch.setattr(joint_control, "selected", lambda: state)
     monkeypatch.setattr(TS, "load_target_experiment", lambda _: object())
-    monkeypatch.setattr(public_scalability.S, "selected", lambda _: (tmp_path, {"cases": [{}] * 77}))
+    policy = {"required": True, "engine": "spike", "tiers": ["L0", "L1", "L2"]}
+    scalability = {"cases": [{}] * 77, "source": {"policy": policy}}
+    monkeypatch.setattr(public_scalability.S, "selected", lambda _: (tmp_path, scalability))
     conf = replace(config(tmp_path / "operator", "gemmini"), experiment="full")
     (conf.bundle_dir / "tools.txt").write_text("xdsl_kit\ncca_spine\n")
     task = TS.full_model_task(

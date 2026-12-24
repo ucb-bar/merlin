@@ -515,6 +515,19 @@ def _accum_for_encoding(target: str, operand: str, fallback: str | None) -> str:
     )
 
 
+def select_oracle(target: str, tier: str, *, declared: dict, selection: dict) -> str:
+    """The concrete simulator for ``tier``: the recipe's ``selection``, else the contract's ``declared`` one."""
+    concrete = selection.get(tier) or declared.get(tier)
+    if not isinstance(concrete, str) or not concrete or concrete == "elaborated_rtl":
+        raise OracleSelectionError(f"{target}: explicit Phase 0 inputs have no concrete {tier} oracle")
+    declared_engine = declared.get(tier)
+    if declared_engine and declared_engine != "elaborated_rtl" and concrete != declared_engine:
+        raise OracleSelectionError(
+            f"{target}: selected {tier} oracle {concrete!r} conflicts with target contract {declared_engine!r}"
+        )
+    return concrete
+
+
 def _resolve_target_oracle_evidence(
     performance: dict, target: str, *, oracle_selection: dict[str, str] | None = None
 ) -> dict:
@@ -547,14 +560,7 @@ def _resolve_target_oracle_evidence(
             raise OracleSelectionError(f"{target}: empty tier in performance evidence placeholder {placeholder!r}")
         concrete = None
         if oracle_selection is not None:
-            concrete = oracle_selection.get(tier) or declared.get(tier)
-            if not isinstance(concrete, str) or not concrete or concrete == "elaborated_rtl":
-                raise OracleSelectionError(f"{target}: explicit Phase 0 inputs have no concrete {tier} oracle")
-            declared_engine = declared.get(tier)
-            if declared_engine and declared_engine != "elaborated_rtl" and concrete != declared_engine:
-                raise OracleSelectionError(
-                    f"{target}: selected {tier} oracle {concrete!r} conflicts with target contract {declared_engine!r}"
-                )
+            concrete = select_oracle(target, tier, declared=declared, selection=oracle_selection)
         elif tier == "L3":
             # L3 is a fidelity and may have several implementations. Resolve it through the same
             # target-neutral metadata policy grading uses. The evaluator imports optional AET;

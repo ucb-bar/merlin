@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 from pathlib import Path
 
@@ -14,8 +13,54 @@ from ..spec import SpecError
 SCHEMA = "merlin.corpus.public_scalability.v1"
 STAGED = "merlin.corpus.public_scalability.staged.v1"
 KEY = "public_scalability_suite"
-POLICY = {"required": True, "engine": "spike", "tiers": ["L0", "L1", "L2"]}
+#: The command-buffer model tiers every suite runs before its one functional simulator tier.
+MODEL_TIERS = ["L0", "L1"]
 HOST_CONTROL = "merlin_host_control"
+
+
+def policy_for(target: str, *, contract: dict | None, oracles: dict | None = None) -> dict:
+    """The policy this target's own inputs support: the model tiers, then its cheapest functional simulator.
+
+    ``contract`` declares simulators in ``runner.tier_sim``; ``oracles`` is the recipe's ``performance_oracles``.
+    """
+    from merlin.targetgen.runner_config import CONVENTIONAL_RTL_TIERS
+
+    from ..phase0.sweeps import select_oracle
+
+    runner = (contract or {}).get("runner") or {}
+    declared, oracles = runner.get("tier_sim") or {}, oracles or {}
+    above_functional = {*MODEL_TIERS, *(runner.get("rtl_tiers") or CONVENTIONAL_RTL_TIERS)}
+    functional = sorted({*declared, *oracles} - above_functional)
+    if not functional:
+        raise SpecError(
+            f"{target}: neither the contract's runner.tier_sim nor the recipe's performance_oracles names a "
+            "functional simulator for the public scalability suite"
+        )
+    engine = select_oracle(target, functional[0], declared=declared, selection=oracles)
+    return functional_policy({"required": True, "engine": engine, "tiers": [*MODEL_TIERS, functional[0]]})
+
+
+def functional_policy(value) -> dict:
+    """``value`` in canonical form; refused unless it names one functional simulator and no RTL."""
+    from merlin.targetgen.program_engine_policy import _RTL_ENGINES
+    from merlin.targetgen.runner_config import CONVENTIONAL_RTL_TIERS, CONVENTIONAL_TIER_SIM
+
+    rtl = {*_RTL_ENGINES, *(CONVENTIONAL_TIER_SIM[tier] for tier in CONVENTIONAL_RTL_TIERS)}
+    if (
+        type(value) is not dict
+        or set(value) != {"required", "engine", "tiers"}
+        or value["required"] is not True
+        or type(value["engine"]) is not str
+        or not value["engine"]
+        or value["engine"] in rtl
+        or type(value["tiers"]) is not list
+        or len(value["tiers"]) != len(MODEL_TIERS) + 1
+        or value["tiers"][:-1] != MODEL_TIERS
+        or type(value["tiers"][-1]) is not str
+        or value["tiers"][-1] in {*MODEL_TIERS, *CONVENTIONAL_RTL_TIERS}
+    ):
+        raise SpecError("public scalability needs one functional simulator above the model tiers, never RTL")
+    return {"required": True, "engine": value["engine"], "tiers": list(value["tiers"])}
 
 
 def _host_control(cap, directory):
@@ -46,11 +91,11 @@ def read(path: Path, *, target: str) -> dict:
         or doc["schema"] != SCHEMA
         or doc["target"] != target
         or doc["origin"] != "operator_requested"
-        or doc["policy"] != POLICY
         or type(doc["members"]) is not list
         or not 1 <= len(doc["members"]) <= 512
     ):
-        raise SpecError("select a bounded explicit required Spike-only public scalability suite")
+        raise SpecError("select a bounded explicit required public scalability suite")
+    policy = functional_policy(doc["policy"])
     provenance = doc["provenance"]
     if (
         type(provenance) is not dict
@@ -98,14 +143,15 @@ def read(path: Path, *, target: str) -> dict:
             or cap.get("kind") == "model"
             or cap.get("name") != directory.name
             or cap["name"] in names
-            or cap.get("required_oracle_tiers") != POLICY["tiers"]
+            or cap.get("required_oracle_tiers") != policy["tiers"]
             or cap.get("max_oracle_tier") is not None
             or cap.get("extends") is not None
             or cap.get("performance") is not None
             or (cap.get("expected") or {}).get("behavior", "compute") != "compute"
         ):
             raise SpecError(
-                "scalability requires positive native public contracts at exactly L0/L1/L2, no timing policy"
+                f"scalability requires positive native public contracts at exactly {'/'.join(policy['tiers'])}, "
+                "no timing policy"
             )
         if fingerprint(directory) != digest:
             raise SpecError("public scalability source/input/reference bytes changed")
@@ -125,14 +171,15 @@ def read(path: Path, *, target: str) -> dict:
     return {
         "schema": SCHEMA,
         "target": target,
-        "policy": copy.deepcopy(POLICY),
+        "policy": policy,
         "selection": {"path": str(path), "sha256": sha256_bytes(raw)},
         "provenance": provenance,
         "members": members,
     }
 
 
-def stage(path: Path, destination: Path, *, te, private_roots=()) -> dict:
+def stage(path: Path, destination: Path, *, te, policy: dict, private_roots=()) -> dict:
+    """Freeze the selection; its policy must be the target's own (:func:`policy_for`)."""
     from merlin.targetgen.capsule_common import load_capsule
     from merlin.targetgen.sandbox.bwrap import _validate_host_sources
 
@@ -141,6 +188,8 @@ def stage(path: Path, destination: Path, *, te, private_roots=()) -> dict:
     from .publication import require_accelerator_placement, require_public_capsules
 
     record = read(path, target=te.target)
+    if record["policy"] != policy:
+        raise SpecError(f"public scalability policy differs from the one {te.target} declares: {policy}")
     source = Path(record["selection"]["path"]).parent
     directories = [source / member for member in record["members"]]
     _validate_host_sources([(str(p), p) for p in directories], [(str(p), p) for p in private_roots])
@@ -178,7 +227,7 @@ def stage(path: Path, destination: Path, *, te, private_roots=()) -> dict:
                 "execution_role": lineage.get("execution_role", "accelerator"),
             }
         )
-    summary = {"schema": SCHEMA, "policy": POLICY, "cases": public_cases}
+    summary = {"schema": SCHEMA, "policy": policy, "cases": public_cases}
     (public / "suite.json").write_text(json.dumps(summary, indent=2) + "\n")
     staged = {"schema": STAGED, "source": record, "cases": cases, "public_sources_sha256": fingerprint(public)}
     (destination / "selection.json").write_text(json.dumps(staged, indent=2) + "\n")

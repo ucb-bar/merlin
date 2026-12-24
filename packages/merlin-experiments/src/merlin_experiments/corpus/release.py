@@ -583,10 +583,13 @@ def prepare(
                 )
                 assembly["public_supplement"] = supplement
             selected_facts = _selected_rtl_facts(plan, generated)
+            selected_contract = _selected_capability_contract(plan, generated)
             scalability = None
             if public_scalability is not None:
+                from .public_scalability import policy_for
                 from .public_scalability import stage as stage_scalability
 
+                recipe = plan["phases"]["0"]["inputs"].get("recipe")
                 private_sources = [*te.hidden_roots(), generated / "hidden", payload / "corpus/hidden"]
                 if private_baseline is not None:
                     private_sources.append(private_baseline)
@@ -594,10 +597,14 @@ def prepare(
                     public_scalability,
                     payload / "corpus/_public_scalability",
                     te=te,
+                    policy=policy_for(
+                        te.target,
+                        contract=read_yaml(selected_contract[0]) if selected_contract is not None else None,
+                        oracles=read_yaml(Path(recipe)).get("performance_oracles") if recipe else None,
+                    ),
                     private_roots=[p for p in private_sources if p.exists()],
                 )
                 assembly["public_scalability"] = scalability
-            selected_contract = _selected_capability_contract(plan, generated)
             scaffolding = scaffold(
                 te,
                 payload / "corpus",

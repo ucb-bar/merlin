@@ -1,4 +1,4 @@
-"""Required public functional suite using the ordinary Spike grader, never RTL."""
+"""Required public functional suite using the ordinary grader on its one functional simulator, never RTL."""
 
 from __future__ import annotations
 
@@ -55,17 +55,26 @@ def selected(context):
     return root, S.verify(root, target=context.target)
 
 
-def request_policy(sim=None, tiers="", *, inspection=False):
+def policy_of(record) -> dict:
+    """The functional policy a frozen suite was selected with."""
+    return record["source"]["policy"]
+
+
+def _label(policy) -> str:
+    return policy["engine"][:1].upper() + policy["engine"][1:]
+
+
+def request_policy(sim=None, tiers="", *, policy, inspection=False):
     """The server owns this selection: a request can narrow tiers, never widen engines."""
-    if inspection or sim not in (None, "", "spike"):
-        raise ValueError("public scalability accepts only Spike functional requests")
-    requested = [v.strip() for v in str(tiers or "").split(",") if v.strip()] or S.POLICY["tiers"]
-    if len(set(requested)) != len(requested) or not set(requested) <= set(S.POLICY["tiers"]):
+    if inspection or sim not in (None, "", policy["engine"]):
+        raise ValueError(f"public scalability accepts only {_label(policy)} functional requests")
+    requested = [v.strip() for v in str(tiers or "").split(",") if v.strip()] or policy["tiers"]
+    if len(set(requested)) != len(requested) or not set(requested) <= set(policy["tiers"]):
         raise ValueError("public scalability refuses L3/RTL/unknown tiers")
-    return "spike", requested
+    return policy["engine"], requested
 
 
-def complete(score, observed, *, names):
+def complete(score, observed, *, names, policy):
     """A projection can never replace unrun, wrong-engine or partial ordinary evidence."""
     from merlin.targetgen.capsule_common import tier_status
 
@@ -78,19 +87,19 @@ def complete(score, observed, *, names):
     rows = score.get("per_capsule") or []
     if {r.get("capsule") for r in rows} != set(names) or set(observed) != set(names):
         return False
-    if any(score.get("tier_reached", {}).get(t) != len(names) for t in S.POLICY["tiers"]):
+    if any(score.get("tier_reached", {}).get(t) != len(names) for t in policy["tiers"]):
         return False
     for name in names:
         row = observed[name]
         tiers = row.get("tiers") or {}
-        if row.get("status") != "pass" or set(tiers) != set(S.POLICY["tiers"]):
+        if row.get("status") != "pass" or set(tiers) != set(policy["tiers"]):
             return False
-        if any(tier_status(tiers[t]) != "pass" for t in S.POLICY["tiers"]):
+        if any(tier_status(tiers[t]) != "pass" for t in policy["tiers"]):
             return False
-        oracle = tiers["L2"]
+        oracle = tiers[policy["tiers"][-1]]
         if (
             not isinstance(oracle, dict)
-            or oracle.get("engine") != "spike"
+            or oracle.get("engine") != policy["engine"]
             or oracle.get("fidelity") != "functional_model"
             or oracle.get("derived_from_rtl") is not False
         ):
@@ -144,13 +153,13 @@ def _grade(
         cases = output / "subset"
         for name in sorted(names):
             copy_input(root / "cases" / name, cases / name, private=True)
-    adapters, engine = _adapters("spike", context.target, _sim_via(context), **_readback(context))
-    if (
-        engine != "spike"
-        or set(adapters) != {"L2"}
-        or getattr(adapters["L2"], "_merlin_simulator_engine", None) != "spike"
-    ):
-        raise ValueError("selected target has no exact Spike-only functional adapter")
+    policy = policy_of(record)
+    engine, tier = policy["engine"], policy["tiers"][-1]
+    adapters, _ = _adapters(engine, context.target, _sim_via(context), **_readback(context))
+    # A target whose route has no engine choice returns its whole ladder: keep the functional rung only.
+    adapters = {tier: adapters.get(tier)}
+    if getattr(adapters[tier], "_merlin_simulator_engine", None) != engine:
+        raise ValueError(f"selected target has no exact {engine} functional adapter at {tier}")
     from .joint_performance import deadline as performance_deadline
 
     observed = {}
@@ -184,7 +193,7 @@ def _grade(
 
     from merlin.targetgen.tier_policy import floor_exempt
 
-    # The selected policy is exactly Spike L0/L1/L2: no L3 adapter exists for this suite by construction, so
+    # The selected policy ends at its functional simulator: no L3 adapter exists for this suite, so
     # the operator tier floor (MERLIN_CAPSULE_TIER_FLOOR=L3, which raises every scored core capsule) must not
     # add a rung it cannot run. Scoped to these case directories; core capsules keep the floor.
     with (
@@ -212,13 +221,13 @@ def _grade(
         or hash_tree(Path(submission))["sha256"] != candidate
     ):
         raise ValueError("public scalability source/input/reference or candidate changed during execution")
-    passed = names == all_names and complete(score, observed, names=all_names)
+    passed = names == all_names and complete(score, observed, names=all_names, policy=policy)
     result = {
         "schema": "merlin.phase1.public_scalability.v1",
         "required": True,
         "passed": passed,
         "complete": passed,
-        "policy": S.POLICY,
+        "policy": policy,
         "suite_sha256": before,
         "candidate_sha256": candidate,
         "expected_cases": sorted(all_names),
@@ -300,17 +309,17 @@ def verify_issued(path, *, descriptor, candidate):
         or call.get("arguments") != expected
         or receipt["result"] not in call.get("outputs", [])
         or any(result.get(k) != expected[k] for k in ("candidate_sha256", "suite_sha256"))
-        or result.get("policy") != S.POLICY
+        or result.get("policy") != policy_of(record)
         or result.get("passed") is not True
-        or not complete(result["score"], result["observed"], names=record["cases"])
+        or not complete(result["score"], result["observed"], names=record["cases"], policy=policy_of(record))
     ):
-        raise ValueError("required public scalability has no complete original Spike producer")
+        raise ValueError("required public scalability has no complete original producer")
     return {
         "required": True,
         "passed": True,
         "n_cases": len(record["cases"]),
         "suite_sha256": expected["suite_sha256"],
-        "policy": S.POLICY,
+        "policy": policy_of(record),
         "producer": {"path": str(Path(path).absolute()), "sha256": sha256_file(Path(path))},
     }
 
@@ -358,26 +367,29 @@ def attach(verdict, submission, *, context, output, timeout, contract=None, **kw
         }
     if verdict["public_scalability"].get("passed") is not True:
         verdict["all_pass"] = False
-        verdict["not_converged_reason"] = "required public Spike scalability suite is incomplete"
+        engine = _label(policy_of(selection[1]))
+        verdict["not_converged_reason"] = f"required public {engine} scalability suite is incomplete"
 
 
 def cli(args, *, context):
     selection = selected(context)
     if selection is None:
         raise ValueError("no public scalability suite is selected")
+    root, record = selection
+    policy = policy_of(record)
     request_policy(
         args.sim,
         args.tiers,
+        policy=policy,
         inspection=any(
             getattr(args, k, False)
             for k in ("compile_only", "candidate_diagnostics", "caller_layout", "model_layers", "dynamic_census")
         ),
     )
-    if args.tiers and [v.strip() for v in args.tiers.split(",")] != S.POLICY["tiers"]:
-        raise ValueError("public scalability grading requires all selected L0/L1/L2 tiers")
+    if args.tiers and [v.strip() for v in args.tiers.split(",")] != policy["tiers"]:
+        raise ValueError(f"public scalability grading requires all selected {'/'.join(policy['tiers'])} tiers")
     if not args.out:
         raise ValueError("public scalability requires a result output path")
-    root, record = selection
     names = None if args.capsules == "all" else {v.strip() for v in args.capsules.split(",")}
     from .compiler_profile_runtime import selfcheck_execution
 
@@ -440,14 +452,15 @@ def prompt_block(te):
     if selection is None:
         return ""
     root, record = selection
+    policy = policy_of(record)
     return (
-        "\n\n## Required public Spike scalability suite\n"
+        f"\n\n## Required public {_label(policy)} scalability suite\n"
         f"Mathematical sources and exact source-group policy: {root / 'public_sources/suite.json'}.\n"
         f"This separately selected suite has {len(record['cases'])} cases and is required for completion. "
         "Use `python agent_selfcheck.py --suite scalability --capsules NAME1,NAME2 --wait-budget 5` "
         "for affected cases; collect asynchronous requests with `--attach ID`. "
         "Use `--capsules all` when ready for the complete functional denominator. "
-        "Only Spike L0/L1/L2 is permitted here; gSIM and L3 requests are refused. "
+        f"Only {_label(policy)} {'/'.join(policy['tiers'])} is permitted here; gSIM and L3 requests are refused. "
         "A subset, unavailable contract or unrun case cannot complete this suite. "
         "Its passes give no RTL or timing credit. Core RTL requirements remain unchanged; "
         "hidden and full-model validation remain separate. "
