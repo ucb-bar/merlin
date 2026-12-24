@@ -12,10 +12,10 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import Command, CsrFile, encode_command
-from merlin.contracts.isa.functions import FUNCTIONS
+from merlin.contracts.isa.computations import COMPUTATIONS
 from merlin.contracts.isa.operations import (TooLarge, Use, check, commands, dependencies, largest, lower, operations,
                                              refusal, select, steps, unbound, unplaced_instructions)
-from merlin.contracts.numerics.functions import REFERENCES
+from merlin.contracts.numerics.computations import REFERENCES
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 MX = load_design(DESIGNS / "mx_gemmini/spec")
@@ -135,7 +135,7 @@ def test_a_gemmini_loop_fits_exactly_when_its_c_library_says_so():
 
 
 def test_every_function_has_a_meaning_unless_the_formats_decide_it():
-    assert set(FUNCTIONS) - set(REFERENCES) == {"quantize", "dequantize"} and set(REFERENCES) <= set(FUNCTIONS)
+    assert set(COMPUTATIONS) - set(REFERENCES) == {"quantize", "dequantize"} and set(REFERENCES) <= set(COMPUTATIONS)
 
 
 def test_a_format_switch_writes_only_what_changes():

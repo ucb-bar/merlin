@@ -78,7 +78,7 @@ def register(subparsers):
     eqsat.add_argument("--lean-project", type=Path, help="checkout of opencompl/lean-mlir for kernel replay")
     eqsat.add_argument("--lake", default="lake", help="Lake executable for the project's pinned Lean toolchain")
     eqsat.set_defaults(func=_checked(_eqsat))
-    aten = subparsers.add_parser("aten", help="find the ATen operators that compute each function of the vocabulary")
+    aten = subparsers.add_parser("aten", help="find the ATen operators that equal or contain each computation")
     aten.add_argument("--out", required=True, type=Path)
     aten.add_argument("--processes", type=int, default=4)
     aten.set_defaults(func=_checked(_aten))
@@ -304,11 +304,14 @@ def _aten(args):
         import torch
     except ModuleNotFoundError as error:
         raise ValueError("run this command in an environment with PyTorch and Merlin installed") from error
-    from merlin.testgen.support.aten import aten_table
+    from merlin.testgen.support.parts import computation_table
 
-    table, crashed = aten_table(processes=args.processes)
-    write_pretty_json(args.out, {"torch": torch.__version__, "functions": table, "crashed": crashed}, mkdir=True)
-    print(f"{args.out}: {sum(map(bool, table.values()))} of {len(table)} functions have an ATen operator")
+    table = computation_table(processes=args.processes)
+    write_pretty_json(args.out, {"torch": torch.__version__, **table}, mkdir=True)
+    rows, operators = table["computations"].values(), table["operators"].values()
+    print(f"{args.out}: {sum(bool(row['whole']) for row in rows)} of {len(rows)} computations equal an ATen operator, "
+          f"{sum(bool(row['whole'] or row['part_of']) for row in rows)} equal one or are a part of one")
+    print(f"{sum(bool(row['whole'] or row['lowerings']) for row in operators)} of {len(operators)} operators are linked")
 
 
 def _support(args):

@@ -1,4 +1,4 @@
-"""The ATen operators of a function are found by what they compute."""
+"""The ATen operators of a computation are found by what they compute, and the parts of an operator by lowering it."""
 
 import pytest
 
@@ -16,8 +16,8 @@ def table():
     return aten_table({f"aten.{name}" for name in names}, processes=2)
 
 
-def links(table, function, **condition):
-    return {entry["op"].removeprefix("aten."): entry["arguments"] for entry in table[0][function]
+def links(table, computation, **condition):
+    return {entry["op"].removeprefix("aten."): entry["arguments"] for entry in table[0][computation]
             if all(entry.get(key) == value for key, value in condition.items())}
 
 
@@ -54,3 +54,15 @@ def test_number_types_that_pytorch_refuses_are_listed(table):
 
 def test_an_operator_that_crashes_does_not_stop_the_search(table):
     assert table[1] == ["aten.slow_conv3d.default"]
+
+
+def test_an_operator_is_taken_apart_into_computations(table):
+    pytest.importorskip("m2m")
+    pytest.importorskip("expecttest")       # PyTorch's sample inputs
+    from merlin.testgen.support.parts import operator_table
+
+    rows = operator_table(table[0], table[2], {"aten.softmax.int", "aten.mm.default"}, processes=2)
+    names = {op: [{step["computation"] for step in found} for found in row["lowerings"]] for op, row in rows.items()}
+    assert rows["aten.mm.default"]["whole"] == ["matmul"] and all(found == {"matmul"} for found in names["aten.mm.default"])
+    assert rows["aten.softmax.int"]["whole"] == []      # the names in ``table`` do not include it
+    assert {"reduce_max", "exp", "reduce_sum", "div"} <= names["aten.softmax.int"][0]

@@ -1,18 +1,18 @@
-"""Find the PyTorch operators that compute each function of :mod:`merlin.contracts.isa.functions`.
+"""Find the PyTorch operators that do exactly one computation of :mod:`merlin.contracts.isa.computations`.
 
-Nobody writes down which operator belongs to which function. ``aten_table`` calls every functional ATen operator on the
-inputs of every function, in every way its signature allows, and compares the results with the meaning of the function in
-NumPy (:mod:`merlin.contracts.numerics.functions`)::
+Nobody writes down which operator belongs to which computation. ``aten_table`` calls every functional ATen operator on
+the inputs of every computation, in every way its signature allows, and compares the results with the meaning of the
+computation in NumPy (:mod:`merlin.contracts.numerics.computations`)::
 
     {"matmul": [{"op": "aten.mm.default", "core": True, "arguments": {"self": {"operand": 0}, "mat2": {"operand": 1}},
                  "elements": "fi", "special": True}, ...], ...}
 
 An argument is one of
 
-* ``{"operand": 0}``, an operand of the function. ``"scalar": True`` marks one that is passed as a number, and
-  ``"axes": "ncHW"`` the order of the axes that the operator wants, if it is not the one of the function. ``1`` is an
+* ``{"operand": 0}``, an operand of the computation. ``"scalar": True`` marks one that is passed as a number, and
+  ``"axes": "ncHW"`` the order of the axes that the operator wants, if it is not the one of the computation. ``1`` is an
   axis of size one. ``{"operands": [0, 1]}`` is a list of them.
-* ``{"attribute": "axes"}``, a parameter of the function. With ``"single": True`` it is a list with one entry, and the
+* ``{"attribute": "axes"}``, a parameter of the computation. With ``"single": True`` it is a list with one entry, and the
   operator takes that entry.
 * ``{"size": "c"}``, the size of an axis, or a list of sizes for several letters.
 * ``{"literal": 0.5}``, a fixed value.
@@ -20,7 +20,7 @@ An argument is one of
 An argument that is not listed keeps its default. ``when`` names the operands that must hold a constant: relu is max when
 one operand is 0. ``without`` names the parameters and ``operands`` the number of operands that the operator covers, if it
 is not all of them. ``result`` is the position of the result, if the operator gives several, and ``result_axes`` its
-order of axes. ``elements`` says for which numbers the results agree, as in the list of functions. ``special`` is False
+order of axes. ``elements`` says for which numbers the results agree, as in the list of computations. ``special`` is False
 if they differ for infinities or NaN. ``refuses`` lists the number types that the operator does not take.
 """
 
@@ -39,20 +39,20 @@ import warnings
 import numpy as np
 import torch
 
-from merlin.contracts.isa.functions import (CONTRACTION, CONVERSION, CONVOLUTION, ELEMENTWISE, FUNCTIONS, MOVEMENT,
-                                            POOLING, REDUCTION)
-from merlin.contracts.numerics.functions import REFERENCES
+from merlin.contracts.isa.computations import (COMPUTATIONS, CONTRACTION, CONVERSION, CONVOLUTION, ELEMENTWISE, MOVEMENT,
+                                               POOLING, REDUCTION)
+from merlin.contracts.numerics.computations import REFERENCES
 
 SEED, TRIALS = 0, 6
 WINDOW = "window"        # convolutions and pooling, whose axes PyTorch orders in its own way
 LITERALS = {"int": (0, 1, 2, -1), "float": (0.0, 1.0, 2.0), "number": (0, 1, 2, -1, 0.5, -0.5), "bool": (False, True),
-            "str": ("none", "tanh", "trunc", "floor"), "List[int]": ([], [0])}
+            "str": ("none", "tanh", "trunc", "floor", "prod", "amax", "amin"), "List[int]": ([], [0])}
 CONSTANTS = (0, 1, 2, -1)
 TYPES = {"f": ("float32", "float16", "bfloat16"), "i": ("int8", "uint8", "int32"), "b": ()}
 STORED = ("float8_e4m3fn", "float8_e5m2")      # PyTorch can move these, but not compute with them
 ERRORS = (RuntimeError, ValueError, TypeError, IndexError, NotImplementedError, AssertionError)
 NUMPY = {"f": np.float64, "i": np.int32, "b": np.bool_}
-# Values that tell functions apart: ties for rounding, both sides of every bend, and numbers that also occur as a scalar.
+# Values that tell computations apart: ties for rounding, both sides of every bend, and numbers that also occur as a scalar.
 GRID = np.array([0.5, 1.5, 2.5, -0.5, -1.5, 0.0, 1.0, -1.0, 2.0, 7.5, -7.5])
 SPECIAL = np.array([np.inf, -np.inf, np.nan, 0.0, 1.0, -1.0])
 
@@ -74,8 +74,9 @@ def operators():
     for schema in torch._C._jit_get_all_schemas():
         space, _, name = schema.name.partition("::")
         overload = schema.overload_name or "default"
-        if space != "aten" or schema.is_mutable or any(a.alias_info and a.alias_info.is_write for a in schema.arguments):
-            continue
+        if space != "aten" or schema.is_mutable or any(
+                a.alias_info and a.alias_info.is_write or "Dimname" in str(a.type) for a in schema.arguments):
+            continue        # it writes to an argument, or needs PyTorch's unfinished names for axes
         try:
             call = getattr(getattr(torch.ops.aten, name), overload)
         except AttributeError:
@@ -108,7 +109,7 @@ def operators():
 
 @dataclass(frozen=True)
 class Form:
-    """One way to use a function: how many operands it gets, which are numbers, and which parameters it goes without."""
+    """One way to use a computation: how many operands it gets, which are numbers, and which parameters it goes without."""
     operands: tuple
     scalars: tuple
     attributes: tuple       # (name, values to try)
@@ -118,7 +119,7 @@ class Form:
 
 @dataclass(frozen=True)
 class Meaning:
-    function: str
+    computation: str
     when: tuple = ()        # (operand, the constant it holds)
     without: tuple = ()
 
@@ -126,25 +127,27 @@ class Meaning:
 def forms():
     """Each form with everything that has this form. Those share their inputs, so one call is compared with all."""
     found = defaultdict(list)
-    for function in FUNCTIONS.values():
-        if function.name not in REFERENCES:
+    for computation in COMPUTATIONS.values():
+        if computation.name not in REFERENCES:
             continue
-        group = WINDOW if function.group in (CONVOLUTION, POOLING) else function.group
+        group = WINDOW if computation.group in (CONVOLUTION, POOLING) else computation.group
         group = group if group in (ELEMENTWISE, CONTRACTION, WINDOW, MOVEMENT, REDUCTION) else ""
-        droppable = [name for name, values in function.attributes.items() if not callable(values) and values[0] is None]
-        for count in range(len(function.operands) - function.optional, len(function.operands) + 1):
-            operands = function.operands[:count]
+        droppable = [name for name, values in computation.attributes.items() if not callable(values) and values[0] is None]
+        for count in range(len(computation.operands) - computation.optional, len(computation.operands) + 1):
+            operands = computation.operands[:count]
             plain = [i for i, axes in enumerate(operands) if not axes]
             scalars = [s for size in range(len(plain)) for s in combinations(plain, size)] if group == ELEMENTWISE else [()]
             scalars = [(0,)] if operands == (":number",) else scalars
-            for numbers, without in product(scalars, (w for n in range(len(droppable) + 1) for w in combinations(droppable, n))):
-                attributes = tuple((name, values if callable(values) else tuple(map(_frozen, (v for v in values if v is not None))))
-                                   for name, values in function.attributes.items() if name not in without)
-                form = Form(operands, numbers, attributes, group, function.elements)
-                found[form].append(Meaning(function.name, without=without))
-        if group == ELEMENTWISE and function.operands == ("", "") and "f" in function.elements:
+            subsets = (some for n in range(len(droppable) + 1) for some in combinations(droppable, n))
+            for numbers, without in product(scalars, subsets):
+                attributes = tuple((name, values if callable(values) else
+                                    tuple(map(_frozen, (v for v in values if v is not None))))
+                                   for name, values in computation.attributes.items() if name not in without)
+                form = Form(operands, numbers, attributes, group, computation.elements)
+                found[form].append(Meaning(computation.name, without=without))
+        if group == ELEMENTWISE and computation.operands == ("", "") and "f" in computation.elements:
             for place, constant in product((0, 1), CONSTANTS):
-                found[Form(("",), (), (), group, function.elements)].append(Meaning(function.name, ((place, constant),)))
+                found[Form(("",), (), (), group, computation.elements)].append(Meaning(computation.name, ((place, constant),)))
     return found
 
 
@@ -210,7 +213,7 @@ class Case:
         operands = list(self.operands)
         for place, constant in meaning.when:
             operands.insert(place, np.full_like(operands[0], constant))
-        return np.asarray(REFERENCES[meaning.function](*operands, **self.attributes))
+        return np.asarray(REFERENCES[meaning.computation](*operands, **self.attributes))
 
     @cache
     def tensor(self, place, axes):
@@ -336,6 +339,12 @@ def _values(arguments, case):
     return values
 
 
+def _array(value):
+    """Tensors as arrays, which can go to another process."""
+    return value.numpy() if isinstance(value, torch.Tensor) else [
+        _array(part) for part in value] if isinstance(value, list) else value
+
+
 def _run(operator, arguments, case):
     try:
         result = operator.call(**_values(arguments, case))
@@ -378,8 +387,8 @@ def _agrees(operator, form, meaning, arguments, place, axes, trials, element, sp
         case = _case(form, trial, element, special, tuple(sorted(single)))
         results = _run(operator, arguments, case)
         expected = case.expected(meaning)
-        expected = _reordered(expected, FUNCTIONS[meaning.function].result, axes) if axes else expected
-        if place >= len(results) or not _same(results[place], expected, FUNCTIONS[meaning.function].group == CONVERSION):
+        expected = _reordered(expected, COMPUTATIONS[meaning.computation].result, axes) if axes else expected
+        if place >= len(results) or not _same(results[place], expected, COMPUTATIONS[meaning.computation].group == CONVERSION):
             return False
     return True
 
@@ -397,14 +406,14 @@ def _wanted(form, meanings):
     """What the first trial should give: (meaning, order of the result axes, values)."""
     case = _case(form, 0, form.elements[0])
     for meaning in meanings:
-        function, value = FUNCTIONS[meaning.function], case.expected(meaning)
+        computation, value = COMPUTATIONS[meaning.computation], case.expected(meaning)
         if meaning.when and (_unchanged(case, meaning) or _constant(value)) or meaning.without and all(
                 _unchanged(_case(form, trial, form.elements[0]), meaning) for trial in range(3)):
             continue        # x + 0, x * 0 and a slice without bounds are nothing to look for
-        orders = _orders(form, function.result) if function.result and form.group == WINDOW or any(
-            letter.isupper() for letter in function.result) else [None]
+        orders = _orders(form, computation.result) if computation.result and form.group == WINDOW or any(
+            letter.isupper() for letter in computation.result) else [None]
         for axes in orders:
-            yield meaning, axes, _reordered(value, function.result, axes) if axes else value
+            yield meaning, axes, _reordered(value, computation.result, axes) if axes else value
 
 
 def _unchanged(case, meaning):
@@ -416,18 +425,18 @@ def _constant(value):
 
 
 def search(operator, wanted):
-    """The entries of one operator, as (function, entry)."""
+    """The entries of one operator, as (computation, entry)."""
     found = list(_search(operator, wanted))
     certain = {_call(entry) for _, entry in found if entry["special"]}
-    general = {function for function, entry in found if "when" not in entry}
-    for function, entry in found:
-        if "when" in entry and (function in general or _fixed(entry)):
+    general = {computation for computation, entry in found if "when" not in entry}
+    for computation, entry in found:
+        if "when" in entry and (computation in general or _fixed(entry)):
             continue        # the general form covers it
         if torch.Tag.nondeterministic_seeded in operator.call.tags and _fixed(entry):
             continue        # random numbers without any spread
         if not entry["special"] and _call(entry) in certain:
-            continue        # it is another function, which differs only for infinities and NaN
-        yield function, entry
+            continue        # it is another computation, which differs only for infinities and NaN
+        yield computation, entry
 
 
 def _fixed(entry):
@@ -451,19 +460,19 @@ def _search(operator, wanted):
             for (meaning, axes, value), (place, actual) in product(meanings, enumerate(results)):
                 if actual is None or meaning not in missing:
                     continue
-                if not single and not _same(actual, value, FUNCTIONS[meaning.function].group == CONVERSION):
+                if not single and not _same(actual, value, COMPUTATIONS[meaning.computation].group == CONVERSION):
                     continue
                 if not _agrees(operator, form, meaning, arguments, place, axes, range(0 if single else 1, TRIALS), first):
                     continue
                 missing.remove(meaning)
                 entry = _entry(operator, form, meaning, arguments, place, axes)
                 if entry["special"] or not _constant(_case(form, 1, first, False, single).expected(meaning)):
-                    yield meaning.function, entry
+                    yield meaning.computation, entry
 
 
 def _entry(operator, form, meaning, arguments, place, axes):
-    function, constant = FUNCTIONS[meaning.function], dict(meaning.when)
-    places = [i for i in range(len(function.operands)) if i not in constant]
+    computation, constant = COMPUTATIONS[meaning.computation], dict(meaning.when)
+    places = [i for i in range(len(computation.operands)) if i not in constant]
     roles = {name: {**role, "operand": places[role["operand"]]} if "operand" in role else role
              for name, role in arguments.items()}
     also = [e for e in form.elements[1:] if _agrees(operator, form, meaning, arguments, place, axes, range(3), e)]
@@ -472,13 +481,15 @@ def _entry(operator, form, meaning, arguments, place, axes):
              "arguments": {a.name: roles[a.name] for a in operator.call._schema.arguments if a.name in roles},
              "elements": form.elements[0] + "".join(also), "special": bool(special)}
     single = tuple(sorted(role["attribute"] for role in arguments.values() if role.get("single")))
+    entry["call"] = {name: _array(value) for name, value in _values(
+        arguments, _case(form, 0, form.elements[0], False, single)).items()}
     if refused := [name for element in entry["elements"] for name in _refused(operator, form, arguments, element, single)]:
         entry["refuses"] = refused
     if constant:
         entry["when"] = constant
     if meaning.without:
         entry["without"] = list(meaning.without)
-    if len(form.operands) + len(meaning.when) < len(function.operands):
+    if len(form.operands) + len(meaning.when) < len(computation.operands):
         entry["operands"] = len(form.operands)
     if place:
         entry["result"] = place
@@ -488,24 +499,19 @@ def _entry(operator, form, meaning, arguments, place, axes):
 
 
 
-def _serve(pipe, wanted, by_name):
-    warnings.simplefilter("ignore")
-    torch.set_num_threads(1)
-    while name := pipe.recv():
-        pipe.send(list(search(by_name[name], wanted)))
+def in_children(names, work, processes=4, patience=60):
+    """``work(name)`` for each name, in child processes that may crash or hang. A name whose child was lost has None."""
+    context, waiting, found, lost, busy = get_context("fork"), list(names)[::-1], {}, set(), {}
 
-
-def aten_table(names=None, processes=4, patience=60):
-    """The table, and the operators that could not be tried because PyTorch crashed or did not return.
-
-    Each operator runs in a child process, since some of them crash on unusual arguments."""
-    by_name = {operator.name: operator for operator in operators() if names is None or operator.name in names}
-    wanted = {form: list(_wanted(form, meanings)) for form, meanings in forms().items()}
-    context, waiting, found, lost, busy = get_context("fork"), list(by_name)[::-1], {}, set(), {}
+    def serve(pipe):
+        warnings.simplefilter("ignore")
+        torch.set_num_threads(1)
+        while name := pipe.recv():
+            pipe.send(work(name))
 
     def start():
         ours, theirs = context.Pipe()
-        child = context.Process(target=_serve, args=(theirs, wanted, by_name), daemon=True)
+        child = context.Process(target=serve, args=(theirs,), daemon=True)
         child.start()
         theirs.close()
         return child, ours
@@ -529,19 +535,29 @@ def aten_table(names=None, processes=4, patience=60):
             if found[name] is None:
                 child.kill()
                 child, pipe = start()
-                if name not in lost:       # the damage may be from an earlier operator, so it gets a second try
+                if name not in lost:       # the damage may be from an earlier name, so it gets a second try
                     lost.add(name)
                     waiting.append(name)
             give(child, pipe)
-    table = {name: [] for name in FUNCTIONS}
+    return found
+
+
+def aten_table(names=None, processes=4):
+    """The table, the operators that could not be tried because PyTorch crashed or did not return, and for each operator
+    in the table the arguments of one call."""
+    by_name = {operator.name: operator for operator in operators() if names is None or operator.name in names}
+    wanted = {form: list(_wanted(form, meanings)) for form, meanings in forms().items()}
+    found = in_children(by_name, lambda name: list(search(by_name[name], wanted)), processes)
+    table, calls = {name: [] for name in COMPUTATIONS}, {}
     for name in by_name:
-        for function, entry in found[name] or ():
-            table[function].append(entry)
+        for computation, entry in found[name] or ():
+            calls.setdefault(name, entry.pop("call"))
+            table[computation].append(entry)
     for name, entries in table.items():
         entries.sort(key=lambda entry: _plain(entry, by_name[entry["op"]].call._schema))
         if name == "copy":      # x * 1 is a copy, but nobody writes it
             table[name] = [entry for entry in entries if not _fixed(entry)]
-    return table, sorted(name for name in lost if found[name] is None)
+    return table, sorted(name for name in by_name if found[name] is None), calls
 
 
 def _plain(entry, schema):

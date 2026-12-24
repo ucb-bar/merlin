@@ -12,7 +12,7 @@ program, and select a format row of the ISA. That row says which CSR values the 
 
 from fnmatch import fnmatchcase
 
-from .isa.functions import CONTRACTIONS
+from .isa.computations import CONTRACTIONS
 from .isa.operations import format_rows, operations, steps
 
 

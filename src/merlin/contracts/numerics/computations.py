@@ -1,4 +1,4 @@
-"""The meaning in NumPy of each function in :mod:`merlin.contracts.isa.functions`.
+"""The meaning in NumPy of each computation in :mod:`merlin.contracts.isa.computations`.
 
 ``REFERENCES[name]`` takes the operands, then the attributes by name. ``quantize`` and ``dequantize`` have no entry: their
 values depend on the data formats, which a design describes in ``nums.py``.
@@ -7,7 +7,8 @@ values depend on the data formats, which a design describes in ``nums.py``.
 from __future__ import annotations
 
 from functools import partial, wraps
-from math import erf, erfc
+from math import copysign, erf, erfc, floor, inf, lgamma, nan, sqrt
+from statistics import NormalDist
 from string import ascii_lowercase
 
 import numpy as np
@@ -28,18 +29,45 @@ def divide(a, b):
     return np.trunc(a / b).astype(np.result_type(a, b)) if np.result_type(a, b).kind in "iu" else a / b
 
 
-_erf, _erfc = (np.vectorize(function, otypes=[float]) for function in (erf, erfc))
+def _bits(x):
+    """The same bits as an unsigned integer."""
+    x = np.asarray(x)
+    return x.view(f"u{x.itemsize}")
+
+
+def shift_right_logical(a, b):
+    a, b = np.broadcast_arrays(a, np.asarray(b, np.asarray(a).dtype))
+    return (_bits(a) >> _bits(b)).view(a.dtype)
+
+
+def _length(x):
+    """The position of the highest bit that is set, counted from 1."""
+    return np.frexp(_bits(x).astype(np.float64))[1]
+
+
+def _erfinv(x):
+    if abs(x) >= 1 or x != x:
+        return copysign(inf, x) if abs(x) == 1 else nan
+    return NormalDist().inv_cdf((1 + x) / 2) / sqrt(2)
+
+
+def _lgamma(x):
+    return inf if abs(x) == inf or x <= 0 and x == floor(x) else lgamma(x)
+
+
+ERF, ERFC, ERFINV, LGAMMA = (np.vectorize(function, otypes=[float]) for function in (erf, erfc, _erfinv, _lgamma))
 
 ELEMENTWISE = dict(
     negf=np.negative, abs=np.abs, sign=np.sign, square=np.square, relu=lambda x: np.maximum(x, 0),
-    relu6=lambda x: np.clip(x, 0, 6), reciprocal=lambda x: 1 / x, sqrt=np.sqrt, rsqrt=lambda x: 1 / np.sqrt(x),
+    relu6=lambda x: np.clip(x, 0, 6), reciprocal=lambda x: 1 / x, sqrt=np.sqrt, rsqrt=lambda x: 1 / np.sqrt(x), cbrt=np.cbrt,
     exp=np.exp, exp2=np.exp2, expm1=np.expm1, log=np.log, log2=np.log2, log10=np.log10, log1p=np.log1p, sin=np.sin,
     cos=np.cos, tan=np.tan, asin=np.arcsin, acos=np.arccos, atan=np.arctan, sinh=np.sinh, cosh=np.cosh, tanh=np.tanh,
-    asinh=np.arcsinh, acosh=np.arccosh, atanh=np.arctanh, erf=_erf, erfc=_erfc, floor=np.floor, ceil=np.ceil,
+    asinh=np.arcsinh, acosh=np.arccosh, atanh=np.arctanh, erf=ERF, erfc=ERFC, erfinv=ERFINV, lgamma=LGAMMA,
+    floor=np.floor, ceil=np.ceil,
     trunc=np.trunc, round=lambda x: np.trunc(x + np.copysign(0.5, x)), roundeven=np.rint, isnan=np.isnan,
     isinf=np.isinf, isfinite=np.isfinite, sigmoid=sigmoid, log_sigmoid=lambda x: -softplus(-x), softplus=softplus,
     softsign=lambda x: x / (1 + np.abs(x)), silu=lambda x: x * sigmoid(x), mish=lambda x: x * np.tanh(softplus(x)),
-    gelu=lambda x: x * (1 + _erf(x / np.sqrt(2))) / 2,
+    gelu=lambda x: x * (1 + ERF(x / np.sqrt(2))) / 2,
     gelu_tanh=lambda x: x * (1 + np.tanh(np.sqrt(2 / np.pi) * (x + 0.044715 * x ** 3))) / 2,
     hard_sigmoid=lambda x: np.clip(x / 6 + 0.5, 0, 1), hard_swish=lambda x: x * np.clip(x / 6 + 0.5, 0, 1),
     selu=lambda x: 1.0507009873554805 * np.where(x > 0, x, 1.6732632423543772 * np.expm1(x)),
@@ -50,7 +78,10 @@ ELEMENTWISE = dict(
     less=np.less, less_equal=np.less_equal, greater=np.greater, greater_equal=np.greater_equal, powf=np.power,
     maxnum=np.fmax, minnum=np.fmin, floordiv=np.floor_divide, atan2=np.arctan2, copysign=np.copysign, hypot=np.hypot,
     logaddexp=np.logaddexp, prelu=lambda x, slope: np.where(x > 0, x, slope * x), shli=np.left_shift,
-    shrsi=np.right_shift, andi=np.bitwise_and, ori=np.bitwise_or, xori=np.bitwise_xor, bitwise_not=np.bitwise_not,
+    shrsi=np.right_shift, shrui=shift_right_logical, ceildiv=lambda a, b: -(-a // b),
+    ctpop=lambda x: np.bitwise_count(_bits(x)).astype(x.dtype), ctlz=lambda x: (8 * x.itemsize - _length(x)).astype(x.dtype),
+    cttz=lambda x: np.where(x, _length(x & -x) - 1, 8 * x.itemsize).astype(x.dtype),
+    andi=np.bitwise_and, ori=np.bitwise_or, xori=np.bitwise_xor, bitwise_not=np.bitwise_not,
     logical_and=np.logical_and, logical_or=np.logical_or, logical_xor=np.logical_xor, logical_not=np.logical_not,
     fma=lambda a, b, c: a * b + c, clamp=lambda x, low, high: np.minimum(np.maximum(x, low), high),
     lerp=lambda a, b, t: a + t * (b - a), select=np.where)
@@ -69,7 +100,7 @@ REDUCTIONS = {f"reduce_{name}": partial(_reduction, function) for name, function
     l1=lambda x, axis: np.sum(np.abs(x), axis=axis), l2=lambda x, axis: np.sqrt(np.sum(x * x, axis=axis)),
     logsumexp=lambda x, axis: np.log(np.sum(np.exp(x), axis=axis)), **{"and": np.all, "or": np.any}).items()}
 REDUCTIONS |= dict(argmax=np.argmax, argmin=np.argmin, cumulative_sum=np.cumsum, cumulative_prod=np.cumprod,
-                   cumulative_max=np.maximum.accumulate)
+                   cumulative_max=np.maximum.accumulate, cumulative_min=np.minimum.accumulate)
 
 # endregion
 
@@ -184,10 +215,28 @@ def _pad(mode, x, amounts, **value):
     return np.pad(x, [(0, 0)] * (x.ndim - 1) + [amounts], mode, **{f"{mode}_values": v for v in value.values()})
 
 
-def _scatter_add(x, index, update, axis):
+def _scatter(x, index, update, axis):
+    y = x.copy()
+    np.put_along_axis(y, index, update, axis)
+    return y
+
+
+def _scatter_into(combine, x, index, update, axis):
     y, at = x.copy(), list(np.indices(index.shape))
     at[axis] = index
-    np.add.at(y, tuple(at), update)
+    combine.at(y, tuple(at), update)
+    return y
+
+
+def _put(x, where, update):
+    y = x.copy()
+    y[where] = update.flat[:np.count_nonzero(where)] if where.dtype == bool else update
+    return y
+
+
+def _index_add(x, index, update):
+    y = x.copy()
+    np.add.at(y, index, update)
     return y
 
 
@@ -209,11 +258,15 @@ MOVEMENT = dict(
     insert_slice=_insert_slice, extract=lambda x, axis, index: np.take(x, index, axis), diagonal=np.diagonal,
     pad=partial(_pad, "constant"), pad_reflect=partial(_pad, "reflect"), pad_edge=partial(_pad, "edge"),
     reverse=np.flip, roll=np.roll, tile=np.tile, repeat=np.repeat, take=np.take,
-    embedding=lambda table, index: np.take(table, index, 0), gather=np.take_along_axis, scatter_add=_scatter_add,
+    embedding=lambda table, index: np.take(table, index, 0), gather=np.take_along_axis, scatter=_scatter,
+    scatter_add=partial(_scatter_into, np.add), scatter_prod=partial(_scatter_into, np.multiply),
+    scatter_max=partial(_scatter_into, np.maximum), scatter_min=partial(_scatter_into, np.minimum), index_copy=_put,
+    index_add=_index_add, masked_select=lambda x, mask: x[mask], masked_scatter=_put,
     tril=np.tril, triu=np.triu, sort=np.sort, argsort=np.argsort,
     top_k=lambda x, k, axis: np.take(-np.sort(-x, axis), np.arange(k), axis),
     iota=lambda start, stop, step: np.arange(start, stop, step), resize_nearest_2d=partial(_resize, linear=False),
-    resize_bilinear_2d=partial(_resize, linear=True), cast=lambda x, dtype: x.astype(dtype))
+    resize_bilinear_2d=partial(_resize, linear=True), cast=lambda x, dtype: x.astype(dtype),
+    bitcast=lambda x, dtype: x.view(dtype))
 
 # endregion
 

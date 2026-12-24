@@ -4,7 +4,7 @@ An ISA view lists its operations in ``operations``. One operation is the use of 
 only make sense together, such as the commands that carry a loop's arguments and the one that launches it::
 
     "loop_matmul": {
-        "kind": "matmul",                         what it computes, from functions.py
+        "kind": "matmul",                         what it computes, from computations.py
         "unit": "mesh",                           the function unit that does it
         "instructions": ["LOOP_WS_CONFIG_BOUNDS", ..., "LOOP_WS"],
         "operands": {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]}, "results": ["c"],
@@ -56,7 +56,7 @@ import re
 from ..numerics.data_format import BYTES
 from .csr import Command, CsrFile, forms
 from .effect_expression import EffectError, Expr
-from .functions import FUNCTIONS
+from .computations import COMPUTATIONS
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
 _OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "axes", "storage", "sizes", "arguments", "registers",
@@ -212,7 +212,7 @@ def validate_operations(design):
 
         if not isinstance(name, str) or not name.isidentifier() or not _REQUIRED <= set(operation) <= _REQUIRED | _OPTIONAL:
             refuse("invalid name or fields")
-        if ("kind" in operation) == ("steps" in operation) or set(steps(operation)) - set(FUNCTIONS):
+        if ("kind" in operation) == ("steps" in operation) or set(steps(operation)) - set(COMPUTATIONS):
             refuse("it needs one known kind, or steps that are known kinds")
         operands = operation["operands"]
         if not operands or set(operands) & _ROW or not operation["results"] or not set(operation["results"]) <= set(operands):
