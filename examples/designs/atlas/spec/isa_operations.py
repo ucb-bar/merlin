@@ -4,8 +4,8 @@
 
 # Scale registers, weight slots, accumulators and MREGs are register files that instructions name as operands. The
 # upper host address is the only state an instruction reads without naming it.
-CSRS = {"dma": {"meaning": "Upper bits of every host address a transfer uses.", "fields": {"host_base": 32}}}
-SET_HOST_BASE = ({"csr": "dma", "fields": {"host_base": "host_base_register"}},)
+CSRS = {"dma_settings": {"meaning": "Upper bits of every host address a transfer uses.", "fields": {"host_base": 32}}}
+SET_HOST_BASE = ({"csr": "dma_settings", "fields": {"host_base": "host_base_register"}},)
 
 # endregion
 
@@ -124,7 +124,7 @@ def moves(bank_lines):
 
     def transfer(local):
         """A transfer takes whole lines, at most DMA_MAX_BYTES of them."""
-        return {"sizes": {}, "csr_reads": ["dma"], "limits": {
+        return {"sizes": {}, "csr_reads": ["dma_settings"], "limits": {
             "DMA_MAX_BYTES": [f"{SIZE} * (byte / {SIZE})"], "VMEM_BYTES": [f"4 * {local} + byte"]},
             "registers": {"x_register": "x", "y_register": "y", "size_register": "byte"}}
 

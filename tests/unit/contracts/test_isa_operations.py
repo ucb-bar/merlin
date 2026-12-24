@@ -37,9 +37,9 @@ def names(program):
 def test_a_command_writes_the_registers_it_declares():
     file = CsrFile(MX.isa)
     load = file.writes(Command("CONFIG", {"stream": 1, "byte_stride": 96}, "load"))
-    assert load["load[1].byte_stride"] == 96 and all(name.startswith("load[1].") for name in load)
+    assert load["load_settings[1].byte_stride"] == 96 and all(name.startswith("load_settings[1].") for name in load)
     strides = file.writes(Command("CONFIG", {"strides_only": 1, "c_stride": 2, "a_format": 2}, "execute"))
-    assert strides == {"execute.a_stride": 1, "execute.c_stride": 2}
+    assert strides == {"mesh_settings.a_stride": 1, "mesh_settings.c_stride": 2}
     assert file.writes(Command("MX_LOAD_LUT", {"bank": 2})) == {"codebooks[2].enabled": 1}
     assert file.writes(Command("MX_LUT_DISABLE")) == NO_CODEBOOKS
     # Which stream a run-time value selects is unknown, so every copy is.
@@ -49,14 +49,14 @@ def test_a_command_writes_the_registers_it_declares():
 
 def test_a_register_operand_leaves_its_contents_unknown():
     atlas = load_design(DESIGNS / "atlas/spec").isa
-    assert CsrFile(atlas).writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma.host_base": None}
+    assert CsrFile(atlas).writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma_settings.host_base": None}
 
 
 def test_arguments_become_the_fields_and_registers_of_an_operation():
     program, live = lower(MX, [loop("mxfp4", m=64, k=96, **{"c.pitch": 128})], NO_CODEBOOKS)
     bounds = next(command for command in program if command.instruction == "LOOP_WS_CONFIG_BOUNDS")
     assert bounds.fields == {"i": 2, "j": 1, "k": 6, "pad_i": 0, "pad_j": 0, "pad_k": 0}  # FP4 packs two per byte
-    assert live["store.byte_stride"] == 256
+    assert live["store_settings.byte_stride"] == 256
     partial = next(command for command in commands(MX, loop("mxfp8", m=20)) if "pad_i" in command.fields)
     assert (partial.fields["i"], partial.fields["pad_i"]) == (2, 12)
     # A tile names its operand rows, and marks the operand it does not use.
@@ -167,8 +167,8 @@ def test_an_operation_depends_on_the_last_writer_of_each_register():
 def test_a_use_is_refused_when_the_hardware_or_the_state_lacks_it():
     with pytest.raises(ValueError, match="does not compute mxfp8 x mxfp4"):
         select(MX.isa, loop("mxfp8", "mxfp4"))
-    for change, message in (({"arguments": {}}, "needs a, b, c"), ({"csrs": {"execute.a_format": 2}}, "already decide"),
-                            ({"csrs": {"load[2].shrunk": 0}}, "does not read")):
+    for change, message in (({"arguments": {}}, "needs a, b, c"), ({"csrs": {"formats.a_format": 2}}, "already decide"),
+                            ({"csrs": {"load_settings[2].shrunk": 0}}, "does not read")):
         with pytest.raises(ValueError, match=message):
             lower(MX, [replace(loop("mxfp8"), **change)])
 
@@ -253,12 +253,12 @@ LOOP = ("operations", "loop_matmul")
     (_edit((*LOOP, "axes"), {}), "blocks along"),
     (_edit((*LOOP, "tolerance"), "small"), "no tolerance of this name"),
     (_edit((*LOOP, "instructions"), ["CLKGATE_EN"]), "instructions the design has"),
-    (_edit((*LOOP, "csrs"), {"scale_memory.i": 1}), "does not read"),
+    (_edit((*LOOP, "csrs"), {"scale_memory_settings.i": 1}), "does not read"),
     (_edit((*LOOP, "fields", "LOOP_WS.activation"), 1), "cannot be fixed"),
     (_edit((*LOOP, "fields", "LOOP_WS.accumulate"), "depth"), "not a field, operand or constant"),
     (_edit((*LOOP, "storage", "a"), ["dram"]), "unknown storage"),
     (_edit(("csrs", "status"), {"meaning": "Nothing writes it.", "fields": {"busy": 1}}), "no instruction writes"),
-    (_edit(("csrs", "load", "reset"), {"shrunk": 2}), "invalid reset"),
+    (_edit(("csrs", "load_settings", "reset"), {"shrunk": 2}), "invalid reset"),
 ))
 def test_an_inconsistent_description_is_refused(edit, message):
     isa = deepcopy(MX.isa)

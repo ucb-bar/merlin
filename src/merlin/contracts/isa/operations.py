@@ -11,9 +11,9 @@ only make sense together, such as the commands that carry a loop's arguments and
         "storage": {"a": ["host"], "b": ["host"], "c": ["host"]},
         "axes": {"a": {"block": "k"}, "b": {"block": "k"}},
         "limits": {"SCRATCHPAD_ROWS": ["(m + n) * k / 16"]},   what it takes of the sizes in config.py
-        "csr_reads": ["execute", "load[0]"],      the state it depends on
-        "csrs": {"execute.ws": 1},                the values that state must have
-        "formats": [{"a": "mxfp8", "b": "mxfp8", "c": "bf16", "csrs": {"execute.a_format": 0, ...}}, ...]}
+        "csr_reads": ["formats", "load_settings[0]"],   the state it depends on
+        "csrs": {"mesh_settings.ws": 1},          the values that state must have
+        "formats": [{"a": "mxfp8", "b": "mxfp8", "c": "bf16", "csrs": {"formats.a_format": 0, ...}}, ...]}
 
 * The **arguments** of an operation are passed with every use: the size of each index (``m``), the address of each
   operand (``a``), its row pitch (``a.pitch``), and the addresses of the scales and codebooks of a block-scaled
