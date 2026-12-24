@@ -1189,6 +1189,7 @@ def _semantics(*, target, contract, facts, snapshot):
         return None if None in rows else tuple(row for (row,) in rows)
 
     key = (target, hashlib.sha256(snapshot.encode()).hexdigest())
+    # The tuple shares one object instead of copying it: BoundSemantics is read-only once bound.
     return stat_memo.cached(
         "rocc_semantics", key, signature, lambda: (bind_semantics(target=target, contract=contract, facts=facts),)
     )[0]
