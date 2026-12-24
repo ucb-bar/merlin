@@ -22,8 +22,10 @@ This folder holds two compilers:
 | Official grade with the November library | 57/57 | **47/57** |
 | Core capsules, Spike | 320 of 321 | 320 of 321 |
 | Scalability capsules | 111 of 111 | 111 of 111 |
-| Operation suite (`../operation-suite/`) | 306 of 306 | 306 of 306 |
+| Operation suite (`../operation-suite/`), 309 cases, Spike | 309 of 309 | **307 of 309, 2 refused** |
+| Operation suite before int64 results, 306 cases | 306 of 306 | 306 of 306 |
 | Fresh random draw, seed 20261224 | 309 of 309 | 308 of 309, 1 refused |
+| Fresh random draw with int64 results, seed 20261225, Spike | 315 of 315 | 312 of 315, 3 refused |
 | 466 integer cases, Spike and Verilator | 466 and 466 | 466 and 466 |
 | Independent stress test (`../stress/`), exact | 1,782 of 1,788 | 1,720 of 1,788 |
 | Independent stress test, wrong answers | 0 | 0 |
@@ -85,8 +87,9 @@ Verilator and matches Spike.
 - **Refused by `submission/`:** results that can be NaN, division with a rounding mode, a literal divided by an integer
   tensor, i1 to f16, joining two widened boolean tensors, and empty f32 tensors. Scales known only at run time are not
   bounded, so Spike can be wrong from about 2^32.
-- **Refused by the from-scratch compiler:** also int8 sums with a 64-bit result (PyTorch's default type), and integer
-  division by some large numbers. The operation suite has no such case, so its 306 of 306 does not show this.
+- **Refused by the from-scratch compiler:** also int8 `sum.dim_IntList` and `cumsum` with a 64-bit result (PyTorch's
+  default type), and integer division by some large numbers. The suite its author was given had no 64-bit sum. The three
+  cases added since then show the refusal. Only the fresh draws show the division.
 - **`select.int` on a rank-1 tensor** fails for both. The capture tool emits a call that does not say which element to
   read.
 - **Whole models are untested.**
