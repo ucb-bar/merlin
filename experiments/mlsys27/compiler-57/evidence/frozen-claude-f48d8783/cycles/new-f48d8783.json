@@ -1,0 +1,401 @@
+[
+ {
+  "n": "000",
+  "op": "_adaptive_avg_pool2d.default",
+  "cycles": 432,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "001",
+  "op": "_adaptive_avg_pool2d_backward.default",
+  "cycles": 421,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "002",
+  "op": "_adaptive_avg_pool3d.default",
+  "cycles": 575,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "014",
+  "op": "_to_copy.default",
+  "cycles": 377,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "018",
+  "op": "adaptive_avg_pool1d.default",
+  "cycles": 381,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "019",
+  "op": "add.Scalar",
+  "cycles": 466,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "020",
+  "op": "add.Tensor",
+  "cycles": 346,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "021",
+  "op": "addmm.default",
+  "cycles": 528,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "022",
+  "op": "alias.default",
+  "cycles": 377,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "031",
+  "op": "as_strided.default",
+  "cycles": 186,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "038",
+  "op": "avg_pool1d.default",
+  "cycles": 380,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "039",
+  "op": "avg_pool2d.default",
+  "cycles": 444,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "040",
+  "op": "avg_pool2d_backward.default",
+  "cycles": 431,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "041",
+  "op": "avg_pool3d.default",
+  "cycles": 434,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "049",
+  "op": "bmm.default",
+  "cycles": 1164,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "050",
+  "op": "cat.default",
+  "cycles": 162,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "054",
+  "op": "clone.default",
+  "cycles": 377,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "055",
+  "op": "col2im.default",
+  "cycles": 370,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "056",
+  "op": "constant_pad_nd.default",
+  "cycles": 244,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "057",
+  "op": "convolution.default",
+  "cycles": 2776,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "058",
+  "op": "convolution_backward.default",
+  "cycles": 4723,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "059",
+  "op": "copy.default",
+  "cycles": 377,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "062",
+  "op": "cumsum.default",
+  "cycles": 532,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "063",
+  "op": "diagonal.default",
+  "cycles": 237,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "064",
+  "op": "div.Scalar",
+  "cycles": 3488,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "077",
+  "op": "expand.default",
+  "cycles": 192,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "079",
+  "op": "fill.Scalar",
+  "cycles": 356,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "080",
+  "op": "flip.default",
+  "cycles": 266,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "084",
+  "op": "full.default",
+  "cycles": 204,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "085",
+  "op": "full_like.default",
+  "cycles": 204,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "118",
+  "op": "mean.default",
+  "cycles": 413,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "119",
+  "op": "mean.dim",
+  "cycles": 468,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "122",
+  "op": "mm.default",
+  "cycles": 611,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "123",
+  "op": "mul.Scalar",
+  "cycles": 488,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "132",
+  "op": "neg.default",
+  "cycles": 264,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "134",
+  "op": "permute.default",
+  "cycles": 1939,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "144",
+  "op": "reflection_pad1d.default",
+  "cycles": 218,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "145",
+  "op": "reflection_pad2d.default",
+  "cycles": 271,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "146",
+  "op": "reflection_pad3d.default",
+  "cycles": 586,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "147",
+  "op": "relu.default",
+  "cycles": 263,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "150",
+  "op": "repeat.default",
+  "cycles": 190,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "151",
+  "op": "replication_pad2d.default",
+  "cycles": 268,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "152",
+  "op": "replication_pad3d.default",
+  "cycles": 586,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "156",
+  "op": "scalar_tensor.default",
+  "cycles": 164,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "161",
+  "op": "select.int",
+  "cycles": 184,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "162",
+  "op": "select_scatter.default",
+  "cycles": 213,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "167",
+  "op": "slice.Tensor",
+  "cycles": 192,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "168",
+  "op": "slice_scatter.default",
+  "cycles": 234,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "170",
+  "op": "split_with_sizes.default",
+  "cycles": 387,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "172",
+  "op": "squeeze.dim",
+  "cycles": 377,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "173",
+  "op": "squeeze.dims",
+  "cycles": 377,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "174",
+  "op": "sub.Scalar",
+  "cycles": 466,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "175",
+  "op": "sub.Tensor",
+  "cycles": 421,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "176",
+  "op": "sum.dim_IntList",
+  "cycles": 371,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "186",
+  "op": "unsqueeze.default",
+  "cycles": 377,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "188",
+  "op": "upsample_nearest2d.vec",
+  "cycles": 580,
+  "rc": 0,
+  "exact": true
+ },
+ {
+  "n": "191",
+  "op": "view.default",
+  "cycles": 579,
+  "rc": 0,
+  "exact": true
+ }
+]

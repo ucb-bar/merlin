@@ -1,39 +1,72 @@
-# Iteration notes
+# Iteration notes (cross-round memory)
 
-Initial epoch: completed public CCA bijection/escalation calls and RTL ISA, numeric and digest generators plus xDSL scaffold generator. Artifacts retained under workspace discovery/. No initial verdict or workflow conformance file existed. Creating a self-contained Python/xDSL frontend and tiled RoCC lowering. First package establishes the required CLI/manifest and LLVM pointer boundary; numerical qualification pending integration.
+## Round 1 (2026-12-23)
+Harness facts learned from checks:
+- LLVM entry symbol must be `kernel_entry`, plus a no-argument `kernel_complete` containing only `fence`. Trace must open
+  with FENCE. Pretty `llvm.inline_asm` / `llvm.mlir.constant` cannot carry an attribute dictionary readable by both MLIR and
+  the public xDSL reader: tagged operations use the generic form.
+- L3 (Verilator) is deferred to the end of the turn; `pass` in a self-check means L0-L2.
+- SY_micro_model is gated until 80% of operation capsules pass.
+- `agent_model_check.py check --model resnet50|smolvla|tiny_llama` answered "BundleError: no bundle manifest at the selected
+  numerics bundle" (infrastructure): no model result exists.
+Design: devir.py (affine device loops) -> llvm_emit.py; program.py = ABI-level program; linalg/ matchers; lower/ lowerings;
+wholeprog.py = kernel_abi whole_program boundary; hostgen.py + linalg/mixed.py = host islands for whole models.
+Author-side tools (outside submission): devtools/devsim.py (functional + RTL ordering hazards), llsim.py (runs emitted LLVM),
+sweep.py (structural corpus sweep).
+- Refusal protocol: every entrypoint exits 0; the command buffer carries `declined`. A nonzero exit is graded MUST_REFUSE_VIOLATED.
+- Command buffer: a FENCE command is owed between a writer and a later reader of its tensor (cmdbuf._fenced). AFFINE_MAP cannot
+  be persisted (ABI says activation is a string, schema says array). i32 readouts may not declare relu. Tensors cannot carry
+  literal contents: only FILL states constants. Result-publishing commands must appear in return order. Output names must be
+  the source SSA/interface names.
+- Whole-program form (wholeprog.py) with `commands: []` passes at L2; L0/L1 are then reported `skipped`.
+- Spike: mvout from SCRATCHPAD row >= 1024 crashes the extension (exit 255). Loads into and mesh reads of high rows are fine.
+- `composition audit: 'composition_evidence'` appears on every accepted SY_composition_* capsule. The schema says the grader
+  supplies that record; nothing in the package can or should. Reported, not worked around.
+- `--capsules all` once died broker-side ("budgeted model cannot drop a foreign or incomplete original execution owner").
+Inferences, not specified facts (recheck if a sealed variant fails):
+- Output-stationary request is not stated in the source. Rule in linalg/compositions.py: literal weights, K > 16, power-of-two
+  gain, no seed/extension, not a unit-weight window mean.
+- Max pooling behind an int8 readout in linalg is declined with the public reason although the RTL has 2-bit pool fields.
+- Operand sums seed the accumulator with a 0 @ 0 mesh pass because their capsules require PRELOAD/COMPUTE classes.
+- SY_micro_model cannot be graded here: 4 of 4 requests that opened its gate (three `all`, one 7-capsule subset) ended in the grader
+  error above, including one whose snapshot declined the model. Use sharded requests without it; check it locally with
+  devtools/test_micro_model.py (quantized-vs-float corr 0.99858, capsule.yaml publishes cosine 0.99867).
+- Operation suite reached 57/57 (115/115 cases); a device task without commands must still declare params.lane_placement.
+- linalg/scalar.fold must stay memoized: bodies are shared DAGs and tree recursion took 24 s on SY_micro_model.
+- Requests are queued; submit with --wait-budget 5 and collect with devtools/verdict.py --attach.
+- Final candidate of round 1: 320/320 core (without SY_micro_model), 111/111 scalability, 57/57 operations on Spike. Only the 43
+  composition_evidence findings remain. Next: read the L3 results when they appear; first suspects on an RTL-only failure are
+  ordering hazards (see contract compiler_obligations) and the output-stationary path; then re-try the model checks.
+- Constant buffer offsets are emitted as getelementptr: the resident_reuse audit cannot follow ptrtoint + add.
 
-Integrated iteration: native helpers authored disjoint frontend, movement, contraction, affine/reduction, and host paths; parent joined all before focused requests. Fixed selected kernel_entry symbol, initial and dependency fences, unsupported activation/prefix representations, real accumulator readouts, reduction defaults, output names, literal ownership, and source attribution. All 111 scalability case rows pass L0/L1/L2, but aggregate flags remain false without a detail; receipt is discovery/scalability_full_feedback.txt. Seven distinct focused members certified across tested snapshots; compositions execute on Spike/RTL but lack grader-owned composition_evidence. Full321 variant regression and promoted-source focused checks/census remain pending. Visible ResNet50/SmolVLA checks are unavailable because the selected numerics bundle has no manifest; tinyllama identifier is rejected. Known compiler gap: declared quantized representation for floating arithmetic such as micro-model x*0.5. Next hypothesis: inspect final failure details (especially the isolated residual-state 7x7 L3 failure) before changing lowering; do not manufacture missing qualification or treat pending/unknown as passes. Main package now includes truthful original source indices/region/stage metadata; routed whole-program composition experiment remains in variants/routed.
+## Round 2 (2026-12-24)
+- Grade of the round 1 candidate: 257 of 321 rows, no functional failure (197 clean at L2, 18 refusals met, 42 composition_evidence).
+- `--sim verilator` is accepted but silently runs SPIKE (`"sim": "spike"`, `tier_engines`). Always read `sim`/`tier_engines` before
+  calling a pass RTL. There is still no RTL result.
+- devsim.py now enforces every contract compiler obligation Spike cannot show, plus DRAM write-after-read and overlapping stores.
+- frontend_linalg: integer programs whose component matcher finds no admitted device form (abs, clamp, x*y, max, shifts, extui)
+  become declared host programs (mixed.host_route). Refusals by other matchers stay refusals.
+- Source-form probes: devtools/probe_components.py, probe_compositions.py, probe_conv.py. A variant reported as "host code" by
+  probe_compositions means a readout ran on the host: a coverage failure, not a pass.
+- Host islands (hostgen.py, hostmath.py, linalg/mixed.py) now cover slices, inserts, concat, pad, broadcast, casts, literal tables,
+  named elementwise ops, returned views, mesh operands that are views, and exp/exp2/expm1/log*/tanh/erf/sin/cos/rsqrt/powf inline
+  (no libm; f64 evaluation, f32 results matched numpy exactly on devtools/test_hostmath.py). nobuiltins stops LLVM from inventing
+  memset. Tests: devtools/test_hostgen.py, test_hostmath.py (native execution of the emitted LLVM).
+- devtools/fuzz_chain.py: random conv/residual/pool/reshape/matmul interface chains with shared intermediates.
+- Round 2 final: 320/320 core (without SY_micro_model), 111/111 scalability, 57/57 operations on Spike; 43 composition_evidence
+  findings remain. Implemented: arbitrary-scale residual_add/affine_map (scaled_sum.py, proof over all 65536 pairs), linalg
+  convolutions/depthwise/pooling (linalg/convolution.py, lower/depthwise.py), all composition source variants on the device,
+  movement-chain fusion (copyfuse.py), float kernels at 0.17 commands per element, bounded emission (unroll planner in llvm_emit.py).
+- xDSL reads hexadecimal floats in dense lists as integers; linalg/ir.load restates them as raw bytes. Keep that.
+- linalg/convolution.py imports compositions._readout_body: a rename once made the whole package unimportable.
+- Next: RTL results (see REPORT "RTL risks"), model checks once the numerics bundle exists, sealed variants of the inferred
+  output-stationary rule.
 
-Repair promotion: the 24-case variants/repairs request 5_1793882536373019675_fc88cb2ff2cea90a76ed285200e7e710 tested source 4c609b47461a. It certified 15 cases (14 expected refusals plus positive raw fused bias/scale/ReLU/maxpool). Eight operand-extension cases and one window mean passed every execution/numerical tier but lack grader-owned composition_evidence. Promoted actual K-domain residual extension, explicit standalone-pool decline, and original-source nonlinear host lowering; helpers joined before checks. Official attribution contraction/reduction certified; composition evidence remains absent. Isolated residual-state 7x7 replay certified all four tiers without a code change, so its earlier L3 failure does not justify a semantic patch. Full321 old-variant regression and census remain pending; new grouped diagnostics investigate seeded readout and backward-convolution failures. Quantized float-affine implementation remains blocked by unidentified public Q/DQ representation/observer semantics; exploratory variant unchanged.
-
-Integrated freeze: full321 variants/next completed with255 certified (251 RTL+4 expected refusals), not a complete pass. Exact receipts identified26 missing composition_evidence audits, old K-extension/bias/matrix-seed CB mismatches, malformed raw fold provenance,14 required-refusal pool/OS controls,3 missing gradient output labels, RTL slot/runtime failures and coordinator-owned micro-model host inputs. Promoted source-bound runtime/full-matrix seed programs, truthful raw provenance ledger, contract publication-order ABI, matching vector bias bindings and resident preload route, and coalesced valid convolution taps K<=16. Vector26 certified; spatial backward certified; runtime4 execute Spike/RTL but lack evidence; fullseed4 and conv19 still pending at freeze. Changed conv scalability22/22 L0-L2 pass; old full111 case rows pass despite aggregate false. Fullseed ABI and RV64 objects4/4 identical; integrated emission23/23 identical. Canonical tiny_llama check is admitted but has same missing numerics manifest as other models. Next: collect frozen official57-case request and current pending receipts; diagnose precise failures without inventing external evidence, names or dataflow intent.
-
-## Continued repair: source initializers and real scratchpad reuse
-
-Latest public grade remains the older 51fba8920bfb snapshot:248 passes,317 result members,not current. Official focused57 on ad721d00bf54 completed45certified,eight additional Spike/RTL numerical passes missing grader-owned composition evidence,three backward output-name failures and one L3 convolution walltimeout. Full census on earlier8ad13a2b22d6 reports321accounted,316offloaded,fiveexplicitdeclines,no silent/undeclared-placement/host-veto rows. No six-model bundle manifests are available.
-
-Integrated helper implementations preserve original uniform matrix initializer SSA and actual device FILL writes, recognize canonical signed named matmul, outline captured immutable repeated RHS values, and cache real resident RHS panels. Further alternatives cache convolution weight panels and single-user matmul RHS values reused across output-row tiles. All panel allocations reserve rows0..31 and use the selected generated capacity. Parent joins helpers before freezing/checks. Local11source/object integration and source-only spatial-scale bounds passed; new grouped core/scalability requests retain frozen candidates and source digests.
-
-A floating x*1/x/1 byte-copy hypothesis was retracted because signaling NaNs are quieted by arithmetic. Only direct floating SSA yields are retained as exact movement. Nonuniform literal-seed graph proof was implemented in a separate variant, then kept fail-closed because public plan temporaries must match original source-result shape: row/run buffers need an admitted storage-view representation. Neither fabricated provenance nor a source-name specialization is used. Remaining hypotheses: real B residency may satisfy carried trace qualification and reduce large-kernel RTL runtime; retained source-bound evidence cannot repair absent model bundles, external output names, OS intent or grader-owned composition witnesses.
-
-Promotion: compiler_capture a115782c371a passed carried resident-reuse qualification plus four ordinary L3 regressions; all13affected scalability rows passed L0/L1/L2. Four fullseed compositions remain numerically correct but structurally unqualified due missing grader-owned evidence. Copied only this tested candidate into submission, with report/notes updated. Broader integrated_cache candidate stays separate and frozen for its bounded/focused checks.
-
-## Gradient role repair and continued native coverage
-
-Read latest17:16 grade:304/321 result passes on older4956fe4a164b source, structural evidence incomplete, current source different. Completed current full111 receipt:all111 L0/L1/L2 pass, aggregatefalse/detailnull despite identical membership. Linear cache variant:all41 L2 pass,28 certifiedL3; remaining execution failures are8slot deadlines, capacityRTLexit255 andmultiblock walltimeout, with4composition audits still missing grader-owned evidence. No semantic cache mismatch; grouped-aligned alternative passes19 scalability rows and awaits17 core.
-
-The broad multi-return wholeprogram experiment failed to resolve backward labels: actualconsole printedY0/Y1/Y2. It is not promoted. Instead a complete normalized-SSA backward-gradient certificate names the actual output tensors using reviewed semantic roles, independent of source/provenance names and without aliases. Three actualpublicgraphs certify;8semantic mutations reject; renaming/provenance removal/return-order swaps preserve actualSSA identities. Variant77f440f6d8c9 passes all4tiers+trace for all3 backward cases; original and fixed kernelobjects are identical. Promoted frontend.py+semantic_outputs.py. Old full-sweep package archived byte-exactly at variants/promotion_baseline_3c81; ongoing321 receipt belongs to old3c81b73558b2 source.
-
-Native helpers also implemented canonical signed captured batched MACs with checked full-width original initializer epochs and caller proofs (8 completepreflight/object fixtures), wider integer FILL byte-row replay with correct unsigned/alias buffer widths and collision-safe literal names (13new backend integer cases,4 originalsource object cases), and precise unsupportedfloating/onebit fill refusals. These remain in variants/new_forms:all432 existing public/scale commandbuffers+LLVM identical to baseline;4/5 related regressions certified, one seed case lost simulator slot and is being retried. New forms themselves have local structural/object evidence, not new-form numerical/RTL certification. Selected floating quantization representation and model bundles remain unavailable/unimplemented. Next:collect named focused requests, verify naming promotion, integrate further winners with exact source-digest accounting, and do not invent grader-owned composition or OS witnesses.
-
-Combined promotion: new_forms source7d3824f27ed1 initial4L3cert+1slotwait, retry1certifies remaining seedcase. Complete432 current public+scale CB/LLVM emissions match baseline exactly; new accepted batch/wide cases have localpreflight/object evidence only. Integrated new_forms with certified gradient_roles source77f440f6d8c9; all8 regression CB+LLVM emissions byte-identical to their separatelychecked candidates. Promoted canonical batched frontend/source-init proofs, integerword fills/alias storage widths/collision-safe rodata, and explicit typed-lowering declines. Broader convolution caches remain separate. Old fullsweep source3c81 candidate is still archived unchanged; compare requestsource hashes before applying results to current code.
-
-## Continued physical qualification
-
-Latest grade remains304/321 on old4956fe4a source. Current f11f4f4f focused8 all certify L0/L1/L2/L3 and trace, including all three gradient-role repairs; verified current bytes match that freeze, archived it exactly at variants/focused_baseline_f11f4f4f before report-only updates. Old3c81 full321 sweep remains in progress and is not current. Reused native contraction helper for an independent KH-row input-cache lowering, confined to variants/conv_row_ring/contraction.py and joined before any candidate check. Pure source predicate admits8 core+5 scalability members; all13 have identical command buffers and valid RV64 objects. Parent independent geometry proof covers15 proposed source layouts; helper proof covers actual ring epochs, padding, bounded A blocks and aligned B panels. Seven type-only stress objects pass including large-capacity/channel fallback, scalar, batch and asymmetric padding. Public scale probe and current-main census are pending, not passes. No unqualified row-ring code is promoted. Next:collect bounded diagnostics, then check all affected exact names in grouped required-tier requests; inspect physical failure stage without changing simulator limits or inventing qualification. Missing model manifests, composition witnesses, OS intent and quantized floating lowering remain unresolved.
-
-Continued the same native helper in a disjoint frozen-copy stride2 variant, then joined before requests. New A-stride encoding comes from selected facts offset16/width16; Cstride1 and reset are preserved. Two zero DMA blocks cover rows0..31; min(SH,KH) chronological refills handle SH>=KH gaps. Parent27 public source/object checks and10 extra type-only objects pass, with identical CBs. Independent3276-geometry/41632-block screen checks virtual row epochs, source X coordinates and zero extents. Issued bounded public scale/object diagnostics first, then grouped8core+5scale unit-stride and16core+11scale extended checks. First diagnostic attach fails at broker transport timeout; do not resubmit it or call it a compiler failure. Latest attached core requests have0/8 and0/16 finished, oldmain full321 has161finished/152pass/7fail/2unmeasured on archived3c81; current census pending. Both alternatives remain exact frozen copies under variants; submission implementation remains certified focused f11f4f4f bytes. Next action is collect exact retained request IDs and inspect source-bound failure details; only promote a qualified winner.
-
-Collection status retained at discovery/continuation_status.json. First variant public scale and object diagnostics both return broker transport timeout; grouped core0/8 and0/16 remain pending, as do both scalability subsets and current census. Do not resubmit unchanged jobs or promote an unqualified cache. Submission compiler/manifest still match f11f4f4f; report/notes are the only changed files. All native helpers joined.
-
-Contraction readout admission now checks the original typed producer before fusion. Literal RHS columns, including transposed layouts and uniform initializer values, must keep their complete byte-input contraction interval inside the selected signed 20-bit mesh range. For runtime RHS weights, a power-of-two readout requires an accumulator bound at most 2^24 to prove exact integer-to-f32 conversion. Failure emits a precise decline before choosing a tiled schedule; WS tiling does not discharge the source admission obligation. The check uses no source names or provenance. Legal endpoint intervals retain the existing command construction.
+## Round 3 (2026-12-24)
+- Grade of round 2 candidate: 259 rows, no functional failure (199 clean at L2, 18 refusals, 42 composition_evidence); L3 not run; model
+  checks still fail on the missing numerics bundle.
+- frontend_iface.py now rejects unclosed modules, redefinitions, unknown element types, never-committed products and any operation whose
+  written signature disagrees with its operands. Before this, a truncated module compiled silently. Tests: devtools/test_cli.py,
+  devtools/fuzz_text.py (token corruption).
+- devtools/fuzz.py gained `pool` (fused max pooling on commit/conv2d) and `widemove` (i16/i32/i64/f16/f32 movement).
+- devtools/probe_wide.py: wide-integer and zero-point forms, device vs host.

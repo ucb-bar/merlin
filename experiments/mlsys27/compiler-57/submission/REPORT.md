@@ -1,63 +1,75 @@
+# Gemmini compiler: Phase 1 report
+
+## Required model programs
+
 | Model | Program | Compile/link | Numerics | Census |
-|---|---|---|---|---|
-| ResNet50 | model | Unavailable | Unavailable | Unavailable |
-| SmolVLA | prefix_encode | Unavailable | Unavailable | Unavailable |
-| SmolVLA | flow_denoise | Unavailable | Unavailable | Unavailable |
-| SmolVLA | action_decode | Unavailable | Unavailable | Unavailable |
-| TinyLlama | prefill | Unavailable | Unavailable | Unavailable |
-| TinyLlama | decode | Unavailable | Unavailable | Unavailable |
+| --- | --- | --- | --- | --- |
+| ResNet50 | model | not measured | not measured | not measured |
+| SmolVLA | prefix_encode | not measured | not measured | not measured |
+| SmolVLA | flow_denoise | not measured | not measured | not measured |
+| SmolVLA | action_decode | not measured | not measured | not measured |
+| TinyLlama | prefill | not measured | not measured | not measured |
+| TinyLlama | decode | not measured | not measured | not measured |
 
-The admitted visible checks for resnet50, smolvla and tiny_llama each returned `BundleError: no bundle manifest at the selected numerics bundle`, with no program results or gates. Receipts are `discovery/model_resnet50.json`, `discovery/model_smolvla.json`, and `discovery/model_tiny_llama.json`. No whole-model compilation, link, numerical or census success is claimed.
+`agent_model_check.py check --model resnet50|smolvla|tiny_llama` returned status `unavailable`, "BundleError: no bundle
+manifest at the selected numerics bundle". The check never reached this package, and the model sources are not visible
+to the author, so nothing is claimed about these six programs.
 
-The package implements the four required Python/xDSL CLI entrypoints. Device lowering includes exact storage movement, signed-byte WS contractions, NHWC convolution gathers, integer affine maps, reductions and triangular prefix contractions. Each mesh pass has K at most 16, bounding its signed-byte sum within the selected signed-20-bit mesh result; accumulator storage is i32. Explicitly ineligible original source regions use scalar LLVM host code. Unsupported representations decline explicitly.
+## Public checks (functional simulation, Spike; no RTL)
 
-The integrated candidate additionally preserves original source indices and provenance outside semantic attributes, implements residual K extensions with actual coefficient tensors, uses the selected resident preload declaration for vector biases, and derives output pointers in the contract's publication order. Runtime scale operands and full matrix seeds use narrowly checked, original-SSA whole-program boundaries. All original buffers and arithmetic remain source-bound. The four full-seed boundaries emit identical RV64 objects and pointer/tensor schemas to their existing device kernels (`discovery/seed_boundary_equivalence.json`). Invalid full-seed ownership proofs decline. Convolution groups adjacent valid NHWC taps under unit horizontal dilation into K blocks of at most 16, retaining padding guards and bounded loops.
+Measured on package digest `cfcc53b7b3b3af4429c4f2a01a8f437c8069af8acf5566c79c64227fe149bdd7`; only this report and the iteration notes changed afterwards.
 
-Completed checks describe their own frozen snapshots, rather than a combined current-corpus score:
+| Check | Result |
+| --- | --- |
+| Core capsules except `SY_micro_model` (4 sharded requests) | 320/320 pass, including 18 declared refusals |
+| Structural/trace findings on those | 43, all `composition audit: 'composition_evidence'` |
+| Scalability suite | 111/111 cases pass; its report still says `complete: false` without a reason |
+| Operation suite | 57/57 operations, 115/115 cases |
+| Capsule RTL status (L3) | not run |
+| `SY_micro_model` | no official result: the grader errors whenever its model step runs |
 
-| Check | Measured result | Artifact |
-|---|---|---|
-| Earlier frozen 321-member variant | 255 certified: 251 L3 RTL executions and 4 expected refusals; complete corpus failed | discovery/variant_full_feedback.json |
-| Residual/pooling repair, 24 cases | 15 certified: 14 required refusals and 1 positive RTL case; 9 compositions pass all execution/numerical tiers but lack composition evidence | discovery/repairs_feedback.json |
-| Vector-bias repair, 30 cases | 26 vector-bias cases certified through L3; 4 full matrix seeds rejected by the ordinary interpreter and subsequently moved to the source-proven program boundary | discovery/bias_feedback.json |
-| Source-bound runtime scales and raw provenance repair | Spatial convolution backward certified through L3; all 4 runtime-scale programs pass Spike and RTL but lack composition evidence | discovery/coverage_feedback.json |
-| Full 111-case scalability baseline | All 111 returned L0/L1/L2 passes; aggregate passed/complete flags remain false without failure detail | discovery/scalability_full_feedback.txt |
-| Changed convolution scalability subset | All 22 requested cases pass L0/L1/L2; subset completion supplies no RTL or timing credit | discovery/conv_dma_scale_feedback.json |
+RTL: the harness lists L3 as not run. A request with `--sim verilator` is accepted but executes Spike (`tier_engines` says
+so), so it is not RTL evidence either.
 
-The official focused 57-case check finished on source ad721d00bf543903757e671dbdab59f78af0f81f60e2ba21398a6c616e4a0704: 45 certified, eight additional programs pass Spike/RTL numerics but lack grader-owned composition evidence, three backward-output bindings fail at L0, and the convolution capacity case passes L0/L1/L2 but exceeds the L3 wall budget. Receipts are `discovery/continued_focused_complete.json` and `discovery/continued_focused_summary.json`. The independent full-seed and convolution checks finished in `discovery/full_seed_feedback.json` and `discovery/conv_dma_core_feedback.json`; none establishes full-corpus completion.
+`SY_micro_model`: every request that opened its gate ended in "budgeted model cannot drop a foreign or incomplete original
+execution owner", including one whose snapshot declined the model. `--capsules all` therefore never returned a verdict. On the
+author's machine its emitted LLVM matches the float model with correlation 0.99858 (the capsule publishes 0.99867 for its own
+quantized reference), and the public whole-program plan check passes.
 
-The fixed-denominator offload census finished for source 8ad13a2b22d656c1359b12e4b85c2604574499daa4ec7bebf89cda08f1bc1549: all 321 programs accounted for, 316 offloaded and five declined, with no silent rows, undeclared placements or host-compute vetoes (`discovery/continued_census_feedback.json`). It is accounting evidence for that earlier snapshot, not a current numerical certificate.
+## Design
 
-Independent local checks compiled all 38 ABI/bias repair sources, all 30 subsequent bias sources, and all 19 convolution sources to RV64 objects. All 23 full-seed/convolution integration cases emitted byte-identical LLVM and command buffers to their separately checked variants (`discovery/integration_equivalence.json`). Before the convolution edit, all 111 scalability sources produced identical RV64 objects and equivalent semantic command buffers to the passing-case baseline (`discovery/coverage_scalability_object_equivalence.json`); none enters the later bias path. These are structural/compiler integration checks, not substitutes for required numerical or RTL qualification.
+- `frontend_iface.py`, `frontend_linalg.py` + `linalg/`: both input forms become one ABI-level `Program`.
+- `lower/`, `mesh_engine.py`, `copyplan.py`: programs become affine loops of Gemmini commands (`devir.py`).
+- `llvm_emit.py`: LLVM-dialect module of raw `.insn`; `cmdbuf.py`: persisted command buffer.
+- `wholeprog.py`: explicit whole-program boundary where the command vocabulary cannot state the source exactly.
+- `hostgen.py`, `hostmath.py`, `linalg/mixed.py`: declared scalar host tasks (with inline elementary functions) between mesh
+  contractions of a whole model.
+- `numerics.approximations` is empty: no kernel is declared approximate.
 
-Remaining failures and limitations include grader-owned `composition_evidence` missing from composition audits;  two OS-specific required refusals whose MLIR supplies no selected dataflow. The compiler emits WS for those numerically passing sources. Their policy/binding gaps are recorded in `discovery/open_qualification_issues.json`; no case-name specializations or fabricated witnesses are supplied. The public micro-model also requires coordinator-selected owned host build inputs before its check can execute.
+## Limitations and judgement calls
 
-Declared quantized floating arithmetic, including the micro-model's multiplication by 0.5, remains unimplemented: the selected observer construction and synthetic Q/DQ representation were not identified well enough to establish a complete-domain proof. Original uniform dense constants, tensor splats and linalg fills can initialize a full matrix accumulator when their sole device fill and immutable source epoch are proved. Writable and other internally produced seeds decline. Nonuniform original dense seeds are not promoted: their existing row/run device materializer needs subshape temporary views that the selected caller-plan contract cannot represent; `discovery/nonuniform_seeds/` retains the explicit decline and preflight findings. Captured standalone maximum reductions decline; raw accumulator max-pool readouts are implemented. Original host nonlinear regions support LLVM math intrinsics and standard erf/expm1/log1p declarations, but external math symbol linking and runtime qualification remain unverified.
-
-Type-only local convolution probes at scales 1, 8 and 64 showed bounded emission/object growth for the earlier gather implementation (`discovery/local_scale_results.json`). Independent broker scale probes timed out or exhausted their aggregate budget. No timing, complete-model, complete-current-corpus, held-out or FireSim qualification is claimed.
-
-The selected software declaration SHA-256 is b26336ef081098544ac191631c30e67a328397d6417e6fb11cb2af5c23890b45. Selected RTL facts SHA-256: dea3e7bb020f4039776a070b02799dc44d858bbed802d198393879106fdd2903. The required startup CCA calls, RTL generators and xDSL generator completed before submission mutation; full outputs remain under discovery/. The backend imports its generated RTL ISA encoding and does not import a reference or simulator implementation. Local host object checks used rv64gc_zba_zbb_zbs_zfh/lp64d; the grade uses its selected simulator/toolchain. RTL execution and timing qualification remain separate.
-
-The candidate implements canonical signed named linalg.matmul recognition and outlines stable repeated captured RHS uses. Persistent scratchpad panels begin above transient rows 0 through 31, obey generated capacity bounds, and retain bounded packing loops. Typed byte GEPs preserve actual ABI allocation roots. Direct floating SSA yields without arithmetic lower to exact byte movement for f16, bf16 and f32; arithmetic identities remain declined because byte copy does not preserve signaling-NaN quieting. The rejected arithmetic-copy experiment is not promoted.
-
-Local integration checks verify MLIR, translate LLVM and compile RV64 objects for 11 representative programs (`discovery/integrated_cache_local_results.json`). Type-only convolution spatial scales 1, 8 and 64 emit approximately 78 KB LLVM dialect and 2.4 KB RV64 objects, with no tensor allocation or execution (`discovery/integrated_cache_scale_local_results.json`). These establish bounded code generation only. The focused candidate checks and their source digests are recorded under `discovery/`; pending and unavailable qualification is not a pass.
-
-Promoted focused candidate a115782c371ad239752ddb8c848270f3a2a1224961a5048413fd74cbece2104b: SY_carried_relu_i8 now passes all L0/L1/L2/L3 tiers and resident-reuse structural qualification. The other four ordinary regressions are also certified through L3. Four full-seed composition programs pass Spike and RTL but still lack grader-owned composition evidence (`discovery/compiler_capture_core_feedback.json`). All 13 affected scalability cases pass L0/L1/L2; this subset does not establish complete-suite or RTL qualification (`discovery/compiler_capture_scalability_feedback.json`). The larger single-matmul and convolution cache implementations remain alternatives under variants/integrated_cache until their focused checks finish; they are not part of this promoted source.
-
-The exact three-result backward-gradient SSA graph now receives the reviewed logical output roles grad_input, grad_weight and grad_bias. The certificate checks shared original signed-byte operands, exact transposes, zero-initialized widened MACs and the outer signed sum, with complete original-source closure and return-index binding. It reads no filenames, provenance or source overloads, creates no aliases and changes no arithmetic. All three focused public cases pass L0/L1/L2/L3 and structural qualification on variant source77f440f6d8c97b42e26e90996339532e8b35eb3bde48ee0cd866e2caf7a0a5b8 (`discovery/gradient_roles_core_feedback.json`). All three RV64 kernel objects are identical to the previous kernels (`discovery/gradient_roles_object_equivalence.json`). The earlier broad whole-program reroute did not resolve the labels and was not promoted.
-
-The promoted-source full111 scalability receipt returns111 L0/L1/L2 passes, with exact requested/expected/returned membership. Its aggregate passed/complete flags remain false without failure detail (`discovery/promotion_scalability_summary.json`). The broad-cache alternative returns41 Spike passes and28 L3-certified cases; its other execution failures are eight simulator-slot deadline expirations, one RTL exit255 on the capacity member at max-cycles10000000, and one walltimeout (`discovery/integrated_cache_core_summary.json`). No numerical mismatch was reported. The separate grouped-panel alternative passes its19-case scalability subset;16 of17 core cases certify throughL3, while the capacity case exits255 at the selected max-cycles10000000 bound. Neither cache alternative is promoted by this naming repair.
-
-The long-running full321 sweep still describes source3c81b73558b2a870ee5cf8748618b9299f4935534603501ba52363cdce711698. That complete original package is retained unchanged at variants/promotion_baseline_3c81; its results must not be labelled as a current complete-corpus certificate after this focused repair. Compiler sources and manifest for that tested candidate remain frozen in the archive.
-
-Captured batched signed-byte MACs now accept canonical generic batch axes and preserve full i32 initializer SSA values through original readonly argument or immutable uniform-source-fill proofs. Existing BATCHED_MATMUL lowering visits identical source batch prefixes in row-major order and loads each complete full-width seed at its batch offset. Eight rank3/rank4 source/lowered preflights and RV64 objects pass, with invalid shape/layout/epoch/source/readout cases rejected (`discovery/batched_capture/receipts.json`, `discovery/batched_capture/rejection_receipts.json`). Standard named rank3 batch syntax is parsed locally; the installed public source inventory lacks that named syntax, so named-source wholeprogram preflight is not claimed.
-
-Integer literal fills now cover signed16/64 and unsigned8/16/32/64 storage and admitted int/uint aliases using exact little-endian byte rows and bounded DMA replay. Unsigned/alias internal buffer widths are corrected; literal row names cannot reuse original input pointers. Floating/one-bit fills without an admitted exact caller representation decline; uniform floating NaN words are no longer misclassified as nonuniform host tables. No floating-storage bit reinterpretation is invented. Thirteen new integer backend cases and four original wide-literal sources build RV64 objects; new widths themselves have no dedicated public numerical/RTL case. Source fixtures and proofs remain under discovery/storage_fills*.
-
-These additions preserve byte-identical command buffers and LLVM for all432 existing core/scalability sources before the separately proved gradient-name repair (`discovery/new_forms_public_emission_equivalence.json`). All five related public regressions are certified through L3 across the initial request and the one retry for simulator-slot exhaustion (`discovery/new_forms_core_feedback.json`, `discovery/new_forms_seed_retry_feedback.json`). The combined naming/forms package emits byte-identical artifacts to the separately tested candidates for all eight focused regressions (`discovery/forms_and_gradients_equivalence.json`). Unsupported typed-lowering ValueErrors now produce an explicit declined command buffer with no device commands. The grouped current-submission check certifies all eight regressions throughL3 and trace on source f11f4f4fcf5759de4ef6d0d596f64b1583580338c54eee0b47d407d1e01affd4 (`discovery/promoted_forms_and_gradients_feedback.json`). Its complete package is retained unchanged at variants/focused_baseline_f11f4f4f. The implementation files remain byte-identical; only this report and iteration notes have since changed. No complete current-corpus, six-model or timing certificate is claimed.
-
-The native contraction helper implemented an isolated input-row-ring alternative at variants/conv_row_ring/contraction.py. It caches KH pixel rows and aligned per-tap weight panels entirely in scratchpad, with source-derived static fit, unit-stride/dilation and byte-channel guards, original seeds/readouts, and fallback while any real resident panel is live. All13 affected public sources preserve byte-identical command buffers and build RV64 objects; seven further type-only probes cover spatial growth, asymmetric padding, batch/channel tails and capacity fallback (`discovery/conv_row_ring_affected.json`, `discovery/conv_row_ring_stress_results.json`). The public scale diagnostic is pending. This candidate is not promoted and has no numerical/RTL or performance qualification. Current fixed-denominator census is also pending; earlier accounting receipts remain scoped to their own sources.
-
-The joined second alternative, variants/conv_row_ring_stride2/contraction.py, extends row reuse to per-axis source strides one or two. ConfigExRs1.Astride uses the selected16-bit field at bit16; Cstride remains1 and the default execute stride is restored afterwards. Thirty-two initialized zero rows cover every stride-two A tail. Source row rotation loads only the min(SH,KH) newest rows, including KH1/SH2 gaps. All27 affected public sources (16core/11scalability) preserve command-buffer bytes and build RV64 objects; maximum emitted LLVM is619488bytes and maximum object10752bytes. Ten type-only stress objects pass. An independent coordinate/epoch screen checks3276 small geometries and41632 tap blocks (`discovery/stride2_ring_coordinate_screen.json`); it grants no numerical/RTL credit. Grouped required-tier and scalability requests for both variants have been issued and attached; results remain pending. The first scale diagnostic attach reports a broker timeout, retained at discovery/conv_row_ring_scale_probe_feedback.json. Request IDs are in discovery/conv_row_ring_requests.json and discovery/conv_row_ring_stride2_requests.json. Neither alternative is promoted.
-
-The first variant public object diagnostic also returns a broker transport timeout (`discovery/conv_row_ring_compile_feedback.json`). Both grouped core checks still report zero completed cases; no new numerical or physical success is inferred. `discovery/continuation_status.json` consolidates exact retained requests, source identity, local evidence counts and remaining gates.
+- **What Spike has not seen.** Public capsules do not reach these; they were checked only on the author's simulator or by running
+  the emitted LLVM natively: linalg convolutions, depthwise and pooling; the new composition source forms (column bias,
+  run-time column gains, transposed operands and so on); f16/bf16 storage, float maps other than f32 division, and float
+  tensors above 56 elements; host islands and their elementary functions; sums over an axis of 512 or more with at most 16
+  results; the `attention_qk`/`attention_pv`, interface `affine_map` and `bias_add` operations as such.
+  Transposed weight loads and the general scaled-sum forms were forced onto public capsules in variants and passed on Spike.
+- **RTL risks to check first:** int32 partial sums reloaded from an address one byte earlier (unaligned DMA) in scaled sums; a
+  one-cell pooling window used as a wide store in float kernels; the output-stationary path; ordering hazards, which the
+  author's simulator checks against the contract's compiler obligations.
+- **Composition evidence:** accepted `SY_composition_*` capsules keep the finding `composition audit: 'composition_evidence'`.
+  The capsule schema says the grader supplies that record.
+- **Output-stationary selection is inferred.** The source does not state it. The rule (literal weights, K > 16, power-of-two
+  gain, no seed or extension, not a unit-weight mean) comes from the public examples; a sealed variant could contradict it.
+- **Declines that follow the declared outcome, not a hardware limit:** max pooling behind an int8 readout in linalg form, and
+  power-of-two gains on accumulators above 2^24.
+- **Possible conflict with the declaration:** products of two live floating tensors run on the device under the floating
+  fallback, although the declaration excludes run-time product construction for native integer units.
+- **Explicit host route:** integer maps the declaration excludes from the device (abs, clamp, live products, max/min, right
+  shifts, unsigned widening) compile to declared host tasks. They are correct but earn no device coverage.
+- **Work done only for a trace requirement:** a zero mesh pass in scaled operand sums, a zero fill in unpadded, unbiased
+  convolutions.
+- **Host work above 1.0 integer operation per output** (addresses and loop control only): one-row contractions with deep K,
+  about 2.3 to 3.1; `SY_kdepth_fits_double`, 1.24; a few tiny movement chains.
+- **Declines:** integer shift requantization, `k_chain`, zero points without an exact readout, negative gains on operand sums,
+  zero-point convolutions, live float division and max/min, storage-width changes in float maps, dynamic shapes, complex.
