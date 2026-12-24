@@ -12,6 +12,7 @@ import shlex
 import sys
 from pathlib import Path
 
+import pytest
 from merlin_experiments.phase1 import conformance as C
 
 from merlin.common.paths import repo_root
@@ -922,3 +923,28 @@ def test_a_selfcheck_that_produced_no_report_is_not_evidence(tmp_path):
         outputs={0: "python3 agent_selfcheck.py --capsules all"},
     )
     assert C._full_selfcheck(C._tool_calls(tp)) is False
+
+
+@pytest.mark.parametrize(
+    ("graded_at", "expected"),
+    [("2026-01-01T01:00:00+00:00", False), ("2026-01-01T03:00:00+00:00", None)],
+    ids=["while_the_author_worked", "after_the_author_finished"],
+)
+def test_unread_rtl_checks_count_only_if_they_arrived_in_time(tmp_path, graded_at, expected):
+    rounds, history = tmp_path / "rounds", tmp_path / "qa_history"
+    rounds.mkdir()
+    history.mkdir()
+    transcript = _transcript(rounds / "round_00.transcript.jsonl", [("Bash", {"command": "ls"})])
+    with transcript.open("a") as stream:
+        stream.write('{"type": "assistant", "message": {}, "timestamp": "2026-01-01T02:00:00.000Z"}\n{"type": "assist')
+    early = {"graded_at": "2026-01-01T00:30:00+00:00", "rtl_checks": None}
+    (history / "verdict_fast_1.json").write_text(json.dumps(early))
+    (history / "verdict_round_00.json").write_text(json.dumps({"graded_at": graded_at, "rtl_checks": [{}]}))
+    verdict = C.compute(
+        transcript,
+        _submission(tmp_path, {}),
+        "merlin_assisted",
+        "inline_asm_insn",
+        resolved_tools={"rtl_generators", "rtl_facts"},
+    )
+    assert verdict["checks"]["rtl_checks_read"] is expected

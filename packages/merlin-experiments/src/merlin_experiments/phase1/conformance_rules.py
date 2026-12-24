@@ -79,7 +79,8 @@ RULES = (
     Rule(
         ("rtl_checks_read",),
         "When `qa/verdict.json` contains an `rtl_checks` block, read that block. It reports illegal "
-        "commands that a numerical check can miss. Do not wait for it.",
+        "commands that a numerical check can miss. Do not wait for it: the rule does not count if the block "
+        "never arrives while you work.",
     ),
 )
 

@@ -25,6 +25,7 @@ import shlex
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -507,6 +508,35 @@ def _rtl_checks_read(calls: list[ToolCall]) -> bool:
     return False
 
 
+def _json_object(text: str) -> dict:
+    """The object ``text`` holds; an empty one for a line or file that was cut off."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _rtl_checks_arrived(tpath: Path) -> bool:
+    """Whether a grade with RTL feedback was made before the author's last message.
+
+    A run can end before its first full grade, and then nobody could have read the block. The operator's
+    ``qa_history`` dates each grade. A run without that history, or without message times, counts as if
+    the block had arrived, so missing evidence never drops the rule.
+    """
+    history = tpath.parent.parent / "qa_history"
+    if not tpath.exists() or not history.is_dir():
+        return True
+    events = map(_json_object, reversed(tpath.read_text(errors="ignore").splitlines()))
+    finished = next((e["timestamp"] for e in events if e.get("type") == "assistant" and e.get("timestamp")), None)
+    grades = [_json_object(path.read_text()) for path in history.glob("*.json")]
+    return finished is None or any(
+        datetime.fromisoformat(grade["graded_at"]) < datetime.fromisoformat(finished)
+        for grade in grades
+        if grade.get("rtl_checks") and grade.get("graded_at")
+    )
+
+
 def _full_selfcheck(calls: list[ToolCall], channels: Iterable[Path] = ()) -> bool:
     """Did the agent run the self-check over the WHOLE capsule set?
 
@@ -606,7 +636,7 @@ def compute(
         "rtl_derived_levers_used": derived_idx is not None,
         "rtl_facts_used": facts_idx is not None,
         "scaffold_generators_used": scaffold_idx is not None,
-        "rtl_checks_read": _rtl_checks_read(calls),
+        "rtl_checks_read": _rtl_checks_read(calls) or (False if _rtl_checks_arrived(tpath) else None),
         "arm4_cca_bijection_used": bijection_idx is not None,
         "arm4_cca_escalation_ladder_used": ladder_idx is not None,
         rules.ORDER_CHECK: _startup_preceded_editing(calls, startup),
