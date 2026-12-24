@@ -258,3 +258,20 @@ def test_generator_reproduces_committed_section_without_suite_replay(generator, 
         table["ROWS"], table["CENSUS"], table["SUITE_SHA256"], table["ADMISSION_SHA256"]
     )
     assert ast.dump(ast.parse(regenerated)) == ast.dump(ast.parse(committed))
+
+
+def test_each_target_writes_the_loader_its_own_roster_selects(generator, target_inputs, tmp_path):
+    shared = repo_root() / generator.WORKLOAD
+    assert generator.coverage_loader(target_inputs["descriptor"]) == shared.resolve()
+
+    # A target whose roster names no coverage loader gets its own file; the shared one is never the default.
+    descriptor = tmp_path / "target/descriptor.yaml"
+    descriptor.parent.mkdir()
+    roster = descriptor.with_name("phase0-workloads.yaml")
+    roster.write_text(yaml.safe_dump({"applications": {"model": {"loader": "model.py"}}}))
+    assert generator.coverage_loader(descriptor) == tmp_path / "target/workloads/core_aten_coverage/loader.py"
+
+    applications = {f"core_aten_coverage_{index}": {"loader": f"{index}.py"} for index in range(2)}
+    roster.write_text(yaml.safe_dump({"applications": applications}))
+    with pytest.raises(ValueError, match="more than one coverage loader"):
+        generator.coverage_loader(descriptor)
