@@ -7,6 +7,14 @@ XLEN = 64
 ROCC_OPCODE = 0x7B
 # Elements that share one E8M0 scale.
 SCALE_BLOCK = 32
+DMA_MAX_BYTES = 64
+# Banks of the scale memory. Weights own one half of them, activations the other.
+SCALE_MEMORY_BYTES, SCALE_MEMORY_BANKS = 16 * 1024, 8
+# The matmul loop holds two loops at a time. Each owns one half of every local memory.
+LOOP_BUFFERS = 2
+# Counters of the RTL: rows of scales one loop loads per operand (LoopMatmul.scala), and scales of one SPAD_REQUANT
+# (SpadRequant.scala).
+LOOP_SCALE_ROWS, REQUANTIZE_SCALES = 255, 2048
 
 
 @dataclass(frozen=True)
@@ -20,7 +28,7 @@ class MxGemminiConfig:
     @property
     def codebooks_per_half(self):
         """Loop-managed input codebooks available to either ping-pong half."""
-        return self.codebook_tables // 2
+        return self.codebook_tables // LOOP_BUFFERS
 
     @property
     def codebook_tables(self):
@@ -71,6 +79,11 @@ class MxGemminiConfig:
         return self.accumulator_bytes // self.accumulator_row_bytes
 
     @property
+    def operand_scales(self):
+        """Scales the scale memory holds for the weights, and as many for the activations."""
+        return SCALE_MEMORY_BYTES // 2
+
+    @property
     def bf16_results_per_row(self):
         return self.accumulator_row_bytes // 2
 
@@ -91,6 +104,27 @@ class MxGemminiConfig:
         return self.scratchpad_rows * self.dim // self.scratchpad_banks
 
 
+def constants(cfg):
+    """The sizes the hardware is built with. The operations in isa_operations.py name the ones that limit them."""
+    return {
+        "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,
+        "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "SCRATCHPAD_BANKS": cfg.scratchpad_banks,
+        "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "SCRATCHPAD_BANK_BYTES": cfg.bank_bytes,
+        "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes,
+        "SCRATCHPAD_ADDRESS_BITS": cfg.scratchpad_address_bits, "CODEBOOK_TABLES": cfg.codebook_tables,
+        "MIXED_PRODUCTS": cfg.mixed_products, "SIGNIFICAND_FRAGMENT_BITS": cfg.significand_fragment_bits,
+        "ACCUMULATOR_BYTES": cfg.accumulator_bytes, "ACCUMULATOR_ROWS": cfg.accumulator_rows,
+        "ACCUMULATOR_ROW_BYTES": cfg.accumulator_row_bytes, "BF16_RESULTS_PER_ROW": cfg.bf16_results_per_row,
+        "SCALE_MEMORY_BYTES": SCALE_MEMORY_BYTES, "SCALE_MEMORY_BANKS": SCALE_MEMORY_BANKS,
+        "OPERAND_SCALES": cfg.operand_scales, "DMA_MAX_BYTES": DMA_MAX_BYTES, "REQUANTIZE_SCALES": REQUANTIZE_SCALES,
+        # What one matmul loop can use.
+        "LOOP_SCRATCHPAD_ROWS": cfg.scratchpad_rows // LOOP_BUFFERS,
+        "LOOP_ACCUMULATOR_ROWS": cfg.accumulator_rows // LOOP_BUFFERS,
+        "LOOP_OPERAND_SCALES": cfg.operand_scales // LOOP_BUFFERS, "LOOP_SCALE_ROWS": LOOP_SCALE_ROWS,
+        "CODEBOOKS_PER_HALF": cfg.codebooks_per_half,
+    }
+
+
 def configuration(cfg, *, native_projection):
     """What the hardware is built with. The formats a program uses are chosen in app.py."""
     return {
@@ -102,17 +136,7 @@ def configuration(cfg, *, native_projection):
             "accumulator_rows": cfg.accumulator_rows, "native_projection": native_projection,
             "operand_pairs": [list(pair) for pair in cfg.operand_pairs],
         },
-        "constants": {
-            "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,
-            "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "SCRATCHPAD_BANKS": cfg.scratchpad_banks,
-            "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "SCRATCHPAD_BANK_BYTES": cfg.bank_bytes,
-            "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes,
-            "SCRATCHPAD_ADDRESS_BITS": cfg.scratchpad_address_bits, "CODEBOOK_TABLES": cfg.codebook_tables,
-            "CODEBOOKS_PER_HALF": cfg.codebooks_per_half, "MIXED_PRODUCTS": cfg.mixed_products,
-            "SIGNIFICAND_FRAGMENT_BITS": cfg.significand_fragment_bits,
-            "ACCUMULATOR_BYTES": cfg.accumulator_bytes, "ACCUMULATOR_ROWS": cfg.accumulator_rows,
-            "ACCUMULATOR_ROW_BYTES": cfg.accumulator_row_bytes, "BF16_RESULTS_PER_ROW": cfg.bf16_results_per_row,
-        },
+        "constants": constants(cfg),
         "domains": {"mesh_dim": {"role": "architectural", "values": [4, 8, 16, 32]}},
         "unresolved": ["Instruction field widths describe this selected snapshot. "
                        "Regenerate and qualify the catalog before selecting another configuration."],

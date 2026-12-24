@@ -107,30 +107,49 @@ def vector_operations(named):
     }
 
 
-def moves():
-    """Transfers. A memory address or a byte count is in a scalar register, and the argument names that register."""
+def moves(bank_lines):
+    """Transfers. The addresses and the byte count are in scalar registers. An address in VMEM counts words of four
+    bytes."""
     def copy(unit, mnemonic, source, target, named, **more):
         return operation(unit, [mnemonic], {"x": ["byte"], "y": ["byte"]}, ["y"], [{"x": "bytes", "y": "bytes"}],
                          named, kind="copy", storage={"x": [source], "y": [target]}, **more)
 
     scalar = {"operands": {"x": [], "y": []}, "results": ["y"], "formats": [{"x": "e8m0", "y": "e8m0"}]}
-    register = {"byte": SIZE * SIZE}  # one register
-    transfer, host = {"size_register": "byte"}, {"sizes": {}, "csr_reads": ["dma"]}
+
+    def lines(mnemonic, address):
+        """A vector move takes the lines of one register, all in one bank. Its immediate counts registers."""
+        words = f"({address} + {SIZE} * sext({mnemonic}.immediate, 12))"
+        return {"sizes": {"byte": SIZE * SIZE}, "registers": {f"{address}_register": address}, "limits": {
+            "VMEM_LINES": [f"{words} / {SIZE // 4} + {SIZE}"],
+            "VMEM_LINES_PER_BANK": [f"{words} // {SIZE // 4} % {bank_lines} + {SIZE}"]}}
+
+    def transfer(local):
+        """A transfer takes whole lines, at most DMA_MAX_BYTES of them."""
+        return {"sizes": {}, "csr_reads": ["dma"], "limits": {
+            "DMA_MAX_BYTES": [f"{SIZE} * (byte / {SIZE})"], "VMEM_BYTES": [f"4 * {local} + byte"]},
+            "registers": {"x_register": "x", "y_register": "y", "size_register": "byte"}}
+
     return {
-        "load": copy("vector_memory", "VLOAD", "vector", "mreg", {"rs1": "x", "destination": "y"}, sizes=register),
-        "store": copy("vector_memory", "VSTORE", "mreg", "vector", {"source": "x", "rs1": "y"}, sizes=register),
+        "load": copy("vector_memory", "VLOAD", "vector", "mreg", {"rs1": "x_register", "destination": "y"},
+                     **lines("VLOAD", "x")),
+        "store": copy("vector_memory", "VSTORE", "mreg", "vector", {"source": "x", "rs1": "y_register"},
+                      **lines("VSTORE", "y")),
         "transfer_in": copy("dma", "DMA_LOAD_ANY", "host", "vmem", {
-            **transfer, "host_address_register": "x", "local_address_register": "y"}, **host),
+            "size_register": "size_register", "host_address_register": "x_register",
+            "local_address_register": "y_register"}, **transfer("y")),
         "transfer_out": copy("dma", "DMA_STORE_ANY", "vmem", "host", {
-            **transfer, "local_address_register": "x", "host_address_register": "y"}, **host),
-        "load_scale": operation("scalar", ["SELD"], **scalar, named={"rs1": "x", "scale_register": "y"}, kind="copy",
+            "size_register": "size_register", "local_address_register": "x_register",
+            "host_address_register": "y_register"}, **transfer("x")),
+        "load_scale": operation("scalar", ["SELD"], **scalar, named={"rs1": "x_register", "scale_register": "y"},
+                                kind="copy", registers={"x_register": "x"},
                                 storage={"x": ["vmem"], "y": ["e8m0_scale_register"]}),
         "set_scale": operation("scalar", ["SELI"], **scalar, named={"scale_bits": "x", "scale_register": "y"},
                                kind="fill", storage={"y": ["e8m0_scale_register"]}),
     }
 
 
-def operations(vector_mnemonics):
-    return {**matmuls(), **vector_operations(vector_mnemonics), **moves()}
+def operations(vector_mnemonics, bank_lines):
+    """``bank_lines`` is VMEM_LINES_PER_BANK."""
+    return {**matmuls(), **vector_operations(vector_mnemonics), **moves(bank_lines)}
 
 # endregion

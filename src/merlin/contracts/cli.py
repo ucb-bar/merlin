@@ -405,6 +405,8 @@ def _machine(args):
 
 
 def _inspect(args):
+    from .isa.operations import limiting_sizes
+
     design = _generation_design(args)
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,
                       "instructions": len(design.isa["instructions"]),
@@ -412,6 +414,7 @@ def _inspect(args):
                       **({"storage_resources": design.software["storage_resources"]}
                          if "storage_resources" in design.software else {}),
                       "mappings": list(design.software["mappings"]),
+                      "limits": limiting_sizes(design),
                       "cases": [row["name"] for row in design.application["matmuls"]],
                       "unresolved": {key: view["unresolved"] for key, view in design.record().items()
                                      if isinstance(view, dict) and "unresolved" in view},

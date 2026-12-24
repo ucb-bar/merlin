@@ -10,6 +10,7 @@ only make sense together, such as the commands that carry a loop's arguments and
         "operands": {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]}, "results": ["c"],
         "storage": {"a": ["host"], "b": ["host"], "c": ["host"]},
         "axes": {"a": {"block": "k"}, "b": {"block": "k"}},
+        "limits": {"SCRATCHPAD_ROWS": ["(m + n) * k / 16"]},   what it takes of the sizes in config.py
         "csr_reads": ["execute", "load[0]"],      the state it depends on
         "csrs": {"execute.ws": 1},                the values that state must have
         "formats": [{"a": "mxfp8", "b": "mxfp8", "c": "bf16", "csrs": {"execute.a_format": 0, ...}}, ...]}
@@ -20,6 +21,12 @@ only make sense together, such as the commands that carry a loop's arguments and
 * ``fields`` gives the instruction fields, as ``INSTRUCTION.field``. A value is an integer, or an expression over the
   arguments such as ``"n / 16"``, where ``/`` must come out even. ``csrs`` takes the same. A field that is in neither
   is an option, 0 unless a use sets it. ``sizes`` gives the indices that have one fixed size.
+* ``limits`` says how much a use takes of a size that the hardware is built with: rows of a memory, bytes of one
+  transfer. The key is a constant of ``config.py``, which holds the number, and each amount is an expression over the
+  arguments and options. An operand at an address counts up to its last row, as in ``"a + m"``. A use that takes more
+  than there is cannot be lowered. A compiler asks ``refusal`` or ``largest`` while it chooses sizes.
+* Some instructions find a value in a register of the scalar core. ``registers`` names an argument for the number of
+  that register and says what it must hold, as in ``{"x_register": "x"}``. The program loads it.
 * The state an operation needs from earlier instructions is in ``csr_reads``. So an operation depends on the last
   write of each of these registers, and needs nothing else said about ordering.
 * Each row of ``formats`` is one supported combination of operand formats, with the CSR values (``csrs``) and fixed
@@ -35,13 +42,14 @@ scale if the step takes one. ``constants`` fixes an operand, as in relu = max(x,
 contraction starts from. ``approximate`` marks a function the hardware does not round correctly.
 
 ``optional`` lists instructions that carry arguments an operation can do without. A format row may add its own
-``instructions`` and ``csr_reads``. ``csr_writes`` gives registers the operation itself changes, with ``None`` for a
-value the program does not know.
+``instructions``, ``csr_reads`` and ``limits``. ``csr_writes`` gives registers the operation itself changes, with
+``None`` for a value the program does not know.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import re
 
 from ..numerics.data_format import BYTES
@@ -61,11 +69,19 @@ CONVERSIONS = {"quantize", "dequantize"}
 KINDS = CONTRACTIONS | POOLING | BINARY | UNARY | REDUCTIONS | MOVEMENT | CONVERSIONS
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
-_OPTIONAL = {"kind", "steps", "constants", "init", "approximate", "axes", "storage", "sizes", "arguments", "optional",
-             "fields", "csr_reads", "csrs", "csr_writes", "note"}
-_ROW = {"csrs", "csr_reads", "csr_writes", "fields", "instructions", "note"}
+_OPTIONAL = {"kind", "steps", "constants", "init", "approximate", "axes", "storage", "sizes", "arguments", "registers",
+             "optional", "fields", "limits", "csr_reads", "csrs", "csr_writes", "note"}
+_ROW = {"csrs", "csr_reads", "csr_writes", "fields", "instructions", "limits", "note"}
 # What an argument can say about an operand besides its address.
 _PARTS = ("pitch", "scales", "scales.pitch", "codebook")
+
+
+# A search for a legal size evaluates the same few expressions many times.
+_parse = lru_cache(maxsize=4096)(Expr)
+
+
+class TooLarge(ValueError):
+    """A size or an address is beyond an instruction field or a limit of the hardware."""
 
 
 def operations(isa):
@@ -90,8 +106,9 @@ def indices(operation):
 
 def argument_names(operation):
     """Every name the expressions of an operation may use."""
-    return {*indices(operation), *operation["operands"], *operation.get("arguments", {}),
-            *(f"{operand}.{part}" for operand in operation["operands"] for part in _PARTS)}
+    return frozenset((*indices(operation), *operation["operands"], *operation.get("arguments", {}),
+                      *operation.get("registers", {}),
+                      *(f"{operand}.{part}" for operand in operation["operands"] for part in _PARTS)))
 
 
 def fields(operation, row):
@@ -104,19 +121,34 @@ def csr_values(operation, row):
     return {**operation.get("csrs", {}), **row.get("csrs", {})}
 
 
+def limits(operation, row):
+    """What a use takes of the sizes in config.py: [(name of the constant, expression)]."""
+    taken = {**operation.get("limits", {}), **row.get("limits", {})}
+    return [(name, amount) for name, amounts in taken.items() for amount in amounts]
+
+
+def limiting_sizes(design):
+    """The sizes in config.py that limit some operation: {name: size}."""
+    names = {name for operation in operations(design.isa).values() for row in operation["formats"]
+             for name, _ in limits(operation, row)}
+    return {name: design.configuration["constants"][name] for name in sorted(names)}
+
+
 def arguments(operation, row):
     """The arguments every use with this format row must supply."""
     names = argument_names(operation)
-    return dict.fromkeys(name for value in (*fields(operation, row).values(), *csr_values(operation, row).values())
-                         if isinstance(value, str) for name in sorted(Expr(value, names).names))
+    values = [*fields(operation, row).values(), *csr_values(operation, row).values(),
+              *operation.get("registers", {}).values()]
+    used = [_parse(value, names).names for value in values if isinstance(value, str)]
+    used += [_amount(operation, row, amount).names & names for _, amount in limits(operation, row)]
+    return dict.fromkeys(name for group in used for name in sorted(group))
 
 
 def options(isa, name, row):
     """The instruction fields that a use may set and that are 0 otherwise: {"INSTRUCTION.field": field record}."""
     operation = operations(isa)[name]
     modes = {mode["id"]: mode for mode in isa["instructions"]}
-    carriers = [*operation["instructions"], *row.get("instructions", ()), *operation.get("optional", ())]
-    return {key: f for carrier in dict.fromkeys(carriers) for _, layout, _ in forms(modes[carrier]) for f in layout
+    return {key: f for carrier in _carriers(operation, row) for _, layout, _ in forms(modes[carrier]) for f in layout
             if (key := f"{carrier}.{f['name']}") not in fields(operation, row)}
 
 
@@ -124,6 +156,18 @@ def unbound(operation, row):
     """The indices without a size and the stored operands without an address: gaps in the description."""
     known = {*arguments(operation, row), *operation.get("sizes", {}), *operation.get("constants", {})}
     return [name for name in (*indices(operation), *operation.get("storage", {})) if name not in known]
+
+
+def _carriers(operation, row):
+    """The instructions a use with this format row can consist of."""
+    return dict.fromkeys([*operation["instructions"], *row.get("instructions", ()), *operation.get("optional", ())])
+
+
+def _amount(operation, row, text):
+    """An amount may depend on an option, such as the half of a memory a loop is told to use."""
+    carriers = _carriers(operation, row)
+    chosen = {name for name in re.findall(r"[A-Za-z_]\w*\.\w+", text) if name.partition(".")[0] in carriers}
+    return _parse(text, argument_names(operation) | chosen)
 
 
 def reads(file, operation, row):
@@ -147,6 +191,17 @@ def unplaced_instructions(isa):
             if mode["id"] not in used and not any(entries for _, _, entries in forms(mode))]
 
 
+def operation_of(isa, instructions):
+    """The operation that a sequence of instructions carries out, or None. The sequence may also write CSRs."""
+    modes = {mode["id"]: mode for mode in isa["instructions"]}
+    body = {name for name in instructions if not any(entries for _, _, entries in forms(modes[name]))}
+    for name, operation in operations(isa).items():
+        if set(operation["instructions"]) <= body and any(body <= set(_carriers(operation, row))
+                                                          for row in operation["formats"]):
+            return name
+    return None
+
+
 def validate_operations(design):
     """Check every name an operation uses: instructions, fields, registers, formats and memories."""
     isa = design.isa
@@ -159,6 +214,7 @@ def validate_operations(design):
               *design.software.get("storage_resources", {}),
               *(r["register_file"] for mode in isa["instructions"] for r in mode.get("register_operands", ())), *file.bits}
     formats = {*design.numerics["formats"], BYTES}
+    constants = (design.configuration or {}).get("constants", {})
     for name, operation in operations(isa).items():
         def refuse(reason):
             raise ValueError(f"operation {name}: {reason}")
@@ -208,8 +264,14 @@ def validate_operations(design):
                     refuse(f"{key} cannot be fixed to {value}")
             try:
                 arguments(operation, row)
+                amounts = [(limit, _amount(operation, row, amount)) for limit, amount in limits(operation, row)]
             except EffectError as error:
                 refuse(error)
+            for limit, amount in amounts:
+                if type(constants.get(limit)) is not int or constants[limit] < 1:
+                    refuse(f"config.py has no size named {limit}")
+                if unknown := amount.names - argument_names(operation) - set(options(isa, name, row)):
+                    refuse(f"{sorted(unknown)} is not an option")
             seen.append({key: row[key] for key in operands} | {"csrs": values, "fields": row.get("fields", {})})
         if any(a == b for i, a in enumerate(seen) for b in seen[:i]):
             refuse("a format combination is listed twice")
@@ -254,16 +316,37 @@ def select(isa, use):
     raise ValueError(f"{use.operation} does not compute {' x '.join(use.formats.values())}; it has {', '.join(offered)}")
 
 
-def _evaluate(use, operation, row, values):
-    """The integers these fields or registers get in one use."""
+def _given(use, operation):
+    """The arguments of a use, with the sizes that are fixed."""
     given = {name: value for name, value in use.arguments.items() if name in argument_names(operation)}
     for index, size in operation.get("sizes", {}).items():
         if given.setdefault(index, size) != size:
             raise ValueError(f"{use.operation}: {index} is always {size}")
+    return given
+
+
+def taken(design, use):
+    """What a use takes of each size limit: [(name of the constant, amount, size)]. An amount is None if it depends on
+    an argument that is not known."""
+    operation, row, result = operations(design.isa)[use.operation], select(design.isa, use), []
+    given = _given(use, operation)
+    for name, text in limits(operation, row):
+        amount = _amount(operation, row, text)
+        chosen = {option: use.arguments.get(option, 0) for option in amount.names - argument_names(operation)}
+        try:
+            result.append((name, amount(given | chosen), design.configuration["constants"][name]))
+        except EffectError as error:
+            raise ValueError(f"{use.operation}: {error}") from None
+    return result
+
+
+def _evaluate(use, operation, row, values):
+    """The integers these fields or registers get in one use."""
+    given = _given(use, operation)
     if missing := [name for name in arguments(operation, row) if name not in given]:
         raise ValueError(f"{use.operation} needs {', '.join(missing)}")
     try:
-        return {key: Expr(value, set(given))(given) if isinstance(value, str) else value
+        return {key: _parse(value, frozenset(given))(given) if isinstance(value, str) else value
                 for key, value in values.items()}
     except EffectError as error:
         raise ValueError(f"{use.operation}: {error}") from None
@@ -284,8 +367,9 @@ def required_registers(isa, use):
     return {register: values[register] for register in needed}
 
 
-def commands(isa, use):
-    """The instructions of one use, in order, with all their fields."""
+def commands(design, use):
+    """The instructions of one use, in order, with all their fields. Refuses a use the hardware has no room for."""
+    isa = design.isa
     operation, row = operations(isa)[use.operation], select(isa, use)
     modes = {mode["id"]: mode for mode in isa["instructions"]}
     names = argument_names(operation)
@@ -302,22 +386,63 @@ def commands(isa, use):
         form, layout, _ = forms(modes[name])[0]
         values = {f["name"]: given.get(f"{name}.{f['name']}", f.get("minimum", 0)) for f in layout}
         for f in layout:
-            if values[f["name"]] is not None and not _fits(f, values[f["name"]]):
-                raise ValueError(f"{use.operation}: {values[f['name']]} does not fit {name}.{f['name']}")
+            if (value := values[f["name"]]) is not None and not _fits(f, value):
+                small = value <= f.get("maximum", (1 << f["width"]) - 1)
+                raise (ValueError if small else TooLarge)(f"{use.operation}: {value} does not fit {name}.{f['name']}")
         result.append(Command(name, values, form))
+    for name, amount, size in taken(design, use):
+        if amount is not None and amount > size:
+            raise TooLarge(f"{use.operation} takes {amount} of {name}, which is {size}")
     return result
 
 
-def lower(isa, uses, live=None):
+def refusal(design, use):
+    """Why the hardware cannot carry out a use, as an exception, or None if it can.
+
+    A compiler asks this while it chooses sizes. What it does not know yet, such as the addresses, may be left out.
+    """
+    try:
+        unknown = dict.fromkeys(arguments(operations(design.isa)[use.operation], select(design.isa, use)))
+        commands(design, replace(use, arguments=unknown | use.arguments))
+    except ValueError as error:
+        return error
+
+
+def largest(design, use, index, most):
+    """The largest size of one index, up to ``most``, that the hardware accepts for this use. The other arguments stay,
+    and may be left out as in ``refusal``. Raises the reason when no size is legal."""
+    def attempt(size):
+        return refusal(design, replace(use, arguments={**use.arguments, index: size}))
+
+    # A size can also be refused because it ends inside a block. Those are stepped over: only TooLarge says that every
+    # larger size is refused as well.
+    best, reason, low, high = None, None, 0, most + 1
+    while high - low > 1:
+        middle = size = (low + high) // 2
+        while size > low and (error := attempt(size)) and not isinstance(error, TooLarge):
+            reason, size = reason or error, size - 1
+        if size == low:
+            low = middle
+        elif error:
+            reason, high = error, size
+        else:
+            best, low = size, middle
+    if best is None:
+        raise reason or ValueError(f"{use.operation}: {index} cannot be {most}")
+    return best
+
+
+def lower(design, uses, live=None):
     """The instructions of a program: each use, preceded by the CSR writes it still needs.
 
     ``live`` holds the register values known at the start. The default is the declared reset values.
     """
+    isa = design.isa
     file, program = CsrFile(isa), []
     live = dict(file.reset if live is None else live)
     for use in uses:
         setup, live = file.configure(live, required_registers(isa, use))
-        body = commands(isa, use)
+        body = commands(design, use)
         program += [*setup, *body]
         for command in body:
             live = file.after(live, command)
@@ -345,8 +470,9 @@ def dependencies(isa, program):
     return result
 
 
-def check(isa, program, live=None):
+def check(design, program, live=None):
     """Follow the CSRs through commands and uses. Raises where a use finds a register unset or with another value."""
+    isa = design.isa
     file = CsrFile(isa)
     live = dict(file.reset if live is None else live)
     for position, item in enumerate(program):
@@ -355,7 +481,7 @@ def check(isa, program, live=None):
                 if live.get(register) != value:
                     held = "is not known" if register not in live else f"is {live[register]}"
                     raise ValueError(f"step {position}: {item.operation} needs {register} = {value}, but it {held}")
-            _, live = lower(isa, [item], live)
+            _, live = lower(design, [item], live)
         else:
             live = file.after(live, item)
     return live

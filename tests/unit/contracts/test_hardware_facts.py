@@ -230,6 +230,12 @@ def test_storage_resources_reject_wrong_or_missing_selected_rtl(fact, diagnostic
         hardware_facts.derive(_design("mx_gemmini"), _factset(fact))
 
 
+def test_the_sizes_that_limit_operations_come_from_config_py():
+    facts = hardware_facts.derive(_design("mx_gemmini"))
+    assert _value(facts, "limits", "LOOP_ACCUMULATOR_ROWS") == 256
+    assert facts.provenance["facts", "limits", "LOOP_ACCUMULATOR_ROWS"].spec == "config.constants.LOOP_ACCUMULATOR_ROWS"
+
+
 def test_a_quantity_neither_source_establishes_is_absent_and_refused():
     facts = hardware_facts.derive(_design())
     # A dense store's origin is a software allocation choice, not a hardware number.

@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 import inspect
 
+from ..isa.operations import Use, operation_of, refusal
 from ..numerics.arithmetic import bounded_signed_dot
 from ..numerics import anchored, mx_block
 
@@ -236,12 +237,9 @@ def _mx_packed_signature(design, name, mapping):
             or not required <= roles):
         return None
     if k > 32:
-        storage = design.software["configuration"].get("native_projection", {}).get("loop_storage", {})
-        scratchpad = design.memory("scratchpad")["rows"]
-        rows = (m + n) * k // (2 * topology)
-        if (storage.get("scratchpad_halves") != 2 or rows > scratchpad // 2
-                or k // 32 * max(m, n) > storage.get("scale_elements_per_half", 0)
-                or (codebook and max(m, n) // 2 > storage.get("codebook_tables_per_half", 0))):
+        operation = operation_of(design.isa, [stage["instruction"] for stage in mapping["stages"]])
+        operands = {"a": reduction["operand"], "b": reduction["operand"], "c": reduction["result"]}
+        if operation is None or refusal(design, Use(operation, operands, {"m": m, "n": n, "k": k})):
             return None
     return VirtualTileSignature((m, n, k), False, "i8", "bf16", tuple(map(tuple, lanes)), fmt)
 

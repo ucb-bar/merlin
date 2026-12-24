@@ -10,6 +10,7 @@ POOL_BITS = 2  # width of each CONFIG.store pooling field
 DMA_MAX_BYTES = 64
 DMA_ADDRESS_BITS = 40
 DMA_BEAT_BYTES = 16
+LOOP_BUFFERS = 2  # The matmul loop holds two loops at a time. Each owns one half of every local memory.
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,8 @@ def configuration(cfg):
             "SCRATCHPAD_BANKS": cfg.scratchpad_banks, "ACCUMULATOR_BANKS": cfg.accumulator_banks,
             "SCRATCHPAD_BANK_ROWS": scratchpad_bank_rows, "ACCUMULATOR_BANK_ROWS": accumulator_bank_rows,
             "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "ACCUMULATOR_ROWS": cfg.accumulator_rows,
+            "LOOP_SCRATCHPAD_ROWS": cfg.scratchpad_rows // LOOP_BUFFERS,
+            "LOOP_ACCUMULATOR_ROWS": cfg.accumulator_rows // LOOP_BUFFERS,
             "SCRATCHPAD_ADDRESS_BITS": (cfg.scratchpad_rows - 1).bit_length(),
             "ACCUMULATOR_ADDRESS_BITS": (cfg.accumulator_rows - 1).bit_length(),
         },

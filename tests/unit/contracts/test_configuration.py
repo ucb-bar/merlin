@@ -30,8 +30,10 @@ def test_configuration_owns_selected_parameters_and_survives_export(target, tmp_
 
 def test_old_four_file_descriptions_still_work(tmp_path):
     original = load_design(DESIGNS / "gemmini/spec")
-    isa = {key: value for key, value in original.isa.items() if key != "configuration_sha256"}
-    legacy = Design(original.software, original.numerics, isa, original.application, {})
+    # Operations need config.py for their limits, and a choice of formats needs operations. Old descriptions have neither.
+    isa = {key: value for key, value in original.isa.items() if key not in ("configuration_sha256", "operations")}
+    application = {key: value for key, value in original.application.items() if key != "formats"}
+    legacy = Design(original.software, original.numerics, isa, application, {})
     path = write_design(legacy, tmp_path / "spec")
     assert len(list(path.glob("*.py"))) == 4
     assert load_design(path).configuration is None

@@ -71,11 +71,12 @@ CONVERSION = {
 }
 
 
-def mesh_formats(pairs, results, sizes, *, registers=lambda packing: {}, loads_codebooks=False):
+def mesh_formats(pairs, results, sizes, *, limits, registers=lambda packing: {}, loads_codebooks=False):
     """The format rows of a matmul: every operand pair of the mesh with every result it can be stored as.
 
     ``sizes`` gives the fields that hold m and n, and ``registers`` the CSR values that follow from the arguments, for
-    the number of elements in one byte. ``loads_codebooks`` is for a loop that brings its own operand codebooks.
+    the number of elements in one byte. ``limits`` gives the room a product takes, for that number and the result.
+    ``loads_codebooks`` is for a loop that brings its own operand codebooks.
     """
     rows = []
     for a, b in pairs:
@@ -87,12 +88,13 @@ def mesh_formats(pairs, results, sizes, *, registers=lambda packing: {}, loads_c
             packing = PACKING.get(a, 1)
             values = {"execute.a_format": FORMAT_CODES[a], "execute.b_format": FORMAT_CODES[b],
                       "execute.out_format": FORMAT_CODES[c], "execute.lut": int(bool(indexed)), **registers(packing)}
-            row = {"a": a, "b": b, "c": c, "csrs": values, "fields": sizes(packing)}
+            row = {"a": a, "b": b, "c": c, "csrs": values, "fields": sizes(packing), "limits": limits(packing, c)}
             if indexed:
                 values["scale_memory.lut_log2_rows"] = FP6_LUT.codebook_log2_rows
             if loads_codebooks and indexed:
                 # The RTL leaves the flags alone and Spike turns them on, so a program cannot rely on either.
                 row["fields"] |= {"LOOP_WS_CONFIG_LUTS.a": "a.codebook", "LOOP_WS_CONFIG_LUTS.b": "b.codebook"}
+                row["limits"]["CODEBOOKS_PER_HALF"] = [f"{size} / {1 << FP6_LUT.codebook_log2_rows}" for size in "mn"]
                 row |= {"instructions": ["LOOP_WS_CONFIG_LUTS"],
                         "csr_writes": {f"codebooks[{bank}]": None for bank in sorted(indexed)}}
             else:
@@ -127,16 +129,50 @@ def local(prefix, row, rows=None, columns=None, **flags):
 
 
 def matmuls(dim, pairs):
+    block = SCALE_BLOCK // dim  # tiles along one scale block
     streams = {f"load[{stream}].{name}": value for stream, operand in enumerate("ab") for name, value in (
         ("shrunk", 0), ("pixel_repeats", 1), ("block_stride", dim), ("byte_stride", f"{operand}.pitch"))}
 
     def loop_sizes(packing):
-        """The loop counts tiles. Four-bit elements put two rows of a and two columns of b in one byte. Only m may
-        end inside a tile, and k ends with a scale block."""
-        whole = {"i": f"m / {packing * dim}", "pad_i": 0}
-        rows = {"i": f"(m + {dim - 1}) // {dim}", "pad_i": f"-m % {dim}"} if packing == 1 else whole
-        sizes = {**rows, "j": f"n / {packing * dim}", "k": f"{SCALE_BLOCK // dim} * (k / {SCALE_BLOCK})"}
+        """The loop counts tiles, in whole scale blocks. Four-bit elements put two rows of a and two columns of b in
+        one byte. Only m may end inside a tile."""
+        if packing == 1:
+            sizes = {"i": f"{block} * ((m + {dim - 1}) // {dim} / {block})", "pad_i": f"-m % {dim}",
+                     "j": f"{block} * (n / {SCALE_BLOCK})"}
+        else:
+            sizes = {"i": f"m / {packing * dim}", "pad_i": 0, "j": f"n / {packing * dim}"}
+        sizes["k"] = f"{block} * (k / {SCALE_BLOCK})"
         return {f"LOOP_WS_CONFIG_BOUNDS.{name}": value for name, value in sizes.items()}
+
+    def tile_rows(packing):
+        """The local rows of one column of a, as whole tiles."""
+        return f"(m + {dim - 1}) // {dim} * {dim}" if packing == 1 else f"m / {packing}"
+
+    def accumulator_rows(packing):
+        """Tiles of one-byte elements share a group of rows, four to a group. A row of tiles starts a new group."""
+        if packing > 1:
+            return f"m * n / {packing * packing * dim}"
+        columns = 4 * max(1, 16 // dim) * dim
+        return f"(m + {dim - 1}) // {dim} * ((n + {columns - 1}) // {columns}) * {columns // 4}"
+
+    def loop_room(packing):
+        """A loop owns half of the accumulator, and of the scale memory for each operand."""
+        return {"LOOP_ACCUMULATOR_ROWS": [accumulator_rows(packing)],
+                "LOOP_OPERAND_SCALES": [f"{packing} * ({tile_rows(packing)}) * (k / {SCALE_BLOCK})",
+                                        f"n * (k / {SCALE_BLOCK})"]}
+
+    def host_room(packing, result):
+        """The operands also share one half of the scratchpad, or both when a starts in the first and b ends in the
+        second."""
+        rows = f"(({tile_rows(packing)}) * k + n / {packing} * k) / {dim}"
+        return {"LOOP_SCRATCHPAD_ROWS": [f"{rows} // (1 + (LOOP_WS.a_half == 1 and LOOP_WS.b_half == 2))"],
+                **loop_room(packing), "LOOP_SCALE_ROWS": [f"k / {SCALE_BLOCK}"]}
+
+    def local_room(packing, result):
+        stored = {"bf16": 2}.get(result, f"1 / {PACKING.get(result, 1)}")
+        return {"SCRATCHPAD_ROWS": [f"a + ({tile_rows(packing)}) * k / {dim}", f"b + n / {packing} * k / {dim}",
+                                    f"c + {packing} * ({tile_rows(packing)}) * n * {stored} / {dim}"],
+                **loop_room(packing)}
 
     def local_sizes(packing):
         """b is given by the row after its last one."""
@@ -146,13 +182,23 @@ def matmuls(dim, pairs):
         """The scale memory counts the tiles of the loop to find the scales of each."""
         return {f"scale_memory.{name}": loop_sizes(packing)[f"LOOP_WS_CONFIG_BOUNDS.{name}"] for name in "ijk"}
 
-    local_formats = mesh_formats(pairs, ["bf16", "mxfp8", "mxfp4", "mxfp6_lut"], local_sizes, registers=scale_windows)
+    local_formats = mesh_formats(pairs, ["bf16", "mxfp8", "mxfp4", "mxfp6_lut"], local_sizes, registers=scale_windows,
+                                 limits=local_room)
     for row in local_formats:
         if row["c"] != "bf16":
             row["csrs"]["scale_memory.dram"] = "c.scales"
             row["csr_reads"] += ["scale_memory.dram", "scale_memory.resident"]
             if (row["a"] == "mxfp8") != (row["c"] == "mxfp8"):  # the scales would arrive in the layout of a
                 row["csrs"]["scale_memory.resident"] = 0
+
+    def tile_room(resident):
+        def limits(packing, result):
+            """A tile of four-bit elements fills a group of accumulator rows, any other a quarter of it."""
+            weights = [] if resident else ["b + k"]
+            return {"MESH_DIM": [f"m / {packing}", f"n / {packing}", "k"],
+                    "SCRATCHPAD_ROWS": [f"a + m / {packing}", *weights],
+                    "ACCUMULATOR_ROWS": [f"c + {dim if packing > 1 else dim // 4}"]}
+        return limits
 
     def tile_sizes(compute):
         def sizes(packing):
@@ -182,7 +228,7 @@ def matmuls(dim, pairs):
             "csr_reads": ["execute", "load[0]", "load[1]", "store.pool_size", "store.byte_stride"],
             "csrs": {**EXECUTE_LOOP, **streams, "store.pool_size": 0},
             "csr_writes": {f"scale_memory.{name}": None for name in SCALE_WINDOWS},
-            "formats": mesh_formats(pairs, ["bf16"], loop_sizes, loads_codebooks=True,
+            "formats": mesh_formats(pairs, ["bf16"], loop_sizes, loads_codebooks=True, limits=host_room,
                                     registers=lambda packing: {
                                         "store.byte_stride": "c.pitch" if packing == 1 else f"{packing} * c.pitch"}),
             "note": "The loop moves the operands, their scales and codebooks, and the result by itself. A result "
@@ -205,7 +251,7 @@ def matmuls(dim, pairs):
             **MATMUL, "storage": {"a": ["scratchpad"], "b": ["scratchpad"], "c": ["accumulator"]},
             "instructions": ["PRELOAD", "COMPUTE_PRELOADED"],
             "csr_reads": ["execute", *(f"scale_memory.{name}" for name in SCALE_WINDOWS)], "csrs": EXECUTE,
-            "formats": mesh_formats(pairs, ["bf16"], tile_sizes("COMPUTE_PRELOADED")),
+            "formats": mesh_formats(pairs, ["bf16"], tile_sizes("COMPUTE_PRELOADED"), limits=tile_room(False)),
             "note": "One mesh tile. PRELOAD names the weights and the result, COMPUTE_PRELOADED the activations. "
                     "The options PRELOAD.preload_tile_k, destination_tile_i and destination_tile_j say which tile of "
                     "a larger product this is, to find its scales.",
@@ -214,7 +260,7 @@ def matmuls(dim, pairs):
             **MATMUL, "storage": {"a": ["scratchpad"], "c": ["accumulator"]},
             "instructions": ["PRELOAD", "COMPUTE_ACCUMULATE"],
             "csr_reads": ["execute", *(f"scale_memory.{name}" for name in SCALE_WINDOWS)], "csrs": EXECUTE,
-            "formats": mesh_formats(pairs, ["bf16"], tile_sizes("COMPUTE_ACCUMULATE")),
+            "formats": mesh_formats(pairs, ["bf16"], tile_sizes("COMPUTE_ACCUMULATE"), limits=tile_room(True)),
             "note": "The same with the weights that the previous tile left in the mesh.",
         },
     }
@@ -253,10 +299,12 @@ def vpu_operation(op, lanes, *, broadcast=False):
         results = {"y": group, "sum": ["group"]}
         fields["VPU_EXEC.immediate"] = "sum"
     operands |= results
+    rows = {name: fields["VPU_EXEC.rows"] if index == group else "group" for name, index in operands.items() if index}
     return {
         **({"kind": steps[0]} if len(steps) == 1 else {"steps": steps}), "unit": "vpu", "instructions": ["VPU_EXEC"],
         "operands": operands, "results": list(results), **({"approximate": True} if TABLES & set(steps) else {}),
-        "storage": {name: ["scratchpad"] for name, index in operands.items() if index}, "fields": fields,
+        "storage": {name: ["scratchpad"] for name in rows}, "fields": fields,
+        "limits": {"SCRATCHPAD_ROWS": [f"{name} + {count}" for name, count in rows.items()]},
         "formats": [dict.fromkeys(operands, "bf16")],
     }
 
@@ -273,8 +321,12 @@ def copy(unit, instruction, source, target, formats, **more):
             "formats": [{"x": before, "y": after} for before, after in formats], **more}
 
 
-def moves():
+def moves(dim):
     """Transfers. MVIN and scratchpad stores move bytes. A store from the accumulator converts BF16."""
+    transfer = {"MESH_DIM": ["row"], "DMA_MAX_BYTES": ["column"]}
+    blocks = f"((column + {dim - 1}) // {dim} - 1)"  # blocks of columns, as wide as the mesh, after the first one
+    # An accumulator row holds the results of two rows.
+    exits = {"MESH_DIM": ["row"], "BF16_RESULTS_PER_ROW": ["2 * column"], "ACCUMULATOR_ROWS": ["x + (row + 1) // 2"]}
     plain = {"csr_reads": ["store.pool_size", "store.byte_stride"],
              "csrs": {"store.pool_size": 0, "store.byte_stride": "y.pitch"}}
     block = {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."}
@@ -284,7 +336,8 @@ def moves():
                         csr_reads=[f"load[{stream}]"],
                         csrs={f"load[{stream}].{key}": value for key, value in (
                             ("shrunk", 0), ("pixel_repeats", 1), ("block_stride", "block_stride"),
-                            ("byte_stride", "x.pitch"))})
+                            ("byte_stride", "x.pitch"))},
+                        limits={**transfer, "SCRATCHPAD_ROWS": [f"y + {blocks} * block_stride + row"]})
              for stream, (name, mnemonic) in enumerate((("move_in", "MVIN"), ("move_in_2", "MVIN2"),
                                                         ("move_in_3", "MVIN3")))}
     scales = ["scale_memory.dram", "scale_memory.i", "scale_memory.j", "scale_memory.k", "scale_memory.resident"]
@@ -299,7 +352,8 @@ def moves():
         return local(f"{instruction}.source", "x", "row", "column", **flags)
 
     result = {"fields": {"MVOUT.host_address": "y", **store("MVOUT", is_accumulator=1)},
-              "csr_reads": ["execute.out_format", *plain["csr_reads"]], "csrs": plain["csrs"]}
+              "csr_reads": ["execute.out_format", *plain["csr_reads"]], "csrs": plain["csrs"], "limits": exits}
+    scale_room = {"OPERAND_SCALES": ["y + row * column"]}
     scale_fields = {"MX_LOAD_SCALES.dram": "x", "MX_LOAD_SCALES.pitch": "x.pitch", "MX_LOAD_SCALES.destination": "y",
                     "MX_LOAD_SCALES.rows": "row", "MX_LOAD_SCALES.row_bytes": "column"}
     quantized = copy("store", "MVOUT", "accumulator", "host", [("bf16", "mxfp8"), ("bf16", "mxfp4")], **result,
@@ -310,25 +364,28 @@ def moves():
     return {
         **loads,
         "move_out": copy("store", "MVOUT", "scratchpad", "host", [("bytes", "bytes")],
-                         fields={"MVOUT.host_address": "y", **store("MVOUT")}, **plain),
+                         fields={"MVOUT.host_address": "y", **store("MVOUT")}, **plain,
+                         limits={**transfer, "SCRATCHPAD_ROWS": [f"x + {blocks} * {dim} + row"]}),
         "store_result": copy("store", "MVOUT", "accumulator", "host", [("bf16", "bf16")],
                              **{**result, "csrs": {**result["csrs"], "execute.out_format": FULL_PRECISION}}),
         "store_quantized": quantized,
         "move_result": copy("store", "STORE_SPAD", "accumulator", "scratchpad", [("bf16", "bf16")],
                             fields={**store("STORE_SPAD", is_accumulator=1), "STORE_SPAD.source_bf16": 1,
                                     **local("STORE_SPAD.destination", "y"), "STORE_SPAD.stride": "(1 << 31) + y.pitch"},
+                            limits={**exits, "SCRATCHPAD_ROWS": ["y + 1"]},
                             csr_reads=["execute.out_format"], csrs={"execute.out_format": FULL_PRECISION}),
         # The scale memory lays scales out for the operand format that is set when they arrive: plain FP8, or any other.
         "load_activation_scales": copy("scale_loader", "MX_LOAD_SCALES", "host", "scale_memory", [("e8m0", "e8m0")],
-                                       fields={**scale_fields, "MX_LOAD_SCALES.select": 0},
+                                       fields={**scale_fields, "MX_LOAD_SCALES.select": 0}, limits=scale_room,
                                        csr_reads=["execute.a_format", "execute.alt_format", "codebooks[1].enabled"],
                                        csrs={"execute.alt_format": 0}),
         "load_weight_scales": copy("scale_loader", "MX_LOAD_SCALES", "host", "scale_memory", [("e8m0", "e8m0")],
-                                   fields={**scale_fields, "MX_LOAD_SCALES.select": 1},
+                                   fields={**scale_fields, "MX_LOAD_SCALES.select": 1}, limits=scale_room,
                                    csr_reads=["execute.b_format", "execute.weight_alt_xor", "codebooks[0].enabled"],
                                    csrs={"execute.weight_alt_xor": 0}),
         "load_codebooks": copy("codebook_loader", "MX_LOAD_LUT", "host", None, [("e3m2", "e3m2")],
                                sizes={"column": FP6_LUT.codebook_entries},
+                               limits={"CODEBOOK_TABLES": ["row * (1 + MX_LOAD_LUT.half_mode)"]},
                                fields={"MX_LOAD_LUT.gated": 0, "MX_LOAD_LUT.dram": "x", "MX_LOAD_LUT.books": "row",
                                        "MX_LOAD_LUT.entry_bits": 6},
                                note="One row is one codebook. It fills the tables of the bank it names, which have no "
@@ -336,7 +393,7 @@ def moves():
     }
 
 
-def requantize(*, resident):
+def requantize(dim, *, resident):
     """SPAD_REQUANT picks its result format by its own fields. A resident one also files the scales for a matmul."""
     def row(name, **choice):
         flags = {"fp4": 0, "lut": 0, "fp6": 0, "alt": 0, "lut_log2_rows": 0} | choice
@@ -344,7 +401,11 @@ def requantize(*, resident):
         if resident:  # they arrive in the layout of the activation format
             result |= {"csr_reads": ["execute.a_format", "execute.alt_format"],
                        "csrs": {"execute.a_format": FORMAT_CODES[name], "execute.alt_format": 0}}
-        return result | CONVERSION.get(name, {})
+        rows = f"y + (m + -m % {packed(name) * dim} * SPAD_REQUANT.tiled) * n / {packed(name) * dim}"
+        return result | {"limits": {"SCRATCHPAD_ROWS": [f"x + m * n / {dim // 2}", rows]}} | CONVERSION.get(name, {})
+
+    def packed(name):
+        return PACKING[name]
 
     formats = [row("mxfp8"), row("mxfp4", fp4=1),
                row("mxfp6_lut", lut=1, fp6=1, lut_log2_rows=FP6_LUT.codebook_log2_rows)]
@@ -358,13 +419,16 @@ def requantize(*, resident):
         "storage": {"x": ["scratchpad"], "y": ["scratchpad"]}, "formats": formats,
         "fields": {"SPAD_REQUANT.src": "x", "SPAD_REQUANT.dst": "y", "SPAD_REQUANT.scale_dram": "y.scales",
                    "SPAD_REQUANT.m": "m", "SPAD_REQUANT.n": "n", "SPAD_REQUANT.resident": int(resident)},
+        # The scales leave in groups of 32, one for each block of 32 elements.
+        "limits": {"REQUANTIZE_SCALES": [f"32 * (m * n / {32 * SCALE_BLOCK})"]},
         "note": "The scales go to host memory" + (", and to the first half of the activation scales." if resident
                                                    else "."),
     }
 
 
 def operations(cfg):
-    return {**matmuls(cfg.dim, cfg.operand_pairs), **vector_operations(cfg.vector_lanes), **moves(),
-            "requantize": requantize(resident=False), "requantize_resident": requantize(resident=True)}
+    return {**matmuls(cfg.dim, cfg.operand_pairs), **vector_operations(cfg.vector_lanes),
+            **moves(cfg.dim), "requantize": requantize(cfg.dim, resident=False),
+            "requantize_resident": requantize(cfg.dim, resident=True)}
 
 # endregion

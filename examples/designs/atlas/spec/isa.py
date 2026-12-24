@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from merlin.contracts.isa.encoding import validate_modes
 
 from . import isa_operations as state
+from .config import AtlasConfig
 from .isa_encoding import XLEN, AtlasEncoding, RegisterOperand, RV32I
 
 
@@ -271,4 +272,4 @@ STREAM = {
 
 atlas = AtlasISA()
 ISA = atlas.build()
-CSRS, OPERATIONS = state.CSRS, state.operations(atlas.vector_operations)
+CSRS, OPERATIONS = state.CSRS, state.operations(atlas.vector_operations, AtlasConfig().vmem_lines_per_bank)

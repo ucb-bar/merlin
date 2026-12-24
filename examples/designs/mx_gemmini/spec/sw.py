@@ -1,13 +1,17 @@
 """Host-side lowering for native contiguous MX projection loops."""
 
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
+from types import SimpleNamespace
 
 from merlin.contracts.isa import encode_payload
+from merlin.contracts.isa.operations import Use, refusal
 from merlin.contracts.model import canonical
 
-from .config import SCALE_BLOCK, MxGemminiConfig
+from .config import SCALE_BLOCK, SCALE_MEMORY_BANKS, SCALE_MEMORY_BYTES, MxGemminiConfig, constants
 from .isa_encoding import FULL_PRECISION, VECTOR_ROW_LENGTH_BITS, VPU_OPS
+from .isa_operations import operations
 from .nums import BF16, PROJECTIONS, SCALAR_VPU_ARITHMETIC, ProjectionFormat
 
 # region 1. Geometry and host buffers
@@ -101,7 +105,6 @@ class DecoderSchedule:
 # region 3. Matmul loop mapping
 
 CANDIDATE_BLOCKS = (512, 256, 128, 64, 32, 16, 8)
-SCALE_ELEMENTS_PER_HALF = 4096
 
 
 @dataclass(frozen=True)
@@ -110,26 +113,23 @@ class NativeProjection:
     projection: ProjectionFormat
     instruction_set: list
 
+    @cached_property
+    def hardware(self):
+        """The operations of this mesh and the sizes that limit them."""
+        return SimpleNamespace(isa={"instructions": self.instruction_set, "operations": operations(self.mesh)},
+                               configuration={"constants": constants(self.mesh)})
+
     def tiling(self, m, k, n):
-        dim = self.mesh.dim
-        tile = dim * self.projection.elements_per_byte
-        if min(m, k, n) <= 0 or m % tile or n % tile or k % SCALE_BLOCK or m % 8 or n % 8:
-            raise ValueError("shape violates native projection tile or scale-plane alignment")
-        candidates = CANDIDATE_BLOCKS
-        for nc in candidates:
-            if nc < tile or n % nc or m * nc > self.mesh.accumulator_rows // 2 * (4 * dim):
-                continue
-            if self.projection.codebook_entries:
-                group = 1 << self.projection.codebook_log2_rows
-                if any(count % group or count // group > self.mesh.codebooks_per_half or count // group * self.projection.codebook_bytes % 8
-                       for count in (m, nc)):
-                    continue
-            for kt in candidates:
-                if (kt >= SCALE_BLOCK and k % kt == 0
-                    and (m + nc) * kt <= self.mesh.scratchpad_rows // 2 * tile
-                    and kt // SCALE_BLOCK * max(m, nc) <= SCALE_ELEMENTS_PER_HALF):
-                    return nc, kt
-        raise ValueError("no tiling fits the accumulator, scratchpad and scale/codebook windows")
+        """The widest loop that divides the product and that the hardware accepts, and then the deepest."""
+        if min(m, k, n) <= 0 or m % (self.mesh.dim * self.projection.elements_per_byte):
+            raise ValueError("the native projection takes whole tiles")
+        formats, reason = {"a": self.projection.name, "b": self.projection.name, "c": "bf16"}, None
+        for nc in CANDIDATE_BLOCKS:
+            for kt in CANDIDATE_BLOCKS:
+                if n % nc == 0 and k % kt == 0:
+                    if not (reason := refusal(self.hardware, Use("loop_matmul", formats, {"m": m, "n": nc, "k": kt}))):
+                        return nc, kt
+        raise ValueError(f"no tiling fits: {reason or 'no candidate block divides the product'}")
 
     def lower(self, workload, buffers, *, first_loop=0):
         """Configure streams and emit ordered loop commands for C = A @ B with dense row pitches."""
@@ -184,7 +184,7 @@ def native_loop_parameters(mesh):
     """The loop shapes and buffer layout NativeProjection.lower accepts, for every format the mesh builds."""
     return {
         "contiguous_operands": True,
-        "m_and_n_multiple": {p.name: mesh.dim * p.elements_per_byte for p in PROJECTIONS
+        "m_and_n_multiple": {p.name: max(SCALE_BLOCK, mesh.dim * p.elements_per_byte) for p in PROJECTIONS
                              if mesh.dim in p.decoder_meshes},
         "m_and_n_multiple_of_eight": True,
         "k_multiple": SCALE_BLOCK,
@@ -192,11 +192,9 @@ def native_loop_parameters(mesh):
         "scale_layouts": {"a": f"[K/{SCALE_BLOCK}][M]", "b": f"[K/{SCALE_BLOCK}][N]"},
         "double_buffering": "alternate half 1/2 using preceding loop count",
         "buffer_alignment": {"scales_and_luts_bytes": 8, "bf16_output_bytes": 2},
-        "loop_storage": {"scratchpad_halves": 2, "accumulator_halves": 2,
-                         "scale_elements_per_half": SCALE_ELEMENTS_PER_HALF,
-                         # ScaleFactorMem.scala: each operand owns four banks, split into two halves.
-                         "scale_memory_banks": {"weight": [0, 1, 2, 3], "activation": [4, 5, 6, 7]},
-                         "codebook_tables_per_half": mesh.codebooks_per_half},
+        # ScaleFactorMem.scala: each operand owns half of the banks. The LOOP_ constants say what one loop can use.
+        "scale_memory_banks": {"weight": list(range(SCALE_MEMORY_BANKS // 2)),
+                               "activation": list(range(SCALE_MEMORY_BANKS // 2, SCALE_MEMORY_BANKS))},
         "row_pitch_bytes": {"a": "K", "b": "N // elements_per_byte", "store": "2 * elements_per_byte * N"},
     }
 
@@ -267,10 +265,9 @@ class MxGemminiTarget:
                                 "row_elements": cfg.bf16_results_per_row, "format": "bf16",
                                 "address_unit": {"kind": "local_row", "bytes": cfg.accumulator_row_bytes}},
             },
-            # DIM=16 RTL configuration (ConfigsMx.scala and ScaleFactorMem.scala).
             # The loop owns placement within this storage. This describes physical banks.
-            "storage_resources": {"scale_memory": {"bytes": 16 * 1024, "banks": 8, "row_bytes": 16,
-                                                   "rtl_fact": "storage.ScalingFactorMem.subs"}},
+            "storage_resources": {"scale_memory": {"bytes": SCALE_MEMORY_BYTES, "banks": SCALE_MEMORY_BANKS,
+                                                   "row_bytes": dim, "rtl_fact": "storage.ScalingFactorMem.subs"}},
             "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1},
                                "scratchpad": {"unit": "local_row", "bytes_per_unit": dim},
                                "accumulator": {"unit": "local_row", "bytes_per_unit": cfg.accumulator_row_bytes}},
@@ -295,9 +292,9 @@ class MxGemminiTarget:
                                                          "hardware and platform completion event."}},
             "unresolved": ["The source host profile specifies accumulator row capacity but not its bank partition.",
                            "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
-                           "Native projection uses separate scale and codebook windows per loop half: see loop_storage. "
-                           "Arbitration between the halves is not described. The minimum tile-storage check covers "
-                           "the matrix data tiles.",
+                           "Native projection uses separate scale and codebook windows per loop half: see the limits "
+                           "of loop_matmul. Arbitration between the halves is not described. The minimum tile-storage "
+                           "check covers the matrix data tiles.",
                            "The native projection uses hardware-loop instructions. These are description data, not a "
                            "new Merlin backend.",
                            "Bind the selected MX hardware implementation and memory visibility before claiming device "

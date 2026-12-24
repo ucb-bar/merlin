@@ -11,8 +11,8 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import Command, CsrFile, encode_command
-from merlin.contracts.isa.operations import (Use, check, commands, dependencies, lower, operations, select, steps,
-                                             unbound, unplaced_instructions)
+from merlin.contracts.isa.operations import (TooLarge, Use, check, commands, dependencies, largest, lower, operations,
+                                             refusal, select, steps, unbound, unplaced_instructions)
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 MX = load_design(DESIGNS / "mx_gemmini/spec")
@@ -52,36 +52,78 @@ def test_a_register_operand_leaves_its_contents_unknown():
 
 
 def test_arguments_become_the_fields_and_registers_of_an_operation():
-    program, live = lower(MX.isa, [loop("mxfp4", m=64, k=96, **{"c.pitch": 128})], NO_CODEBOOKS)
+    program, live = lower(MX, [loop("mxfp4", m=64, k=96, **{"c.pitch": 128})], NO_CODEBOOKS)
     bounds = next(command for command in program if command.instruction == "LOOP_WS_CONFIG_BOUNDS")
     assert bounds.fields == {"i": 2, "j": 1, "k": 6, "pad_i": 0, "pad_j": 0, "pad_k": 0}  # FP4 packs two per byte
     assert live["store.byte_stride"] == 256
-    partial = next(command for command in commands(MX.isa, loop("mxfp8", m=20)) if "pad_i" in command.fields)
+    partial = next(command for command in commands(MX, loop("mxfp8", m=20)) if "pad_i" in command.fields)
     assert (partial.fields["i"], partial.fields["pad_i"]) == (2, 12)
     # A tile names its operand rows, and marks the operand it does not use.
-    preload, compute = commands(MX.isa, Use("tile_matmul", {"a": "mxfp8", "b": "mxfp8", "c": "bf16"},
+    preload, compute = commands(MX, Use("tile_matmul", {"a": "mxfp8", "b": "mxfp8", "c": "bf16"},
                                             {"a": 3, "b": 5, "c": 7, "m": 16, "n": 8, "k": 16}))
     assert (preload.fields["preload_row"], preload.fields["destination_row"], compute.fields["a_row"]) == (5, 7, 3)
     assert compute.fields["b_garbage"] == compute.fields["b_is_accumulator"] == 1
 
 
 @pytest.mark.parametrize("change, message", (
-    ({"n": 24}, "not a multiple of 16"), ({"k": 48}, "not a multiple of 32"), ({"k": 1 << 21}, "does not fit"),
+    ({"n": 16}, "not a multiple of 32"), ({"m": 48}, "3 is not a multiple of 2"),
+    ({"k": 48}, "not a multiple of 32"), ({"k": 1 << 21}, "does not fit"),
     ({"depth": 1}, "no option"), ({"LOOP_WS.full_c": 1}, "no option"),
 ))
 def test_an_argument_the_instructions_cannot_carry_is_refused(change, message):
     with pytest.raises(ValueError, match=message):
-        lower(MX.isa, [loop("mxfp8", **change)], NO_CODEBOOKS)
+        lower(MX, [loop("mxfp8", **change)], NO_CODEBOOKS)
 
 
 def test_a_field_that_counts_in_steps_refuses_a_size_between_them():
     with pytest.raises(ValueError, match="9 does not fit SPAD_REQUANT.m"):
-        commands(MX.isa, Use("requantize", {"x": "bf16", "y": "mxfp4"}, {"x": 0, "y": 512, "y.scales": 0, "m": 9, "n": 64}))
+        commands(MX, Use("requantize", {"x": "bf16", "y": "mxfp4"}, {"x": 0, "y": 512, "y.scales": 0, "m": 9, "n": 64}))
+
+
+@pytest.mark.parametrize("name, change, message", (
+    ("mxfp8", {"k": 2080}, "8320 of LOOP_SCRATCHPAD_ROWS, which is 8192"),
+    ("mxfp8", {"k": 2080, "LOOP_WS.a_half": 1, "LOOP_WS.b_half": 2}, None),  # one loop with the whole scratchpad
+    # Four tiles share a group of accumulator rows, and a narrow result leaves most of each group empty.
+    ("mxfp8", {"m": 256, "n": 64}, None), ("mxfp8", {"m": 288, "n": 32}, "288 of LOOP_ACCUMULATOR_ROWS, which is 256"),
+    ("mxfp4", {"m": 512, "n": 32}, None), ("mxfp4", {"m": 544, "n": 32}, "272 of LOOP_ACCUMULATOR_ROWS, which is 256"),
+))
+def test_a_use_that_takes_more_than_config_py_gives_is_refused(name, change, message):
+    reason = refusal(MX, loop(name, **change))
+    assert reason is None if message is None else isinstance(reason, TooLarge) and message in str(reason)
+
+
+@pytest.mark.parametrize("name, index", (("mxfp8", "m"), ("mxfp8", "k"), ("mxfp4", "n")))
+def test_the_largest_size_is_the_last_one_that_is_accepted(name, index):
+    """The addresses are not known yet. An FP8 loop accepts every other group of 16 rows, so the search has gaps."""
+    use = Use("loop_matmul", loop(name).formats, {"m": 32, "n": 32, "k": 32})
+    legal = [size for size in range(1, 700) if not refusal(MX, replace(use, arguments={**use.arguments, index: size}))]
+    for most in (32, 48, 100, 699):
+        assert largest(MX, use, index, most) == max((size for size in legal if size <= most), default=None)
+
+
+def test_a_smaller_memory_in_config_py_gives_smaller_loops():
+    smaller = replace(MX, configuration=deepcopy(MX.configuration))
+    smaller.configuration["constants"]["LOOP_SCRATCHPAD_ROWS"] //= 2
+    use = Use("loop_matmul", loop("mxfp8").formats, {"m": 32, "n": 32})
+    assert (largest(MX, use, "k", 8192), largest(smaller, use, "k", 8192)) == (2048, 1024)
+
+
+@pytest.mark.parametrize("name, use, message", (
+    ("gemmini", Use("load_accumulator", {"x": "int32", "y": "int32"}, {"row": 16, "column": 32}), "DMA_MAX_BYTES"),
+    ("gemmini", Use("load_accumulator", {"x": "int8", "y": "int32"}, {"row": 16, "column": 32}), None),
+    ("gemmini", Use("loop_residual_add", {"a": "int8", "b": "int8", "y": "int8"}, {"row": 528, "column": 16}),
+     "LOOP_ACCUMULATOR_ROWS"),
+    ("atlas", Use("transfer_in", {"x": "bytes", "y": "bytes"}, {"byte": 4128}), "DMA_MAX_BYTES"),
+    ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 65288}), "VMEM_LINES_PER_BANK"),
+))
+def test_every_target_states_its_limits(name, use, message):
+    reason = refusal(load_design(DESIGNS / name / "spec"), use)
+    assert reason is None if message is None else isinstance(reason, TooLarge) and message in str(reason)
 
 
 def test_a_format_switch_writes_only_what_changes():
     def setup(*uses, live=NO_CODEBOOKS):
-        return names(lower(MX.isa, uses, live)[0])
+        return names(lower(MX, uses, live)[0])
 
     first = ["execute", "load", "load", "store"]
     assert setup(loop("mxfp8")) == first
@@ -98,20 +140,20 @@ def test_a_format_switch_writes_only_what_changes():
 def test_scales_kept_for_the_next_product_need_its_operand_format():
     def setup(operation):
         use = Use(operation, {"x": "bf16", "y": "mxfp4"}, {"x": 0, "y": 512, "y.scales": 4096, "m": 32, "n": 64})
-        return names(lower(MX.isa, [use], NO_CODEBOOKS)[0])
+        return names(lower(MX, [use], NO_CODEBOOKS)[0])
 
     assert setup("requantize") == []
     assert setup("requantize_resident") == ["execute"]
 
 
 def test_an_operation_depends_on_the_last_writer_of_each_register():
-    program, _ = lower(MX.isa, [loop("mxfp8")], NO_CODEBOOKS)
+    program, _ = lower(MX, [loop("mxfp8")], NO_CODEBOOKS)
     setters = [command for command in program if CsrFile(MX.isa).writes(command)]
     sequence = [*setters, loop("mxfp8"), setters[0], loop("mxfp8")]
     assert dependencies(MX.isa, sequence) == [[], [], [], [], [0, 1, 2, 3], [], [1, 2, 3, 5]]
-    check(MX.isa, sequence, NO_CODEBOOKS)
+    check(MX, sequence, NO_CODEBOOKS)
     with pytest.raises(ValueError, match="needs execute.a_format = 2, but it is 0"):
-        check(MX.isa, [*setters, loop("mxfp4")], NO_CODEBOOKS)
+        check(MX, [*setters, loop("mxfp4")], NO_CODEBOOKS)
 
 
 def test_a_use_is_refused_when_the_hardware_or_the_state_lacks_it():
@@ -120,7 +162,7 @@ def test_a_use_is_refused_when_the_hardware_or_the_state_lacks_it():
     for change, message in (({"arguments": {}}, "needs a, b, c"), ({"csrs": {"execute.a_format": 2}}, "already decide"),
                             ({"csrs": {"load[2].shrunk": 0}}, "does not read")):
         with pytest.raises(ValueError, match=message):
-            lower(MX.isa, [replace(loop("mxfp8"), **change)])
+            lower(MX, [replace(loop("mxfp8"), **change)])
 
 
 @pytest.mark.parametrize("name", ("mxfp8", "mxfp4"))
@@ -149,7 +191,7 @@ def test_the_operation_table_gives_the_commands_of_the_native_lowering(name):
         "a.scales": (4 << 16) + depth, "b.scales": (5 << 16) + depth, "LOOP_WS.accumulate": int(depth > 0),
         "LOOP_WS.a_half": half, "LOOP_WS.b_half": half}) for depth, half in ((0, 1), (512, 2))]
     modes = {mode["id"]: mode for mode in MX.isa["instructions"]}
-    words = [(c.instruction, encode_command(modes[c.instruction], c)) for c in lower(MX.isa, uses, NO_CODEBOOKS)[0]]
+    words = [(c.instruction, encode_command(modes[c.instruction], c)) for c in lower(MX, uses, NO_CODEBOOKS)[0]]
     zero = {"rs1": 0, "rs2": 0}
     assert words == [(c.mnemonic, zero | {"rs1": c.rs1, "rs2": c.rs2}) for c in native]
 

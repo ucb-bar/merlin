@@ -46,10 +46,24 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - a `kind`, such as `matmul`, `add` or `quantize`. The names are linalg and math names, never the name of a target or of a PyTorch operator.
 - its operands, with their indices and the memories they can be in.
 - its instructions. Their fields are the arguments of the operation: sizes, addresses, row pitches and options. They are passed with every use.
+- its `limits`: how much a use takes of each size that the hardware is built with.
 - the CSRs it reads. An instruction that writes one of them must come before the operation, and nothing else has to be said about their order.
 - `formats`, one row for each combination of operand formats the hardware has, with the CSR and field values that select it.
 
-`lower(isa, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value. `check(isa, program)` follows a finished program and refuses an operation that finds a wrong value.
+`lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value. `check(design, program)` follows a finished program and refuses an operation that finds a wrong value.
+
+**Size limits.** `config.py` holds every size of the hardware: the rows of each memory, the bytes of one transfer, and what one hardware loop can use of a memory it shares with the next loop. An operation names these constants and says how much it takes of each, as an expression over its arguments:
+
+```python
+"limits": {"SCRATCHPAD_ROWS": ["a + m", "b + k"], "ACCUMULATOR_ROWS": ["c + m"]}
+```
+
+The number is written once, in `config.py`. Another build of the hardware changes only that file. The limits are used in these places:
+
+- `lower` refuses a use that takes more than there is, and says which size it exceeds.
+- `largest(design, use, index, most)` gives the largest legal size of one index, and `refusal(design, use)` gives the reason why a use is not possible, or `None`. A compiler calls them to choose tile sizes. The addresses may still be unknown at that point.
+- The host lowering of MX-Gemmini chooses its loops this way (`NativeProjection.tiling` in its `sw.py`), and Merlin's check of deep packed tiles does the same.
+- `merlin design inspect` prints the sizes, and the hardware facts carry them as `limits.<NAME>`.
 
 **Choosing formats.** `APPLICATION.formats` picks the formats of the matrix products: one default, and alternatives for the layers whose names match a pattern, as in `{"default": "mxfp8", "alternatives": {"mxfp4": ["*.mlp.*"]}}`. The two products inside an attention have the name of the attention itself, so `*.self_attn*` finds them and `*.self_attn.*` does not. Merlin refuses a format that no operation of the design multiplies ([`format_choice.py`](../src/merlin/contracts/format_choice.py)).
 

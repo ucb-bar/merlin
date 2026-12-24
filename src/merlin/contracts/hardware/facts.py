@@ -25,6 +25,7 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``mappings.<p>.tile.{m,n,k}``                                spec tile; RTL array rows, columns for k, n
 ``mappings.<p>.element_bits.{lhs,rhs,accumulator,result}``   spec reduction formats; RTL 2-D array ports a/b
 ``readouts.<r>.bits``                                        spec ``nums.readouts.<r>.output`` format
+``limits.<NAME>``                                            a size in ``config.py`` that limits an operation
 ``isa.xlen``                                                 spec host register width
 ``instructions.<i>.width``                                   spec instruction word width
 ``instructions.<i>.fields.<f>.{offset,width}``               spec operand fields
@@ -504,6 +505,13 @@ def _instructions(table: _Table, design, facts):
                                       Source(spec=f"{spec}.fields[{field['name']}].{key}"))
 
 
+def _limits(table: _Table, design):
+    from ..isa.operations import limiting_sizes
+
+    for name, size in limiting_sizes(design).items():
+        table.put(("limits", name), size, Source(spec=f"config.constants.{name}"))
+
+
 def derive(design, factset=None) -> HardwareFacts:
     """The facts document of ``design`` (a :class:`merlin.contracts.Design`), checked against ``factset``."""
     table = _Table()
@@ -511,6 +519,7 @@ def derive(design, factset=None) -> HardwareFacts:
     _storage_resources(table, design, factset)
     _mappings(table, design, factset)
     _readouts(table, design)
+    _limits(table, design)
     _instructions(table, design, factset)
     origin = {"design": design.sha256}
     if factset is not None:

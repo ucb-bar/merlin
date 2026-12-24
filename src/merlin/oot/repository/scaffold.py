@@ -429,6 +429,11 @@ Cost models and selection rules (tile sizes, loop orders, placement) and the
 facts they come from (design description, RTL facts, measurements). Each rule
 states its inputs; none may select behavior by model or case name.
 
+A tile size has to fit the hardware. The design description says how much each
+operation takes of every memory, in the `limits` of its operations, and `config.py`
+holds the sizes. Take the largest legal size from `largest` and test a choice with
+`refusal` (`merlin.contracts.isa.operations`), so that no bound is written twice.
+
 Every tunable value is a knob in `knobs.json` (`merlin.oot.knobs`): `name`, `type`
 (`int`, `float`, `bool`, `str`), `default`, `facts` (what the value rests on), optional
 `values` or `min`/`max`, and the selected `values`. Merlin checks each value against its
