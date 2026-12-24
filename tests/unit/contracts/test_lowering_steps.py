@@ -44,7 +44,9 @@ linalg.yield %y : f32"""
 def test_an_expression_may_cross_loops():
     first = loop(X, "%n = arith.negf %a : f32\n%y = math.exp %n : f32\nlinalg.yield %y : f32", name="%e")
     second = loop({"b": ("%e", E)}, "%s = arith.addf %b, %one : f32\n%y = arith.divf %one, %s : f32\nlinalg.yield %y : f32")
-    assert names(found(first + second)) == [("sigmoid", ["negf", "exp", "add", "div"])]
+    assert names(found(first + second)) == [("sigmoid", ["negf", "exp", "add", ("reciprocal", ["div"])])]
+    after = loop(X, "%y = arith.addf %a, %two : f32\nlinalg.yield %y : f32", name="%m") + first.replace("ins(%x", "ins(%m")
+    assert names(found(after + second)) == ["add", ("sigmoid", ["negf", "exp", "add", ("reciprocal", ["div"])])]
     # A reader of the transposed values needs the first loop on its own.
     third = loop({"b": ("%e", E)}, "linalg.yield %b : f32", maps=["(i, j) -> (j, i)", "(i, j) -> (i, j)"])
     assert names(found(first + third)) == ["negf", "exp", "transpose"]

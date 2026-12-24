@@ -2,9 +2,10 @@
 
 import pytest
 
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 
 from merlin.testgen.support.aten import aten_table  # noqa: E402
+from merlin.testgen.support.lowering import steps  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -67,3 +68,41 @@ def test_an_operator_is_taken_apart_into_computations(table):
     assert rows["aten.mm.default"]["whole"] == ["matmul"] and all(found == {"matmul"} for found in names["aten.mm.default"])
     assert rows["aten.softmax.int"]["whole"] == []      # the names in ``table`` do not include it
     assert {"reduce_max", "exp", "reduce_sum", "div"} <= names["aten.softmax.int"][0]
+
+
+class _Call(torch.nn.Module):
+    def __init__(self, function):
+        super().__init__()
+        self.function = function
+
+    def forward(self, *tensors):
+        return self.function(*tensors)
+
+
+def names(function, *tensors, **options):
+    pytest.importorskip("m2m")
+    from m2m.api import convert
+    return [step["computation"] for step in steps(convert(_Call(function), tensors, **options).module)]
+
+
+def test_a_rescaled_sum_is_named_on_both_sides_of_the_conversion():
+    """1/1024 of a small number rounds to 0, so by its values the whole chain looks like the last operand."""
+    def narrow(x, scale):
+        return torch.clamp(torch.round(x.float() * scale), -128, 127).to(torch.int8)
+
+    x = torch.arange(-8, 8, dtype=torch.int8).reshape(4, 4)
+    found = names(lambda a, b: narrow(narrow(torch.relu(a.int()) * 3, 1 / 1024).int() + b.int(), 0.5), x, x)
+    assert found.index("relu") < found.index("quantize") < found.index("lerp")       # (a + b) / 2
+
+
+def test_a_reciprocal_of_a_computed_number_is_no_division():
+    found = names(lambda x: torch.clamp_min(x.abs(), 0.1).reciprocal(), torch.randn(4, 4))
+    assert "reciprocal" in found and "div" not in found
+
+
+def test_channels_of_a_grouped_convolution_are_no_window():
+    x, weight = torch.randn(1, 4, 8, 8), torch.randn(4, 1, 3, 3)
+    assert "depthwise_conv_2d_nhwc_hwc" in names(
+        lambda x, w: torch.nn.functional.conv2d(x, w, groups=4), x, weight, conv_lowering="direct")
+    grouped = names(lambda x, w: torch.nn.functional.conv2d(x, w, groups=2), x, torch.randn(4, 2, 3, 3), conv_lowering="direct")
+    assert not any(name and "conv" in name for name in grouped)
