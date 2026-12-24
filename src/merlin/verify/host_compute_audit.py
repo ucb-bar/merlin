@@ -24,7 +24,7 @@ placement from the compute-group plan, and the join from the function symbol.
   unsupported quantization, activation or operation on the host is a placement, not a defect.
 * A call is charged as the callee's work times the calls, and a memory intrinsic as its bytes.
 * A group whose work cannot be counted (its control flow, a callee without a body, an operation
-  the instrument does not model, assembly at module level) is ``unknown``, never ``clean``.
+  the instrument does not model, assembly that is no target command) is ``unknown``, never ``clean``.
 """
 
 from __future__ import annotations
@@ -228,7 +228,10 @@ _INHERITED = ("host_arithmetic", "host_value_arithmetic", "host_payload_bytes", 
 
 
 def _called_work(site, activity, budget, callees: _Callees, *, target):
-    """``(work of every call, largest called block, None)``, or ``(None, None, why it has no count)``."""
+    """``(work of every call, largest called block, None)``, or ``(None, None, why it has no count)``.
+
+    The work also names the first foreign assembly a callee contains.
+    """
     times: dict[str, int] = {}
     for call in activity.get("calls") or ():
         callee, count = call["callee"], call["execution_count"]
@@ -239,7 +242,7 @@ def _called_work(site, activity, budget, callees: _Callees, *, target):
         if callee in callees.active:
             return None, None, f"the function {callee!r} calls itself, so its calls have no derived count"
         times[callee] = times.get(callee, 0) + count
-    work, top = dict.fromkeys(_INHERITED, 0), {}
+    work, top = {**dict.fromkeys(_INHERITED, 0), "foreign_assembly": None}, {}
     for callee, count in times.items():
         if callee not in callees.rows:
             callees.rows[callee] = audit_group(
@@ -250,10 +253,32 @@ def _called_work(site, activity, budget, callees: _Callees, *, target):
             return None, None, f"in the called function {callee!r}: {row['why']}"
         for name in _INHERITED:
             work[name] += count * row[name]
+        work["foreign_assembly"] = work["foreign_assembly"] or row.get("foreign_assembly")
         block = {name: (value or 0) * count if name != "signature" else value
                  for name, value in row["dominant_block"].items()}
         top = max(top, block, key=lambda entry: entry.get("dynamic_total") or 0)
     return work, top, None
+
+
+def _foreign_assembly(function: Any, target: str | None) -> str | None:
+    """The first inline assembly of ``function`` that is neither one target command nor a fence.
+
+    ``None`` when there is none, or when the target's commands are not instructions this reads.
+    """
+    from merlin.targetgen.rocc.decode import _asm_template, _parse_insn, isa_constants
+
+    try:
+        opcode = None if target is None else isa_constants(target)["CUSTOM_OPCODE"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    if opcode is None:
+        return None
+    for op in function.walk():
+        if op.name == "llvm.inline_asm":
+            template = _asm_template(op)
+            if template != "fence" and _parse_insn(template, opcode) is None:
+                return template
+    return None
 
 
 def _module_assembly(function: Any) -> bool:
@@ -409,6 +434,9 @@ def audit_group(
             "dynamic_total": top.get("dynamic_total"),
         },
     )
+    foreign_assembly = _foreign_assembly(function, target) or called["foreign_assembly"]
+    if foreign_assembly is not None:
+        row["foreign_assembly"] = foreign_assembly
     if site.placement == HOST:
         row.update(verdict=DECLARED_HOST, why="placed on the host; reported, not judged")
         return row
@@ -445,6 +473,12 @@ def audit_group(
             + "; ".join(breaches)
             + f". Dominant block: {compact_signature(top.get('signature'))!r} "
             f"x{top.get('trips')}",
+        )
+    elif foreign_assembly is not None:
+        row.update(
+            verdict=UNKNOWN,
+            why="host work could not be counted: inline assembly that is not one accelerator command or a fence: "
+            + repr(foreign_assembly[:120]),
         )
     else:
         row.update(verdict=CLEAN, why="host work stays at command scale")

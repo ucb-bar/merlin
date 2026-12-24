@@ -170,3 +170,27 @@ def test_a_template_with_anything_beside_its_one_command_is_not_a_command(extra:
 
     assert classes(command.format("")) == ["COMMAND"]
     assert classes(command.format(extra)) == ["UNKNOWN"]
+
+
+def test_assembly_that_is_not_a_command_is_not_countable(monkeypatch) -> None:
+    from merlin.targetgen.rocc import decode
+
+    monkeypatch.setattr(decode, "isa_constants", lambda target: {"CUSTOM_OPCODE": 0x2B, "FUNCT_CLASS": {2: "COMMAND"}})
+
+    def judge(template: str, *, helper: bool = False) -> dict:
+        asm = f'"llvm.inline_asm"(%len) <{{asm_string = "{template}", constraints = "r"}}> : (i64) -> ()'
+        inner = f"""
+  llvm.func @work() {{
+    %len = llvm.mlir.constant(0 : i64) : i64
+    {asm}
+    llvm.return
+  }}"""
+        module = _module("llvm.call @work() : () -> ()", inner) if helper else _module(asm)
+        site = HA.GroupSite(group=0, placement="unit0", symbol="entry", elements=_BYTES)
+        return HA.audit(module, [site], target="unit0")["groups"][0]
+
+    for helper in (False, True):
+        assert judge(".insn r 0x2b, 3, 2, x0, $0, $0", helper=helper)["verdict"] == HA.CLEAN
+        assert judge("fence", helper=helper)["verdict"] == HA.CLEAN
+        row = judge("lb t0, 0($0); sb t0, 1($0)", helper=helper)
+        assert row["verdict"] == HA.UNKNOWN and "lb t0" in row["why"]
