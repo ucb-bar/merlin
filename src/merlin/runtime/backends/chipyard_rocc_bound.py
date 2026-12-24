@@ -8,6 +8,7 @@ identity, not emitter correspondence, hardware timing or runtime qualification.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -17,10 +18,13 @@ import signal
 import stat
 import subprocess
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
 from merlin.common import invocation_record as I
+from merlin.common import stat_memo
+from merlin.common.digest import sha256_file
 from merlin.common.paths import checkout_root, python_source_dir
 from merlin.targetgen.contract.build_recipe import HarnessBuildRecipe, KernelStackFramePolicy
 from merlin.targetgen.contract.readback_policy import (
@@ -131,11 +135,7 @@ def _regular(path):
 
 def _digest(path):
     _regular(path)
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return stat_memo.cached("file_sha256", str(path), lambda: stat_memo.file_signature(path), lambda: sha256_file(path))
 
 
 def _check_pin(pin, *, executable=False):
@@ -1149,6 +1149,51 @@ def _execution_binding(facts, config):
         ) from exc
 
 
+#: Set only by a caller that grades many programs against one frozen selection.
+_REUSE_SEMANTICS = ContextVar("reuse_verified_semantics", default=False)
+
+
+@contextlib.contextmanager
+def reusing_verified_semantics():
+    """Verify a selection's sources once while their stat identities hold, not at every bind."""
+    token = _REUSE_SEMANTICS.set(True)
+    try:
+        yield
+    finally:
+        _REUSE_SEMANTICS.reset(token)
+
+
+def _selected_files(selection):
+    """Every file a pinned operand selection names, itself included."""
+    files = {selection["original_facts"]["path"], selection["sidecar"]["path"]}
+    pending = [json.loads(Path(selection["sidecar"]["path"]).read_bytes())]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            files.update(node[key] for key in ("path", "source") if type(node.get(key)) is str and node[key][:1] == "/")
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return sorted(files)
+
+
+def _semantics(*, target, contract, facts, snapshot):
+    from merlin.targetgen.rocc.semantics import bind as bind_semantics
+
+    selection = contract.get("rocc_operand_selection")
+    if selection is None or not _REUSE_SEMANTICS.get():
+        return bind_semantics(target=target, contract=contract, facts=facts)
+
+    def signature():
+        rows = [stat_memo.file_signature(path) for path in _selected_files(selection)]
+        return None if None in rows else tuple(row for (row,) in rows)
+
+    key = (target, hashlib.sha256(snapshot.encode()).hexdigest())
+    return stat_memo.cached(
+        "rocc_semantics", key, signature, lambda: (bind_semantics(target=target, contract=contract, facts=facts),)
+    )[0]
+
+
 def bind(*, target, contract, facts):
     """Bind already selected data once; no plugin, discovery, binary check or build."""
     _require(
@@ -1206,7 +1251,6 @@ def bind(*, target, contract, facts):
     _sha(inputs.get("fir_sha256"))
     _sha(binding["firrtl"]["sha256"])
     from merlin.runtime.harness_render import validate_contract
-    from merlin.targetgen.rocc.semantics import bind as bind_semantics
 
     abi = validate_contract(contract)
     _require(abi.readback_policy.transport == FULL_VALUES_B64, "selected execution has no coherent readback transport")
@@ -1234,5 +1278,5 @@ def bind(*, target, contract, facts):
         _sha(extension["sha256"])
     if "readout" in block:
         _validate_readout(block["readout"])
-    semantics = bind_semantics(target=target, contract=contract, facts=facts)
+    semantics = _semantics(target=target, contract=contract, facts=facts, snapshot=snapshot)
     return BoundRoCCBackend(target, snapshot, semantics)
