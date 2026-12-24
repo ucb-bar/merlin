@@ -220,6 +220,12 @@ def test_unchanged_bytes_reuse_their_certificates_and_simulate_nothing(bench):
     assert report["oracle_tiers"] == ["L2", "L3"], "the broker must not enqueue a cert promotion for reuse"
 
 
+def test_an_unknown_capsule_is_named_in_the_verdict_file(bench):
+    code, report = bench.run("cap_a,no_such_capsule")
+    assert code == 2 and report["all_pass"] is False
+    assert report["error"] == "unknown capsule(s): ['no_such_capsule']"
+
+
 def test_a_one_capsule_edit_simulates_only_that_capsule(bench):
     bench.run(",".join(NAMES))
     (bench.submission / "cap_b.prog").write_text("cap_b-v2")
