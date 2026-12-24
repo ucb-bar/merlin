@@ -272,7 +272,6 @@ VPU_STEPS = {
     "exp": ["exp"], "rcp": ["reciprocal"], "rsqrt": ["rsqrt"], "rmax": ["reduce_max"], "rsum": ["reduce_sum"],
     "ramax": ["abs", "reduce_max"], "expsub": ["sub", "exp"], "expsum": ["sub", "exp", "reduce_sum"],
 }
-TABLES = {"exp", "reciprocal", "rsqrt"}  # evaluated from tables
 SCALAR_OPS = ("adds", "muls")            # b is the BF16 immediate
 BINARY_OPS = ("add", "sub", "mul", "max", "expsub", "expsum")
 
@@ -302,7 +301,7 @@ def vpu_operation(op, lanes, *, broadcast=False):
     rows = {name: fields["VPU_EXEC.rows"] if index == group else "group" for name, index in operands.items() if index}
     return {
         **({"kind": steps[0]} if len(steps) == 1 else {"steps": steps}), "unit": "vpu", "instructions": ["VPU_EXEC"],
-        "operands": operands, "results": list(results), **({"approximate": True} if TABLES & set(steps) else {}),
+        "operands": operands, "results": list(results), "tolerance": "vector",
         "storage": {name: ["scratchpad"] for name in rows}, "fields": fields,
         "limits": {"SCRATCHPAD_ROWS": [f"{name} + {count}" for name, count in rows.items()]},
         "formats": [dict.fromkeys(operands, "bf16")],

@@ -39,7 +39,8 @@ What it computes is a ``kind``, or ``steps``: several kinds that one instruction
 first operands. Each later one takes the result so far, then the next operand that no step has used. Of two results,
 the last step gives the second. ``quantize`` rounds to the format of the result and saturates, after dividing by a
 scale if the step takes one. ``constants`` fixes an operand, as in relu = max(x, 0). ``init`` names the operand a
-contraction starts from. ``approximate`` marks a function the hardware does not round correctly.
+contraction starts from. ``tolerance`` names an entry of ``tolerances`` in ``nums.py``: how far a result may be from the
+exact one. Without it a result has to be equal.
 
 ``optional`` lists instructions that carry arguments an operation can do without. A format row may add its own
 ``instructions``, ``csr_reads`` and ``limits``. ``csr_writes`` gives registers the operation itself changes, with
@@ -69,7 +70,7 @@ CONVERSIONS = {"quantize", "dequantize"}
 KINDS = CONTRACTIONS | POOLING | BINARY | UNARY | REDUCTIONS | MOVEMENT | CONVERSIONS
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
-_OPTIONAL = {"kind", "steps", "constants", "init", "approximate", "axes", "storage", "sizes", "arguments", "registers",
+_OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "axes", "storage", "sizes", "arguments", "registers",
              "optional", "fields", "limits", "csr_reads", "csrs", "csr_writes", "note"}
 _ROW = {"csrs", "csr_reads", "csr_writes", "fields", "instructions", "limits", "note"}
 # What an argument can say about an operand besides its address.
@@ -215,6 +216,7 @@ def validate_operations(design):
               *(r["register_file"] for mode in isa["instructions"] for r in mode.get("register_operands", ())), *file.bits}
     formats = {*design.numerics["formats"], BYTES}
     constants = (design.configuration or {}).get("constants", {})
+    tolerances = design.numerics.get("tolerances", {})
     for name, operation in operations(isa).items():
         def refuse(reason):
             raise ValueError(f"operation {name}: {reason}")
@@ -233,6 +235,8 @@ def validate_operations(design):
             refuse("unknown storage")
         if not {*operation.get("constants", {}), *filter(None, [operation.get("init")])} <= set(operands):
             refuse("a constant or an initial value is not one of its operands")
+        if operation.get("tolerance") not in (None, *tolerances):
+            refuse("nums.py has no tolerance of this name")
         if not set(operation.get("sizes", {})) <= set(indices(operation)):
             refuse("a size belongs to an index of its operands")
         axes = operation.get("axes", {})

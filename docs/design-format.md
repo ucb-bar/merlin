@@ -47,6 +47,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - its operands, with their indices and the memories they can be in.
 - its instructions. Their fields are the arguments of the operation: sizes, addresses, row pitches and options. They are passed with every use.
 - its `limits`: how much a use takes of each size that the hardware is built with.
+- a `tolerance`, if its results are not exact. It names an entry of `tolerances` in `nums.py`, such as `{"relative": 0.02, "absolute": 2.0**-126}`. A test accepts a result that is at most `relative` times the exact value plus `absolute` away. The vector units use one. An operation without a tolerance has to match `nums.py` bit for bit.
 - the CSRs it reads. An instruction that writes one of them must come before the operation, and nothing else has to be said about their order.
 - `formats`, one row for each combination of operand formats the hardware has, with the CSR and field values that select it.
 

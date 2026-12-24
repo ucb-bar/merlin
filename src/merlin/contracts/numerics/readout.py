@@ -38,6 +38,11 @@ def validate_readouts(design):
                 raise ValueError("invalid layer comparison policy")
             for value in budget.values():
                 _tolerance(value)
+    for name, tolerance in design.numerics.get("tolerances", {}).items():
+        if not isinstance(tolerance, dict) or set(tolerance) != {"relative", "absolute"}:
+            raise ValueError(f"tolerance {name} needs a relative and an absolute part")
+        for value in tolerance.values():
+            _tolerance(value)
     paths = design.numerics.get("readouts", {})
     formats = design.numerics["formats"]
     for name, path in paths.items():

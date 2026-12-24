@@ -65,7 +65,7 @@ class Design:
             "sw": {"readout_bindings", "storage_resources", "elementwise_mappings"},
             "app": {"formats", "reference_kernels"},
             "isa": {"stream", "configuration_sha256", "csrs", "operations"},
-            "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
+            "nums": {"readouts", "regression", "elementwise", "tolerances"},  # absent budgets select exact comparison
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
             fields = set(view) if isinstance(view, dict) else set()

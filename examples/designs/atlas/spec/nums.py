@@ -102,6 +102,10 @@ ELEMENTWISE = {
     "pack_fp8": {"format": "bf16", "rounding": "nearest_even", "operations": ["scaled_e4m3_rne"]},
 }
 
+# How far a result of the vector unit may be from the exact one. The number is the one of MX-Gemmini, because nobody has
+# measured the tables of Atlas yet. The absolute part is the smallest normal number.
+VECTOR_TOLERANCE = {"relative": 0.02, "absolute": 2.0**-126}
+
 
 def _reduction(**extra):
     return {"operand": "fp8", "partial_sum": "bf16", "accumulator": "bf16", "result": "bf16",
@@ -120,6 +124,6 @@ def numerics(tile):
             "anchored_dot": _reduction(
                 policy=math.mxu1, unsupported="Uses the anchored instruction oracle supplied by the backend."),
         },
-        "policy": math.policy, "elementwise": ELEMENTWISE,
+        "policy": math.policy, "elementwise": ELEMENTWISE, "tolerances": {"vector": VECTOR_TOLERANCE},
         "unresolved": ["Other vector numerics and application quality limits are not migrated."],
     }

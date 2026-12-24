@@ -16,7 +16,6 @@ SIZE = 32              # rows and columns of every tile. A BF16 tile fills a pai
 VECTOR_KINDS = {"add": "add", "sub": "sub", "mul": "mul", "minimum": "min", "maximum": "max",
                 "reciprocal": "reciprocal", "exp": "exp", "exp2": "exp2", "square": "square", "sin": "sin", "cos": "cos",
                 "tanh": "tanh", "log2": "log2", "sqrt": "sqrt"}
-APPROXIMATE = {"reciprocal", "exp", "exp2", "sin", "cos", "tanh", "log2", "sqrt"}
 BINARY = {"add", "sub", "mul", "minimum", "maximum"}
 CONSTANTS = {"cube": ("powf", 3), "relu": ("max", 0)}
 
@@ -69,15 +68,15 @@ def vector_operations(named):
     rows = {}
     for mnemonic, name in named.items():
         axis, _, reduction = name.partition("_")
+        more = {}
         if name in VECTOR_KINDS:
             kind = VECTOR_KINDS[name]
             operands = {"a": TILE, "b": TILE, "y": TILE} if name in BINARY else {"x": TILE, "y": TILE}
-            more = {"approximate": True} if name in APPROXIMATE else {}
         elif name in CONSTANTS:
             kind, constant = CONSTANTS[name]
             operands, more = {"a": TILE, "b": [], "y": TILE}, {"constants": {"b": constant}}
         elif axis in ("row", "column"):
-            kind, more = f"reduce_{reduction}", {}
+            kind = f"reduce_{reduction}"
             operands = {"x": TILE, "y": ["row"] if axis == "row" else ["column"]}
         else:
             continue
@@ -85,7 +84,7 @@ def vector_operations(named):
         named_fields = {"lhs": "a", "rhs": "b"} if name in BINARY else {"source": "a" if name in CONSTANTS else "x"}
         rows[name] = operation("vpu", [mnemonic], operands, ["y"], [dict.fromkeys(operands, "bf16")],
                                {**named_fields, "destination": "y"}, kind=kind,
-                               storage=files, **more)
+                               storage=files, tolerance="vector", **more)
     scaled = {"x": TILE, "scale": [], "y": TILE}
     where = {"x": ["mreg"], "scale": ["e8m0_scale_register"], "y": ["mreg"]}
     pair = {"operands": {"x": TILE, "y": TILE}, "results": ["y"]}

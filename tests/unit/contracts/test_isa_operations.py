@@ -254,6 +254,7 @@ LOOP = ("operations", "loop_matmul")
     (_edit((*LOOP, "kind"), "torch.matmul"), "one known kind"),
     (_edit((*LOOP, "formats", 0, "a"), "fp7"), "one known format"),
     (_edit((*LOOP, "axes"), {}), "blocks along"),
+    (_edit((*LOOP, "tolerance"), "small"), "no tolerance of this name"),
     (_edit((*LOOP, "instructions"), ["CLKGATE_EN"]), "instructions the design has"),
     (_edit((*LOOP, "csrs"), {"scale_memory.i": 1}), "does not read"),
     (_edit((*LOOP, "fields", "LOOP_WS.activation"), 1), "cannot be fixed"),
