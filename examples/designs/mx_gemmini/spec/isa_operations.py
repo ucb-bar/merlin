@@ -1,6 +1,6 @@
 """The state MX-Gemmini keeps between commands, and what its commands compute in which formats."""
 
-from .config import SCALE_BLOCK
+from .config import SCALE_BLOCK, VECTOR_GROUP_ROWS
 from .isa_encoding import FULL_PRECISION, MX_FP4, MX_FP6, MX_FP8, VPU_OPS, MxGemminiEncoding
 from .nums import FP6_LUT, PROJECTIONS
 
@@ -96,7 +96,10 @@ def mesh_formats(pairs, results, sizes, *, limits, registers=lambda packing: {},
             if loads_codebooks and indexed:
                 # The RTL leaves the flags alone and Spike turns them on, so a program cannot rely on either.
                 row["fields"] |= {"LOOP_WS_CONFIG_LUTS.a": "a.codebook", "LOOP_WS_CONFIG_LUTS.b": "b.codebook"}
-                row["limits"]["CODEBOOKS_PER_HALF"] = [f"{size} / {1 << FP6_LUT.codebook_log2_rows}" for size in "mn"]
+                # The weights can have a set of codebooks for each scale block along k.
+                sets = f"(1 + LOOP_WS.lut_per_k_block * (k / {SCALE_BLOCK} - 1))"
+                row["limits"]["CODEBOOKS_PER_HALF"] = [f"m / {1 << FP6_LUT.codebook_log2_rows}",
+                                                       f"n / {1 << FP6_LUT.codebook_log2_rows} * {sets}"]
                 row |= {"instructions": ["LOOP_WS_CONFIG_LUTS"],
                         "csr_writes": {f"codebooks[{bank}]": None for bank in sorted(indexed)}}
             else:
@@ -296,7 +299,8 @@ def vpu_operation(op, lanes, *, broadcast=False):
     steps = VPU_STEPS[op]
     group = ["group", "element"]
     fields = {"VPU_EXEC.op": VPU_OPS.index(op), "VPU_EXEC.broadcast": int(broadcast), "VPU_EXEC.src2": 0,
-              "VPU_EXEC.immediate": 0, "VPU_EXEC.dst": "y", "VPU_EXEC.row_length": f"element / {lanes}",
+              "VPU_EXEC.immediate": 0, "VPU_EXEC.dst": "y",
+              "VPU_EXEC.row_length": f"element / {lanes} % {VECTOR_GROUP_ROWS}",  # the largest group is written as 0
               "VPU_EXEC.rows": f"group * (element / {lanes})"}
     if op in (*SCALAR_OPS, *BINARY_OPS):
         operands = {"a": group, "b": [] if op in SCALAR_OPS else ["group"] if broadcast else group}
@@ -315,7 +319,8 @@ def vpu_operation(op, lanes, *, broadcast=False):
         **({"kind": steps[0]} if len(steps) == 1 else {"steps": steps}), "unit": "vpu", "instructions": ["VPU_EXEC"],
         "operands": operands, "results": list(results), "tolerance": "vector",
         "storage": {name: ["scratchpad"] for name in rows}, "layout": layout, "fields": fields,
-        "limits": {"SCRATCHPAD_ROWS": [f"{name} + {count}" for name, count in rows.items()]},
+        "limits": {"VECTOR_GROUP_ROWS": [f"element / {lanes}"],
+                   "SCRATCHPAD_ROWS": [f"{name} + {count}" for name, count in rows.items()]},
         "formats": [dict.fromkeys(operands, "bf16")],
     }
 
@@ -336,12 +341,13 @@ def moves(dim):
     """Transfers. MVIN and scratchpad stores move bytes. A store from the accumulator converts BF16."""
     transfer = {"MESH_DIM": ["row"], "DMA_MAX_BYTES": ["column"]}
     blocks = f"((column + {dim - 1}) // {dim} - 1)"  # blocks of columns, as wide as the mesh, after the first one
-    # An accumulator row holds the results of two rows.
+    # An accumulator row holds two rows of results.
     order = [f"column / {dim}", "row % {}", f"column % {dim}"]
-    exits = {"MESH_DIM": ["row"], "BF16_RESULTS_PER_ROW": ["2 * column"], "ACCUMULATOR_ROWS": ["x + (row + 1) // 2"]}
+    exits = {"MESH_DIM": ["(row + 1) // 2"], "ACCUMULATOR_ROWS": ["x + (row + 1) // 2"]}
     plain = {"csr_reads": ["store_settings.pool_size", "store_settings.byte_stride"],
              "csrs": {"store_settings.pool_size": 0, "store_settings.byte_stride": "y.pitch"}}
-    block = {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."}
+    block = {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next. At least row, also "
+                             "for a single block."}
     loads = {name: copy("load", mnemonic, "host", "scratchpad", [("bytes", "bytes")], arguments=block,
                         layout={"y": [entry.format("block_stride") for entry in order]},
                         fields={f"{mnemonic}.host_address": "x",
@@ -361,11 +367,17 @@ def moves(dim):
         "mxfp4": {"csrs": {"formats.out_format": MX_FP4, "scale_memory_settings.dram": "y.scales"}, "csr_reads": scales},
     }
 
-    def store(instruction, **flags):
-        return local(f"{instruction}.source", "x", "row", "column", **flags)
+    def store(instruction, columns="column", **flags):
+        return local(f"{instruction}.source", "x", "row", columns, **flags)
 
-    result = {"fields": {"MVOUT.host_address": "y", **store("MVOUT", is_accumulator=1)},
-              "csr_reads": ["formats.out_format", *plain["csr_reads"]], "csrs": plain["csrs"], "limits": exits}
+    # The operand formats that are set when a store runs decide how it reads the accumulator. This is the way for
+    # activations with one element per byte. The command counts rows of results, and columns in pairs.
+    pairs = {"sizes": {"column": 2 * dim}, "limits": exits,
+             "note": "It stores results of FP8 operands. After a product of four-bit operands the command counts rows of "
+                     "the accumulator, which this does not describe."}
+    single = {"formats.a_format": MX_FP8, "formats.alt_format": 0, "formats.lut": 0}
+    result = {**pairs, "fields": {"MVOUT.host_address": "y", **store("MVOUT", "column / 2", is_accumulator=1)},
+              "csr_reads": ["formats.out_format", *single, *plain["csr_reads"]], "csrs": {**single, **plain["csrs"]}}
     scale_room = {"OPERAND_SCALES": ["y + row * column"]}
     scale_fields = {"MX_LOAD_SCALES.dram": "x", "MX_LOAD_SCALES.pitch": "x.pitch", "MX_LOAD_SCALES.destination": "y",
                     "MX_LOAD_SCALES.rows": "row", "MX_LOAD_SCALES.row_bytes": "column"}
@@ -384,10 +396,14 @@ def moves(dim):
                              **{**result, "csrs": {**result["csrs"], "formats.out_format": FULL_PRECISION}}),
         "store_quantized": quantized,
         "move_result": copy("store", "STORE_SPAD", "accumulator", "scratchpad", [("bf16", "bf16")],
-                            fields={**store("STORE_SPAD", is_accumulator=1), "STORE_SPAD.source_bf16": 1,
-                                    **local("STORE_SPAD.destination", "y"), "STORE_SPAD.stride": "(1 << 31) + y.pitch"},
-                            limits={**exits, "SCRATCHPAD_ROWS": ["y + 1"]},
-                            csr_reads=["formats.out_format"], csrs={"formats.out_format": FULL_PRECISION}),
+                            **{**pairs, "limits": {**exits, "SCRATCHPAD_ROWS": [
+                                f"y + (row - 1) * y.pitch + column * 2 / {dim}"]}},
+                            # The step leads from one pair of result rows to the next.
+                            fields={**store("STORE_SPAD", "column / 2", is_accumulator=1), "STORE_SPAD.source_bf16": 1,
+                                    **local("STORE_SPAD.destination", "y"),
+                                    "STORE_SPAD.stride": "(1 << 31) + 2 * y.pitch"},
+                            csr_reads=["formats.out_format", *single],
+                            csrs={**single, "formats.out_format": FULL_PRECISION}),
         # The scale memory lays scales out for the operand format that is set when they arrive: plain FP8, or any other.
         "load_activation_scales": copy("scale_loader", "MX_LOAD_SCALES", "host", "scale_memory", [("e8m0", "e8m0")],
                                        fields={**scale_fields, "MX_LOAD_SCALES.select": 0}, limits=scale_room,

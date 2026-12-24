@@ -47,11 +47,16 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - its operands, with their indices and the memories they can be in.
 - its instructions. Their fields are the arguments of the operation: sizes, addresses, row pitches and options. They are passed with every use.
 - its `limits`: how much a use takes of each size that the hardware is built with.
-- a `tolerance`, if its results are not exact. It names an entry of `tolerances` in `nums.py`, such as `{"relative": 0.02, "absolute": 2.0**-126}`. A test accepts a result that is at most `relative` times the exact value plus `absolute` away. The vector units use one. An operation without a tolerance has to match `nums.py` bit for bit.
+- a `tolerance`, if its results are not exact. It names an entry of `tolerances` in `nums.py`, such as `{"relative": 0.02, "absolute": 2.0**-126}`. A test accepts a result that is at most `relative` times the exact value plus `absolute` away. An operation without a tolerance has to match `nums.py` bit for bit.
 - the CSRs it reads. An instruction that writes one of them must come before the operation, and nothing else has to be said about their order.
 - `formats`, one row for each combination of operand formats the hardware has, with the CSR and field values that select it.
 
 `lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value.
+
+**When a result is correct.** The rule below is a current heuristic. It will be refined later.
+
+- A result has to equal the reference in `nums.py`. This holds for matrix products, conversions and moves.
+- A result of a vector unit may be 2 % away, because these units use approximation tables. The number is the `vector` entry of `tolerances`.
 
 **What tests need.** `merlin design isa-tests SPEC --out DIR` writes the tests of a design from its operations, and `--run` runs them on the functional simulator. Besides what is listed above, it reads:
 
@@ -74,7 +79,7 @@ The number is written once, in `config.py`. Another build of the hardware change
 - The host lowering of MX-Gemmini chooses its loops this way (`NativeProjection.tiling` in its `sw.py`), and Merlin's check of deep packed tiles does the same.
 - `merlin design inspect` prints the sizes, and the hardware facts carry them as `limits.<NAME>`.
 
-**Choosing formats.** `APPLICATION.formats` picks the formats of the matrix products: one default, and alternatives for the layers whose names match a pattern, as in `{"default": "mxfp8", "alternatives": {"mxfp4": ["*.mlp.*"]}}`. The two products inside an attention have the name of the attention itself, so `*.self_attn*` finds them and `*.self_attn.*` does not. Merlin refuses a format that no operation of the design multiplies ([`format_choice.py`](../src/merlin/contracts/format_choice.py)).
+**Choosing formats.** `APPLICATION.formats` picks the formats of the matrix products: one default, and alternatives for the layers whose names match a pattern, as in `{"default": "mxfp8", "alternatives": [("mxfp4", ["*.mlp.*"])]}`. The first alternative that matches applies. The two products inside an attention have the name of the attention itself, so `*.self_attn*` finds them and `*.self_attn.*` does not. Merlin refuses a format that no operation of the design multiplies ([`format_choice.py`](../src/merlin/contracts/format_choice.py)). On MX-Gemmini the default also names the tile of the examples, so it has to be a format with a projection in `nums.py`. Plain `mxfp6` has none and can only be an alternative.
 
 **Block scales: what software chooses and what the hardware fixes.** Elements of a block-scaled format share one scale per block. Whoever converts the data picks the scales. The three parts are written in three places:
 

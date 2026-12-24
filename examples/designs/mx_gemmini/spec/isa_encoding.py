@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, replace
 
-from .config import ROCC_OPCODE, XLEN
+from .config import ROCC_OPCODE, VECTOR_GROUP_ROWS, XLEN
 
 VPU_OPS = (
     "add",
@@ -23,7 +23,7 @@ VPU_OPS = (
 VPU_SELECTOR_BITS = (len(VPU_OPS) - 1).bit_length()
 
 VECTOR_ROWS_BITS = 16
-VECTOR_ROW_LENGTH_BITS = 10
+VECTOR_ROW_LENGTH_BITS = (VECTOR_GROUP_ROWS - 1).bit_length()  # the largest group is written as 0
 BF16_BITS = 16
 
 # CONFIG.execute operand and result format field.
@@ -156,6 +156,8 @@ def words(*names):
 NO_ACTIVATION = 0
 # Scale rows and their addresses are counted in eight-byte words.
 SCALE_WORD_BYTES = 8
+# What MX_LOAD_SCALES carries. A loop that loads its scales by itself issues this command.
+SCALE_ADDRESS_BITS, SCALE_PITCH_BITS = 40, 24
 
 config_type = bits("config_type", 1, 0)
 loop_bounds = halfwords("i", "j", "k")
@@ -183,9 +185,9 @@ class MxGemminiEncoding:
             (OperandField("b", 0, XLEN, maximum=scratchpad_rows),))
 
     @staticmethod
-    def host_pair(rs1, rs2):
+    def host_pair(rs1, rs2, **bound):
         """A whole host register in each of rs1 and rs2."""
-        return SourceRegisters(whole(rs1), whole(rs2))
+        return SourceRegisters(limit(whole(rs1), rs1, **bound), limit(whole(rs2), rs2, **bound))
 
     class Config:
         """CONFIG forms, selected by the low two bits of rs1."""
@@ -297,7 +299,7 @@ class MxGemminiEncoding:
                              act_codebooks_in_half=1, weight_codebooks_in_half=1, weight_codebooks_per_k_block=1,
                              weight_mixed_k=1, act_mixed_k=1), "lut_log2_rows", maximum=31))
             self.load_scales = SourceRegisters(
-                limit(packed(dram=40, pitch=24), "dram", "pitch", step=SCALE_WORD_BYTES),
+                limit(packed(dram=SCALE_ADDRESS_BITS, pitch=SCALE_PITCH_BITS), "dram", "pitch", step=SCALE_WORD_BYTES),
                 limit(packed(row_bytes=32, select=1, destination=13, rows=8, gated=1),
                       "row_bytes", "destination", step=SCALE_WORD_BYTES))
             # Bank 0 holds weight codebooks, 1 activation input and 2 activation output. Entries are six bits.

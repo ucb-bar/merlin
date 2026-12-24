@@ -12,9 +12,10 @@ MX = load_design(Path(__file__).resolve().parents[3] / "examples/designs/mx_gemm
 REQUANTIZER = {"mode": "floor", "max_exp": 0, "smallest_peak": 2.0**-23}
 
 
-def choose(default, **scales):
+def choose(default, alternatives=(), **scales):
     """MX-Gemmini with another choice. Building the record validates it."""
-    return replace(MX, application={**MX.application, "formats": {"default": default, "scales": scales}})
+    return replace(MX, application={**MX.application, "formats": {
+        "default": default, "alternatives": alternatives, "scales": scales}})
 
 
 def test_torchao_is_the_default_and_each_operand_can_have_its_own_rule():
@@ -44,7 +45,8 @@ def test_headroom_counts_the_products_that_fit():
     assert headroom(choose("mxfp4"), "mxfp4") == {"mesh": (7, 16)}
     assert headroom(choose("mxfp4", mxfp4={"activations": "requantizer"}), "mxfp4") == {"mesh": (16, 16)}
     assert headroom(MX, "mxfp8") == {"mesh": (16, 16)}
-    assert scale_report(choose("mxfp4"))["mxfp4"]["headroom"] == {"mesh": "7 of 16"}
+    report = scale_report(choose("mxfp8", [("mxfp4", ["*.mlp.*"])], mxfp8="requantizer"))
+    assert {name: row["headroom"] for name, row in report.items()} == {"mxfp8": {"mesh": "16 of 16"}, "mxfp4": {"mesh": "7 of 16"}}
 
 
 @pytest.mark.parametrize("default, scales, message", (

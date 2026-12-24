@@ -123,7 +123,8 @@ def loads(mnemonic, stream, suffix, dim):
     """What one load command does. Its stream decides the scale and the element width."""
     scale, shrink = f"load_settings[{stream}].scale_bits", f"load_settings[{stream}].shrink"
     base = {"unit": "load", "instructions": [mnemonic], "results": ["y"], "csr_reads": [f"load_settings[{stream}]"],
-            "arguments": {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."},
+            "arguments": {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next. At "
+                                          "least row, also for a single block."},
             "layout": {"y": block_layout(dim, "block_stride")}}
     # Every use passes its own pitches.
     pitch = {f"load_settings[{stream}].host_stride_bytes": "x.pitch", f"load_settings[{stream}].block_stride": "block_stride",
