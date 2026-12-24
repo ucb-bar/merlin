@@ -22,6 +22,7 @@ from merlin.targetgen import tool_registry as _TR
 
 from ..compiler_library import join_background, library_thread
 from ..context import InvocationContext, context_argv
+from .grade_counts import grade_counts
 
 FIRST_BACKGROUND_TICK = 900
 FIRST_GRADE_POLL_S = 30
@@ -655,8 +656,7 @@ def start_background(
                 first_snapshot_obsolete = v.get("snapshot_current") is False
                 unfinished_queue = unfinished_admission(v)
                 print(
-                    f"[first-grade] loop-tier verdict published: {v.get('n_passed')}/"
-                    f"{v.get('n_capsules')} at {v.get('tiers_graded')} "
+                    f"[first-grade] loop-tier verdict published: {grade_counts(v)} at {v.get('tiers_graded')} "
                     f"(all_pass={v.get('all_pass')}; NOT run: {v.get('tiers_not_run')})",
                     flush=True,
                 )
@@ -727,7 +727,7 @@ def start_background(
                 delay = 0
             previous_key = scratch_key
             print(
-                f"[in-turn grade {t}] {v.get('n_passed')}/{v.get('n_capsules')} all_pass={v.get('all_pass')}",
+                f"[in-turn grade {t}] {grade_counts(v)}; all_pass={v.get('all_pass')}",
                 flush=True,
             )
             if on_tick is not None:

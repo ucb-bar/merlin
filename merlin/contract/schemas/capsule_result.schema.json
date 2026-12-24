@@ -44,7 +44,10 @@
         "screened_only",
         "budget_exhausted",
         "declined",
-        "infrastructure_fault"
+        "infrastructure_fault",
+        "cert_not_measured",
+        "not_graded",
+        "gated"
       ]
     },
     "contract_version": {

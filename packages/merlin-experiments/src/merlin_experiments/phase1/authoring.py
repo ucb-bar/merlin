@@ -42,6 +42,7 @@ from merlin_experiments.phase1.feedback import brief as BRIEF
 from merlin_experiments.phase1.feedback import certification as CERT
 from merlin_experiments.phase1.feedback import lifecycle as FL
 from merlin_experiments.phase1.feedback import loop_grading as LG
+from merlin_experiments.phase1.feedback.grade_counts import grade_counts
 from merlin_experiments.phase1.providers import execution as EX
 from merlin_experiments.phase1.telemetry.report import _emit_run_timing as _emit_run_timing
 
@@ -492,8 +493,7 @@ def execute(prepared: PreparedRun, runtime: AuthoringRuntime) -> int:
                 try:
                     _fv = _fast_grade(ws, run_dir, FL.FIRST_BACKGROUND_TICK, min(a.qa_timeout, 900))
                     print(
-                        f"[continuous] first (loop-tier) verdict: {_fv.get('n_passed')}/"
-                        f"{_fv.get('n_capsules')} all_pass={_fv.get('all_pass')} "
+                        f"[continuous] first (loop-tier) verdict: {grade_counts(_fv)}; all_pass={_fv.get('all_pass')} "
                         f"NOT run: {_fv.get('tiers_not_run')}",
                         flush=True,
                     )
@@ -508,7 +508,7 @@ def execute(prepared: PreparedRun, runtime: AuthoringRuntime) -> int:
                     continue
                 state["tick"], state["verdict"] = t, v
                 print(
-                    f"[continuous] grade {t}: {v.get('n_passed')}/{v.get('n_capsules')} all_pass={v.get('all_pass')}",
+                    f"[continuous] grade {t}: {grade_counts(v)}; all_pass={v.get('all_pass')}",
                     flush=True,
                 )
                 _checkpoint(t)
@@ -831,8 +831,7 @@ def execute(prepared: PreparedRun, runtime: AuthoringRuntime) -> int:
         )
         active_wall_s += time.time() - _rstart
         print(
-            f"[round {rnd}] all_pass={verdict.get('all_pass')} "
-            f"{verdict.get('n_passed')}/{verdict.get('n_capsules')} "
+            f"[round {rnd}] all_pass={verdict.get('all_pass')} {grade_counts(verdict)} "
             f"answer_access_clean={audit_result['clean']}"
         )
         # Enforce the batch DOLLAR ceiling: once the shared spend ledger crosses MERLIN_MAX_SPEND_USD, stop
