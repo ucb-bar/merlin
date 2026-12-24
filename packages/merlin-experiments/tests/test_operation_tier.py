@@ -53,7 +53,17 @@ def test_a_clean_suite_keeps_the_capsule_outcome(lean, suite, tmp_path):
         assert verdict["operations"]["all_pass"] is True
 
 
-@pytest.mark.parametrize("body, timeout", [("print('no verdict')", 20), ("import time; time.sleep(60)", 1)])
+@pytest.mark.parametrize(
+    "body, timeout",
+    [
+        ("print('no verdict')", 20),
+        ("import time; time.sleep(60)", 1),
+        (_verdict(("add", True, "")) + "; raise SystemExit(3)", 20),
+        (_verdict(), 20),
+        (_verdict(("add", False, "")).replace("'passed': False, 'score'", "'passed': True, 'score'"), 20),
+    ],
+    ids=["no verdict", "timeout", "pass then crash", "pass without checks", "pass over a failed check"],
+)
 def test_a_suite_fault_is_never_a_pass(lean, suite, tmp_path, body, timeout):
     suite(body, timeout)
     with lean.scope():
