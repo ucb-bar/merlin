@@ -121,6 +121,15 @@ def _bound(e, names):
     return None
 
 
+def _code_bound(c, inside):
+    """A bound c, inside or outside the rounding, as a bound of the int8 code: the conversion truncates toward zero."""
+    need(not math.isnan(c))
+    if math.isinf(c):
+        return c
+    need(not inside or c.is_integer())        # a fractional bound inside the rounding is not a bound of the code
+    return float(math.trunc(c))
+
+
 def _live_body(e, src_arg, src_type, gain):
     """(low, high) when e = clamp(rne(relu?(f32(acc)) * gain), low, high) for a run-time gain.
 
@@ -130,18 +139,14 @@ def _live_body(e, src_arg, src_type, gain):
     e, low, high, rounded = e[2], -math.inf, math.inf, False
     while True:
         if (s := _bound(e, _MAX)) is not None:
-            c = float(s[1]) if rounded else float(round(s[1]))
-            low = min(max(c, low), high)
+            low = min(max(_code_bound(s[1], rounded), low), high)
         elif (s := _bound(e, _MIN)) is not None:
-            c = float(s[1]) if rounded else float(round(s[1]))
-            high = max(min(c, high), low)
+            high = max(min(_code_bound(s[1], rounded), high), low)
         elif e[0] == "math.roundeven" and not rounded:
             e, rounded = e[2], True
             continue
         else:
             break
-        if rounded:
-            need(c == int(c))       # a fractional bound inside the rounding is not a bound of the code
         e = s[0]
     need(rounded and e[0] == "arith.mulf" and e[1] == "f32" and gain in e[2:])
     e = e[3] if e[2] == gain else e[2]
