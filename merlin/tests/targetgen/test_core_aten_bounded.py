@@ -493,9 +493,12 @@ def test_a_conversion_to_a_narrower_type_shows_that_it_wraps() -> None:
 
 
 @requires_torch
-def test_operands_of_two_types_give_the_wider_one() -> None:
+def test_operands_of_two_types_give_the_type_pytorch_gives() -> None:
     assert _operand_and_result_types(_target_pool("aten.add.Tensor")) == [("int8", "int32", "int32")]
     assert _operand_and_result_types(_target_pool("aten.cat.default")) == [("int8", "int32", "int32")]
+    # A copy and an insertion keep the type of the first operand, so the second one wraps.
+    for overload in ("aten.copy.default", "aten.slice_scatter.default", "aten.select_scatter.default"):
+        assert _operand_and_result_types(_target_pool(overload)) == [("int8", "int32", "int8")]
     # PyTorch refuses a product of two types, and a fill does not read its operand.
     assert _operand_and_result_types(_target_pool("aten.mm.default")) == []
     assert _operand_and_result_types(_target_pool("aten.full_like.default")) == []

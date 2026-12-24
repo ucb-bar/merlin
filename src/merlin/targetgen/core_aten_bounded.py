@@ -1405,20 +1405,16 @@ def _divide_weight(overload: str, args, kwargs, groups: int):
 
 
 def _narrow_first_operand(overload: str, args, kwargs, dtype_name: str):
-    """The call with varied values of a narrower type in its first operand. Refused unless PyTorch widens them."""
+    """The call with varied values of a narrower type in its first operand."""
     import torch
 
     dtype = getattr(torch, dtype_name)
     first, *others = _payload_tensors(overload, args, kwargs) or [None]
     if not others:
         raise ValueError("no second operand has another type")
-    wide = first.dtype
     narrow = _pattern_values(first.to(dtype), "varied")
     # A tensor list is one argument, so the operand is found by identity.
-    args, kwargs = _map_arguments(overload, args, kwargs, lambda tensor, _name: narrow if tensor is first else tensor)
-    if any(result.dtype != wide for result in _results(overload, args, kwargs)):
-        raise ValueError(f"the result does not have the wider type {_json_name(wide)}")
-    return args, kwargs
+    return _map_arguments(overload, args, kwargs, lambda tensor, _name: narrow if tensor is first else tensor)
 
 
 def _payload_tensors(overload: str, args, kwargs) -> list[Any]:
