@@ -30,6 +30,7 @@ placement from the compute-group plan, and the join from the function symbol.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from typing import Any
@@ -232,8 +233,8 @@ def _called_work(site, activity, budget, callees: _Callees, *, target):
 
     The work also names the first foreign assembly a callee contains.
     """
-    times: dict[str, int] = {}
-    for call in activity.get("calls") or ():
+    times: Counter[str] = Counter()
+    for call in activity["calls"]:
         callee, count = call["callee"], call["execution_count"]
         if callee is None:
             return None, None, "a call through a pointer has no known callee"
@@ -241,7 +242,7 @@ def _called_work(site, activity, budget, callees: _Callees, *, target):
             return None, None, f"the called function {callee!r} has no body in the emitted module"
         if callee in callees.active:
             return None, None, f"the function {callee!r} calls itself, so its calls have no derived count"
-        times[callee] = times.get(callee, 0) + count
+        times[callee] += count
     work, top = {**dict.fromkeys(_INHERITED, 0), "foreign_assembly": None}, {}
     for callee, count in times.items():
         if callee not in callees.rows:
@@ -332,9 +333,9 @@ def audit_group(
     called, called_top, problem = _called_work(
         site, activity, budget, replace(callees, active=(*callees.active, site.symbol)), target=target
     )
-    if problem is None and activity.get("unmodeled_operations"):
+    if problem is None and activity["unmodeled_operations"]:
         problem = "the audit does not know the operations " + ", ".join(activity["unmodeled_operations"])
-    if problem is None and activity.get("unknown_memory_intrinsics"):
+    if problem is None and activity["unknown_memory_intrinsics"]:
         problem = "no constant length for " + ", ".join(activity["unknown_memory_intrinsics"])
     if problem is not None:
         row.update(verdict=UNKNOWN, why=f"host work could not be counted: {problem[:300]}")
@@ -358,9 +359,8 @@ def audit_group(
         row.update(verdict=UNKNOWN, why="proved address/control counts exceed raw arithmetic")
         return row
     value_arithmetic = sum(int(dynamic.get(name, 0)) for name in _VALUE_ONLY)
-    payload = raw_payload = sum(
-        activity.get(name) or 0
-        for name in ("load_payload_bytes", "store_payload_bytes", "memory_intrinsic_payload_bytes")
+    payload = raw_payload = (
+        activity["load_payload_bytes"] + activity["store_payload_bytes"] + activity["memory_intrinsic_payload_bytes"]
     )
     preparation = None
     if input_preparation is not None and site.placement != HOST:
