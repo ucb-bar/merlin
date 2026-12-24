@@ -17,7 +17,6 @@ from merlin.common.digest import sha256_file
 from merlin.targetgen import capsule_grade as CG
 from merlin.targetgen.target_experiment import load_target_experiment
 
-
 #: What a contract that declares one functional simulator selects.
 POLICY = S.policy_for("fixture-device", contract={"runner": {"tier_sim": {"L2": "spike", "L3": "elaborated_rtl"}}})
 
@@ -411,8 +410,8 @@ def test_stock_prepare_keeps_core_denominator_and_grants_only_math(suite_release
 
 @pytest.mark.parametrize("joint", [False, True])
 def test_prompt_selected_and_custody_checked_without_changing_legacy(tmp_path, monkeypatch, joint):
-    from merlin_experiments.phase1 import task_staging as T
     from merlin_experiments.phase1 import joint_control as J
+    from merlin_experiments.phase1 import task_staging as T
 
     monkeypatch.setattr(J, "selected", lambda: {"policy": {
         "duration_s": 43200, "final_model_s": 10800, "drain_s": 1800,
@@ -632,9 +631,10 @@ def test_actionable_failure_uses_original_answer_redaction():
 
 def test_operator_tier_floor_does_not_raise_the_spike_only_suite(tmp_path, monkeypatch):
     """MERLIN_CAPSULE_TIER_FLOOR=L3 raises core capsules, never the L0/L1/L2 Spike-only scalability cases."""
+    from merlin_experiments.phase1.feedback import selfcheck
+
     from merlin.targetgen.capsule_common import load_capsule
     from merlin.targetgen.tier_policy import required_tiers
-    from merlin_experiments.phase1.feedback import selfcheck
 
     root, record, te, context = staged(tmp_path)
     F.install(te, root)
