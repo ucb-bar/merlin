@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["CommandMacs", "OffloadReport", "offload_report", "format_report"]
+__all__ = ["CommandMacs", "OffloadReport", "UNIT_LANE_WORDS", "format_report", "offload_report", "unit_lanes"]
 
 #: Attribute names a convolution command uses to declare its own geometry. Read by NAME from the
 #: command's declaration, so a prepacked operand shape cannot invalidate them.
@@ -83,12 +83,12 @@ class OffloadReport:
 
     @property
     def host_regions(self) -> int:
-        unit = _unit_lanes(self.regions_by_lane_family)
+        unit = unit_lanes(self.regions_by_lane_family)
         return sum(n for (lane, _), n in self.regions_by_lane_family.items() if lane not in unit)
 
     @property
     def unit_regions(self) -> int:
-        unit = _unit_lanes(self.regions_by_lane_family)
+        unit = unit_lanes(self.regions_by_lane_family)
         return sum(n for (lane, _), n in self.regions_by_lane_family.items() if lane in unit)
 
     def to_dict(self) -> dict[str, Any]:
@@ -107,15 +107,17 @@ class OffloadReport:
         }
 
 
-def _unit_lanes(by_lane: Mapping[tuple[str, str], int]) -> frozenset[str]:
-    """Lanes the program's own record calls accelerator lanes. Derived from the record, never named
-    here: a hardcoded spelling would make every other target read as 100% host. ``device`` is the
-    generic word for the accelerator side of a host/device split and is read the same way."""
-    return frozenset(lane for (lane, _) in by_lane if any(word in lane for word in _UNIT_LANE_WORDS))
-
-
 #: Substrings that make a declared lane an accelerator lane. Generic words only, never a target name.
-_UNIT_LANE_WORDS = ("mesh", "accel", "unit", "device")
+#: ``device`` is the accelerator side of a host/device split.
+UNIT_LANE_WORDS = ("mesh", "accel", "unit", "device")
+
+
+def unit_lanes(by_lane: Mapping[tuple[str, str], int]) -> frozenset[str]:
+    """Lanes the program's own record calls accelerator lanes: the one rule every report reads.
+
+    Derived from the record, because a lane vocabulary is the compiler's and hardcoding one target's
+    spelling would make every other target read as 100% host."""
+    return frozenset(lane for (lane, _) in by_lane if any(word in lane for word in UNIT_LANE_WORDS))
 
 
 def _ints(value: Any, want: int | None = None) -> tuple[int, ...] | None:
@@ -198,7 +200,7 @@ def offload_report(command_buffer: Mapping[str, Any]) -> OffloadReport:
             lane = str(entry.get("lane") or "")
             family = str(entry.get("family") or "")
             by_lane[(lane, family)] = by_lane.get((lane, family), 0) + 1
-        unit = _unit_lanes(by_lane)
+        unit = unit_lanes(by_lane)
         for entry in placement:
             if not isinstance(entry, Mapping) or str(entry.get("family") or "") != "contraction":
                 continue
@@ -265,7 +267,7 @@ def format_report(report: OffloadReport, *, label: str = "") -> str:
     ]
     if report.regions_by_lane_family:
         out.append("  host families:")
-        unit = _unit_lanes(report.regions_by_lane_family)
+        unit = unit_lanes(report.regions_by_lane_family)
         for (lane, fam), n in sorted(report.regions_by_lane_family.items(), key=lambda kv: -kv[1]):
             if lane not in unit:
                 out.append(f"      {n:5,}  {fam or '<unnamed>'}")

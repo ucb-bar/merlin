@@ -894,7 +894,10 @@ def main(argv=None, *, context=None, capsules_root: Path | None = None, contract
             if n in {".", ".."} or Path(n).name != n or not (capsules_root / n / "capsule.yaml").is_file()
         ]
         if missing:
-            print(json.dumps({"error": f"unknown capsule(s): {missing}"}))
+            txt = json.dumps({"error": f"unknown capsule(s): {missing}", "all_pass": False, "sim": sim})
+            print(txt)
+            if a.out:
+                Path(a.out).write_text(txt)
             return 2
         caps_root = [capsules_root / n for n in sorted(want)]
 

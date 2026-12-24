@@ -123,6 +123,34 @@ def test_the_budget_is_data_and_a_tighter_one_changes_the_verdict() -> None:
     assert HA.audit(module, [_site("issue")], loose)["groups"][0]["verdict"] == HA.CLEAN
 
 
+def test_a_contract_replaces_only_the_limits_it_states() -> None:
+    from merlin.targetgen.target_registry import observed_contract
+
+    module = _module(_loop("issue", 512, _ISSUE))
+    with observed_contract("unit0", {"name": "unit0"}):
+        assert HA.budget_for("unit0") == HA.budget_for(None) == HA.Budget(1.0, 0.25, 0.5)
+        assert HA.audit(module, [_site("issue")], target="unit0")["groups"][0]["verdict"] == HA.HOST_COMPUTE
+    with observed_contract("unit0", {"name": "unit0", "host_compute_budget": {"arithmetic_per_element": 2}}):
+        report = HA.audit(module, [_site("issue")], target="unit0")
+    assert report["groups"][0]["verdict"] == HA.CLEAN
+    assert report["budget"] == {
+        "arithmetic_per_element": 2.0,
+        "value_arithmetic_per_element": 0.25,
+        "payload_bytes_per_element_byte": 0.5,
+    }
+
+
+@pytest.mark.parametrize(
+    "block", [{}, [1.0], {"arithmetic": 2}, {"arithmetic_per_element": -1}, {"arithmetic_per_element": True}]
+)
+def test_a_malformed_contract_budget_is_refused(block) -> None:
+    from merlin.targetgen.target_registry import observed_contract
+
+    with observed_contract("unit0", {"name": "unit0", "host_compute_budget": block}):
+        with pytest.raises(ValueError, match="host_compute_budget"):
+            HA.budget_for("unit0")
+
+
 def test_sites_come_from_the_outliners_dispatch_table() -> None:
     from merlin.xdsl_dialects.lowering.outline import DispatchInfo
 

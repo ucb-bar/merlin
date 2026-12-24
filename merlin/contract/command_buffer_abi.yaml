@@ -5,7 +5,13 @@ version: "0.1"
 schema: schemas/command_buffer.schema.json
 top_level:
   required: [abi_version, target, commands]
-  optional: [backend, tensors, kernel_abi, params, metrics_requested, resources]
+  optional: [backend, tensors, kernel_abi, params, metrics_requested, resources, operand_naming, outputs, declined]
+  operand_naming: >-
+    `positional` when the source gives its results no names (a plain linalg function). The k-th output in
+    pointer order is then the k-th value the function returns, whatever the buffer calls it. Without it,
+    each output tensor must have the name the source declares for that result.
+  outputs: "[tensor_name, ...]; which declared output tensors are results. Omit it when all of them are"
+  declined: "{op, reason}; the package states that it has no lowering for this program"
 tensors:
   description: "name -> {shape:[..], dtype: i8|i16|i32|f16|f32|bf16|fp8_e4m3|fp8_e5m2, role: input|weight|bias|output|scale|intermediate, base?: int}"
   note: >
@@ -160,7 +166,7 @@ opcodes:
     attributes:
       mode: >-
         "REQUIRED. window {kernel, stride, padding, count_include_pad} | adaptive {} (output extents from
-        dst) | reduce {dims, average} | window_transpose / adaptive_transpose (the pool backwards; same
+        dst) | reduce {dims, average} | prefix {dims: [d]} (dst keeps the src shape) | window_transpose / adaptive_transpose (the pool backwards; same
         attributes as window / adaptive, dst is the pooled op's INPUT shape) | fold {kernel, stride,
         padding, dilation} (col2im: src [N, C*prod(kernel), L] -> dst [N, C, *spatial])"
       readout_scale: "legacy binary scalar > 0; optional with exact rational pair; host only"
@@ -182,7 +188,8 @@ opcodes:
       cells contribute nothing), count[o] = the window's in-bounds size, its padded size when
       count_include_pad, or divisor_override. adaptive: torch adaptive windows [floor(o*In/Out),
       ceil((o+1)*In/Out)). reduce: the sum over dims, count = their product when average else 1 (a mean or
-      a sum). window_transpose / adaptive_transpose: each window w spreads its value over the positions it
+      a sum). prefix: the inclusive running sum along the one dimension d, count 1.
+      window_transpose / adaptive_transpose: each window w spreads its value over the positions it
       covers divided by its count, stated exactly as integer weights L/count[w] (L = the least common
       multiple of every count) into one accumulator with the readout readout_scale / L. fold: the sum of
       overlapping patches (torch col2im), count 1. Defined in merlin.runtime.integer_ops.window_sum.

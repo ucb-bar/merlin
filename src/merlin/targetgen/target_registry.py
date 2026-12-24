@@ -25,6 +25,7 @@ from typing import Any
 
 import yaml
 
+from merlin.common import stat_memo
 from merlin.common.paths import artifacts_dir, build_dir, checkout_root, rtl_facts_path, targets_dir
 from merlin.common.yaml import safe_load_text
 
@@ -56,6 +57,7 @@ from .providers import Provider, ProviderError, ProviderRole, read_provider
 _ENV_TARGET_PATH = "MERLIN_TARGET_PATH"
 _OBSERVED_CONTRACTS = contextvars.ContextVar("merlin_observed_contracts", default={})
 _OBSERVED_CONTRACT_PATHS = contextvars.ContextVar("merlin_observed_contract_paths", default={})
+_OBSERVED_SOFTWARE_SPECS = contextvars.ContextVar("merlin_observed_software_specs", default={})
 
 
 @contextlib.contextmanager
@@ -73,6 +75,16 @@ def observed_contract(name: str, contract: dict[str, Any], *, source_path: Path 
     finally:
         _OBSERVED_CONTRACT_PATHS.reset(paths_token)
         _OBSERVED_CONTRACTS.reset(token)
+
+
+@contextlib.contextmanager
+def observed_software_spec(name: str, document: dict[str, Any] | None):
+    """Bind name-based readers to the selected software spec, as :func:`observed_contract` does."""
+    token = _OBSERVED_SOFTWARE_SPECS.set({**_OBSERVED_SOFTWARE_SPECS.get(), name: copy.deepcopy(document)})
+    try:
+        yield
+    finally:
+        _OBSERVED_SOFTWARE_SPECS.reset(token)
 
 
 def generated_target_home() -> Path:
@@ -217,7 +229,17 @@ def _is_target_root(p: Path) -> bool:
 
 
 def _target_name(root: Path) -> str:
-    """The support provider's declared target name."""
+    """The support provider's declared target name, read again only when its declaration changed."""
+    declarations = (root / "provider.yaml", root / "contracts" / "target_contract.yaml")
+
+    def signature():
+        rows = [row for path in declarations for row in (stat_memo.file_signature(path) or ())]
+        return tuple(rows) if len(rows) == sum(os.path.lexists(path) for path in declarations) else None
+
+    return stat_memo.cached("target-name", str(root), signature, lambda: _declared_target_name(root))
+
+
+def _declared_target_name(root: Path) -> str:
     provider = read_provider(root)
     if provider is None or provider.role != ProviderRole.SUPPORT:
         raise ValueError(f"{root}: not a target support provider")
@@ -585,6 +607,20 @@ def load_contract(name: str) -> dict[str, Any]:
         # consulting the registry, exactly as before the drift check existed.
         return copy.deepcopy(observed[name])
     return resolve(name).load_contract()
+
+
+def load_software_spec(name: str) -> dict[str, Any] | None:
+    """The selected software spec, else the one authored beside the capability contract, else ``None``."""
+    observed = _OBSERVED_SOFTWARE_SPECS.get()
+    if name in observed:
+        return copy.deepcopy(observed[name])
+    from .software_spec import load_software_spec as read
+
+    try:
+        path = resolve(name).capability_contract_path.parent.parent / "software-spec.yaml"
+    except (OSError, ValueError, LookupError):
+        return None
+    return read(path, name) if path.is_file() else None
 
 
 def load_matrix_contract(name: str) -> dict[str, Any]:

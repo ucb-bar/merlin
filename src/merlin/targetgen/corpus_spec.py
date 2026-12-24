@@ -80,7 +80,7 @@ class CorpusBinding:
     """Per-target axes DERIVED from the descriptor (nothing hand-set per target)."""
 
     target: str
-    tile_dim: int | None  # None for source-only components with no hardware geometry grant
+    tile_dim: int | None  # None when no input states an edge, and for source-only components
     operand_dtype: str  # canonical token, e.g. "int8" / "fp8_e4m3"
     accum_dtype: str  # canonical token, e.g. "i32" / "bf16"
     integer: bool  # numeric regime (drives compare policy + golden engine)
@@ -122,18 +122,14 @@ class CorpusBinding:
     # Explicit data-only readout selection. None preserves legacy backend discovery;
     # an empty mapping is an explicit absence and must not discover another provider.
     readout_inputs: dict | None = None
+    # No input states a tile edge, so only an entry that spells out every extent can be built.
+    explicit_extents: bool = False
 
     def cap_dtype(self, token: str) -> str:
         return dtype_info(token)[0]
 
     def mlir_dtype(self, token: str) -> str:
         return dtype_info(token)[1]
-
-
-# Compiler software-tiling default for a target with NO fixed hardware mesh (SIMT / vector): the matmul
-# tile size is a software blocking choice, not a hardware fact. A hardware-mesh target derives its dim
-# from facts/manifest and never reaches this. NOT an ISA/hardware constant.
-_DEFAULT_SW_TILE = 16
 
 
 # The OCP microscaling operand tokens: a value in one of these formats is a PAIR -- quantized elements
@@ -221,14 +217,36 @@ def _structural_mesh_rows(facts: dict) -> int | None:
     return rows
 
 
-def _tile_dim(target: str, contract: dict, *, operand: str | None = None, facts: dict | None = None) -> int:
+def _tile_dim(
+    target: str,
+    contract: dict,
+    *,
+    operand: str | None = None,
+    facts: dict | None = None,
+    software_spec: dict | None = None,
+) -> int | None:
+    """The edge capsule shapes are sized against: the fixed array's, else the one the software spec states.
+
+    A unit without a fixed array (SIMT, vector) is blocked by a software choice, which only the software
+    spec can supply (``software_tile_edge``). ``None`` when it states none: the edge is unknown."""
+    edge = _hardware_tile_dim(target, contract, operand=operand, facts=facts)
+    if edge is not None:
+        return edge
+    from merlin.targetgen.software_spec import software_tile_edge
+    from merlin.targetgen.target_registry import load_software_spec
+
+    return software_tile_edge(load_software_spec(target) if software_spec is None else software_spec)
+
+
+def _hardware_tile_dim(
+    target: str, contract: dict, *, operand: str | None = None, facts: dict | None = None
+) -> int | None:
     """Tile dim for sizing capsule shapes. When the target has a FIXED HARDWARE mesh, it is DERIVED
     (``capabilities.mesh.rows`` / ``.tile.rows`` from the manifest, else the CIRCT ``arrays[mesh].rows``
     fact or a source-bound structural mesh observation) — so a 16x16 mesh's 16 comes from its RTL facts,
     never a literal. A target with NO fixed hardware
     mesh (a SIMT / vector target, whose matmul tiling is a SOFTWARE choice, not a
-    hardware dimension) has nothing to derive; it uses ``_DEFAULT_SW_TILE`` — a compiler software-tiling
-    default, NOT a per-target hardware fact. Both derivation sources are keyed on ``target``."""
+    hardware dimension) has nothing to derive and gets ``None``. Both derivation sources are keyed on ``target``."""
     # A matrix extension driven as INSTRUCTIONS has two different tile notions at once, and they are
     # different NUMBERS: the spatial array's own edge (the manifest's mesh/tile rows — 16 for the unit
     # this was measured on) and the LOGICAL tile a kernel addresses, which is VLMAX for the element width
@@ -247,7 +265,7 @@ def _tile_dim(target: str, contract: dict, *, operand: str | None = None, facts:
     else:
         selected = units[:1]
     if selected and not any(u.get("kind") in {"systolic", "spatial"} for u in selected):
-        return _DEFAULT_SW_TILE
+        return None
     unit, config = _declared_matrix_unit(contract), _declared_hardware_config(contract)
     if unit and config and facts is None:
         from merlin.targetgen.plugins import load_declared
@@ -280,11 +298,11 @@ def _tile_dim(target: str, contract: dict, *, operand: str | None = None, facts:
             return structural_rows
     # A software tile is legitimate only when no unit selected by the operand
     # is fixed. A missing RTL array is missing evidence, not evidence for a
-    # 16-wide array. This also covers single-unit
+    # software one. This also covers single-unit
     # contracts whose geometry is intentionally absent from the authored contract.
     if any(u.get("kind") in {"systolic", "spatial"} for u in selected):
         raise ValueError(f"{target}: fixed compute unit has no derived tile geometry in its contract or RTL facts")
-    return _DEFAULT_SW_TILE
+    return None
 
 
 def _inapplicable_tiers(datapath: dict, required) -> dict[str, str]:
@@ -361,6 +379,9 @@ def entry_binding(entry: dict, binding: CorpusBinding) -> tuple[str, CorpusBindi
     tok = entry.get("operand_dtype") or binding.operand_dtype
     regime = regime_for_dtype(tok)
     acc = {"mx": "bf16", "simt": "f32"}.get(regime, binding.accum_dtype)
+    if regime == "int" and not dtype_info(acc)[3]:
+        # The binding describes another unit's datapath: an integer operand never accumulates in a float.
+        acc = _accum_dtype({}, tok)
     eb = dataclasses.replace(
         binding,
         operand_dtype=tok,
@@ -368,7 +389,23 @@ def entry_binding(entry: dict, binding: CorpusBinding) -> tuple[str, CorpusBindi
         integer=(regime == "int"),
         compare=("exact_int" if regime == "int" else "tolerance_float"),
     )
+    if eb.explicit_extents and _is_edge_free(entry, eb):
+        eb = dataclasses.replace(eb, tile_dim=1)
     return regime, eb
+
+
+def _is_edge_free(entry: dict, binding: CorpusBinding) -> bool:
+    """Whether ``entry`` states every extent itself: two different edges then build the same capsule."""
+    import dataclasses
+
+    builder = BUILDERS.get(entry.get("op", "matmul"))
+    if builder is None or entry.get("op") == "component_program":
+        return False
+    try:
+        first, second = (builder(entry, dataclasses.replace(binding, tile_dim=edge)) for edge in (2, 3))
+    except (TypeError, ValueError):
+        return False
+    return first == second
 
 
 def _declared_hardware_config(contract: dict) -> str | None:
@@ -544,6 +581,7 @@ def derive_binding(
     contract: dict | None = None,
     facts: dict | None = None,
     taxonomy: dict | None = None,
+    software_spec: dict | None = None,
     defer_classes: bool = False,
 ) -> CorpusBinding:
     """Derive the per-target binding from the descriptor + the profile's ``datapath`` block (compare +
@@ -575,9 +613,11 @@ def derive_binding(
         from merlin.runtime.backends.chipyard_rocc import readout_metadata
 
         readout_inputs = readout_metadata(c)
+    tile = _tile_dim(te.target, c, operand=operand, facts=facts, software_spec=software_spec)
     return CorpusBinding(
         target=te.target,
-        tile_dim=_tile_dim(te.target, c, operand=operand, facts=facts),
+        tile_dim=tile,
+        explicit_extents=tile is None,
         operand_dtype=operand,
         accum_dtype=accum,
         integer=integer,

@@ -62,6 +62,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import stat_memo
+
 # Re-exported so callers keep one import for "the pin registry": the loss records live in the same file,
 # under the same review, and the loaders below are cross-checked against them.
 from .provenance_lost import UNRECOVERABLE, LostArtifact, claimed_digests, load_lost, lost_for_digest
@@ -1404,7 +1406,12 @@ def source_digest(paths: Sequence[str | Path]) -> str:
 def file_digest(path: str | Path) -> str:
     """sha256 of one file, or UNKNOWN. Used to identify a prebuilt simulator binary."""
     try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        return stat_memo.cached(
+            "provenance-file",
+            str(path),
+            lambda: stat_memo.file_signature(path),
+            lambda: hashlib.sha256(Path(path).read_bytes()).hexdigest(),
+        )
     except OSError:
         return UNKNOWN
 

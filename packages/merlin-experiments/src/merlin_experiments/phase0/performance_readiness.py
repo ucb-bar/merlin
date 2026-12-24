@@ -42,6 +42,7 @@ def check_performance_oracles(command: dict, *, target: str, profile_target: str
         binding = CS.derive_binding(
             load_target_experiment(inputs["descriptor"]), profile.get("datapath", {}),
             contract=selected.contract, facts=selected.loaded_facts, taxonomy=selected.isa_taxonomy,
+            software_spec=getattr(selected, "software_spec", None) or {},
         )
         expand_sweeps(
             profile, binding, evidence=selected, trait_facts=selected.performance_facts,

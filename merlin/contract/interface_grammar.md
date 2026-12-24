@@ -285,7 +285,7 @@ fill, full, full_like and zero_fill (code 0) are all this op.
      (tensor<1x8x8x16xi8>) -> tensor<1x4x4x16xi8>
 ```
 Maps to `WINDOW_SUM` (`operands: {src, dst}`). `mode` is `window` (average pools), `adaptive`, `reduce`
-{`dims`, `average`} (mean.dim / sum), `window_transpose` / `adaptive_transpose` (the pool backwards) or
+{`dims`, `average`} (mean.dim / sum), `prefix` {`dims`} (a running sum along one dimension), `window_transpose` / `adaptive_transpose` (the pool backwards) or
 `fold` (col2im). Sums are exact int32; each output reads out once at `readout_scale / count`. Spatial dims
 are channels-last by default (`layout = "nchw"` for trailing). Full rules: `command_buffer_abi.yaml` →
 `WINDOW_SUM`.

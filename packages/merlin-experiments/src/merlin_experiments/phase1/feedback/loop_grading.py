@@ -30,6 +30,7 @@ from merlin_experiments.phase1.context import InvocationContext, oracle_kwargs, 
 from merlin_experiments.phase1.feedback import dispatch
 from merlin_experiments.phase1.feedback import lifecycle as FL
 from merlin_experiments.phase1.feedback import joint_test_scope as JTS
+from merlin_experiments.phase1.feedback.grade_counts import grade_counts
 
 
 @dataclass(frozen=True)
@@ -1410,6 +1411,8 @@ def write_verdict(path: Path, verdict: dict) -> dict:
         from .joint_physical_correctness import attach
         verdict = attach(path, verdict)
     verdict.setdefault("graded_at", _dt.datetime.now(_dt.UTC).isoformat())
+    if verdict.get("per_capsule"):
+        verdict["counts"] = grade_counts(verdict)
     if path.name == "verdict.json" and path.parent.name == "qa":
         from .visible_model_gate import publish
 

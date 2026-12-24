@@ -1595,8 +1595,8 @@ def _admission(te, *, coverage_output: Path | None) -> dict:
                     "required": True,
                     "source_cases": len(scalability[1]["cases"]),
                     "suite_sha256": (te.workload_spec or {})["public_scalability_suite"]["sha256"],
-                    "engine": "spike",
-                    "tiers": ["L0", "L1", "L2"],
+                    "engine": scalability[1]["source"]["policy"]["engine"],
+                    "tiers": scalability[1]["source"]["policy"]["tiers"],
                     "status": "admitted_not_executed",
                 }
             }

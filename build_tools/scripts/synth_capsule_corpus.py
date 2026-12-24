@@ -191,7 +191,12 @@ def _binding(target: str, *, software_spec: Path | None = None, evidence=None):
     )
     te = load_target_experiment(declaration.descriptor)
     selected = (
-        {"contract": evidence.contract, "facts": evidence.loaded_facts, "taxonomy": evidence.isa_taxonomy}
+        {
+            "contract": evidence.contract,
+            "facts": evidence.loaded_facts,
+            "taxonomy": evidence.isa_taxonomy,
+            "software_spec": evidence.software_spec or {},
+        }
         if evidence is not None
         else {}
     )

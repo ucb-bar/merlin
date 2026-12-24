@@ -460,9 +460,9 @@ def evaluate_bounded_core_aten_suite(
     from merlin.targetgen.core_aten_bounded import (
         BoundedCoverageProfile,
         _case_id,
-        _obligations,
         _validate_assignment_witness,
         bounded_suite_digest,
+        case_obligations,
     )
     from merlin.targetgen.core_aten_cases import decode_arguments
     from merlin.targetgen.core_aten_cover import exact_minimum_cover
@@ -600,7 +600,7 @@ def evaluate_bounded_core_aten_suite(
             {
                 obligation
                 for equivalent_assignment in equivalent_assignments
-                for obligation in _obligations(overload, equivalent_assignment)
+                for obligation in case_obligations(overload, equivalent_assignment, case["expected"], profile)
             }
         )
         if list(case.get("covered_obligations") or ()) != expected_obligations:
@@ -609,7 +609,9 @@ def evaluate_bounded_core_aten_suite(
             raise ValueError(f"bounded selected case differs from its candidate-pool record: {case.get('case_id')}")
         args, kwargs = decode_arguments(case["arguments"])
         for equivalent_assignment in equivalent_assignments:
-            _validate_assignment_witness(overload, args, kwargs, equivalent_assignment, pool["baseline"])
+            _validate_assignment_witness(
+                overload, args, kwargs, equivalent_assignment, pool["baseline"], profile.shapes()
+            )
         expected_bytes = (
             json.dumps(case.get("expected"), sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
         ).encode()

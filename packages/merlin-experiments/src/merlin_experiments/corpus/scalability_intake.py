@@ -1,4 +1,4 @@
-"""Prepare explicitly selected source contracts for the separate Spike suite.
+"""Prepare explicitly selected source contracts for the separate functional suite.
 
 This creates a new functional policy epoch, preserving the original source and
 numeric contract. It never imports previous numerical/timing verdicts or turns
@@ -21,10 +21,13 @@ from . import public_scalability as S
 from .preparation import copy_input, ordinary_tree
 
 
-def prepare(sources: list[Path], destination: Path, *, target: str, evidence, evidence_root: Path) -> Path:
+def prepare(
+    sources: list[Path], destination: Path, *, target: str, evidence, evidence_root: Path, oracles: dict | None = None
+) -> Path:
     """Recompute selected placement, retain mathematical bytes, and pin all inputs."""
     if not sources or len(sources) > 512 or destination.exists():
         raise ValueError("scalability intake needs a bounded explicit roster and fresh output")
+    policy = S.policy_for(target, contract=evidence.contract, oracles=oracles)
     destination.mkdir(parents=True)
     members, lineage, names = [], [], set()
     for source in sources:
@@ -39,10 +42,10 @@ def prepare(sources: list[Path], destination: Path, *, target: str, evidence, ev
         cap = {key: value for key, value in original.items() if key != "__dir__"}
         for key in ("performance", "comparison_group"):
             cap.pop(key, None)
-        cap["required_oracle_tiers"] = list(S.POLICY["tiers"])
+        cap["required_oracle_tiers"] = list(policy["tiers"])
         # ``extends`` is the old scheduler's predecessor, not source inheritance.
         # The standalone source remains complete; retain the old relationship in
-        # lineage while this separate suite owns its own exact L0/L1/L2 policy.
+        # lineage while this separate suite owns its own exact policy.
         if cap.get("max_oracle_tier") not in (None, "L2", "L3", "L4", "L5"):
             raise ValueError("scalability source does not permit functional execution")
         cap.pop("max_oracle_tier", None)
@@ -66,7 +69,7 @@ def prepare(sources: list[Path], destination: Path, *, target: str, evidence, ev
                         "source_group": source_group, "original_required_tiers": original.get("required_oracle_tiers"),
                         "original_max_oracle_tier": original.get("max_oracle_tier"),
                         "original_scheduler_predecessor": original.get("extends"),
-                        "selected_required_tiers": S.POLICY["tiers"],
+                        "selected_required_tiers": policy["tiers"],
                         "numeric_policy_unchanged": cap.get("numeric_policy") == original.get("numeric_policy"),
                         "source_bytes_unchanged": sha256_file(source / ir) == source_group,
                         "original_performance_policy_retained_privately": original.get("performance"),
@@ -80,7 +83,7 @@ def prepare(sources: list[Path], destination: Path, *, target: str, evidence, ev
         "members": lineage}, indent=2) + "\n")
     selection = destination / "suite.json"
     selection.write_text(json.dumps({"schema": S.SCHEMA, "target": target, "origin": "operator_requested",
-        "policy": S.POLICY, "members": members,
+        "policy": policy, "members": members,
         "provenance": {"path": str(provenance), "sha256": sha256_file(provenance)}}, indent=2) + "\n")
     S.read(selection, target=target)
     return selection

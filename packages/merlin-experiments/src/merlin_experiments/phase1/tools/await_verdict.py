@@ -72,7 +72,7 @@ def _summary(path: Path) -> dict:
     if not isinstance(doc, dict):
         return {"readable": False, "why": "the verdict is not a JSON object"}
     out = {"readable": True}
-    for key in ("n_passed", "n_capsules", "all_pass", "integrity_status", "highest_tier"):
+    for key in ("counts", "tiers_not_run", "n_passed", "n_capsules", "all_pass", "integrity_status", "highest_tier"):
         if key in doc:
             out[key] = doc[key]
     failure = doc.get("package_failure")

@@ -35,6 +35,8 @@ from merlin.targetgen.corpus_shapes import (
     quanta_by_dtype as quanta_by_dtype,
     _quantize as _quantize,
     extents_for as extents_for,
+    declared_pool_limits,
+    pool_plane,
 )
 
 import copy
@@ -458,25 +460,37 @@ def _signed_stimulus_range() -> tuple[int, int]:
     return SIGNED_STIMULUS_RANGE
 
 
-def declare_pool_window(entry: dict) -> dict:
+#: The pool window a synthesized pooling stage asks for where the target allows it: the smallest one that
+#: reduces anything. A property of the synthetic workload; the target's software spec bounds it.
+SYNTH_POOL_WINDOW = 2
+
+
+def declare_pool_window(entry: dict, *, tile: int = 0, limits: dict | None = None) -> dict:
     """Give a pooling epilogue the geometry it needs, in place. Inert on every other entry.
 
     A pooling stage commits FEWER rows than it reads, so the builder must know what the contraction's
     rows mean spatially. Two things follow, and both belong here rather than in each axis:
 
-    * the WINDOW is declared (a 2x2 with stride 2 is the shape every pooling datapath has) while the
-      input geometry is left to the generator, which is the first place the tile edge is known -- the
-      extents here are still tile-relative tokens by design;
-    * ``M`` is pinned to one whole tile, because the generator factors those rows into ``H x W`` and a
-      non-square count has no such reading. That does NOT flatten the alignment axis: occupancy is
-      classified from the ragged extent, so ``K``/``N`` still carry aligned, partial and sub_tile
-      (16x32x16, 16x32x15 and 16x4x4 classify as all three).
+    * the WINDOW is declared: :data:`SYNTH_POOL_WINDOW` moved into ``limits`` (the software spec's own
+      range, :func:`declared_pool_limits`), stepping by its own size where the stride range allows it.
+      The input geometry is left to the generator, which resolves the tile-relative extents;
+    * ``M`` is pinned to the fewest whole tiles whose rows factor into an ``H x W`` the window fits in.
+      That does NOT flatten the alignment axis: occupancy is classified from the ragged extent, so
+      ``K``/``N`` still carry aligned, partial and sub_tile (16x32x16, 16x32x15 and 16x4x4 classify as
+      all three).
     """
     if "maxpool" not in [str(x) for x in (entry.get("epilogue") or ())]:
         return entry
-    entry["pool_size"] = [2, 2]
-    entry["pool_stride"] = [2, 2]
-    entry["M"] = "tile"
+    size = stride = SYNTH_POOL_WINDOW
+    if limits is not None:
+        size = min(max(size, limits["size"][0]), limits["size"][1])
+        stride = min(max(size, limits["stride"][0]), limits["stride"][1])
+    if size < 2:
+        raise SynthesisError("a pooling stage is required but the software spec allows only a 1x1 pool window")
+    entry["pool_size"] = [size, size]
+    entry["pool_stride"] = [stride, stride]
+    tiles = next(k for k in range(1, size * size + 1) if not tile or pool_plane(k * tile, entry["pool_size"]))
+    entry["M"] = "tile" if tiles == 1 else f"{tiles}*tile"
     return entry
 
 
@@ -1125,12 +1139,14 @@ def synthesize(
     budget: int | None = None,
     application_inventory: dict | None = None,
     capability_contract: dict | None = None,
+    software_spec: dict | None = None,
 ) -> dict:
     """``{"capsules": [entry...], "provenance": {...}}`` for one target's derived requirement.
 
     Pass ``capability_contract`` for explicit-input derivation without ambient
     target-contract selection. Omitting it retains the legacy registry reader;
-    callers freezing a new experiment must supply the selected contract.
+    callers freezing a new experiment must supply the selected contract. ``software_spec`` bounds the
+    synthesized pool window; without a declared range the default window is used and reported.
     """
     target = str(spec_doc.get("target") or "")
     floor_record = spec_doc.get("certification_floor")
@@ -1151,6 +1167,12 @@ def synthesize(
         captures = {roster_key(name) for name in application_inventory["applications"]}
         if (claims - {""}) & (captures - {""}):
             raise SynthesisError("held-out claim model appears in the selected public derivation inventory")
+    pool_shape = {
+        "tile": int((spec_doc.get("boundaries") or {}).get("tile_edge") or 0),
+        "limits": declared_pool_limits(software_spec),
+    }
+    #: What the inputs left open. Recorded in the provenance only when something was.
+    gaps: dict[str, Any] = {}
     pool = available_ops()
     exact_entries, exact_refused = exact_int_mm_entries(spec_doc.get("application_demands"), application_inventory)
     seeded_entries, seeded_refused = exact_int_mm_seeded_entries(
@@ -1209,6 +1231,11 @@ def synthesize(
             continue
         for index, form in enumerate(forms):
             op, epilogue, composed, kinds = form.op, list(form.epilogue), form.composed, form.kinds
+            if form.refused:
+                gaps.setdefault("declared_forms_not_gradeable", []).append(
+                    {"cell": cell.get("cell"), "form": form.form, "reason": form.refused}
+                )
+                continue
             if op is None:
                 unexpressable.append(f"{cell.get('cell')} (family {family!r}{form.row_note()})")
                 continue
@@ -1273,7 +1300,7 @@ def synthesize(
                 entry["generalization"] = {"reduction_kind": _sf.reduction_kind_of_op(op)}
             if epilogue:
                 entry["epilogue"] = epilogue
-                declare_pool_window(entry)
+                declare_pool_window(entry, **pool_shape)
             declare_residual_add_params(entry)
             _writer = _writer_for(entry)
             if _writer is None:
@@ -1752,7 +1779,7 @@ def synthesize(
             "generalization": {"generalization_axis": "epilogue"},
             **extents_for("aligned", probes, quantum=_quanta.get(dtype)),
         }
-        declare_pool_window(entry)
+        declare_pool_window(entry, **pool_shape)
         declare_residual_add_params(entry)
         entry["pass_requirements"] = pass_requirements_for(entry, spec_doc)
         entries.append(entry)
@@ -1799,6 +1826,7 @@ def synthesize(
             "generalization": {"generalization_axis": "epilogue_refusal"},
             **extents_for("aligned", probes, quantum=_quanta.get(dtype)),
         }
+        declare_pool_window(entry, tile=pool_shape["tile"])
         entry["pass_requirements"] = pass_requirements_for(entry, spec_doc)
         entries.append(entry)
 
@@ -1872,7 +1900,7 @@ def synthesize(
             "generalization": {"generalization_axis": "groups"},
             **extents_for("aligned", probes, quantum=_quanta.get(dtype)),
         }
-        declare_pool_window(entry)
+        declare_pool_window(entry, **pool_shape)
         declare_residual_add_params(entry)
         entry["pass_requirements"] = pass_requirements_for(entry, spec_doc)
         entry["_group_count"] = int(_group.get("groups") or 0)
@@ -2013,7 +2041,7 @@ def synthesize(
             "generalization": {"generalization_axis": "conv_window", "conv_window": sig},
             **extents_for("aligned", probes, quantum=_quanta.get(conv_dtype)),
         }
-        declare_pool_window(entry)
+        declare_pool_window(entry, **pool_shape)
         declare_residual_add_params(entry)
         entry["pass_requirements"] = pass_requirements_for(entry, spec_doc)
         entries.append(entry)
@@ -2578,6 +2606,14 @@ def synthesize(
         if "acc_scale_by_column" not in entry and any("acc_scale" in (item.get("epilogue") or ()) for item in staged):
             entry.setdefault("acc_scale", SYNTH_ACC_SCALE)
 
+    if pool_shape["limits"] is None and any(
+        "maxpool" in (e.get("epilogue") or ()) and e.get("outcome") != "refuse" for e in entries
+    ):
+        gaps["pool_window_range"] = (
+            f"no software spec row bounds execution.pool_size and execution.pool_stride; the synthesized pools use "
+            f"a {SYNTH_POOL_WINDOW}x{SYNTH_POOL_WINDOW} window whose legality is unknown"
+        )
+
     # Placement decides publication: an entry with no accelerator placement is reported, not emitted.
     entries, host_placed = withhold_host_placed(entries)
 
@@ -2676,5 +2712,6 @@ def synthesize(
                 "a preference RANKS the dtypes the target already admits and can never widen them; a "
                 "dropped token is reported rather than silently ignored"
             ),
+            **({"input_gaps": gaps} if gaps else {}),
         },
     }

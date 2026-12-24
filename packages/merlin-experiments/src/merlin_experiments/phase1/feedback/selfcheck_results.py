@@ -334,9 +334,12 @@ def _offload_census(
     capsules -- no golden, no reference value, no simulator.
     """
 
+    from merlin.perf.offload import UNIT_LANE_WORDS
     from merlin.targetgen import offload_census as OC
+    from merlin.verify.host_compute_audit import budget_for
 
     try:
+        budget = budget_for(context.target)
         report = OC.census_of_corpus(
             sub,
             target=context.target,
@@ -361,14 +364,16 @@ def _offload_census(
         "but keeps out of `commands` (for example moved into another params field) is invisible "
         "here, and such a program reads as `silent` or `host_only` although it retires accelerator "
         "instructions. Put every unit task, constant materialization included, in `commands`. A "
-        "`params.lane_placement` lane counts as a unit lane when its name contains `mesh`, `accel`, "
-        "`unit` or `device`; any other lane name is read as the host. "
+        "`params.lane_placement` lane counts as a unit lane when its name contains "
+        f"{', '.join(f'`{word}`' for word in UNIT_LANE_WORDS[:-1])} or `{UNIT_LANE_WORDS[-1]}`; "
+        "any other lane name is read as the host. "
         "`routed_macs` is the work that reached the "
         "accelerator; watch it across rounds -- a pass count can rise while it falls. "
         "`host_compute` audits the HOST code of each program: keep command issue and addressing "
         "at command scale. Address math is charged unless independently proved excluded; inspect "
-        "raw and excluded counts. Default budgets per output element are 1.0 total arithmetic "
-        "operations, 0.25 float/conversion operations, and 0.5 scalar payload bytes per output byte. "
+        f"raw and excluded counts. Budgets per output element are {budget.arithmetic_per_element} total arithmetic "
+        f"operations, {budget.value_arithmetic_per_element} float/conversion operations, and "
+        f"{budget.payload_bytes_per_element_byte} scalar payload bytes per output byte. "
         "A host loop that loads, computes and stores "
         "every element of a program that claims to run on the unit is "
         "`host_compute_in_accelerator_group`, named with its dominant block. Such a program passes "

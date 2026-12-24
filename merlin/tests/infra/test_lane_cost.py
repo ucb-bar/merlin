@@ -8,6 +8,7 @@ and it is wrong in the flattering direction (an f64 or an fp8 tensor mis-sized a
 from __future__ import annotations
 
 from merlin.perf.lane_cost import dtype_bits, format_report, lane_cost
+from merlin.perf.offload import offload_report
 
 
 def test_dtype_bits_parses_structurally_not_from_a_table():
@@ -88,8 +89,10 @@ def test_accelerator_lanes_come_from_the_record_not_a_target_spelling():
     assert cost.regions_by_lane_family[("on_mesh", "contraction")] == 2
     assert cost.host_lane_region_count == 1
     # A different target's spelling must not read as 100% host.
-    other = lane_cost(_cb({}, [{"lane": "matrix_unit", "family": "contraction"}]))
-    assert other.host_lane_region_count == 0
+    # The offload report and this one read a lane name by one rule.
+    for lane in ("matrix_unit", "device"):
+        other = _cb({}, [{"lane": lane, "family": "contraction"}])
+        assert lane_cost(other).host_lane_region_count == offload_report(other).host_regions == 0
 
 
 def test_absent_placement_reports_no_regions_rather_than_zero_host():

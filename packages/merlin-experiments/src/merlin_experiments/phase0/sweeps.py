@@ -40,6 +40,17 @@ class OracleSelectionError(ValueError):
     """Required performance evidence has no consistent concrete execution route."""
 
 
+def _needs_tile_edge(sweep) -> bool:
+    """Whether any extent of ``sweep`` is stated relative to the tile edge or derived from it."""
+    if not isinstance(sweep, dict):
+        return False
+    members = [sweep.get("base"), *(sweep.get("variants") or [])]
+    extents = [m.get(key) for m in members if isinstance(m, dict) for key in _EXTENT_KEYS]
+    for tokens in (sweep.get("axes") or {}).values():
+        extents.extend(tokens if isinstance(tokens, list) else [tokens])
+    return any(isinstance(extent, (str, dict)) for extent in extents)
+
+
 def _resolve_flat_extents(entry: dict, binding) -> dict:
     """Resolve tile-relative extent tokens on an entry and its matmul commands.
 
@@ -92,18 +103,20 @@ def _resolve_flat_extents(entry: dict, binding) -> dict:
         }
     # A POOLING EPILOGUE NEEDS ITS SPATIAL SHAPE, and this is the first point at which it can be had:
     # the entry's rows are known only after the tile-relative tokens resolve. A synthesized entry
-    # declares the pool WINDOW (a 2x2 with stride 2 is the shape every pooling datapath has) and leaves
-    # the input geometry to be derived, because the number of rows to factor is the target's tile edge.
+    # declares the pool WINDOW and leaves the input geometry to be derived, because the number of rows
+    # to factor is the target's tile edge. Rows with no H x W the window fits in are left without one,
+    # so the builder refuses them with its own message.
     if "maxpool" in [str(x) for x in (resolved.get("epilogue") or ())] and not resolved.get("pool_in_dims"):
-        rows = int(resolved.get("M") or 0)
-        side = int(rows**0.5)
-        if side >= 2 and side * side == rows:
-            resolved = {**resolved, "pool_in_dims": [side, side]}
-        else:
-            # NOT a square number of rows: there is no H x W the rows can mean. Left absent so the
-            # builder refuses with its own message rather than this inventing a geometry that silently
-            # pools over the wrong axis.
-            pass
+        from merlin.targetgen.corpus_shapes import pool_plane
+
+        window = resolved.get("pool_size")
+        plane = (
+            pool_plane(int(resolved.get("M") or 0), window, resolved.get("pool_padding") or (0, 0, 0, 0))
+            if isinstance(window, (list, tuple)) and len(window) == 2
+            else None
+        )
+        if plane is not None:
+            resolved = {**resolved, "pool_in_dims": plane}
     return resolved
 
 
@@ -513,6 +526,19 @@ def _accum_for_encoding(target: str, operand: str, fallback: str | None) -> str:
     )
 
 
+def select_oracle(target: str, tier: str, *, declared: dict, selection: dict) -> str:
+    """The concrete simulator for ``tier``: the recipe's ``selection``, else the contract's ``declared`` one."""
+    concrete = selection.get(tier) or declared.get(tier)
+    if not isinstance(concrete, str) or not concrete or concrete == "elaborated_rtl":
+        raise OracleSelectionError(f"{target}: explicit Phase 0 inputs have no concrete {tier} oracle")
+    declared_engine = declared.get(tier)
+    if declared_engine and declared_engine != "elaborated_rtl" and concrete != declared_engine:
+        raise OracleSelectionError(
+            f"{target}: selected {tier} oracle {concrete!r} conflicts with target contract {declared_engine!r}"
+        )
+    return concrete
+
+
 def _resolve_target_oracle_evidence(
     performance: dict, target: str, *, oracle_selection: dict[str, str] | None = None
 ) -> dict:
@@ -545,14 +571,7 @@ def _resolve_target_oracle_evidence(
             raise OracleSelectionError(f"{target}: empty tier in performance evidence placeholder {placeholder!r}")
         concrete = None
         if oracle_selection is not None:
-            concrete = oracle_selection.get(tier) or declared.get(tier)
-            if not isinstance(concrete, str) or not concrete or concrete == "elaborated_rtl":
-                raise OracleSelectionError(f"{target}: explicit Phase 0 inputs have no concrete {tier} oracle")
-            declared_engine = declared.get(tier)
-            if declared_engine and declared_engine != "elaborated_rtl" and concrete != declared_engine:
-                raise OracleSelectionError(
-                    f"{target}: selected {tier} oracle {concrete!r} conflicts with target contract {declared_engine!r}"
-                )
+            concrete = select_oracle(target, tier, declared=declared, selection=oracle_selection)
         elif tier == "L3":
             # L3 is a fidelity and may have several implementations. Resolve it through the same
             # target-neutral metadata policy grading uses. The evaluator imports optional AET;
@@ -1042,7 +1061,8 @@ def expand_sweeps(
     legacy_traits_supplied = traits is not None
 
     tile = int(getattr(binding, "tile_dim", 0) or 0)
-    if tile < 1 and source_preparation is None:
+    explicit = getattr(binding, "explicit_extents", False) and not any(_needs_tile_edge(sweep) for sweep in sweeps)
+    if tile < 1 and source_preparation is None and not explicit:
         raise ValueError("sweeps need a tile edge; the binding reports none")
 
     seen = {e.get("name") for e in entries if isinstance(e, dict)}

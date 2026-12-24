@@ -5,6 +5,8 @@ Run with PYTHONPATH=src:packages/merlin-experiments/src in a torch environment:
   python build_tools/scripts/make_core_aten_coverage.py --corpus-193 PATH --bounded PATH --facts PATH \
     --target TARGET --descriptor PATH --host-capabilities PATH --write
 
+The table is filtered by one target's admission, so --write goes to the loader
+that target's own workload roster names, or to a new one beside its descriptor.
 Without --write, print the missing overload/dtype/case list. The canonical
 admitted overloads define the missing set; bounded cases fill additional dtypes.
 No dtype conversion, shape synthesis or argument rewriting is performed.
@@ -37,6 +39,20 @@ GENERATOR = "build_tools/scripts/make_core_aten_coverage.py"
 WORKLOAD = Path("examples/workloads/core_aten_coverage/loader.py")
 BEGIN = "# BEGIN GENERATED\n"
 END = "# END GENERATED\n"
+
+
+def coverage_loader(descriptor) -> Path:
+    """The coverage loader this target's roster selects, else a new one that only this target uses."""
+    root = Path(descriptor).parent
+    applications = yaml.safe_load((root / "phase0-workloads.yaml").read_bytes())["applications"]
+    named = {
+        (root / entry["loader"]).resolve()
+        for label, entry in applications.items()
+        if label.startswith("core_aten_coverage_")
+    }
+    if len(named) > 1:
+        raise ValueError(f"the workload roster names more than one coverage loader: {sorted(map(str, named))}")
+    return named.pop() if named else root.resolve() / "workloads/core_aten_coverage/loader.py"
 
 
 def sha(path):
@@ -266,8 +282,10 @@ def main(argv=None):
         )
     )
     if args.write:
-        path = repo_root() / WORKLOAD
-        before, rest = path.read_text().split(BEGIN)
+        path = coverage_loader(args.descriptor)
+        # A target's first table starts from the shared loader's fixed code around the generated section.
+        template = path if path.is_file() else repo_root() / WORKLOAD
+        before, rest = template.read_text().split(BEGIN)
         _, after = rest.split(END)
         admission_pins = {
             "facts": sha(args.facts),
@@ -275,6 +293,7 @@ def main(argv=None):
             "host_capabilities": sha(args.host_capabilities),
             "contract": sha(args.descriptor.parent / "contracts/target_contract.yaml"),
         }
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             before
             + generated_section(rows, census, {key: sha(path) for key, path in paths.items()}, admission_pins)

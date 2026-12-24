@@ -460,7 +460,8 @@ def main(argv=None):
         explicit_sim = any(v == "--sim" or v.startswith("--sim=") for v in (argv or sys.argv[1:]))
         if explicit_sim and a.sim != "spike":
             ap.error("public scalability accepts only --sim spike")
-        a.sim = "spike"
+        if not explicit_sim:
+            a.sim = None  # the host runs the suite's own selected engine
         tiers = [v.strip() for v in a.tiers.split(",") if v.strip()]
         if (tiers and tiers != ["L0", "L1", "L2"]) or any(
             getattr(a, k, False)

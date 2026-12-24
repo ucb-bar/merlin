@@ -28,9 +28,50 @@ import functools
 import math
 from typing import Any
 
-_COMPUTE = {"COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE"}
-_CONFIG = {"CONFIG_EX", "CONFIG_LD", "CONFIG_ST"}
-_MVIN = {"MVIN", "MVIN2", "MVIN3"}
+#: ``{protocol role: (label, instruction classes)}`` for a contract that declares no classes for a role
+#: (``rtl_checks.class_roles``). Released contracts predate that block, so these names must stay.
+_DEFAULT_ROLES = {
+    "fence": ("FENCE", {"FENCE"}),
+    "flush": ("FLUSH", {"FLUSH"}),
+    "config_compute": ("CONFIG_EX", {"CONFIG_EX"}),
+    "config_load": ("CONFIG_LD", {"CONFIG_LD"}),
+    "config_store": ("CONFIG_ST", {"CONFIG_ST"}),
+    "movement_in": ("MVIN", {"MVIN", "MVIN2", "MVIN3"}),
+    "movement_out": ("MVOUT", {"MVOUT"}),
+    "preload": ("PRELOAD", {"PRELOAD"}),
+    "compute": ("COMPUTE", {"COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE"}),
+    "compute_preloaded": ("COMPUTE_PRELOADED", {"COMPUTE_PRELOADED"}),
+}
+
+
+class ProtocolRoles:
+    """Which instruction classes play each protocol role, as the target contract declares them."""
+
+    def __init__(self, contract: dict | None = None):
+        from .rtl_checks_generic import protocol_from_contract
+
+        self._declared = protocol_from_contract(contract)
+
+    def __call__(self, role: str) -> frozenset[str]:
+        declared = self._declared.classes(role) if self._declared is not None else frozenset()
+        return declared or frozenset(_DEFAULT_ROLES[role][1])
+
+    def label(self, role: str) -> str:
+        if self._declared is not None and self._declared.classes(role):
+            return self._declared.label(role)
+        return _DEFAULT_ROLES[role][0]
+
+
+def roles_for(target: str | None) -> ProtocolRoles:
+    """``target``'s declared roles; the default names for a role, or a target, without a declaration."""
+    if not target:
+        return ProtocolRoles()
+    from .target_registry import TargetContractMissing, load_contract
+
+    try:
+        return ProtocolRoles(load_contract(target))
+    except TargetContractMissing:
+        return ProtocolRoles()
 
 
 def requirements_complete(observation) -> bool:
@@ -441,6 +482,7 @@ def movement_findings(trace: dict, bound: dict | None) -> list[str]:
     per_transfer = int(bound.get("tiles_per_transfer") or 0)
     if tile_cols <= 0 or per_transfer < 2:
         return []
+    loads = ProtocolRoles()("movement_in")
     narrow: list[int] = []
     moves = 0
     for index, instruction in enumerate(instructions):
@@ -448,7 +490,7 @@ def movement_findings(trace: dict, bound: dict | None) -> list[str]:
         # width: a store path that reads a wider accumulator element gets a different block length out
         # of the same byte budget, and applying this one to it would flag a store that is already as
         # wide as it can be.
-        if instruction.get("class") not in _MVIN:
+        if instruction.get("class") not in loads:
             continue
         cols = (instruction.get("decoded") or {}).get("cols")
         if not isinstance(cols, int) or cols <= 0:
@@ -506,6 +548,7 @@ def check(
         trace, bound_roles, raw_classes, protocol_selected = binding
     #: Not violations: what the program did INSTEAD, where the target says it amounts to the same.
     notes: list[str] = []
+    roles = roles_for(target)
     ins = trace.get("instructions", [])
     classes = _classes(trace)
     present = set(classes)
@@ -533,46 +576,48 @@ def check(
             violations.append(f"forbidden instruction class present: {forb}")
 
     # 3. ordering invariants
+    fences, fence = roles("fence"), roles.label("fence")
+    computes, preloads = roles("compute"), roles("preload")
+    loads, stores = roles("movement_in"), roles("movement_out")
+    store_configs, accumulates = roles("config_store"), computes - roles("compute_preloaded")
     if ins:
-        if classes[0] != "FENCE":
-            violations.append("trace does not open with a FENCE")
+        if classes[0] not in fences:
+            violations.append(f"trace does not open with a {fence}")
         if lowered_module is not None:
             from merlin.targetgen.rocc.control_flow import closing_fence_on_normal_returns
 
             closing_fence = closing_fence_on_normal_returns(lowered_module)
             if closing_fence is not True:
-                violations.append("normal returning CFG paths lack a proved closing FENCE")
-        elif classes[-1] != "FENCE":
-            violations.append("trace does not close with a FENCE")
-    if "FLUSH" in present:
-        flush_i = classes.index("FLUSH")
-        first_work = _first_index(classes, _COMPUTE | _MVIN | {"MVOUT"})
-        if first_work is not None and flush_i > first_work:
-            violations.append("FLUSH appears after the first MVIN/MVOUT/COMPUTE")
+                violations.append(f"normal returning CFG paths lack a proved closing {fence}")
+        elif classes[-1] not in fences:
+            violations.append(f"trace does not close with a {fence}")
 
-    def _before(cfg: str, use: set[str], label: str) -> None:
-        if cfg in present:
-            ci = classes.index(cfg)
-            ui = _first_index(classes, use)
-            if ui is not None and ci > ui:
-                violations.append(f"{cfg} appears after first {label}")
+    def _before(first: str, *uses: str) -> None:
+        at, used = (
+            _first_index(classes, set(wanted)) for wanted in (roles(first), frozenset().union(*map(roles, uses)))
+        )
+        if at is not None and used is not None and at > used:
+            violations.append(f"{roles.label(first)} appears after first {'/'.join(map(roles.label, uses))}")
 
-    _before("CONFIG_EX", _COMPUTE | {"PRELOAD"}, "PRELOAD/COMPUTE")
-    _before("CONFIG_LD", _MVIN, "MVIN")
-    _before("CONFIG_ST", {"MVOUT"}, "MVOUT")
+    _before("flush", "movement_in", "movement_out", "compute")
+    _before("config_compute", "preload", "compute")
+    _before("config_load", "movement_in")
+    _before("config_store", "movement_out")
 
     # Synchronization does not replace the staged operands. Other intervening
     # commands still refuse; this does not establish queue or data hazards.
-    n_pre = classes.count("PRELOAD")
-    n_cmp = sum(classes.count(c) for c in _COMPUTE)
+    n_pre = sum(classes.count(c) for c in preloads)
+    n_cmp = sum(classes.count(c) for c in computes)
     if n_cmp and n_pre != n_cmp:
-        violations.append(f"PRELOAD count ({n_pre}) != COMPUTE count ({n_cmp})")
+        violations.append(f"{roles.label('preload')} count ({n_pre}) != {roles.label('compute')} count ({n_cmp})")
     previous_command = None
     for i, c in enumerate(classes):
-        if c == "FENCE":
+        if c in fences:
             continue
-        if c in _COMPUTE and previous_command != "PRELOAD":
-            violations.append(f"COMPUTE at #{i} is not preceded by PRELOAD (ignoring only FENCE)")
+        if c in computes and previous_command not in preloads:
+            violations.append(
+                f"{roles.label('compute')} at #{i} is not preceded by {roles.label('preload')} (ignoring only {fence})"
+            )
             break
         previous_command = c
 
@@ -597,8 +642,8 @@ def check(
         and protocol_selected
         and lowered_module is not None
         and modes.get("k_accumulate")
-        and any(row["class"] == "PRELOAD" and row.get("decoded", {}).get("accumulate") is None for row in ins)
-        and not any(row["class"] == "PRELOAD" and row.get("decoded", {}).get("accumulate") is True for row in ins)
+        and any(row["class"] in preloads and row.get("decoded", {}).get("accumulate") is None for row in ins)
+        and not any(row["class"] in preloads and row.get("decoded", {}).get("accumulate") is True for row in ins)
     ):
         from merlin.targetgen.rocc.control_flow import constant_control_operand_witness
 
@@ -607,7 +652,7 @@ def check(
                 lowered_module,
                 target=target,
                 expected_trace=original_trace,
-                semantic_class="PRELOAD",
+                semantic_class=min(preloads),
                 field="accumulate",
                 value=True,
             )
@@ -621,10 +666,10 @@ def check(
             violations.append(f"mode {mode} requires an unavailable selected operand protocol")
     elif binding is not None:
         for mode, classes_needed, field in (
-            ("i8", {"MVOUT"}, "readout"),
-            ("relu", {"CONFIG_ST"}, "relu"),
-            ("acc_scale", {"CONFIG_ST"}, "acc_scale"),
-            ("k_accumulate", {"PRELOAD"}, "accumulate"),
+            ("i8", stores, "readout"),
+            ("relu", store_configs, "relu"),
+            ("acc_scale", store_configs, "acc_scale"),
+            ("k_accumulate", preloads, "accumulate"),
         ):
             if not modes.get(mode) or (mode == "k_accumulate" and accumulation_witness is not None):
                 continue
@@ -635,11 +680,11 @@ def check(
                 unresolved_fields.append(mode)
                 violations.append(f"mode {mode} has unresolved original operand fields")
         if modes.get("resident_reuse"):
-            loads = [row for row in ins if row["class"] in _MVIN]
-            if not loads or any(
+            resident_loads = [row for row in ins if row["class"] in loads]
+            if not resident_loads or any(
                 any(row.get("decoded", {}).get(field) is None for field in ("spad_addr", "rows", "cols"))
                 or _operand_identity(row.get("decoded", {}).get("dram")) is None
-                for row in loads
+                for row in resident_loads
             ):
                 unresolved_fields.append("resident_reuse")
                 violations.append("mode resident_reuse has unresolved original load identity/extent fields")
@@ -648,17 +693,17 @@ def check(
         return any(pred(i) for i in ins)
 
     if modes.get("i8"):
-        if not _any(lambda i: i["class"] == "MVOUT" and i.get("decoded", {}).get("readout") == "i8"):
-            violations.append("mode i8 declared but no MVOUT has i8 readout")
+        if not _any(lambda i: i["class"] in stores and i.get("decoded", {}).get("readout") == "i8"):
+            violations.append(f"mode i8 declared but no {roles.label('movement_out')} has i8 readout")
     if modes.get("relu"):
-        if not _any(lambda i: i["class"] == "CONFIG_ST" and i.get("decoded", {}).get("relu") is True):
-            violations.append("mode relu declared but no CONFIG_ST sets relu activation")
+        if not _any(lambda i: i["class"] in store_configs and i.get("decoded", {}).get("relu") is True):
+            violations.append(f"mode relu declared but no {roles.label('config_store')} sets relu activation")
     if modes.get("acc_scale"):
 
         def _scale_update(instruction):
             value = instruction.get("decoded", {}).get("acc_scale")
             return (
-                instruction["class"] == "CONFIG_ST"
+                instruction["class"] in store_configs
                 and type(value) in (int, float)
                 and (binding is None or type(value) is float)
                 and math.isfinite(value)
@@ -669,24 +714,26 @@ def check(
         # not an observed scale update, nor is any nonfinite bit pattern.
         ok = _any(_scale_update)
         if not ok:
-            violations.append("mode acc_scale declared but no CONFIG_ST has a non-identity scale")
+            violations.append(f"mode acc_scale declared but no {roles.label('config_store')} has a non-identity scale")
     if modes.get("k_accumulate"):
         # A selected COMPUTE_AND_STAY operation can retain a weight bank. Its
         # class label alone does not prove accumulator write-add; use the actual
         # selected destination accumulation flag for Bound protocols.
         ok = (
             accumulation_witness is True
-            or (binding is None and "COMPUTE_ACCUMULATE" in present)
-            or _any(lambda i: i["class"] == "PRELOAD" and i.get("decoded", {}).get("accumulate") is True)
+            or (binding is None and accumulates & present)
+            or _any(lambda i: i["class"] in preloads and i.get("decoded", {}).get("accumulate") is True)
         )
         if not ok:
-            violations.append("mode k_accumulate declared but no accumulate-onto PRELOAD / COMPUTE_ACCUMULATE found")
+            violations.append(
+                f"mode k_accumulate declared but no accumulate-onto {roles.label('preload')} / "
+                f"{'/'.join(sorted(accumulates))} found"
+            )
     if modes.get("resident_reuse"):
         # reuse = >=2 compute groups (MVOUTs) but the resident region written ONCE.
-        n_mvout = classes.count("MVOUT")
-        if n_mvout < 2:
+        if sum(classes.count(c) for c in stores) < 2:
             violations.append("mode resident_reuse declared but <2 output commits (no reuse visible)")
-        violations += _residency_findings(ins)
+        violations += _residency_findings(ins, loads)
     if modes.get("load_state_resident"):
         # A load configuration re-establishing state the load path already holds is provably inert
         # work, decidable from the emitted stream alone -- the stale-mode argument above, on the load
@@ -704,8 +751,6 @@ def check(
 
         violations += _SR.residency_findings({"instructions": ins}, target=target)
     if modes.get("movement"):
-        loads, stores = _MVIN, {"MVOUT"}
-        computes, preloads = _COMPUTE, {"PRELOAD"}
         if binding is not None and not protocol_selected:
             loads, stores = set(bound_roles.get("memory", [])), set(bound_roles.get("acc_readout", []))
             computes, preloads = set(bound_roles.get("matmul", [])), set(bound_roles.get("weight_load", []))
@@ -716,7 +761,9 @@ def check(
         if bad:
             violations.append(f"mode movement declared but compute instructions present: {sorted(bad)}")
         if not present & loads or not present & stores:
-            violations.append("mode movement declared but trace lacks MVIN/MVOUT")
+            violations.append(
+                f"mode movement declared but trace lacks {roles.label('movement_in')}/{roles.label('movement_out')}"
+            )
 
     # A sixteen-wide resident schedule is a preferred strategy, not generic
     # instruction legality. No original selected schedule relation is consumed
@@ -786,7 +833,7 @@ def residency_findings(trace: dict) -> list[str]:
     instructions = trace.get("instructions", [])
     if not isinstance(instructions, list):
         raise TypeError("trace instructions must be a list")
-    return _residency_findings(instructions)
+    return _residency_findings(instructions, ProtocolRoles()("movement_in"))
 
 
 def _operand_identity(value) -> tuple | None:
@@ -820,7 +867,7 @@ def _operand_identity(value) -> tuple | None:
     return ("lit", value) if type(value) in (int, str) else None
 
 
-def _residency_findings(ins: list[dict]) -> list[str]:
+def _residency_findings(ins: list[dict], loads: frozenset[str]) -> list[str]:
     """Under a declared residency mode: was the resident region written ONCE, or re-loaded per use?
 
     THE CHECK THIS REPLACES TESTED A PROXY AND HAD DRIFTED FROM ITS OWN COMMENT. It read
@@ -845,7 +892,7 @@ def _residency_findings(ins: list[dict]) -> list[str]:
     live: dict[Any, tuple] = {}
     reloads: list[tuple[int, Any]] = []
     for index, instruction in enumerate(ins):
-        if instruction.get("class") not in _MVIN:
+        if instruction.get("class") not in loads:
             continue
         decoded = instruction.get("decoded") or {}
         destination = decoded.get("spad_addr")

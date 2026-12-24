@@ -7,8 +7,8 @@ PyYAML's line-wrapping and aliasing. Stdlib + PyYAML only.
 
 from __future__ import annotations
 
-import copy
 import hashlib
+import pickle
 import threading
 from pathlib import Path
 from typing import Any
@@ -65,15 +65,16 @@ def safe_load_text(text: str) -> Any:
     """
     key = hashlib.sha256(text.encode("utf-8")).hexdigest()
     with _PARSED_LOCK:
-        hit = _PARSED.get(key, _PARSED_LOCK)
-    if hit is not _PARSED_LOCK:
-        return copy.deepcopy(hit)
+        hit = _PARSED.get(key)
+    if hit is not None:
+        return pickle.loads(hit)
     parsed = _parse(text)
+    stored = pickle.dumps(parsed, pickle.HIGHEST_PROTOCOL)  # read back several times faster than a deep copy
     with _PARSED_LOCK:
         if len(_PARSED) >= _PARSED_MAX:
             _PARSED.pop(next(iter(_PARSED)))
-        _PARSED[key] = parsed
-    return copy.deepcopy(parsed)
+        _PARSED[key] = stored
+    return parsed
 
 
 def dump_yaml(obj: Any) -> str:

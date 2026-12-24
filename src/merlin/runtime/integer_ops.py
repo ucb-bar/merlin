@@ -391,6 +391,7 @@ _WINDOW_MODES = {
     "window": frozenset({"kernel", "stride", "padding", "count_include_pad"}),
     "adaptive": frozenset(),
     "reduce": frozenset({"dims", "average"}),
+    "prefix": frozenset({"dims"}),
     "window_transpose": frozenset({"kernel", "stride", "padding", "count_include_pad"}),
     "adaptive_transpose": frozenset(),
     "fold": frozenset({"kernel", "stride", "padding", "dilation"}),
@@ -478,6 +479,15 @@ def window_sum(src: Tensor, attrs: dict[str, Any], dst_shape: list[int] | None, 
             raise IntegerOpError(f"{op}: the reduced shape does not match the declared {list(target)}")
         counts = np.full(acc.shape, divisor or count, dtype=np.int64)
         return _finish(acc, counts, scale, dtype, qmin, qmax, op=op, attrs=attrs)
+
+    if mode == "prefix":
+        dims = _int_list(attrs, "dims", op=op)
+        if len(dims) != 1 or not -a.ndim <= dims[0] < a.ndim:
+            raise IntegerOpError(f"{op}: a prefix sum runs along exactly one dimension of the source, got {dims}")
+        if target != a.shape or divisor is not None:
+            raise IntegerOpError(f"{op}: a prefix sum keeps the source shape and has no divisor")
+        acc = np.cumsum(a, axis=dims[0], dtype=np.int64)
+        return _finish(acc, np.ones(target, dtype=np.int64), scale, dtype, qmin, qmax, op=op, attrs=attrs)
 
     if mode == "fold":
         kernel = _int_list(attrs, "kernel", op=op)

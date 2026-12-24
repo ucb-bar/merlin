@@ -139,9 +139,11 @@ def host_compute_row(
         return {"program": name, "verdict": HA.UNKNOWN, "why": "the lowered artifact defines no function with a body"}
     elements, width = _payload_elements(buffer)
     placement = HA.HOST if outcome in DECLARED_HOST_OUTCOMES else "accelerator"
+    budget = HA.budget_for(target)
     rows = [
         HA.audit_group(
             HA.GroupSite(group=0, placement=placement, symbol=symbol, elements=elements, element_bytes=width), function,
+            budget,
             input_preparation=(input_preparation if input_preparation is not None
                                and input_preparation["entry_symbol"] == symbol else None),
             target=target,
@@ -507,6 +509,7 @@ def apply_host_compute_veto(
 
     from merlin.verify import host_compute_audit as HA
 
+    HA.budget_for(target)  # a malformed budget stops the grade here, not one unread artifact at a time
     vetoed: list[dict[str, Any]] = []
     originals = {capsule["name"]: capsule for capsule in capsules or ()}
     for result in results:

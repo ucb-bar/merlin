@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from pathlib import Path
 
 from merlin.common.paths import artifacts_dir, repo_root
@@ -24,6 +25,8 @@ from merlin.targetgen.core_aten_bounded import (
 )
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases
 from merlin.targetgen.core_aten_cover import json_bytes
+from merlin.targetgen.op_form_regimes import bounds_for_target
+from merlin.targetgen.software_spec import load_software_spec
 
 _HERE = Path(__file__).resolve()
 
@@ -66,6 +69,12 @@ def _worker(args: argparse.Namespace) -> int:
     return 0
 
 
+def _target_profile(software_spec: Path, facts: Path, operations: Path) -> BoundedCoverageProfile:
+    spec = load_software_spec(software_spec)
+    bounds = bounds_for_target(spec["target"], facts=json.loads(facts.read_text()))
+    return BoundedCoverageProfile.for_target(spec, bounds, json.loads(operations.read_text()))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -79,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=BoundedCoverageProfile.maximum_candidates_per_overload,
     )
+    target = parser.add_argument_group("compiler tests for one target, instead of the general suite")
+    target.add_argument("--software-spec", type=Path, help="the target's software spec: dtypes")
+    target.add_argument("--facts", type=Path, help="the target's hardware facts: bounds that shapes must cross")
+    target.add_argument("--operations", type=Path, help="JSON list of the overloads the target must run")
     parser.add_argument("--jobs", type=int, default=4, help="isolated overload workers to run concurrently")
     parser.add_argument("--worker-timeout", type=int, default=900, help="seconds allowed per overload worker")
     parser.add_argument("--no-resume", action="store_true", help="regenerate matching per-overload pool shards")
@@ -104,7 +117,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--jobs and --worker-timeout must be positive")
     destination = args.output_dir or artifacts_dir() / "verification" / "core-aten" / "bounded"
     opset = core_opset()
-    profile = BoundedCoverageProfile(maximum_candidates_per_overload=args.maximum_candidates_per_overload)
+    given = [args.software_spec, args.facts, args.operations]
+    if any(given) and not all(given):
+        parser.error("--software-spec, --facts and --operations go together")
+    profile = _target_profile(*given) if all(given) else BoundedCoverageProfile()
+    names = list(profile.overloads) or opset["ops"]
+    if unknown := sorted(set(names) - set(opset["ops"])):
+        parser.error(f"--operations names overloads outside the Core ATen opset: {unknown}")
+    profile = replace(profile, maximum_candidates_per_overload=args.maximum_candidates_per_overload)
     destination.mkdir(parents=True, exist_ok=True)
     pool_root = destination / "pools"
     pool_root.mkdir(parents=True, exist_ok=True)
@@ -131,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
 
     pools = {}
     pending = []
-    for overload in opset["ops"]:
+    for overload in names:
         cached = load_matching(pool_path(overload), overload)
         if cached is None:
             pending.append(overload)
@@ -185,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         raise RuntimeError("bounded overload workers failed:\n" + "\n".join(failures))
     document = assemble_bounded_core_aten_suite(
-        opset["ops"],
+        names,
         pytorch_version=opset["torch"],
         profile=profile,
         pools=pools,

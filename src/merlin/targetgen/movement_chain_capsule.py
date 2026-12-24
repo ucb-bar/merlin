@@ -59,7 +59,7 @@ def chain_plan(kind: str, shape: list[int]) -> dict[str, Any]:
         }
     if kind == "split":
         # split along dim 0, or along dim 1 when dim 0 is too short to give two chunks of different sizes
-        dim = 0 if m >= 3 or n < 3 else 1
+        dim = 0 if m >= 3 or (m == 2 and n < 3) else 1
         extent = shape[dim]
         if extent < 2:
             raise ValueError(f"split_with_sizes needs a dim of extent >= 2, got shape {shape}")

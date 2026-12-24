@@ -320,7 +320,7 @@ def spec(
         )
     if not bnd.tile_edge_is_hardware_fact and bnd.tile_edge:
         out.notes.append(
-            f"extents are sized against tile edge {bnd.tile_edge}, which is a SOFTWARE tiling default "
+            f"extents are sized against tile edge {bnd.tile_edge}, which is a SOFTWARE tiling choice "
             f"for this target rather than a hardware boundary"
         )
 

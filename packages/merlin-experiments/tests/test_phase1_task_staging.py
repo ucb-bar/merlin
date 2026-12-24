@@ -32,7 +32,8 @@ def test_gemmini_full_model_task_is_short_and_allows_edits_during_checks(tmp_pat
     task = (ws / "TASK.md").read_text()
     assert len(task.encode()) <= 12 * 1024
     assert all(name in task for name in ("ResNet50", "SmolVLA", "TinyLlama", "numerics.approximations"))
-    assert "task/PHASE2_TARGET.md" in task
+    assert "public_declarations/software-spec.yaml" in task
+    assert "`task/" not in task  # the workspace has no task directory
     assert "public capsule L3 gSIM qualification" in task
     assert "per-kernel model gSIM replay is not requested" in task
     assert "--engine spike" in task and "--engine gsim" not in task
@@ -229,7 +230,9 @@ def test_joint_task_and_standing_prompt_describe_actual_routing(tmp_path, monkey
     state = {"policy": {"final_only_capsules": [f"model_{i}" for i in range(6)]}}
     monkeypatch.setattr(joint_control, "selected", lambda: state)
     monkeypatch.setattr(TS, "load_target_experiment", lambda _: object())
-    monkeypatch.setattr(public_scalability.S, "selected", lambda _: (tmp_path, {"cases": [{}] * 77}))
+    policy = {"required": True, "engine": "spike", "tiers": ["L0", "L1", "L2"]}
+    scalability = {"cases": [{}] * 77, "source": {"policy": policy}}
+    monkeypatch.setattr(public_scalability.S, "selected", lambda _: (tmp_path, scalability))
     conf = replace(config(tmp_path / "operator", "gemmini"), experiment="full")
     (conf.bundle_dir / "tools.txt").write_text("xdsl_kit\ncca_spine\n")
     task = TS.full_model_task(

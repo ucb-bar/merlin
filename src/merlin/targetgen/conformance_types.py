@@ -68,8 +68,9 @@ class Boundaries:
     """The target's own edges, and where each came from.
 
     ``tile_edge`` is the value the corpus generator tiles against. On a target with no fixed hardware
-    mesh it is a SOFTWARE default, and ``tile_edge_is_hardware_fact`` says so — reporting a software
-    default as a hardware boundary is how a derived artifact starts lying.
+    mesh it is the software spec's choice, or ``None`` when that states none, and
+    ``tile_edge_is_hardware_fact`` says so — reporting a software choice as a hardware boundary is how a
+    derived artifact starts lying.
     """
 
     tile_edge: int | None = None
