@@ -122,9 +122,10 @@ SCALAR_VPU_ARITHMETIC = {
     "operations": ("add", "multiply"),
 }
 
-# How far a result of the vector unit may be from the exact one. exp, reciprocal and rsqrt come from tables. On Spike they
-# are off by at most two steps of BF16, which is 1.6 %. expsub and expsum round a - b to BF16 first, and the exponential
-# magnifies that error, so they stay this close only for small numbers. The absolute part is the smallest normal number.
+# How far a result of the vector unit may be from the exact one. This is a current heuristic, to be refined later. exp,
+# reciprocal and rsqrt come from tables. On Spike they are off by at most two steps of BF16, which is 1.6 %. expsub and
+# expsum round a - b to BF16 first, and the exponential magnifies that error, so they stay this close only for small
+# numbers. The absolute part is the smallest normal number.
 VECTOR_TOLERANCE = {"relative": 0.02, "absolute": 2.0**-126}
 
 # endregion

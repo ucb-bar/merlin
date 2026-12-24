@@ -102,8 +102,9 @@ ELEMENTWISE = {
     "pack_fp8": {"format": "bf16", "rounding": "nearest_even", "operations": ["scaled_e4m3_rne"]},
 }
 
-# How far a result of the vector unit may be from the exact one. The number is the one of MX-Gemmini, because nobody has
-# measured the tables of Atlas yet. The absolute part is the smallest normal number.
+# How far a result of the vector unit may be from the exact one. This is a current heuristic, to be refined later. The
+# number is the one of MX-Gemmini, because nobody has measured the tables of Atlas yet. The absolute part is the smallest
+# normal number.
 VECTOR_TOLERANCE = {"relative": 0.02, "absolute": 2.0**-126}
 
 

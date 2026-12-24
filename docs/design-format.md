@@ -53,6 +53,11 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 `lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value.
 
+**When a result is correct.** The rule below is a current heuristic. It will be refined later.
+
+- A result has to equal the reference in `nums.py`. This holds for matrix products, conversions and moves.
+- A result of a vector unit may be 2 % away, because these units use approximation tables. The number is the `vector` entry of `tolerances`.
+
 **Size limits.** `config.py` holds every size of the hardware: the rows of each memory, the bytes of one transfer, and what one hardware loop can use of a memory it shares with the next loop. An operation names these constants and says how much it takes of each, as an expression over its arguments:
 
 ```python
