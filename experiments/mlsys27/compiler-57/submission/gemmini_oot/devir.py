@@ -30,6 +30,13 @@ def f32_bits(x: float) -> int:
     return struct.unpack("<I", struct.pack("<f", float(x)))[0]
 
 
+def scale_bits(scale: float) -> int:
+    """Word of a literal load or readout scale.  The unit rounds an integer times the scale and saturates to int8, so
+    beyond 2**7 every scale acts alike: a nonzero integer saturates.  RTL saturates any product, but Spike rounds
+    through int64, which 2**31 * 2**30 fits."""
+    return f32_bits(max(-2.0**30, min(scale, 2.0**30)))
+
+
 @dataclass(frozen=True)
 class Buf:
     """A DRAM buffer. kind: arg (kernel pointer), temp (module scratch storage), const (read-only)."""
@@ -221,7 +228,7 @@ class Kernel:
         """stride: bytes between DRAM rows. shrink: int8 data into the int32 accumulator."""
         if not 0 <= stride < 1 << 32:
             raise ValueError(f"load stride {stride} outside the unsigned register")
-        rs1 = (f32_bits(scale) << 32) | (block_stride << 16) | (pixel_repeats << 8) | (id << 3) | (int(shrink) << 2) | 1
+        rs1 = (scale_bits(scale) << 32) | (block_stride << 16) | (pixel_repeats << 8) | (id << 3) | (int(shrink) << 2) | 1
         self._lanes[id] = (bool(shrink), block_stride)
         self.cmd(F_CONFIG, rs1, stride, "config_ld")
 
@@ -232,7 +239,7 @@ class Kernel:
             raise ValueError(f"store stride {stride} outside the unsigned register")
         rs1 = ((ocols << 56) | (orows << 48) | (pocols << 40) | (porows << 32) | (pool_out_dim << 24)
                | (lpad << 10) | (upad << 8) | (pool_size << 6) | (pool_stride << 4) | (act << 2) | 2)
-        rs2 = ScalarWord(scale, stride) if isinstance(scale, Aff) else (f32_bits(scale) << 32) | stride
+        rs2 = ScalarWord(scale, stride) if isinstance(scale, Aff) else (scale_bits(scale) << 32) | stride
         self.cmd(F_CONFIG, rs1, rs2, "config_st")
 
     def mvin(self, dram, laddr, cols, rows, id=0):

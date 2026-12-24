@@ -1,90 +1,108 @@
-# Gemmini compiler: 57/57 device ops proven (frozen)
+# Gemmini compiler: 57/57 device ops proven
 
-`submission/` is the frozen Gemmini OOT compiler package (grader package-id daae760e8e29ae69). One 2-hour Claude
-Phase 1 run wrote it with no seed compiler (package f48d8783a8871878). Two Claude workers then fixed the cases it
-missed. Under the release grader and the frozen 193-overload harness (`../h193/`), it proves all 57 device core-ATen
-ops. It also passes all 466 int8/int32 spec-validation cases, as the 5cb502c package did.
+This folder holds two compilers:
 
-Earlier packages stay in git:
-- f48d8783, the unedited run: 57/57, but 395 of the 466 spec cases on Spike and 388 on Verilator. Commit 1f8ccfacd
-  (squashed branch: 2d20d9197); evidence in `evidence/frozen-claude-f48d8783/`.
-- 5cb502c, a 10-hour Codex run (56/57) plus 16 fixer commits. Commit e0dc08f14 (squashed branch: 1455ae73b); evidence
-  in `evidence/frozen-int-5cb502c/`.
-
-## Verdict (stage m27b, evaluated 2026-12-23)
-
-Evidence paths are under `evidence/frozen-fixed-daae760e/` unless they name another folder.
-
-| gate | result | evidence |
-|---|---|---|
-| Native regrade (Spike L0-L2) + 193 FULL | device **57/57 proven** (weak 57, full definition 57, corpus-clean 57); core 320/321, scalability 111/111 | `regrade/`, `h193/` |
-| 10k spec-validation, int8/int32 device lane | **466/466** on Spike, **466/466** on Verilator | `10k/` |
-| 57 device ops on Verilator (GemminiRocketConfig) | 57/57 exact outputs; 0.317x the cycles of 5cb502c (geometric mean), fewer on 56 of 57 | `evidence/frozen-claude-f48d8783/cycles/` |
-| Core capsules on Verilator (L3) | 300 of 320 pass, 18 decline as the capsule requires, 2 exceed the grader's 10M-cycle cap; 0 wrong results | `l3/` |
-
-The cycle counts and L3 results were measured on f48d8783. They hold for this package because the fixes leave the
-generated code (`kernel.ll`) byte-identical for all 57 op programs and all 413 public capsules that produce code
-(`compare_code.py`).
+- **`submission/`** is the compiler to use (package 19b10c76a8d4ddd3). A 2-hour Claude Phase 1 run wrote it, and Claude
+  workers then extended it.
+- **`evidence/from-scratch-541e6e1c/package/`** is what one 2-hour Claude Phase 1 run wrote alone, without a seed, hints
+  or later edits (package 541e6e1c076e2f98). It shows that Phase 1 reaches 57/57 from the specification, the hardware
+  facts and the public tests.
 
 "Proven" for a device op means both:
-- the 193-overload harness case passes the FULL definition: it lowers on the device with RoCC instructions retired and
-  exact output, and passes the numerical, host_compute (grader census and audit) and trace checks;
-- every graded corpus capsule credited to the op passes the release grader.
 
-`regrade/verdict.txt` starts with "NOT PROVEN" because the harness also counts 136 host-only overloads. They are outside
-this claim: 7 pass, 121 are declined and 8 fail (5 wrong values, 1 wrong output count, 2 that used the accelerator).
+- its case in the 193-overload harness (`../h193/`) passes the FULL definition: it runs on the device with exact output
+  and passes the numerical, host-work and trace checks;
+- every graded capsule credited to the op passes the release grader.
 
-## What the fixes changed
+## Results (2026-12-24)
 
-`fix-commits.txt` lists the commits.
+| Check | `submission/` | From scratch |
+|---|---|---|
+| Official grade, 57 device ops | **57/57** | **57/57** |
+| Official grade with the November library | 57/57 | **47/57** |
+| Core capsules, Spike | 320 of 321 | 320 of 321 |
+| Scalability capsules | 111 of 111 | 111 of 111 |
+| Operation suite (`../operation-suite/`) | 306 of 306 | 306 of 306 |
+| Fresh random draw, seed 20261224 | 309 of 309 | 308 of 309, 1 refused |
+| 466 integer cases, Spike and Verilator | 466 and 466 | 466 and 466 |
+| Independent stress test (`../stress/`), exact | 1,782 of 1,788 | 1,720 of 1,788 |
+| Independent stress test, wrong answers | 0 | 0 |
 
-- **An illegal load.** An int32 accumulator load of more than 16 columns moves more than 64 bytes per row. Spike
-  accepts it, but the RTL load controller asserts. Seven spec cases hit this. The compiler now splits such loads and
-  refuses to emit a program that contains one.
-- **Integer tensor with a float scalar.** `add`, `sub`, `mul` and `div.Scalar` with an f32 result now run on the
-  device (53 cases).
-- **Integer shapes.** Broadcasts over a unit axis, rank 0, empty tensors and more `sum` forms now compile (18 cases,
-  one of which crashed the compiler). `max(x, 0)` on wide integers now runs on the device.
+- The missing core capsule is `SY_micro_model`, the one whole-model capsule. It is `unavailable` for both and is credited
+  to none of the 57 ops.
+- **Why the November library gives 47/57.** It is the previous version of the grading code. For a compiler that names its
+  outputs by position, it renames the output in one table but not in the plan, and it does not handle several outputs.
+  That fails 33 capsules of the from-scratch compiler, which 10 ops depend on. Commit `3b46b4aef` fixed this before the
+  run, and the author was given the fixed rule. The same package passes all 33 with the current library. Both results are
+  kept: `regrade/` (current library) and `regrade-november-library/`.
+- The capsule half of the grade ran again with the current library for both compilers. The 193-overload half is the same
+  run for both libraries.
+- Each compiler had its own stress seed. No author had seen the test, a seed or a result before.
+- `regrade/verdict.txt` starts with "NOT PROVEN" because the harness also counts 136 host-only overloads. They are
+  outside this claim.
+
+## The from-scratch run
+
+Run p12-m27f-claude-full-20261224T125003Z: Claude Opus 5.6, high effort, up to 6 helpers, on an AWS c8a.12xlarge.
+
+- **Inputs.** The software specification, hardware facts, public capsules, the operation suite as a grading service and
+  a brief of rules (`run/author-brief.md`). The brief has no lowering recipe. Earlier compilers, their logs, the harness
+  and the suite's files were not visible to the author.
+- **Time.** 57/57 and 306 of 306 after 1 h 44 min. The author edited until the 2-hour limit, so all grades above are for
+  the final package. Its `REPORT.md` still says 56/57, because it was written before the last fix.
+- **Hardware simulation.** 302 of the 320 core capsules produce code, and the other 18 are intended refusals. In the
+  run's own grade, 283 matched on Verilator and 19 did not finish: they waited too long for a simulator slot or reached
+  the time limit. Run again without a limit, 18 of the 19 match Spike (`l3/unlimited.csv`). The last,
+  `SY_conv_operand_capacity_boundary`, was still printing its output at the time of this commit. The half printed by then
+  was identical to Spike.
+- **Workflow score.** The run is marked "not conformant". The author parsed the interface text with regular expressions,
+  which the workflow forbids, and left some of the offered tools unused. The access check is marked "not clean", but each
+  hit is the author reading or writing its own workspace.
+- **A leak in the specification.** Its evidence notes name four operations that passed the official harness, and give
+  the constant of the harness's `div.Scalar` case (2.0). They do not say how to lower anything. Remove them before the
+  next run.
+- **An earlier launch stopped during setup**, because the stage lacked an input folder. The author had not started.
+
+## What changed in `submission/` since daae760e
+
+`evidence/frozen-general-19b10c76/fix-commits.txt` lists the commits.
+
+- **Any scalar.** Integer tensors multiply and divide by any literal, such as 0.1 and 3. Both of those were checked on
+  all 2^32 int32 values.
+- **Boolean inputs** convert to integers and f32.
+- **Huge scales.** A scale past int64 made Spike return a wrong sign. The hardware was right. The compiler now keeps
+  literal scales in range.
+- **Faster small float operations.** The quantized `div.Scalar` takes 661 warm Verilator cycles at 6 elements instead of
+  2,802, and 1,808 instead of 3,228 at 64. All arithmetic and data stay on the device. Above 128 elements the code is the
+  old one. At 16 elements or fewer a CPU loop is still faster.
+
+The generated code is unchanged for all 413 public capsules that produce code and for 56 of the 57 op programs
+(`compare_code.py`), so the earlier Verilator results hold for them. The changed program, `div.Scalar`, was run again on
+Verilator and matches Spike.
 
 ## Limits
 
-- **The author had guidance.** Items 25 and 26 of `evidence/frozen-claude-f48d8783/run/author-brief.md` explain how to
-  lower floating-point arithmetic, including division by a constant. The earlier unseeded run declined div.Scalar.
-  During the run the author could also test against 115 public cases of the same 57 ops. No case file matches a
-  harness program, also after removing names, comments and spacing. A run without either kind of help has not been
-  completed.
-- **The fixes targeted the spec cases.** The workers could read and run the 466 cases and read the 5cb502c source. The
-  rules depend on program semantics, not on case names or shapes. The workers were told not to open the 193-overload
-  harness.
-- **The 466 cases are small and repetitive.** They hold 236 distinct programs, no dimension is larger than 5, and 226
-  cases use only zeros as input. The other 2,285 device-lane cases, mostly floating-point, have not been run on this
-  package.
-- **Two capsules exceed the L3 cycle cap**, as they did for 5cb502c
-  (`evidence/frozen-int-5cb502c/rtl-fullgrade/L3-CAP.md`). Without the cap, `SY_multi_block_beyond` finishes and
-  matches Spike exactly (`l3/uncapped/`). `SY_conv_operand_capacity_boundary` had passed the cap and was still
-  printing its output at the time of this commit; the part printed so far matched Spike.
-- **43 core capsules carry a structural note** (`composition_evidence`). They pass; the grader is asking for a record
-  that it supplies itself.
-- **Whole models are untested.** `SY_micro_model`, the one whole-model capsule, is `unavailable` in the regrade.
-  Grading it needs host build inputs chosen by an operator. It is credited to none of the 57 ops.
-- **Cycle counts are one cold call per op**, not a performance study.
+- **`submission/` is not from scratch.** Its author had a brief with two items on float arithmetic
+  (`evidence/frozen-claude-f48d8783/run/author-brief.md`, items 25 and 26), and workers extended it for known gaps.
+- **Refused by `submission/`:** results that can be NaN, division with a rounding mode, a literal divided by an integer
+  tensor, i1 to f16, joining two widened boolean tensors, and empty f32 tensors. Scales known only at run time are not
+  bounded, so Spike can be wrong from about 2^32.
+- **Refused by the from-scratch compiler:** also int8 sums with a 64-bit result (PyTorch's default type), and integer
+  division by some large numbers. The operation suite has no such case, so its 306 of 306 does not show this.
+- **`select.int` on a rank-1 tensor** fails for both. The capture tool emits a call that does not say which element to
+  read.
+- **Whole models are untested.**
+- **Speed is not judged.** Most integer scalar operations with a rounded scale are slow: a warm ×0.1 takes
+  29,213 cycles on 6 int32 values and 297,749 on 1,024.
 
-## Provenance
+## Earlier packages
 
-- Base package: run p12-m27c-claude-full-20261223T234507Z: Claude Opus 5.6, high effort, `--seed none
-  --fresh-backend`, 7200 s limit, on an AWS c8a.12xlarge (48 cores).
-- The author's own checks first reached 57/57 device ops after 32 minutes.
-- The run used the grading changes committed just before this package: lean in-run grading, RTL simulation deferred to
-  the end of the turn, and a public operation suite in the author loop.
-- The run ended with an error in its final grade. The compiler was already complete, and was graded separately with
-  the unmodified release grader. The error is fixed in "reuse one verified compiler sandbox across a grade"; repeating
-  the same grade on f48d8783 then finished with 320 of 321 capsules passing.
-- Fixes: two Claude Opus 5.6 workers, high effort, on separate branches that were merged and then graded as one
-  package.
-- `submission.MANIFEST.sha256` pins the package bytes.
+- daae760e: the previous `submission/`; evidence in `evidence/frozen-fixed-daae760e/`.
+- f48d8783: the unedited run it came from; evidence in `evidence/frozen-claude-f48d8783/`.
+- 5cb502c: a 10-hour Codex run plus fixes; evidence in `evidence/frozen-int-5cb502c/`.
 
 ## Reproduce
 
-- Regrade + 193: point `tooling/eval/eval_candidate.sh` (lorenshung/aws) at `submission/` with the fin6w2-m27b corpus
-  template and MODE=full. Step 2 runs `../h193/run_193.sh` with FULL=1.
+- Official grade: point `tooling/eval/eval_candidate.sh` (lorenshung/aws) at a package with MODE=full. Step 2 runs
+  `../h193/run_193.sh` with FULL=1.
 - Package bytes: `cd submission && sha256sum -c ../submission.MANIFEST.sha256`.

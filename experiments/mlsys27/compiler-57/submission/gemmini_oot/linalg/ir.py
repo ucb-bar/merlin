@@ -5,13 +5,17 @@ import re
 import struct
 
 from xdsl.context import Context
+from xdsl.dialects.arith import ConstantOp
 from xdsl.dialects import get_all_dialects
 from xdsl.dialects.builtin import (ComplexType, DenseIntOrFPElementsAttr, FloatAttr, FunctionType, IntegerAttr,
                                    IntegerType, TensorType)
 from xdsl.dialects.func import FuncOp
-from xdsl.ir import BlockArgument, Operation, SSAValue
+from xdsl.ir import Block, BlockArgument, Operation, SSAValue
 from xdsl.parser import Parser
+from xdsl.rewriter import Rewriter
 
+from ..float_model import round_literal
+from ..program import Decline
 from . import named
 
 
@@ -43,6 +47,25 @@ def _exact_float_literals(text: str) -> str:
     return _FLOAT_DENSE.sub(fix, text)
 
 
+def _fold_literal_conversions(module):
+    """Replace each conversion of an integer literal to a floating type by the correctly rounded literal, in place, so
+    operations keep their positions.  Front ends write a scalar this way when its type cannot hold it exactly."""
+    for op in list(module.walk()):
+        if op.name not in ("arith.sitofp", "arith.uitofp") or isinstance(op.operands[0].owner, Block):
+            continue
+        value, t = op.operands[0].owner.properties.get("value"), op.results[0].type
+        if op.operands[0].owner.name != "arith.constant" or not isinstance(value, IntegerAttr):
+            continue
+        x, w = value.value.data, value.type.width.data
+        x &= (1 << w) - 1
+        if op.name == "arith.sitofp" and x >> w - 1:
+            x -= 1 << w
+        try:
+            Rewriter.replace_op(op, ConstantOp(FloatAttr(float(round_literal(x, dtype(t))), t)))
+        except Decline:                                     # the type has no finite value for it
+            pass
+
+
 def load(text: str) -> FuncOp:
     text = _exact_float_literals(text)
     ctx = Context(allow_unregistered=True)
@@ -51,10 +74,15 @@ def load(text: str) -> FuncOp:
     try:
         module = Parser(ctx, text).parse_module()
         named.generalize(module)
+        _fold_literal_conversions(module)
         module.verify()
     except (IndexError, TypeError, AttributeError, NotImplementedError) as e:   # leaks of the reader on bad text
         raise ValueError(f"malformed source: {type(e).__name__}: {e}") from e
-    funcs = [o for o in module.body.block.ops if isinstance(o, FuncOp)]
+    funcs = [o for o in module.body.block.ops if isinstance(o, FuncOp) and o.body.blocks]
+    declared = {o.sym_name.data for o in module.body.block.ops if isinstance(o, FuncOp) and not o.body.blocks}
+    for o in module.walk():
+        if o.name == "func.call" and o.callee.string_value() in declared:
+            raise Decline(f"a call of @{o.callee.string_value()}, whose meaning the program does not state", "func.call")
     if len(funcs) != 1:
         raise ValueError(f"expected one source function, found {len(funcs)}")
     return funcs[0]

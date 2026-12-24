@@ -83,6 +83,16 @@ Inferences, not specified facts (recheck if a sealed variant fails):
 - linalg/promoted.py runs after every other device matcher (PRIORITY 90): sitofp, then add/sub/mul/div/fma with literals.
 - int8 bodies are tabulated and replayed on all 256 codes at compile time. i32 chains are correct by construction; every node checks
   its loads and accumulator range, and tests/exhaust_promoted.py compares a chain with the host's binary32 unit on all 2^32 operands.
+- A product by a general literal sums its shifted copies per operand bit; a quotient is a product with a reciprocal of 50 bits rounded
+  up (promote._over has the proof). _Digits.low, the least nonzero magnitude, removes digits which no operand can reach.
+- Captured add/sub with alpha hold a fused vector body and an unfused tail. If other * alpha is inexact they are different functions:
+  the tile holding both computes both and selects by a literal flag plane. For f32 operands linalg/floating_scalar.py reads the same
+  bodies in the declared rational model, where both arms are equal.
+- Front ends write an integer scalar which binary32 cannot hold as an i64 literal and a conversion beside the body; linalg/ir.load
+  folds it with one rounding, so no matcher sees a run-time scalar.
+- An i1 tensor is the byte 0 or 1 and the command buffer has no i1, so components.py and promoted.py declare it i8.
+- devir.py bounds every literal load and readout scale by 2^30: Spike rounds the product through int64 and flips the sign beyond 2^63,
+  RTL saturates. A scale read at run time is passed on unchanged.
 - RTL: tensor bytes move only as aligned int8 rows, joined and split by 0/1 mesh weights. Do not zero-fill the accumulator through a
   shrunk load state (the zero writer reports four times the allocated bytes and trips DMACommandTracker).
 - Tests: python3 -m unittest discover -s tests.

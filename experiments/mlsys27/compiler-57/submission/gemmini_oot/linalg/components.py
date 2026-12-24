@@ -54,10 +54,13 @@ class Builder:
         self.index = 0
         for a in func.body.block.args:
             n = ir.arg_name(a)
-            if ir.dtype(a.type) not in INTEGERS:
+            shape, dtype = ir.shape(a.type), ir.dtype(a.type)
+            if dtype == "i1":                   # held as the byte 0 or 1: command buffers have no i1
+                dtype, self.range[n] = "i8", (0, 1)
+            if dtype not in INTEGERS:
                 raise NotMine(f"argument {n}: {a.type}")
-            self.p.add(n, ir.shape(a.type), ir.dtype(a.type), "input")
-            self.env[a] = Val(ir.shape(a.type), ir.dtype(a.type), n)
+            self.p.add(n, shape, dtype, "input")
+            self.env[a] = Val(shape, dtype, n)
 
     # ---- values --------------------------------------------------------------------------------
     def temp(self, shape, dtype, hint="t") -> str:
@@ -212,6 +215,8 @@ class Builder:
         names, public = [], result_names(self.func)
         for y, r in zip(public, ir.returned(self.func)):
             v = self.value(r)
+            if v.dtype != ir.dtype(r.type):
+                raise NotMine(f"result type {r.type}")
             t = self.p.tensors.get(v.name) if v.plain else None
             if t is not None and t.role == "intermediate" and v.name not in self.p.storage:
                 self._rename(v.name, y)
@@ -278,6 +283,8 @@ class Builder:
     def operation(self, g: S.Struct, j: int) -> Val:
         e, out = g.yields[j], len(g.ins) + j
         shape, dtype = ir.shape(g.op.results[j].type), ir.dtype(g.op.results[j].type)
+        if dtype == "i1" and e.op == "arg":
+            e, dtype = E("arith.extui", "i8", (e,)), "i8"
         if dtype not in INTEGERS:
             raise NotMine(f"result type {dtype}")
         if 0 in shape:
@@ -328,6 +335,8 @@ class Builder:
             if v.const is not None:
                 e = _replace(e, leaf, E("const", leaf.type, value=v.const))
                 del args[i]
+            elif leaf.type == "i1":
+                e = _from_byte(e, leaf)
             elif v.dtype == "i32" and v.base and v.base[1] == "i8":
                 e = _replace(e, leaf, E("arith.extsi", "i32", (E("arg", "i8", value=i),)))
                 args[i] = (replace(v, dtype="i8", base=v.base if v.form else None), m)
@@ -766,6 +775,17 @@ def _replace(e: E, old: E, new: E) -> E:
     if e == old:
         return new
     return replace(e, args=tuple(_replace(a, old, new) for a in e.args)) if e.args else e
+
+
+def _from_byte(e: E, bit: E) -> E:
+    """e over the byte 0 or 1 which stores its i1 operand `bit`."""
+    byte = replace(bit, type="i8")
+    if e == bit:
+        return E("arith.trunci", "i1", (byte,))
+    if e.op in ("arith.extui", "arith.extsi") and e.args[0] == bit:
+        x = byte if e.type == "i8" else E("arith.extsi", e.type, (byte,))
+        return x if e.op == "arith.extui" else E("arith.subi", e.type, (E("const", e.type, value=0), x))
+    return replace(e, args=tuple(_from_byte(a, bit) for a in e.args)) if e.args else e
 
 
 def _subexpressions(e: E):

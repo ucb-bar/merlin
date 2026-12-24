@@ -15,7 +15,7 @@ from gemmini_oot import devir as D, lower  # noqa: E402,F401
 from gemmini_oot.driver import parse_program  # noqa: E402
 from gemmini_oot.registry import lower_program  # noqa: E402
 
-NP = {"i8": np.int8, "i16": np.int16, "i32": np.int32, "i64": np.int64}
+NP = {"f32": np.float32, "i8": np.int8, "i16": np.int16, "i32": np.int32, "i64": np.int64}
 
 
 def _f32(bits):
@@ -31,7 +31,7 @@ class Machine:
         self.mem = rng.integers(-128, 128, top, dtype=np.int8)
         self.sp = rng.integers(-128, 128, (D.SP_ROWS, D.DIM)).astype(np.int64)
         self.acc = rng.integers(-1 << 31, 1 << 31, (D.ACC_ROWS, D.DIM))
-        self.ld, self.weights, self.out, self.device = {}, None, None, 0
+        self.ld, self.weights, self.out, self.device, self.relu = {}, None, None, 0, False
         for b, data in kernel.consts.values():
             self.write(b.name, np.frombuffer(data, np.int8))
 
@@ -60,18 +60,22 @@ class Machine:
     def step(self, f, x, y):
         rows, cols, at = y >> 48 & 0xFFFF, y >> 32 & 0xFFFF, y & 0xFFFFFFFF
         row = at & 0x3FFF
-        if f == D.F_CONFIG and x & 3 == 1:
-            self.ld[x >> 3 & 3] = (y, x >> 16 & 0xFFFF, x >> 2 & 1)
+        if f == D.F_CONFIG and x & 3 == 0:
+            self.relu = bool(x >> 3 & 1)
+        elif f == D.F_CONFIG and x & 3 == 1:
+            self.ld[x >> 3 & 3] = (y, x >> 16 & 0xFFFF, x >> 2 & 1, _f32(x >> 32))
         elif f == D.F_CONFIG and x & 3 == 2:
             self.st = (y & 0xFFFFFFFF, x >> 2 & 3, _f32(y >> 32))
         elif f in (D.F_MVIN, D.F_MVIN2, D.F_MVIN3):
-            stride, block, shrink = self.ld[(D.F_MVIN, D.F_MVIN2, D.F_MVIN3).index(f)]
+            stride, block, shrink, scale = self.ld[(D.F_MVIN, D.F_MVIN2, D.F_MVIN3).index(f)]
             wide = at & D.ACC_BIT and not shrink
             assert cols * (4 if wide else 1) <= D.DMA_BYTES
             for r in range(rows):
                 p = x + r * stride
                 raw = self.mem[p:p + cols * (4 if wide else 1)]
                 v = np.zeros(cols, np.int64) if x == 0 else np.frombuffer(raw.tobytes(), np.int32 if wide else np.int8).astype(np.int64)
+                if not at & D.ACC_BIT and scale != 1:
+                    v = np.clip(np.rint(v.astype(np.float32) * scale), -128, 127).astype(np.int64)
                 for j in range(0, cols, D.DIM):
                     part, to = v[j:j + D.DIM], row + r + j // D.DIM * block
                     if at & D.ACC_BIT:
@@ -92,17 +96,22 @@ class Machine:
                 raw = np.frombuffer(v.tobytes(), np.int8)
                 self.mem[p:p + raw.size] = raw
         elif f == D.F_PRELOAD:
-            self.weights = np.zeros((D.DIM, D.DIM), np.int64)
             br, bc, b = x >> 48 & 0xFFFF, x >> 32 & 0xFFFF, x & 0xFFFFFFFF
-            self.weights[:br, :bc] = self.sp[b:b + br, :bc]
+            if b != D.GARBAGE:
+                self.weights = np.zeros((D.DIM, D.DIM), np.int64)
+                self.weights[:br, :bc] = self.sp[b:b + br, :bc]
             self.out = (at, rows, cols)
-        elif f == D.F_COMPUTE_PRE:
-            assert at == D.GARBAGE
+        elif f in (D.F_COMPUTE_PRE, D.F_COMPUTE_ACC):
             r, c, a = x >> 48 & 0xFFFF, x >> 32 & 0xFFFF, x & 0xFFFFFFFF
             to, orows, ocols = self.out
             v = self.sp[a:a + r, :c] @ self.weights[:c, :ocols]
+            if at != D.GARBAGE:
+                v = v + self.sp[at:at + r, :ocols]
             for i in range(orows):
-                self.put((to & 0x3FFF) + i, v[i], to & D.ACCUMULATE_BIT)
+                if to & D.ACC_BIT:
+                    self.put((to & 0x3FFF) + i, v[i], to & D.ACCUMULATE_BIT)
+                else:
+                    self.sp[to + i, :ocols] = np.clip(v[i], 0 if self.relu else -128, 127)
         else:
             assert f in (D.F_FLUSH, D.F_CONFIG), f
 

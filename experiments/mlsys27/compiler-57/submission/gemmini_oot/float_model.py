@@ -263,6 +263,20 @@ def _tie_broken(coefs, const, shift):
                     yield CodeMap(tuple(ws[:2]), ws[2], sc)
 
 
+def _beside(a, c):
+    """The same idea for one operand, a q + c in code units: K * (nearby small rational map) + (+-q + d) or + (+-1)."""
+    for limit in (16, 64):
+        base = [x.limit_denominator(limit) for x in (a, c)]
+        den, da, dc = math.lcm(*(x.denominator for x in base)), a - base[0], c - base[1]
+        small = [(1 if da > 0 else -1, rne(dc / abs(da)))] * bool(da) + [(0, 1 if dc > 0 else -1)] * bool(dc)
+        for k in (3, 8, 16, 32, 64, 96, 130, 192, 256, 384):
+            for e in small:
+                w, b = (int(x * den) * k + y for x, y in zip(base, e))
+                if abs(w) <= 127 * 16 and abs(b) < 1 << 21:                # one mesh pass over 16 copies of q
+                    for sc in _near(1 / (den * k)):
+                        yield CodeMap((w,), b, sc)
+
+
 def _poly(e):
     """{(degree in x0, degree in x1): coefficient} of a polynomial expression in at most two operands, else None."""
     if e[0] == "x":
@@ -364,7 +378,11 @@ def fit(e, n: int, shift: int):
         if e[0] == "max" and ("c", Fraction(0)) in e[1:]:
             inner, relu = (e[2] if e[1] == ("c", Fraction(0)) else e[1]), True
         lin = linear(inner)
-        for m in _fits([lin[0].get(0, Fraction(0))], lin[1], shift, 1, relu) if lin else ():
+        a, c = (lin[0].get(0, Fraction(0)), lin[1]) if lin else (None, None)
+        forms = _fits([a], c, shift, 1, relu) if lin else ()
+        if lin and not relu:
+            forms = itertools.chain(forms, _beside(a * Fraction(2) ** (shift - ENTRY_SHIFT), c * Fraction(2) ** shift))
+        for m in forms:
             if np.array_equal(apply_codes(m, qs), want):
                 return m
         return pieces(want)
