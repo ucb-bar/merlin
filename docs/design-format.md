@@ -43,7 +43,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 **Operations.** `ISA.operations` says what the instructions compute ([`operations.py`](../src/merlin/contracts/isa/operations.py)). An operation has:
 
-- a `kind`, such as `matmul`, `add` or `quantize`. The names are linalg and math names, never the name of a target or of a PyTorch operator.
+- a `kind`, such as `matmul`, `add` or `quantize`. [`functions.py`](../src/merlin/contracts/isa/functions.py) lists every kind with its meaning in NumPy. The names are linalg and math names, never the name of a target or of a PyTorch operator. `merlin design aten` finds the PyTorch operators of each kind by comparing results.
 - its operands, with their indices and the memories they can be in.
 - its instructions. Their fields are the arguments of the operation: sizes, addresses, row pitches and options. They are passed with every use.
 - its `limits`: how much a use takes of each size that the hardware is built with.

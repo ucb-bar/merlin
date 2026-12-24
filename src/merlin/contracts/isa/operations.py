@@ -4,7 +4,7 @@ An ISA view lists its operations in ``operations``. One operation is the use of 
 only make sense together, such as the commands that carry a loop's arguments and the one that launches it::
 
     "loop_matmul": {
-        "kind": "matmul",                         what it computes, from KINDS
+        "kind": "matmul",                         what it computes, from functions.py
         "unit": "mesh",                           the function unit that does it
         "instructions": ["LOOP_WS_CONFIG_BOUNDS", ..., "LOOP_WS"],
         "operands": {"a": ["m", "k"], "b": ["k", "n"], "c": ["m", "n"]}, "results": ["c"],
@@ -56,18 +56,7 @@ import re
 from ..numerics.data_format import BYTES
 from .csr import Command, CsrFile, forms
 from .effect_expression import EffectError, Expr
-
-# The kinds of operation. A name is a linalg named operation. Where linalg has none, it is a math operation, a tosa
-# reduction, or the quantize and dequantize of tensor frontends.
-CONTRACTIONS = {"matmul", "conv_2d_nhwc_hwcf", "depthwise_conv_2d_nhwc_hwc"}
-POOLING = {"pooling_nhwc_max", "pooling_nhwc_sum"}
-BINARY = {"add", "sub", "mul", "div", "max", "min", "powf"}
-UNARY = {"negf", "abs", "reciprocal", "square", "sqrt", "rsqrt", "exp", "exp2", "log", "log2", "sin", "cos", "tanh",
-         "erf", "floor", "ceil", "roundeven"}
-REDUCTIONS = {"reduce_sum", "reduce_max", "reduce_min"}
-MOVEMENT = {"copy", "transpose", "broadcast", "fill"}
-CONVERSIONS = {"quantize", "dequantize"}
-KINDS = CONTRACTIONS | POOLING | BINARY | UNARY | REDUCTIONS | MOVEMENT | CONVERSIONS
+from .functions import FUNCTIONS
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
 _OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "axes", "storage", "sizes", "arguments", "registers",
@@ -223,7 +212,7 @@ def validate_operations(design):
 
         if not isinstance(name, str) or not name.isidentifier() or not _REQUIRED <= set(operation) <= _REQUIRED | _OPTIONAL:
             refuse("invalid name or fields")
-        if ("kind" in operation) == ("steps" in operation) or set(steps(operation)) - KINDS:
+        if ("kind" in operation) == ("steps" in operation) or set(steps(operation)) - set(FUNCTIONS):
             refuse("it needs one known kind, or steps that are known kinds")
         operands = operation["operands"]
         if not operands or set(operands) & _ROW or not operation["results"] or not set(operation["results"]) <= set(operands):

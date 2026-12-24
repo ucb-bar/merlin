@@ -78,6 +78,10 @@ def register(subparsers):
     eqsat.add_argument("--lean-project", type=Path, help="checkout of opencompl/lean-mlir for kernel replay")
     eqsat.add_argument("--lake", default="lake", help="Lake executable for the project's pinned Lean toolchain")
     eqsat.set_defaults(func=_checked(_eqsat))
+    aten = subparsers.add_parser("aten", help="find the ATen operators that compute each function of the vocabulary")
+    aten.add_argument("--out", required=True, type=Path)
+    aten.add_argument("--processes", type=int, default=4)
+    aten.set_defaults(func=_checked(_aten))
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
@@ -292,6 +296,19 @@ def _eqsat(args):
     generate(load_design(args.spec), args.out, mapping=args.mapping, program=args.program,
              lean_project=args.lean_project, lake=args.lake, rule=args.rule, inputs=args.inputs)
     print(args.out / "README.md")
+
+
+def _aten(args):
+    from merlin.common.digest import write_pretty_json
+    try:
+        import torch
+    except ModuleNotFoundError as error:
+        raise ValueError("run this command in an environment with PyTorch and Merlin installed") from error
+    from merlin.testgen.support.aten import aten_table
+
+    table, crashed = aten_table(processes=args.processes)
+    write_pretty_json(args.out, {"torch": torch.__version__, "functions": table, "crashed": crashed}, mkdir=True)
+    print(f"{args.out}: {sum(map(bool, table.values()))} of {len(table)} functions have an ATen operator")
 
 
 def _support(args):
