@@ -104,7 +104,9 @@ when the selected shared-pass compiler library grants it.
 17. **Own raw-interface intermediates internally.** Mark them `role=intermediate`,
     keep them out of the external `kernel_abi` pointer list, and own their storage
     in an internal global rather than a data `alloca`. Declare the program's
-    `outputs` so internal destinations are not published as results. Basis:
+    `outputs` so internal destinations are not published as results. Write only
+    outputs and readwrite scratch: a program that changes an input or the memory
+    next to a tensor fails. Basis:
     command-buffer tensor roles and backend contract logical input/output order.
 
 ## Self-check before declaring done

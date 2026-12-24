@@ -810,11 +810,18 @@ class BoundRoCCBackend:
 
     def parse_output(self, console, *, readback_policy=None):
         from merlin.runtime.backends.base import parse_console
+        from merlin.runtime.direct_kernel_harness import MEMORY_DAMAGE, MEMORY_DAMAGE_REASON
 
         limit = max(row["max_console_bytes"] for row in self._block()["engines"].values())
         data = console.encode("utf-8") if type(console) is str else console
         _require(type(data) is bytes and len(data) <= limit, "execution console exceeds its selected byte budget")
         text = data.decode("utf-8")
+        damaged = [row[1] for row in map(str.split, text.splitlines()) if len(row) == 2 and row[0] == MEMORY_DAMAGE]
+        _require(
+            not damaged,
+            f"{MEMORY_DAMAGE_REASON}: {', '.join(damaged)}. A program may write its results and readwrite "
+            "scratch, never an input or the bytes before and after a tensor",
+        )
         # Validate uniqueness/completion around the existing value codec; do not
         # replace it with a target parser or accept overwritten output/metric rows.
         names, metrics, done = set(), set(), False

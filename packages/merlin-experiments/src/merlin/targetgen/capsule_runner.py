@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from merlin.runtime.direct_kernel_harness import MEMORY_DAMAGE_REASON
 from merlin.targetgen.build_cache import certification_cache
 
 from .capsule_lane_evidence import dispatch_boundary_report as dispatch_boundary_report
@@ -5671,6 +5672,8 @@ def run_capsule(
                 # link), not infra -- and the ld error is the whole diagnostic, so it must not be clipped
                 # to the same short budget as a generic crash.
                 _link_failed = "link failed" in _msg and not _did_not_halt
+                # The harness checked the memory after the run: the program completed and is wrong.
+                _damaged = MEMORY_DAMAGE_REASON in _msg
                 # A STOPPED run keeps its partial console and the kernel's cycles printed before it.
                 _partial = _partial_console.recover(paths.generated) if _timed_out else None
                 _partial_log = _record_console(paths, f"{_sim}_partial", _partial)[0]
@@ -5685,6 +5688,8 @@ def run_capsule(
                         if _did_not_halt
                         else _oracle_timeout_reason(_sim, _msg)
                         if _timed_out
+                        else _clip(_msg, 600)
+                        if _damaged
                         else f"kernel faulted at runtime: {_clip(_msg, 260)}"
                         if _trapped
                         else _out_of_range_reason(_sim, _oob_idx, _oob_size)
@@ -5701,6 +5706,8 @@ def run_capsule(
                 if mand:
                     if _did_not_halt:
                         raise _did_not_halt_failure(_msg) from e
+                    if _damaged:
+                        raise CertFailure(_sim, _cat("FUNCTIONAL_MISMATCH"), _clip(_msg, 600)) from e
                     if _trapped:
                         raise CertFailure(
                             _sim,

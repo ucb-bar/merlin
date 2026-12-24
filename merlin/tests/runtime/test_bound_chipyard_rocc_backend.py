@@ -672,6 +672,11 @@ def test_duplicate_or_nonfinite_plain_framing_is_not_silently_accepted(selection
         _bound(selection).parse_output(console)
 
 
+def test_a_program_that_changed_memory_is_refused_by_the_tensors_it_damaged(selection):
+    with pytest.raises(ValueError, match="changed memory it may not write: X, Y"):
+        _bound(selection).parse_output("MEMORY_DAMAGE X\nMEMORY_DAMAGE Y\n")
+
+
 def test_omitted_logical_inputs_and_warm_profile_are_explicit_refusals(selection):
     bound = _bound(selection)
     with pytest.raises(ValueError):
