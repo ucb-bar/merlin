@@ -111,7 +111,8 @@ def loads(mnemonic, stream, suffix, dim):
     """What one load command does. Its stream decides the scale and the element width."""
     scale, shrink = f"load_settings[{stream}].scale_bits", f"load_settings[{stream}].shrink"
     base = {"unit": "load", "instructions": [mnemonic], "results": ["y"], "csr_reads": [f"load_settings[{stream}]"],
-            "arguments": {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next."}}
+            "arguments": {"block_stride": "Local rows from one block of columns, as wide as the mesh, to the next. At "
+                                          "least row, also for a single block."}}
     # Every use passes its own pitches.
     pitch = {f"load_settings[{stream}].host_stride_bytes": "x.pitch", f"load_settings[{stream}].block_stride": "block_stride",
              f"load_settings[{stream}].pixel_repeats": 1}
@@ -129,7 +130,7 @@ def loads(mnemonic, stream, suffix, dim):
             "storage": {"x": ["host"], "y": ["scratchpad"]}, "csrs": {**pitch, **identity, shrink: 0},
             "limits": scratchpad, "formats": [{"x": "bytes", "y": "bytes", **row_bytes(1)}]},
         f"move_in_scaled{suffix}": {
-            "kind": "mul", **base, "operands": {"a": TILE, "b": [], "y": TILE}, "fields": fields("a"),
+            "steps": ["mul", "quantize"], **base, "operands": {"a": TILE, "b": [], "y": TILE}, "fields": fields("a"),
             "storage": {"a": ["host"], "b": [scale], "y": ["scratchpad"]}, "csrs": {**scaled, scale: "b", shrink: 0},
             "limits": scratchpad, "formats": [{"a": "int8", "b": "fp32", "y": "int8", **row_bytes(1)}]},
         f"load_accumulator{suffix}": {
@@ -177,10 +178,12 @@ def stores(dim):
                       "formats": [{"x": "int32", "y": "int32", **row_bytes(4)}]},
         "store_scaled": {"steps": ["mul", "quantize"], **base, **tile,
                          "csrs": {**flat["csrs"], "store_settings.activation": 0, scale: "scale"}},
-        "store_scaled_relu": {"steps": ["mul", "quantize", "max"], **base, **tile,
-                              "operands": {**tile["operands"], "zero": []}, "constants": {"zero": 0},
-                              "formats": [{**tile["formats"][0], "zero": "int8"}],
-                              "csrs": {**flat["csrs"], "store_settings.activation": 1, scale: "scale"}},
+        "store_scaled_relu": {"steps": ["max", "mul", "quantize"], **base, **tile,
+                              "operands": {"x": TILE, "zero": [], "scale": [], "y": TILE}, "constants": {"zero": 0},
+                              "formats": [{**tile["formats"][0], "zero": "int32"}],
+                              "csrs": {**flat["csrs"], "store_settings.activation": 1, scale: "scale"},
+                              "note": "The RTL applies relu before the scale and Spike after it, so they differ for a "
+                                      "negative scale."},
         "store_max_pool": {
             "kind": "pooling_nhwc_max", **base, "storage": {"x": ["scratchpad"], "y": ["host"]},
             "operands": {"x": ["row * stride + window_row - upper_padding",

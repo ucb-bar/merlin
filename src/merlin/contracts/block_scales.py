@@ -23,7 +23,7 @@ inference config: the smallest power of two that keeps the block inside the form
 
 from math import frexp, isinf, ldexp
 
-from .format_choice import multiplied_formats
+from .format_choice import chosen_formats, multiplied_formats
 from .isa.operations import format_rows, operations
 from .numerics.data_format import DataFormat, FloatType
 
@@ -104,10 +104,8 @@ def _block_scaled(design, name):
 
 def scale_report(design):
     """For each block-scaled format that the application uses: both rules, who can convert it, and the headroom."""
-    choice = design.application.get("formats", {})
-    used = dict.fromkeys(filter(None, (choice.get("default"), *choice.get("alternatives", {}))))
     rules = {name: {operand: scale_rule(design, name, operand) for operand in OPERANDS}
-             for name in used if _block_scaled(design, name)}
+             for name in chosen_formats(design) if _block_scaled(design, name)}
     return {name: {**row, "device_conversions": device_conversions(design, name, row["activations"]),
                    "headroom": {key: f"{fit} of {count}" for key, (fit, count) in headroom(design, name).items()}}
             for name, row in rules.items()}
@@ -131,7 +129,7 @@ def validate_scales(design):
         both = rule.values() if isinstance(rule, dict) and rule and set(rule) <= set(OPERANDS) else [rule]
         for part in both:
             _validate_rule(design, name, part)
-    for name in {choice.get("default"), *choice.get("alternatives", {})} & set(offered):
+    for name in set(chosen_formats(design)) & set(offered):
         if _block_scaled(design, name):
             for key, (fit, _) in headroom(design, name).items():
                 if not fit:

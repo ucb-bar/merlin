@@ -3,7 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 import importlib.util
-from itertools import product
+from itertools import permutations, product
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -12,8 +12,8 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import Command, CsrFile, encode_command
-from merlin.contracts.isa.operations import (TooLarge, Use, commands, dependencies, largest, lower, operations,
-                                             refusal, select, steps, unbound, unplaced_instructions)
+from merlin.contracts.isa.operations import (TooLarge, Use, commands, dependencies, largest, lower, operation_of,
+                                             operations, refusal, select, steps, unbound, unplaced_instructions)
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 MX = load_design(DESIGNS / "mx_gemmini/spec")
@@ -87,6 +87,9 @@ def test_a_field_that_counts_in_steps_refuses_a_size_between_them():
     # Four tiles share a group of accumulator rows, and a narrow result leaves most of each group empty.
     ("mxfp8", {"m": 256, "n": 64}, None), ("mxfp8", {"m": 288, "n": 32}, "288 of LOOP_ACCUMULATOR_ROWS, which is 256"),
     ("mxfp4", {"m": 512, "n": 32}, None), ("mxfp4", {"m": 544, "n": 32}, "272 of LOOP_ACCUMULATOR_ROWS, which is 256"),
+    # One set of weight codebooks serves the whole loop, or each block of 32 along k has its own.
+    ("mxfp6_lut", {"n": 256, "k": 128}, None),
+    ("mxfp6_lut", {"n": 256, "k": 128, "LOOP_WS.lut_per_k_block": 1}, "64 of CODEBOOKS_PER_HALF, which is 32"),
 ))
 def test_a_use_that_takes_more_than_config_py_gives_is_refused(name, change, message):
     reason = refusal(MX, loop(name, **change))
@@ -100,6 +103,32 @@ def test_the_largest_size_is_the_last_one_that_is_accepted(name, index):
     legal = [size for size in range(1, 700) if not refusal(MX, replace(use, arguments={**use.arguments, index: size}))]
     for most in (32, 48, 100, 699):
         assert largest(MX, use, index, most) == max((size for size in legal if size <= most), default=None)
+
+
+def test_a_store_counts_result_rows_and_pairs_of_columns():
+    """The commands of fp8.c in gemmini-rocc-tests and of the store unit of the hardware loop, for 32 x 32 results."""
+    tile = {"x": 0, "y": 4096, "row": 32}
+    to_host, = commands(MX, Use("store_result", {"x": "bf16", "y": "bf16"}, {**tile, "y.pitch": 64}))
+    assert (to_host.fields["source_rows"], to_host.fields["source_columns"]) == (32, 16)
+    # 32 results fill four scratchpad rows. The command gives the step from one pair of result rows to the next.
+    local = Use("move_result", {"x": "bf16", "y": "bf16"}, {**tile, "y.pitch": 4})
+    assert commands(MX, local)[0].fields["stride"] == (1 << 31) + 8
+    last = MX.configuration["constants"]["SCRATCHPAD_ROWS"] - 32 * 4
+    assert refusal(MX, replace(local, arguments={**local.arguments, "y": last})) is None
+    assert "SCRATCHPAD_ROWS" in str(refusal(MX, replace(local, arguments={**local.arguments, "y": last + 1})))
+
+
+def test_the_longest_vector_group_is_encoded_as_zero():
+    def reduction(elements):
+        return Use("vpu_rsum", {"x": "bf16", "y": "bf16"}, {"x": 0, "y": 2048, "group": 1, "element": elements})
+
+    assert commands(MX, reduction(8192))[0].fields["row_length"] == 0
+    assert largest(MX, reduction(8), "element", 1 << 16) == 8192
+
+
+def test_a_size_that_no_register_holds_is_refused():
+    pitch = Use("move_out", {"x": "bytes", "y": "bytes"}, {"row": 16, "column": 16, "y.pitch": 1 << 32})
+    assert isinstance(refusal(MX, pitch), TooLarge)
 
 
 def test_a_smaller_memory_in_config_py_gives_smaller_loops():
@@ -162,6 +191,26 @@ def test_an_operation_depends_on_the_last_writer_of_each_register():
     setters = [command for command in program if CsrFile(MX.isa).writes(command)]
     sequence = [*setters, loop("mxfp8"), setters[0], loop("mxfp8")]
     assert dependencies(MX.isa, sequence) == [[], [], [], [], [0, 1, 2, 3], [], [1, 2, 3, 5]]
+
+
+def test_an_operation_can_also_set_a_register():
+    codebooks = Use("load_codebooks", {"x": "e3m2", "y": "e3m2"}, {"x": 4096, "row": 2, "MX_LOAD_LUT.bank": 0})
+    scales = Use("load_weight_scales", {"x": "e8m0", "y": "e8m0"},
+                 {"x": 8192, "x.pitch": 32, "y": 0, "row": 1, "column": 32})
+    other = replace(codebooks, arguments={**codebooks.arguments, "MX_LOAD_LUT.bank": 1})
+    assert dependencies(MX.isa, [codebooks, other, scales]) == [[], [], [0]]
+    assert operation_of(MX.isa, ["CONFIG", "MX_LOAD_LUT"]) == "load_codebooks"
+
+
+@pytest.mark.parametrize("live", ({}, {0: 1, 2: 1}))
+def test_a_command_that_clears_every_copy_comes_before_one_that_sets_a_copy(live):
+    """MX_LUT_DISABLE clears all three codebook flags, and MX_LOAD_LUT sets one."""
+    wanted = {"codebooks[0].enabled": 1, "codebooks[1].enabled": 0, "codebooks[2].enabled": 0}
+    for order in permutations(wanted):
+        program, after = CsrFile(MX.isa).configure({f"codebooks[{bank}].enabled": bit for bank, bit in live.items()},
+                                                   {register: wanted[register] for register in order})
+        assert [command.instruction for command in program] == ["MX_LUT_DISABLE", "MX_LOAD_LUT"]
+        assert after == wanted
 
 
 def test_a_use_is_refused_when_the_hardware_or_the_state_lacks_it():

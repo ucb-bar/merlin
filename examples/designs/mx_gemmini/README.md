@@ -2,7 +2,7 @@
 
 The [MX-Gemmini ISA](spec/isa.py) lists each command by family, and [isa_encoding.py](spec/isa_encoding.py) declares the mixed-precision layouts. Merlin loads the [design package](../../../docs/design-format.md) in `spec/` directly. The hardware is a 16-lane mesh that multiplies FP8, FP6 and FP4 operands. A program chooses among them: `FORMATS` at the top of [app.py](spec/app.py) sets the default format, `mxfp8`, and the layers that use another one. `MODEL` selects the `tiny` decoder layer. Changing either leaves the hardware description and its tile mappings unchanged.
 
-[isa_operations.py](spec/isa_operations.py) lists the state that commands leave behind (the CSRs), and each operation of the mesh, the vector unit, the requantizer and the memory paths, with the data formats of its operands and the CSR values that select them. A switch from FP8 to FP4 is therefore a `CONFIG` that writes `execute.a_format` and `execute.b_format`, and it has to come before the first product that reads them.
+[isa_operations.py](spec/isa_operations.py) lists the state that commands leave behind (the CSRs), and each operation of the mesh, the vector unit, the requantizer and the memory paths, with the data formats of its operands and the CSR values that select them. A switch from FP8 to FP4 is therefore a `CONFIG` that writes `formats.a_format` and `formats.b_format`, and it has to come before the first product that reads them.
 
 ### Select the Rocket scalar VPU profile
 
