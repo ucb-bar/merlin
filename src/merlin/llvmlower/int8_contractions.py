@@ -142,6 +142,7 @@ def routable_contractions(
     This does not widen the rewrite ABI: ``rewrite_contractions`` always selects
     the signed-int8/int32 candidate set.
     """
+    from ..kernels.products import matrix_product_refusal
     from ..kernels.shapes import observe_contractions
 
     want = tuple(dtypes) if dtypes else INT8_DTYPES
@@ -164,7 +165,7 @@ def routable_contractions(
             continue
         if len(shape.parallel) != want_parallel or len(shape.reduction) != 1:
             continue
-        if not zero_initialised(op):
+        if not zero_initialised(op) or matrix_product_refusal(op, shared_rhs=True) is not None:
             continue
         out.append((op, shape))
     return out

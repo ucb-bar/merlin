@@ -219,7 +219,9 @@ def _generic_contraction(op) -> "ContractionShape | None":
     parallel dims followed by exactly one reduction dim, the output rank equals the number of
     parallel dims — i.e. the output covers every parallel dim, which is what makes the trailing pair
     the register-blockable (M, N) — and the two INPUT MAPS both contract over the reduction dim, with
-    the A operand carrying it LAST.
+    the A operand carrying it LAST. The body must be exactly ``acc + ext(a) * ext(b)``
+    (:func:`.products.sum_of_products`); whether the operands are signed, and whether the maps state a
+    transpose, is for a caller that replaces the operation to ask.
 
     That last clause is not decoration; it is the assumption the reduction extent is read under. The
     test used to be ranks only, and a rank is not enough: an ``aten.bucketize`` boundary search has
@@ -277,6 +279,14 @@ def _generic_contraction(op) -> "ContractionShape | None":
     if not maps[0] or _dim_position(maps[0][-1]) != red:
         return None
     if all(_dim_position(r) != red for r in maps[1]):
+        return None
+    # ... and the body has to be the accumulation the name asserts. A zero point, a doubled product or a
+    # product that wraps has the same signature and the same maps, and computes something else.
+    from .products import NotAProduct, sum_of_products
+
+    try:
+        sum_of_products(op)
+    except NotAProduct:
         return None
     return ContractionShape(
         op=op_class,

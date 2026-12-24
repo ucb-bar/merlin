@@ -176,6 +176,7 @@ def catalog_source_contractions(
 
 
 def _contractions_for_dtypes(module, device_name, triples, *, require_zero_init: bool):
+    from merlin.kernels.products import matrix_product_refusal
     from merlin.kernels.shapes import observe_contractions
 
     ranks = device_contraction_ranks(device_name)
@@ -183,6 +184,10 @@ def _contractions_for_dtypes(module, device_name, triples, *, require_zero_init:
     picked: list[tuple[Any, Any]] = []
     for op, shape in observe_contractions(module):
         if why_not(shape, triples=triples, ranks=ranks) is not None:
+            continue
+        # The shape names extents and storage types. A callee reads signed operands as lhs[.., M, K] @
+        # rhs[.., K, N], so an operation that reads them otherwise is a different one.
+        if matrix_product_refusal(op, shared_rhs=True) is not None:
             continue
         if require_zero_init:
             from merlin.kernels.shapes import zero_initialised
