@@ -1654,3 +1654,9 @@ def test_raw_sibling_of_runtime_readout_requires_identity_config():
     # Without a runtime sibling the historical i32_exit check is unchanged.
     changed[0]["decoded"]["acc_scale_bits"] = _bits(0.25)
     CA.check_modes(changed, {"i32_exit": True}, {"i32_exit": dict(outputs=[_operand(4)])}, target="synthetic")
+
+
+def test_a_tier_without_the_grader_evidence_says_that_the_package_cannot_supply_it():
+    result = CA.check_composition({"instructions": []}, {"composition": {}}, target="any")
+    assert (result["status"], result["evidence_status"]) == ("fail", "UNKNOWN")
+    assert "a package cannot supply it" in result["violations"][0]
