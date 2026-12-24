@@ -322,6 +322,12 @@ _SHAPE_VALUES: dict[str, tuple[int, ...]] = {
     "rank4": (1, 2, 3, 5),
 }
 
+# Why an expected result cannot show an operand, or that its elements are in the right places.
+_NEVER_READ = "no value of it changes the result"
+_ACTS_AS_ZERO = "zeros in its place give the same result"
+_EQUAL_ALWAYS = "the operation gives equal elements"
+_EQUAL_BY_CHANCE = "these operand values give equal elements"
+
 # A 32-bit integer takes at most twelve bytes of JSON, so a stored case stays below one megabyte.
 MAX_STORED_ELEMENTS = 1_000_000 // 12
 
@@ -350,6 +356,12 @@ _RANGE_MINIMUM = "range_minimum"
 # The control of a call that leaves its result type out, and the partition name of the absent type.
 _RESULT_TYPE = "control:dtype"
 _LEFT_OUT = "none"
+
+# Factors that make another program out of a case: a result type of its own, a narrower first operand, and groups. Such
+# a case shows only that, and never replaces a case without them.
+_FIRST_OPERAND = "first_operand"
+_GROUPS = "control:groups"
+_PROGRAM_VARIANTS = (_RESULT_TYPE, _FIRST_OPERAND, _GROUPS)
 
 # Software-spec element formats and their torch dtypes: those a recipe can quantize to, other spellings, and the
 # floating formats a recipe refuses. A format without a torch dtype has no eager reference.
@@ -693,6 +705,39 @@ def _same_results(left: Sequence[Any], right: Sequence[Any]) -> bool:
     return len(left) == len(right) and all(
         one.dtype == other.dtype and torch.equal(one, other) for one, other in zip(left, right, strict=True)
     )
+
+
+def what_a_result_hides(overload: str, args, kwargs) -> dict[str, str]:
+    """What an expected result cannot show about a call, and why. A wrong lowering of that part would pass.
+
+    ``result`` stands for a result whose elements are all equal. Any other key is an operand that zeros could replace.
+    """
+    current = _results(overload, args, kwargs)
+
+    def changes(operand, pattern: str) -> bool:
+        other = _pattern_values(operand, pattern, 2)
+        changed = _map_arguments(overload, args, kwargs, lambda tensor, _name: other if tensor is operand else tensor)
+        return not _same_results(_results(overload, *changed), current)
+
+    names: list[str] = []
+    _map_arguments(overload, args, kwargs, lambda tensor, name: names.append(name) if _payload(name) else tensor)
+    hidden = {}
+    for name, operand in zip(names, _payload_tensors(overload, args, kwargs), strict=True):
+        if operand.numel() and not changes(operand, "zero"):
+            others = any(changes(operand, pattern) for pattern in ("varied", "finite_extrema", "ties"))
+            hidden[name] = _ACTS_AS_ZERO if others else _NEVER_READ
+    elements = [tensor.unique().numel() for tensor in current if tensor.numel() > 1]
+    if elements and max(elements) == 1:
+        read = any(tensor.numel() for tensor in _payload_tensors(overload, args, kwargs))
+        read = read and _NEVER_READ not in hidden.values()
+        hidden["result"] = _EQUAL_BY_CHANCE if read else _EQUAL_ALWAYS
+    return hidden
+
+
+def require_shown(hidden: Mapping[str, str]) -> None:
+    """Refuse a call whose values hide something that other values would show."""
+    if by_chance := {name: why for name, why in hidden.items() if why in (_ACTS_AS_ZERO, _EQUAL_BY_CHANCE)}:
+        raise ValueError(f"other values would show more: {by_chance}")
 
 
 def leave_result_type_out(overload: str, args, kwargs, profile: BoundedCoverageProfile):
@@ -1340,6 +1385,8 @@ def _apply_assignment(
         args, kwargs = _transform_layout(overload, args, kwargs, layout)
     if not grows:
         args, kwargs = _set_controls(overload, args, kwargs, assignment, baseline, domains)
+    if _FIRST_OPERAND in assignment:
+        args, kwargs = _narrow_first_operand(overload, args, kwargs, assignment[_FIRST_OPERAND])
     # A workload call keeps its own integers. The general profile has no lowering to test.
     return _tell_integers_apart(overload, args, kwargs) if profile.target and not captured else (args, kwargs)
 
@@ -1349,7 +1396,35 @@ def _set_controls(overload: str, args, kwargs, assignment, baseline, domains):
         if assignment[factor] == baseline.get(factor):
             continue
         name = factor.split(":", 1)[1]
-        args, kwargs = _replace_argument(overload, args, kwargs, name, domains[factor][assignment[factor]])
+        value = domains[factor][assignment[factor]]
+        if factor == _GROUPS:
+            args, kwargs = _divide_weight(overload, args, kwargs, value)
+        args, kwargs = _replace_argument(overload, args, kwargs, name, value)
+    return args, kwargs
+
+
+def _divide_weight(overload: str, args, kwargs, groups: int):
+    """The call with the input channels of its weight divided over ``groups``."""
+    weight = _argument_values(overload, args, kwargs)["weight"]
+    if weight.shape[1] % groups or weight.shape[0] % groups:
+        raise ValueError(f"{groups} groups do not divide the {tuple(weight.shape[:2])} channels of the weight")
+    return _replace_argument(overload, args, kwargs, "weight", weight[:, : weight.shape[1] // groups].contiguous())
+
+
+def _narrow_first_operand(overload: str, args, kwargs, dtype_name: str):
+    """The call with varied values of a narrower type in its first operand. Refused unless PyTorch widens them."""
+    import torch
+
+    dtype = getattr(torch, dtype_name)
+    first, *others = _payload_tensors(overload, args, kwargs) or [None]
+    if not others:
+        raise ValueError("no second operand has another type")
+    wide = first.dtype
+    narrow = _pattern_values(first.to(dtype), "varied")
+    # A tensor list is one argument, so the operand is found by identity.
+    args, kwargs = _map_arguments(overload, args, kwargs, lambda tensor, _name: narrow if tensor is first else tensor)
+    if any(result.dtype != wide for result in _results(overload, args, kwargs)):
+        raise ValueError(f"the result does not have the wider type {_json_name(wide)}")
     return args, kwargs
 
 
@@ -1603,14 +1678,15 @@ def _obligations(
 ) -> set[str]:
     """What a case covers. A control in ``scalars`` counts only when several results check it.
 
-    A case without a result type covers only that, because its program differs from those with a declared type.
+    A case with a program variant covers only that, because its program differs from all others.
 
     A scalar that is zero, or that an integer dtype can truncate to zero, may remove an operand or another scalar from
     the result. Such a case covers that scalar itself, but no other scalar and no pair of the other factors.
     """
-    if _RESULT_TYPE in assignment:
-        left_out = f"{_RESULT_TYPE}={assignment[_RESULT_TYPE]}"
-        return {f"single::{overload}::{left_out}", f"pair::{overload}::{left_out}::dtype={assignment['dtype']}"}
+    if variants := [f"{factor}={assignment[factor]}" for factor in _PROGRAM_VARIANTS if factor in assignment]:
+        dtype = assignment["dtype"]
+        pairs = {f"pair::{overload}::{name}::dtype={dtype}" for name in variants}
+        return {f"single::{overload}::{name}" for name in variants} | pairs
     checked = scalars or frozenset()
     least = 1.0 if assignment.get("dtype", "").startswith("int") else math.ulp(0.0)
     vanishing = {scalar for scalar in checked if abs(_scalar(assignment.get(scalar))) < least}
@@ -1724,8 +1800,16 @@ def _attempt(
             raise ValueError("NaN output does not provide a replay-stable value-based mutation witness for atan2.out")
         args, kwargs = _apply_assignment(overload, canonical_case, assignment, baseline, domains, profile)
         _validate_assignment_witness(overload, args, kwargs, assignment, baseline, domains["shape"])
-        if _RESULT_TYPE in assignment:
+        if assignment.get(_RESULT_TYPE) == _LEFT_OUT:
             leave_result_type_out(overload, args, kwargs, profile)
+        elif _RESULT_TYPE in assignment and not _payload_tensors(overload, args, kwargs):
+            raise ValueError("no operand has another type than the result")
+        hidden = what_a_result_hides(overload, args, kwargs) if profile.target else {}
+        if _RESULT_TYPE in assignment and _NEVER_READ in hidden.values():
+            raise ValueError("the result does not read its operand, so its type converts nothing")
+        # Only the range minimum passes the multiply-accumulate width, so that case keeps its values and says so.
+        if assignment["values"] != _RANGE_MINIMUM:
+            require_shown(hidden)
         first = case_document_from_arguments(
             overload,
             args,
@@ -1763,6 +1847,7 @@ def _attempt(
     identifier = _case_id(overload, full_assignment)
     return {
         **first,
+        **({"not_shown": hidden} if hidden else {}),
         "case_id": identifier,
         "partition_assignment": full_assignment,
         "covered_obligations": case_obligations(overload, full_assignment, first["expected"], profile),
@@ -1975,6 +2060,29 @@ def _one_overload_pool(
         for dtype in reversed(profile.dtypes):
             for shape, choice in itertools.product((*past, start["shape"]), choices):
                 if attempt({**choice, "dtype": dtype, "shape": shape, _RESULT_TYPE: _LEFT_OUT}, "default_result"):
+                    break
+
+    # Pairs of types and groups make other programs. One case shows each, at the largest shape that eager accepts.
+    if profile.target:
+        import torch
+
+        contractions = [name for name, _extents in profile.contraction_shapes if name in feasible_domains["shape"]]
+        largest = [name for name, _extents in profile.target_shapes if name in feasible_domains["shape"]]
+        variants = []
+        for wide, narrow in itertools.permutations(profile.dtypes, 2):
+            types = getattr(torch, wide), getattr(torch, narrow)
+            if torch.promote_types(*types) != types[0]:
+                continue
+            if _takes_result_type(overload):
+                proposed_domains[_RESULT_TYPE] |= {narrow: types[1]}
+                variants.append({"dtype": wide, _RESULT_TYPE: narrow})
+            variants.append({"dtype": wide, _FIRST_OPERAND: narrow})
+        if any(argument.name == "groups" for argument in resolve_overload(overload)._schema.arguments):
+            proposed_domains[_GROUPS] = {"2": 2}
+            variants.append({"dtype": profile.dtypes[-1], _GROUPS: "2"})
+        for variant in variants:
+            for shape in (*largest, *contractions, start["shape"]):
+                if attempt({**start, **variant, "shape": shape}, "program_variant"):
                     break
 
     raw_candidate_count = len(accepted)

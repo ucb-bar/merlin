@@ -67,6 +67,14 @@ def test_drawn_axes_are_sometimes_a_part_and_sometimes_all() -> None:
     assert parts("aten.permute.default") == {False}
 
 
+@pytest.mark.parametrize("overload", ["aten.mm.default", "aten.sub.Tensor", "aten.relu.default"])
+def test_a_draw_reads_every_operand_or_says_which_one_it_ignores(overload: str) -> None:
+    for seed in range(6):
+        for case in _draw(overload, seed):
+            alpha = decode_arguments(case["arguments"])[1].get("alpha", 1)
+            assert set(case.get("not_shown", {})) == (set() if alpha else {"other"})
+
+
 def test_the_first_case_starts_from_a_workload_call() -> None:
     call = json.dumps({"self": {"shape": [1, 7, 3], "dtype": "float32"}})
     cases = _draw("aten.neg.default", 5, (("aten.neg.default", "model_1", call),))

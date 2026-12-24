@@ -39,6 +39,8 @@ from merlin.targetgen.core_aten_bounded import (
     _transform_shape,
     bounded_suite_digest,
     leave_result_type_out,
+    require_shown,
+    what_a_result_hides,
 )
 from merlin.targetgen.core_aten_cases import case_document_from_arguments, decode_arguments, resolve_overload
 
@@ -181,6 +183,8 @@ def _drawn_case(
     if default_type:
         args, kwargs = leave_result_type_out(overload, args, kwargs, profile)
     _require_legal(overload, args, kwargs)
+    hidden = what_a_result_hides(overload, args, kwargs)
+    require_shown(hidden)
     given = _argument_values(overload, args, kwargs)
     documents = [
         case_document_from_arguments(
@@ -197,7 +201,8 @@ def _drawn_case(
     if default_type:
         controls[_RESULT_TYPE] = _LEFT_OUT
     assignment = {"dtype": dtype, "layout": "contiguous", "shape": f"draw_{index}", "values": "drawn", **controls}
-    return {**documents[0], "case_id": _case_id(overload, assignment), "partition_assignment": assignment}
+    identity = {"case_id": _case_id(overload, assignment), "partition_assignment": assignment}
+    return {**documents[0], **({"not_shown": hidden} if hidden else {}), **identity}
 
 
 def _drawn_arguments(

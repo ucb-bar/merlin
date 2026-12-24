@@ -15,6 +15,8 @@ from merlin.targetgen.core_aten_bounded import (
     bounded_summary,
     contraction_regimes,
     leave_result_type_out,
+    require_shown,
+    what_a_result_hides,
 )
 from merlin.targetgen.core_aten_cases import (
     case_document,
@@ -463,6 +465,85 @@ def test_one_narrow_sum_leaves_its_result_type_out(overload: str) -> None:
     assert all("control:dtype=none" in obligation for obligation in case["covered_obligations"])
     # Two int32 operands can already overflow an int32 accumulator, so that form is refused with the reason.
     assert "the accumulator holds less than 2^31" in _default_result_refusals(pool)["int32"]
+
+
+def _operand_and_result_types(pool: dict) -> list[tuple]:
+    """The element types of the operands and of the result, of each selected case where they are not all equal."""
+    found = []
+    for case in _selected(pool):
+        args, _kwargs = decode_arguments(case["arguments"])
+        tensors = [item for value in args for item in (value if isinstance(value, list) else [value])]
+        types = [str(item.dtype).removeprefix("torch.") for item in tensors if hasattr(item, "dtype")]
+        if {*types, case["expected"]["dtype"]} not in ({"int8"}, {"int32"}):
+            found.append((*types, case["expected"]["dtype"]))
+    return sorted(found)
+
+
+@requires_torch
+def test_a_conversion_to_a_narrower_type_shows_that_it_wraps() -> None:
+    pool = _target_pool("aten._to_copy.default")
+    assert _operand_and_result_types(pool) == [("int32", "int8")]
+    (case,) = [case for case in _selected(pool) if case["partition_assignment"].get("control:dtype") == "int8"]
+    (values,), result = _payload_leaves(case), case["expected"]["values"]
+    wrapped = [(value + 128) % 256 - 128 for value in values]
+    assert [value for row in result for value in row] == wrapped
+    assert wrapped != [max(-128, min(127, value)) for value in values]
+    # It replaces no case that keeps its type.
+    assert all("control:dtype=int8" in obligation for obligation in case["covered_obligations"])
+
+
+@requires_torch
+def test_operands_of_two_types_give_the_wider_one() -> None:
+    assert _operand_and_result_types(_target_pool("aten.add.Tensor")) == [("int8", "int32", "int32")]
+    assert _operand_and_result_types(_target_pool("aten.cat.default")) == [("int8", "int32", "int32")]
+    # PyTorch refuses a product of two types, and a fill does not read its operand.
+    assert _operand_and_result_types(_target_pool("aten.mm.default")) == []
+    assert _operand_and_result_types(_target_pool("aten.full_like.default")) == []
+
+
+@requires_torch
+def test_one_convolution_has_groups() -> None:
+    pool = _target_pool("aten.convolution.default")
+    grouped = [case for case in _selected(pool) if decode_arguments(case["arguments"])[0][8] != 1]
+    (case,) = grouped
+    (image, weight, *_rest), _kwargs = decode_arguments(case["arguments"])
+    assert decode_arguments(case["arguments"])[0][8] * weight.shape[1] == image.shape[1]
+    ungrouped = [case for case in _selected(pool) if case not in grouped]
+    shapes = {(case["partition_assignment"]["shape"], case["partition_assignment"]["dtype"]) for case in ungrouped}
+    assert (case["partition_assignment"]["shape"], case["partition_assignment"]["dtype"]) in shapes
+
+
+@requires_torch
+def test_a_case_says_what_its_expected_result_cannot_show() -> None:
+    def hidden(overload: str) -> dict[str, dict]:
+        cases = _selected(_target_pool(overload))
+        controls = ("control:alpha", "control:other")
+        return {
+            next((case["partition_assignment"][name] for name in controls if name in case["partition_assignment"]), "")
+            + case["partition_assignment"]["dtype"]: case.get("not_shown", {})
+            for case in cases
+        }
+
+    assert not any(hidden("aten.mm.default").values()) and not any(hidden("aten.cat.default").values())
+    assert all(set(case) == {"self"} for case in hidden("aten.copy.default").values())
+    assert all(set(case) == {"self", "result"} for case in hidden("aten.fill.Scalar").values())
+    subtractions = hidden("aten.sub.Tensor")
+    assert {alpha for alpha, case in subtractions.items() if case} <= {"0int8", "0int32"}
+
+
+@requires_torch
+def test_values_that_hide_an_operand_by_chance_are_refused() -> None:
+    import torch
+
+    def hides(operand: list, weight: list) -> dict[str, str]:
+        tensors = [torch.tensor(values, dtype=torch.int8) for values in (operand, weight)]
+        return what_a_result_hides("aten.mm.default", tuple(tensors), {})
+
+    require_shown(hides([[1, 2]], [[3, 4], [5, 6]]))
+    # Two products of 64 and 2 wrap to zero in eight bits, whatever the other operand looks like next to zeros.
+    for operand, weight in (([[64, 64]], [[2, 4], [2, 4]]), ([[1, 1]], [[1, 2], [2, 1]])):
+        with pytest.raises(ValueError, match="other values would show more"):
+            require_shown(hides(operand, weight))
 
 
 @requires_torch

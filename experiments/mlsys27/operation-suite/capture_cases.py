@@ -7,7 +7,8 @@
         --m2m MODEL2MLIR --m2m-python PYTHON --out spec-cases.jsonl
 
 The generator chooses every case and value; this step only records them.  It skips cases without any result element,
-programs the software spec excludes from the accelerator, and cases that repeat another one exactly after capture.
+calls the frontend cannot express, programs the software spec excludes from the accelerator, and cases that repeat
+another one exactly after capture.  It prints each skipped case, except repeated ones, with the reason.
 A fresh draw (``--draw-seed`` of the generator writes ``fresh_draw_suite.json``) is captured the same way, and every
 case records its seed.
 Run with merlin's ``src`` on PYTHONPATH.
@@ -20,6 +21,9 @@ import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+# Factors with one value in a target suite.
+UNNAMED = {"layout", "values"}
 
 
 def has_result_element(expected):
@@ -43,8 +47,12 @@ def result_types(expected):
     return expected
 
 
+class NotExpressible(Exception):
+    """The frontend has no program for this call."""
+
+
 def capture(case, m2m, python):
-    from merlin.targetgen.capsule_source import PytorchRefSource
+    from merlin.targetgen.capsule_source import M2MUnavailable, PytorchRefSource
     from merlin.targetgen.core_aten_bounded_runner import bounded_loader_source
 
     with tempfile.TemporaryDirectory(prefix="spec-case-") as temporary:
@@ -52,10 +60,23 @@ def capture(case, m2m, python):
         loader.write_text(bounded_loader_source(case))
         source = PytorchRefSource(m2m_dir=m2m, python=python, timeout=300)
         source._cache_slot = lambda *_, **__: None
-        artifact = source.capture_loader(loader, "fp32", workdir=Path(temporary) / "work")
+        try:
+            artifact = source.capture_loader(loader, "fp32", workdir=Path(temporary) / "work")
+        except M2MUnavailable as failure:
+            _, named, operations = str(failure).partition("Opaque ops: aten_")
+            if not named:
+                raise
+            raise NotExpressible(f"the frontend leaves aten_{operations} in the program") from failure
     program = re.sub(r', prov\.weights_file = "[^"]*"', "", artifact.linalg_mlir)
     expected = result_types(case["expected"])
     return dict(program=program, inputs=artifact.inputs, golden=artifact.golden, expected=expected)
+
+
+def captured_or_reason(case, m2m, python):
+    try:
+        return capture(case, m2m, python)
+    except NotExpressible as reason:
+        return str(reason)
 
 
 def canonical(program):
@@ -78,7 +99,8 @@ def excluded_reasons(program, excluded):
 
 def case_name(case):
     assignment = case["partition_assignment"]
-    controls = ",".join(f"{k.removeprefix('control:')}={v}" for k, v in assignment.items() if k.startswith("control:"))
+    rest = {k.removeprefix("control:"): v for k, v in assignment.items() if k not in {"dtype", "shape", *UNNAMED}}
+    controls = ",".join(f"{name}={value}" for name, value in rest.items())
     parts = [case["overload"].removeprefix("aten."), assignment["dtype"], assignment["shape"], controls]
     return "/".join(filter(None, parts))
 
@@ -101,24 +123,32 @@ def main():
     print("no case in the declared dtypes:", ", ".join(sorted(without)) or "none")
     checked = [case for case in cases if has_result_element(case["expected"])]
     with ThreadPoolExecutor(args.workers) as pool:
-        captured = list(pool.map(lambda case: capture(case, args.m2m, args.m2m_python), checked))
+        captured = list(pool.map(lambda case: captured_or_reason(case, args.m2m, args.m2m_python), checked))
     semantics = load_software_spec(args.software_spec)["numerical_semantics"]
     excluded = semantics.get("native_unit_contract", {}).get("excluded_constructions", [])
     seed = {"draw_seed": suite["draw_seed"]} if "draw_seed" in suite else {}
-    rows, refused = {}, 0
+    rows, refused, inexpressible = {}, 0, []
     for case, result in zip(checked, captured, strict=True):
+        if isinstance(result, str):
+            print("not captured:", case_name(case), result)
+            inexpressible.append(case["overload"])
+            continue
         if reasons := excluded_reasons(result["program"], excluded):
             print("excluded by the software spec:", case_name(case), *reasons)
             refused += 1
             continue
         key = case["overload"], canonical(result["program"]), json.dumps(result["inputs"])
         named = dict(name=case_name(case), overload=case["overload"], case_id=case["case_id"], **seed)
+        named |= {"not_shown": case["not_shown"]} if "not_shown" in case else {}
         rows.setdefault(key, named | result)
+    if lost := set(inexpressible) - {row["overload"] for row in rows.values()}:
+        raise SystemExit(f"no case left for {sorted(lost)}")
     ordered = sorted(rows.values(), key=lambda row: (row["name"], row["case_id"]))
     args.out.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in ordered))
-    repeated = len(checked) - refused - len(ordered)
+    repeated = len(checked) - refused - len(inexpressible) - len(ordered)
     print(
-        f"{len(cases)} generated, {len(cases) - len(checked)} without a result, {refused} excluded, {repeated} repeated"
+        f"{len(cases)} generated, {len(cases) - len(checked)} without a result, {len(inexpressible)} not captured, "
+        f"{refused} excluded, {repeated} repeated"
     )
     print(f"{len(ordered)} cases", hashlib.sha256(args.out.read_bytes()).hexdigest())
 
