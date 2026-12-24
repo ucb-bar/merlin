@@ -21,10 +21,11 @@ from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
 from xdsl.ir import Dialect, ErasedSSAValue
-from xdsl.parser import Parser
 from xdsl.printer import Printer
 from xdsl.traits import SymbolTable
 from xdsl.utils.symbol_table import SymbolTableCollection
+
+from merlin.common.dense_float_parser import DenseFloatParser
 
 
 def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
@@ -35,7 +36,7 @@ def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
 
 
 def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
-    return Parser(context(dialects=dialects), text).parse_module()
+    return DenseFloatParser(context(dialects=dialects), text).parse_module()
 
 
 def generic_form(text: str, *, timeout: float = 120) -> str:
@@ -55,8 +56,6 @@ def parse_stage(text: str, *, timeout: float = 120) -> ModuleOp:
     """Read an OOT stage, including LLVM, without importing candidate Python code."""
     from xdsl.dialects.llvm import LLVM
     from xdsl.utils.exceptions import ParseError
-
-    from merlin.compiler.ir.xdsl_io import DenseFloatParser
 
     def read(source):
         return DenseFloatParser(context(dialects=(LLVM,)), source).parse_module()

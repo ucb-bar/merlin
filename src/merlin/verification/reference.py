@@ -1304,12 +1304,13 @@ def parse(text: str, *, dialects=()):
     from xdsl.dialects.math import Math
     from xdsl.dialects.scf import Scf
     from xdsl.dialects.tensor import Tensor
-    from xdsl.parser import Parser
+
+    from merlin.common.dense_float_parser import DenseFloatParser
 
     context = Context(allow_unregistered=True)
     for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, *dialects):
         context.load_dialect(dialect)
-    return Parser(context, text).parse_module()
+    return DenseFloatParser(context, text).parse_module()
 
 
 __all__ = ["QUANTIZE", "ReferenceError", "evaluate", "evaluate_op", "parse", "quantize_per_tensor", "storage_dtype"]

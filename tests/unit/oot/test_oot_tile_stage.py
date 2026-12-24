@@ -72,11 +72,14 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
     repo = tmp_path / "oot"
     create(repo, target=target, flavor="xdsl", levels=None, design=spec, input="merlin.placed")
     source = tmp_path / "placed.mlir"
-    source.write_text(text)
+    module.attributes["test.mask"] = ir.parse(
+        "builtin.module attributes {mask = dense<[0xFF80, 1.0]> : tensor<2xbf16>} {}").attributes["mask"]
+    source.write_text(ir.print_generic(module))
     out = tmp_path / "compiled"
     receipt = compile(repo, source, out, through="tile")
     lowered = (out / receipt["stages"][0]["ir"]).read_text()
     assert f'"{target}_tile.{mapping}"' in lowered and "merlin_iface" not in lowered
+    assert "dense<[0xff80, 1.000000e+00]>" in lowered
 
 
 def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeypatch):
