@@ -1231,6 +1231,11 @@ def synthesize(
             continue
         for index, form in enumerate(forms):
             op, epilogue, composed, kinds = form.op, list(form.epilogue), form.composed, form.kinds
+            if form.refused:
+                gaps.setdefault("declared_forms_not_gradeable", []).append(
+                    {"cell": cell.get("cell"), "form": form.form, "reason": form.refused}
+                )
+                continue
             if op is None:
                 unexpressable.append(f"{cell.get('cell')} (family {family!r}{form.row_note()})")
                 continue

@@ -27,6 +27,8 @@ class CellForm:
     #: A DECLARED capsule form (a key of :data:`merlin.targetgen.corpus_form_table.FORM_TABLE`): the spec
     #: row's ``forms`` entry this capsule exercises. Empty for a row-level (identity) capsule.
     form: str = ""
+    #: Why the declared ``form`` has no capsule at this cell's dtype. ``op`` is ``None`` then.
+    refused: str = ""
 
     def qualifier(self) -> str:
         if self.form:
@@ -87,25 +89,30 @@ def cell_forms(
     from .corpus_synth import _fused_carrier, ops_gradeable_at
 
     base = _row_forms(family, dtype, cap, pool, ops_gradeable_at(dtype, pool), _fused_carrier)
-    return [*base, *_declared_form_cells(family, declared_forms, base, cap, pool)]
+    return [*base, *_declared_form_cells(family, dtype, declared_forms, pool)]
 
 
-def _declared_form_cells(family, declared_forms, base, cap, pool) -> list[CellForm]:
+def _declared_form_cells(family, dtype, declared_forms, pool) -> list[CellForm]:
     """One CellForm per spec-declared capsule form that the table knows and the BUILDERS can write.
 
     A form the table does not know is dropped here and reported by the caller as unexpressable; the
-    dedupe key includes the form, so forms sharing one BUILDERS op are never collapsed."""
+    dedupe key includes the form, so forms sharing one BUILDERS op are never collapsed. Every form's
+    reference is the exact integer evaluator, so outside the integer regime a form is refused with a
+    reason: the float engines raise on most of these ops and read a movement form as a plain copy."""
     from .corpus_form_table import FORM_TABLE
+    from .corpus_synth import _is_integer_regime
+
+    integer = _is_integer_regime(dtype)
 
     out: list[CellForm] = []
     for form in dict.fromkeys(declared_forms):
         row = FORM_TABLE.get((family, form))
-        if row is None:
+        if row is None or row.op not in pool:
             out.append(CellForm(None, form=form))
-        elif row.op in pool:
-            out.append(CellForm(row.op, form=form))
+        elif not integer:
+            out.append(CellForm(None, form=form, refused=f"no reference grades this form at {dtype!r}"))
         else:
-            out.append(CellForm(None, form=form))
+            out.append(CellForm(row.op, form=form))
     return out
 
 
