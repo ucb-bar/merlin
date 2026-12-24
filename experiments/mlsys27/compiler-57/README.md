@@ -52,9 +52,7 @@ Run p12-m27f-claude-full-20261224T125003Z: Claude Opus 5.6, high effort, up to 6
   the final package. Its `REPORT.md` still says 56/57, because it was written before the last fix.
 - **Hardware simulation.** 302 of the 320 core capsules produce code, and the other 18 are intended refusals. In the
   run's own grade, 283 matched on Verilator and 19 did not finish: they waited too long for a simulator slot or reached
-  the time limit. Run again without a limit, 18 of the 19 match Spike (`l3/unlimited.csv`). The last,
-  `SY_conv_operand_capacity_boundary`, was still printing its output at the time of this commit. The half printed by then
-  was identical to Spike.
+  the time limit. Run again without a limit, all 19 match Spike (`l3/unlimited.csv`).
 - **Workflow score.** The run is marked "not conformant". The author parsed the interface text with regular expressions,
   which the workflow forbids, and left some of the offered tools unused. The access check is marked "not clean", but each
   hit is the author reading or writing its own workspace.

@@ -6,7 +6,7 @@ SY_app_contraction_i8_partial_fits_double_rank2_tall_skinny_l3,yes,28
 SY_composition_contraction_readout_q_pow2_tensor_os_constant,yes,27
 SY_contraction_i8_k_tail,yes,26
 SY_conv_k7x7_s2x2_d1x1_pad3x3,yes,34
-SY_conv_operand_capacity_boundary,unfinished,
+SY_conv_operand_capacity_boundary,yes,9502
 SY_int_mm_m12_k48_n48_4ff583b877,yes,69
 SY_int_mm_m12_k48_n64_ccca5f8aef,yes,89
 SY_int_mm_m12_k80_n48_c72abd7b05,yes,70
