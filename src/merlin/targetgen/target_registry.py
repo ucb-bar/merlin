@@ -25,6 +25,7 @@ from typing import Any
 
 import yaml
 
+from merlin.common import stat_memo
 from merlin.common.paths import artifacts_dir, build_dir, checkout_root, rtl_facts_path, targets_dir
 from merlin.common.yaml import safe_load_text
 
@@ -228,7 +229,17 @@ def _is_target_root(p: Path) -> bool:
 
 
 def _target_name(root: Path) -> str:
-    """The support provider's declared target name."""
+    """The support provider's declared target name, read again only when its declaration changed."""
+    declarations = (root / "provider.yaml", root / "contracts" / "target_contract.yaml")
+
+    def signature():
+        rows = [row for path in declarations for row in (stat_memo.file_signature(path) or ())]
+        return tuple(rows) if len(rows) == sum(os.path.lexists(path) for path in declarations) else None
+
+    return stat_memo.cached("target-name", str(root), signature, lambda: _declared_target_name(root))
+
+
+def _declared_target_name(root: Path) -> str:
     provider = read_provider(root)
     if provider is None or provider.role != ProviderRole.SUPPORT:
         raise ValueError(f"{root}: not a target support provider")

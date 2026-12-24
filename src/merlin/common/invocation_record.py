@@ -19,6 +19,8 @@ import uuid
 from contextvars import ContextVar
 from pathlib import Path
 
+from . import stat_memo
+
 SCHEMA = "merlin.invocation_record.v1"
 ARTIFACT_REUSE_SCHEMA = "merlin.artifact_reuse.v1"
 _TIMING_LISTENERS = ContextVar("merlin_invocation_timing_listeners", default=())
@@ -88,24 +90,32 @@ def verify_timing_document(document, *, root_label=None):
 
 
 def _pin(path: Path) -> dict:
+    """One file's content identity, read again only when the file's stat identity changed."""
     path = Path(path).resolve()
     try:
-        if not path.is_file():
-            raise OSError("not a regular file")
-        before = path.stat()
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-        after = path.stat()
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_mode")
-        if any(getattr(before, name) != getattr(after, name) for name in fields):
-            raise OSError("observation member changed during its read")
-        return {"path": str(path), "sha256": digest.hexdigest()}
+        digest = stat_memo.cached(
+            "invocation-pin", str(path), lambda: stat_memo.file_signature(path), lambda: _read_digest(path)
+        )
+        return {"path": str(path), "sha256": digest}
     except OSError as error:
         # An observation must not replace the process's own missing-tool/input
         # failure. A verifier cannot admit an unavailable pin.
         return {"path": str(path), "sha256": None, "unavailable": type(error).__name__}
+
+
+def _read_digest(path: Path) -> str:
+    if not path.is_file():
+        raise OSError("not a regular file")
+    before = path.stat()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    after = path.stat()
+    fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_mode")
+    if any(getattr(before, name) != getattr(after, name) for name in fields):
+        raise OSError("observation member changed during its read")
+    return digest.hexdigest()
 
 
 def _pins(paths) -> list[dict]:

@@ -15,6 +15,8 @@ from math import prod
 from pathlib import Path
 from typing import Any
 
+from merlin.common import stat_memo
+
 POLICY_SCHEMA = "merlin_readback_policy_v1"
 FULL_VALUES_B64 = "out_b64_v1"
 FULL_VALUES_BIN = "out_bin_v1"
@@ -167,7 +169,13 @@ def read_console(path: Path, *, policy: ReadbackPolicy | None = None) -> str | b
 
 
 def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """The digest of ``path``'s bytes, read again only when its stat identity changed."""
+    return stat_memo.cached(
+        "readback-file",
+        str(path),
+        lambda: stat_memo.file_signature(path),
+        lambda: hashlib.sha256(path.read_bytes()).hexdigest(),
+    )
 
 
 def canonical_sha256(value: Any) -> str:

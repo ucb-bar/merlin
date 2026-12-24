@@ -164,3 +164,19 @@ def test_posix_byte_mapping_and_string_mapping_bind_the_same_child_bytes():
     assert I.environment_identity({"A": "bc"}) != I.environment_identity({"Ab": "c"})
     with pytest.raises(ValueError, match="ambiguous"):
         I.environment_identity({"A": "first", b"A": b"second"})
+
+
+def test_a_pin_is_the_digest_of_the_current_bytes_after_an_edit_and_a_swap(tmp_path):
+    import hashlib
+
+    path = tmp_path / "tool"
+    for content in (b"first", b"other"):
+        path.write_bytes(content)
+        settled = path.stat().st_mtime_ns - 10_000_000_000
+        os.utime(path, ns=(settled, settled))
+        for _ in range(2):
+            assert I._pin(path) == {"path": str(path), "sha256": hashlib.sha256(content).hexdigest()}
+    replacement = tmp_path / "new"
+    replacement.write_bytes(b"third")
+    os.replace(replacement, path)
+    assert I._pin(path)["sha256"] == hashlib.sha256(b"third").hexdigest()
