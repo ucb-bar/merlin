@@ -269,6 +269,10 @@ An operation may also carry its own `status: unreviewed`; an operation is admitt
 both it and the spec are reviewed. Operation rows require placement and executable typed
 constraints, unless they name a fact-derived `hardware` form (below). Use semantic `families` for a shared class, or exact
 `ops` selectors when behavior must be operation-specific; do not duplicate both lists.
+The exclusion list (`excluded_constructions`) classifies source programs: it says which
+ones do not count as accelerator work. It places no limit on how a compiler implements an operation. Any exact
+lowering built from the accelerator's own instructions is allowed, including one whose steps resemble a listed
+construction.
 Numerical semantics select an independent model and its rounding/reduction policy,
 never a target-name default. Generated source audits, test counts, qualification hashes
 and long diagnostic reports belong in artifacts, not this YAML.

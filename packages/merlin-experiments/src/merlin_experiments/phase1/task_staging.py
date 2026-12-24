@@ -436,14 +436,10 @@ per-kernel model gSIM replay is not requested.
 `qa/verdict.json` reports your
 visible-input results. Sealed-input results appear only in the official grade.
 
-Read the frozen `task/AGENT.md` before implementing the compiler. Its general author checklist
-covers device-work accounting, host budgets, frontend IR forms and the final self-check,
-with each item tied to the selected specification or published check.
-
-The frozen `task/PHASE2_TARGET.md` describes the planned FireSim deployment
-target and its relationship to this release's selected RTL facts. Read the
-selected facts and contract for the exact Phase 1 compilation target; retain
-their identities when reporting any timing observation.
+Read these before implementing the compiler. `public_declarations/software-spec.yaml` is the readable
+copy of the software specification. `target_contract.yaml` and `rtl_facts/` define the exact Phase 1
+compilation target. `mlir_oot_backend_contract.yaml` defines the entrypoints, the kernel's name and
+pointer order, the naming of results and the instruction order every emitted kernel must keep.
 
 ## Deliverable
 

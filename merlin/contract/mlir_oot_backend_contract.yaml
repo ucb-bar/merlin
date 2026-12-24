@@ -56,6 +56,8 @@ entrypoints:
 # packing and layout transforms are the compiler's job.
 logical_kernel_abi:
   version: 2
+  # `symbol` below is the default name. When the selected target contract declares harness_abi.entry_symbol,
+  # the kernel must have that name: the runner-owned harness calls it.
   symbol: "{target}_kernel"
   signature: "void {target}_kernel(void *arg_0, ..., void *arg_{N-1})  -- every argument a data pointer"
   argument_order:
@@ -114,6 +116,16 @@ logical_kernel_abi:
     Do not infer these flags from the accelerator name, substitute the build machine's ISA,
     or implement a second host runtime. The runner owns the harness, link and execution;
     a package's emitted code must obey this pointer ABI.
+
+# The order every emitted kernel must keep, checked on the decoded instruction trace. A rule about a kind of
+# instruction applies when the kernel contains it. The target contract maps its instructions to these kinds.
+instruction_order:
+  - "The first accelerator instruction is a fence, and every path that returns ends with a fence."
+  - "A flush comes before the first load, store or compute."
+  - "Each of the execute, load and store configurations comes before the first instruction that uses it."
+  - "Every compute has its own preload directly before it; only a fence may stand between them."
+  - "What a capsule declares under `expected` (required, forbidden and strict classes, modes and
+    stage_scoped_modes) is required of its trace, in addition to correct values."
 
 whole_program_attribution:
   public_plan_schema: "merlin/contract/schemas/mixed_program_plan.schema.json"
