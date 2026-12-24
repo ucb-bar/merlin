@@ -293,8 +293,14 @@ _DIGEST_PRIME = 0x100000001B3
 _MEMORY_CHECK_C = """static uint64_t merlin_input_digest(const unsigned char *bytes,uint64_t count){
   typedef uint64_t merlin_digest_word __attribute__((__may_alias__));
   uint64_t digest=0;
-  for(;count>=8;count-=8,bytes+=8) digest=(digest^*(const merlin_digest_word*)bytes)*UINT64_C(0x100000001b3);
-  for(;count;count--,bytes++) digest=(digest^*bytes)*UINT64_C(0x100000001b3);
+  for(;count>=8;count-=8,bytes+=8){
+    uint64_t word=*(const volatile merlin_digest_word*)bytes;
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+    word=__builtin_bswap64(word);
+#endif
+    digest=(digest^word)*UINT64_C(0x100000001b3);
+  }
+  for(;count;count--,bytes++) digest=(digest^*(const volatile unsigned char*)bytes)*UINT64_C(0x100000001b3);
   return digest;
 }
 static int merlin_zone_changed(const volatile unsigned char *zone,unsigned count,unsigned char byte){
@@ -306,10 +312,10 @@ static void merlin_damage(const char *row){ htif_puts(row); merlin_memory_damage
 """
 
 
-def _digest(raw, byte_order):
+def _digest(raw):
     """``merlin_input_digest`` of ``raw``: any one changed word changes it, whatever its value."""
     whole = len(raw) // 8 * 8
-    words = struct.unpack(f"{'<' if byte_order == 'little' else '>'}{whole // 8}Q", raw[:whole])
+    words = struct.unpack(f"<{whole // 8}Q", raw[:whole])
     digest = 0
     for word in (*words, *raw[whole:]):
         digest = ((digest ^ word) * _DIGEST_PRIME) & 0xFFFFFFFFFFFFFFFF
@@ -587,9 +593,9 @@ def render_direct_kernel(
         poison_symbol += "_"
     if output_poison is not None:
         declarations.extend(_OUTPUT_POISON_C.replace("merlin_poison_bytes", poison_symbol).splitlines())
-    # Guard zones around every tensor, and a digest of every input, compared after the call. A reader
-    # of the linked symbols needs each tensor to be its own object, and a complete-call timer would
-    # measure the check, so those keep the plain storage.
+    # Guard zones around every tensor, and a digest of every input, compared after the call. The report
+    # is a console row, which the memory and packet transports do not read, and a complete-call timer
+    # would measure the check, so those keep the plain storage.
     guarded = output_poison is not None and not memory and not packet and complete_call_timing is None
     guard = max(GUARD_BYTES, abi.tensor_alignment)
     checks = []
@@ -626,13 +632,18 @@ def render_direct_kernel(
         if guarded:
             declarations.append(
                 f"static unsigned char guarded_{index}[{guard + extent + guard}] "
-                f"__attribute__((aligned({max(abi.tensor_alignment, 8)})))={{{payload}}};"
+                f"__attribute__((aligned({max(abi.tensor_alignment, 8)}),used))={{{payload}}};"
             )
-            declarations.append(f"#define tensor_{index} (guarded_{index}+{guard})")
+            # The tensor stays a sized object of its own in the symbol table, for readers of the ELF.
+            declarations.append(f"extern unsigned char tensor_{index}[{extent}];")
+            declarations.append(
+                f'__asm__(".set tensor_{index},guarded_{index}+{guard}\\n.type tensor_{index},%object\\n'
+                f'.size tensor_{index},{extent}\\n");'
+            )
             if access == "read":
                 changed = (
                     f"merlin_input_digest(guarded_{index},UINT64_C({guard + extent + guard}))"
-                    f"!=UINT64_C({_digest(zone + raw + zone, abi.byte_order):#x})"
+                    f"!=UINT64_C({_digest(zone + raw + zone):#x})"
                 )
             else:
                 changed = "||".join(

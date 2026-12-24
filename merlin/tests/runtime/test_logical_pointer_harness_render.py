@@ -49,8 +49,8 @@ def test_ordinary_semantic_roster_uses_exact_logical_extent_and_input_values(con
     cb, inputs = program
     before = copy.deepcopy((cb, inputs, contract))
     source = H.render_harness(cb, target="synthetic", inputs=inputs, contract=contract)
-    assert "static unsigned char tensor_0[48]" in source
-    assert "static unsigned char tensor_1[48]" in source
+    assert "unsigned char tensor_0[48]" in source
+    assert "unsigned char tensor_1[48]" in source
     assert "control_entry(tensor_0, tensor_1);" in source
     assert (
         source.index("control_prelude();") < source.index("merlin_poison_index") < source.index("control_entry(tensor_")

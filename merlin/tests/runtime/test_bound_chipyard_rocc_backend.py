@@ -355,7 +355,7 @@ def test_metadata_and_renderer_preserve_original_data_without_tools(selection, m
     monkeypatch.setattr(B.subprocess, "Popen", lambda *a, **k: pytest.fail("process reached"))
     source = bound.render_harness(_program(), target="synthetic", inputs={"X": [[127, -128]]})
     assert "entry(tensor_0, tensor_1);" in source
-    assert "static unsigned char tensor_0[2]" in source
+    assert "unsigned char tensor_0[2]" in source
     assert "OUT_B64_BEGIN v1 Y 1 2" in source
     assert selection == before
 
