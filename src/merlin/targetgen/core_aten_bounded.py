@@ -321,13 +321,29 @@ _CONTRACTION_AXES: dict[str, dict[str, tuple[str | None, ...]]] = {
 }
 
 
+def _shapes_past_stores(bounds: FormBounds) -> dict[str, tuple[int, int, int]]:
+    """The smallest contractions that overflow each on-chip store; none for a store whose size the facts omit."""
+    shapes = {}
+    rows, width = bounds.accumulator_rows, bounds.accumulator_row_elements
+    if rows is not None and rows.derived and width:
+        elements = rows.value * width + 1
+        m = math.isqrt(elements)
+        shapes["past_accumulator"] = (m, 1, -(-elements // m))
+    if bounds.operand_rows is not None and bounds.operand_rows.derived:
+        # A row of (k, n) starts a new store row, so one column of k values needs k rows and little test data.
+        shapes["past_operand_store"] = (1, bounds.operand_rows.value + 1, 1)
+    return shapes
+
+
 def _shapes_past_bounds(bounds: FormBounds):
-    """One pointwise shape just past the array and one past a single transfer, and each contraction regime."""
+    """One shape just past the array and one past a single transfer, and each contraction regime and store size."""
     contractions = {}
     for regime in regimes_for_family("contraction", bounds):
         shape = smallest_shape_for(regime.axis, regime.regime, bounds)
         if shape:
             contractions.setdefault((shape["m"], shape["k"], shape["n"]), f"{regime.axis}_{regime.regime}")
+    for name, shape in _shapes_past_stores(bounds).items():
+        contractions.setdefault(shape, name)
     shapes = []
     ragged = smallest_shape_for("occupancy", "sub_tile", bounds)
     if ragged:

@@ -83,6 +83,20 @@ def test_target_shapes_follow_the_hardware_bounds(edge: int) -> None:
     assert {max(shape) for _name, shape in profile.contraction_shapes} >= {edge, 2 * edge}
 
 
+def test_contractions_overflow_each_store_the_facts_size() -> None:
+    bounds = _bounds()
+    bounds.operand_rows = Bound("operand_rows", 100, "test")
+    bounds.accumulator_rows = Bound("accumulator_rows", 10, "test")
+    without_width = dict(BoundedCoverageProfile.for_target(SPEC, bounds, ["aten.mm.default"]).contraction_shapes)
+    assert without_width["past_operand_store"] == (1, 101, 1)
+    assert "past_accumulator" not in without_width
+    bounds.accumulator_row_elements = 8
+    m, _k, n = dict(BoundedCoverageProfile.for_target(SPEC, bounds, ["aten.mm.default"]).contraction_shapes)[
+        "past_accumulator"
+    ]
+    assert m * n > 80 >= m * (n - 1)
+
+
 def test_a_bound_the_target_does_not_state_is_recorded_and_not_guessed() -> None:
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(8, None), ["aten.mm.default"])
     assert profile.missing_bounds == ("dma_max_bytes",)

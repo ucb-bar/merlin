@@ -120,6 +120,8 @@ class FormBounds:
     accumulator_rows: Bound | None = None
     dma_max_bytes: Bound | None = None
     element_bits: Bound | None = None
+    #: Elements one accumulator row holds. A width, not a regime boundary, so it is not one of ``bounds()``.
+    accumulator_row_elements: int | None = None
     status: str = "unknown"
     notes: list[str] = field(default_factory=list)
 
@@ -205,6 +207,8 @@ def bounds_for_target(
             setattr(out, name, Bound(name, int(rows), f"address_space.{resolver.__name__} ({resolution.basis})"))
         else:
             setattr(out, name, _missing(name, getattr(resolution, "reason", None) or "no store resolved this role"))
+        if name == "accumulator_rows" and store is not None:
+            out.accumulator_row_elements = getattr(store, "row_elems", None)
         if name == "operand_rows" and store is not None and out.element_bits is None:
             elems, row_bytes = getattr(store, "row_elems", None), getattr(store, "row_bytes", None)
             if elems and row_bytes:
