@@ -86,5 +86,17 @@ def test_results_keep_the_shape_the_interface_names():
         validate_result_types(cb, _interface())
 
 
+def test_a_result_the_source_does_not_return_is_refused():
+    extra = {"shape": [100, 100], "dtype": "i8", "role": "output"}
+    named = _buffer()
+    named["tensors"]["extra"] = extra
+    plain = _function_buffer([4, 8])
+    plain["tensors"]["extra"] = extra
+    plain["kernel_abi"]["outputs"].append("extra")
+    for cb, source in ((named, _interface()), (plain, _FUNCTION)):
+        with pytest.raises(ContractViolation, match="does not return 'extra'"):
+            validate_result_types(cb, source)
+
+
 def test_a_program_whose_result_types_cannot_be_read_is_left_to_its_own_checks():
     validate_result_types(_function_buffer([32]), "not a module")

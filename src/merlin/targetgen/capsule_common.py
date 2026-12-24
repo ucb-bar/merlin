@@ -377,8 +377,8 @@ def validate_interface_tensor_dtypes(cb: dict, interface_mlir: str) -> None:
         raise schemas.ContractViolation("command-buffer/interface ABI mismatch: " + "; ".join(problems))
 
 
-def _source_results(names: list[str], source: str) -> list[tuple[list[int], str]] | None:
-    """``(shape, dtype)`` that the source program gives each result, in the order of ``names``."""
+def _source_results(names: list[str], source: str) -> dict[str, tuple[list[int], str]] | None:
+    """``(shape, dtype)`` of each result of the source program, under the name the buffer gives it."""
     from .contract import harness_render
 
     if "merlin_iface." in source:
@@ -386,25 +386,28 @@ def _source_results(names: list[str], source: str) -> list[tuple[list[int], str]
 
         try:
             declared = parse_interface_mlir(source)
-            buffers = [harness_render._output_buffer(declared, name) for name in names]
+            results = harness_render.logical_outputs(declared, harness_render.logical_abi().published_by)
+            buffers = [harness_render._output_buffer(declared, name) for name in results]
         except (InterfaceGrammarError, harness_render.HarnessRenderError):
             return None
-        return [(list(buffer.shape), buffer.dtype) for buffer in buffers]
+        return {buffer.name: (list(buffer.shape), buffer.dtype) for buffer in buffers}
     from merlin.common.mlir_query import forward_signature
 
     try:
         results = forward_signature(source)[1]
     except Exception:  # noqa: BLE001 -- not a program with one typed entry function: nothing to compare
         return None
-    return results if len(results) == len(names) else None
+    # A plain function does not name its results: the buffer lists them in the function's order.
+    return dict(zip(names, results, strict=False))
 
 
 def validate_result_types(cb: dict, source: str) -> None:
-    """Require every result to have the shape and dtype that the source program returns.
+    """Require the results of the source program, each with its shape and dtype, and no others.
 
     The value comparison flattens, because the console does, so a transposed or flattened result with
-    the right numbers in the right order would pass it. A source without readable result types is left
-    to its other checks, and so is a wrong number of results, which the value comparison names.
+    the right numbers in the right order would pass it. It also reads only the results it expects, so
+    an extra one would raise the CPU-work budget unseen. A source without readable result types is
+    left to its other checks, and so is a missing result, which the value comparison names.
     """
     from merlin.common import quant_formats as qf
 
@@ -414,10 +417,16 @@ def validate_result_types(cb: dict, source: str) -> None:
     names = (cb.get("kernel_abi") or {}).get("outputs") or harness_render.logical_outputs(
         cb, harness_render.logical_abi().published_by
     )
-    names = [name for name in names if isinstance((tensors.get(name) or {}).get("shape"), list)]
+    expected = _source_results(names, source) if names else None
     problems = []
-    for name, (shape, dtype) in zip(names, (names and _source_results(names, source)) or (), strict=False):
-        got = tensors[name]
+    for name in names if expected is not None else ():
+        if name not in expected:
+            problems.append(f"the source program does not return {name!r}")
+            continue
+        got = tensors.get(name) or {}
+        if not isinstance(got.get("shape"), list):
+            continue
+        shape, dtype = expected[name]
         same_type = got.get("dtype") == dtype or (
             qf.has(str(got.get("dtype"))) and qf.has(dtype) and qf.get(got["dtype"]) == qf.get(dtype)
         )
