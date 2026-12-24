@@ -27,6 +27,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from merlin.perf.offload import unit_lanes
+
 __all__ = ["dtype_bits", "TensorBytes", "LaneCost", "lane_cost", "format_report"]
 
 #: Roles whose tensors are live only inside one invocation, so each one is written once and read
@@ -104,15 +106,8 @@ class LaneCost:
     @property
     def host_lane_region_count(self) -> int:
         """Regions on any lane the program did not mark as its accelerator lane."""
-        return sum(n for (lane, _), n in self.regions_by_lane_family.items() if lane not in self._accelerator_lanes())
-
-    def _accelerator_lanes(self) -> frozenset[str]:
-        """Lanes the program's own records call accelerator lanes. Derived from the record, not named
-        here: a lane vocabulary is the compiler's, and hardcoding one target's spelling would make
-        every other target read as 100% host."""
-        return frozenset(
-            lane for (lane, _) in self.regions_by_lane_family if "mesh" in lane or "accel" in lane or "unit" in lane
-        )
+        unit = unit_lanes(self.regions_by_lane_family)
+        return sum(n for (lane, _), n in self.regions_by_lane_family.items() if lane not in unit)
 
     def to_dict(self) -> dict[str, Any]:
         return {
