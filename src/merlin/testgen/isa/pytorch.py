@@ -31,7 +31,7 @@ from merlin.contracts.numerics.data_format import BF16, BYTES, E4M3, E5M2, E8M0,
 from .expected import within
 from .sizes import Unsupported, terms
 
-TOLERANCE = 0.05
+TOLERANCE = 0.05       # A current heuristic, to be refined later. docs/design-format.md has the whole rule.
 FLOATS = {F32: "float32", F16: "float16", BF16: "bfloat16", FloatType(11, 52): "float64", E4M3: "float8_e4m3fn",
           E5M2: "float8_e5m2", E8M0: "float8_e8m0fnu"}
 STORED_ONLY = {"float8_e4m3fn", "float8_e5m2", "float8_e8m0fnu"}    # PyTorch converts these, but does not compute with them

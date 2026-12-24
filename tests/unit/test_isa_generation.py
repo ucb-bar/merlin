@@ -20,6 +20,7 @@ from merlin.testgen.isa.expected import meaning
 from merlin.testgen.isa.program import DATA, FILL, Program, _take, pack
 from merlin.testgen.isa.samples import PRODUCT_PROFILES, SCALES
 from merlin.testgen.isa.sizes import Description, extents
+from merlin.testgen.isa.suite import tally
 
 DESIGNS = Path(__file__).resolve().parents[2] / "examples/designs"
 
@@ -164,16 +165,31 @@ def test_every_case_can_be_lowered_and_other_formats_are_refused(name, only, ski
     assert checks["unsupported formats refused"] and checks["values cases"] and checks["shape cases"]
 
 
+def right_memory(program):
+    """The result memory of a device that computes everything right."""
+    memory = np.full(program.size, FILL, np.uint8)
+    for region in program.regions:
+        for number, line in enumerate(pack(_take(region.codes, region.place), region.bits)):
+            memory[region.start + number * region.pitch:][:len(line)] = line
+    return memory
+
+
+def test_a_result_without_any_known_element_does_not_count_as_compared():
+    target, rows = design("mx_gemmini"), {}     # the square root of a negative number has no value to compare with
+    programs, _ = device_programs(target, generate(target, ["vpu_rsqrt"]))
+    assert not [problem for program in programs.values()
+                for problem in tally(target, program, program.compare(right_memory(program)), rows)]
+    (counted,), known = rows.values(), [region.known.any() for one in programs.values() for region in one.regions]
+    assert (counted["results"], counted["not compared"]) == (sum(known), known.count(False)) and not all(known)
+
+
 def test_a_wrong_result_is_noticed():
     target = design("mx_gemmini")
     cases = [case for case in generate(target, ["vpu_add", "requantize"]) if case.detail == "one tile"]
     programs, refused = device_programs(target, cases)
     (program,), (reason,) = programs.values(), refused.values()
     assert "codebook" in reason
-    memory = np.full(program.size, FILL, np.uint8)
-    for region in program.regions:
-        for number, line in enumerate(pack(_take(region.codes, region.place), region.bits)):
-            memory[region.start + number * region.pitch:][:len(line)] = line
+    memory = right_memory(program)
     assert not any(found["problems"] for found in program.compare(memory))
     for number, region in enumerate(program.regions):
         wrong = memory.copy()

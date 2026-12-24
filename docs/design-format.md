@@ -57,6 +57,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 - A result has to equal the reference in `nums.py`. This holds for matrix products, conversions and moves.
 - A result of a vector unit may be 2 % away, because these units use approximation tables. The number is the `vector` entry of `tolerances`.
+- PyTorch computes the same results as a second check, because the first one cannot find a mistake in `nums.py` itself. They have to agree within 5 %. A matrix product cuts off low bits in many places, so there the products of a format row are compared together, on ordinary data. The number is `TOLERANCE` in [`pytorch.py`](../src/merlin/testgen/isa/pytorch.py).
 
 **What tests need.** `merlin design isa-tests SPEC --out DIR` writes the tests of a design from its operations, and `--run` runs them on the functional simulator. Besides what is listed above, it reads:
 
@@ -64,7 +65,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - `products` in `nums.py`: `sums` has the type of the partial sum after each product, as `[exponent bits, fraction bits]` or as a number of integer bits. `overflow` says what a sum beyond its type becomes (`infinity`, `saturate` or `wrap`), and `total` names the format in which the sum ends.
 - `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one.
 
-A result that the description does not determine is not tested, and the report gives the reason.
+A result that the description does not determine is not tested, and the report gives the reason. The report counts a result without any determined element, such as the square roots of negative numbers alone, under `not compared`.
 
 **Size limits.** `config.py` holds every size of the hardware: the rows of each memory, the bytes of one transfer, and what one hardware loop can use of a memory it shares with the next loop. An operation names these constants and says how much it takes of each, as an expression over its arguments:
 

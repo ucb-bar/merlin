@@ -12,23 +12,30 @@ from .program import execute_all
 from .sizes import Description
 
 
+def tally(target, program, found, rows):
+    """Add what ``Program.compare`` found to ``rows``, and return what went wrong. A row counts the ``results`` with their
+    ``elements``, and the ``wrong`` ones. A result without any element that has one right value is ``not compared``."""
+    problems = []
+    for region, result in zip(program.regions, found):
+        example = program.examples[region.example]
+        row = rows.setdefault(example.case.title(target), dict.fromkeys(("results", "elements", "wrong", "not compared"), 0))
+        row["results" if result["judged"] else "not compared"] += 1
+        row["elements"] += result["judged"]
+        if result["problems"]:
+            row["wrong"] += 1
+            problems.append(f"{example.label(target)}: {'; '.join(result['problems'])}")
+    return problems
+
+
 def _run(target, programs, out, tools, engine, processes):
-    """({operation and formats: {"results", "elements", "wrong"}}, [what went wrong], [the examples as the device ran them])"""
+    """({operation and formats: the counts of ``tally``}, [what went wrong], [the examples as the device ran them])"""
     rows, problems, written = {}, [], []
     for name, found in execute_all(programs, out, tools, engine, processes).items():
         if isinstance(found, str):
             problems.append(found)
             continue
-        program = programs[name]
-        written += written_examples(program, found)
-        for region, result in zip(program.regions, found):
-            example = program.examples[region.example]
-            row = rows.setdefault(example.case.title(target), {"results": 0, "elements": 0, "wrong": 0})
-            wrong = bool(result["problems"])
-            row["results"], row["elements"], row["wrong"] = (
-                row["results"] + 1, row["elements"] + result["judged"], row["wrong"] + wrong)
-            if wrong:
-                problems.append(f"{name}: {example.label(target)}: {'; '.join(result['problems'])}")
+        problems += [f"{name}: {problem}" for problem in tally(target, programs[name], found, rows)]
+        written += written_examples(programs[name], found)
     return rows, problems, written
 
 
