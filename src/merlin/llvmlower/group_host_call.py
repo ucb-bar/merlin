@@ -115,7 +115,7 @@ def _shape(value) -> list[int]:
     return [int(v) for v in mq.type_shape_dtype(value.type)[0]]
 
 
-def _through_identity_copy(value, gather_ops: list):
+def through_identity_copy(value, gather_ops: list):
     """``value`` read back through one value-preserving element copy, or ``value`` unchanged.
 
     A capture may spell a materialising clone between two layout steps of a gather as a
@@ -170,7 +170,7 @@ def _gathered_piece(value, gather_ops: list):
     The capture's spelling: strided ``tensor.extract_slice``s of an NCHW image (taking every channel of
     its single batch), an NCHW->NHWC ``linalg.transpose``, a ``collapse_shape`` to one axis and an
     ``expand_shape`` to ``[positions, channels]``; a pure element copy between the transpose and the
-    collapse is read through (:func:`_through_identity_copy`). Returns ``(image, (offset_h, offset_w),
+    collapse is read through (:func:`through_identity_copy`). Returns ``(image, (offset_h, offset_w),
     (stride_h, stride_w), (rows, cols), channels)``; raises :class:`_NotAGather` for anything else."""
     expand = _owner(value)
     if expand is None or expand.name != "tensor.expand_shape" or len(_shape(value)) != 2:
@@ -178,7 +178,7 @@ def _gathered_piece(value, gather_ops: list):
     collapse = _owner(expand.operands[0])
     if collapse is None or collapse.name != "tensor.collapse_shape" or len(_shape(collapse.results[0])) != 1:
         raise _NotAGather("not a flattened view")
-    transpose = _owner(_through_identity_copy(collapse.operands[0], gather_ops))
+    transpose = _owner(through_identity_copy(collapse.operands[0], gather_ops))
     if transpose is None or transpose.name != "linalg.transpose" or _ints(transpose, "permutation") != [0, 2, 3, 1]:
         raise _NotAGather("not an NCHW->NHWC transpose")
     gather_ops += [expand, collapse, transpose]

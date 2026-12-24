@@ -75,9 +75,12 @@ def as_the_contraction_reads_it(group: CG.Group, operand_index: int, stored):
 
     Evaluated, not pattern-matched: each reshape and each permutation on the way is applied to the
     array, so the result is the matrix the capture's contraction multiplies, whatever the framework
-    did to get there. Anything on the way that is not a view or a permutation is refused.
+    did to get there. An elementwise op that only copies its input moves nothing. Anything else on
+    the way that is not a view or a permutation is refused.
     """
     import numpy as np
+
+    from merlin.llvmlower.group_host_call import through_identity_copy
 
     operand = list(group.root.operands)[operand_index]
     adapters, dequantize, _dtype = CG._input_chain(operand)
@@ -100,7 +103,7 @@ def as_the_contraction_reads_it(group: CG.Group, operand_index: int, stored):
             value = value.reshape([int(v) for v in shape])
         elif name == "linalg.transpose":
             value = np.transpose(value, CG._int_array(op, "permutation"))
-        else:
+        elif through_identity_copy(op.results[0], []) is op.results[0]:
             raise GN.GroupNumericsError(f"{name} between a stored tensor and its contraction is not a layout step")
         if list(value.shape) != [int(v) for v in shape]:
             raise GN.GroupNumericsError(f"{name} did not produce the shape the capture declares")
