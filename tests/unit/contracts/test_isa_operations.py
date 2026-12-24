@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from merlin.contracts import load_design
@@ -165,6 +166,16 @@ def test_a_gemmini_loop_fits_exactly_when_its_c_library_says_so():
 
 def test_every_function_has_a_meaning_unless_the_formats_decide_it():
     assert set(COMPUTATIONS) - set(REFERENCES) == {"quantize", "dequantize"} and set(REFERENCES) <= set(COMPUTATIONS)
+
+
+@pytest.mark.parametrize("name, x, expected", (
+    ("ctlz", np.array([-1, 2**63 - 1, 1]), [0, 1, 63]),
+    ("reduce_logsumexp", np.array([1000.0, 1000.0]), 1000 + np.log(2)),
+    ("log_softmax", np.array([0.0, -1000.0]), [0, -1000]),
+))
+def test_a_meaning_holds_for_large_numbers(name, x, expected):
+    attributes = {"axis": -1} if name == "log_softmax" else {}
+    np.testing.assert_allclose(REFERENCES[name](x, **attributes), expected, rtol=1e-12)
 
 
 def test_a_format_switch_writes_only_what_changes():
