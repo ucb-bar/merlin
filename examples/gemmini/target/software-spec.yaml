@@ -240,10 +240,7 @@ operations:
         (reduction_standalone); the comment above already states that convolution and its backward are lowered to rank-2
         matmuls. All three are read out at accumulator width (raw i32 exit), so the comparison is exact. A spatial
         kernel additionally needs the fold of the per-tap grad_input onto the image (a scatter-add, the col2im form of
-        reduction_standalone); that is NOT claimed by this form. Evidence for the class is the canonical Merlin corpus_193
-        row for aten.convolution_backward.default runs on the device (placement device, spec_int8 plan admitted, pass;
-        3637 device instructions) in /scratch2/loren/backend-verify/results-all.csv. Primitives required are the int8 mesh
-        (PE.scala:23) with the int32 accumulator, DMA permutation of a 16x16 tile (transposer), and accumulate-on-load.
+        reduction_standalone); that is NOT claimed by this form. Primitives required are the int8 mesh (PE.scala:23) with the int32 accumulator, DMA permutation of a 16x16 tile (transposer), and accumulate-on-load.
         Addendum, form convolution_backward_spatial. The same three gradients for a padded 3x3 stride-1 convolution
         (4x4x4 image, 16 output channels), written as ONE interface program. grad_weight = Xcol^T @ dY and
         grad_input_col = W @ dY^T are two int8 contractions of this row (K = 3*3*C = 36 for the first, K = 16 for the
@@ -533,10 +530,7 @@ operations:
         representable) and the result is read out at accumulator width (raw i32 exit), so the comparison is exact.
         The scaled_operand_sum chain stays closed to negatives (operand_multiplier_in (0, 1], load_minimum_not_negated):
         the operand-load scale rounds and saturates to int8 (load_scale_saturation), so a negative LOAD scale would be
-        inexact at -128; this form does not use it. Evidence for the class: the canonical Merlin corpus_193 row for
-        aten.sub.Tensor runs on the device (placement device, spec_int8 plan admitted, pass; 16 device instructions) in
-        /scratch2/loren/backend-verify/results-all.csv, and the site screen (core_aten_spec_int8.non_contraction_sites)
-        admits the written two-operand subi region as an affine standalone elementwise map. Primitives required: the
+        inexact at -128; this form does not use it. Primitives required: the
         weighted integer mesh with a signed int8 weight, accumulating in the int32 accumulator. No scale is applied
         and no saturation is claimed.
     emission_obligations: *elementwise_standalone_obligations
@@ -802,7 +796,7 @@ operations:
       reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-29); the stated evidence and qualification scope remain mandatory."
       scope: "Declares which window-sum capsule forms the derived corpus must contain; not RTL qualification of any compiler lowering. Exact integer semantics: merlin.runtime.integer_ops.window_sum (exact i32 window sums, then one readout)."
       requires_hardware: "Only the standalone accumulate-on-load SUM path (contract reduction capability, kinds [sum]) and one readout scale; no max path and no other primitive is composed. An exact-rational readout for a window count that is not a power of two is NOT given by the facts: the forms with such a count (pool2d_odd_count, adaptive pools with clipped windows, mean over 6x6) measure the f32 readout against the exact definition and may differ by one LSB near a tie."
-      basis: "Operator decision D3a (2026-10-17): Spike and stock GemminiRocketConfig RTL bit-exact for mean.dim, the avg/adaptive pools and their backwards and col2im; gate-3 int8 numerics 0 LSB; FireSim jobs 2933/2944 (gemmini-coverage analysis/FINAL_LISTS.md); /scratch2/loren/backend-verify/results-all.csv canonical results for all thirteen window operators (device, spec_int8, admitted)."
+      basis: "Operator decision D3a (2026-10-17): Spike and stock GemminiRocketConfig RTL bit-exact for mean.dim, the avg/adaptive pools and their backwards and col2im; gate-3 int8 numerics 0 LSB; FireSim jobs 2933/2944 (gemmini-coverage analysis/FINAL_LISTS.md)."
     ranks: [0, 1, 2, 3, 4, 5]
     layouts: [row_major_contiguous]
     tails: [zero_pad_valid_window]
@@ -835,10 +829,7 @@ operations:
         scan primitive and this row assumes none: it is the declared integer sum with the triangular 0/1 mask, whose
         realizations are (a) a contraction of the lower-triangular ones matrix (0/1 int8 weights, PE.scala:23, exact in
         int32 with every partial sum bounded by the outer extent times 128) or (b) one accumulate-on-load per row with the
-        accumulator read out after each load (ordering: load_completion_ordering, ReservationStation tracker). Evidence
-        for the class: the canonical Merlin corpus_193 row for aten.cumsum.default runs on the device (placement device,
-        spec_int8 plan admitted, pass; 81 device instructions) in /scratch2/loren/backend-verify/results-all.csv. The
-        written region (a sum reduction gated by linalg.index compare and a select against the literal zero) is observed
+        accumulator read out after each load (ordering: load_completion_ordering, ReservationStation tracker). The written region (a sum reduction gated by linalg.index compare and a select against the literal zero) is observed
         zero_pad_valid_window only when the select's other arm is the literal zero (access_observations). Primitives
         required: accumulate-on-load of int8 rows into the int32 accumulator, or the int8 mesh with a 0/1 weight.
   # div.Scalar by a power-of-two divisor, as the readout scale of a one-element window sum. Same hardware, signature and
@@ -874,18 +865,13 @@ operations:
         a power of two (3, 5, 6, 10, ...). Integer division is not an affine map and 1/d is then not an f32, so
         the exact rational readout has no f32 equality proof from the facts; for an even non-power-of-two d the f32
         scale can differ from the golden by one LSB at an exact tie. Such divisors, and a divisor outside the
-        integers (a fractional float scalar), are outside this row and stay with the backend-evidence route
-        (the case still runs on the device under the spec_int8 numeric policy; this row does not extend its claim).
-        The int8-world meaning of the op is the recipe's, not this row's: the captured canonical program is the float
-        `arith.divf x, 2.0` (backend-verify corpus_193 aten.div.Scalar), which the recipe quantizes as an
-        affine_map island; this row states only the unit-scale integer readout 1/d of an int8 operand and makes no
-        statement about the island's output scale.
+        integers (a fractional float scalar), are outside this row's claim. This row states only the unit-scale
+        integer readout 1/d of an int8 operand.
       basis: >-
         Same evidence as reduction_standalone (operator decision D3a, 2026-10-17: Spike and stock
         GemminiRocketConfig RTL bit-exact for the mean / average-pool window sums with a float readout scale;
         gate-3 int8 numerics 0 LSB; FireSim jobs 2933/2944), read for a window of one element; the divisor is the
-        window count of the same readout. /scratch2/loren/backend-verify/results-all.csv canonical corpus_193
-        aten.div.Scalar: device, spec_int8, pass.
+        window count of the same readout.
   movement:
     # Operator reviewed standalone copies/broadcasts; no fact-derived placement claim.
     status: reviewed
