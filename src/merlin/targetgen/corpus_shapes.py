@@ -232,7 +232,12 @@ def _quantize(mult: int, quantum: int, tile: int) -> str:
     return "tile" if m == 1 else f"{m}*tile"
 
 
-def extents_for(alignment: str, probes: list[dict], quantum: dict | None = None) -> dict[str, str]:
+def _tile_fraction(divisor: int, tile: int, *, floor: int) -> str | int:
+    """``tile/divisor``, or ``floor`` on an edge too small to divide that far."""
+    return f"tile/{divisor}" if not tile or tile // divisor >= floor else floor
+
+
+def extents_for(alignment: str, probes: list[dict], quantum: dict | None = None) -> dict[str, str | int]:
     """Tile-relative extents for an alignment, spelled so the entry stays geometry-free.
 
     ``aligned`` sits on the boundary; ``partial`` rags by one element.
@@ -276,7 +281,12 @@ def extents_for(alignment: str, probes: list[dict], quantum: dict | None = None)
         # graded_corpus_is_degenerate` exists to catch. Of the tile-relative spellings, this is the
         # one where A0, W and X are all non-degenerate while every extent stays well inside the
         # class (2 and 4 of a 16-wide edge, against the `tile/2` boundary).
-        return {"M": "tile/8", "K": "tile/4", "N": "tile/4"}
+        # On a small edge the columns stop at 2: a 1 x 1 x 1 program has no occupancy to classify.
+        return {
+            "M": _tile_fraction(8, tile, floor=1),
+            "K": _tile_fraction(4, tile, floor=2),
+            "N": _tile_fraction(4, tile, floor=2),
+        }
     # THE DTYPE'S OWN GRANULARITY, not only the tile edge. A block-scaled datapath addresses rows in
     # nibble pairs and scales K one whole group at a time; at the tile edge alone its reference computes
     # zero tiles and returns an all-zero golden -- a golden any broken kernel matches, and the
