@@ -143,7 +143,8 @@ def lane_precision(dim):
 def select_projection(name, dim):
     profile = next((profile for profile in PROJECTIONS if profile.name == name), None)
     if profile is None or dim not in profile.decoder_meshes:
-        raise ValueError(f"no {name!r} projection profile for a {dim}-lane mesh")
+        offered = ", ".join(row.name for row in PROJECTIONS if dim in row.decoder_meshes)
+        raise ValueError(f"no {name!r} projection profile for a {dim}-lane mesh; the default format is one of {offered}")
     return profile
 
 
