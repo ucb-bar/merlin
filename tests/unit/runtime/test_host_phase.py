@@ -12,7 +12,7 @@ from xdsl.ir import Block
 
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
-from merlin.runtime.host_math import widen_strict_exp
+from merlin.runtime.host_math import move_bf16_as_integers, widen_strict_exp
 from merlin.runtime.host_phase import HostProfile, compile_host, outline_host
 from merlin.runtime.toolchain import NativeToolchain, Tools
 
@@ -127,6 +127,61 @@ int main(void) {
     executable = tmp_path / "run"
     subprocess.run([cc, runner, artifact, "-o", executable], check=True, capture_output=True)
     subprocess.run([executable], check=True, capture_output=True, timeout=30)
+
+
+def test_bf16_values_between_blocks_need_no_conversion_helper(tmp_path):
+    source, compiled = tmp_path / "source.mlir", tmp_path / "compile"
+    source.write_text("""
+module {
+  func.func @forward(%in: tensor<1xf32>) -> tensor<64x64xbf16> {
+    %zero = arith.constant 0 : index
+    %x = tensor.extract %in[%zero] : tensor<1xf32>
+    %b = arith.truncf %x : f32 to bf16
+    %empty = tensor.empty() : tensor<64x64xbf16>
+    %out = linalg.fill ins(%b : bf16) outs(%empty : tensor<64x64xbf16>) -> tensor<64x64xbf16>
+    return %out : tensor<64x64xbf16>
+  }
+}
+""")
+    compiled.mkdir()
+    try:
+        symbols = llvm_tool("llvm-nm")
+        artifact = compile_host(source, compiled, 2, 30, profile=HostProfile(expand_bf16=True, optimize_host_ir=True))
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    assert "bf16" not in (compiled / "host.llvm.mlir").read_text()
+    # LLVM 23 called __truncsfbf2 for the filled value. Other versions may not, so the line above checks the cause.
+    assert "bf" not in subprocess.check_output([symbols, "-u", artifact], text=True)
+
+
+def test_bf16_moves_keep_their_words():
+    moved = """
+  llvm.mlir.global private constant @__constant_4xbf16(dense<1.0> : tensor<4xbf16>) : !llvm.array<4 x bf16>
+  %7 = llvm.mlir.addressof @__constant_4xbf16 : !llvm.ptr
+  %0 = llvm.mlir.constant(0x7FC0 : bf16) : bf16
+  %1 = llvm.mlir.constant(-3.140630e+00 : bf16) : bf16
+  %2 = llvm.load %p : !llvm.ptr -> bf16
+  %5 = llvm.select %c, %0, %2 : i1, bf16
+  %6 = llvm.bitcast %w : i16 to bf16
+  llvm.br ^bb1(%5 : bf16)
+^bb1(%3: bf16):
+  llvm.store %3, %p : bf16, !llvm.ptr
+"""
+    assert move_bf16_as_integers(moved) == """
+  llvm.mlir.global private constant @__constant_4xbf16(dense<1.0> : tensor<4xbf16>) : !llvm.array<4 x bf16>
+  %7 = llvm.mlir.addressof @__constant_4xbf16 : !llvm.ptr
+  %0 = llvm.mlir.constant(32704 : i16) : i16
+  %1 = llvm.mlir.constant(-16311 : i16) : i16
+  %2 = llvm.load %p : !llvm.ptr -> i16
+  %5 = llvm.select %c, %0, %2 : i1, i16
+  %6 = llvm.bitcast %w : i16 to i16
+  llvm.br ^bb1(%5 : i16)
+^bb1(%3: i16):
+  llvm.store %3, %p : i16, !llvm.ptr
+"""
+    for use in ("%4 = llvm.fadd %3, %3 : bf16", "%4 = llvm.fpext %3 : bf16 to f32", "llvm.call @f(%3) : (bf16) -> ()",
+                "%4 = llvm.load %p : !llvm.ptr -> vector<4xbf16>"):
+        assert move_bf16_as_integers(moved + use) == moved + use
 
 
 def test_bf16_host_phase_uses_injected_allocator(tmp_path, cc):

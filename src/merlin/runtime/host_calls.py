@@ -44,7 +44,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
-    from merlin.runtime.host_math import widen_strict_exp
+    from merlin.runtime.host_math import move_bf16_as_integers, widen_strict_exp
     from merlin.runtime.host_phase import place_host_temporaries
     from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
@@ -100,6 +100,8 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     final = directory / "host.llvm.mlir"
     run([tool, buffered, f"--pass-pipeline=builtin.module({tail}", "-o", final],
         timeout=timeout, log=directory / "host-lowering.log")
+    if expand_bf16:
+        final.write_text(move_bf16_as_integers(final.read_text()))
     if temporary_bytes and public is not None and public.data != "public":
         raise ValueError("a native entry using scratch must be public")
     return final, temporary_bytes

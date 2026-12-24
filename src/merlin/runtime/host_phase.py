@@ -21,7 +21,7 @@ from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.processes import run
 
 from .artifact import assemble_llvm, llvm_tool
-from .host_math import widen_strict_exp
+from .host_math import move_bf16_as_integers, widen_strict_exp
 from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
@@ -159,6 +159,8 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16, stack_limit=stack_limit)
     run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
         log=directory / "mlir-opt.log")
+    if profile.expand_bf16:
+        llvm.write_text(move_bf16_as_integers(llvm.read_text()))
     destination = destination or directory.parent / (directory.name + ".merlin.o")
     artifact = assemble_llvm(llvm, destination, parameter_count=count, entry=entry,
                              target_triple=profile.target_triple, object_flags=profile.object_flags,
