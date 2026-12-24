@@ -81,6 +81,7 @@ def test_a_kernel_that_writes_only_its_outputs_completes(tmp_path, byte_order: s
     ("extra", "damaged"),
     [
         ("x[12]=99;", "X"),
+        ("x[7]^=128; x[7-8]^=128;", "X"),
         ("x[13]=0;", "X"),
         ("x[-1]=0;", "X"),
         ("y[13]=0;", "Y"),

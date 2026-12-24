@@ -299,8 +299,12 @@ _MEMORY_CHECK_C = """static uint64_t merlin_input_digest(const unsigned char *by
     word=__builtin_bswap64(word);
 #endif
     digest=(digest^word)*UINT64_C(0x100000001b3);
+    digest^=digest>>32;
   }
-  for(;count;count--,bytes++) digest=(digest^*(const volatile unsigned char*)bytes)*UINT64_C(0x100000001b3);
+  for(;count;count--,bytes++){
+    digest=(digest^*(const volatile unsigned char*)bytes)*UINT64_C(0x100000001b3);
+    digest^=digest>>32;
+  }
   return digest;
 }
 static int merlin_zone_changed(const volatile unsigned char *zone,unsigned count,unsigned char byte){
@@ -313,12 +317,17 @@ static void merlin_damage(const char *row){ htif_puts(row); merlin_memory_damage
 
 
 def _digest(raw):
-    """``merlin_input_digest`` of ``raw``: any one changed word changes it, whatever its value."""
+    """``merlin_input_digest`` of ``raw``: any one changed word changes it, whatever its value.
+
+    The shift brings high bits down: a product by an odd number alone never moves a change of the top
+    bit, so the changed signs of two values would cancel.
+    """
     whole = len(raw) // 8 * 8
     words = struct.unpack(f"<{whole // 8}Q", raw[:whole])
     digest = 0
     for word in (*words, *raw[whole:]):
         digest = ((digest ^ word) * _DIGEST_PRIME) & 0xFFFFFFFFFFFFFFFF
+        digest ^= digest >> 32
     return digest
 
 
