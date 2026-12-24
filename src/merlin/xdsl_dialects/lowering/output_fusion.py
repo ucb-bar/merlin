@@ -940,7 +940,7 @@ def _pool_geometry(chain):
         if KS._dim_position(expression) is not None:
             continue
         taps = [d for d in sorted(CG._dims_of(expression)) if kinds[d] == "reduction"]
-        stride = CG._stride_of(expression)
+        stride = CG._stride_of(expression, taps)
         if len(taps) != 1 or stride is None or stride <= 0 or taps[0] not in extents:
             raise _Refused(UNREAD, "pool index is not position * stride + tap")
         windows.append(int(extents[taps[0]]))

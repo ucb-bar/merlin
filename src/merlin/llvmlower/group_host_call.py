@@ -341,7 +341,7 @@ def _nhwc(image) -> list:
     """``[empty, transpose]`` giving ``image`` (NCHW) in the convolution interface's NHWC layout."""
     from xdsl.dialects import tensor
     from xdsl.dialects.builtin import DenseArrayBase, TensorType, i64
-    from xdsl.dialects.linalg import TransposeOp
+    from xdsl.dialects.linalg.ops import TransposeOp
 
     n, c, h, w = _shape(image)
     element = image.type.get_element_type()
@@ -451,6 +451,115 @@ def _contiguous_result_views(group, members, device):
     return views or None
 
 
+def activation_operand(value, adapters, *, transposed: bool = False) -> list:
+    """The ops that lay ``value`` out as the device's ``[..., K]`` activation, or :class:`ValueError`.
+
+    A group's operands are read before their dequantize, so every step the capture takes between the
+    dequantize and the contraction has to be repeated on the integers: ``adapters`` are those steps,
+    last one first (:func:`compute_groups._input_chain`). ``transposed`` adds the transpose a program
+    needs whose stored tensor is the capture's left operand. An empty list means ``value`` as it is.
+    """
+    from xdsl.dialects import tensor
+    from xdsl.dialects.builtin import DenseArrayBase, TensorType, i64
+    from xdsl.dialects.linalg.ops import TransposeOp
+
+    from merlin.xdsl_dialects.lowering import compute_groups as CG
+
+    element, ops = value.type.get_element_type(), []
+
+    def transpose(source, axes):
+        shape = _shape(source)
+        out = TensorType(element, [shape[axis] for axis in axes])
+        empty = tensor.EmptyOp((), out)
+        ops.extend([empty, TransposeOp(source, empty.results[0], DenseArrayBase.from_list(i64, axes), out)])
+        return ops[-1].results[0]
+
+    for op in reversed(adapters) if CG.moving_adapters(adapters) else ():
+        if op.name == "linalg.transpose":
+            value = transpose(value, _ints(op, "permutation"))
+        elif (CG.classify(op).kind == CG.VIEW or op.name == "tensor.extract_slice") and len(op.operands) == 1:
+            out = TensorType(element, _shape(op.results[0]))
+            ops.append(
+                type(op).create(
+                    operands=[value], result_types=[out], properties=dict(op.properties), attributes=dict(op.attributes)
+                )
+            )
+            value = ops[-1].results[0]
+        elif op in CG.moving_adapters(adapters):
+            raise ValueError(f"{op.name} moves an operand between its dequantize and the contraction")
+    if transposed:
+        if len(_shape(value)) != 2:
+            raise ValueError(f"an activation of shape {_shape(value)} is not a matrix to transpose")
+        transpose(value, [1, 0])
+    return ops
+
+
+def windowed_image(value, adapters, entry) -> list:
+    """The ops that lay a windowed gather's image out for ``entry``, or :class:`ValueError`.
+
+    ``value`` is the image before its dequantize. A convolution reads it as NHWC and forms the patches
+    itself; a one-tap window is a contraction over the image's positions.
+    """
+    from merlin.kernels import shapes as KS
+    from merlin.xdsl_dialects.lowering import compute_groups as CG
+
+    gather = next(op for op in adapters if CG._is_windowed(op))
+    maps = KS.indexing_maps(gather)
+    shape = _shape(value)
+    if len(shape) != 4 or shape[0] != 1 or [KS._dim_position(e) is None for e in maps[0]] != [False, False, True, True]:
+        raise ValueError(f"the gathered image {shape} is not one NCHW image")
+    return _nhwc(value) if entry.get("op") == "conv2d" else _nhwc_matrix(value)
+
+
+def _committed_order(group, members, *, transposed: bool):
+    """Where each element the device commits lands in the group's result, or ``None`` if unread.
+
+    An array of the result's shape holding, at every place, the row-major index of that element in
+    the device's ``[..., positions, features]`` before any pooling. The group's own movement is
+    followed member by member, because two layouts of one square matrix have the same shape. A pool
+    keeps the order of the plane it reads, so the array describes the pool's input.
+    """
+    import numpy as np
+
+    from merlin.common import mlir_query as mq
+    from merlin.kernels import shapes as KS
+    from merlin.xdsl_dialects.lowering import compute_groups as CG
+
+    value = group.root.results[0]
+    shape = _shape(value)
+    if transposed:
+        shape[-2:] = shape[:-3:-1]
+    order = np.arange(int(np.prod(shape, dtype=np.int64))).reshape(shape)
+    if transposed:
+        order = np.swapaxes(order, -1, -2)
+    pooled = False
+    for op in members[members.index(group.root) + 1 :]:
+        stage = CG.classify(op)
+        if stage is None or len(op.results) != 1 or not any(operand is value for operand in op.operands):
+            return None
+        moves = stage.kind in (CG.VIEW, CG.MOVEMENT)
+        if moves and pooled:
+            return None
+        if op.name == "linalg.transpose":
+            order = np.transpose(order, _ints(op, "permutation"))
+        elif stage.kind == CG.VIEW:
+            viewed = _shape(op.results[0])
+            if min(viewed, default=1) < 0 or int(np.prod(viewed, dtype=np.int64)) != order.size:
+                return None
+            order = order.reshape(viewed)
+        elif stage.kind in (CG.PAD, CG.POOL):
+            pooled = True
+        elif moves or stage.kind in (CG.REDUCTION, CG.CONTRACTION):
+            return None
+        elif mq.op_name(op) == "linalg.generic":
+            maps = KS.indexing_maps(op)
+            index = next(i for i, operand in enumerate(op.operands) if operand is value)
+            if not maps or [KS._dim_position(e) for e in maps[index]] != [KS._dim_position(e) for e in maps[-1]]:
+                return None
+        value = op.results[0]
+    return order
+
+
 def _device_result(
     group, members, entry, result_type, *, elementwise: bool = False, batch: tuple = (), transposed: bool = False,
 ):
@@ -461,11 +570,13 @@ def _device_result(
     whose own views and transpose turn that into NCHW (``[1, features, rows, cols]``; a fused pool
     after the transpose only shrinks rows and cols, which the device's pooled rows already are) gets
     the same views and transpose on the host, after the call. A non-transposed matrix may also replay
-    its explicitly proved complete contiguous views through coordinate-preserving readout stages;
-    any other layout is refused by name."""
+    its explicitly proved complete contiguous views through coordinate-preserving readout stages, and
+    a matrix the capture holds the other way round is transposed back; any other layout is refused by
+    name."""
+    import numpy as np
     from xdsl.dialects import tensor
     from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, TensorType, i64
-    from xdsl.dialects.linalg import TransposeOp
+    from xdsl.dialects.linalg.ops import TransposeOp
 
     from merlin.xdsl_dialects.lowering import group_command as GC
 
@@ -476,8 +587,24 @@ def _device_result(
     have = _shape(members[-1].results[0])
     element = result_type.get_element_type()
     device_type = TensorType(element, device)
+    order = None
+    if not elementwise and group.window_mean is None and group.root is not None:
+        order = _committed_order(group, members, transposed=transposed)
+
+    def ordered_as(expected) -> bool:
+        return order is not None and np.array_equal(order, expected)
+
+    count = np.arange(int(np.prod(have, dtype=np.int64)))
     if have == device or (batch and have == [*map(int, batch), *device]):
-        return None, result_type, ""
+        if elementwise or group.window_mean is not None or group.root is None or ordered_as(count.reshape(have)):
+            return None, result_type, ""
+    if not batch and have == device[::-1] and ordered_as(count.reshape(device).T):
+
+        def relayout(value) -> list:
+            empty = tensor.EmptyOp((), result_type)
+            return [empty, TransposeOp(value, empty.results[0], DenseArrayBase.from_list(i64, [1, 0]), result_type)]
+
+        return relayout, device_type, ""
     views = (
         _contiguous_result_views(group, members, device)
         if entry.get("op") == "matmul" and not batch and not transposed else None
@@ -526,6 +653,10 @@ def _device_result(
         and _shape(transposes[0].operands[0])[0] == 1
         and _shape(transposes[0].operands[0])[3] == features
     )
+    if not elementwise and views_to_nchw:
+        n, _features, height, width = order.shape if order is not None and order.ndim == 4 else (0, 0, 0, 0)
+        plane = np.arange(n * height * width * features).reshape(n, height, width, features)
+        views_to_nchw = ordered_as(plane.transpose(0, 3, 1, 2))
     if len(have) != 4 or have[0] != 1 or have[1] != features or have[2] * have[3] != positions or not views_to_nchw:
         return None, result_type, f"the group hands the capture {have}, not the device's {device} or its NCHW view"
     nhwc = TensorType(element, [1, have[2], have[3], features])
@@ -648,7 +779,12 @@ def _logical_group_call(group, stated, entry, pair, row, arrays, why_no_prepack,
     operands, constants, roles = [pair[0]], [], ["input_0", "weight_0"]
     weight_row = (row or {}).get("weight") or {}
     laid_out = arrays.get(weight_row.get("array")) if isinstance(weight_row.get("array"), str) else None
-    relaid = bool(stated.transposed or stated.column_order or weight_rows is not None)
+    from merlin.xdsl_dialects.lowering import compute_groups as CG
+
+    adapters, _dequantize, _dtype = CG._input_chain(list(group.root.operands)[stated.stored_operand])
+    relaid = bool(
+        stated.transposed or stated.column_order or weight_rows is not None or CG.moving_adapters(adapters)
+    )
     if laid_out is not None and weight_rows is not None:
         # The rows a host gather laid out as (its taps, channels) go to the convolution interface's
         # [tap_h, tap_w, channel] order.

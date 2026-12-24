@@ -22,11 +22,12 @@ reason (:class:`~.compute_groups.NoCapsuleForm`); nothing here knows a target.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from merlin.common import mlir_query as mq
+from merlin.kernels import products as KP
 from merlin.kernels import shapes as KS
 
 from . import compute_groups as CG
@@ -178,29 +179,21 @@ def _is_plain_contraction(root, rows: int, reduced: int, columns: int, batch: in
     prefix = [] if batch is None else [batch]
     if list(lhs) != [*prefix, rows, reduced] or list(rhs) != [*prefix, reduced, columns]:
         return False
-    maps = KS.indexing_maps(root)
-    if maps is None:
-        return mq.op_name(root) == ("linalg.matmul" if batch is None else "linalg.batch_matmul")
-    rank = 2 if batch is None else 3
-    if len(maps) != 3 or any(len(m) != rank for m in maps):
-        return False
-    dims = [[KS._dim_position(e) for e in m] for m in maps[:3]]
-    if any(d is None for m in dims for d in m):
-        return False
-    (m0, k0), (k1, n1), (m2, n2) = [m[-2:] for m in dims]
-    if not (m0 == m2 and n1 == n2 and k0 == k1 and len({m0, n1, k0}) == 3):
-        return False
-    if batch is None:
-        return True
-    b0, b1, b2 = [m[0] for m in dims]
-    loops = KS._iterator_types(root)
-    return (
-        b0 == b1 == b2
-        and {b0, m0, n1, k0} == set(range(4))
-        and loops is not None
-        and len(loops) == 4
-        and all(kind == ("reduction" if i == k0 else "parallel") for i, kind in enumerate(loops))
-    )
+    return KP.matrix_product_refusal(root) is None
+
+
+def _require_followed_operands(
+    group: CG.Group, indices: Sequence[int], *, movement: Collection[str] = ("linalg.transpose", "tensor.extract_slice")
+) -> None:
+    """Refuse an operand moved, after its dequantize, by a step no call can repeat on the integers."""
+    for index in indices:
+        adapters, _dequantize, _dtype = CG._input_chain(list(group.root.operands)[index])
+        for op in CG.moving_adapters(adapters):
+            if mq.op_name(op) not in movement or (mq.op_name(op) != "linalg.transpose" and len(op.operands) != 1):
+                raise CG.NoCapsuleForm(
+                    f"{mq.op_name(op)} moves operand {index} between its dequantize and the contraction, "
+                    "and the statement reads that operand before the dequantize"
+                )
 
 
 def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgram:
@@ -230,6 +223,7 @@ def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgr
         )
     if _window(group, 0, reduced) is not None or _window(group, 1, reduced) is not None:
         raise CG.NoCapsuleForm("a windowed contraction over two activations is not stated")
+    _require_followed_operands(group, (0, 1))
     side, _bias = _bias_side(group)
     if side is not None:
         raise CG.NoCapsuleForm("a bias on a contraction of two activations has no stored operand to follow")
@@ -306,6 +300,39 @@ def _attr_ints(op, key: str) -> list[int] | None:
     return None
 
 
+def _fill_value(value) -> float | int | None:
+    """The one number a tensor is filled with, or ``None``."""
+    owner = getattr(value, "owner", None)
+    if hasattr(owner, "operands") and mq.op_name(owner) == "linalg.fill":
+        value = owner.operands[0]
+    return GN._constant_of(value)
+
+
+def _require_gather_order(adapters, shape, order: tuple[list[int], list[int]], activation_index: int) -> None:
+    """Refuse a gather whose patches reach the contraction in another order than the statement gives them.
+
+    The statement lists the reduction as channel, then taps, and the positions row by row. The gather's
+    own axes and the ``adapters`` after it (last one first) are followed element by element.
+    """
+    import numpy as np
+
+    size = int(np.prod(shape, dtype=np.int64))
+    value = np.arange(size).reshape(shape)
+    depth, positions = (int(np.prod([shape[axis] for axis in axes], dtype=np.int64)) for axes in order)
+    rest = [axis for axis in range(len(shape)) if axis not in (*order[0], *order[1])]  # extents of one
+    wanted = np.transpose(value, [*rest, *order[0], *order[1]]).reshape(-1)
+    for op in reversed(adapters):
+        if mq.op_name(op) == "linalg.transpose":
+            value = np.transpose(value, _attr_ints(op, "permutation"))
+        elif CG.classify(op).kind == CG.VIEW:
+            value = value.reshape(mq.type_shape_dtype(op.results[0].type)[0])
+        elif op in CG.moving_adapters(adapters):
+            raise CG.NoCapsuleForm(f"{mq.op_name(op)} moves the gathered patches before the contraction")
+    matrix = value.T if activation_index == 0 else value  # [reduction, positions]
+    if depth * positions != size or not np.array_equal(matrix.reshape(-1), wanted):
+        raise CG.NoCapsuleForm("the gathered patches do not reach the contraction in the statement's order")
+
+
 def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, Any] | None:
     """Convolution geometry when the activation operand is a windowed gather, else ``None``.
 
@@ -321,6 +348,9 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
     if len(gathers) != 1:
         raise CG.NoCapsuleForm("more than one windowed gather feeds the contraction")
     gather = gathers[0]
+    place = adapters.index(gather)
+    if any(mq.op_name(op) != "tensor.insert_slice" for op in CG.moving_adapters(adapters[place + 1 :])):
+        raise CG.NoCapsuleForm("the image is moved between its dequantize and the gather by more than a padding")
     maps = KS.indexing_maps(gather)
     in_shape, _ = mq.type_shape_dtype(gather.operands[0].type)
     out_shape, _ = mq.type_shape_dtype(gather.results[0].type)
@@ -348,18 +378,21 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
     outs: list[int] = []
     padded: list[int] = []
     window_axes: list[int] = []
+    leading: list[int] = []  # the reduction's axes and the positions' axes, in the order the statement reads them
+    trailing: list[int] = []
     channels = batch = 1
     for axis, expr in enumerate(maps[0]):
         plain = KS._dim_position(expr)
         if plain is not None:
             if plain < split:
                 channels *= int(out_shape[plain])
+                leading.append(plain)
             else:
                 batch *= int(out_shape[plain])
             continue
         dims = sorted(CG._dims_of(expr))
-        stride = CG._stride_of(expr)
         tap = [d for d in dims if d < split]
+        stride = CG._stride_of(expr, tap)
         place = [d for d in dims if d >= split]
         if len(dims) != 2 or len(tap) != 1 or len(place) != 1 or stride is None:
             raise CG.NoCapsuleForm("a gather index is not `position * stride + tap`")
@@ -368,8 +401,11 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
         strides.append(int(stride))
         padded.append(int(in_shape[axis]))
         window_axes.append(axis)
+        leading.append(tap[0])
+        trailing.append(place[0])
     if len(taps) != 2:
         raise CG.NoCapsuleForm("the window is not two-dimensional")
+    _require_gather_order(adapters[: adapters.index(gather)], out_shape, (leading, trailing), activation_index)
     if batch != 1:
         raise CG.NoCapsuleForm(f"a batch of {batch} is not one convolution command")
     before = [0, 0]
@@ -381,6 +417,11 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
         offsets, extents = _attr_ints(pads[0], "static_offsets"), _attr_ints(pads[0], "static_sizes")
         if offsets is None or extents is None:
             raise CG.NoCapsuleForm("the padding is not static")
+        halo = pads[0].operands[1]
+        # A halo the program never writes may hold anything, the unit's zero included.
+        unwritten = getattr(halo.owner, "name", None) == "tensor.empty"
+        if not unwritten and _fill_value(halo) != 0:
+            raise CG.NoCapsuleForm("the image is padded with something other than a constant zero")
         before = [offsets[axis] for axis in window_axes]
         sizes = [extents[axis] for axis in window_axes]
     after = [padded[i] - before[i] - sizes[i] for i in range(2)]
@@ -442,7 +483,7 @@ def _pool(group: CG.Group) -> dict[str, Any]:
         if KS._dim_position(expr) is not None:
             continue
         taps = [d for d in sorted(CG._dims_of(expr)) if kinds[d] == "reduction"]
-        step = CG._stride_of(expr)
+        step = CG._stride_of(expr, taps)
         if len(taps) != 1 or step is None or taps[0] not in extents:
             raise CG.NoCapsuleForm("a pooling index is not `position * stride + tap`")
         size.append(int(extents[taps[0]]))
@@ -519,6 +560,7 @@ def program(
         )
         return GroupProgram(entry=base, stored_operand=None, transposed=False, notes=notes)
     if base["op"] == "conv2d":
+        _require_followed_operands(group, (0, 1), movement=())
         return GroupProgram(entry=base, stored_operand=1, transposed=False)  # already a windowed root
     shape, _ = mq.type_shape_dtype(group.root.results[0].type)
     if len(shape) == 3:
@@ -557,7 +599,12 @@ def program(
     notes: list[str] = []
     window = _window(group, 1 - stored, reduced)
     column_order = None
-    gathered = None if window is not None else _host_gather_window(group, 1 - stored, positions, reduced)
+    activation_adapters, _dequantize, _dtype = CG._input_chain(list(group.root.operands)[1 - stored])
+    moved = CG.moving_adapters(activation_adapters)
+    # A host gather builds [positions, depth]; read any other way round it is a matrix like any other.
+    gathered = None
+    if window is None and stored == 1 and not moved:
+        gathered = _host_gather_window(group, 1 - stored, positions, reduced)
     if gathered is not None:
         # A CONVOLUTION THE CAPTURE LOWERED ON THE HOST is stated as that convolution, from the image
         # before the gather: the patch matrix is the host's lowering strategy, not the layer.
@@ -577,6 +624,7 @@ def program(
         notes.append("the capture gathers the patches on the host; the unit's convolution forms them itself")
     else:
         entry.update({"op": "matmul", "M": positions, "K": reduced, "N": features})
+        _require_followed_operands(group, () if window is not None else (1 - stored,))
         if window is not None:
             notes.append("a one-tap unit-stride window is a contraction over positions")
     if "maxpool" in entry["epilogue"]:

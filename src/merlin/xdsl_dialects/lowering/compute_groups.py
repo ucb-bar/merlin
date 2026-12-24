@@ -38,8 +38,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from merlin.common import mlir_query as mq
+from merlin.kernels import products as KP
 from merlin.kernels import shapes as KS
-from merlin.llvmlower.quant_scope import value_preserving_input
+from merlin.llvmlower.quant_scope import reads_unsigned_codes, value_preserving_input
 from merlin.xdsl_dialects.lowering import contraction_coverage as CC
 
 from .group_composition import readout_absorbs as readout_absorbs
@@ -262,8 +263,12 @@ def _operand_dims(op) -> list[set[int]] | None:
     return [set().union(*[_dims_of(expr) for expr in results]) if results else set() for results in maps]
 
 
-def _stride_of(expr) -> int | None:
-    """``s`` in an index expression ``d_out * s + d_window``; 1 when the output dim is unscaled."""
+def _stride_of(expr, taps: Collection[int]) -> int | None:
+    """``s`` in an index expression ``d_out * s + d_window``; 1 when the output dim is unscaled.
+
+    ``taps`` are the loop dims that run over a window. A scaled one is a dilation, which is no stride
+    and which nothing here can state, so the answer is ``None``.
+    """
     if KS._dim_position(expr) is not None:
         return 1
     sides = [getattr(expr, "lhs", None), getattr(expr, "rhs", None)]
@@ -278,8 +283,10 @@ def _stride_of(expr) -> int | None:
         constants = [getattr(f, "value", None) for f in factors if isinstance(getattr(f, "value", None), int)]
         if len(constants) != 1 or not any(KS._dim_position(f) is not None for f in factors):
             return None
+        if constants[0] != 1 and _dims_of(side) & set(taps):
+            return None
         strides.append(constants[0])
-    # One side is the scaled output dim and the other the window dim, which is never scaled.
+    # One side is the scaled output dim and the other the window dim, which is not scaled.
     return max(strides) if 1 in strides else None
 
 
@@ -603,6 +610,16 @@ def _input_chain(value) -> tuple[list[Any], Any | None, str | None]:
         adapters.append(owner)
         value = owner.operands[0]
     return [], None, None
+
+
+def moving_adapters(adapters: Sequence[Any]) -> list[Any]:
+    """The ``adapters`` of :func:`_input_chain` that place elements elsewhere, outermost first.
+
+    A reshape keeps the row-major order and an element copy or exact widening keeps every element
+    where it is; whatever is left makes the root read another matrix than the one before the
+    dequantize, even when the two have the same shape.
+    """
+    return [op for op in adapters if classify(op).kind != VIEW and value_preserving_input(op) is None]
 
 
 def _read_format(op) -> tuple[list[int], str | None]:
@@ -1102,6 +1119,23 @@ def _macs_by_op(module) -> dict[int, int]:
     return out
 
 
+def _inexact_product(root, chains: Sequence[tuple]) -> str | None:
+    """Why a unit's plain signed contraction would not compute ``root``, or ``None`` when it would.
+
+    A statement carries the operands, their extents and the readout. It has no place for anything else
+    the body does, for codes read as unsigned, or for operands the index maps read the other way round.
+    """
+    maps = KS.indexing_maps(root)
+    matrices = not _is_windowed(root) and maps is not None and all(len(m) in (2, 3) for m in maps)
+    why = (KP.matrix_product_refusal if matrices else KP.signed_refusal)(root)
+    if why is not None:
+        return f"no device form computes this contraction: {why}"
+    for index, (_adapters, dequantize, _dtype) in enumerate(chains):
+        if reads_unsigned_codes(dequantize):
+            return f"no device form computes this contraction: operand {index} holds unsigned codes"
+    return None
+
+
 def _grow(
     root,
     oracle: TargetOracle,
@@ -1137,6 +1171,9 @@ def _grow(
     )
     if not verdict.admitted:
         group.reason, group.refusal, group.gap = (verdict.reason, verdict.refusal, gap_class(verdict.refusal))
+        return group
+    if (why := _inexact_product(root, chains if integer_region else ())) is not None:
+        group.reason, group.refusal, group.gap = why, NO_DEVICE_FORM, gap_class(NO_DEVICE_FORM)
         return group
     group.placement = oracle.unit_for(group.in_dtype, group.weight_dtype, len(shape) or None, verdict.units)
     members = [root]

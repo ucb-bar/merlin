@@ -186,3 +186,39 @@ def test_a_host_gather_the_statement_cannot_read_back_is_refused_not_stated_as_a
     swapped = ", ".join(reversed(pieces.split(", ")))  # taps concatenated in reverse window order
     with pytest.raises(CG.NoCapsuleForm, match="row-major"):
         GC.program(_host_gathered(text.replace(line, f'{head}"tensor.concat"({swapped}){tail}')), weight_args={1, 2})
+
+
+def test_a_dilated_gather_is_refused_and_not_stated_as_a_stride() -> None:
+    group = _closed(_conv(channels=2, out_channels=4, image=5, taps=2, stride=1, pad=0, dilation=2))
+    with pytest.raises(CG.NoCapsuleForm):
+        GC.program(group, weight_args=_CONV_WEIGHTS)
+
+
+@pytest.mark.parametrize(("index", "stride"), [("p * 2 + t", [2, 2]), ("p + t * 2", None)])
+def test_a_windowed_contraction_states_its_stride_and_refuses_its_dilation(index: str, stride) -> None:
+    rows, columns = (index.replace("p", p).replace("t", t) for p, t in (("y", "h"), ("x", "w")))
+    # Two taps over five places: a stride of two gives 2x2, a dilation of two 3x3.
+    out = 2 if stride else 3
+    result = f"tensor<1x4x{out}x{out}xi32>"
+    loops = "(n, f, y, x, c, h, w)"
+    text = f"""module {{ func.func @forward(%x: tensor<1x2x5x5xi8>, %w: tensor<4x2x2x2xi8>) -> {result} {{
+  %c = arith.constant 0 : i32
+  %f = tensor.splat %c : {result}
+  %r = linalg.generic {{indexing_maps = [affine_map<{loops} -> (n, c, {rows}, {columns})>,
+      affine_map<{loops} -> (f, c, h, w)>, affine_map<{loops} -> (n, f, y, x)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]}}
+      ins(%x, %w : tensor<1x2x5x5xi8>, tensor<4x2x2x2xi8>) outs(%f : {result}) {{
+  ^bb0(%a: i8, %b: i8, %o: i32):
+    %p = arith.extsi %a : i8 to i32
+    %q = arith.extsi %b : i8 to i32
+    %t = arith.muli %p, %q : i32
+    %s = arith.addi %o, %t : i32
+    linalg.yield %s : i32
+  }} -> {result}
+  return %r : {result} }} }}"""
+    group = _closed(text)
+    if stride is None:
+        with pytest.raises(CG.NoCapsuleForm):
+            GC.program(group, weight_args={1})
+    else:
+        assert GC.program(group, weight_args={1}).entry["stride"] == stride

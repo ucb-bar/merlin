@@ -92,6 +92,17 @@ def value_preserving_input(op):
     return None
 
 
+def reads_unsigned_codes(dequantize) -> bool:
+    """Whether a ``quant_ext.dequantize*`` reads its integers as unsigned.
+
+    The storage element is signless ``i8`` either way; the capture states the sign beside it.
+    """
+    attributes, properties = getattr(dequantize, "attributes", {}), getattr(dequantize, "properties", {})
+    storage = getattr(attributes.get("prov.quant.storage_dtype"), "data", None)
+    declared = getattr(properties.get("input_dtype", attributes.get("input_dtype")), "data", None)
+    return storage == "uint8" or declared in {"u8", "uint8"}
+
+
 def traces_to_prequantized(value, *, max_layout_hops: int = 4) -> bool:
     """Whether ``value`` comes from a captured dequant op through layout-only or value-preserving ops."""
     current = value

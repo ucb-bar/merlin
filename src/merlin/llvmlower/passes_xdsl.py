@@ -21,6 +21,7 @@ from hashlib import sha256
 from typing import Any
 
 from ..frontends.linalg_mlir import make_context, parse_mlir_text  # noqa: F401
+from .quant_scope import reads_unsigned_codes
 
 
 def carry_provenance(new_op, src_op, applied: str) -> None:
@@ -198,9 +199,7 @@ def lower_quant_ext(module, *, on_rewrite: Callable[[Any, tuple[Any, ...], Any],
 
         elem = out_t.element_type
         scale_elem = scale.type.element_type
-        storage = getattr(op.attributes.get("prov.quant.storage_dtype"), "data", None)
-        declared_input = getattr(op.properties.get("input_dtype", op.attributes.get("input_dtype")), "data", None)
-        unsigned_codes = storage == "uint8" or declared_input in {"u8", "uint8"}
+        unsigned_codes = reads_unsigned_codes(op)
         # A half-width readout needs one rounding of the exact dyadic product.
         # For byte codes, a bounded centered integer times a <=24-bit scale is
         # exactly representable in binary64 (including all f32 subnormals).
@@ -314,8 +313,8 @@ def lower_quant_ext(module, *, on_rewrite: Callable[[Any, tuple[Any, ...], Any],
         # arith.mulf (and rounds the quotient at BF16 precision).
         compute_elem = f64 if isinstance(elem, Float64Type) or isinstance(scale_elem, Float64Type) else f32
         qelem = out_t.element_type
-        qmin_attr = op.properties.get("quant_min") or op.attributes.get("quant_min")
-        qmax_attr = op.properties.get("quant_max") or op.attributes.get("quant_max")
+        qmin_attr = op.properties.get("quant_min", op.attributes.get("quant_min"))
+        qmax_attr = op.properties.get("quant_max", op.attributes.get("quant_max"))
         if qmin_attr is None or qmax_attr is None:
             raise ValueError("quant_ext.quantize_per_tensor requires quant_min and quant_max")
         qmin = int(qmin_attr.value.data)

@@ -808,6 +808,37 @@ def _device_operands(group, stated) -> tuple[tuple[Any, Any] | None, str]:
     return (values[1 - int(stored)], values[int(stored)]), ""
 
 
+def _moves_operands(group, stated) -> bool:
+    """The device program reads or commits another order than the one the captured tensors hold."""
+    from merlin.xdsl_dialects.lowering import compute_groups as CG
+
+    chains = [CG._input_chain(operand)[0] for operand in list(group.root.operands)[:2]]
+    return bool(stated.transposed) or any(CG.moving_adapters(adapters) for adapters in chains)
+
+
+def _logical_activations(group, stated, entry, operands) -> dict[int, list]:
+    """The ops that lay each activation of a contraction out as its program reads it, by operand position."""
+    from merlin.xdsl_dialects.lowering import compute_groups as CG
+
+    from .group_host_call import activation_operand, windowed_image
+
+    if group.root is None or group.window_mean is not None or group.operand_sum is not None:
+        return {}
+    stored = stated.stored_operand
+    # A program over two activations reads them in the root's order; otherwise the activation comes first.
+    read = {0: 0, 1: 1} if stored is None else {0: 1 - int(stored)}
+    found = {}
+    for position, index in read.items():
+        adapters, _dequantize, _dtype = CG._input_chain(list(group.root.operands)[index])
+        if any(CG._is_windowed(op) for op in adapters):
+            ops = windowed_image(operands[position], adapters, entry)
+        else:
+            ops = activation_operand(operands[position], adapters, transposed=bool(stated.transposed))
+        if ops:
+            found[position] = ops
+    return found
+
+
 def rewrite_groups_to_device(
     module,
     device: str,
@@ -1081,6 +1112,9 @@ def _rewrite_groups_to_device(
         if group.window_mean is not None and not logical:
             skipped.append((name, "a window mean needs the logical ABI's constant-one operand"))
             continue
+        if not logical and stated.stored_operand is not None and _moves_operands(group, stated):
+            skipped.append((name, "this kernel ABI takes the capture's own tensors, and the program reads them moved"))
+            continue
         pair, why = _device_operands(group, stated)
         if pair is None:
             skipped.append((name, why))
@@ -1116,7 +1150,7 @@ def _rewrite_groups_to_device(
             # image before the gather, in the interface's declared layout, and forms its windows however
             # it chooses. The gather left behind is removed below once nothing reads it.
             restated = False
-            if entry.get("op") in ("matmul", "conv2d") and stated.stored_operand is not None and not stated.batch_shape:
+            if entry.get("op") in ("matmul", "conv2d") and stated.stored_operand == 1 and not stated.batch_shape:
                 # The statement names a host gather as a convolution (group_command.program, from the
                 # same recognition); the image is read back from the activation's own [positions,
                 # depth] -- not from the entry's output rows, which a fused pool shrinks.
@@ -1144,11 +1178,17 @@ def _rewrite_groups_to_device(
             if operands is None:
                 skipped.append((name, why))
                 continue
+            try:
+                laid_out = _logical_activations(group, stated, entry, operands)
+            except ValueError as why:
+                skipped.append((name, f"interface value input_0 has no host source: {why}"))
+                continue
             if gather is not None:
-                image_ops = _nhwc(gather["image"])
-                views += image_ops
-                constants = [*image_ops, *constants]
-                operands[0] = image_ops[-1].results[0]
+                laid_out = {0: _nhwc(gather["image"])}
+            for index, ops in laid_out.items():
+                views += ops
+                constants = [*ops, *constants]
+                operands[index] = ops[-1].results[0]
             elementwise = False
             if entry.get("op") == "residual_add" and all(
                 len(_shape(v)) == 4
