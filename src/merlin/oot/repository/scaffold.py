@@ -235,7 +235,8 @@ def create(
             "\n## Host compilation\n\n"
             "Return standard host MLIR from `host_graph(source, device_llvm)`. Keep the entry's tensor ABI "
             "and replace lowered dispatches with typed device calls. Define target routines in LLVM or a device object. "
-            "Merlin lowers standard host operations and links the entry.\n"
+            "Merlin lowers standard host operations and links the entry. Every operand and result buffer of a device "
+            "routine starts at a multiple of 64 bytes.\n"
         )
     if manifest.output == DEVICE_IMAGE:
         files["README.md"] += (

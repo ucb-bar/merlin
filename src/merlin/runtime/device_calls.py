@@ -1,5 +1,8 @@
 """Construct host-to-device calls using only standard xDSL operations.
 
+A device routine receives one pointer for each operand and then one for each result. Every one of them is a multiple of
+``HOST_TEMPORARY_ALIGNMENT`` bytes, whether the buffer holds a program input, a weight, a host temporary or a result.
+
 A generated compiler repository carries a copy of this file and of :mod:`merlin.compiler.placement.loop`, because it runs
 where Merlin's source is not readable.
 """
