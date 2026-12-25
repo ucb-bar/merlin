@@ -16,6 +16,22 @@ from merlin.verification.reference import evaluate, storage_dtype
 from merlin.verification.tile import evaluator, exact_words
 
 
+def _replay(program, arguments, observe):
+    """Observe operands during the same PyTorch execution used for verification."""
+    import torch
+
+    class Recorder(torch.fx.Interpreter):
+        def run_node(self, node):
+            if node.op == "call_function":
+                observe(node, *self.fetch_args_kwargs_from_env(node))
+            return super().run_node(node)
+
+    with torch.no_grad():
+        module = program.module()
+        run = Recorder(module).run if observe else module
+        return torch.utils._pytree.tree_leaves(run(*arguments))
+
+
 def check_source(program, data, *, observe=None):
     """Replay a pinned m2m phase and optionally observe inputs at its original ATen sites."""
     import torch
@@ -33,22 +49,13 @@ def check_source(program, data, *, observe=None):
         if tensor is None or not exact_words(tensor.detach().numpy(), value):
             raise ValueError(f"{program.name}: PyTorch {arg.kind} {arg.target} differs from its capture")
 
-    class Recorder(torch.fx.Interpreter):
-        def run_node(self, node):
-            if node.op == "call_function":
-                observe(node, *self.fetch_args_kwargs_from_env(node))
-            return super().run_node(node)
-
-    with torch.no_grad():
-        module = source.module()
-        run = Recorder(module).run if observe else module
-        outputs = torch.utils._pytree.tree_leaves(run(*arguments))
+    outputs = _replay(source, arguments, observe)
     for actual, expected in zip(outputs, data.goldens, strict=True):
         if not exact_words(actual.numpy(), expected):
             raise ValueError(f"{program.name}: saved PyTorch phase differs from its capture")
 
 
-def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, count, **options):
+def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, count, observe=None, **options):
     """Return the actual tile operands and results observed in the converted program."""
     import torch
     from m2m.api import convert
@@ -74,8 +81,7 @@ def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, co
     write_pretty_json(directory / "annotations.json", sites)
     torch.export.save(torch.export.export(graph, arguments), directory / "program.pt2")
     program = torch.export.load(directory / "program.pt2")
-    with torch.no_grad():
-        outputs = torch.utils._pytree.tree_leaves(program.module()(*arguments))
+    outputs = _replay(program, arguments, observe)
     converted = convert(program, arguments, **options)
     converted.module.verify()
     if converted.opaque_calls:
@@ -85,13 +91,13 @@ def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, co
 
     tiles = []
 
-    def observe(op, index, results, env):
+    def collect(op, index, results, env):
         if ir.op_name(op) == SOURCE:
             a, w = (env[id(v)] for v in op.operands[:2])
             tiles.append((a.view(np.uint8), w.view(np.uint8), results[0].view(np.uint16)))
 
     actual = evaluate(converted.module, [array(arg.value.detach()) for arg in converted.arguments],
-                      evaluate_bound=evaluator([design]), substitute=observe)
+                      evaluate_bound=evaluator([design]), substitute=collect)
     for result, expected in zip(actual, outputs, strict=True):
         if not exact_words(result, array(expected)):
             raise ValueError("converted quantized program differs from PyTorch")

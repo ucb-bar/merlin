@@ -103,26 +103,36 @@ from xdsl.context import Context
 from xdsl.dialects.builtin import Builtin, IntegerAttr, ModuleOp
 from xdsl.parser import Parser
 
-# The one loaded register stays busy until cycle 35. Fill one free slot with ADDI.
+# m2 stays busy until cycle 35. m34 can write the same bank once the load drains.
 load = call("vload", destination=2, rs1=0, immediate=0)
+scale = call("vmul_bf16", destination=34, lhs=8, rhs=10)
 store = call("vstore", source=2, rs1=0, immediate=256)
 add = call("addi", rd=1, rs1=0, immediate=1)
-block = Kernel("lsu", (), (load, store, add))
 def project(op):
     if op.instr == "delay":
         return t.TimedEffects("delay", op.arg("cycles").value + 1)
     if op == add:
         return t.TimedEffects("addi", 1)
+    if op == scale:
+        return t.TimedEffects("scale", 66, resources=(t.ResourceUse("write2", 2, 34), t.ResourceUse("write3", 34, 66)))
     reg = EncodedAccess("mreg", 2048, 1024, writes=op == load)
-    return t.TimedEffects(op.instr, 35, (t.TimedAccess(reg, 0, 35),))
+    ports = (t.ResourceUse("write2", 3, 35),) if op == load else ()
+    return t.TimedEffects(op.instr, 35, (t.TimedAccess(reg, 0, 35),), ports)
 
 model = dict(model_identity="LSU fixture", clock="scalar")
+resources = {"write2": 1, "write3": 1}
+conflict = Kernel("ports", (), (load, scale))
+auto = t.schedule_fixed_block(conflict, project=project, capacities=resources, issue_gap=lambda op: 1, **model)
+assert t.verify_timing_plan(conflict, auto, project=project, capacities=resources, **model)[0] == (0, 33)
+
+# Fill one free slot in the load-to-store gap with ADDI.
+block = Kernel("lsu", (), (load, store, add))
 plan = t.make_timing_plan(block, (0, 35, 1), drain=70, overlaps=[(0, 2, "require")], **model)
 ctx = Context()
 ctx.load_dialect(Builtin)
 ctx.load_dialect(get_dialect())
 plan = Parser(ctx, str(ModuleOp([plan]))).parse_module().body.block.first_op
-emission = t.materialize_timing_plan(block, plan, project=project, capacities={}, **model,
+emission = t.materialize_timing_plan(block, plan, project=project, capacities=resources, **model,
     issue_gap=lambda op: op.arg("cycles").value + 1 if op.instr == "delay" else 1,
     delay=lambda slots: (call("delay", cycles=slots - 1),))
 ops = [isa.Start.create(result_types=[isa.State()])]
@@ -222,9 +232,17 @@ def test_synthetic_grids_cross_real_boundaries_without_repeating_programs():
     m, n, k = design.software["mappings"]["mxu1_matmul"]["tile"]
     geometry = {"tile_mkn": (m, k, n), "storage_bytes": constants["VMEM_BYTES"]}
     public, held = _shapes(design, geometry)
-    assert len(public) == 7 and len(held) == 2
-    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 9
-    assert public["scaled"]["grid_mkn"] == (2, 2, 8)
+    assert len(public) == 8 and len(held) == 2
+    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 10
+    assert public["scaled"]["grid_mkn"] == (2, 2, constants["VMEM_BANKS"])
+    assert public["pair_pressure"]["grid_mkn"][2] * 2 == constants["MREG_BANKS"]
+    assert held["grid_tail"]["grid_mkn"] == (2, 2, constants["DMA_CHANNELS"] + 1)
+    assert all(d % t for d, t in zip(held["grid_tail"]["shape_mkn"], (m, k, n), strict=True))
+    for row in (public["scaled"], public["dma_wrap"], public["pair_pressure"], held["grid_tail"]):
+        rows, depth, columns = row["grid_mkn"]
+        assert row["role"] == "qk"
+        inputs = (rows * m + columns * n) * depth * k
+        assert row["padded_storage_bytes"] == inputs + (rows * columns + 1) * 2 * m * n
     assert public["partial"]["shape_mkn"] == (m, k + 1, n)
     assert public["reduction"]["cost"] * 2 == constants["MREGS"] + 2
     assert public["shared_lhs"]["grid_mkn"] == (1, 8, 2)
@@ -414,7 +432,7 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     # A maximum outside the selected tail must still determine the weight scale.
     w[0, 0] = 4.
     record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer,
-                         stored_weights=(True, True))
+                         stored_weights=(True, True), scale_budget=2048)
     assert record["tiles"] == 4 and record["retained"] == 2
     assert record["resident_inputs"] == [2, 3, 4, 5] and not record["restored"]
     source = torch.export.load(tmp_path / "pytorch/0/source.pt2")
@@ -424,20 +442,59 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     assert len(data.arguments) == 6
     for result in data.goldens:
         np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**14), ((0, 25), (0, 3))))
+    # Both factors must fit. The two outputs share an activation and have different weight grids.
+    scaled, _ = _capture(load_design(spec), tmp_path / "pair", "probe", [(a, w), (a, 2*w)], quantizer,
+                         stored_weights=(True, True), scale_budget=4096)
+    assert scaled["restored"] and scaled["scale_bytes"] == 4096
+    assert scaled["resident_inputs"] == [*record["resident_inputs"], 6, 7]
+    data = load_program(tmp_path / "pair/bundle", "probe", io_only=True)
+    for factor, result, power in zip(data.arguments[-2:], data.goldens, (0, 1), strict=True):
+        np.testing.assert_array_equal(factor, np.full(32, 2. ** (power - 14)))
+        np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**power), ((0, 25), (0, 3))))
     grouped, _ = _capture(load_design(spec), tmp_path / "group", "probe", [(a, w)], quantizer, recipe="tile_static")
     assert grouped["windows"][0]["exponents"] == [-8, -8]
     # Convolution reverses the operand roles. A skipped pixel still sets the
     # static input range, while the live scale observes just the used columns.
     for recipe, value in (("tile_static", 6), ("tile_dynamic", -8)):
         conv, _ = _capture(load_design(spec), tmp_path / recipe, "probe", [(w.T, a.T)], quantizer,
-                           role="conv", recipe=recipe, input_peaks=[16384.], stored_weights=(True,))
+                           role="conv", recipe=recipe, input_peaks=[16384.], stored_weights=(True,), scale_budget=2048)
         assert conv["windows"][0]["exponents"] == [-8, value]
-        assert conv["resident_inputs"] == [0, 1]
+        assert conv["restored"] and conv["scale_bytes"] == 2048
+        assert conv["resident_inputs"] == ([0, 1, 4] if recipe == "tile_static" else [0, 1])
+
+
+def test_scale_exit_rejects_unbounded_and_misreported_factors(tmp_path, monkeypatch):
+    import numpy as np
+    import performance
+    import pytest
+
+    from merlin.contracts import load_design
+
+    quantizer = _timing_quantizer(tmp_path)
+    design = load_design(performance.ATLAS / "spec")
+    a = np.array([[1024., 1024.]], np.float32)
+    w = np.array([[1024.], [-1024.]], np.float32)
+    record, _ = performance._capture(design, tmp_path / "large", "probe", [(a, w)], quantizer, scale_budget=2048)
+    assert sum(record["windows"][0]["exponents"]) > 0
+    assert not record["restored"] and record["scale_bytes"] == 0
+
+    # Cancellation hides an incorrect multiplier from the output comparison.
+    windows = performance._windows
+
+    def wrong_scale(*args):
+        tiles, output, (factor,) = windows(*args)
+        assert not np.any(output)
+        return tiles, output, [factor / 2]
+
+    monkeypatch.setattr(performance, "_windows", wrong_scale)
+    with pytest.raises(ValueError, match="authored multiplier"):
+        performance._capture(design, tmp_path / "bad", "probe", [(a, w)], quantizer, scale_budget=2048)
 
 
 def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
     import numpy as np
     import pytest
+    from grader.placed import check_chains
     from performance import ATLAS, MAPPING, _capture
 
     from merlin.compiler.discovery.virtual import ordered_regions
@@ -451,12 +508,24 @@ def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
     a = np.ones((7, 33), np.float32)
     w = np.ones((33, 61), np.float32)
     record, result = _capture(design, tmp_path, "head", [(a, w)], quantizer,
-                              role="qk", recipe="tile_static", complete=True)
+                              role="qk", recipe="tile_static", complete=True, scale_budget=2048)
     assert record["tiles"] == 4 and record["retained"] == 2
     assert record["restored"] and record["resident_inputs"] == []
     np.testing.assert_array_equal(result, a @ w)
     placed = ir.parse((tmp_path / "placed/head/interface.mlir").read_text())
     assert verify(placed, [design]) == {"dispatches": {"atlas": 6}, "contractions": {"atlas": 4}, "host_ops": 0}
+    chain = [
+        {"name": "VMATPUSH_W_MXU1", "fields": {"weight_slot": 0}},
+        {"name": "VMATMUL_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
+        {"name": "VMATMUL_ACC_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
+        {"name": "VMATPOP_BF16_MXU1", "fields": {"accumulator": 0}},
+    ]
+    scale = {"name": "VMUL_BF16"}
+    assert check_chains(placed, design, chain * 2 + [scale, scale])["scaled_readouts"] == 2
+    with pytest.raises(ValueError, match="completed readout"):
+        check_chains(placed, design, [scale] + chain * 2 + [scale])
+    with pytest.raises(ValueError, match="missing a selected scale"):
+        check_chains(placed, design, chain * 2 + [scale])
     block = ir.entry_function(placed).body.block
     first, second = [op for op in block.ops if ir.op_name(op) == DISPATCH]
     assert first.operands[1] is second.operands[1] is block.args[-1]

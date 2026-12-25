@@ -32,7 +32,7 @@ int main(void) {
     uint64_t setup = checkpoint() - start;
     uint64_t elapsed = 0;
     for (unsigned pass = 0; pass < CALLS; ++pass) {
-        /* A stale activation or result cannot satisfy the second check. */
+        /* Re-poison live inputs and outputs outside the measured interval. */
         if (pass) {
             for (unsigned i = 0; i < COUNT(refresh); ++i)
                 write_words(frame + refresh[i].offset, initial + refresh[i].offset, refresh[i].words);

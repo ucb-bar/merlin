@@ -70,6 +70,17 @@ def verified_image(design, build, record):
     return encoded
 
 
+def penguin_frame(option, start, length, *, trace=False):
+    """Check the entire guarded frame, including gaps and immutable inputs."""
+    actual = "final.bin" if trace else "actual.bin"
+    args = [*option.run["args"]]
+    if trace:
+        args.extend(["--output", "trace.log"])
+    args.extend(["--dram", f"initial.bin@{start:#x}", "--dump-dram", f"{actual}@{start:#x}:{length}"])
+    outputs = [{"actual": actual, "expected": "expected.bin"}]
+    return engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
+
+
 def execute(design, image, directory, seed):
     """Run a fixed image with new inputs and check the entire guarded DRAM frame."""
     initial, expected = buffers(design, seed)
@@ -78,10 +89,7 @@ def execute(design, image, directory, seed):
     # No valid result on the finite domain can equal a BF16 NaN.
     (directory / "initial.bin").write_bytes(initial)
     option = declarations.option(ROOT / "sims", "penguin-functional")
-    args = [*option.run["args"], "--dram", f"initial.bin@{A_BASE:#x}",
-            "--dump-dram", f"actual.bin@{A_BASE:#x}:{len(expected)}"]
-    outputs = [{"actual": "actual.bin", "expected": "expected.bin"}]
-    engine = engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
+    engine = penguin_frame(option, A_BASE, len(expected))
     build = declarations.check(engine, None)
     m, n, k = design.software["mappings"][MAPPING]["tile"]
     outcome = engines.Outcome(MAPPING, "matmul", {"m": m, "n": n, "k": k}, False)
@@ -156,7 +164,7 @@ def transfers(design, events, start, end, *, track_reads=False, outputs=()):
     """Require resolved DMA within the case's DRAM aperture and retirement before timing stops."""
     constants = design.configuration["constants"]
     beat = constants["DMA_BEAT_BYTES"]
-    totals = {"dma_read_bytes": 0, "dma_write_bytes": 0, "dma_waits": 0,
+    totals = {"dma_read_bytes": 0, "dma_write_bytes": 0, "dma_loads": 0, "dma_stores": 0, "dma_waits": 0,
               "programmed_delay_cycles": 0, "vloads": 0, "vstores": 0}
     upper = 0
     reads = set()
@@ -178,11 +186,16 @@ def transfers(design, events, start, end, *, track_reads=False, outputs=()):
                 raise ValueError("unresolved DMA or transfer outside the graded DRAM aperture")
             if address % beat or size % beat or size > constants["DMA_MAX_BYTES"]:
                 raise ValueError("timed DMA requires whole aligned beats within the declared transfer limit")
-            totals["dma_read_bytes" if name == "DMA_LOAD_ANY" else "dma_write_bytes"] += size
-            if (track_reads or outputs) and name == "DMA_LOAD_ANY":
-                reads.update(range(address, address + size, beat))
-            if outputs and name == "DMA_STORE_ANY":
-                writes.update(range(address, address + size, beat))
+            if name == "DMA_LOAD_ANY":
+                totals["dma_loads"] += 1
+                totals["dma_read_bytes"] += size
+                if track_reads or outputs:
+                    reads.update(range(address, address + size, beat))
+            else:
+                totals["dma_stores"] += 1
+                totals["dma_write_bytes"] += size
+                if outputs:
+                    writes.update(range(address, address + size, beat))
     if outputs:
         # Only final results may leave the device. No spilling a partial to
         # an output slot and reading it back before the final commit.
