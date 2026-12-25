@@ -372,7 +372,7 @@ def _grader_sandbox(deny: tuple[Path, ...]) -> Check:
     from merlin.oot.grading.probe import _jail
 
     with tempfile.TemporaryDirectory() as ws:
-        proc = subprocess.run([*_jail(deny), "true"], cwd=ws, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run([*_jail(deny).argv(), "true"], cwd=ws, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
         return Check(name, "fail", (proc.stderr or proc.stdout).strip()[-300:])
     return Check(name, "ok", f"codex sandbox ran with {len(deny)} hidden paths")
