@@ -7,20 +7,34 @@ from pathlib import Path
 
 from xdsl.dialects.arith import ConstantOp
 from xdsl.dialects.builtin import (
-    ArrayAttr, BoolAttr, CompileTimeFixedBitwidthType, DictionaryAttr, IndexType, ModuleOp, NoneAttr, i8,
+    ArrayAttr,
+    BoolAttr,
+    CompileTimeFixedBitwidthType,
+    DictionaryAttr,
+    IndexType,
+    ModuleOp,
+    NoneAttr,
+    i8,
 )
 from xdsl.dialects.func import FuncOp, ReturnOp
-from xdsl.dialects.memref import AllocOp, MemRefType, ViewOp
+from xdsl.dialects.memref import (
+    AllocOp,
+    DeallocOp,
+    GlobalOp,
+    MemRef,
+    MemRefType,
+    ViewOp,
+)
 from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
 from merlin.common.paths import env as config_env
 from merlin.compiler.discovery import discover
-from merlin.compiler.frontend.ir import print_generic
-from merlin.infra.mlir import tensor_to_llvm
+from merlin.compiler.frontend.ir import entry_function, parse, print_generic
+from merlin.infra.mlir import BUFFERIZE, tensor_to_llvm
 from merlin.infra.processes import run
 
-from .artifact import llvm_tool, link_input
+from .artifact import link_input, llvm_tool
 from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
@@ -37,6 +51,7 @@ class HostProfile:
     toolchain: NativeToolchain | None = None
     cycle_reader: Path | None = None
     device_link_inputs: tuple[str | Path, ...] | None = None
+    optimize_host_ir: bool = False
 
     @classmethod
     def load(cls, repo: Path) -> "HostProfile":
@@ -51,8 +66,9 @@ class HostProfile:
         triple = record.get("target_triple")
         flags = record.get("object_flags", [])
         compatible = record.get("compatible_triples", [])
+        optimize = record.get("optimize_host_ir", False)
         if (type(expand) is not bool or (triple is not None and (not isinstance(triple, str) or not triple))
-                or not _string_list(flags)
+                or type(optimize) is not bool or not _string_list(flags)
                 or not _string_list(compatible) or (compatible and triple is None)):
             raise ValueError(f"{path}: invalid host profile options")
 
@@ -103,7 +119,7 @@ class HostProfile:
         cycle = source(record["cycle_reader"]) if "cycle_reader" in record else None
         return cls(expand_bf16=expand, target_triple=triple, object_flags=tuple(flags), link_inputs=links("link_inputs"),
                    compatible_triples=tuple(compatible), toolchain=runtime, cycle_reader=cycle,
-                   device_link_inputs=links("device_link_inputs"))
+                   device_link_inputs=links("device_link_inputs"), optimize_host_ir=optimize)
 
 
 def _string_list(values):
@@ -126,17 +142,49 @@ def phase_placement(program, contract, forms):
             "dispatch_candidates": counts}
 
 
-def compile_host(source, directory, count, timeout, *, profile=HostProfile()):
+def compile_host(source, directory, count, timeout, *, profile=None, static=False):
     """Compile the prepared host computation, preserving the same bare-pointer ABI as OOT regions."""
+    if profile is None:
+        profile = HostProfile()
     llvm = directory / "host.llvm.mlir"
-    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16)
-    run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
-        log=directory / "mlir-opt.log")
+    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16, bufferized=static)
     record = {"schema": "merlin.runtime.host-phase.v1", "abi": "merlin.c",
               "pipeline": pipeline, "stages": [{"level": "llvm", "ir": llvm.name}]}
+    if static:
+        # Bare-metal callers can supply one arena instead of linking an allocator.
+        buffered = directory / "host.memref.mlir"
+        record["bufferization"] = f"builtin.module({BUFFERIZE})"
+        run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={record['bufferization']}", "--mlir-print-op-generic",
+             "-o", buffered], timeout=timeout, log=directory / "bufferize.log")
+        size = _buffer_workspace(buffered)
+        record["temporary_bytes"] = size
+        count += int(size > 0)
+        source = buffered
+    run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
+        log=directory / "mlir-opt.log")
+    if profile.optimize_host_ir:
+        record["llvm_opt_pipeline"] = "default<O2>"
     (directory / "compile.json").write_text(json.dumps(record, indent=2) + "\n")
     return link_input(directory, record, parameter_count=count, target_triple=profile.target_triple,
-                      object_flags=profile.object_flags, compatible_triples=profile.compatible_triples)
+                      object_flags=profile.object_flags, compatible_triples=profile.compatible_triples,
+                      optimize_host_ir=profile.optimize_host_ir)
+
+
+def _buffer_workspace(path):
+    """Keep the constants printed by upstream MLIR while assigning a static workspace."""
+    # As in incremental-migration@1f0e21cce runtime/host_calls.py, reserve globals
+    # verbatim. xDSL parses dense<0xFF800000> as an integer magnitude, losing -inf.
+    globals_, lines = [], []
+    for line in path.read_text().splitlines():
+        (globals_ if line.startswith('  "memref.global"()') else lines).append(line)
+    module = parse("\n".join(lines), dialects=(MemRef,))
+    size = place_host_temporaries(entry_function(module))
+    if any(isinstance(op, (AllocOp, DeallocOp, GlobalOp)) for op in module.walk()):
+        raise ValueError("unexpected allocation or global in static host computation")
+    module.verify()
+    header, body = print_generic(module).split("\n", 1)
+    path.write_text("\n".join((header, *globals_, body)))
+    return size
 
 
 def outline_host(inputs, outputs, operations):

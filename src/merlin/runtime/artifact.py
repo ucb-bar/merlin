@@ -56,7 +56,8 @@ def _check_signature(llvm_ir: str, count: int) -> None:
 
 
 def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: str | None = None,
-               object_flags: tuple[str, ...] = (), compatible_triples: tuple[str, ...] = ()) -> Path:
+               object_flags: tuple[str, ...] = (), compatible_triples: tuple[str, ...] = (),
+               optimize_host_ir: bool = False) -> Path:
     """Return an OOT link input or compile its declared final LLVM-dialect MLIR to an object.
 
     The compile record and stage chain must already have passed the OOT probe. Compilers
@@ -94,6 +95,13 @@ def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: 
                 target_description = str((target_triple, *compatible_triples))
             if triple and triple[1] not in (target_triple, *compatible_triples):
                 raise ValueError(f"target triple {triple[1]} is incompatible with {target_description}")
+            if optimize_host_ir:
+                # llc -O2 optimizes machine code, but does not run LLVM's loop and scalar optimizers.
+                optimized = Path(work) / "optimized.bc"
+                features = [flag for flag in object_flags if flag.startswith(("-mattr=", "-mcpu="))]
+                run([llvm_tool("opt"), f"-mtriple={target_triple}", *features, "-passes=default<O2>", ir,
+                     "-o", optimized])
+                ir = optimized
             run([llvm_tool("llc"), "-O2", f"-mtriple={target_triple}", *object_flags,
                  "-filetype=obj", ir, "-o", obj])
         except (ToolNotFound, ToolError) as error:
