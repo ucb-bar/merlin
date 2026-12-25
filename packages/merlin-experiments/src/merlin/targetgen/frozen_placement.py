@@ -54,7 +54,6 @@ def read(declaration: Mapping[str, Any], directory: str | Path) -> dict[str, Any
         raise FrozenPlacementRefusal("frozen Phase 0 placement has no per-operation decisions")
     lanes: dict[str, Counter] = {ACCELERATOR: Counter(), HOST: Counter()}
     source_placements: dict[int, str] = {}
-    rows: Counter = Counter()
     for row in decisions:
         if not isinstance(row, Mapping):
             raise FrozenPlacementRefusal("frozen Phase 0 placement decision is malformed")
@@ -64,13 +63,12 @@ def read(declaration: Mapping[str, Any], directory: str | Path) -> dict[str, Any
         if not isinstance(operation, str) or not operation or type(count) is not int or count < 1:
             raise FrozenPlacementRefusal("frozen Phase 0 placement decision has no operation or count")
         lanes[lane][operation] += count
-        rows[lane] += 1
         if "source_op_indices" in row:
             indices = _source_indices(row["source_op_indices"])
-            if len(indices) != count or source_placements.keys() & indices:
+            if len(indices) < count or source_placements.keys() & indices:
                 raise FrozenPlacementRefusal("frozen decisions have duplicate or inconsistent source identities")
             source_placements.update(dict.fromkeys(indices, lane))
-    if dict(sorted(rows.items())) != dict(sorted(placements.items())):
+    if {lane: total for lane in lanes if (total := lanes[lane].total())} != dict(placements):
         raise FrozenPlacementRefusal("frozen Phase 0 placement counts disagree with its decisions")
     if not lanes[ACCELERATOR]:
         raise FrozenPlacementRefusal("frozen Phase 0 placement puts no operation on the accelerator")

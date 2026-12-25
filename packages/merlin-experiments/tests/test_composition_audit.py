@@ -423,7 +423,7 @@ def test_frozen_source_identity_inventory_is_retained_and_duplicate_claims_refus
             "status": "admitted",
             "program_sha256": digest,
             "decisions": [row],
-            "placements": {"accelerator": 1},
+            "placements": {"accelerator": 3},
         },
     }
     assert FP.read(declaration, tmp_path)["source_placements"] == dict.fromkeys(range(3), "accelerator")
@@ -556,7 +556,7 @@ def composition_execution_inputs(tmp_path, monkeypatch, native_files):
         "software_screen": {
             "status": "admitted",
             "program_sha256": source_sha,
-            "placements": {"accelerator": 1},
+            "placements": {"accelerator": 3},
             "decisions": [
                 {
                     "status": "admitted",

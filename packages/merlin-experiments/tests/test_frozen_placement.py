@@ -40,7 +40,7 @@ def _capsule(tmp_path, *, decisions=None, program=_PROGRAM, **screen):
     )
     rows = {}
     for row in decisions:
-        rows[row["placement"]] = rows.get(row["placement"], 0) + 1
+        rows[row["placement"]] = rows.get(row["placement"], 0) + row["count"]
     declaration = {
         "name": directory.name,
         "kind": "model",
@@ -84,6 +84,16 @@ def test_an_unbound_or_malformed_frozen_placement_is_refused(tmp_path, mutate, r
     declaration, directory = _capsule(tmp_path)
     mutate(declaration)
     with pytest.raises(FP.FrozenPlacementRefusal, match=reason):
+        FP.read(declaration, directory)
+
+
+def test_one_admitted_operation_may_bind_several_source_operations(tmp_path):
+    fused = {**_decision("residual_add", "accelerator"), "source_op_indices": [2, 5, 7]}
+    declaration, directory = _capsule(tmp_path, decisions=[fused])
+    assert FP.read(declaration, directory)["source_placements"] == dict.fromkeys((2, 5, 7), "accelerator")
+    fused.update(count=4)
+    declaration["software_screen"]["placements"] = {"accelerator": 4}
+    with pytest.raises(FP.FrozenPlacementRefusal, match="inconsistent source identities"):
         FP.read(declaration, directory)
 
 
