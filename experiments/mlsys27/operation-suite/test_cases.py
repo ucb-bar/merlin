@@ -89,3 +89,9 @@ def test_the_readme_states_what_the_cases_prove():
 def test_the_two_sets_cover_every_device_operation():
     operations = set(json.loads((HERE / "device_operations.json").read_text()))
     assert {case["overload"] for case in SPEC + FORMS} == operations
+
+
+def test_the_193_harness_splits_operations_as_the_spec_does():
+    roster = json.loads((HERE.parent / "h193/canon193.json").read_text())
+    device = {row["overload"] for row in roster if row["klass"] == "DEVICE57"}
+    assert device == {case["overload"] for case in SPEC + FORMS}
