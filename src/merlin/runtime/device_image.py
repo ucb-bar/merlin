@@ -9,7 +9,7 @@ from xdsl.dialects.builtin import ModuleOp, StringAttr
 from xdsl.dialects.func import CallOp, FuncOp, ReturnOp
 from xdsl.ir import Region
 
-from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
+from merlin.common.digest import sha256_bytes
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import verify
 from merlin.contracts.machine import isa_digest
@@ -32,36 +32,17 @@ class DeviceImage:
 
 
 def publish_image(directory, source: bytes, context, target, *, code, abi, metadata):
-    """Publish a device image and ABI bound to the input bytes consumed by the compiler."""
+    """Publish a device image from a compiler that can load Merlin and the design."""
     from merlin.contracts import load_design
+    from merlin.oot.repository.image_receipt import publish
 
     selected = context.get("designs", {}).get(target)
     if not selected:
         raise ValueError("device image emission requires the selected design in compile context")
     design = load_design(Path(selected))
-    if design.name != target:
-        raise ValueError("device image emission received a different design")
-    if not isinstance(code, bytes) or not code or not isinstance(abi, dict):
-        raise ValueError("device image emission requires nonempty bytes and an ABI object")
-    if not isinstance(metadata, dict) or metadata.keys() - {"mapping", "mappings", "format", "word_count"}:
-        raise ValueError("device image metadata accepts declared mappings, format and optional word_count")
-    mappings, encoding = _image_mappings(metadata, design), metadata.get("format")
-    if not isinstance(encoding, str) or not encoding:
-        raise ValueError("device image requires a binary format")
-    words = metadata.get("word_count")
-    if ("word_count" in metadata and (type(words) is not int or words < 1)
-            or encoding == "raw-le32" and (words is None or words * 4 != len(code))):
-        raise ValueError("device image word count differs from its binary format")
-    image_path, abi_path = directory / "program.bin", directory / "abi.json"
-    write_pretty_json(abi_path, abi)
-    image_path.write_bytes(code)
-    image = {"path": image_path.name, "abi": abi_path.name, "format": encoding,
-             "sha256": sha256_bytes(code), "abi_sha256": sha256_file(abi_path), "isa_sha256": isa_digest(design)}
-    if words is not None:
-        image["word_count"] = words
-    identity = {"mapping": mappings[0]} if len(mappings) == 1 else {"mappings": list(mappings)}
-    return {"input_sha256": sha256_bytes(source), "design_sha256": design.sha256,
-            **identity, "device_image": image}
+    _image_mappings(metadata, design)
+    return publish(directory, source, {"design_sha256": design.sha256, "isa_sha256": isa_digest(design)},
+                   code=code, abi=abi, metadata=metadata)
 
 
 def _image_mappings(record, design):

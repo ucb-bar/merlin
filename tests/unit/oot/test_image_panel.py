@@ -12,10 +12,10 @@ from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile
 from merlin.infra.toolchains import ToolNotFound
 from merlin.oot.grading import image_panel
+from merlin.oot.repository.image_receipt import publish
 from merlin.oot.repository.manifest import PLACED
 from merlin.oot.repository.scaffold import create
 from merlin.runtime.artifact import llvm_tool
-from merlin.runtime.device_image import publish_image
 
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
 MAPPING = "mxu1_matmul"
@@ -47,9 +47,9 @@ def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
         assert options["sandbox"] and evaluator in options["deny"]
         out.mkdir(parents=True)
         code = b"\x73\0\0\0" * words        # ECALL
-        record = publish_image(out, source.read_bytes(), json.loads(context.read_text()), "atlas", code=code,
-                               abi={"entry": "forward"}, metadata={"mapping": MAPPING, "format": "raw-le32",
-                                                                   "word_count": words})
+        record = publish(out, source.read_bytes(), json.loads(context.read_text())["design_digests"]["atlas"], code=code,
+                         abi={"entry": "forward"}, metadata={"mapping": MAPPING, "format": "raw-le32",
+                                                             "word_count": words})
         (out / "compile.json").write_text(json.dumps({"schema": "merlin.oot.compile", **record}))
 
     monkeypatch.setattr(image_panel.probe, "compile", compiled)

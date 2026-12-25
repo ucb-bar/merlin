@@ -415,6 +415,9 @@ def emit_image(machine, context):
         func.return %x : tensor<1xi8>
       }}
     }}""")
+    # Merlin's source is hidden where the compiler of an author runs.
+    driver = repo / "tools/compile.py"
+    driver.write_text(driver.read_text().replace("import _repo", "sys.modules['merlin'] = None\nimport _repo"))
     out = tmp_path / "compiled"
     record = probe.compile(repo, source, out, design=design_path)
     assert [stage["level"] for stage in record["stages"]] == ["isa"]
