@@ -203,72 +203,119 @@ int main(void) {
     subprocess.run([exe], check=True, capture_output=True, timeout=30)
 
 
-@pytest.mark.parametrize("name, fraction, bias, top", [("f8E4M3FN", 3, 7, 0x7F), ("f8E5M2", 2, 15, 0x7C)])
-def test_compile_host_rounds_fp8_casts_once(tmp_path, cc, name, fraction, bias, top):
-    """The numbers halfway between two FP8 numbers and their f32 neighbors, and every FP8 number back in f32."""
+@pytest.mark.parametrize("name, exponent, fraction, bias, top", [
+    ("f8E4M3FN", 4, 3, 7, 0x7F), ("f8E5M2", 5, 2, 15, 0x7C), ("f4E2M1FN", 2, 1, 1, 0x7),
+])
+def test_compile_host_rounds_small_float_casts_once(tmp_path, cc, name, exponent, fraction, bias, top):
+    """The numbers halfway between two small floats and their f32 neighbors, all bf16 numbers, and every code back."""
     try:
         for tool in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(tool)
     except ToolNotFound as error:
         pytest.skip(str(error))
     triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    casts = [("wide", "truncf", "f32", name), ("brain", "truncf", "bf16", name),
+             ("small", "extf", name, "f32"), ("small", "extf", name, "bf16")]
+    body = "".join(f"""
+    %x{i} = tensor.extract %{value}[%zero] : tensor<1x{start}>
+    %y{i} = arith.{cast} %x{i} : {start} to {end}
+    %e{i} = tensor.empty() : tensor<1x{end}>
+    %r{i} = tensor.insert %y{i} into %e{i}[%zero] : tensor<1x{end}>"""
+                   for i, (value, cast, start, end) in enumerate(casts))
+    results = ", ".join(f"tensor<1x{end}>" for *_, end in casts)
     source = tmp_path / "source.mlir"
     source.write_text(f"""
 module {{
-  func.func @forward(%wide: tensor<1xf32>, %narrow: tensor<1x{name}>) -> (tensor<1x{name}>, tensor<1xf32>) {{
-    %zero = arith.constant 0 : index
-    %a = tensor.extract %wide[%zero] : tensor<1xf32>
-    %b = tensor.extract %narrow[%zero] : tensor<1x{name}>
-    %c = arith.truncf %a : f32 to {name}
-    %d = arith.extf %b : {name} to f32
-    %e = tensor.empty() : tensor<1x{name}>
-    %f = tensor.empty() : tensor<1xf32>
-    %g = tensor.insert %c into %e[%zero] : tensor<1x{name}>
-    %h = tensor.insert %d into %f[%zero] : tensor<1xf32>
-    return %g, %h : tensor<1x{name}>, tensor<1xf32>
+  func.func @forward(%wide: tensor<1xf32>, %brain: tensor<1xbf16>, %small: tensor<1x{name}>) -> ({results}) {{
+    %zero = arith.constant 0 : index{body}
+    return %r0, %r1, %r2, %r3 : {results}
   }}
 }}
 """)
     compiled = tmp_path / "compile"
     compiled.mkdir()
-    artifact = compile_host(source, compiled, 4, 30, profile=HostProfile(target_triple=triple))
+    artifact = compile_host(source, compiled, 7, 30, profile=HostProfile(target_triple=triple))
     runner = tmp_path / "runner.c"
     runner.write_text(f"""
 #include <math.h>
 #include <stdint.h>
-enum {{ FRACTION = {fraction}, BIAS = {bias}, TOP = {top} }};
-extern void forward(const float *, const uint8_t *, uint8_t *, float *);
+#include <string.h>
+enum {{ FRACTION = {fraction}, BIAS = {bias}, TOP = {top}, SIGN = 1 << {exponent} + FRACTION }};
+""" + """
+extern void forward(const float *, const uint16_t *, const uint8_t *, uint8_t *, uint8_t *, float *, uint16_t *);
 
-static uint8_t narrow(float x) {{ uint8_t zero = 0, code; float y; forward(&x, &zero, &code, &y); return code; }}
-static float widen(uint8_t code) {{ float zero = 0, y; uint8_t x; forward(&zero, &code, &x, &y); return y; }}
+typedef struct { uint8_t wide, brain; float to_wide; uint16_t to_brain; } Casts;
+static Casts cast(float wide, uint16_t brain, uint8_t small) {
+  Casts y;
+  forward(&wide, &brain, &small, &y.wide, &y.brain, &y.to_wide, &y.to_brain);
+  return y;
+}
+static uint8_t narrow(float x) { return cast(x, 0, 0).wide; }
+static float widen(uint8_t code) { return cast(0, 0, code).to_wide; }
+static uint32_t bits(float x) { uint32_t y; memcpy(&y, &x, 4); return y; }
 
-static float value(int code) {{
+static float value(int code) {
   int exponent = code >> FRACTION, fraction = code & ((1 << FRACTION) - 1);
-  return exponent ? ldexpf((1 << FRACTION) + fraction, exponent - BIAS - FRACTION) : ldexpf(fraction, 1 - BIAS - FRACTION);
-}}
+  return ldexpf((exponent ? 1 << FRACTION : 0) + fraction, (exponent ? exponent : 1) - BIAS - FRACTION);
+}
 
-int main(void) {{
-  for (int code = 0; code < TOP; ++code) {{
+int main(void) {
+  for (int code = 0; code < TOP; ++code) {
     float here = value(code), half = (here + value(code + 1)) / 2;
-    for (int sign = 0; sign < 2; ++sign) {{
+    for (int sign = 0; sign < 2; ++sign) {
       float s = sign ? -1 : 1;
-      int bit = sign << 7;
-      if (widen(code | bit) != s * here || !signbit(widen(code | bit)) != !sign) return 1;
+      int bit = sign * SIGN;
+      if (bits(widen(code | bit)) != bits(s * here)) return 1;
       if (narrow(s * here) != (code | bit)) return 2;
       if (narrow(s * nextafterf(half, 0)) != (code | bit)) return 3;
       if (narrow(s * half) != (code + (code & 1) | bit)) return 4;
       if (narrow(s * nextafterf(half, INFINITY)) != (code + 1 | bit)) return 5;
-    }}
-  }}
-  for (int code = TOP; code < 128; ++code)
-    if (!(code == 0x7C ? isinf(widen(code)) : isnan(widen(code)))) return 6;
-  if (narrow(1e30f) != TOP || narrow(-INFINITY) != (TOP | 128) || (narrow(NAN) & 127) != 127) return 7;
+    }
+  }
+  for (int code = TOP; code < SIGN; ++code)
+    if (!(SIGN == 8 ? widen(code) == 6 : code == 0x7C ? isinf(widen(code)) : isnan(widen(code)))) return 6;
+  if (narrow(1e30f) != TOP || narrow(-INFINITY) != (TOP | SIGN)) return 7;
+  if (SIGN == 128 && (narrow(NAN) & 127) != 127) return 8;
+  for (int code = 0; code < 2 * SIGN; ++code)
+    if (cast(0, 0, code).to_brain != bits(widen(code)) >> 16) return 9;
+  for (uint32_t code = 0; code < 1 << 16; ++code) {
+    uint32_t wide = code << 16;
+    float x;
+    memcpy(&x, &wide, 4);
+    if (cast(0, code, 0).brain != narrow(x)) return 10;
+  }
   return 0;
-}}
+}
 """)
     exe = tmp_path / "program"
     subprocess.run([cc, runner, artifact, "-lm", "-o", exe], check=True, capture_output=True)
     assert subprocess.run([exe], timeout=30).returncode == 0
+
+
+def test_bf16_rounding_needs_no_library_function(tmp_path):
+    """LLVM calls __truncsfbf2 on RISC-V, which the libgcc of GCC 13 does not have."""
+    try:
+        for tool in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(tool)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    source = tmp_path / "source.mlir"
+    source.write_text("""
+module {
+  func.func @forward(%in: tensor<1xf32>) -> tensor<1xbf16> {
+    %zero = arith.constant 0 : index
+    %x = tensor.extract %in[%zero] : tensor<1xf32>
+    %y = arith.truncf %x : f32 to bf16
+    %empty = tensor.empty() : tensor<1xbf16>
+    %out = tensor.insert %y into %empty[%zero] : tensor<1xbf16>
+    return %out : tensor<1xbf16>
+  }
+}
+""")
+    compiled = tmp_path / "compile"
+    compiled.mkdir()
+    artifact = compile_host(source, compiled, 2, 30, profile=HostProfile(target_triple="riscv64-unknown-elf"))
+    assert b"__truncsfbf2" not in artifact.read_bytes()
 
 
 def test_compile_and_link_scalar_program_cli(tmp_path, cc):

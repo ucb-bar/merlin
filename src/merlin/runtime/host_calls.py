@@ -48,7 +48,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
-    from merlin.runtime.host_math import expand_fp8_casts, widen_strict_exp
+    from merlin.runtime.host_math import expand_float_casts, widen_strict_exp
     from merlin.runtime.host_phase import place_host_temporaries
     from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
@@ -63,7 +63,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
         for attributes in (function.arg_attrs or [builtin.DictionaryAttr({}) for _ in function.args])
     ])
     widen_strict_exp(module)
-    expand_fp8_casts(module)
+    expand_float_casts(module)
     module.verify()
     source.write_text(ir_text(module))
 

@@ -1,4 +1,4 @@
-"""Select the evaluation precision of strict operations in native host code, and expand casts that LLVM does not have."""
+"""Select the evaluation precision of strict operations in native host code, and expand casts that LLVM lacks."""
 
 from xdsl.dialects import arith, builtin, math
 from xdsl.rewriter import Rewriter
@@ -25,81 +25,119 @@ def widen_strict_exp(module) -> int:
     return count
 
 
-# format: (fraction bits, exponent bias, the first code that is no finite number)
-FP8 = {"f8E4M3FN": (3, 7, 0x7F), "f8E5M2": (2, 15, 0x7C)}
+
+# The formats below 16 bits. xDSL states the exponent bits, fraction bits and bias of each.
+SMALL_FLOATS = (builtin.Float8E4M3FNType, builtin.Float8E5M2Type, builtin.Float4E2M1FNType)
 
 
-def expand_fp8_casts(module) -> int:
-    """Compute the casts between f32 and an 8-bit float with integer and f32 operations.
+def expand_float_casts(module) -> int:
+    """Compute the casts between f32, bf16, FP8 and FP4 with integer and f32 operations.
 
-    LLVM has no such casts. MLIR's own expansion (``arith-expand``) narrows a number to f16 first. That rounds twice, so a
-    number just beside the middle of two FP8 numbers can go to the wrong one. Here a number is rounded once, to the nearest
-    and to even in the middle, as PyTorch does. A number that is too large becomes the first code that is not finite.
+    LLVM has no casts for FP8 and FP4. On RISC-V its cast from f32 to bf16 calls ``__truncsfbf2``, which the libgcc of
+    GCC 13 does not have. MLIR's own expansion (``arith-expand``) narrows to FP8 through f16, which rounds twice. In FP4
+    it rounds halfway cases up, and numbers between -0.5 and -0.25 lose their sign. Here every number is first written as
+    f32, which is exact, and then rounded once, to the nearest and to even in the middle. LLVM's cast from bf16 to f32 is
+    exact and stays.
     """
     count = 0
     for op in list(module.walk()):
-        if isinstance(op, arith.TruncFOp) and op.input.type == builtin.f32 and str(op.result.type) in FP8:
-            expand = _narrow
-        elif isinstance(op, arith.ExtFOp) and op.result.type == builtin.f32 and str(op.input.type) in FP8:
-            expand = _widen
-        else:
+        if not isinstance(op, (arith.ExtFOp, arith.TruncFOp)):
             continue
-        Rewriter.replace_op(op, expand(op.input, op.result.type))
+        source, target = kinds = op.input.type, op.result.type
+        known = all(kind in (builtin.f32, builtin.bf16) or isinstance(kind, SMALL_FLOATS) for kind in kinds)
+        if not known or kinds == (builtin.bf16, builtin.f32):
+            continue
+        ops = []
+
+        def add(new):
+            ops.append(new)
+            return new.results[0]
+
+        if isinstance(source, SMALL_FLOATS):
+            bits = _widen(add, op.input)
+        elif source == builtin.bf16:
+            half = add(arith.ExtUIOp(add(arith.BitcastOp(op.input, builtin.i16)), builtin.i32))
+            bits = add(arith.ShLIOp(half, _i32(add, 16)))
+        else:
+            bits = add(arith.BitcastOp(op.input, builtin.i32))
+        if isinstance(target, SMALL_FLOATS):
+            code = _narrow(add, bits, target)
+        elif target == builtin.bf16:
+            code = _narrow_bf16(add, bits, op.input if source == builtin.f32 else None)
+        else:
+            code = bits
+        add(arith.BitcastOp(code, target))
+        Rewriter.replace_op(op, ops)
         count += 1
     return count
 
 
-def _narrow(number, target):
-    fraction, bias, top = FP8[str(target)]
+def _i32(add, value):
+    return add(arith.ConstantOp.from_int_and_width(value, 32))
+
+
+def _layout(kind):
+    """The fraction bits, the exponent bias, the last code without a sign, and the first that is no finite number."""
+    form = kind.SEMANTICS
+    last = (1 << form.exponent_bits + form.mantissa_bits) - 1
+    first = {builtin.FloatNonfiniteBehavior.IEEE: last >> form.mantissa_bits << form.mantissa_bits,
+             builtin.FloatNonfiniteBehavior.NAN_ONLY: last,
+             builtin.FloatNonfiniteBehavior.FINITE_ONLY: None}[form.nonfinite]
+    return form.mantissa_bits, form.exponent_bias, last, first
+
+
+def _narrow(add, bits, target):
+    """The code of the FP8 or FP4 number nearest to an f32 number.
+
+    A number that is too large becomes infinity in f8E5M2 and NaN in f8E4M3FN, as in PyTorch, and the largest number in
+    f4E2M1FN, which has neither. NaN has no code in f4E2M1FN and becomes the largest number too.
+    """
+    fraction, bias, last, first = _layout(target)
     drop = 23 - fraction
-    ops = []
-
-    def add(op):
-        ops.append(op)
-        return op.results[0]
-
-    def i32(value):
-        return add(arith.ConstantOp.from_int_and_width(value, 32))
-
-    bits = add(arith.BitcastOp(number, builtin.i32))
-    size = add(arith.AndIOp(bits, i32(0x7FFFFFFF)))
+    size = add(arith.AndIOp(bits, _i32(add, 0x7FFFFFFF)))
     # A normal number: add half of the last place, and a bit less if it is even, then drop the other bits.
-    odd = add(arith.AndIOp(add(arith.ShRUIOp(size, i32(drop))), i32(1)))
-    rounded = add(arith.AddiOp(add(arith.AddiOp(size, odd)), i32((1 << drop - 1) - 1)))
-    normal = add(arith.SubiOp(add(arith.ShRUIOp(rounded, i32(drop))), i32(127 - bias << fraction)))
-    # A smaller one: next to 2**(24 - bias - fraction), the last place of f32 is that of these FP8 numbers.
+    odd = add(arith.AndIOp(add(arith.ShRUIOp(size, _i32(add, drop))), _i32(add, 1)))
+    rounded = add(arith.AddiOp(add(arith.AddiOp(size, odd)), _i32(add, (1 << drop - 1) - 1)))
+    normal = add(arith.SubiOp(add(arith.ShRUIOp(rounded, _i32(add, drop))), _i32(add, 127 - bias << fraction)))
+    # A smaller one: next to 2**(24 - bias - fraction), the last place of f32 is that of these small numbers.
     anchor = 24 - bias - fraction
     near = add(arith.AddfOp(add(arith.BitcastOp(size, builtin.f32)),
                             add(arith.ConstantOp(builtin.FloatAttr(2.0**anchor, builtin.f32)))))
-    small = add(arith.SubiOp(add(arith.BitcastOp(near, builtin.i32)), i32(127 + anchor << 23)))
-    code = add(arith.SelectOp(add(arith.CmpiOp(size, i32(128 - bias << 23), "ult")), small, normal))
-    code = add(arith.MinUIOp(code, i32(top)))
-    code = add(arith.SelectOp(add(arith.CmpiOp(size, i32(0x7F800000), "ugt")), i32(0x7F), code))
-    sign = add(arith.AndIOp(add(arith.ShRUIOp(bits, i32(24))), i32(0x80)))
-    add(arith.BitcastOp(add(arith.TruncIOp(add(arith.OrIOp(code, sign)), builtin.i8)), target))
-    return ops
+    small = add(arith.SubiOp(add(arith.BitcastOp(near, builtin.i32)), _i32(add, 127 + anchor << 23)))
+    code = add(arith.SelectOp(add(arith.CmpiOp(size, _i32(add, 128 - bias << 23), "ult")), small, normal))
+    code = add(arith.MinUIOp(code, _i32(add, last if first is None else first)))
+    if first is not None:
+        code = add(arith.SelectOp(add(arith.CmpiOp(size, _i32(add, 0x7F800000), "ugt")), _i32(add, last), code))
+    width = target.bitwidth
+    sign = add(arith.AndIOp(add(arith.ShRUIOp(bits, _i32(add, 32 - width))), _i32(add, 1 << width - 1)))
+    return add(arith.TruncIOp(add(arith.OrIOp(code, sign)), builtin.IntegerType(width)))
 
 
-def _widen(number, target):
-    fraction, bias, top = FP8[str(number.type)]
-    ops = []
+def _narrow_bf16(add, bits, number):
+    """The upper half of the bits of an f32 number, rounded. Without ``number``, the lower half is known to be zero."""
+    if number is None:
+        return add(arith.TruncIOp(add(arith.ShRUIOp(bits, _i32(add, 16))), builtin.i16))
+    nan = add(arith.CmpfOp(number, number, "une"))
+    odd = add(arith.AndIOp(add(arith.ShRUIOp(bits, _i32(add, 16))), _i32(add, 1)))
+    rounded = add(arith.AddiOp(bits, add(arith.AddiOp(odd, _i32(add, 0x7FFF)))))
+    code = add(arith.TruncIOp(add(arith.ShRUIOp(rounded, _i32(add, 16))), builtin.i16))
+    return add(arith.SelectOp(nan, add(arith.ConstantOp.from_int_and_width(0x7FC0, 16)), code))
 
-    def add(op):
-        ops.append(op)
-        return op.results[0]
 
-    def i32(value):
-        return add(arith.ConstantOp.from_int_and_width(value, 32))
-
-    bits = add(arith.ExtUIOp(add(arith.BitcastOp(number, builtin.i8)), builtin.i32))
-    code = add(arith.AndIOp(bits, i32(0x7F)))
-    # With the exponent field of FP8 in that of f32, the number is too small by the difference of the biases. This also holds
-    # without a leading one, because f32 then has none either.
-    field = add(arith.ShLIOp(code, i32(23 - fraction)))
+def _widen(add, number):
+    """The bits of the f32 number equal to an FP8 or FP4 number."""
+    fraction, bias, last, first = _layout(number.type)
+    width = number.type.bitwidth
+    bits = add(arith.ExtUIOp(add(arith.BitcastOp(number, builtin.IntegerType(width))), builtin.i32))
+    code = add(arith.AndIOp(bits, _i32(add, last)))
+    # With the exponent field of the small format in that of f32, the number is too small by the difference of the
+    # biases. This also holds without a leading one, because f32 then has none either.
+    field = add(arith.ShLIOp(code, _i32(add, 23 - fraction)))
     finite = add(arith.MulfOp(add(arith.BitcastOp(field, builtin.f32)),
                               add(arith.ConstantOp(builtin.FloatAttr(2.0**(127 - bias), builtin.f32)))))
-    other = add(arith.OrIOp(field, i32(0x7F800000)))
-    size = add(arith.SelectOp(add(arith.CmpiOp(code, i32(top), "ult")), add(arith.BitcastOp(finite, builtin.i32)), other))
-    sign = add(arith.ShLIOp(add(arith.AndIOp(bits, i32(0x80))), i32(24)))
-    add(arith.BitcastOp(add(arith.OrIOp(size, sign)), target))
-    return ops
+    size = add(arith.BitcastOp(finite, builtin.i32))
+    if first is not None:
+        other = add(arith.OrIOp(field, _i32(add, 0x7F800000)))
+        size = add(arith.SelectOp(add(arith.CmpiOp(code, _i32(add, first), "ult")), size, other))
+    sign = add(arith.ShLIOp(add(arith.AndIOp(bits, _i32(add, 1 << width - 1))), _i32(add, 32 - width)))
+    return add(arith.OrIOp(size, sign))
