@@ -222,7 +222,8 @@ def _mode_findings(stream: dict, target) -> list[str]:
     result = trace_check.check(
         _bracketed(stream), {"instruction_classes": [], "modes": {"load_state_resident": True}}, target=target
     )
-    return [v for v in result["violations"] if "load-state residency" in v]
+    assert not [v for v in result["violations"] if "load-state residency" in v]
+    return result.get("residency_advisory", {}).get("findings", [])
 
 
 def test_the_declared_mode_fires_on_the_single_slot_nest(support):

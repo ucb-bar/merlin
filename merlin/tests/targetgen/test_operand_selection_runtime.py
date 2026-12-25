@@ -63,8 +63,7 @@ def test_factory_selection_reaches_original_structural_checker_and_preserves_unk
     assert view["instructions"][0]["decoded"] == {"rows": 17}
     assert trace["instructions"][0]["decoded"] == {} and (contract, facts) == before
     checked = trace_check.check(trace, {"modes": {"resident_reuse": True}}, target="array")
-    assert checked["trace_requirement_status"] == "unavailable_fields"
-    assert "resident_reuse" in checked["unavailable_requirements"]
+    assert "residency_advisory" not in checked
 
 
 def test_legacy_contract_has_no_ambient_operand_activation(tmp_path):

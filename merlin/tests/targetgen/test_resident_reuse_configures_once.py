@@ -3,8 +3,9 @@
 The point of a resident-weight capsule is that the weight is packed once and then reused by every
 activation that consumes it. A backend that re-materializes the pack per command still computes the
 right answer -- the repeated transfer writes the bytes that are already there -- so numerics, L0/L1/L2
-and the L3 RTL oracle all pass, and only trace conformance can notice. That is exactly how it was
-found: ``A6_resident_reuse`` passed every tier while re-loading its weight.
+and the L3 RTL oracle all pass, and only the trace can show it. That is exactly how it was found:
+``A6_resident_reuse`` passed every tier while re-loading its weight. The program is slower, not wrong,
+so both halves are reported beside the verdict (``residency_advisory``, ``execution_config_advisory``).
 
 WHAT THIS FILE CORRECTS. The original rule tested a PROXY: ``n_cfg_ex != 1``, under a comment reading
 "weights loaded into the resident region once". A config count is not a statement about the resident
@@ -119,12 +120,16 @@ def _mode_violations(result: dict) -> list[str]:
     return [v for v in result["violations"] if v.startswith("mode resident_reuse")]
 
 
-def test_a_re_materialized_weight_is_rejected():
+def _reloads(result: dict) -> list[str]:
+    return result.get("residency_advisory", {}).get("findings", [])
+
+
+def test_a_re_materialized_weight_is_reported_but_is_not_a_wrong_program():
     """THE DEFECT THE PROXY MISSED: the weight is moved in again for the second matmul."""
     trace = _program(config_ex_per_commit=False, reload_weight=True)
     result = TCK.check(trace, _EXPECTED)
-    assert result["status"] == "fail"
-    findings = _mode_violations(result)
+    assert result["status"] == "pass", result["violations"]
+    findings = _reloads(result)
     assert len(findings) == 1, findings
     assert "redundant load" in findings[0] and "NOT resident" in findings[0]
     assert str(_WEIGHT_SPAD) in findings[0], "the finding must name the destination that was rewritten"
@@ -138,15 +143,15 @@ def test_a_genuinely_resident_weight_is_accepted():
     assert classes.count("MVOUT") == 2, "the reuse must still be visible as two output commits"
     assert classes.count("MVIN") == 3, "one weight load plus one activation load per commit"
     result = TCK.check(trace, _EXPECTED)
-    assert _mode_violations(result) == []
+    assert _reloads(result) == []
     assert result["status"] == "pass", result["violations"]
 
 
-def test_a_re_issued_execution_mode_config_is_rejected():
+def test_a_re_issued_execution_mode_config_is_reported():
     """The surviving half of the original intent, now stated as redundancy rather than a count."""
     trace = _program(config_ex_per_commit=True, reload_weight=False)
     assert [i["class"] for i in trace["instructions"]].count("CONFIG_EX") == 2
-    findings = _mode_violations(TCK.check(trace, _EXPECTED))
+    findings = TCK.check(trace, _EXPECTED)["execution_config_advisory"]["findings"]
     assert len(findings) == 1, findings
     assert "re-issue the configuration already active" in findings[0]
 
@@ -157,10 +162,10 @@ def test_the_two_halves_are_independent():
     This is the property whose absence caused the original miss: one finding was reported, the reader
     fixed the thing it named, and the other defect stayed.
     """
-    findings = _mode_violations(TCK.check(_program(config_ex_per_commit=True, reload_weight=True), _EXPECTED))
-    assert len(findings) == 2, findings
-    assert any("redundant load" in f for f in findings)
-    assert any("already active" in f for f in findings)
+    result = TCK.check(_program(config_ex_per_commit=True, reload_weight=True), _EXPECTED)
+    (reload,), (config,) = _reloads(result), result["execution_config_advisory"]["findings"]
+    assert "redundant load" in reload
+    assert "already active" in config
 
 
 def test_reuse_must_still_be_visible():
@@ -186,7 +191,7 @@ def test_a_reload_after_the_slot_is_reused_is_not_flagged():
     ins.append(_ins("FENCE"))
     for i, x in enumerate(ins):
         x["index"] = i
-    assert _mode_violations(TCK.check({"instructions": ins}, _EXPECTED)) == []
+    assert _reloads(TCK.check({"instructions": ins}, _EXPECTED)) == []
 
 
 def test_a_decoder_that_cannot_see_the_destination_yields_no_finding():
@@ -210,7 +215,7 @@ def test_a_decoder_that_cannot_see_the_destination_yields_no_finding():
     ins.append(_ins("FENCE"))
     for i, x in enumerate(ins):
         x["index"] = i
-    assert _mode_violations(TCK.check({"instructions": ins}, _EXPECTED)) == []
+    assert _reloads(TCK.check({"instructions": ins}, _EXPECTED)) == []
 
 
 def test_the_single_config_still_precedes_the_first_compute():

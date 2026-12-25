@@ -27,7 +27,7 @@ def test_unresolved_write_invalidates_previous_content(destination):
     assert TC.residency_findings({"instructions": instructions}) == []
 
 
-def test_known_reload_remains_a_violation():
+def test_known_reload_is_found():
     findings = TC.residency_findings({"instructions": [load(known()), load(known())]})
     assert len(findings) == 1 and "redundant load" in findings[0]
 
@@ -54,7 +54,7 @@ def test_known_stale_mode_remains_a_violation():
     assert "re-issue" in TC._stale_mode_config_findings(rows)[0]
 
 
-def test_redundant_configuration_is_advisory_but_actual_reload_still_refuses(monkeypatch):
+def test_redundant_configuration_and_reload_are_reported_without_failing_the_program(monkeypatch):
     config = {"class": "CONFIG_EX", "rs1": 4, "rs2": 0}
     trace = {"instructions": [{"class": "FENCE"}, config, load(known()),
                               {"class": "MVOUT"}, config, {"class": "MVOUT"}, {"class": "FENCE"}]}
@@ -63,19 +63,18 @@ def test_redundant_configuration_is_advisory_but_actual_reload_still_refuses(mon
     assert TC.requirements_complete(result)
     assert result["execution_config_advisory"]["required"] is False
     assert "re-issue" in result["execution_config_advisory"]["findings"][0]
+    assert "residency_advisory" not in result
     trace["instructions"].insert(-2, load(known()))
     result = TC.check(trace, {"modes": {"resident_reuse": True}}, target="fixture")
-    assert not TC.requirements_complete(result)
-    assert any("redundant load" in reason for reason in result["violations"])
+    assert TC.requirements_complete(result)
+    assert result["residency_advisory"]["required"] is False
+    assert "redundant load" in result["residency_advisory"]["findings"][0]
 
 
-def test_unresolved_residency_is_unavailable_and_not_complete(monkeypatch):
+def test_unresolved_loads_do_not_claim_a_reload(monkeypatch):
     trace = {"instructions": [{"class": "FENCE"}, load(UNKNOWN), load(UNKNOWN),
                               {"class": "MVOUT"}, {"class": "MVOUT"}, {"class": "FENCE"}]}
     monkeypatch.setattr(TC, "_bound_trace_view", lambda *_: (trace, {}, [], True))
     result = TC.check(trace, {"modes": {"resident_reuse": True}}, target="fixture")
-    assert result["status"] == "fail"
-    assert result["trace_requirement_status"] == "unavailable_fields"
-    assert result["unavailable_requirements"] == ["resident_reuse"]
-    assert not TC.requirements_complete(result)
-    assert not any("redundant load" in text for text in result["violations"])
+    assert TC.requirements_complete(result)
+    assert "residency_advisory" not in result

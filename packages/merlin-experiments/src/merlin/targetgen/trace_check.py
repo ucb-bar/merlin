@@ -352,6 +352,7 @@ def declared_class_coverage(
     observed: set | None = None,
     subsumes: dict | None = None,
     alternatives: dict | None = None,
+    interchangeable: frozenset[str] = frozenset(),
 ) -> tuple[list[str], list[str]]:
     """``(declared classes the instructions do not cover, notes on how others were covered)``.
 
@@ -359,8 +360,10 @@ def declared_class_coverage(
     :func:`check` and any test that compares the two directly. A declared class is covered when an
     instruction of that class is emitted; when an emitted class the target says subsumes it is
     (``subsumes``); or when its declared alternative form is emitted with the declared decoded values
-    (``alternatives``, :func:`alternatives_for`) -- except for a class the capsule lists in
-    ``expected.strict_classes``, which only its own form covers.
+    (``alternatives``, :func:`alternatives_for`); or when both it and an emitted class are in
+    ``interchangeable``, classes that issue the same command from different configuration states. A
+    class with a declared alternative form accepts only that form, and one the capsule lists in
+    ``expected.strict_classes`` accepts only itself.
     """
     present = {str(row.get("class")) for row in instructions}
     seen = present | set(observed or ())
@@ -377,6 +380,10 @@ def declared_class_coverage(
         doer = None if req in strict else _alternative_doer(instructions, (alternatives or {}).get(req) or ())
         if doer is not None:
             notes.append(f"{req} is performed here by the declared alternative {doer}")
+            continue
+        peers = sorted(present & interchangeable) if req in interchangeable else []
+        if peers and req not in strict and req not in (alternatives or {}):
+            notes.append(f"{req} is performed here by {', '.join(peers)}")
             continue
         missing.append(req)
     return missing, notes
@@ -534,8 +541,7 @@ def check(
     selected operand/schedule protocol records missing evidence, rather than a numerical defect.
 
     ``target`` names whose derived facts the two residency modes read (the load-state selector, the
-    retain sentinel and the accumulator bound); without one, a declared residency mode reports a
-    refusal rather than passing in silence."""
+    retain sentinel and the accumulator bound)."""
     violations: list[str] = []
     original_trace = trace
     try:
@@ -565,7 +571,12 @@ def check(
     if alternatives is None:
         alternatives = alternatives_for(target)
     missing, satisfied = declared_class_coverage(
-        expected, ins, observed=observed_classes, subsumes=subsumes, alternatives=alternatives
+        expected,
+        ins,
+        observed=observed_classes,
+        subsumes=subsumes,
+        alternatives=alternatives,
+        interchangeable=roles("movement_in"),
     )
     notes.extend(satisfied)
     violations.extend(f"required instruction class missing: {req}" for req in missing)
@@ -679,15 +690,6 @@ def check(
             ):
                 unresolved_fields.append(mode)
                 violations.append(f"mode {mode} has unresolved original operand fields")
-        if modes.get("resident_reuse"):
-            resident_loads = [row for row in ins if row["class"] in loads]
-            if not resident_loads or any(
-                any(row.get("decoded", {}).get(field) is None for field in ("spad_addr", "rows", "cols"))
-                or _operand_identity(row.get("decoded", {}).get("dram")) is None
-                for row in resident_loads
-            ):
-                unresolved_fields.append("resident_reuse")
-                violations.append("mode resident_reuse has unresolved original load identity/extent fields")
 
     def _any(pred) -> bool:
         return any(pred(i) for i in ins)
@@ -729,27 +731,22 @@ def check(
                 f"mode k_accumulate declared but no accumulate-onto {roles.label('preload')} / "
                 f"{'/'.join(sorted(accumulates))} found"
             )
+    # Keeping a value on chip instead of loading it again makes a program faster, not more correct, so
+    # these findings are reported beside the verdict and never in it.
+    residency = []
     if modes.get("resident_reuse"):
-        # reuse = >=2 compute groups (MVOUTs) but the resident region written ONCE.
         if sum(classes.count(c) for c in stores) < 2:
             violations.append("mode resident_reuse declared but <2 output commits (no reuse visible)")
-        violations += _residency_findings(ins, loads)
+        residency += _residency_findings(ins, loads)
     if modes.get("load_state_resident"):
-        # A load configuration re-establishing state the load path already holds is provably inert
-        # work, decidable from the emitted stream alone -- the stale-mode argument above, on the load
-        # side. The selector's position and the addressable state count come from the target's own
-        # register-bundle layout through its selected support; absent, this refuses in words.
         from merlin.perf import load_state_residency as _LSR
 
         selector = _LSR.load_state_selector(str(target)) if target else None
-        violations += _LSR.residency_findings({"instructions": ins}, selector=selector)
+        residency += _LSR.residency_findings({"instructions": ins}, selector=selector)
     if modes.get("stationary_resident"):
-        # The same argument on the ARRAY side: a staging command naming the block the array already
-        # holds shifts identical bytes through it for nothing. Floors and the accumulator bound are
-        # derived from the target's own ABI and RTL by the module below.
         from merlin.perf import stationary_residency as _SR
 
-        violations += _SR.residency_findings({"instructions": ins}, target=target)
+        residency += _SR.residency_findings({"instructions": ins}, target=target)
     if modes.get("movement"):
         if binding is not None and not protocol_selected:
             loads, stores = set(bound_roles.get("memory", [])), set(bound_roles.get("acc_readout", []))
@@ -797,9 +794,10 @@ def check(
         out["execution_config_advisory"] = {
             "required": False,
             "findings": _stale_mode_config_findings(ins),
-            "scope": "identical execution configuration is redundant command work; actual resident "
-            "reloads, unresolved operands and numerical/tier failures remain qualification gates",
+            "scope": "identical execution configuration is redundant command work",
         }
+    if residency:
+        out["residency_advisory"] = {"required": False, "findings": residency}
     if tile_advisory is not None:
         out["tile_schedule_advisory"] = tile_advisory
     if binding is not None:

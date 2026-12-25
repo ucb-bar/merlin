@@ -106,8 +106,8 @@ def test_operand_layout_is_not_a_selected_tile_schedule(tmp_path, monkeypatch):
 def test_partial_protocol_does_not_invent_resident_load_identity(tmp_path, monkeypatch):
     backend = _bound(tmp_path, monkeypatch, protocol=True)
     result = trace_check.check(_trace(backend, (2, 3, 3)), {"modes": {"resident_reuse": True}}, target="synthetic")
-    assert result["trace_requirement_status"] == "unavailable_fields"
-    assert result["unavailable_requirements"] == ["resident_reuse"]
+    assert result["trace_requirement_status"] == "pass"
+    assert "residency_advisory" not in result
 
 
 def test_weight_bank_stay_class_cannot_replace_accumulation_destination_flag(tmp_path, monkeypatch):

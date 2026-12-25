@@ -200,3 +200,25 @@ def test_a_malformed_alternative_declaration_is_refused() -> None:
     ):
         with pytest.raises(ValueError, match="class_alternatives"):
             TCK.parse_alternatives(bad)
+
+
+# --- load commands that differ only in their configuration state --------------------------------------
+
+
+def test_any_load_command_performs_a_required_load() -> None:
+    trace = _decoded_trace(("MVIN3", {}), ("MVOUT", {}))
+    expected = {"instruction_classes": ["MVIN", "MVOUT"]}
+    result = TCK.check(trace, expected)
+    assert not [v for v in result["violations"] if "missing" in v]
+    assert "MVIN is performed here by MVIN3" in result["satisfied_otherwise"]
+
+
+def test_a_missing_strict_or_seeding_load_is_still_reported() -> None:
+    trace = _decoded_trace(("MVIN2", {}), ("MVOUT", {}))
+    missing = "required instruction class missing: MVIN"
+    strict = {"instruction_classes": ["MVIN"], "strict_classes": ["MVIN"]}
+    assert missing in TCK.check(trace, strict)["violations"]
+    assert missing in TCK.check(_decoded_trace(("MVOUT", {})), {"instruction_classes": ["MVIN"]})["violations"]
+    seed = TCK.parse_alternatives({"MVIN3": [{"class": "MVIN", "decoded": {"is_acc_addr": True}}]})
+    result = TCK.check(trace, {"instruction_classes": ["MVIN3"]}, alternatives=seed)
+    assert "required instruction class missing: MVIN3" in result["violations"]
