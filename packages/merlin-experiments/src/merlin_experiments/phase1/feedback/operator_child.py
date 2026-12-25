@@ -56,6 +56,12 @@ def register_adapter(adapter, *, engine, target, selection, readback_policy):
         _ADAPTERS[adapter] = (engine, target, selection, readback_policy)
 
 
+def is_original(adapter):
+    """Whether another process can rebuild this adapter from its recorded selection."""
+    with _LOCK:
+        return adapter in _ADAPTERS
+
+
 def adapter_selection(adapters, *, target):
     from merlin.targetgen import capsule_runner as runner
 
