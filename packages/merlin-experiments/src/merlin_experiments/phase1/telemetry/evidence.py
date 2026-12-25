@@ -15,7 +15,7 @@ def _role(path: Path) -> str:
     name = path.name
     if "agent_evidence_snapshot" in str(path):
         return "authoritative_agent_visible_broker_or_selfcheck_evidence"
-    if "codex_events.raw" in name:
+    if "codex_events.raw" in name or name.endswith(".stream.raw.jsonl"):
         return "authoritative_provider_cli_stream"
     if "codex_events.timestamped" in name:
         return "arrival_stamped_provider_cli_stream"
@@ -547,6 +547,29 @@ def stream_reconciliation(run_dir: Path) -> dict:
     if not rows:
         failures.append("no_raw_stream_to_reconcile")
     return {"complete": not failures, "failures": failures, "rounds": rows}
+
+
+def claude_stream_reconciliation(run_dir: Path) -> dict:
+    """Prove that each transcript holds every raw Claude Code event in order, plus only its arrival stamp."""
+    rows = []
+    for raw_path in sorted((Path(run_dir) / "rounds").glob("round_*.stream.raw.jsonl")):
+        stem = raw_path.name.removesuffix(".stream.raw.jsonl")
+        row = {"round": stem, "failures": []}
+        try:
+            raw = [json.loads(line) for line in raw_path.read_bytes().splitlines()]
+            stamped = [json.loads(line) for line in raw_path.with_name(f"{stem}.transcript.jsonl").read_bytes().splitlines()]
+            row.update(raw_events=len(raw), stamped_events=len(stamped))
+            if not raw or not all(event.pop("arrived_at", None) for event in stamped) or stamped != raw:
+                row["failures"].append("raw_and_stamped_events_differ")
+        except (OSError, ValueError, AttributeError) as exc:
+            row["failures"].append(f"reconciliation_failed:{type(exc).__name__}")
+        rows.append(row)
+    failures = [f"{row['round']}:{failure}" for row in rows for failure in row["failures"]]
+    return {
+        "complete": bool(rows) and not failures,
+        "failures": failures or ([] if rows else ["no_raw_stream_to_reconcile"]),
+        "rounds": rows,
+    }
 
 
 def resource_telemetry(run_dir: Path) -> dict:

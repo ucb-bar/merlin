@@ -506,6 +506,6 @@ def test_authoring_companions_preserve_existing_patch_points(tmp_path, monkeypat
     observed = tmp_path / "run_timing.json"
     observed.write_text('{"observed": null}')
     calls = []
-    monkeypatch.setattr(report, "write_run_timing", lambda root: calls.append(root) or observed)
+    monkeypatch.setattr(report, "write_run_timing", lambda root, rounds: calls.append((root, rounds)) or observed)
     assert authoring._emit_run_timing(tmp_path, []) == {"observed": None}
-    assert calls == [tmp_path]
+    assert calls == [(tmp_path, [])]

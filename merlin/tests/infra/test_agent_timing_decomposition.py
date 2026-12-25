@@ -372,6 +372,47 @@ def test_missing_raw_stream_blocks_telemetry_completion(tmp_path):
     assert "round_00:missing_raw" in rec["telemetry_integrity"]["failures"]
 
 
+def _claude_run(tmp_path, *, unanswered: bool = False):
+    rounds = tmp_path / "rounds"
+    rounds.mkdir()
+    (tmp_path / "environment.yaml").write_text("driver: claudecode\n")
+    events = [{**_init(), "arrived_at": _at(0)}, _use(10, "a"), _res(20, "a"), _usage(30, "m1", 10, 0, 20, 5, 1)]
+    events += [_use(40, "b")] if unanswered else []
+    raw = [{key: value for key, value in row.items() if key != "arrived_at"} for row in events]
+    for name, rows in (("transcript.jsonl", events), ("stream.raw.jsonl", raw)):
+        (rounds / f"round_00.{name}").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    (rounds / "round_00.prompt.txt").write_text("prompt")
+    evidence = tmp_path / "agent_evidence_snapshot" / ".qa_channel"
+    evidence.mkdir(parents=True)
+    (evidence / "progress.json").write_text("{}")
+    return tmp_path
+
+
+def _claude_failures(run, returncode=0):
+    return TD.decompose_run(run, [{"round": 0, "agent_rc": returncode}])["telemetry_integrity"]["failures"]
+
+
+def test_a_claude_run_is_judged_on_the_files_its_own_driver_writes(tmp_path):
+    run = _claude_run(tmp_path)
+    assert _claude_failures(run) == []
+    assert TD.decompose_run(run)["telemetry_integrity"]["complete"] is False, "an unrecorded ending is not complete"
+    (run / "rounds" / "round_00.prompt.txt").unlink()
+    assert _claude_failures(run) == ["round_00:missing_prompt"]
+
+
+def test_a_claude_transcript_that_differs_from_the_raw_stream_is_incomplete(tmp_path):
+    run = _claude_run(tmp_path)
+    raw = run / "rounds" / "round_00.stream.raw.jsonl"
+    raw.write_text("\n".join(raw.read_text().splitlines()[:-1]) + "\n")
+    assert _claude_failures(run) == ["round_00:raw_and_stamped_events_differ"]
+
+
+def test_only_the_wall_limit_excuses_a_tool_call_without_a_result(tmp_path):
+    run = _claude_run(tmp_path, unanswered=True)
+    assert _claude_failures(run, returncode=124) == []
+    assert _claude_failures(run, returncode=0) == ["unterminated_tool_calls"]
+
+
 # --- the run-directory product ---------------------------------------------------------------------
 
 

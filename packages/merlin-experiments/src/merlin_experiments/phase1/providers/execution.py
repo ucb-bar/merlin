@@ -448,8 +448,12 @@ def launch(
         else:
             from merlin_experiments.phase1.providers import claude_agent as _CLA
 
+            kickoff = _CLA.kickoff_prompt(config.provider.codex_max_subagents)
+            prompt_path = run_dir / "rounds" / f"round_{rnd:02d}.prompt.txt"
+            prompt_path.parent.mkdir(parents=True, exist_ok=True)
+            prompt_path.write_text(kickoff)
             inner = _CLA.session_script(
-                cli_model=_cli_model, effort=effort, ws=ws, limit=config.provider.codex_max_subagents,
+                kickoff=kickoff, cli_model=_cli_model, effort=effort, ws=ws, limit=config.provider.codex_max_subagents,
                 continuous=continuous, timeout=timeout,
             )
         if _bridge_env:

@@ -8,6 +8,8 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
+import yaml
+
 from merlin_experiments.phase1.context import InvocationContext, add_context_arguments, resolve_context
 from merlin_experiments.phase1.telemetry import author_agents, evidence, timeline, token_budget
 
@@ -185,8 +187,59 @@ def _codex_round_integrity(run_dir: Path, timing: dict, tokens: dict, reconcilia
     }
 
 
-def decompose_run(run_dir: Path) -> dict:
-    """The unified process/oracle telemetry record for one run dir."""
+#: What ``timeout`` reports for a turn it stopped, and the launcher records for one at its wall limit.
+_TIMED_OUT = 124
+
+
+def _claude_round_integrity(run_dir: Path, timing: dict, tokens: dict, reconciliation: dict, rounds) -> dict:
+    """Completeness gate for Claude Code rounds.
+
+    One stream carries the lead and every helper, so there is no separate rollout, summary or final file.
+    A call still running when the wall limit stopped the turn has no result to record.
+    """
+    returncodes = {f"round_{row['round']:02d}": row.get("agent_rc") for row in rounds}
+    details, failures = [], []
+    for path in sorted((run_dir / "rounds").glob("round_[0-9][0-9].transcript.jsonl")):
+        stem = path.name.removesuffix(".transcript.jsonl")
+        missing = [
+            name
+            for name, suffix in (("prompt", "prompt.txt"), ("raw", "stream.raw.jsonl"))
+            if not path.with_name(f"{stem}.{suffix}").is_file()
+        ]
+        row_failures = [f"{stem}:missing_{name}" for name in missing]
+        if stem not in returncodes:
+            row_failures.append(f"{stem}:returncode_unrecorded")
+        failures.extend(row_failures)
+        details.append({"round": stem, "complete": not row_failures, "failures": row_failures})
+    if not details:
+        failures.append("no_completed_round_transcript")
+    if timing.get("method") == "unknown":
+        failures.append("agent_timing_unavailable")
+    if timing.get("tool_calls_unterminated") and _TIMED_OUT not in returncodes.values():
+        failures.append("unterminated_tool_calls")
+    if timing.get("tool_results_unpaired"):
+        failures.append("unpaired_tool_results")
+    if not tokens.get("available"):
+        failures.append("provider_token_usage_unavailable")
+    failures.extend(reconciliation["failures"])
+    if not any((run_dir / "agent_evidence_snapshot").rglob("*")):
+        failures.append("agent_visible_evidence_snapshot_missing")
+    return {
+        "complete": not failures,
+        "failures": failures,
+        "rounds": details,
+        "policy": "formal completion requires the exact prompt, matching raw and stamped streams, usage, known "
+        "timing, and paired tools except calls stopped by the wall limit; resource samples are not collected",
+    }
+
+
+def _driver(run_dir: Path) -> str | None:
+    path = run_dir / "environment.yaml"
+    return (yaml.safe_load(path.read_bytes()) or {}).get("driver") if path.is_file() else None
+
+
+def decompose_run(run_dir: Path, rounds=()) -> dict:
+    """The unified process/oracle telemetry record for one run dir; ``rounds`` are its summary rows."""
     run_dir = Path(run_dir)
     paths = transcript_paths(run_dir)
     if not paths:
@@ -208,14 +261,18 @@ def decompose_run(run_dir: Path) -> dict:
         rec["rates"] = timeline._token_rates(rec["tokens"], rec.get("think_generate_s"), rec.get("measured_span_s"))
     rec["oracle"] = oracle_timing(run_dir)
     rec["artifacts"] = evidence.artifact_inventory(run_dir)
-    rec["stream_reconciliation"] = evidence.stream_reconciliation(run_dir)
+    claude = _driver(run_dir) == "claudecode"
+    reconcile = evidence.claude_stream_reconciliation if claude else evidence.stream_reconciliation
+    rec["stream_reconciliation"] = reconcile(run_dir)
     rec["resources"] = evidence.resource_telemetry(run_dir)
     normalized_tokens = rec.get("tokens") or {}
     integrity_tokens = normalized_tokens
     if not integrity_tokens.get("available") and rec["llm"].get("available"):
         integrity_tokens = {"available": True, **rec["llm"]["tokens"]}
-    rec["telemetry_integrity"] = _codex_round_integrity(
-        run_dir, rec, integrity_tokens, rec["stream_reconciliation"], rec["resources"]
+    rec["telemetry_integrity"] = (
+        _claude_round_integrity(run_dir, rec, integrity_tokens, rec["stream_reconciliation"], rounds)
+        if claude
+        else _codex_round_integrity(run_dir, rec, integrity_tokens, rec["stream_reconciliation"], rec["resources"])
     )
     # Every author thread (lead + sub-agents). Accounting only: computed after, and never part of,
     # the integrity verdict above, and a defect in it is recorded rather than raised.
@@ -245,7 +302,7 @@ def _author_agents(run_dir: Path) -> dict:
         return {"available": False, "reason": f"agent accounting failed: {type(exc).__name__}: {exc}"}
 
 
-def write_run_timing(run_dir: Path) -> Path:
+def write_run_timing(run_dir: Path, rounds=()) -> Path:
     """Seal volatile evidence and write ``<run_dir>/timing_detailed.json``.
 
     The run's cost record then gains the sub-agent fields (``subagent_tool_calls_tracked`` and the
@@ -255,7 +312,7 @@ def write_run_timing(run_dir: Path) -> Path:
     evidence.snapshot_codex_rollouts(run_dir)
     evidence.snapshot_agent_evidence(run_dir)
     out = run_dir / "timing_detailed.json"
-    record = decompose_run(run_dir)
+    record = decompose_run(run_dir, rounds)
     out.write_text(json.dumps(record, indent=2))
     try:
         author_agents.annotate_cost_record(run_dir, report=record["author_agents"])
@@ -394,5 +451,5 @@ if __name__ == "__main__":
 
 def _emit_run_timing(run_dir: Path, rounds_summary: list) -> dict:
     """Read the canonical arrival-derived timing record; unknown durations remain null."""
-    out = write_run_timing(run_dir)
+    out = write_run_timing(run_dir, rounds_summary)
     return json.loads(out.read_text(encoding="utf-8"))
