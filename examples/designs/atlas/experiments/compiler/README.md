@@ -101,7 +101,7 @@ Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search
 
 Use the RTL facts, the Atlas design and the frontend above with model2MLIR `f19f492`. Preparation gets its MXU1 quantizer from `starter/frontend/torchao_quantizer.py`. A separate NumPy reference checks the encoded operands and every rounded BF16 partial. Synthetic preparation needs neither a checkpoint nor a reference compiler.
 
-The default `tensor` recipe preserves the original calibrated tests. Pass `--recipe tile_static` for calibrated activations and grouped weights or `--recipe tile_dynamic` for live activation scales. The recipe enters the split cache key and each performance study. It applies to the MXU1 products. The timing probes measure raw device operations, excluding host calibration and scale restoration. For optional weight optimization, use the [model quantizer](../../../../../docs/fusion-dispatch-quantization.md#calibrate-an-exported-model) on a connected graph with its stored parameters.
+The default `tensor` recipe preserves the original calibrated tests. Pass `--recipe tile_static` for calibrated activations and grouped weights or `--recipe tile_dynamic` for live activation scales. The recipe enters the split cache key and each performance study. It applies to the MXU1 products. Calibration stays outside timing. The scaled grid and eligible attention products restore their shared BF16 scale on the VPU after the last K panel. For optional weight optimization, use the [model quantizer](../../../../../docs/fusion-dispatch-quantization.md#calibrate-an-exported-model) on a connected graph with its stored parameters.
 
 ```sh
 src=examples/designs/atlas/experiments/compiler
@@ -119,7 +119,7 @@ Each generated test starts with a PyTorch module. For logical matrix products, p
 
 The shared Merlin cache stores each checked split through the selected `merlin_iface` input. It keys on the design, hardware facts, generator and frontend sources, numerical dependencies, execution settings and the split's seed or capture hashes. Use the same private `MERLIN_EVAL_SEED` and `MERLIN_CACHE` with a fresh `--out` to reuse every split. The development seed is fixed. Check `grader/*-cache.json` for the keys and `grader/held-out.json` for the sealed panels. Keep both and the cache private. Each run binds its own grader and simulator evidence, compiles the selected interface again and reruns the simulations.
 
-Development and qualification require the same 17 cases with different inputs. Each of the five scored kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
+Development and qualification require the same 18 cases with different inputs. Each of the five scored Penguin kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
 
 | Kernel | Cases | Purpose | Scored choice |
 | --- | ---: | --- | --- |
@@ -131,6 +131,7 @@ Development and qualification require the same 17 cases with different inputs. E
 | MXU1 32×256×64 | 1 | Reuse activations across output columns | Yes |
 | MXU1 63×225×31 | 1 | Reuse weights across rows with tails in all three dimensions | Yes |
 | MXU1 128×64×288 | 1 | Exercise repeated DMA command slot use across independent outputs | No |
+| MXU1 64×64×256 with a column scale | 1 | Check register banks and a shared VPU exit after each rounded reduction | SoC only |
 | MXU1 32×8224×32 | 1 | Require staging space reuse past one VMEM bank | No |
 
 The [shape rules](performance.py) use the tile, register file, accumulators, weight slots, DMA channels and bank size. The shared planner checks storage and rejects duplicate padded grids. The host pads the tiles. A numerical boundary inside the long products makes a missed BF16 rounding step observable after cancellation. Preparation compares raw BF16 values against independent integer arithmetic and verifies each selected plan reproduces its interface.
@@ -145,6 +146,14 @@ python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$ru
 1. Development supplies the public MLIR. Qualification checks the same placements with independent operands. Both check the complete guarded frame and the issued commands.
 2. The performance stage compares against the frozen functional compiler on fixed placements. Promotion requires at least 1.02× geometric mean speedup on strict Penguin at confirmation, with no scored group regressing. With AtlasCore enabled each scored group must also match or beat the baseline there. The separate `--compare` experiment above measures which placement wins.
 3. After selection, the runner checks two new padded grids, a dependent matrix/vector chain and four standalone BF16 operations. The four operations cover signed zeros, subnormals, cancellation and rounding. They stay outside the speed score. The chain invokes the same fused region twice with shared weights. The second invocation consumes the requantized first readback. These results cannot affect selection or promotion. Inspect `stages.json` and `final/<commit>.json` for the frozen result. Report Penguin predictions and AtlasCore device cycles separately. Neither includes host work or full SoC memory timing.
+
+## Host and device timing for placed programs
+
+Add `--soc` to `prepare.py --performance` with the pinned EE290 simulator and RISC-V toolchain. This selects paired Shuttle and Atlas RTL speedups for fused bias and ReLU and the scaled MXU1 grid. Both the Penguin and SoC confirmation tiers require at least 1.02× geometric mean speedup with no scored regression.
+
+With `MERLIN_LOOP_WORKSPACE` set to the compiler and `MERLIN_BASELINE` to the frozen reference, run `python "$kit/grader/placed.py" --speed --soc --out "$TMPDIR/atlas-pair"`. The driver initializes one guarded DRAM frame and keeps stored weights there. It checks two calls on the same operands and reports setup and the first call separately. The second call includes refreshing live inputs, uploading instructions, launching and polling, and copying outputs. The poll already covers Atlas DMA and computation.
+
+On a kit with workload captures, `--workload --soc` checks individual packed calls. These measurements exclude host operations between images, including the FP32 attention mask and softmax. Use a linked host driver for end-to-end timing.
 
 ## Shape sweep and workload windows
 
@@ -222,7 +231,7 @@ jq -r '.programs[] | select(.origin.mapping == "mxu0_matmul") |
 | Two tiled products sharing one weight argument | Compare separate products with a packed product and retain weights | Physical operands and checked assembly of the selected rows. The distinct-weight rejection is a discovery regression. The inventory has no separate paired distinct-weight execution capsule. |
 | Ordered matmul with bias and ReLU, one tile or two K panels | Retain BF16 intermediates and delay the epilogue until reduction completes | A checked physical bias layout and baseline writeback for the full result |
 
-The single-product path is the only kit here with SoC RTL grading. Admit each larger workload after its baseline passes both functional and RTL output checks on the same contract. Keep optimization inputs public and reserve separate inputs for confirmation.
+Admit each larger workload after its baseline passes both functional and RTL output checks on the same contract. Keep optimization inputs public and reserve separate inputs for confirmation.
 
 For a full SoC comparison with atlas-mlir, compile the identical ordered recurrence with `atlas-opt` and `atlas-emit`. Check the emitted binary and layout manifest against the same A, transposed W, two-plane BF16 output and guard addresses, then pass its image through the same numerical checks and RTL harness. Record both compiler revisions and use the same kit, SoC binary, memory model, initialization and timing window.
 

@@ -52,6 +52,14 @@ def test_placed_performance_requires_qualification_and_separate_confirmation(tmp
     for name in ("heldout", "sweep", "workload"):
         assert plan.tier(name).final and plan.tier(name).argv[-1] == f"--{name}"
         assert all(name not in stage.tiers and name not in stage.confirm for stage in plan.stages)
+    path.write_text(json.dumps(placed_stages(functional, soc=True)))
+    plan = stages.load(path, load_config(path, run_dir=tmp_path / "run"))
+    first, perf = plan.stages
+    assert first.confirm == ("qualification",)
+    assert perf.objective.tier == "soc-speed" and perf.confirm == ("confirm", "soc-confirm")
+    assert plan.tier("soc-speed").measure and plan.tier("soc-confirm").final
+    for tier in ("speed", "confirm"):
+        assert list(plan.tier("soc-" + tier).argv) == [*plan.tier(tier).argv, "--soc"]
 
 
 def test_shared_schedule_reaches_atlas_isa_in_isolated_starter(tmp_path):
@@ -214,8 +222,9 @@ def test_synthetic_grids_cross_real_boundaries_without_repeating_programs():
     m, n, k = design.software["mappings"]["mxu1_matmul"]["tile"]
     geometry = {"tile_mkn": (m, k, n), "storage_bytes": constants["VMEM_BYTES"]}
     public, held = _shapes(design, geometry)
-    assert len(public) == 6 and len(held) == 2
-    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 8
+    assert len(public) == 7 and len(held) == 2
+    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 9
+    assert public["scaled"]["grid_mkn"] == (2, 2, 8)
     assert public["partial"]["shape_mkn"] == (m, k + 1, n)
     assert public["reduction"]["cost"] * 2 == constants["MREGS"] + 2
     assert public["shared_lhs"]["grid_mkn"] == (1, 8, 2)
@@ -371,32 +380,43 @@ def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
         materialize()
 
 
-def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
+def _timing_quantizer(tmp_path):
     from runpy import run_path
 
-    import numpy as np
     import pytest
-    from performance import ATLAS, _capture
+    from performance import ATLAS
 
-    from merlin.contracts import load_design
     from merlin.oot.repository import scaffold
     from merlin.oot.repository.manifest import ENCODED_ISA, IFACE
-    from merlin.verification.numerical import load_program
 
-    torch = pytest.importorskip("torch")
     pytest.importorskip("m2m.quantize.authored")
     pytest.importorskip("torchao")
     spec = ATLAS / "spec"
     starter = tmp_path / "starter"
     scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"],
                     design=spec, input=IFACE, output=ENCODED_ISA)
-    quantizer = run_path(str(starter / "frontend/torchao_quantizer.py"))["quantizer"]
+    return run_path(str(starter / "frontend/torchao_quantizer.py"))["quantizer"]
+
+
+def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
+    import numpy as np
+    import pytest
+    from performance import ATLAS, _capture
+
+    from merlin.contracts import load_design
+    from merlin.verification.numerical import load_program
+
+    torch = pytest.importorskip("torch")
+    quantizer = _timing_quantizer(tmp_path)
+    spec = ATLAS / "spec"
     a = np.ones((7, 33), np.float32)
     w = np.ones((33, 61), np.float32)
     # A maximum outside the selected tail must still determine the weight scale.
     w[0, 0] = 4.
-    record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer)
+    record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer,
+                         stored_weights=(True, True))
     assert record["tiles"] == 4 and record["retained"] == 2
+    assert record["resident_inputs"] == [2, 3, 4, 5] and not record["restored"]
     source = torch.export.load(tmp_path / "pytorch/0/source.pt2")
     assert any(node.target == torch.ops.aten.matmul.default for node in source.graph.nodes)
     assert [r["exponents"] for r in record["windows"]] == [[-8, -6], [-8, -5]]
@@ -410,8 +430,47 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     # static input range, while the live scale observes just the used columns.
     for recipe, value in (("tile_static", 6), ("tile_dynamic", -8)):
         conv, _ = _capture(load_design(spec), tmp_path / recipe, "probe", [(w.T, a.T)], quantizer,
-                           role="conv", recipe=recipe, input_peaks=[16384.])
+                           role="conv", recipe=recipe, input_peaks=[16384.], stored_weights=(True,))
         assert conv["windows"][0]["exponents"] == [-8, value]
+        assert conv["resident_inputs"] == [0, 1]
+
+
+def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
+    import numpy as np
+    import pytest
+    from performance import ATLAS, MAPPING, _capture
+
+    from merlin.compiler.discovery.virtual import ordered_regions
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface import DISPATCH, InterfaceError, verify
+    from merlin.contracts import load_design
+    from merlin.verification.numerical import load_program
+
+    quantizer = _timing_quantizer(tmp_path)
+    design = load_design(ATLAS / "spec")
+    a = np.ones((7, 33), np.float32)
+    w = np.ones((33, 61), np.float32)
+    record, result = _capture(design, tmp_path, "head", [(a, w)], quantizer,
+                              role="qk", recipe="tile_static", complete=True)
+    assert record["tiles"] == 4 and record["retained"] == 2
+    assert record["restored"] and record["resident_inputs"] == []
+    np.testing.assert_array_equal(result, a @ w)
+    placed = ir.parse((tmp_path / "placed/head/interface.mlir").read_text())
+    assert verify(placed, [design]) == {"dispatches": {"atlas": 6}, "contractions": {"atlas": 4}, "host_ops": 0}
+    block = ir.entry_function(placed).body.block
+    first, second = [op for op in block.ops if ir.op_name(op) == DISPATCH]
+    assert first.operands[1] is second.operands[1] is block.args[-1]
+    first.operands = [block.insert_arg(first.operands[0].type, 0), first.operands[1]]
+    with pytest.raises(InterfaceError, match="bound tile readout"):
+        verify(placed, [design])
+
+    model = ir.parse((tmp_path / "bundle/programs/head/model.mlir").read_text())
+    data = load_program(tmp_path / "bundle", "head", io_only=True)
+    args = [x.view(np.uint8) for x in data.arguments[:-1]] + [data.arguments[-1].view(np.uint16)]
+    assert len(ordered_regions(design, model, args, [MAPPING])["regions"]) == 2
+    for value in (0x4000, 0x7fc0):  # Scaling up or a NaN needs a different numerical proof.
+        args[-1] = np.full(32, value, np.uint16)
+        assert not ordered_regions(design, model, args, [MAPPING])["regions"]
 
 
 def _sample_products(tmp_path, model, args, tile):
@@ -462,6 +521,7 @@ def test_workload_uses_a_live_occurrence_for_both_products(tmp_path):
     args = (lhs, padded, rhs, 2*rhs)
     (row,), samples = _sample_products(tmp_path, Products(), args, (2, 4, 4))
     assert list(samples) == row["source_operations"] == row["application_sites"][1:]
+    assert row["stored_weights"] == [False, False]
     with pytest.raises(ValueError, match="no live PyTorch input window"):
         _sample_products(tmp_path, Products(), (*args[:3], padded.clone()), (2, 4, 4))
 

@@ -12,7 +12,7 @@ from merlin.contracts.numerics.recipes import (
     ordered_matrix_recipe,
 )
 
-from .finite_dot import bf16_vectors, ordered_matrices, ordered_tile_resources
+from .finite_dot import bf16_vectors, ordered_matrices, ordered_tile_resources, tile_scales
 from .residency import product_groups
 
 
@@ -209,18 +209,34 @@ def ordered_regions(design, module, inputs, mappings):
             **({"operand_bindings": matrix["operand_bindings"]} if "operand_bindings" in matrix else {}),
             **({"column_argument": matrix[f"{column}_argument"]} if column else {}),
         }
+    # Keep the bound reduction (including its rounding cadence) intact. Only
+    # move the explicitly authored multiply after the last BF16 readout.
+    block = ir.entry_function(module).body.block
+    ops = list(block.ops)
+    for mapping, root, previous, column, requirements in tile_scales(design, module, eligible):
+        # Scaling by at most one cannot overflow any finite tile result.
+        if np.any((inputs[column] & 0x7fff) > 0x3f80):
+            found["refusals"].append({"mapping": mapping, "reason": "unbounded BF16 tile scale"})
+            continue
+        members = _members(ops, root, ops[previous].results[0], block.args)
+        if members:
+            regions[mapping, (root,)] = {
+                "execution": "ordered", "mapping": mapping, "exit": "scale",
+                "contract_sha256": contract_digest(design, mapping),
+                "requirements": requirements, "roots": [root], "ops": members,
+                "parameters": {"stages": ["scale"]}, "input_root": previous, "column_argument": column,
+            }
     # A standalone vector uses the same BF16 commit as a materialized product exit.
     for lane in bf16_vectors(design, module):
         if any(np.any((x & 0x7fff) >= 0x7f80) for x in inputs):
             found["refusals"].append({"reason": "expected finite BF16 vector operands"})
             continue
-        block = ir.entry_function(module).body.block
         root, stage = lane["root"], lane["stage"]
         column = column_stage([stage])
         if column and not _finite_column(*inputs, stage):
             found["refusals"].append({"reason": f"BF16 column {stage} overflow"})
             continue
-        members = _members(list(block.ops), root, None, block.args)
+        members = _members(ops, root, None, block.args)
         for mapping in sorted(eligible):
             recipe = bf16_vector_recipes(design, mapping).get(stage)
             if (not members or not ordered_matrix_recipe(design, mapping) or not recipe

@@ -115,7 +115,7 @@ def _relu_input(value):
     return None
 
 
-def _column_input(result, operand, shape):
+def _column_input(result, shape):
     """Recover the producer, column broadcast and exact BF16 readout from SSA."""
     # Extend MLSys find_bias_epilogues (e7df771e8) through the FP32 sum and its bit truncation.
     narrowed, = _point(result, shape, "bf16", "arith.truncf", [(shape, "f32")])
@@ -141,8 +141,8 @@ def _column_input(result, operand, shape):
                           [AffineMap.identity(2), column_broadcast(2)])
     source, = _point(wide, shape, "f32", "arith.extf", [(shape, "bf16")])
     vector, = _point(offset, columns, "f32", "arith.extf", [(columns, "bf16")])
-    _require(vector is operand and all(v.has_one_use() for v in (*values, source, wide)))
-    return source, stage
+    _require(all(v.has_one_use() for v in (*values, source, wide)))
+    return source, vector, stage
 
 
 def _column_requirements(lane):
@@ -172,8 +172,8 @@ def bf16_vectors(design, module):
     try:
         result, = _point(end.operands[0], shape, "f32", "arith.extf", [(shape, "bf16")])
         if bias:
-            source, stage = _column_input(result, block.args[1], shape)
-            _require(source is block.args[0] and stage in lanes)
+            source, operand, stage = _column_input(result, shape)
+            _require(source is block.args[0] and operand is block.args[1] and stage in lanes)
             lane = lanes[stage]
             requirements = _column_requirements(lane)
         else:
@@ -190,6 +190,35 @@ def bf16_vectors(design, module):
         return []
     return [{**lane, "status": "conditional", "requirements": requirements,
              "stage": stage, "root": list(block.ops).index(result.owner)}]
+
+
+def tile_scales(design, module, mappings):
+    """Find a BF16 column multiply directly consuming a contract tile's final readout."""
+    from merlin.compiler.interface.tiles import SOURCE, verify_tile
+
+    block = ir.entry_function(module).body.block
+    positions = {op: i for i, op in enumerate(block.ops)}
+    for op, root in positions.items():
+        if not isinstance(op, GenericOp) or len(op.results) != 1:
+            continue
+        result, = op.results
+        if not isinstance(result.type, TensorType) or len(result.type.get_shape()) != 2:
+            continue
+        try:
+            source, column, stage = _column_input(result, result.type.get_shape())
+        except _Mismatch:
+            continue
+        tile = source.owner
+        if (stage != "scale" or column not in block.args or tile not in positions or ir.op_name(tile) != SOURCE
+                or getattr(tile.attributes.get("unit"), "data", None) != design.name):
+            continue
+        mapping = getattr(tile.attributes.get("mapping"), "data", None)
+        if mapping not in mappings:
+            continue
+        verify_tile(tile, design)
+        lane = bf16_vector_recipes(design, mapping).get(stage)
+        if lane and "fused" in lane["dispatches"] and ordered_tile_resources(design, mapping, 1, column=True):
+            yield mapping, root, positions[tile], column.index, _column_requirements(lane)
 
 
 def _match(result, recipe, positions, m, n, k):
@@ -301,7 +330,8 @@ def _ordered_result(design, name, recipe, block, positions, result, m, n, k, bia
             acc = product
         if bias is not None:
             biased = acc
-            acc, column = _column_input(biased, bias, (m, n))
+            acc, operand, column = _column_input(biased, (m, n))
+            _require(operand is bias)
             stages.insert(0, column)
         if product_only:
             epilogue.clear()
