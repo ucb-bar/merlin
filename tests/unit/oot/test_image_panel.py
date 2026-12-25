@@ -1,0 +1,68 @@
+"""Grading of device images: what the evaluator's checker gets, and what happens after a failure."""
+
+import argparse
+import json
+from pathlib import Path
+
+import pytest
+
+from merlin.agent.nodes.tools import oot
+from merlin.compiler.interface.tiles import tile_program
+from merlin.contracts import load_design
+from merlin.contracts.dialects.virtual import evaluate_virtual_tile
+from merlin.infra.toolchains import ToolNotFound
+from merlin.oot.grading import image_panel
+from merlin.oot.repository.manifest import PLACED
+from merlin.oot.repository.scaffold import create
+from merlin.runtime.artifact import llvm_tool
+from merlin.runtime.device_image import publish_image
+
+SPEC = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+MAPPING = "mxu1_matmul"
+CHECKER = '''
+import json
+from pathlib import Path
+def check(image, arguments, goldens, destination, **options):
+    Path(__file__).with_name("seen.json").write_text(json.dumps([[v.hex() for v in arguments], [v.hex() for v in goldens]]))
+    return {"passed": len(image.code) == 4, "summary": "one word expected", "cycles": 5}
+'''
+
+
+@pytest.mark.parametrize("words", (1, 2))
+def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
+    try:
+        llvm_tool("mlir-opt")
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    design = load_design(SPEC)
+    repo, evaluator = tmp_path / "repo", tmp_path / "evaluator"
+    create(repo, target="atlas", flavor="xdsl", levels=None, design=SPEC, input=PLACED, output="device_image")
+    evaluator.mkdir()
+    (evaluator / "checker.py").write_text(CHECKER)
+    (evaluator / "runner").write_bytes(b"simulator")
+    program = tmp_path / "program.mlir"
+    program.write_text(tile_program(design, MAPPING, seeded=True, outlined=True))
+
+    def compiled(repo, source, out, *, context, **options):
+        assert options["sandbox"] and evaluator in options["deny"]
+        out.mkdir(parents=True)
+        code = b"\x73\0\0\0" * words        # ECALL
+        record = publish_image(out, source.read_bytes(), json.loads(context.read_text()), "atlas", code=code,
+                               abi={"entry": "forward"}, metadata={"mapping": MAPPING, "format": "raw-le32",
+                                                                   "word_count": words})
+        (out / "compile.json").write_text(json.dumps({"schema": "merlin.oot.compile", **record}))
+
+    monkeypatch.setattr(image_panel.probe, "compile", compiled)
+    monkeypatch.setenv("MERLIN_OOT_DESIGN", str(SPEC))
+    commands = argparse.ArgumentParser().add_subparsers()
+    oot.register(commands)
+    args = commands.choices["images"].parse_args([
+        str(repo), "--program", str(program), "--seed", "3", "--out", str(tmp_path / "out"),
+        "--checker", str(evaluator / "checker.py"), "--runner", str(evaluator / "runner")])
+    assert args.func(args) == (0 if words == 1 else 1)
+    result, = json.loads(capsys.readouterr().out)["programs"]
+    assert result["passed"] is (words == 1) and result["detail"] == "one word expected"
+
+    arguments, goldens = json.loads((evaluator / "seen.json").read_text())
+    arguments = [bytes.fromhex(value) for value in arguments]
+    assert [bytes.fromhex(value) for value in goldens] == [evaluate_virtual_tile(design, MAPPING, *arguments)]

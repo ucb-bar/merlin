@@ -108,6 +108,30 @@ TOOLS = (
                 background=True,
             ),
             Action(
+                "oot_images",
+                "For a compiler that emits device images: compile programs, run their images on the simulator that the "
+                "grader uses and compare every output bit. Give a panel of example programs, all of it or some names, or "
+                "a placed MLIR program of your own, whose inputs are drawn from the seed and whose expected outputs come "
+                "from the arithmetic in its placed functions. Returns the result of each program: the first problem and "
+                "the cycles. The out directory keeps the input, the compiler's output and the files of the run "
+                "(verification.json with the simulator's command line, reports, memories, traces).",
+                ("images",),
+                (
+                    Param("repo", "path", "repository root (default: the workspace)", positional=True),
+                    Param("panel", "path", "panel.json of the example programs"),
+                    Param("names", "str", "programs of the panel, comma-separated (default: all)"),
+                    Param("program", "path", "a placed MLIR program instead of a panel"),
+                    Param("seed", "int", f"inputs of your own program (default {PUBLIC_SEED})"),
+                    Param("interlocked", "bool", "let the simulator wait at hazards that otherwise are errors; an image "
+                          "that needs this is not correct"),
+                    Param("out", "out", "new workspace directory for the files, such as .tmp/images"),
+                    Param("checker", "path", "the evaluator's image checker", required=True),
+                    Param("runner", "path", "the evaluator's simulator", required=True),
+                ),
+                background=True,
+                requires_bound=("checker", "runner"),
+            ),
+            Action(
                 "oot_status",
                 "State of background oot_run jobs: queued (with position in the queue), running, or done; with "
                 "how many run at once and how busy the machine is. Without job, every job of this session.",
@@ -140,6 +164,18 @@ def register(commands) -> None:
     commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
     commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
+    images = commands.add_parser("images")
+    images.add_argument("repo", type=Path, nargs="?")
+    source = images.add_mutually_exclusive_group(required=True)
+    source.add_argument("--panel", type=Path)
+    source.add_argument("--program", type=Path)
+    images.add_argument("--names")
+    images.add_argument("--seed", type=int, default=PUBLIC_SEED)
+    images.add_argument("--interlocked", action="store_true")
+    images.add_argument("--out", type=Path)
+    for name in ("checker", "runner"):
+        images.add_argument(f"--{name}", type=Path, required=True)
+    images.set_defaults(func=_images)
 
 
 def agent_seed(seed: int | None) -> int:
@@ -175,6 +211,44 @@ def _without(names: tuple[str, ...]):
         os.environ.update(saved)
 
 
+def _output(out: Path | None, label: str) -> Path:
+    """A new directory: the one the agent names, else one in the scratch directory of the session."""
+    if out is None:
+        return Path(tempfile.mkdtemp(prefix=f"merlin-oot-{label}-", dir=os.environ.get(SCRATCH_ENV) or None))
+    out.mkdir(parents=True, exist_ok=False)
+    return out
+
+
+def _images(args) -> int:
+    from merlin.oot.cli import _repo
+    from merlin.oot.grading import image_panel
+
+    design = os.environ.get("MERLIN_OOT_DESIGN")
+    if not design:
+        print("error: the run must supply a target design")
+        return 2
+    try:
+        out = _output(args.out, "images")
+        options = {"interlocked": args.interlocked, "timeout": TIMEOUT_S}
+        evaluator = design, args.checker, args.runner, out / "runs"
+        with _without(HIDDEN_ENV):
+            if args.program:
+                results = {"program": image_panel.try_program(_repo(args), args.program.read_text(), *evaluator,
+                                                              seed=args.seed, **options)}
+            else:
+                names = [name.strip() for name in args.names.split(",")] if args.names else None
+                results = image_panel.grade(_repo(args), args.panel, *evaluator, names=names, **options)["cases"]
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}")
+        return 2
+    programs = [{"program": name, "passed": row["passed"], "detail": row["summary"], "cycles": row["cycles"],
+                 "files": str(out / "runs" / name)} for name, row in results.items()]
+    correct = sum(row["passed"] for row in programs)
+    print(json.dumps({"passed": correct == len(programs), "summary": f"{correct}/{len(programs)} programs correct",
+                      "programs": programs}, indent=1))
+    return 0 if correct == len(programs) else 1
+
+
 def _run(args) -> int:
     from merlin.oot.cli import _families, _repo, _simulator
     from merlin.oot.grading import run as execution
@@ -186,15 +260,11 @@ def _run(args) -> int:
     if _fpga(args, _repo(args)):
         print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
         return 2
-    out = args.out
-    if out is None:
-        out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-", dir=os.environ.get(SCRATCH_ENV) or None))
-    else:
-        try:
-            out.mkdir(parents=True, exist_ok=False)
-        except OSError as exc:
-            print(f"error: cannot create output directory: {exc}")
-            return 2
+    try:
+        out = _output(args.out, "run")
+    except OSError as exc:
+        print(f"error: cannot create output directory: {exc}")
+        return 2
     jobs = execution.jobs_for(args.count)
     with _without(HIDDEN_ENV):
         try:

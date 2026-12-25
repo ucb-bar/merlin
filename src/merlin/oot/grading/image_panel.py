@@ -6,7 +6,6 @@ import shutil
 import struct
 import subprocess
 import tempfile
-from functools import partial
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -156,66 +155,51 @@ def write_panel(schema, design_path, cases, destination, **metadata):
                                     "design_sha256": load_design(design_path).sha256})
 
 
-def _program(module, design, arguments, goldens, destination, compile_and_run):
-    """Run a program with host operations: the host part on this machine, every group of device calls as one image.
-
-    The expected outputs of an image come from the arithmetic in its placed functions. The program goes on with them, so
-    one wrong image does not hide the next one.
-    """
-    images = image_program.split(module, design)
-    with cpu_pool.slot(label=f"compile {destination.name} host program"):
-        host = image_program.link(module, images, destination / "host")
-        references = [image_program.link(image_program.on_host(ir.parse(image.interface), design), (),
-                                         destination / image.symbol / "reference") for image in images]
-    runs = {}
-
-    def device(index, values):
-        expected = references[index](values)
-        image = images[index]
-        runs[image.symbol] = compile_and_run(source=image.interface, arguments=values, goldens=expected,
-                                             destination=destination / image.symbol)
-        return expected
-
-    exact = host(arguments, device) == goldens
-    failed = [f"{symbol}: {run['summary']}" for symbol, run in runs.items() if not run["passed"]]
-    if not exact:
-        failed.append("the program differs from PyTorch with exact images")
-    return {"passed": not failed, "summary": "; ".join(failed) or f"exact with {len(runs)} device images",
-            "cycles": None if failed else sum(run["cycles"] for run in runs.values()), "images": runs}
-
-
-def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
-          sandbox=True):
-    """Compile every program of a panel and compare its results with the capture, byte by byte.
+class Evaluator:
+    """The evaluator's side: compile placed programs with one repository and run the images with its own checker.
 
     Without ``sandbox`` the compiler runs like any other program, for a compiler that is trusted or already confined.
     """
-    repo, panel, out = (Path(path).resolve() for path in (repo, panel, out))
-    design_path = Path(design_path).resolve(strict=True)
-    design = load_design(design_path)
-    prohibited = forbidden(design)
-    manifest = load(repo)
-    record, cases = load_panel(panel)
-    if record.get("design_sha256") != design.sha256 or design.name != manifest.target:
-        raise ValueError("image panel, compiler and spec name different targets")
-    adapter, runner = (Path(path).resolve(strict=True) for path in (adapter, runner))
-    if adapter.is_relative_to(repo) or runner.is_relative_to(repo):
-        raise ValueError("the checker and runner must belong to the evaluator")
-    runner_sha256 = record["runner_sha256"]
-    if sha256_file(runner) != runner_sha256:
-        raise ValueError("image runner differs from the selected build pin")
-    specification = spec_from_file_location("merlin_evaluator_image_checker", adapter)
-    if specification is None or specification.loader is None:
-        raise ValueError("expected a Python image checker")
-    module = module_from_spec(specification)
-    specification.loader.exec_module(module)
-    controls = hooks.load(repo, manifest)
-    out.mkdir(parents=True, exist_ok=False)
-    protected = (out, panel, adapter.parent, runner.parent,
-                 *((Path(baseline).parent,) if baseline else ()),
-                 *(path for interface, bundle, _ in cases.values() for path in (interface, bundle)))
-    def execute(source, context, arguments, goldens, destination):
-        """Compile a placed program to one image and run it with the evaluator's checker."""
+
+    def __init__(self, repo, design_path, adapter, runner, out, *, protected=(), interlocked=False, timeout=120,
+                 sandbox=True):
+        self.repo, self.out = Path(repo).resolve(), Path(out).resolve()
+        self.design_path = Path(design_path).resolve(strict=True)
+        self.design = load_design(self.design_path)
+        self.manifest = load(self.repo)
+        if self.design.name != self.manifest.target:
+            raise ValueError("the compiler and the spec name different targets")
+        self.adapter, self.runner = (Path(path).resolve(strict=True) for path in (adapter, runner))
+        if self.adapter.is_relative_to(self.repo) or self.runner.is_relative_to(self.repo):
+            raise ValueError("the checker and runner must belong to the evaluator")
+        self.runner_sha256 = sha256_file(self.runner)
+        specification = spec_from_file_location("merlin_evaluator_image_checker", self.adapter)
+        if specification is None or specification.loader is None:
+            raise ValueError("expected a Python image checker")
+        self.checker = module_from_spec(specification)
+        specification.loader.exec_module(self.checker)
+        self.controls = hooks.load(self.repo, self.manifest)
+        self.prohibited = forbidden(self.design)
+        self.interlocked, self.timeout, self.sandbox = interlocked, timeout, sandbox
+        self.out.mkdir(parents=True, exist_ok=False)
+        self.protected = (self.out, self.adapter.parent, self.runner.parent, *protected)
+
+    def run(self, name, source, recipe, arguments, goldens):
+        """Run a placed program and compare its outputs with ``goldens``. A failure is a result, not an exception."""
+        destination = self.out / name
+        destination.mkdir()
+        try:
+            context = hooks.context(self.controls, recipe=recipe, designs={self.design.name: str(self.design_path)})
+            if self.manifest.outlined_dispatches:
+                placed = outlined.adapt_tile_panel(ir.parse(source), self.design)
+                if image_program.has_host_operations(placed, self.design):
+                    return self._program(placed, context, arguments, goldens, destination)
+                source = ir.print_generic(placed)
+            return self._image(source, context, arguments, goldens, destination)
+        except FAILURES as error:
+            return {"passed": False, "summary": str(error), "cycles": None}
+
+    def _image(self, source, context, arguments, goldens, destination):
         with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
             work = Path(scratch)
             candidate = work / "input.mlir"
@@ -224,57 +208,131 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
             write_pretty_json(settings, context)
             built = work / "build" / "compiled"
             with cpu_pool.slot(label=f"compile {destination.name} image"):
-                probe.compile(repo, candidate, built, context=settings, design=design_path, timeout_s=timeout,
-                              sandbox=sandbox, deny=protected, scratch=built.parent)
+                probe.compile(self.repo, candidate, built, context=settings, design=self.design_path,
+                              timeout_s=self.timeout, sandbox=self.sandbox, deny=self.protected, scratch=built.parent)
             copied = destination / "compiled"
             shutil.copytree(built, copied, symlinks=True)
         receipt = copied / "compile.json"
         pinned = destination / "input.mlir"
         pinned.write_text(source)
-        signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
-        image = load_image(receipt, design)
+        signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=self.design)
+        image = load_image(receipt, self.design)
         if len(image.code) % 4:
-            raise ValueError("an Atlas device image must contain complete 32-bit words")
+            raise ValueError("a device image must contain complete 32-bit words")
         for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
-            instruction, _ = decode(design.isa["instructions"], word)
-            if instruction in prohibited:
-                raise ValueError(f"word {index}: {prohibited[instruction].why()}")
+            instruction, _ = decode(self.design.isa["instructions"], word)
+            if instruction in self.prohibited:
+                raise ValueError(f"word {index}: {self.prohibited[instruction].why()}")
         with cpu_pool.slot(label=f"simulate {destination.name} image"):
-            return module.check(image, arguments, goldens, destination / "execution", runner=runner,
-                                runner_sha256=runner_sha256, interlocked=interlocked, timeout=timeout, design=design,
-                                signature=signature)
+            return self.checker.check(image, arguments, goldens, destination / "execution", runner=self.runner,
+                                      runner_sha256=self.runner_sha256, interlocked=self.interlocked,
+                                      timeout=self.timeout, design=self.design, signature=signature)
 
-    def attempt(**options):
-        try:
-            return execute(**options)
-        except FAILURES as error:
-            return {"passed": False, "summary": str(error), "cycles": None}
+    def _program(self, module, context, arguments, goldens, destination):
+        """Run the host part of a program on this machine and every group of its device calls as one image.
 
+        The expected outputs of an image come from the arithmetic in its placed functions. The program goes on with them,
+        so one wrong image does not hide the next one.
+        """
+        images = image_program.split(module, self.design)
+        with cpu_pool.slot(label=f"compile {destination.name} host program"):
+            host = image_program.link(module, images, destination / "host")
+            references = [self.reference(ir.parse(image.interface), destination / image.symbol / "reference")
+                          for image in images]
+        runs = {}
+
+        def device(index, values):
+            expected, image = references[index](values), images[index]
+            try:
+                run = self._image(image.interface, context, values, expected, destination / image.symbol)
+            except FAILURES as error:
+                run = {"passed": False, "summary": str(error), "cycles": None}
+            runs[image.symbol] = run
+            return expected
+
+        exact = host(arguments, device) == goldens
+        failed = [f"{symbol}: {run['summary']}" for symbol, run in runs.items() if not run["passed"]]
+        if not exact:
+            failed.append("the program differs from the capture with exact images")
+        return {"passed": not failed, "summary": "; ".join(failed) or f"exact with {len(runs)} device images",
+                "cycles": None if failed else sum(run["cycles"] for run in runs.values()), "images": runs}
+
+    def reference(self, module, directory):
+        return image_program.link(image_program.on_host(module, self.design), (), directory)
+
+
+def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
+          sandbox=True, names=None):
+    """Compile the programs of a panel and compare the results with the captures, byte by byte."""
+    panel = Path(panel).resolve()
+    record, cases = load_panel(panel)
+    if record.get("design_sha256") != load_design(Path(design_path)).sha256:
+        raise ValueError("the image panel belongs to another design")
+    if sha256_file(Path(runner)) != record["runner_sha256"]:
+        raise ValueError("image runner differs from the selected build pin")
+    if names is not None:
+        if unknown := set(names) - cases.keys():
+            raise ValueError(f"no program {', '.join(sorted(unknown))}; the panel has {', '.join(cases)}")
+        cases = {name: cases[name] for name in names}
+    evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout,
+                          sandbox=sandbox, protected=(
+                              panel, *((Path(baseline).parent,) if baseline else ()),
+                              *(path for interface, bundle, _ in cases.values() for path in (interface, bundle))))
     results = {}
     for name, (interface, bundle, program) in cases.items():
-        destination = out / name
-        destination.mkdir()
-        try:
-            load_bundle(bundle).program(program)
-            data = load_program(bundle, program, io_only=True)
-            arguments, goldens = ([value.tobytes() for value in values] for values in (data.arguments, data.goldens))
-            context = hooks.context(controls, recipe=hooks.recipe_of(bundle), designs={design.name: str(design_path)})
-            source = interface.read_text()
-            if manifest.outlined_dispatches:
-                placed = outlined.adapt_tile_panel(ir.parse(source), design)
-                if image_program.has_host_operations(placed, design):
-                    results[name] = _program(placed, design, arguments, goldens, destination,
-                                             partial(attempt, context=context))
-                    continue
-                source = ir.print_generic(placed)
-            results[name] = execute(source, context, arguments, goldens, destination)
-        except FAILURES as exc:
-            results[name] = {"passed": False, "summary": str(exc), "cycles": None}
-    verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
+        load_bundle(bundle).program(program)
+        data = load_program(bundle, program, io_only=True)
+        results[name] = evaluator.run(name, interface.read_text(), hooks.recipe_of(bundle),
+                                      [value.tobytes() for value in data.arguments],
+                                      [value.tobytes() for value in data.goldens])
+    verdict = result_record(panel, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
         verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict)
-    write_pretty_json(out / "verification.json", verdict)
+    write_pretty_json(evaluator.out / "verification.json", verdict)
     return verdict
+
+
+def draw_arguments(types, seed):
+    """Random tensors for a program: integers of the whole range, and normal numbers from 1/8 to 4 with both signs."""
+    import numpy as np
+    from xdsl.dialects.builtin import IntegerType
+
+    from merlin.contracts.numerics.data_format import BF16, E4M3, F16, F32
+
+    formats, rng, values = {form.mlir: form for form in (E4M3, F16, BF16, F32)}, np.random.default_rng(seed), []
+    for typ in types:
+        element, shape = typ.element_type, typ.get_shape()
+        if isinstance(element, IntegerType):
+            values.append(rng.integers(0, 256, (*shape, element.width.data // 8), np.uint8).tobytes())
+            continue
+        form = formats.get(str(element))
+        if form is None:
+            raise ValueError(f"cannot draw random inputs of {element}")
+        exponent = rng.integers(form.bias - 3, form.bias + 2, shape)
+        codes = (rng.integers(0, 2, shape) << form.exponent_bits | exponent) << form.mantissa_bits
+        codes |= rng.integers(0, 1 << form.mantissa_bits, shape)
+        values.append(codes.astype(f"<u{form.bits // 8}").tobytes())
+    return values
+
+
+def try_program(repo, source, design_path, adapter, runner, out, *, seed=0, interlocked=False, timeout=120):
+    """Compile and run a placed program that has no capture.
+
+    Its inputs come from :func:`draw_arguments`, its expected outputs from the arithmetic in its placed functions.
+    """
+    from merlin.common.digest import canonical_sha256
+    from merlin.compiler.interface.tiles import RECIPE_SET, reference_recipe
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+
+    evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout)
+    design, module = evaluator.design, ir.parse(source)
+    outlined.verify(module, [design])
+    body = {"schema": RECIPE_SET,
+            "contracts": [reference_recipe(design, mapping) for mapping in virtual_tile_signatures(design)]}
+    arguments = draw_arguments(ir.entry_function(module).function_type.inputs.data, seed)
+    goldens = evaluator.reference(module, evaluator.out / "reference")(arguments)
+    recipe = {"path": "", "sha256": canonical_sha256(body), "recipe": body}
+    return evaluator.run("program", source, recipe, arguments, goldens)
 
 
 def result_record(panel, adapter, runner_sha256, results, *, interlocked):
