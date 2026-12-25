@@ -910,7 +910,11 @@ def audit_tokens(te: TargetExperiment) -> dict[str, tuple[str, ...]]:
         _stem = _p.stem if not _p.name.endswith(".py") else _p.name[:-3]
         answer.append(f"{_p.parent.name}/{_stem}" if _p.parent.name else _stem)
     answer.append("grader_private")
-    grader_names = [module.rsplit(".", 1)[-1] for module in declared_modules("grader")]
+    # Every runnable package has a ``__main__``, so that stem is qualified by its package.
+    grader_names = [
+        "/".join(module.split(".")[-2:]) if module.endswith(".__main__") else module.rsplit(".", 1)[-1]
+        for module in declared_modules("grader")
+    ]
     # Directory identities are importable packages, not only script filenames.
     # Keep the bare stem for exact relative operands and add their qualified
     # import/path spellings without relying on currently installed contents.

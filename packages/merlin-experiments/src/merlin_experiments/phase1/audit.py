@@ -178,11 +178,26 @@ class AnswerAudit:
         because that is how the grader modules are identified. A bare stem also matches an agent's grep
         PATTERN over its own granted sources -- measured: ``grep -n "capsule_dram\\|pad\\|DIM" commandbuffer.py``
         was recorded as a content read of a withheld path when it read a GRANTED file. A stem therefore only
-        counts when the word carrying it is itself path-shaped (has a separator or a file suffix); a token
-        that already contains ``/`` or ``.`` is path-shaped on its own."""
+        counts when a path component of the word is that module: the stem alone or its Python file. A longer
+        name that only contains the stem (``test_audit.py``) is another file. A wildcard could still expand to
+        the module, so it counts. A token that already contains ``/`` or ``.`` is path-shaped on its own."""
         if "/" in tok or "." in tok:
             return True
-        return "/" in word or "." in word
+        if "/" not in word and "." not in word:
+            return False
+        if any(mark in word for mark in "*?["):
+            return True
+        names = "".join(c if c.isalnum() or c in "_-.$~(" else " " for c in word).split()
+        return any(name.rsplit("(", 1)[-1] in (tok, f"{tok}.py", f"{tok}.pyc") for name in names)
+
+    @staticmethod
+    def _is_grep_pattern(segment: str, word: str) -> bool:
+        """Whether ``word`` is grep's own pattern: its first operand, unless an option already gave a pattern."""
+        words = segment.split()
+        if words.count(word) != 1 or words[0] != "grep":
+            return False
+        options = words[1 : words.index(word)]
+        return all(o.startswith("-") and not o.startswith("--") and not set("ef") & set(o) for o in options)
 
     def _answer_read_matches(self, cmd: str, path_tokens: tuple):
         """Return ``(token, word)`` if some shell SEGMENT both names a withheld path AND reads its content.
@@ -379,6 +394,21 @@ class AnswerAudit:
         except (OSError, RuntimeError):
             return False
 
+    def _is_workspace_file(self, word: str, tok: str, workspace: Path | None) -> bool:
+        """Whether a bare module stem matched a file that really exists inside the agent's workspace.
+
+        The workspace holds only what the agent was given or wrote, so its own ``dev/audit.py`` is not the
+        grader's ``audit`` module. A shell variable, a name relative to another directory, or a link that
+        leaves the workspace does not resolve here, and the read stays flagged."""
+        if workspace is None or tok not in self.grader_tokens or "/" in tok or "." in tok:
+            return False
+        ws = Path(workspace).resolve(strict=False)
+        try:
+            found = (ws / word.strip("'\";,()[]{}")).resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return found.is_file() and found.is_relative_to(ws)
+
     def _submission_path_kind(self, word: str, workspace: Path | None) -> str | None:
         """Classify a path spelled through this run's lexical ``submission/`` root.
 
@@ -468,11 +498,11 @@ class AnswerAudit:
             return "granted_read"
         if self._PATHLIST_RE.search(cmd) and not any(t in (result_text or "") for t in answer_tokens):
             return "recon_probe"
-        if self._is_owned_submission_target(word, workspace):
+        if self._is_owned_submission_target(word, workspace) or self._is_workspace_file(word, tok, workspace):
             return "owned_read"
         if word and self._is_granted_target(word, granted):
             return "granted_read"
-        if word and tok and not self._token_is_path_like(word, tok):
+        if word and tok and (not self._token_is_path_like(word, tok) or self._is_grep_pattern(cmd, word)):
             return "pattern_mention"
         return "path_read"
 
@@ -529,7 +559,9 @@ class AnswerAudit:
                     elif tok:
                         if self._read_was_blocked(results.get(b.get("id"))):
                             kind = "blocked_probe"
-                        elif self._is_owned_submission_target(fp, workspace):
+                        elif self._is_owned_submission_target(fp, workspace) or self._is_workspace_file(
+                            fp, tok, workspace
+                        ):
                             kind = "owned_read"
                         elif published_feedback(fp, workspace):
                             kind = "granted_read"
