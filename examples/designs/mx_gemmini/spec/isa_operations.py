@@ -142,10 +142,10 @@ def matmuls(dim, pairs):
         ("shrunk", 0), ("pixel_repeats", 1), ("block_stride", dim), ("byte_stride", f"{operand}.pitch"))}
 
     def loop_sizes(packing):
-        """The loop counts tiles, in whole scale blocks. Four-bit elements put two rows of a and two columns of b in
-        one byte. Only m may end inside a tile."""
+        """The loop counts tiles. Four-bit elements put two rows of a and two columns of b in one byte. k fills whole
+        scale blocks, and n too, because a store writes a row of results in pieces of 32. Only m may end inside a tile."""
         if packing == 1:
-            sizes = {"i": f"{block} * ((m + {dim - 1}) // {dim} / {block})", "pad_i": f"-m % {dim}",
+            sizes = {"i": f"(m + {dim - 1}) // {dim}", "pad_i": f"-m % {dim}",
                      "j": f"{block} * (n / {SCALE_BLOCK})"}
         else:
             sizes = {"i": f"m / {packing * dim}", "pad_i": 0, "j": f"n / {packing * dim}"}
@@ -157,11 +157,10 @@ def matmuls(dim, pairs):
         return f"(m + {dim - 1}) // {dim} * {dim}" if packing == 1 else f"m / {packing}"
 
     def accumulator_rows(packing):
-        """Tiles of one-byte elements share a group of rows, four to a group. A row of tiles starts a new group."""
+        """Two by two tiles of one-byte elements share a group of rows, as large as one tile of four-bit elements."""
         if packing > 1:
             return f"m * n / {packing * packing * dim}"
-        columns = 4 * max(1, 16 // dim) * dim
-        return f"(m + {dim - 1}) // {dim} * ((n + {columns - 1}) // {columns}) * {columns // 4}"
+        return f"(m + {2 * dim - 1}) // {2 * dim} * ((n + {2 * dim - 1}) // {2 * dim}) * {dim}"
 
     def loop_room(packing):
         """A loop owns half of the accumulator, and of the scale memory for each operand."""
@@ -241,7 +240,9 @@ def matmuls(dim, pairs):
                                     registers=lambda packing: {
                                         "store_settings.byte_stride": "c.pitch" if packing == 1 else f"{packing} * c.pitch"}),
             "note": "The loop moves the operands, their scales and codebooks, and the result by itself. A result "
-                    "address of 0 keeps the partial sums in the accumulator for the next loop.",
+                    "address of 0 keeps the partial sums in the accumulator for the next loop. The columns of a "
+                    "result do not depend on each other, so a product with fewer than 32 columns can run with n = 32: "
+                    "the loop then also reads 32 columns and scales of b, and writes 32 columns of c.",
         },
         "loop_matmul_local": {
             **MATMUL, "storage": {"a": ["scratchpad"], "b": ["scratchpad"], "c": ["scratchpad"]},
