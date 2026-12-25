@@ -164,10 +164,7 @@ def test_actual_build_boundary_reuses_native_compute_lease(shared_pool, tmp_path
 
     with policy.simulation_runtime_slot("spike", wait_timeout_s=1):
         result = invoke()
-        if owner == "llvm":
-            assert result is None
-        else:
-            assert result.stdout == "original output"
+        assert result.stdout == "original output"
 
 
 def test_standalone_spike_launch_uses_the_common_compute_lease(shared_pool, monkeypatch):
@@ -199,6 +196,7 @@ print(json.dumps({engine: policy.capsule_worker_cap(engine) for engine in ("gsim
         (None, {}, {"gsim": 5, "spike": 8, "verilator": 4}),
         (18, {}, {"gsim": 18, "spike": 18, "verilator": 4}),
         (18, {"MERLIN_GSIM_MAX_SLOTS": "4", "MERLIN_SPIKE_MAX_SLOTS": "6"}, {"gsim": 4, "spike": 6, "verilator": 4}),
+        (None, {"MERLIN_VERILATOR_MAX_SLOTS": "1"}, {"gsim": 5, "spike": 8, "verilator": 1}),
     ],
 )
 def test_unset_engine_caps_default_to_the_shared_pool_size(tmp_path, pool, explicit, expected):
@@ -210,7 +208,7 @@ def test_unset_engine_caps_default_to_the_shared_pool_size(tmp_path, pool, expli
 
     env = {key: value for key, value in os.environ.items()
            if key not in {"MERLIN_COMPUTE_CPUS", "MERLIN_COMPUTE_CPU_SLOTS", "MERLIN_GSIM_MAX_SLOTS",
-                          "MERLIN_SPIKE_MAX_SLOTS"}}
+                          "MERLIN_SPIKE_MAX_SLOTS", "MERLIN_VERILATOR_MAX_SLOTS"}}
     if pool is not None:
         env["MERLIN_COMPUTE_CPUS"] = ",".join(map(str, range(4, 4 + pool)))
         env["MERLIN_COMPUTE_CPU_SLOTS"] = str(tmp_path / "slots")

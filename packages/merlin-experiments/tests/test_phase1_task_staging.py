@@ -11,11 +11,14 @@ from merlin_experiments.phase1.levels import LEVELS
 from merlin.targetgen.generalization_prompt import GENERAL_COMPILER_CONTRACT_V3
 
 
-def test_gemmini_full_model_task_is_short_and_allows_edits_during_checks(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scope", ["full", "capsules"])
+def test_the_gemmini_task_states_each_obligation_once(tmp_path, monkeypatch, scope):
     from merlin_experiments.phase1 import resource_prompt
 
     conf = config(tmp_path / "operator", "gemmini")
-    conf = replace(conf, experiment="full", bundle_id="merlin_assisted_rtlchecks_hwbringup_v0")
+    conf = replace(
+        conf, experiment="full", bundle_id="merlin_assisted_rtlchecks_hwbringup_v0", validation_scope=scope
+    )
     (conf.bundle_dir / "tools.txt").write_text("xdsl_kit\ncca_spine\n")
     monkeypatch.setattr(TS, "load_target_experiment", lambda _: object())
     ws, run = conf.context.repo / "workspace", conf.context.repo / "run"
@@ -30,35 +33,21 @@ def test_gemmini_full_model_task_is_short_and_allows_edits_during_checks(tmp_pat
     )
     resource_prompt.append_resource_guidance(ws, run, object())
     task = (ws / "TASK.md").read_text()
-    assert len(task.encode()) <= 12 * 1024
-    assert all(name in task for name in ("ResNet50", "SmolVLA", "TinyLlama", "numerics.approximations"))
+    assert task == (run / "TASK.md").read_text()
+    assert len(task.encode()) <= 6 * 1024
     assert "public_declarations/software-spec.yaml" in task
     assert "`task/" not in task  # the workspace has no task directory
-    assert "public capsule L3 gSIM qualification" in task
-    assert "per-kernel model gSIM replay is not requested" in task
-    assert "--engine spike" in task and "--engine gsim" not in task
-    assert "You may continue editing while a self-check or grade runs" in task
-    # The advertised focused check is the certifying one; a single-engine screen is named as such.
-    assert "`python agent_selfcheck.py --submission submission --capsules A,B`" in task
-    assert "certified pass/fail per capsule" in task and "cannot certify" in task
-    # Checks do not block the author: submit, keep working, collect; batch; try variants beside it.
-    assert "`--wait-budget 5`" in task and "`--attach ID`" in task and "`--list`" in task
-    assert "Several requests may be in flight" in task and "per-request overhead dominates" in task
-    assert "`--capsules changed`" in task and "`--capsules failing`" in task
-    assert "`--submission variants/NAME`" in task and "never graded officially" in task
-    assert "copy the winner there" in task
-    # The short full-model task bypasses the generic resource appendix. Its
-    # served bytes must still expose the actual early public compilation route.
-    assert "--compile-only --scale-probe --capsules PUBLIC_ID --timeout 120" in task
-    assert "--compile-only --capsules PUBLIC_ID --timeout 120" in task
-    assert "public convolution and output-readout families" in task
-    assert "reads no private model shapes" in task
-    assert "grants no numerical, offload, trace or full-model credit" in task
-    assert (
-        len(TS.full_model_task(conf, "bwrap", {"required_public_dev_capsules": 120, "held_out_capsules": 20}).encode())
-        <= 10_000
-    )
-    assert task == (run / "TASK.md").read_text()
+    # The author can work while checks run, send several capsules at once and try variants.
+    for command in ("--wait-budget 5", "--attach ID", "--list", "--submission variants/NAME", "--scale-probe"):
+        assert task.count(command) == 1, command
+    assert "Name every capsule that an edit affects in one request" in task
+    assert "Only `submission/` is graded" in task
+    assert "a tier that did not run is not a pass" in task
+    assert "integrity_exempt: false" in task and "accelerator code, not C kernels" in task
+    # A run without the model check must not ask for results that nothing can measure.
+    models = ("ResNet50", "SmolVLA", "TinyLlama", "numerics.approximations", "agent_model_check.py")
+    assert [name in task for name in models] == [scope == "full"] * len(models)
+    assert ("Complete models are not part of this run" in task) == (scope == "capsules")
 
 
 def config(root, target="synthetic"):
@@ -178,6 +167,27 @@ def test_callbacks_are_actual_inventoried_source_functions(tmp_path):
         identity = treatments.callback_reference(function, owners, label="task staging")
         assert identity["module"] == TS.__name__
         assert identity["source_input"] == "phase1:source:task_staging.py"
+
+
+def test_staged_task_states_the_rules_scored_for_the_selected_tools(tmp_path, monkeypatch):
+    from merlin_experiments.phase1 import conformance_rules as R
+
+    monkeypatch.setattr(TS, "load_target_experiment", lambda _: object())
+    full = "merlin_infra\nxdsl_kit\ncca_spine\nisa_tools\ncca_tools\nrtl_generators\nrtl_facts\n"
+    for name, tools in (("full", full), ("small", "xdsl_kit\n")):
+        conf = replace(config(tmp_path / name, "gemmini"), experiment="full")
+        (conf.bundle_dir / "tools.txt").write_text(tools)
+        ws, run = conf.context.repo / "workspace", conf.context.repo / "run"
+        ws.mkdir()
+        run.mkdir()
+        scope = {"required_public_dev_capsules": 120, "held_out_capsules": 20}
+        TS.build_task("merlin_assisted", ws, run, config=conf, task_scope=scope)
+        task = (ws / "TASK.md").read_text()
+        block = R.author_block("gemmini", "merlin_assisted", R.endpoint_kind("gemmini"), tools.split())
+        assert task.count(block) == 1 and task.count("## Scored working rules") == 1
+        assert (run / "TASK.md").read_text() == task
+        assert ("derived_levers(target_profile" in task) == (name == "full")
+        assert len(task.encode()) <= 12 * 1024
 
 
 @pytest.mark.parametrize("experiment", ["realistic", "full"])

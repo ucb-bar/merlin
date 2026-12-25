@@ -9,7 +9,7 @@ The grammar is a small, regular **MLIR module** using a custom `merlin_iface` di
 deliberately regular enough that:
 
 - a registered **C++ MLIR dialect** parses it natively (`mlir-opt` / `gemmini-opt`), and
-- a **few-line regex parser** (any language) reads it — the reference Python implementation is
+- a **small tokenizer** (any language) reads it — the reference Python implementation is
   `merlin/targetgen/contract/interface_emit.py`.
 
 It is **decoupled from xDSL**: producers emit plain text; consumers parse plain text. No xDSL is

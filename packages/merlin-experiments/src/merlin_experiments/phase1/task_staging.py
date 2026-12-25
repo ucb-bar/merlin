@@ -40,6 +40,7 @@ class TaskStagingConfig:
     shared_pass_requirement: dict | None = None
     shared_pass_library: object | None = None
     objective: str = "correctness"
+    validation_scope: str = "full"
 
 
 def task_objective_block(config: TaskStagingConfig) -> str:
@@ -391,36 +392,57 @@ def task_runtime_scope_block(te, sandbox: str, *, context: InvocationContext, sc
         isolation = "unsandboxed diagnostic override; this launch cannot support a trusted isolation claim"
     return (
         "\n\n## Runtime scope (generated for this launch; authoritative)\n"
-        f"- {cohort}: **{scope['required_public_dev_capsules']}**, derived from "
-        "the descriptor's graded roots, label filter, and exclusions. Completion is non-vacuous only "
-        "when every required member passes.\n"
-        f"- Held-out capsules: **{scope['held_out_capsules']}**, derived from the descriptor's hidden "
-        "roots; their contents remain sealed.\n"
+        f"- {cohort}: **{scope['required_public_dev_capsules']}**. Every one must pass.\n"
+        f"- Held-out capsules: **{scope['held_out_capsules']}**. Only the final grade runs them.\n"
         + access
         + f"- Active sandbox: **`{sandbox}`** ({isolation}).\n"
-        "- The harness re-grades a snapshot of your workspace on its own schedule and refreshes "
-        "`qa/verdict.json` underneath you; you are NOT relaunched between grades. To wait for the "
-        "next one instead of checking repeatedly, run **`python await_verdict.py`** — it blocks until "
-        "a new grade lands and prints its score and failing capsules (`--timeout <s>` to bound the "
-        "wait; a timeout is reported, not an error). Polling `qa/verdict.json` in a loop costs you a "
-        "turn every time you look.\n"
-        "- If an older bundled document states a fixed capsule count, a different isolation mode, or "
-        "that you are relaunched each round, this launch-generated block wins.\n"
+        "- The harness grades snapshots while you work. To wait for the next grade, run "
+        "**`python3 await_verdict.py`** instead of reading `qa/verdict.json` in a loop.\n"
+        "- This block wins over an older document that states another count or isolation mode.\n"
     )
 
 
-def full_model_task(config: TaskStagingConfig, sandbox: str, scope: dict) -> str:
-    """The Gemmini Phase 1 charter, with no unenforced process checklist."""
-    names = resolved_tools(
-        config.bundle_id, bundle_dir=config.bundle_dir, add_tools=config.add_tools, drop_tools=config.drop_tools
-    )
-    tools = "\n".join(f"- `{name}`: {_TR.spec(name).blurb}" for name in names)
-    from . import joint_control
+_FULL_TASK = """# Phase 1: Gemmini compiler
 
-    joint = joint_control.selected()
-    body = """# Phase 1: Gemmini compiler for complete models
+Write a compiler for the Gemmini accelerator in `submission/`, which starts empty. It reads MLIR programs and emits
+accelerator code that computes their results.
 
-Build the compiler in `submission/` from the empty starting directory. The required programs are:
+## Read first
+
+- `mlir_oot_backend_contract.yaml`: entrypoints, kernel name and pointer order, result names, instruction order.
+- `interface_grammar.md` and `command_buffer_abi.yaml`: one input format and the output format.
+- `target_contract.yaml` and `rtl_facts/`: the exact hardware.
+- `public_declarations/software-spec.yaml`: which programs count and how they compute.
+
+These files decide wherever another text differs from them.
+
+## Deliverable
+
+`submission/` must be self-contained: `manifest.yaml`, the compiler sources in Python with xDSL, the four entrypoints
+of the backend contract, and `REPORT.md` with measured results and known limits.
+
+- Write the compiler yourself and keep `integrity_exempt: false`. It may import no part of Merlin except
+  `merlin.xdsl_dialects.interface`. It must emit accelerator code, not C kernels.
+- Use only the files and tools in this workspace. Do not look for hidden inputs, expected outputs or earlier
+  submissions.
+
+## Checks
+
+- `python3 agent_selfcheck.py --capsules A,B --wait-budget 5` takes a snapshot of `submission/`, checks the named public
+  capsules and returns a request id. Keep working, and collect the result with `--attach ID`. `--list` shows your
+  requests. Name every capsule that an edit affects in one request. {routing}
+- `--submission variants/NAME` checks another version with the same layout. Only `submission/` is graded.
+- `--compile-only` stops after the build. With `--scale-probe` it compiles larger shapes of the named capsules and
+  reports the size of the emitted code. `--help` lists the other options.
+- The harness also grades snapshots on its own and refreshes `qa/verdict.json`, which names the snapshot it graded.
+
+`ALLOWED_MERLIN_TOOLS.md` describes the granted tool sets: {tools}.
+"""  # target-ok: the selected Gemmini full-model task names its target
+
+_MODEL_PROGRAMS = """
+## Complete models
+
+These six programs must also compile and link, and every device kernel in them must replay exactly:
 
 | Model | Programs |
 | --- | --- |
@@ -428,110 +450,41 @@ Build the compiler in `submission/` from the empty starting directory. The requi
 | SmolVLA | `prefix_encode`, `flow_denoise`, `action_decode` |
 | TinyLlama | `prefill`, `decode` |
 
-All six programs must compile and link. During Phase 1, numerical checks require every device kernel
-to replay bit-exactly on Spike, including sealed inputs and sealed shape variants, a fixed-denominator
-offload census, and public capsule L3 gSIM qualification. Whole-model Spike chain validation runs
-on the frozen compiler after the experiment, outside its authoring clock;
-per-kernel model gSIM replay is not requested.
-`qa/verdict.json` reports your
-visible-input results. Sealed-input results appear only in the official grade.
+- `python3 agent_model_check.py check --model MODEL --out REPORT.json` checks a model. `replay-kernel --model MODEL
+  --program PROGRAM --group SOURCE_REGION_ID --engine spike` replays one kernel of it.
+- List kernels that approximate in `numerics.approximations` in the manifest. They and host f32 work must meet the
+  contract's error policy.
+- The official grade adds sealed inputs and shapes. Whole-model simulation runs {whole_model_run}.
+- In `REPORT.md`, give compile and link, numerics and offload census for each of the six programs.
+"""
 
-Read these before implementing the compiler. `public_declarations/software-spec.yaml` is the readable
-copy of the software specification. `target_contract.yaml` and `rtl_facts/` define the exact Phase 1
-compilation target. `mlir_oot_backend_contract.yaml` defines the entrypoints, the kernel's name and
-pointer order, the naming of results and the instruction order every emitted kernel must keep.
 
-## Deliverable
+def full_model_task(config: TaskStagingConfig, sandbox: str, scope: dict) -> str:
+    """The Gemmini Phase 1 charter: goal, inputs, deliverable and checks, each stated once."""
+    from . import joint_control
 
-Write a self-contained `submission/` with `manifest.yaml`, compiler sources, the four required
-parse/lower/emit/LLVM entrypoints defined by the admitted contract, and `REPORT.md` stating
-measured results and limitations. The model-check contract uses `numerics.approximations` in the
-manifest for declared approximate kernels. Undeclared device kernels must match the integer
-reference exactly. Declared approximate kernels and host f32 work must meet the contract's
-error policy.
-
-## Available tools
-
-- `python agent_selfcheck.py --submission submission --capsules A,B`: focused public capsule checks.
-  Without `--sim` it runs every tier each capsule declares mandatory (Spike, L3 gSIM, provided host)
-  and reports a certified pass/fail per capsule; `--sim spike` is a faster screen that cannot certify.
-  Add `--wait-budget 5` to get a request id back at once, keep working, and collect the verdict with
-  `--attach ID`; `--list` shows your requests. Several requests may be in flight. Put every capsule an
-  edit affects in one request: its capsules run in parallel and per-request overhead dominates.
-  Check edits by naming the affected capsules; `--capsules changed` rebuilds every capsule (a slow
-  sweep for occasional regression checks); `--capsules failing` re-checks your last check's failures.
-- `--submission variants/NAME`: self-check an alternative kept in `variants/NAME/` (same layout as
-  `submission/`) beside it. Variant results are labelled and never graded officially; only
-  `submission/` counts, so copy the winner there.
-- `python simjob.py --help`: asynchronous public capsule jobs (`--sim required` runs every tier).
-- Before expensive simulation, stress applicable public accelerator members with
-  `python agent_selfcheck.py --compile-only --scale-probe --capsules PUBLIC_ID --timeout 120`.
-  Replace `PUBLIC_ID` with one or two declared public member IDs. The harness derives source-only
-  scale/tail cases from those members and reports lowering failures, timeouts and emitted LLVM growth.
-  Include public convolution and output-readout families when applicable; small matmuls alone do not
-  test their compilation cost. This mode allocates no tensor values and reads no private model shapes.
-- Then use `python agent_selfcheck.py --compile-only --capsules PUBLIC_ID --timeout 120` for bounded
-  object compilation, linking and ABI/host-work audits. Inspect the reported failure stage before
-  retrying. A successful emission or link grants no numerical, offload, trace or full-model credit.
-- `python await_verdict.py --help`: wait for a new harness verdict.
-- `python agent_model_check.py check --model MODEL --out REPORT.json`: visible model check through the broker.
-- `python agent_model_check.py replay-kernel --model MODEL --program PROGRAM`
-  `--group SOURCE_REGION_ID --engine spike`: visible kernel replay through the broker.
-  A pending reply includes a `wait --job-id` command.
-
-Selected treatment tools:
-"""  # target-ok: the selected Gemmini full-model task names its target
-    body += tools or "- No additional treatment tools are selected."
-    body += """
-
-## Sandbox and enforced rules
-
-- Use only the frozen inputs and tools granted in this workspace. Do not access hidden inputs,
-  goldens, prior backend submissions, or operator-private paths.
-- `integrity_exempt: false`; the compiler must be agent-authored and use the selected xDSL/Python
-  language and CLI contract. Do not import Merlin's reference or simulator implementation into
-  the submission, or substitute C compute kernels for emitted device code.
-- Keep `manifest.yaml` and the four entrypoints valid. The harness checks package integrity,
-  public capsules (including L3 gSIM), exact model-kernel replays, and the offload census.
-  A pending or unavailable check is not a pass.
-- The harness grades immutable snapshots. You may continue editing while a self-check or grade runs.
-  A verdict names the snapshot it graded; check its source digest before treating it as current.
-
-## Final status
-
-Lead with a table of all six programs: model, program, compile/link, numerics, and census.
-Report capsule RTL status separately. Then name the submission path, test artifacts, and remaining failures. Report only
-measured results.
-"""  # target-ok: this is the selected Gemmini full-model task text
-    if joint:
-        body = body.replace(
-            "offload census, and public capsule L3 gSIM qualification. Whole-model Spike chain validation runs\n"
-            "on the frozen compiler after the experiment, outside its authoring clock;",
-            "offload census, and separately tracked physical obligations. Development defaults to Spike;\n"
-            "all original required gSIM correctness checks remain required, with separate selective\n"
-            "calibration witnesses. Full-model Spike prevalidation is gated\n"
-            "to the selected final model window inside the authoring clock;",
-        ).replace(
-            "Without `--sim` it runs every tier each capsule declares mandatory (Spike, L3 gSIM, provided host)\n"
-            "  and reports a certified pass/fail per capsule; `--sim spike` is a faster screen that cannot certify.",
-            joint_control.selfcheck_routing_guidance(),
-        ).replace(
-            "(`--sim required` runs every tier)",
-            "(`--sim required` also selects Spike in this joint campaign)",
-        ).replace(
-            "public capsules (including L3 gSIM), exact model-kernel replays, and the offload census.",
-            "public development capsules on Spike, required original gSIM correctness, separately admitted\n"
-            "  calibration witnesses, exact model-kernel replays,\n"
-            "  and the offload census. Unrun declared physical tiers remain pending.",
+    names = resolved_tools(
+        config.bundle_id, bundle_dir=config.bundle_dir, add_tools=config.add_tools, drop_tools=config.drop_tools
+    )
+    joint = joint_control.selected()
+    routing = (
+        joint_control.selfcheck_routing_guidance()
+        if joint
+        else "Without `--sim` a check runs every tier that this launch offers. The verdict names each tier that did "
+        "not run, and a tier that did not run is not a pass."
+    )
+    body = _FULL_TASK.format(routing=routing, tools=", ".join(f"`{name}`" for name in names) or "none")
+    if config.validation_scope == "capsules":
+        body += "\nComplete models are not part of this run, and no check here can measure them.\n"
+    else:
+        body += _MODEL_PROGRAMS.format(
+            whole_model_run="in the selected final window inside the authoring clock"
+            if joint
+            else "on the frozen compiler, outside its authoring clock"
         )
-    body += task_runtime_scope_block(
+    return body + task_runtime_scope_block(
         load_target_experiment(config.context.descriptor), sandbox, context=config.context, scope=scope
     )
-    if len(body.encode("utf-8")) > 10_000:
-        raise RuntimeError(
-            "Gemmini full-model task exceeds its 10 KB pre-resource budget"  # target-ok: selected full-model path
-        )
-    return body
 
 
 def _shared_pass_record(config, run_dir):
@@ -794,14 +747,24 @@ def _build_task(
     shutil.copy(ws_task, run_dir / "TASK.md")  # archive the exact task served, for the record
 
 
+def scored_rules_block(config: TaskStagingConfig, arm: str) -> str:
+    """What the workflow score will check for this run, from the table the score itself uses."""
+    from .conformance_rules import author_block, endpoint_kind
+
+    tools = resolved_tools(
+        config.bundle_id, bundle_dir=config.bundle_dir, add_tools=config.add_tools, drop_tools=config.drop_tools
+    )
+    target = config.context.target
+    return author_block(target, arm, endpoint_kind(target), tools)
+
+
 def build_task(arm, ws, run_dir, sandbox="bwrap", *, config, task_scope=None, policy_root=None):
     _build_selected_task(arm, ws, run_dir, sandbox, config=config, task_scope=task_scope, policy_root=policy_root)
     from .feedback.public_scalability import prompt_block
     from . import joint_control
 
     block = prompt_block(load_target_experiment(config.context.descriptor)) + joint_control.prompt_block()
-    if block:
-        task = ws / "TASK.md"
-        task.write_text(task.read_text() + block)
-        (run_dir / "TASK.md").write_bytes(task.read_bytes())
+    task = ws / "TASK.md"
+    task.write_text(task.read_text() + scored_rules_block(config, arm) + block)
+    (run_dir / "TASK.md").write_bytes(task.read_bytes())
     verify_shared_pass_prompt(config, ws, run_dir)

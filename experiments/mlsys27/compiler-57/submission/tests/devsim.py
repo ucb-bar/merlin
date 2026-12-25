@@ -13,6 +13,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from gemmini_oot import devir as D, lower  # noqa: E402,F401
 from gemmini_oot.driver import parse_program  # noqa: E402
+from gemmini_oot.program import INPUT_ROLES  # noqa: E402
 from gemmini_oot.registry import lower_program  # noqa: E402
 
 NP = {"f32": np.float32, "i8": np.int8, "i16": np.int16, "i32": np.int32, "i64": np.int64}
@@ -31,7 +32,7 @@ class Machine:
         self.mem = rng.integers(-128, 128, top, dtype=np.int8)
         self.sp = rng.integers(-128, 128, (D.SP_ROWS, D.DIM)).astype(np.int64)
         self.acc = rng.integers(-1 << 31, 1 << 31, (D.ACC_ROWS, D.DIM))
-        self.ld, self.weights, self.out, self.device, self.relu = {}, None, None, 0, False
+        self.ld, self.weights, self.out, self.device, self.relu, self.turn = {}, None, None, 0, False, (0, 0)
         for b, data in kernel.consts.values():
             self.write(b.name, np.frombuffer(data, np.int8))
 
@@ -44,6 +45,9 @@ class Machine:
         return np.frombuffer(self.mem[self.base[name]:self.base[name] + n].tobytes(), NP[dtype]).reshape(shape)
 
     def value(self, a, env):
+        if isinstance(a, D.ScalarWord):
+            at = self.value(a.ptr, env)
+            return int.from_bytes(self.mem[at:at + 4].tobytes(), "little") << 32 | a.low
         return a.const + sum(c * env[v.id] for v, c in a.terms) + (self.base[a.base.name] if a.base else 0)
 
     def run(self, nodes, env):
@@ -61,7 +65,8 @@ class Machine:
         rows, cols, at = y >> 48 & 0xFFFF, y >> 32 & 0xFFFF, y & 0xFFFFFFFF
         row = at & 0x3FFF
         if f == D.F_CONFIG and x & 3 == 0:
-            self.relu = bool(x >> 3 & 1)
+            assert x >> 2 & 1, "only the weight-stationary dataflow is modelled"
+            self.relu, self.turn = bool(x >> 3 & 1), (x >> 8 & 1, x >> 9 & 1)
         elif f == D.F_CONFIG and x & 3 == 1:
             self.ld[x >> 3 & 3] = (y, x >> 16 & 0xFFFF, x >> 2 & 1, _f32(x >> 32))
         elif f == D.F_CONFIG and x & 3 == 2:
@@ -100,11 +105,13 @@ class Machine:
             if b != D.GARBAGE:
                 self.weights = np.zeros((D.DIM, D.DIM), np.int64)
                 self.weights[:br, :bc] = self.sp[b:b + br, :bc]
+                self.weights = self.weights.T if self.turn[1] else self.weights
             self.out = (at, rows, cols)
         elif f in (D.F_COMPUTE_PRE, D.F_COMPUTE_ACC):
             r, c, a = x >> 48 & 0xFFFF, x >> 32 & 0xFFFF, x & 0xFFFFFFFF
             to, orows, ocols = self.out
-            v = self.sp[a:a + r, :c] @ self.weights[:c, :ocols]
+            left = self.sp[a:a + r, :c].T if self.turn[0] else self.sp[a:a + r, :c]
+            v = left @ self.weights[:left.shape[1], :ocols]
             if at != D.GARBAGE:
                 v = v + self.sp[at:at + r, :ocols]
             for i in range(orows):
@@ -123,7 +130,7 @@ class Machine:
 def run(text, inputs):
     cx = lower_program(parse_program(text))
     m, p = Machine(cx.k), cx.p
-    names = [n for n, t in p.tensors.items() if t.role == "input"]
+    names = [n for n, t in p.tensors.items() if t.role in INPUT_ROLES and t.data is None]
     for n, a in zip(names, inputs, strict=True):
         assert (p.tensors[n].shape, NP[p.tensors[n].dtype]) == (a.shape, a.dtype.type)
         m.write(n, a)

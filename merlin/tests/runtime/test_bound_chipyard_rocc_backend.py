@@ -355,7 +355,7 @@ def test_metadata_and_renderer_preserve_original_data_without_tools(selection, m
     monkeypatch.setattr(B.subprocess, "Popen", lambda *a, **k: pytest.fail("process reached"))
     source = bound.render_harness(_program(), target="synthetic", inputs={"X": [[127, -128]]})
     assert "entry(tensor_0, tensor_1);" in source
-    assert "static unsigned char tensor_0[2]" in source
+    assert "unsigned char tensor_0[2]" in source
     assert "OUT_B64_BEGIN v1 Y 1 2" in source
     assert selection == before
 
@@ -670,6 +670,11 @@ def test_partial_sampled_or_missing_console_refuses(selection, console):
 def test_duplicate_or_nonfinite_plain_framing_is_not_silently_accepted(selection, console):
     with pytest.raises(ValueError):
         _bound(selection).parse_output(console)
+
+
+def test_a_program_that_changed_memory_is_refused_by_the_tensors_it_damaged(selection):
+    with pytest.raises(ValueError, match="changed memory it may not write: X, Y"):
+        _bound(selection).parse_output("MEMORY_DAMAGE X\nMEMORY_DAMAGE Y\n")
 
 
 def test_omitted_logical_inputs_and_warm_profile_are_explicit_refusals(selection):

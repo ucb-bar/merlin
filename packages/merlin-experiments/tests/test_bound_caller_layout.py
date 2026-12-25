@@ -154,7 +154,7 @@ def test_bound_symbols_and_pointer_order_match_the_actual_original_renderer(boun
     result = L.inspect(fixture.backend, fixture.cb, target="synthetic", facts=fixture.facts)
     text = fixture.backend.render_harness(fixture.cb, target="synthetic", inputs={"A": [[-3, 2, -1], [2, -1, 3]]})
     for row, extent in zip(result["layout"]["tensors"], (6, 24), strict=True):
-        assert f'static unsigned char {row["symbol"]}[{extent}]' in text
+        assert f'unsigned char {row["symbol"]}[{extent}]' in text
     assert "entry(tensor_0, tensor_1);" in text
 
 

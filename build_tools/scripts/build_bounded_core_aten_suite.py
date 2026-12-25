@@ -110,18 +110,25 @@ def _target_profile(args: argparse.Namespace) -> BoundedCoverageProfile:
         overloads,
         workload_calls.distinct_calls(calls, bounds),
         workload_calls.distinct_scalars(calls),
+        workload_calls.dropped_calls(calls),
     )
 
 
 def _write_fresh_draw(profile: BoundedCoverageProfile, seed: int, pytorch_version: str, destination: Path) -> int:
     registry = core_aten_cases()
+    refusals = fresh_draw.Refusals()
     cases = [
         case
         for overload in profile.overloads
-        for case in fresh_draw.fresh_cases(overload, case_document(registry[overload]), profile, seed)
+        for case in fresh_draw.fresh_cases(overload, case_document(registry[overload]), profile, seed, refusals)
     ]
     document = fresh_draw.fresh_suite(
-        cases, pytorch_version=pytorch_version, profile=profile, generator_sha256=_generator_digest(), seed=seed
+        cases,
+        pytorch_version=pytorch_version,
+        profile=profile,
+        generator_sha256=_generator_digest(),
+        seed=seed,
+        refusals=refusals,
     )
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / "fresh_draw_suite.json"

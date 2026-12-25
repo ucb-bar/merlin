@@ -309,11 +309,12 @@ def generate(
     sig = parse_forward_signature(model_dir / "model.mlir")
     if any(i >= len(sig) for i in readonly_input_indices):
         raise ValueError("readonly input index is outside the original capture arguments")
-    from .input_layout import descriptor_lines, is_identity_layout, storage_array
+    from .input_layout import descriptor_lines, is_default_contract, is_identity_layout, storage_array
     from .result_layout import read_layout
 
     input_layout = read_layout((model_dir / "model.mlir").read_text())
-    if input_layout and any(record is not None for record in input_layout.get("inputs", [])) and not dump_all_outputs:
+    stated = input_layout and any(record is not None for record in input_layout.get("inputs", []))
+    if stated and not dump_all_outputs and not is_default_contract(input_layout):
         raise ValueError("captured input-layout contract requires dump_all_outputs=True")
     input_layouts = input_layout["inputs"] if input_layout else [None] * len(sig)
     if len(input_layouts) != len(sig):

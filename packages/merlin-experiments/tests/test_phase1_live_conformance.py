@@ -27,6 +27,9 @@ def workspace(tmp_path, monkeypatch):
     return workspace, run
 
 
+FULL_REPORT = '{"scope": "all", "n_capsules": 1, "n_passed": 0, "per_capsule": [{"capsule": "a"}]}'
+
+
 def _append(run, command, result="ok", *, name="bash", round_index=0, inp=None):
     path = run / "rounds" / f"round_{round_index:02d}.transcript.jsonl"
     identity = str(time.monotonic_ns())
@@ -81,7 +84,7 @@ def test_real_thread_reports_regex_and_recovery_before_launch_finishes(workspace
     ws, run = workspace
     backend = ws / "submission/backend.py"
     backend.write_text("import re\nre.compile('example')\n")
-    transcript = _append(run, "python agent_selfcheck.py --capsules all", '{"n_capsules": 1, "n_passed": 0}')
+    transcript = _append(run, "python agent_selfcheck.py --capsules all", FULL_REPORT)
     with AC.live_feedback(ws, run, 0, "merlin_assisted", "", lambda: ("xdsl_kit",), interval_s=0.01):
         initial = _read(ws)
         assert initial["running"] and initial["checks"]["no_regex_ok"] is False
@@ -296,9 +299,7 @@ def test_shared_launch_wrapper_flushes_success_and_timeout_without_grading(works
     def launch(*args, **kwargs):
         calls.append((args, kwargs))
         assert _read(ws)["running"] is True
-        _append(
-            run, "python agent_selfcheck.py --capsules all", '{"n_capsules": 1, "n_passed": 0}', round_index=round_index
-        )
+        _append(run, "python agent_selfcheck.py --capsules all", FULL_REPORT, round_index=round_index)
         if timeout:
             raise TimeoutError("synthetic author timeout")
         return 7, "original transcript result"

@@ -29,6 +29,7 @@ from .compute_groups import (
     ROUND,
     VIEW,
     Group,
+    _dims_of,
     _has_device_form,
     _is_windowed,
     _product,
@@ -39,6 +40,23 @@ from .compute_groups import (
 
 class NoCapsuleForm(ValueError):
     """A group has a stage the capsule vocabulary cannot state, so no backend can be asked for it."""
+
+
+def _is_plain_convolution(maps) -> bool:
+    """``out[n, f, y, x] += image[n, c, y*s + h, x*s + w] * kernel[f, c, h, w]``, in that axis order."""
+    if len(maps) != 3 or any(len(m) != 4 for m in maps):
+        return False
+    image, kernel, out = ([KS._dim_position(expr) for expr in m] for m in maps)
+    if None in (*image[:2], *kernel, *out) or image[2:] != [None, None]:
+        return False
+    windows = [_dims_of(expr) for expr in maps[0][2:]]
+    return (
+        image[0] == out[0]
+        and image[1] == kernel[1]
+        and out[1] == kernel[0]
+        and windows == [{out[2], kernel[2]}, {out[3], kernel[3]}]
+        and len({*kernel, *out}) == 7
+    )
 
 
 def capsule_entry(
@@ -111,9 +129,13 @@ def capsule_entry(
         w_shape, _ = mq.type_shape_dtype(root.operands[1].type)
         if not maps or len(in_shape) != 4 or len(w_shape) != 4:
             raise NoCapsuleForm("a windowed contraction whose geometry is not a 2-D convolution")
-        strides = [_stride_of(expr) for expr in maps[0][2:4]]
+        kinds = KS._iterator_types(root) or []
+        taps = [dim for dim, kind in enumerate(kinds) if kind == "reduction"]
+        strides = [_stride_of(expr, taps) for expr in maps[0][2:4]]
         if None in strides:
-            raise NoCapsuleForm("the convolution's strides could not be read from its index maps")
+            raise NoCapsuleForm("the convolution's strides could not be read from its index maps, or it is dilated")
+        if not _is_plain_convolution(maps):
+            raise NoCapsuleForm("the convolution's index maps are not NCHW @ FCHW -> NCHW over every channel")
         entry.update(
             {
                 "op": "conv2d",

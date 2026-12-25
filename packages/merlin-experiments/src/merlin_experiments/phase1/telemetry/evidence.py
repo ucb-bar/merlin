@@ -186,7 +186,7 @@ def snapshot_agent_evidence(run_dir: Path) -> list[Path]:
     workspaces = [workspace for workspace in workspace_candidates(run_dir, repo=repo) if workspace.is_dir()][:1]
     dest_root = run_dir / "agent_evidence_snapshot"
     for workspace in workspaces:
-        for name in (".qa_channel", "selfcheck_out"):
+        for name in (".qa_channel", ".isa_channel", ".cca_channel", "selfcheck_out"):
             source = workspace / name
             if not source.exists():
                 continue

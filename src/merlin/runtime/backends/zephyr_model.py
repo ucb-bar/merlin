@@ -105,13 +105,6 @@ def _zephyr_base() -> Path:
     return selected
 
 
-def _zephyr_sw_root() -> Path:
-    selected = _pick("MERLIN_ZEPHYR_SW")
-    if selected is None:
-        raise ZephyrModelError("MERLIN_ZEPHYR_SW is not configured")
-    return selected
-
-
 def _sdk_dir() -> Path:
     selected = _pick("ZEPHYR_SDK_INSTALL_DIR")
     if selected is None:
@@ -511,8 +504,10 @@ def _prepare_model_mlir(
         # transcendentals require explicit selection; the default is contractions/conv only.
         # lower_quant_ext stays AFTER as the f32 fallback for any dequant the int8 passes did not
         # convert (nonzero-zp, embeddings).
+        from ...llvmlower.calibrated_operand import zero_arguments
         from ...llvmlower.quant_passes import apply_quant
 
+        known_zero = zero_arguments(module, bundle_dir) if bundle_dir is not None else frozenset()
         if respect_captured_quantization_scope:
             # A captured quantized contraction may carry bf16 dequantized
             # operands. Promote its accumulator before selecting the i8 path,
@@ -533,6 +528,7 @@ def _prepare_model_mlir(
                 named_contraction=named_contraction,
                 prequant_gather=prequant_gather,
                 report_out=_qrep,
+                zero_arguments=known_zero,
                 select=captured_quantized_contraction,
             )
             print(
@@ -546,6 +542,7 @@ def _prepare_model_mlir(
                 named_contraction=named_contraction,
                 prequant_gather=prequant_gather,
                 report_out=_qrep,
+                zero_arguments=known_zero,
             )
         _pg = _qrep.get("contraction_int8", {})
         if prequant_gather:

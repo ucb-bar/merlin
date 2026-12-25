@@ -49,10 +49,12 @@ when the selected shared-pass compiler library grants it.
 7. **Budget host work per output element.** The published default limits are
    1.0 total arithmetic operations (integer, float and conversion), with at most
    0.25 float/conversion operations, and 0.5 bytes of host scalar payload per
-   output byte. Fixed prologues can exceed the budget on small outputs: check
+   output byte. Only the program's results count as output, not intermediates.
+   Fixed prologues can exceed the budget on small outputs: check
    rank 0, one element, and shapes smaller than a tile row. Address math is not
    free: only independently proved address/control subsets are excluded; raw
-   counts remain reported. Basis: `host_compute_audit.Budget`,
+   counts remain reported. A program whose CPU work the audit cannot count from
+   its emitted LLVM does not pass. Basis: `host_compute_audit.Budget`,
    `arithmetic_per_element`, `value_arithmetic_per_element`, `payload_ratio`.
 8. **Keep scalar data memory out of accelerator kernels.** Avoid host
    `load`/`store` and data `alloca`. Use the zero-load path for zeros; keep
@@ -102,7 +104,10 @@ when the selected shared-pass compiler library grants it.
 17. **Own raw-interface intermediates internally.** Mark them `role=intermediate`,
     keep them out of the external `kernel_abi` pointer list, and own their storage
     in an internal global rather than a data `alloca`. Declare the program's
-    `outputs` so internal destinations are not published as results. Basis:
+    `outputs` so internal destinations are not published as results, and give each
+    result the shape and data type that the source program returns. Write only
+    outputs and readwrite scratch: a program that changes an input or the memory
+    next to a tensor fails. Basis:
     command-buffer tensor roles and backend contract logical input/output order.
 
 ## Self-check before declaring done

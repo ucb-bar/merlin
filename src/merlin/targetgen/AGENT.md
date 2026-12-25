@@ -192,7 +192,8 @@ launching, capsule grading, golden generation, sandboxing and certification. The
   retrying, so waiting simulators cannot occupy all compilation CPUs.
   Shared mode does not assign CPUs by native slot index or change oracle tiers.
   Unset GSim and Spike caps default to the shared pool size; explicit
-  `MERLIN_GSIM_MAX_SLOTS`/`MERLIN_SPIKE_MAX_SLOTS` still win. Native retries
+  `MERLIN_GSIM_MAX_SLOTS`/`MERLIN_SPIKE_MAX_SLOTS` still win. Verilator stays at
+  four unless `MERLIN_VERILATOR_MAX_SLOTS` is set. Native retries
   keep their place in the pool's priority queue.
   Positional-ELF invocations may carry the neutral reader's closed coherent
   dump suffix. Stable kernel lock/owner/child/UID/birth checks still establish

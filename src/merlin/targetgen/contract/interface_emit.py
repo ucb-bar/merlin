@@ -3,7 +3,7 @@ parse it back.
 
 The interface grammar is the *frozen, versioned* input format the experiment ABI hands to an
 out-of-tree target-backend package. It is a small, regular MLIR module using a custom
-``merlin_iface`` dialect — regular enough that a few-line Python regex parser reads it AND a
+``merlin_iface`` dialect — regular enough that a small Python tokenizer reads it AND a
 registered C++ MLIR dialect parses it natively (``mlir-opt``). The canonical spec is
 ``merlin/contract/interface_grammar.md``; this module is the reference Python implementation.
 

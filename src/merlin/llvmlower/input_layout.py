@@ -141,6 +141,29 @@ def is_identity_layout(record):
     return record["storage_offset"] == 0 and record["stride"] == list(reversed(expected))
 
 
+def is_default_contract(contract):
+    """Does a storage contract ask only for what a call without one already gives?
+
+    That is dense row-major arguments with no backing storage beyond their elements, and results
+    that are dense user outputs sharing storage with nothing. Such a contract binds nobody, so a
+    caller may ignore it; it also cannot be applied once a build has added arguments of its own.
+    """
+    for record in contract.get("inputs", []):
+        size = 1
+        for extent in record["shape"] if record is not None else ():
+            size *= extent
+        if not is_identity_layout(record) or record is not None and record.get("minimum_storage_elements", 0) > size:
+            return False
+    return all(
+        record is None
+        or is_identity_layout(record)
+        and not record.get("alias_inputs")
+        and not record.get("alias_results")
+        and record.get("role", "user_output") == "user_output"
+        for record in contract.get("results", [])
+    )
+
+
 def storage_array(logical, record):
     """Scatter transport values into captured storage; refuse inconsistent overlap."""
     import numpy as np

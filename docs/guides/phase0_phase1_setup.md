@@ -518,6 +518,12 @@ first, then grade capsules, then run preparation, then advisory probes and
 telemetry — and FIFO within a priority. `MERLIN_PREPARATION_CPUS` is optional
 and may overlap the pool. Explicit caps still override the defaults.
 
+Verilator keeps a cap of four simulations per user on every host, also with a
+shared pool. A simulation that waits for a slot spends its own time limit, so a
+large final grade can end with programs that were never measured. On a dedicated
+machine, set `MERLIN_VERILATOR_MAX_SLOTS` to the number of CPUs free for
+simulation.
+
 The fixed-reservation layout below remains supported. On a 32-CPU worker, an
 operator may reserve CPUs 8–30 for the experiment and leave 0–7 and 31 for other
 workloads. Within that reservation, pin the manager

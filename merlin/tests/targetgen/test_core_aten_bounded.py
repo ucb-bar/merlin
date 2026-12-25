@@ -14,8 +14,17 @@ from merlin.targetgen.core_aten_bounded import (
     _one_overload_pool,
     bounded_summary,
     contraction_regimes,
+    leave_result_type_out,
+    require_shown,
+    what_a_result_hides,
 )
-from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments, eager_case_observation
+from merlin.targetgen.core_aten_cases import (
+    case_document,
+    case_document_from_arguments,
+    core_aten_cases,
+    decode_arguments,
+    eager_case_observation,
+)
 from merlin.targetgen.core_aten_eval import _validate_observation
 from merlin.targetgen.op_form_regimes import Bound, FormBounds, bounds_for_target
 from merlin.targetgen.software_spec import load_software_spec
@@ -145,7 +154,7 @@ def test_one_contraction_overflows_the_multiply_accumulate_result(bits: int) -> 
 
 def test_a_bound_the_target_does_not_state_is_recorded_and_not_guessed() -> None:
     profile = BoundedCoverageProfile.for_target(SPEC, _bounds(8, None), ["aten.mm.default"])
-    assert profile.missing_bounds == ("dma_max_bytes", "mac_result_bits")
+    assert profile.missing_bounds == ("dma_max_bytes", "int32_operand_default_result", "mac_result_bits")
     assert profile.target_shapes == (("past_bounds", (10, 10)),)
 
 
@@ -178,6 +187,49 @@ def test_an_operator_with_tied_extents_grows_past_the_bounds(overload: str, inte
             assert tensor.shape[-1] == 33
             if integers:
                 assert list(rest[0]) == integers
+
+
+def _selected(pool: dict) -> list[dict]:
+    return [pool["candidates"][name] for name in pool["selected_case_ids"]]
+
+
+def _same_result_with(case: dict, position: int, value) -> bool:
+    """Whether eager gives a case the same result after one of its positional arguments changes."""
+    args, kwargs = decode_arguments(case["arguments"])
+    changed = [*args[:position], value, *args[position + 1 :]]
+    try:
+        other = case_document_from_arguments(case["overload"], changed, kwargs, comparison="exact", rng_seed=0)
+    except Exception:  # noqa: BLE001 -- a refused call is no equal result
+        return False
+    return other["expected"] == case["expected"]
+
+
+@requires_torch
+@pytest.mark.parametrize(
+    ("overload", "position"),
+    [
+        ("aten.constant_pad_nd.default", 1),
+        ("aten.reflection_pad1d.default", 1),
+        ("aten.reflection_pad2d.default", 1),
+        ("aten.replication_pad3d.default", 1),
+        ("aten.as_strided.default", 1),
+        ("aten.convolution.default", 3),
+        ("aten.convolution.default", 4),
+    ],
+)
+def test_no_case_survives_two_swapped_integers_that_can_differ(overload: str, position: int) -> None:
+    for case in _selected(_target_pool(overload)):
+        values = decode_arguments(case["arguments"])[0][position]
+        assert not _same_result_with(case, position, values[::-1])
+        for index in range(0, len(values) - 1, 2):
+            swapped = [*values[:index], values[index + 1], values[index], *values[index + 2 :]]
+            assert not _same_result_with(case, position, swapped)
+
+
+@requires_torch
+def test_no_case_survives_an_integer_read_as_its_default() -> None:
+    cases = _selected(_target_pool("aten.diagonal.default"))
+    assert cases and not any(_same_result_with(case, 1, 0) for case in cases)
 
 
 @requires_torch
@@ -388,3 +440,168 @@ def test_the_public_inputs_of_another_target_give_its_own_shapes_and_dtypes() ->
     assert {(m, k) for _name, (m, k, _n) in (*profile.contraction_shapes, *profile.store_shapes)} <= shapes
     assert bounds.tile_edge == 8 and profile.contraction_shapes[0][1] == (8, 8, 16)
     assert {case["expected"]["dtype"] for case in selected} == {"float32", "float16"}
+
+
+def _without_result_type(pool: dict) -> list[dict]:
+    selected = [pool["candidates"][name] for name in pool["selected_case_ids"]]
+    return [case for case in selected if case["partition_assignment"].get("control:dtype") == "none"]
+
+
+def _default_result_refusals(pool: dict) -> dict[str, str]:
+    refused = [item for item in pool["rejected"] if item["phase"] == "default_result"]
+    return {item["assignment"]["dtype"]: item["reason"] for item in refused}
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.sum.dim_IntList", "aten.cumsum.default"])
+def test_one_narrow_sum_leaves_its_result_type_out(overload: str) -> None:
+    pool = _target_pool(overload)
+    (case,) = _without_result_type(pool)
+    args, kwargs = decode_arguments(case["arguments"])
+    assert kwargs.get("dtype") is None
+    assert (str(args[0].dtype), case["expected"]["dtype"]) == ("torch.int8", "int64")
+    assert case["partition_assignment"]["shape"] == "past_bounds"
+    # It replaces no other case.
+    assert all("control:dtype=none" in obligation for obligation in case["covered_obligations"])
+    # Two int32 operands can already overflow an int32 accumulator, so that form is refused with the reason.
+    assert "the accumulator holds less than 2^31" in _default_result_refusals(pool)["int32"]
+
+
+def _operand_and_result_types(pool: dict) -> list[tuple]:
+    """The element types of the operands and of the result, of each selected case where they are not all equal."""
+    found = []
+    for case in _selected(pool):
+        args, _kwargs = decode_arguments(case["arguments"])
+        tensors = [item for value in args for item in (value if isinstance(value, list) else [value])]
+        types = [str(item.dtype).removeprefix("torch.") for item in tensors if hasattr(item, "dtype")]
+        if {*types, case["expected"]["dtype"]} not in ({"int8"}, {"int32"}):
+            found.append((*types, case["expected"]["dtype"]))
+    return sorted(found)
+
+
+@requires_torch
+def test_a_conversion_to_a_narrower_type_shows_that_it_wraps() -> None:
+    pool = _target_pool("aten._to_copy.default")
+    assert _operand_and_result_types(pool) == [("int32", "int8")]
+    (case,) = [case for case in _selected(pool) if case["partition_assignment"].get("control:dtype") == "int8"]
+    (values,), result = _payload_leaves(case), case["expected"]["values"]
+    wrapped = [(value + 128) % 256 - 128 for value in values]
+    assert [value for row in result for value in row] == wrapped
+    assert wrapped != [max(-128, min(127, value)) for value in values]
+    # It replaces no case that keeps its type.
+    assert all("control:dtype=int8" in obligation for obligation in case["covered_obligations"])
+
+
+@requires_torch
+def test_operands_of_two_types_give_the_type_pytorch_gives() -> None:
+    assert _operand_and_result_types(_target_pool("aten.add.Tensor")) == [("int8", "int32", "int32")]
+    assert _operand_and_result_types(_target_pool("aten.cat.default")) == [("int8", "int32", "int32")]
+    # A copy and an insertion keep the type of the first operand, so the second one wraps.
+    for overload in ("aten.copy.default", "aten.slice_scatter.default", "aten.select_scatter.default"):
+        assert _operand_and_result_types(_target_pool(overload)) == [("int8", "int32", "int8")]
+    # PyTorch refuses a product of two types, and a fill does not read its operand.
+    assert _operand_and_result_types(_target_pool("aten.mm.default")) == []
+    assert _operand_and_result_types(_target_pool("aten.full_like.default")) == []
+
+
+@requires_torch
+def test_one_convolution_has_groups() -> None:
+    pool = _target_pool("aten.convolution.default")
+    grouped = [case for case in _selected(pool) if decode_arguments(case["arguments"])[0][8] != 1]
+    (case,) = grouped
+    (image, weight, *_rest), _kwargs = decode_arguments(case["arguments"])
+    assert decode_arguments(case["arguments"])[0][8] * weight.shape[1] == image.shape[1]
+    ungrouped = [case for case in _selected(pool) if case not in grouped]
+    shapes = {(case["partition_assignment"]["shape"], case["partition_assignment"]["dtype"]) for case in ungrouped}
+    assert (case["partition_assignment"]["shape"], case["partition_assignment"]["dtype"]) in shapes
+
+
+@requires_torch
+def test_a_case_says_what_its_expected_result_cannot_show() -> None:
+    def hidden(overload: str) -> dict[str, dict]:
+        cases = _selected(_target_pool(overload))
+        controls = ("control:alpha", "control:other")
+        return {
+            next((case["partition_assignment"][name] for name in controls if name in case["partition_assignment"]), "")
+            + case["partition_assignment"]["dtype"]: case.get("not_shown", {})
+            for case in cases
+        }
+
+    assert not any(hidden("aten.mm.default").values()) and not any(hidden("aten.cat.default").values())
+    assert all(set(case) == {"self"} for case in hidden("aten.copy.default").values())
+    assert all(set(case) == {"self", "result"} for case in hidden("aten.fill.Scalar").values())
+    subtractions = hidden("aten.sub.Tensor")
+    assert {alpha for alpha, case in subtractions.items() if case} <= {"0int8", "0int32"}
+
+
+@requires_torch
+def test_values_that_hide_an_operand_by_chance_are_refused() -> None:
+    import torch
+
+    def hides(operand: list, weight: list) -> dict[str, str]:
+        tensors = [torch.tensor(values, dtype=torch.int8) for values in (operand, weight)]
+        return what_a_result_hides("aten.mm.default", tuple(tensors), {})
+
+    require_shown(hides([[1, 2]], [[3, 4], [5, 6]]))
+    # Two products of 64 and 2 wrap to zero in eight bits, whatever the other operand looks like next to zeros.
+    for operand, weight in (([[64, 64]], [[2, 4], [2, 4]]), ([[1, 1]], [[1, 2], [2, 1]])):
+        with pytest.raises(ValueError, match="other values would show more"):
+            require_shown(hides(operand, weight))
+
+
+@requires_torch
+def test_the_canonical_shape_shows_a_default_result_type_if_a_larger_one_cannot_be_stored() -> None:
+    (case,) = _without_result_type(_target_pool("aten.sum.dim_IntList", _bounds(300)))
+    assert case["partition_assignment"]["shape"] == "rectangular"
+
+
+@requires_torch
+def test_a_default_result_type_needs_a_sum_that_cannot_overflow_the_accumulator() -> None:
+    import torch
+
+    overload = "aten.sum.dim_IntList"
+    spec = {"numerical_semantics": {"operand_dtype": "int8", "accumulator_dtype": "int16"}}
+    profile = BoundedCoverageProfile.for_target(spec, _bounds(), [overload])
+    # 255 values of -128 fit 16 bits, and 256 do not. The values of this call are ones, which would fit.
+    fits, overflows = (torch.ones((rows, 3), dtype=torch.int8) for rows in (255, 256))
+    leave_result_type_out(overload, (fits, [0]), {}, profile)
+    with pytest.raises(ValueError, match="the accumulator holds less than"):
+        leave_result_type_out(overload, (overflows, [0]), {}, profile)
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.full_like.default", "aten._to_copy.default"])
+def test_a_default_result_type_that_is_declared_repeats_no_case(overload: str) -> None:
+    pool = _target_pool(overload)
+    assert not _without_result_type(pool)
+    assert all("is a declared type" in reason for reason in _default_result_refusals(pool).values())
+
+
+@requires_torch
+def test_a_product_that_can_overflow_the_accumulator_keeps_its_result_type() -> None:
+    import torch
+
+    overload = "aten.prod.default"
+    profile = BoundedCoverageProfile.for_target(SPEC, _bounds(), [overload])
+    default = leave_result_type_out(overload, (torch.ones(4, dtype=torch.int8),), {}, profile)
+    assert default[1] == {"dtype": None}
+    with pytest.raises(ValueError, match="can reach 2\\^35.00, and the accumulator holds less than 2\\^31"):
+        leave_result_type_out(overload, (torch.ones(5, dtype=torch.int8),), {}, profile)
+
+
+@requires_torch
+@pytest.mark.parametrize("overload", ["aten.sum.dim_IntList", "aten.cumsum.default", "aten.full.default"])
+def test_another_target_gets_a_default_result_type_only_if_it_declares_integers(overload: str) -> None:
+    spec = load_software_spec(PHANTOM / "software-spec.yaml")
+    facts = json.loads((PHANTOM / "contracts/rtl_facts/facts.json").read_text())
+    contract = yaml.safe_load((PHANTOM / "contracts/target_contract.yaml").read_text())
+    bounds = bounds_for_target(spec["target"], facts=facts, contract=contract)
+    canonical = case_document(core_aten_cases()[overload])
+    # A half-precision sum stays half precision by default, and the target has no integer store.
+    pool = _one_overload_pool(overload, canonical, BoundedCoverageProfile.for_target(spec, bounds, [overload]))
+    assert not _without_result_type(pool)
+    assert _default_result_refusals(pool)
+    spec["numerical_semantics"] |= {"operand_dtype": "int16", "accumulator_dtype": "i32"}
+    profile = BoundedCoverageProfile.for_target(spec, bounds, [overload])
+    (case,) = _without_result_type(_one_overload_pool(overload, canonical, profile))
+    assert case["expected"]["dtype"] == "int64"

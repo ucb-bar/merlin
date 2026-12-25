@@ -55,7 +55,6 @@ INEXACT = "inexact"  # the proof found an output level no offset can align
 UNREAD = "source_unread"  # the chain's numbers or channel axis could not be read
 PADDING = "pool_padding_unknown"  # a padded pool whose device padding is not declared
 NO_EXIT = "exit_undeclared"  # the path declares no exit at this cut
-REFUSALS = (UNDECLARED, UNMODELED, GRANULARITY, INEXACT, UNREAD, PADDING, NO_EXIT)
 #: The owner class of each refusal (``merlin.perf.placement_census`` vocabulary): a missing declaration
 #: is OG1, a limit of the design or of the numbers is OG0, an unread source is OG7, and a format or
 #: rounding this pass has no exact model of is OG6 -- ours to add, not the hardware's.
@@ -940,7 +939,7 @@ def _pool_geometry(chain):
         if KS._dim_position(expression) is not None:
             continue
         taps = [d for d in sorted(CG._dims_of(expression)) if kinds[d] == "reduction"]
-        stride = CG._stride_of(expression)
+        stride = CG._stride_of(expression, taps)
         if len(taps) != 1 or stride is None or stride <= 0 or taps[0] not in extents:
             raise _Refused(UNREAD, "pool index is not position * stride + tap")
         windows.append(int(extents[taps[0]]))

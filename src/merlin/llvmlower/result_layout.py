@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 
-from .input_layout import refuse_overlapping_input_aliases, static_storage_span
+from .input_layout import is_default_contract, refuse_overlapping_input_aliases, static_storage_span
 
 ATTRIBUTE = "m2m.result_layout"
 
@@ -313,7 +313,7 @@ def _layout_stages(ctx, module, pipeline, erase, mid=(), late=(), post_openmp=()
     if key not in module.operation.attributes:
         return _layout_original_stages(ctx, module, pipeline, erase, mid, late, post_openmp, pre_generalize)
     contract = json.loads(ir.StringAttr(module.operation.attributes[key]).value)
-    has_inputs = any(record is not None for record in contract.get("inputs", []))
+    has_inputs = any(record is not None for record in contract.get("inputs", [])) and not is_default_contract(contract)
     passes = _fg_split(pipeline)
     if any(p.startswith("buffer-results-to-out-params") for p in passes):
         if has_inputs:
@@ -374,6 +374,8 @@ def inject(source: str) -> str:
     from .input_layout import (
         _apply_input_layout,
         has_overlapping_elements,
+        is_default_contract,
+        is_identity_layout,
         refuse_overlapping_input_aliases,
         static_storage_span,
     )
@@ -384,6 +386,10 @@ def inject(source: str) -> str:
         + inspect.getsource(static_storage_span)
         + "\n"
         + inspect.getsource(refuse_overlapping_input_aliases)
+        + "\n"
+        + inspect.getsource(is_identity_layout)
+        + "\n"
+        + inspect.getsource(is_default_contract)
         + "\n"
         + inspect.getsource(_apply_input_layout)
         + "\n"

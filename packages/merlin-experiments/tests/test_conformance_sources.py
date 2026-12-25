@@ -1,228 +1,196 @@
-"""Successful source custody, semantic SDK usage and strict first-mutation ordering."""
+"""What counts as the use of a tool, as a finished self-check, and as a change to the submission."""
 
 from __future__ import annotations
 
 import json
-import shlex
-from dataclasses import replace
+import os
 
 import pytest
 from merlin_experiments.phase1 import conformance as C
 from merlin_experiments.phase1 import conformance_sources as S
 
-SCRIPT = """from pathlib import Path
+ASM = '{\n  "mlir": "llvm.inline_asm \\".insn r 0x7b\\"",\n  "n": 1\n}'
+FACTS = """from pathlib import Path
 from merlin.targetgen.rtl import facts as F
 from rtl_backend import target_profile as profile, derived_levers as levers
-from generate.xdsl import generate as scaffold
 f = F.load_facts('fixture')
-p = profile('fixture')
-l = levers(p)
-plan = {'target': 'fixture', 'dialect_name': 'fixture', 'ops': []}
-a = scaffold(plan)
-print('startup complete')
+l = levers(profile('fixture'))
 """
 
-ALL_DISCOVERY = """from cca_contract import check_bijection as bijection
-from merlin.kernels import action_catalog as catalog
-b = bijection(target='fixture')
-ladders = catalog.escalation_ladder('spatial.dataflow', backend='fixture')
-""" + SCRIPT
+
+def calls(*commands, output="ok"):
+    made = [
+        C.ToolCall("Bash", {"command": c} if isinstance(c, str) else c, str(i), True, True, output, 2 * i, 2 * i + 1)
+        for i, c in enumerate(commands)
+    ]
+    return [C.replace(call, python=python) for call, python in zip(made, S.python_text(made))]
 
 
-def context(tmp_path):
-    facts = tmp_path / 'facts.json'
-    facts.write_text('{}')
-    return S.execution_context(tmp_path, 'fixture', facts, [facts])
+# --- a tool behind a broker counts by its answer -------------------------------------------------------
 
 
-def call(command, i=0, *, success=True, end=None, ctx=None):
-    return C.ToolCall('bash', {'command': command}, str(i), True, success, 'ok',
-                      i * 2, i * 2 + 1 if end is None else end, ctx)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python isa_tools.py asm a.s",
+        "exec python isa_tools.py asm a.s",
+        "uv run python isa_tools.py asm a.s",
+        "env -u FOO python isa_tools.py asm a.s",
+        "python3 -W ignore -X dev isa_tools.py asm a.s",
+        "stdbuf -oL /usr/bin/time -v python isa_tools.py asm a.s",
+        "ls *.s | xargs -n1 python isa_tools.py asm",
+        "fs=(a.s b.s); python isa_tools.py asm ${fs[0]}",
+        "run() { python isa_tools.py asm $1; }; run a.s",
+        "out=$(cat <<'X'\nit's here\nX\n); python isa_tools.py asm a.s | tail -5",
+        "python -c \"import subprocess; subprocess.run(['python', 'isa_tools.py', 'asm', 'a.s'])\"",
+    ],
+)
+def test_the_answer_counts_however_the_command_is_written(command):
+    (call,) = calls(command, output=ASM)
+    assert C.used(call, "asm") and C.used(call, "isa")
+    assert not C.used(call, "bijection") and not C.used(call, "ladder")
 
 
-def recover(calls):
-    return S.attribute(calls, unwrap=C._unwrap_shell, tokenize=C._shell_tokens)
+@pytest.mark.parametrize(
+    "command, output",
+    [
+        ("run() { python isa_tools.py asm a.s; }", ""),
+        ("if false; then python isa_tools.py asm a.s; fi", ""),
+        ("python isa_tools.py --help", "usage: isa_tools.py [-h] {asm,disasm,lint,debug}"),
+        ("python isa_tools.py asm missing.s || echo failed", "No such file or directory\nfailed"),
+        ("python isa_tools.py asm a.s", '{"error": "asm: unknown mnemonic"}'),
+        ("cat isa_tools.py", '        return {"mlir": text, "n": len(rows)}'),
+        ("cat cca_contract.py", '            "orphan_routes": report.orphan_routes,\n "ladder_errors": report.x,'),
+        ("echo '" + ASM + "'", ASM),
+        ("python -c \"if False: check_bijection('t')\"", ""),
+        ("python agent_selfcheck.py --attach 1", '{"class_histogram": {"A": 1}, "n_unknown": 0, "rtl_checks": []}'),
+    ],
+)
+def test_a_command_that_ran_nothing_earns_nothing(command, output):
+    (call,) = calls(command, output=output)
+    assert not any(C.used(call, kind) for kind in ("asm", "isa", "bijection", "ladder"))
 
 
-def write(path, source=SCRIPT):
-    return f"cat > {shlex.quote(str(path))} <<'PY'\n{source}PY"
+def record(root, channel, request, answer, at=None):
+    folder = root / channel
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{len(list(folder.iterdir()))}.json"
+    (folder / f"req_{name}").write_text(json.dumps(request))
+    (folder / f"resp_{name}").write_text(json.dumps(answer))
+    if at is not None:
+        os.utime(folder / f"req_{name}", (at, at))
 
 
-def transcript(path, commands, ctx=None):
-    events = [{'type': 'system', 'subtype': 'init', 'driver': 'codex', 'conformance_context': ctx}]
-    for i, command in enumerate(commands):
-        events += [{'type':'assistant','message':{'content':[{'type':'tool_use','id':str(i),'name':'bash',
-                    'input':{'command':command}}]}},
-                   {'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':str(i),
-                    'is_error':False,'content':'ok'}]}}]
-    path.write_text(''.join(json.dumps(event)+'\n' for event in events))
-    return path
+def test_a_saved_answer_counts_through_the_brokers_record(tmp_path):
+    assert S.times_answered([tmp_path], "isa") is None  # No record was kept, so the calls decide.
+    record(tmp_path, ".isa_channel", {"cmd": "asm"}, {"error": "no such mnemonic"})
+    record(tmp_path, ".isa_channel", {"cmd": "lint"}, {"findings": []}, at=50)
+    assert S.times_answered([tmp_path], "isa") == [50]
+    assert S.times_answered([tmp_path], "asm") == []
 
 
-def test_successful_saved_script_has_all_discovery_before_actual_first_edit(tmp_path):
-    ctx = context(tmp_path)
-    script = tmp_path/'startup.py'
-    t = transcript(tmp_path/'t.jsonl', [
-        write(script, ALL_DISCOVERY), f'python3 {script}', 'echo implementation > submission/backend.py',
-    ], ctx)
-    sub = tmp_path/'submission'
-    sub.mkdir()
-    verdict = C.compute(t, sub, 'merlin_assisted', '', resolved_tools={'rtl_facts','rtl_generators'})
-    for key in ('rtl_facts_used','rtl_derived_levers_used','scaffold_generators_used',
-                'arm4_cca_bijection_used', 'arm4_cca_escalation_ladder_used',
-                'arm4_discovery_before_submission_mutation'):
-        assert verdict['checks'][key] is True
-    calls = C._tool_calls(t)
-    assert calls[0].discovery_calls == frozenset()  # Writing never earns execution credit.
-    assert calls[1].discovery_calls == {'facts','derived','scaffold','cca_bijection','cca_ladder'}
+# --- a library call counts by the Python that ran ------------------------------------------------------
 
 
-@pytest.mark.parametrize('failure', ['failed', 'unknown_writer'])
-def test_saved_cca_cannot_use_failed_or_unknown_source_custody(tmp_path, failure):
-    ctx = context(tmp_path)
-    script = tmp_path / 'startup.py'
-    commands = [write(script, ALL_DISCOVERY)]
-    if failure == 'unknown_writer':
-        commands.append('touch untracked')
-    commands += [f'python3 {script}', 'echo candidate > submission/backend.py']
-    path = transcript(tmp_path / 't.jsonl', commands, ctx)
-    if failure == 'failed':
-        records = [json.loads(line) for line in path.read_text().splitlines()]
-        records[2]['message']['content'][0]['is_error'] = True
-        path.write_text(''.join(json.dumps(row)+'\n' for row in records))
-    verdict = C.compute(path, tmp_path / 'submission', 'merlin_assisted', '',
-                        resolved_tools={'rtl_facts','rtl_generators'})
-    for key in ('arm4_cca_bijection_used', 'arm4_cca_escalation_ladder_used',
-                'arm4_discovery_before_submission_mutation'):
-        assert verdict['checks'][key] is False
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"python3 - <<'PY'\n{FACTS}PY",
+        f'python3 -c "\n{FACTS}"',
+        f"/bin/bash -lc \"ls; python - <<'PY' 2>&1 | tail -5\n{FACTS}PY\"",
+        f"cat > s.py <<'PY'\n{FACTS}PY\npython3 s.py",
+        f"exec uv run python -X dev - > out.txt <<'PY'\n{FACTS}PY",
+    ],
+)
+def test_the_python_that_ran_is_seen_in_each_form(command):
+    (call,) = calls(command)
+    assert C.used(call, "facts") and C.used(call, "levers") and not C.used(call, "scaffold")
 
 
-def test_live_projection_identifies_each_missing_cca_discovery(tmp_path):
-    from merlin_experiments.phase1 import authoring_conformance as AC
-
-    source = "from cca_contract import check_bijection as B\nB('fixture')\n"
-    path = transcript(tmp_path / 't.jsonl', ['python -c '+shlex.quote(source)], context(tmp_path))
-    conf = C.compute(path, tmp_path / 'submission', 'merlin_assisted', '',
-                     resolved_tools={'rtl_facts','rtl_generators'})
-    public = AC._public_projection(conf, tmp_path / 'submission', running=True)
-    assert public['checks']['arm4_cca_bijection_used'] is True
-    assert public['checks']['arm4_cca_escalation_ladder_used'] is False
-    assert public['checks']['arm4_discovery_before_submission_mutation'] is False
+def test_a_saved_script_counts_for_the_call_that_runs_it():
+    content = {"file_path": "/work/s.py", "content": FACTS}
+    used = [
+        C.used(call, "facts") for call in calls(content, "cat s.py", "python3 other.py", "cd /work && python3 s.py")
+    ]
+    assert used == [False, False, False, True]
 
 
-@pytest.mark.parametrize('source', [
-    "from evil import check_bijection; check_bijection('fixture')",
-    "from cca_contract import check_bijection; check_bijection('wrong')",
-    "from action_catalog import escalation_ladder; escalation_ladder('axis', 'wrong')",
-    "from merlin.kernels.action_catalog import escalation_ladder; escalation_ladder('axis')",
-    "from cca_contract import check_bijection; check_bijection=lambda x:None; check_bijection('fixture')",
-    "from cca_contract import check_bijection\nif False:\n    check_bijection('fixture')",
-])
-def test_cca_requires_admitted_reachable_selected_backend_api(tmp_path, source):
-    assert not S.discovery(source, context(tmp_path))
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'from facts import load_facts; load_facts(1)'",
+        "true # load_facts('t')",
+        "python -c \"print('facts') # load_facts('t')\"",
+        'python -c "from facts import load_facts"',
+        f"cat > plan.md <<'EOF'\n{FACTS}EOF",
+    ],
+)
+def test_a_mention_of_a_library_call_earns_nothing(command):
+    assert not any(C.used(call, "facts") for call in calls(command, "/bin/bash -lc 'cat x && python -c 1'"))
 
 
-@pytest.mark.parametrize('prefix', ['if False:\n    ', 'def unused():\n    '])
-def test_dormant_source_does_not_prove_execution(prefix):
-    source = 'from merlin.targetgen.rtl.facts import load_facts\n'+prefix+"load_facts('fixture')\n"
-    assert 'facts' not in S.discovery(source)
+def test_a_failure_that_a_pipe_hides_earns_nothing():
+    for error, counts in (("ImportError: x", False), ("BrokenPipeError: [Errno 32] Broken pipe", True)):
+        output = f"Traceback (most recent call last):\n{error}"
+        (call,) = calls(f"python3 - <<'PY' 2>&1 | head -5\n{FACTS}PY", output=output)
+        assert C.used(call, "facts") is counts
 
 
-@pytest.mark.parametrize('middle', [
-    "from evil import load_facts; load_facts('fixture')",
-    "def load_facts(*a): pass\nload_facts('fixture')",
-    "lf = lambda *a: None\nlf('fixture')",
-    "setattr(F, 'load_facts', lambda *a: None)\nF.load_facts('fixture')",
-    "class Patch:\n    F.load_facts=lambda *a:None\nF.load_facts('fixture')",
-    "def fake(x=setattr(F,'load_facts',lambda *a:None)):pass\nF.load_facts('fixture')",
-    "if bool(1):\n    F.load_facts=lambda *a:None\n"
-    "from merlin.targetgen.rtl import facts as F\nF.load_facts('fixture')",
-    "x={setattr(F,'load_facts',lambda *a:None):None}\nF.load_facts('fixture')",
-    "True and setattr(F,'load_facts',lambda *a:None)\nF.load_facts('fixture')",
-    "[setattr(F,'load_facts',lambda *a:None) for x in [1]]\nF.load_facts('fixture')",
-    "x=setattr(F,'load_facts',lambda *a:None) if bool(1) else None\nF.load_facts('fixture')",
-    "exec('anything')\nfrom merlin.targetgen.rtl import facts as F\nF.load_facts('fixture')",
-])
-def test_opaque_or_rebound_apis_cannot_mint_evidence(middle):
-    assert 'facts' not in S.discovery('from merlin.targetgen.rtl import facts as F\n'+middle)
+# --- a change to the submission ------------------------------------------------------------------------
 
 
-def test_binding_aliases_and_summary_stdout_do_not_change_semantics(tmp_path):
-    ctx = context(tmp_path)
-    assert S.discovery(SCRIPT, ctx) == {'facts','derived','scaffold'}
-    named = SCRIPT.replace("load_facts('fixture')", "load_facts(target='fixture', explicit=None)").replace(
-        "profile('fixture')", "profile(target='fixture')").replace("levers(p)", "levers(profile=p)").replace(
-        "scaffold(plan)", "scaffold(dialect_plan=plan)")
-    assert S.discovery(named, ctx) == {'facts','derived','scaffold'}
-    assert 'facts' not in S.discovery(SCRIPT.replace("load_facts('fixture')", "load_facts('other')"), ctx)
-    assert 'facts' not in S.discovery(SCRIPT.replace("load_facts('fixture')",
-              "load_facts('fixture', explicit=Path('/unselected/facts.json'))"), ctx)
-    assert 'facts' not in S.discovery(SCRIPT, {**ctx,'selected_facts':None})
-    assert not S.discovery(SCRIPT, {'invalid':True})
-    assert 'facts' not in S.discovery(SCRIPT.replace("load_facts('fixture')",
-              "load_facts('fixture', **{'explicit':'/wrong/facts.json'})"), ctx)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mkdir -p submission/pkg && cat > submission/pkg/a.py <<'EOF'\nx = 1\nEOF",
+        "cd submission && cat > manifest.yaml <<'EOF'\nx: 1\nEOF",
+        "S=/work/space/submission; cp draft.py $S/a.py",
+        "ls submission; sed -i s/a/b/ submission/a.py",
+        "sed -i.bak s/a/b/ submission/a.py; true",
+        "perl -pi -e s/a/b/ submission/a.py",
+        "mkdir -p t; rsync -a draft/ submission/; ls submission",
+        "mkdir -p tmp && tar -xf a.tar -C submission/",
+        "ls submission/; python3 - <<'PY'\nopen('submission/a.py', 'w').write('x')\nPY",
+        "python3 -c \"import shutil; shutil.copytree('draft', 'submission/pkg')\"",
+        "cat > s.py <<'PY'\nfrom pathlib import Path\nPath('submission/x').write_text('x')\nPY\npython3 s.py",
+        "/bin/bash -lc 'cp interface_emit.py submission/parser.py'",
+        "python3 - <<'PY'\np = 'submission/a.py'; s = open(p).read()\nopen(p, 'w').write(s)\nPY",
+        "python3 - <<'PY'\nfor n in ['submission/a.py']:\n    p = Path(n)\n    p.write_text('x')\nPY",
+        "cd submission/pkg && python3 - <<'PY'\nopen('a.py', 'w').write('x')\nPY",
+    ],
+)
+def test_a_change_is_an_edit(command):
+    (call,) = calls(command)
+    assert S.edits_submission(call, call.python)
 
 
-@pytest.mark.parametrize('intervening', [
-    'touch /untracked', 'find . -delete', 'find . -exec false ;', 'rg --pre unknown anything',
-    'echo `unknown`', 'echo "$(unknown)"', 'echo changed >> {path}',
-    "sed -i 's/True/False/' {path}", "sed -i 's/a.path/a.relpath/g' {path}",
-])
-def test_unknown_writers_and_unsupported_edits_invalidate_custody(tmp_path, intervening):
-    path = tmp_path/'startup.py'
-    calls = [call(write(path),0), call(intervening.format(path=path),1), call(f'python {path}',2)]
-    assert recover(calls)[-1].sources == ()
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls submission > /dev/null 2>&1; wc -l TASK.md > discovery/size.txt",
+        "ls submission/ && cat TASK.md > discovery/t.md",
+        "cp -r submission /tmp/backup",
+        "du -sh submission/; test -d submission/",
+        "mkdir -p scratch; cp submission/README scratch/",
+        "cd submission && ls; cd .. && mkdir -p discovery",
+        "git diff submission",
+        "find submission -name '*.py' | xargs wc -l",
+        "python3 -c \"print(open('submission/README.md').read())\"",
+        "cat > discovery/plan.md <<'EOF'\nmkdir submission/pkg\nEOF",
+        "python3 -c \"import shutil; shutil.copytree('submission', 'variants/next')\"",
+        "python3 - <<'PY'\nn = len(open('submission/a.py').read())\nopen('discovery/size', 'w').write(str(n))\nPY",
+        "python3 -c \"run(['agent_selfcheck.py', '--submission', 'variants/a']); open('log', 'w')\"",
+    ],
+)
+def test_reading_or_copying_out_is_not_an_edit(command):
+    (call,) = calls(command)
+    assert not S.edits_submission(call, call.python)
 
 
-@pytest.mark.parametrize('suffix', [' || true', '; true', ' | tail -5'])
-def test_failed_inner_python_cannot_be_masked_by_outer_shell(tmp_path, suffix):
-    command = shlex.join(['bash','-lc', 'python -c '+shlex.quote(SCRIPT)])+suffix
-    assert recover([call(command)])[0].sources == ()
-
-
-def test_failed_missing_and_overlapping_writes_cannot_seed_source(tmp_path):
-    path = tmp_path/'startup.py'
-    for writer in (call(write(path),0,success=False), replace(call(write(path),0),result_present=False,succeeded=False),
-                   call(write(path),0,end=5)):
-        assert recover([writer,call(f'python {path}',1)])[-1].sources == ()
-    pending = replace(call('touch untracked',2),end_event=None,succeeded=False)
-    assert recover([call(write(path),0),call(f'python {path}',1,end=7),pending])[1].sources == ()
-
-
-def test_safe_literal_global_edit_preserves_exact_source_and_no_backdating(tmp_path):
-    path=tmp_path/'startup.py'
-    original=SCRIPT.replace('startup complete','OLD OLD')
-    rows=recover([call(write(path,original),0),call(f"sed -i 's/OLD/NEW/g' {path}",1),call(f'python {path}',2)])
-    assert rows[-1].sources == (original.replace('OLD','NEW'),)
-    rows=recover([call(write(path,'print(1)\n'),0),call(f'python {path}',1),call(write(path),2)])
-    assert S.discovery(rows[1].sources[0]) == set()
-    assert rows[2].sources == ()
-    assert not path.exists()  # The observer never opens current script files.
-
-
-def test_relative_paths_need_explicit_per_command_cwd(tmp_path):
-    assert recover([call(write('startup.py'),0),call('python startup.py',1)])[-1].sources == ()
-    prefix=f'cd {tmp_path} && '
-    rows=recover([call(prefix+write('startup.py'),0),call(prefix+'python startup.py',1)])
-    assert rows[-1].sources == (SCRIPT,)
-    assert rows[-1].cwd == str(tmp_path)
-    assert recover([call(prefix+write('startup.py'),0),call('cd /elsewhere && python startup.py',1)])[-1].sources == ()
-
-
-def test_saved_source_writing_submission_is_a_real_first_mutation(tmp_path):
-    ctx=context(tmp_path)
-    script=tmp_path/'startup.py'
-    source="from pathlib import Path\nPath('submission/x.py').write_text('x')\n"+SCRIPT
-    t=transcript(tmp_path/'t.jsonl',[write(script, source),f'python {script}'],ctx)
-    calls=C._tool_calls(t)
-    assert C._submission_mutation(calls[1]) is True
-
-
-@pytest.mark.parametrize('malformed', ['invalid', 17, [], ['invalid']])
-def test_malformed_first_init_context_is_never_downgraded_to_legacy(tmp_path, malformed):
-    command = 'python -c '+shlex.quote(
-        "from merlin.targetgen.rtl.facts import load_facts; load_facts('fixture')")
-    bad = transcript(tmp_path/'invalid.jsonl', [command], malformed)
-    assert C._rtl_facts_evidence(C._tool_calls(bad)[0]) is False
-    historical = transcript(tmp_path/'historical.jsonl', [command], None)
-    assert C._rtl_facts_evidence(C._tool_calls(historical)[0]) is True
+def test_a_file_tool_edits_what_its_path_names():
+    note = {"file_path": "/work/discovery/plan.md", "content": "Write submission/manifest.yaml next."}
+    source = {"file_path": "/work/submission/a.py", "content": "x = 1"}
+    several = {"changes": [{"path": "/work/notes.md"}, {"path": "/work/submission/a.py"}]}
+    values = (note, source, several)
+    edits = [S.edits_submission(C.ToolCall("Edit", value, "0", True, True, ""), "") for value in values]
+    assert edits == [False, True, True]

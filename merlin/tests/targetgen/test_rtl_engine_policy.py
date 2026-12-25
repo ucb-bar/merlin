@@ -123,7 +123,7 @@ def test_gsim_has_five_cross_process_runtime_slots(tmp_path, monkeypatch):
     root = tmp_path / "slots"
     assert P.capsule_worker_cap("gsim") == 5
     with _held_by_processes(root, 5) as processes:
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=root):
                 pass
         # An abrupt worker exit releases the kernel lock without a stale PID lease.
@@ -249,7 +249,7 @@ def test_external_native_census_and_pending_reservation_share_five_slots(tmp_pat
 
 def test_five_external_native_processes_refuse_any_new_slot(tmp_path, monkeypatch):
     _stub_native_count(monkeypatch, 5)
-    with pytest.raises(TimeoutError, match="five GSim slots"):
+    with pytest.raises(TimeoutError, match="5 GSim slots"):
         with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=tmp_path / "slots"):
             pass
 
@@ -258,7 +258,7 @@ def test_external_census_and_legacy_file_lock_fail_closed(tmp_path, monkeypatch)
     root = tmp_path / "slots"
     _stub_native_count(monkeypatch, 4)
     with _held_by_processes(root, 1):
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=root):
                 pass
 
@@ -460,7 +460,7 @@ def test_verified_overlap_still_counts_pending_and_uncoordinated_natives(tmp_pat
     _stub_native_count(monkeypatch, 5, (P._ProcessIdentity(1, 2, 3), P._ProcessIdentity(4, 5, 6)))
     monkeypatch.setattr(P, "_verified_native_slot_overlap", lambda *_args, **_kwargs: 2)
     with _held_by_processes(root, 2):
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=root):
                 pass
 
@@ -686,7 +686,7 @@ def test_verified_live_empty_argv_consumes_native_capacity(tmp_path, monkeypatch
         with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=tmp_path / "slots"):
             pass
     else:
-        with pytest.raises(TimeoutError, match="five GSim slots"):
+        with pytest.raises(TimeoutError, match="5 GSim slots"):
             with P.gsim_runtime_slot(wait_timeout_s=0, slot_root=tmp_path / "slots"):
                 pass
 
@@ -951,17 +951,17 @@ def test_a_wrapper_flavour_home_still_passes(tmp_path, monkeypatch):
     assert PO._rtl_engine_probe("t", "gsim")()[0] is True
 
 
-def test_gsim_cap_operator_override(monkeypatch):
+def test_rtl_cap_operator_override(monkeypatch):
     import merlin.targetgen.rtl_engine_policy as policy
 
-    monkeypatch.delenv("MERLIN_GSIM_MAX_SLOTS", raising=False)
-    assert policy._gsim_cap_override() is None
-    monkeypatch.setenv("MERLIN_GSIM_MAX_SLOTS", "15")
-    assert policy._gsim_cap_override() == 15
+    monkeypatch.delenv("ANY_CAP", raising=False)
+    assert policy._rtl_cap_override("ANY_CAP") is None
+    monkeypatch.setenv("ANY_CAP", "1")
+    assert policy._rtl_cap_override("ANY_CAP") == 1
     for bad in ("0", "100000"):
-        monkeypatch.setenv("MERLIN_GSIM_MAX_SLOTS", bad)
-        with pytest.raises(ValueError):
-            policy._gsim_cap_override()
+        monkeypatch.setenv("ANY_CAP", bad)
+        with pytest.raises(ValueError, match="ANY_CAP"):
+            policy._rtl_cap_override("ANY_CAP")
 
 
 def test_operator_cpu_slots_pin_distinct_launch_threads_and_restore(monkeypatch, tmp_path):

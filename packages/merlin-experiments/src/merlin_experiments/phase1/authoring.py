@@ -301,12 +301,9 @@ def execute(prepared: PreparedRun, runtime: AuthoringRuntime) -> int:
         applicable = [v for v in _conf_ever.values() if v is not None]
         return all(applicable) if applicable else True
 
-    try:  # endpoint_kind — drives the per-round dev-conformance flag (asm applies only to external_backend)
-        from merlin.targetgen.generate_prompt import prompt_slots as _pslots
+    from .conformance_rules import endpoint_kind
 
-        _endpoint_kind = _pslots(_te(), _manifest()).get("endpoint_kind", "")
-    except Exception:  # noqa: BLE001
-        _endpoint_kind = ""
+    _endpoint_kind = endpoint_kind(context.target)  # As task staging read it when it stated the rules.
     _launch = _live_launch(_launch, a.live_conformance_feedback, ws, run_dir, arm, _endpoint_kind, resolved_tools)
     _best_progress = None  # plateau early-stop: best (#passed, -total_mismatch) seen so far
     _plateau_stall = 0  # consecutive rounds with no progress

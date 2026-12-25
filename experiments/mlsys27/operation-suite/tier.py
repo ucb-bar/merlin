@@ -2,7 +2,8 @@
 """Public operation suite: the 57 device operations on every public program, as one grading tier.
 
 ``form-cases.jsonl`` holds quantized and exact forms of each operation; ``spec-cases.jsonl`` holds the reduced
-core-ATen cases.  A case passes only when the compiler lowers it on the device with exact values, host work within
+core-ATen cases.  An expected result is the exact PyTorch result, except where a form states a quantized model of a
+floating operation.  A case passes only when the compiler lowers it on the device with exact values, host work within
 the grader's budget and a legal instruction trace.  Prints one verdict in the protocol of
 ``merlin.agent.nodes.steps.grade``.  The compiler runs only inside the sandbox recorded for its run.
 
@@ -16,6 +17,7 @@ target, its kernel names, toolchain, simulator and opcodes come from the selecte
 import contextlib
 import functools
 import json
+import math
 import multiprocessing
 import os
 import subprocess
@@ -153,6 +155,34 @@ def with_inputs(cb, names, inputs):
     return view
 
 
+def check_declared_results(case, cb, names):
+    """Values alone cannot tell an int32 result from the int64 result the program declares, nor [2, 3] from [3, 2]."""
+    from merlin.common.quant_formats import get
+
+    expected = case["expected"]
+    declared = expected["items"] if isinstance(expected, dict) and expected["kind"] == "tuple" else expected
+    for name, result in zip(names, declared if isinstance(declared, list) else [declared], strict=False):
+        stored = cb["tensors"][name]["dtype"]
+        if get(stored) != get(result["dtype"]):
+            raise Rejected(
+                "wrong result type: every output tensor must have the type the program returns. "
+                f"{name} must be {result['dtype']}, and it is declared {stored}"
+            )
+        shape = cb["tensors"][name].get("shape")
+        if shape is not None and list(shape) != result["shape"]:
+            raise Rejected(
+                "wrong result shape: every output tensor must have the shape the program returns. "
+                f"{name} must be {result['shape']}, and it is declared {list(shape)}"
+            )
+
+
+def same(got, want):
+    """Equal values; two NaNs are equal, and a float zero must have the right sign."""
+    if got != got or want != want:
+        return got != got and want != want
+    return got == want and (not isinstance(want, float) or math.copysign(1, got) == math.copysign(1, want))
+
+
 def compare(case, names, outputs):
     several = isinstance(case["expected"], list) or case["expected"].get("kind") == "tuple"
     golden = case["golden"] if several else [case["golden"]]
@@ -162,10 +192,10 @@ def compare(case, names, outputs):
         got, want = leaves(outputs.get(name, [])), leaves(reference)
         if len(got) != len(want):
             raise Rejected(f"wrong result: {name} must have {len(want)} elements, and it has {len(got)}")
-        bad = [i for i, (a, b) in enumerate(zip(got, want, strict=True)) if a != b and not (a != a and b != b)]
+        bad = [i for i, (a, b) in enumerate(zip(got, want, strict=True)) if not same(a, b)]
         if bad:
             raise Rejected(
-                "wrong result: every output element must equal the PyTorch result exactly. "
+                "wrong result: every output element must equal the expected result exactly. "
                 f"{name}: {len(bad)} of {len(want)} elements differ, the first at flat index {bad[0]}"
             )
 
@@ -260,6 +290,7 @@ def grade_case(case, work):
         with required("the compiled program failed: it must build with the grader's harness and run to its end"):
             run = oracle(view, artifact, work / "lowered", TIMEOUT)
     compare(case, results, run["outputs"])
+    check_declared_results(case, cb, results)
     if not executed_on_device(backend, run["elf"], target, work / "trace.log"):
         raise Rejected(f"{ON_CPU}, and the program executed no accelerator instruction")
     check_host_work(case, cb, artifact, target)

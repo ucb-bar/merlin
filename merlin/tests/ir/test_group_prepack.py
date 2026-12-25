@@ -7,10 +7,12 @@ import struct
 from pathlib import Path
 
 import numpy as np
+import pytest
 from fake_quant_layer import Oracle, module  # noqa: E402
 
 from merlin.common import mlir_query as mq
 from merlin.xdsl_dialects.lowering import compute_groups as CG
+from merlin.xdsl_dialects.lowering import group_numerics as GN
 from merlin.xdsl_dialects.lowering import group_prepack as GP
 
 
@@ -130,6 +132,51 @@ def test_the_stored_weight_is_laid_out_the_way_the_device_program_holds_it() -> 
     assert np.array_equal(columns @ device, direct)
     # The mutation: the capture's own column order, fed to the device convolution, is wrong.
     assert not np.array_equal(columns @ stored.reshape(co, -1).T, direct)
+
+
+def _device_weight_read_through(copy_map: str | None, body: str = "linalg.yield %in : i8") -> np.ndarray:
+    """The laid-out weight of a convolution whose stored tensor passes one elementwise op first."""
+    from im2col_conv_layer import module as conv_module
+
+    from merlin.xdsl_dialects.lowering import group_command
+
+    text = conv_module(channels=3, out_channels=4, image=6, taps=3, stride=2, pad=1)
+    if copy_map is not None:
+        kind = "tensor<4x3x3x3xi8>"
+        copy = f"""%ce = tensor.empty() : {kind}
+    %cw = linalg.generic {{
+      indexing_maps = [affine_map<(a, b, c, d) -> ({copy_map})>, affine_map<(a, b, c, d) -> (a, b, c, d)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel"]
+    }} ins(%w : {kind}) outs(%ce : {kind}) {{
+      ^bb0(%in: i8, %out: i8):
+        {body}
+    }} -> {kind}
+    """
+        reads = '%wd = "quant_ext.dequantize_per_tensor"(%w,'
+        assert text.count(reads) == 1
+        text = text.replace(reads, copy + reads.replace("(%w,", "(%cw,"))
+    (group,) = [g for g in CG.form_groups(mq.parse(text), "synthetic", oracle=Oracle()) if g.placement != CG.HOST]
+    stored = np.random.default_rng(3).integers(-8, 9, size=(4, 3, 3, 3))
+    return GP.device_weight(group, group_command.program(group, weight_args={1, 2}), stored)
+
+
+def test_an_identity_copy_of_a_stored_weight_leaves_its_layout_alone() -> None:
+    assert np.array_equal(_device_weight_read_through("a, b, c, d"), _device_weight_read_through(None))
+
+
+@pytest.mark.parametrize(
+    "copy_map,body",
+    [
+        ("a, b, d, c", "linalg.yield %in : i8"),
+        ("a, b, c, d", "linalg.yield %out : i8"),
+        ("a, b, c, d", "%twice = arith.addi %in, %in : i8\n        linalg.yield %twice : i8"),
+    ],
+    ids=["permutes", "yields-the-init", "changes-values"],
+)
+def test_an_elementwise_op_that_is_not_an_identity_copy_is_refused(copy_map: str, body: str) -> None:
+    # A value change already stops the group's statement; a moved or lost element stops the layout.
+    with pytest.raises((CG.NoCapsuleForm, GN.GroupNumericsError)):
+        _device_weight_read_through(copy_map, body)
 
 
 # --------------------------------------------- the shape the DEVICE writes, derived once and shared

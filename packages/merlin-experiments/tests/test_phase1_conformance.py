@@ -38,9 +38,11 @@ def test_canonical_cli_replays_persisted_evidence_outside_checkout(tmp_path, cas
     (run / "run_manifest.yaml").write_text(json.dumps({"arm": "merlin_assisted", "endpoint_kind": "external_backend"}))
     # The saved tool set, not the historical arm spelling, selects the actual checks.
     (run / "environment.yaml").write_text(json.dumps({"resolved_tools": ["xdsl_kit", "isa_tools"]}))
+    answer = {"error": "unknown mnemonic"} if case == "failed-isa" else {"mlir": "module {}", "n": 1}
+    report = {"scope": "all", "n_capsules": 2, "n_passed": 0, "per_capsule": [{}, {}]}
     calls = [
-        ("isa", "python isa_tools.py asm", "assembled"),
-        ("selfcheck", "python agent_selfcheck.py --capsules all", '{"n_capsules": 2, "n_passed": 0}'),
+        ("isa", "python isa_tools.py asm", json.dumps(answer)),
+        ("selfcheck", "python agent_selfcheck.py --capsules all", json.dumps(report)),
     ]
     events = [{"type": "system", "subtype": "init", "driver": "codex"}]
     for name, command, output in calls:

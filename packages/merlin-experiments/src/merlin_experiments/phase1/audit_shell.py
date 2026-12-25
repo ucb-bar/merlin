@@ -6,8 +6,6 @@ import ast
 import shlex
 from pathlib import Path
 
-from .conformance_sources import _commands, _strict_unwrap
-
 
 def _tokens(command: str) -> list[str]:
     try:
@@ -16,6 +14,61 @@ def _tokens(command: str) -> list[str]:
         return list(lexer)
     except ValueError:
         return []
+
+
+def _commands(command, tokenize):
+    """Recognize simple sequential statements and quoted heredocs, retaining their source."""
+    if "`" in command or "$(" in command:
+        return None
+    lines, commands, i = command.splitlines(), [], 0
+    while i < len(lines):
+        raw = lines[i]
+        tokens = tokenize(raw)
+        if not tokens and raw.strip():
+            end = next((j for j in range(i + 1, len(lines) + 1) if tokenize("\n".join(lines[i:j]))), None)
+            if end is None:
+                return None
+            tokens = tokenize("\n".join(lines[i:end]))
+            i = end - 1
+        if any(t in {"|", "||", "&", "(", ")", ";;"} for t in tokens):
+            return None
+        body = None
+        if "<<" in tokens:
+            at = tokens.index("<<")
+            if len(tokens) != at + 2:
+                return None
+            delimiter = tokens[at + 1]
+            suffix = raw.partition("<<")[2].lstrip()  # Empty when the heredoc opens on a later line.
+            if not suffix.startswith(("'" + delimiter + "'", '"' + delimiter + '"')):
+                return None
+            end = next((j for j in range(i + 1, len(lines)) if lines[j] == delimiter), None)
+            if end is None:
+                return None
+            body = "\n".join(lines[i + 1:end]) + "\n"
+            tokens = tokens[:at]
+            i = end
+        groups = [[]]
+        for token in tokens:
+            if token in {";", "&&"}:
+                groups.append([])
+            else:
+                groups[-1].append(token)
+        groups = [group for group in groups if group]
+        for n, group in enumerate(groups):
+            commands.append((group, body if n == len(groups) - 1 else None))
+        i += 1
+    return commands
+
+
+def _strict_unwrap(command, tokenize):
+    for _ in range(4):
+        tokens = tokenize(command)
+        if not tokens or Path(tokens[0]).name not in {"bash", "sh", "dash", "zsh", "ksh"}:
+            return command
+        if len(tokens) != 3 or tokens[1] not in {"-c", "-lc"}:
+            return None
+        command = tokens[2]
+    return None
 
 
 def _data_assignment(statement: ast.stmt) -> bool:

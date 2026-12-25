@@ -114,3 +114,8 @@ def test_container_path_binding_and_report_rebinding_are_not_discarded(audit, tm
         command = "python3 - <<'PY'\nfrom pathlib import Path\nimport json\n" + binding + "\n" + tail + "\nPY"
         assert binding in read_view(command)
         assert not observe(audit, tmp_path, command)["clean"]
+
+
+def test_a_heredoc_that_opens_after_a_quoted_line_break_stays_in_view():
+    command = "cat 'a\nb' <<'E'\ngolden.yaml\nE"
+    assert read_view(command) == command

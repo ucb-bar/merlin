@@ -115,15 +115,33 @@ def _tensor(spec):
     return tuple(shape), dtype, stride * (dtype.element_bits // 8)
 
 
-def _without_compiler_owned_intermediates(cb, owned, role_order, *, source_owned_mutables=None):
+def _contract_result_order(cb, reads, writes):
+    """The results in the contract's pointer order, which must hold exactly these inputs and results.
+
+    ``logical_kernel_abi.argument_order`` has one implementation, ``kernel_arg_order``: the results follow the
+    commands which publish them, then come the results no command publishes.
+    """
+    from merlin.targetgen.contract.harness_render import HarnessRenderError, kernel_arg_order
+
+    try:
+        order = kernel_arg_order(cb)
+    except (HarnessRenderError, KeyError, TypeError, ValueError, OSError) as error:
+        raise ValueError("neutral harness default roster has no contract pointer order") from error
+    results = order[len(reads) :]
+    if order[: len(reads)] != reads or sorted(results) != sorted(writes):
+        raise ValueError("neutral harness default roster differs from the contract pointer order")
+    return results
+
+
+def _without_compiler_owned_intermediates(cb, owned, *, source_owned_mutables=None):
     """The default roster of a buffer whose produced intermediates stay inside the kernel.
 
     Without ``kernel_abi`` the contract's ``logical_kernel_abi.default`` rule passes only the logical
     inputs (role input/weight/bias/scale, never produced) and the published results; an intermediate is
     never a pointer, so the compiled entry owns its storage. This is accepted only when it is exactly
     that rule: every intermediate is a command's ``dst``, carries no source bytes and is not a declared
-    result, no source-owned scratch grant is in force (that needs an explicit ABI), and the contract's
-    pointer order equals this renderer's role order. Anything else still refuses before rendering.
+    result, and no source-owned scratch grant is in force (that needs an explicit ABI). Anything else still
+    refuses before rendering.
     """
     if source_owned_mutables:
         raise ValueError("neutral source-owned scratch requires an explicit whole-program pointer ABI")
@@ -144,14 +162,6 @@ def _without_compiler_owned_intermediates(cb, owned, role_order, *, source_owned
             raise ValueError("neutral compiler-owned intermediate cannot carry source bytes")
         if type(declared) is list and name in declared:
             raise ValueError("neutral harness intermediate is also a declared result")
-    from merlin.targetgen.contract.harness_render import HarnessRenderError, kernel_arg_order
-
-    try:
-        contract_order = kernel_arg_order(cb)
-    except (HarnessRenderError, KeyError, TypeError, ValueError, OSError) as error:
-        raise ValueError("neutral harness default roster has no contract pointer order") from error
-    if contract_order != list(role_order):
-        raise ValueError("neutral harness default roster differs from the contract pointer order")
     return {name: spec for name, spec in tensors.items() if name not in set(owned)}
 
 
@@ -180,9 +190,8 @@ def _roster(cb, *, source_owned_mutables=None):
             else:
                 raise ValueError("neutral harness cannot infer ambiguous logical pointer roles")
         if owned:
-            tensors = _without_compiler_owned_intermediates(
-                cb, owned, reads + writes, source_owned_mutables=source_owned_mutables
-            )
+            tensors = _without_compiler_owned_intermediates(cb, owned, source_owned_mutables=source_owned_mutables)
+        writes = _contract_result_order(cb, reads, writes)
         kernel = {
             "kind": "whole_program",
             "args": [{"tensor": name, "access": "read"} for name in reads]
@@ -333,8 +342,8 @@ def render_harness(
 ):
     """Ordinary renderer: storage/calls only, with complete output-only poisoning.
 
-    Missing ``kernel_abi`` uses declared semantic tensor-role order, inputs then
-    outputs. An explicit roster preserves its exact pointer and output order.
+    Missing ``kernel_abi`` uses the contract's default pointer order, inputs then
+    results. An explicit roster preserves its exact pointer and output order.
     Input bytes are canonical little endian; numeric values must be exactly
     representable. Missing inputs never select deterministic fills or answers.
     The caller's existing grader owns original-source/numerical correspondence.

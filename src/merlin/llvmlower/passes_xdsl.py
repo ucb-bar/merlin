@@ -21,6 +21,7 @@ from hashlib import sha256
 from typing import Any
 
 from ..frontends.linalg_mlir import make_context, parse_mlir_text  # noqa: F401
+from .quant_scope import reads_unsigned_codes
 
 
 def carry_provenance(new_op, src_op, applied: str) -> None:
@@ -198,9 +199,7 @@ def lower_quant_ext(module, *, on_rewrite: Callable[[Any, tuple[Any, ...], Any],
 
         elem = out_t.element_type
         scale_elem = scale.type.element_type
-        storage = getattr(op.attributes.get("prov.quant.storage_dtype"), "data", None)
-        declared_input = getattr(op.properties.get("input_dtype", op.attributes.get("input_dtype")), "data", None)
-        unsigned_codes = storage == "uint8" or declared_input in {"u8", "uint8"}
+        unsigned_codes = reads_unsigned_codes(op)
         # A half-width readout needs one rounding of the exact dyadic product.
         # For byte codes, a bounded centered integer times a <=24-bit scale is
         # exactly representable in binary64 (including all f32 subnormals).
@@ -314,8 +313,8 @@ def lower_quant_ext(module, *, on_rewrite: Callable[[Any, tuple[Any, ...], Any],
         # arith.mulf (and rounds the quotient at BF16 precision).
         compute_elem = f64 if isinstance(elem, Float64Type) or isinstance(scale_elem, Float64Type) else f32
         qelem = out_t.element_type
-        qmin_attr = op.properties.get("quant_min") or op.attributes.get("quant_min")
-        qmax_attr = op.properties.get("quant_max") or op.attributes.get("quant_max")
+        qmin_attr = op.properties.get("quant_min", op.attributes.get("quant_min"))
+        qmax_attr = op.properties.get("quant_max", op.attributes.get("quant_max"))
         if qmin_attr is None or qmax_attr is None:
             raise ValueError("quant_ext.quantize_per_tensor requires quant_min and quant_max")
         qmin = int(qmin_attr.value.data)
@@ -496,6 +495,9 @@ def lower_bf16_matmul_f32acc(module) -> int:
     from xdsl.ir import Block, Region
     from xdsl.ir.affine import AffineMap
 
+    from merlin.kernels.products import NotAProduct, sum_of_products
+    from merlin.xdsl_dialects.lowering.interface_lowering import init_contributes_nothing
+
     # FP-CONTRACTION LICENSE on the accumulate. The mul/add below are a multiply-accumulate; without
     # `contract` LLVM must keep them as a separate fmul + fadd and CANNOT form an FMA, so the RVV
     # backend emits vfwmul.vf + vfadd.vv instead of the single fused vfwmacc.vf -- measured: zero
@@ -515,53 +517,52 @@ def lower_bf16_matmul_f32acc(module) -> int:
     def is_half_tensor(t):
         return isinstance(t, TensorType) and isinstance(t.element_type, (BFloat16Type, Float16Type))
 
-    def is_mul_add_contraction(op):
-        """A 2-input linalg.generic with a reduction whose body is mulf+addf+yield."""
-        if op.name != "linalg.generic" or len(op.inputs) != 2:
-            return False
-        iters = [a for a in op.iterator_types]
-        if not any(getattr(a, "data", a) == L.IteratorType.REDUCTION for a in iters):
-            return False
-        names = [b.name for b in op.body.blocks[0].ops]
-        return names == ["arith.mulf", "arith.addf", "linalg.yield"]
+    def plain_product(op):
+        """``op`` read as exactly ``start + sum of lhs * rhs`` in its own 16-bit type, else ``None``."""
+        if op.name not in ("linalg.matmul", "linalg.generic") or len(op.inputs) != 2 or len(op.results) != 1:
+            return None
+        if not all(is_half_tensor(value.type) for value in (*op.inputs, op.results[0])):
+            return None
+        if op.name == "linalg.generic" and any(inner.name == "arith.extf" for inner in op.body.blocks[0].ops):
+            return None
+        try:
+            return sum_of_products(op)
+        except NotAProduct:
+            return None
 
-    targets = []
-    for op in module.walk():
-        if op.name == "linalg.matmul" and is_half_tensor(op.results[0].type):
-            targets.append(("matmul", op))
-        elif (
-            is_mul_add_contraction(op)
-            and is_half_tensor(op.results[0].type)
-            and all(is_half_tensor(i.type) for i in op.inputs)
-        ):
-            targets.append(("generic", op))
+    targets = [(product, op) for op in module.walk() if (product := plain_product(op)) is not None]
     if not targets:
         return 0
 
-    idm = AffineMap.identity(3)
-    d0, d1, d2 = idm.results
-    mm_maps = ArrayAttr(
-        [
-            AffineMapAttr(AffineMap(3, 0, (d0, d2))),
-            AffineMapAttr(AffineMap(3, 0, (d2, d1))),
-            AffineMapAttr(AffineMap(3, 0, (d0, d1))),
-        ]
-    )
-    mm_iters = ArrayAttr([L.IteratorTypeAttr(par), L.IteratorTypeAttr(par), L.IteratorTypeAttr(red)])
-
-    for kind, op in targets:
+    for product, op in targets:
         a, b = op.inputs[0], op.inputs[1]
         out_t = op.results[0].type
         f32_t = TensorType(f32, out_t.get_shape())
         block = op.parent_block()
-        maps = mm_maps if kind == "matmul" else op.indexing_maps
-        iters = mm_iters if kind == "matmul" else op.iterator_types
+        if op.name == "linalg.generic":
+            maps, iters = op.indexing_maps, op.iterator_types
+        else:
+            dims = AffineMap.identity(product.loops).results
+            maps = ArrayAttr(
+                [AffineMapAttr(AffineMap(product.loops, 0, tuple(dims[d] for d in used))) for used in product.maps]
+            )
+            iters = ArrayAttr([L.IteratorTypeAttr(red if d in product.reduced else par) for d in range(product.loops)])
 
         # Preserve each operand's own 16-bit type (bf16 or f16); truncate back to the result's.
         a_e, b_e, out_e = a.type.element_type, b.type.element_type, out_t.element_type
         empty_f = tensor.EmptyOp((), f32_t)
-        zero = arith.ConstantOp(FloatAttr(0.0, f32))
-        fill_f = L.FillOp(inputs=[zero.results[0]], outputs=[empty_f.results[0]], res=[f32_t])
+        if init_contributes_nothing(op.outputs[0]):
+            zero = arith.ConstantOp(FloatAttr(0.0, f32))
+            started = [zero, L.FillOp(inputs=[zero.results[0]], outputs=[empty_f.results[0]], res=[f32_t])]
+        else:
+            # The capture adds to a value of its own (a bias, a residual): accumulate from it, widened.
+            place = AffineMapAttr(AffineMap.identity(len(out_t.get_shape())))
+            widen = Block(arg_types=[out_e, f32])
+            wide = arith.ExtFOp(widen.args[0], f32)
+            widen.add_ops([wide, L.YieldOp(wide.result)])
+            kinds = ArrayAttr([L.IteratorTypeAttr(par)] * len(out_t.get_shape()))
+            both = ArrayAttr([place] * 2)
+            started = [L.GenericOp((op.outputs[0],), (empty_f.results[0],), Region(widen), both, kinds, (f32_t,))]
         body = Block(arg_types=[a_e, b_e, f32])
         x, y, acc = body.args
         xf, yf = arith.ExtFOp(x, f32), arith.ExtFOp(y, f32)
@@ -570,7 +571,7 @@ def lower_bf16_matmul_f32acc(module) -> int:
         body.add_ops([xf, yf, prod, summ, L.YieldOp(summ.result)])
         acc_f32 = L.GenericOp(
             inputs=(a, b),
-            outputs=(fill_f.results[0],),
+            outputs=(started[-1].results[0],),
             body=Region(body),
             indexing_maps=maps,
             iterator_types=iters,
@@ -596,7 +597,7 @@ def lower_bf16_matmul_f32acc(module) -> int:
         # Tag by the ACTUAL operand width -- this pass covers bf16 and fp16, and a breadcrumb
         # that says "bf16" on an fp16 kernel sends the next reader to the wrong datapath.
         carry_provenance(acc_f32, op, "fp16_f32acc" if isinstance(a_e, Float16Type) else "bf16_f32acc")
-        for new_op in (empty_f, zero, fill_f, acc_f32, empty_b, trunc):
+        for new_op in (empty_f, *started, acc_f32, empty_b, trunc):
             block.insert_op_before(new_op, op)
         op.results[0].replace_all_uses_with(trunc.results[0])
         block.detach_op(op)

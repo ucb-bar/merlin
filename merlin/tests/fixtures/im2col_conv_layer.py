@@ -17,12 +17,16 @@ def module(
     stride: int = 1,
     pad: int = 1,
     bias_axis: int = 1,
+    dilation: int = 1,
 ) -> str:
     padded = image + 2 * pad
-    out = (padded - taps) // stride + 1
+    out = (padded - (taps - 1) * dilation - 1) // stride + 1
     reduced, positions = channels * taps * taps, out * out
-    step = f"d4 * {stride} + d1" if stride != 1 else "d4 + d1"
-    step_w = f"d5 * {stride} + d2" if stride != 1 else "d5 + d2"
+
+    def scaled(dim: str, by: int) -> str:
+        return f"{dim} * {by}" if by != 1 else dim
+
+    step, step_w = (f"{scaled(d, stride)} + {scaled(tap, dilation)}" for d, tap in (("d4", "d1"), ("d5", "d2")))
     six = "d0, d1, d2, d3, d4, d5"
     nchw = f"1x{out_channels}x{out}x{out}"
     bias_extent = out_channels if bias_axis == 1 else out

@@ -14,6 +14,7 @@ import subprocess
 import time
 from collections.abc import Sequence
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -854,8 +855,13 @@ def compile_saved_model(
                 # issues accelerator instructions the plain simulator traps on.
                 flags, libdir = extension.spike_extension()
                 receipt["output"]["spike_extension"] = {"flags": list(flags), "library_dir": str(libdir)}
+                # A target may fix this simulator's ISA and memory for its kernels. A model is built for
+                # the ones its own package and board declare, and its ELF records them.
+                run_model = getattr(extension, "run_declared_model_elf", None) or partial(
+                    extension.run_elf, simulator="spike"
+                )
                 try:
-                    console = extension.run_elf(elf, simulator="spike", timeout=timeout_s, capture_bytes=full)
+                    console = run_model(elf, timeout=timeout_s, capture_bytes=full)
                 except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
                     _retain_simulator_failure_output(exc, output_path, receipt)
                     raise

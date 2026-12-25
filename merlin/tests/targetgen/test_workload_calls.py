@@ -11,7 +11,7 @@ import pytest
 from merlin.targetgen.core_aten_bounded import BoundedCoverageProfile, _one_overload_pool
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, decode_arguments
 from merlin.targetgen.op_form_regimes import Bound, FormBounds
-from merlin.targetgen.workload_calls import captured_calls, distinct_calls, distinct_scalars
+from merlin.targetgen.workload_calls import captured_calls, distinct_calls, distinct_scalars, dropped_calls
 
 pytestmark = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="requires torch")
 
@@ -73,6 +73,17 @@ def test_a_call_is_kept_only_for_a_regime_no_derived_shape_shows() -> None:
     assert distinct_calls([product(*shape) for shape in shapes], BOUNDS) == ()
     kept = distinct_calls([product(*shape) for shape in [*shapes, (8, 40, 16), (8, 40, 8)]], BOUNDS)
     assert [json.loads(call)["self"]["shape"] for _overload, _name, call in kept] == [[8, 40]]
+
+
+def test_calls_no_case_can_hold_are_recorded_once_for_each_reason() -> None:
+    large = [("model", "aten.neg.default", {"self": _tensor(1 << 10, size)}) for size in (512, 1024)]
+    calls = [*large, ("model", "aten.relu.default", {"self": _tensor(0, 4)}), ("model", "aten.neg.default", {})]
+    assert distinct_calls(calls, BOUNDS) == ()
+    dropped = {reason: rest for reason, *rest in dropped_calls(calls)}
+    assert sorted(dropped.values()) == [[1, ("aten.relu.default",)], [2, ("aten.neg.default",)]]
+    assert any("elements a case stores" in reason for reason in dropped)
+    profile = BoundedCoverageProfile.for_target(SPEC, BOUNDS, ["aten.neg.default"], dropped_calls=dropped_calls(calls))
+    assert BoundedCoverageProfile.from_dict(json.loads(json.dumps(profile.to_dict()))) == profile
 
 
 @pytest.mark.parametrize(

@@ -792,6 +792,13 @@ def window_axes(attrs, src_shape, dst_shape):
             raise bad("result shape does not match the kept dimensions")
         return (_reduce_axes(S, ss, dims, row_major(kept)),
                 prod(S[d] for d in dims) if attrs.get("average", False) else 1)
+    if mode == "prefix":
+        dims = _ints(attrs, "dims", 1)
+        if S != D or not -len(S) <= dims[0] < len(S):
+            raise bad("a running sum keeps the source shape and has one dimension")
+        steps = [(0, i + 1, 1) for i in range(S[dims[0]])]
+        return [_forward(steps, ss[d], ds[d], lambda a, b, p: p) if d == dims[0] % len(S) else Axis(n, ds[d], ss=ss[d])
+                for d, n in enumerate(S)], 1
     if mode == "fold":
         r = len(attrs["kernel"])
         K, st = _ints(attrs, "kernel", r), _ints(attrs, "stride", r, 1)

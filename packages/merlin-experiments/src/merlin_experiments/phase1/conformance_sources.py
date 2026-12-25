@@ -1,18 +1,56 @@
-"""Bounded transcript source custody and reachable imported discovery calls.
+"""What shows that an author used a tool: the tool's own answer, or else the Python text that ran.
 
-This is an observer, never a shell/Python interpreter. Opaque writes, overlapping calls,
-failed results and ambiguous execution refuse attribution; current files are never replayed.
+The broker of a tool records every request and answer in a channel. Where that record exists, it decides, so it
+does not matter how the shell command is written, and a command that names a tool without running it earns
+nothing. Without the record, the tool's answer in the output of a call counts. Library calls leave no record, so
+for them the Python that ran must import and call the function. None of this resists an author who forges a
+transcript.
 """
 
 from __future__ import annotations
 
-import ast
 import hashlib
-from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+import json
+import shlex
+from pathlib import Path, PurePath
 
-MAX_SOURCE_BYTES = 256 * 1024
-MAX_SCRIPTS = 64
+#: Per brokered tool: its channel, the request commands, and the key sets that only its answers have.
+BROKERED = {
+    "asm": (".isa_channel", ("asm",), ({"mlir", "n"}, {"words", "word_lines"})),
+    "isa": (
+        ".isa_channel",
+        ("asm", "disasm", "lint", "debug"),
+        (
+            {"mlir", "n"},
+            {"words", "word_lines"},
+            {"instructions", "classes"},
+            {"records", "n"},
+            {"findings", "class_histogram", "capability_utilization"},
+            {"findings", "formatted", "coverage"},
+        ),
+    ),
+    "bijection": (".cca_channel", ("check_bijection",), ({"orphan_routes", "ladder_errors"},)),
+    "ladder": (".cca_channel", ("escalation_ladder",), ({"target_seam", "forkable_now"},)),
+}
+#: Per library call: words that name its module, and its functions.
+LIBRARY = {
+    "bijection": (("cca_contract",), ("check_bijection",)),
+    "ladder": (("action_catalog",), ("escalation_ladder",)),
+    "facts": (("facts",), ("load_facts",)),
+    "levers": (("rtl_backend",), ("derived_levers",)),
+    "scaffold": (
+        ("targetgen.generate", "from generate", "import generate"),
+        ("generate", "generate_skeleton", "emit_contracts"),
+    ),
+}
+_DATA = ("[", "{", '"', "'", "-", "true", "false", "null", "True", "False", "None")
+#: Python that writes: the marks that follow the path, those that it follows, and those that take it second.
+_AFTER_PATH = (".write_text(", ".write_bytes(", ".mkdir(", ".unlink(", ".touch(", ",'w", ",'a", "mode='w", "mode='a")
+_BEFORE_PATH = ("makedirs(", "rmtree(", "os.remove(")
+_TO_SECOND = ("copy(", "copy2(", "copyfile(", "copytree(", "move(", "rename(", "replace(")
+#: Programs that change what their last argument names, and those that change any path they are given.
+_TO_LAST = {"cp", "mv", "install", "rsync", "ln"}
+_TO_ANY = {"mkdir", "touch", "rm", "tee", "truncate", "patch", "tar", "unzip", "dd", "apply"}
 
 
 def execution_context(workspace, target, selected_facts, aliases=()):
@@ -26,442 +64,225 @@ def execution_context(workspace, target, selected_facts, aliases=()):
             if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
                 paths.append(str(path.absolute()))
         facts = {"sha256": digest, "paths": sorted(set(paths))}
-    return {"schema": "merlin.phase1.conformance_execution.v1", "workspace": str(Path(workspace).absolute()),
-            "target": target, "selected_facts": facts}
+    return {
+        "schema": "merlin.phase1.conformance_execution.v1",
+        "workspace": str(Path(workspace).absolute()),
+        "target": target,
+        "selected_facts": facts,
+    }
 
 
-def validate_context(value):
-    if value is None:
-        return None  # Historical inline-only observations have no native binding.
-    if not isinstance(value, dict) or value.get("schema") != "merlin.phase1.conformance_execution.v1":
-        return {"invalid": True}
-    workspace, target, facts = value.get("workspace"), value.get("target"), value.get("selected_facts")
-    if not isinstance(workspace, str) or not _path(workspace, None) or (
-        target is not None and not isinstance(target, str)
-    ):
-        return {"invalid": True}
-    if facts is not None and (
-        not isinstance(facts, dict) or not isinstance(facts.get("sha256"), str)
-        or len(facts["sha256"]) != 64 or any(c not in "0123456789abcdef" for c in facts["sha256"])
-        or not isinstance(facts.get("paths"), list) or not facts["paths"]
-        or any(not isinstance(path, str) or not _path(path, None) for path in facts["paths"])
-    ):
-        return {"invalid": True}
-    return value
-
-
-@dataclass(frozen=True)
-class Attribution:
-    sources: tuple[str, ...] = ()
-    script: str | None = None
-    source_sha256: str | None = None
-    reason: str | None = None
-    cwd: str | None = None
-
-
-def _path(value, cwd):
-    if not isinstance(value, str) or not value or any(c in value for c in "$`*?[]~\x00"):
-        return None
-    path = PurePosixPath(value)
-    if ".." in path.parts:
-        return None
-    if not path.is_absolute():
-        if not cwd or not PurePosixPath(cwd).is_absolute():
-            return None
-        path = PurePosixPath(cwd) / path
-    return str(path)
-
-
-def _commands(command, tokenize):
-    """Recognize simple sequential statements and quoted heredocs, retaining their source."""
-    if "`" in command or "$(" in command:
-        return None
-    lines, commands, i = command.splitlines(), [], 0
-    while i < len(lines):
-        raw = lines[i]
-        tokens = tokenize(raw)
-        if not tokens and raw.strip():
-            end = next((j for j in range(i + 1, len(lines) + 1) if tokenize("\n".join(lines[i:j]))), None)
-            if end is None:
-                return None
-            tokens = tokenize("\n".join(lines[i:end]))
-            i = end - 1
-        if any(t in {"|", "||", "&", "(", ")", ";;"} for t in tokens):
-            return None
-        body = None
-        if "<<" in tokens:
-            at = tokens.index("<<")
-            if len(tokens) != at + 2:
-                return None
-            delimiter = tokens[at + 1]
-            suffix = raw.split("<<", 1)[1].lstrip()
-            if not suffix.startswith(("'" + delimiter + "'", '"' + delimiter + '"')):
-                return None
-            end = next((j for j in range(i + 1, len(lines)) if lines[j] == delimiter), None)
-            if end is None:
-                return None
-            body = "\n".join(lines[i + 1:end]) + "\n"
-            tokens = tokens[:at]
-            i = end
-        groups = [[]]
-        for token in tokens:
-            if token in {";", "&&"}:
-                groups.append([])
-            else:
-                groups[-1].append(token)
-        groups = [group for group in groups if group]
-        for n, group in enumerate(groups):
-            commands.append((group, body if n == len(groups) - 1 else None))
-        i += 1
-    return commands
-
-
-def _strict_unwrap(command, tokenize):
-    for _ in range(4):
-        tokens = tokenize(command)
-        if not tokens or Path(tokens[0]).name not in {"bash", "sh", "dash", "zsh", "ksh"}:
-            return command
-        if len(tokens) != 3 or tokens[1] not in {"-c", "-lc"}:
-            return None
-        command = tokens[2]
-    return None
-
-
-def _python_source(tokens, body, files, cwd):
-    if not tokens or Path(tokens[0]).name not in {"python", "python3"}:
-        return None
-    args = tokens[1:]
-    while args and args[0] in {"-B", "-I", "-u"}:
-        args = args[1:]
-    if args == ["-"] and body is not None:
-        return body, None
-    if len(args) == 2 and args[0] == "-c" and body is None:
-        return args[1], None
-    if len(args) == 1 and body is None:
-        path = _path(args[0], cwd)
-        if path in files:
-            return files[path], path
-    return None
-
-
-def attribute(calls, *, unwrap, tokenize):
-    """One source attribution per call, using only prior completed literal write evidence."""
-    files = {}
-    result = []
-    intervals = sorted((call.start_event, call.end_event if call.end_event is not None else float("inf"), i)
-                       for i, call in enumerate(calls) if call.start_event is not None)
-    overlaps, frontier = set(), -1
-    for position, (start, end, index) in enumerate(intervals):
-        if frontier > start or (position + 1 < len(intervals) and intervals[position + 1][0] < end):
-            overlaps.add(index)
-        frontier = max(frontier, end)
-    readers = {"cat", "ls", "pwd", "head", "tail", "wc", "stat", "test",
-               "true", "echo", "readlink", "realpath"}
-    for index, call in enumerate(calls):
-        cwd = None  # A round workspace does not prove a tool's per-command cwd override.
-        overlap = index in overlaps
-        if not call.succeeded:
-            files.clear()
-            result.append(Attribution(reason="failed_or_missing_result"))
-            continue
-        if overlap:
-            files.clear()
-        command = str(call.input.get("command") or call.input.get("cmd") or "")
-        unwrapped = _strict_unwrap(command, tokenize)
-        commands = _commands(unwrapped, tokenize) if unwrapped else None
-        if commands is None:
-            files.clear()
-            result.append(Attribution(reason="unattributable_command"))
-            continue
-        if commands and commands[0][0][:1] == ["cd"]:
-            prefix = tokenize(unwrapped.split("&&", 1)[0].strip())
-            if len(prefix) == 2 and prefix == commands[0][0] and _path(prefix[1], None):
-                cwd = _path(prefix[1], None)
-                commands = commands[1:]
-            else:
-                files.clear()
-                result.append(Attribution(reason="unattributable_working_directory"))
-                continue
-        # The final process's return code is observable. Earlier Python failures may be masked.
-        final = commands[-1] if commands else ([], None)
-        source = _python_source(*final, files, cwd)
-        if source is not None and len(source[0].encode()) <= MAX_SOURCE_BYTES:
-            # Earlier statements may change scripts or interpreter state; only harmless directory creation is allowed.
-            if all(body is None and (
-                tokens[:2] == ["mkdir", "-p"] or (
-                    tokens and Path(tokens[0]).name in {"python", "python3"} and len(tokens) > 1
-                    and Path(tokens[1]).name in {"cca_contract.py", "action_catalog.py"}
-                )
-            ) for tokens, body in commands[:-1]):
-                text, script = source
-                result.append(Attribution((text,), script, hashlib.sha256(text.encode()).hexdigest(), cwd=cwd))
-                files.clear()  # Arbitrary executed Python can mutate files; no assumed future custody.
-                continue
-        written = False
-        if not overlap and commands and all(
-            tokens[:2] == ["mkdir", "-p"] and body is None for tokens, body in commands[:-1]
-        ):
-            tokens, body = final
-            if len(tokens) == 3 and tokens[:2] == ["cat", ">"] and body is not None:
-                path = _path(tokens[2], cwd)
-                if path and len(body.encode()) <= MAX_SOURCE_BYTES and len(files) < MAX_SCRIPTS:
-                    files[path] = body
-                    written = True
-            elif len(tokens) == 4 and tokens[:2] == ["sed", "-i"] and body is None:
-                expression, path = tokens[2], _path(tokens[3], cwd)
-                parts = expression.split("/")
-                if (len(parts) == 4 and parts[0] == "s" and parts[3] == "g"
-                        and parts[1] and all(c.isalnum() or c in " _-" for c in parts[1] + parts[2])
-                        and path in files):
-                    files[path] = files[path].replace(parts[1], parts[2])
-                    written = True
-        if not written and not all(
-            tokens and tokens[0] in readers and body is None
-            and not any(t in {">", ">>", "<"} for t in tokens)
-            for tokens, body in commands
-        ):
-            files.clear()
-        result.append(Attribution(reason="script_write_recorded" if written else "no_attributable_python_execution"))
-    return tuple(result)
-
-
-_FACTS = {"merlin.targetgen.rtl.facts.load_facts", "rtl.facts.load_facts"}
-_LEVERS = {"merlin.targetgen.rtl_backend.derived_levers", "rtl_backend.derived_levers"}
-_PROFILES = {"merlin.targetgen.rtl_backend.target_profile", "rtl_backend.target_profile"}
-_BIJECTIONS = {"merlin.kernels.cca_contract.check_bijection", "cca_contract.check_bijection"}
-_LADDERS = {"merlin.kernels.action_catalog.escalation_ladder", "action_catalog.escalation_ladder"}
-_GENERATORS = {f"{prefix}.{module}.{operation}" for prefix in ("merlin.targetgen.generate", "generate")
-               for module, operation in (("mlir_scaffold", "generate"), ("xdsl", "generate"),
-                                         ("llvm_plan", "generate"), ("target_repo", "generate_skeleton"),
-                                         ("target_repo", "emit_contracts"))}
-
-
-def discovery(source, context=None):
-    """Only reachable calls through admitted imports count; opaque control flow supplies no evidence."""
+def command_text(call):
+    """The command, without the ``bash -lc`` that some clients put around it."""
+    text = str(call.input.get("command") or call.input.get("cmd") or "")
     try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return frozenset()
-    aliases, values, found, shadowed = {}, {}, set(), set()
-    opaque = False
-    context = context or {}
-    if context.get("invalid"):
-        return frozenset()
-    selected_target = context.get("target")
-    selected_facts = context.get("selected_facts")
-
-    def qualified(node):
-        if isinstance(node, ast.Name):
-            return aliases.get(node.id, "")
-        if isinstance(node, ast.Attribute):
-            base = qualified(node.value)
-            return base + "." + node.attr if base else ""
-        return ""
-
-    def literal(node):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        if isinstance(node, ast.Name):
-            return values.get(node.id)
-        if isinstance(node, ast.Call) and qualified(node.func) in {"pathlib.Path", "Path"} and len(node.args) == 1:
-            return literal(node.args[0])
-        return None
-
-    def target_ok(node):
-        target = literal(node)
-        return target is not None and (selected_target is None or target == selected_target)
-
-    def argument(node, keyword, position=0):
-        return node.args[position] if len(node.args) > position else next(
-            (k.value for k in node.keywords if k.arg == keyword), None)
-
-    def expression(node):
-        nonlocal opaque
-        if opaque:
-            return None
-        if isinstance(node, (ast.Lambda, ast.GeneratorExp)):
-            opaque = True
-            return None
-        if isinstance(node, ast.Call):
-            if any(keyword.arg is None for keyword in node.keywords) or any(
-                isinstance(argument, ast.Starred) for argument in node.args
-            ):
-                opaque = True
-                return None
-            if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
-                expression(node.func.value)
-            # Arguments execute before the callee. Comprehensions are handled separately below.
-            for child in (*node.args, *(k.value for k in node.keywords)):
-                expression(child)
-            if opaque:
-                return None
-            name = qualified(node.func)
-            if name in {"builtins.exec", "builtins.eval", "exec", "eval"} or (
-                isinstance(node.func, ast.Name) and node.func.id in {"exec", "eval", "__import__"}
-            ):
-                aliases.clear()
-                opaque = True
-                return None
-            target = argument(node, "target")
-            backend_parameter = "backend" if name.startswith("merlin.kernels.") else "target"
-            backend = argument(node, backend_parameter)
-            if name in _BIJECTIONS and backend is not None and target_ok(backend):
-                found.add("cca_bijection")
-            if name in _LADDERS and argument(node, "axis") is not None:
-                backend = argument(node, backend_parameter, 1)
-                if selected_target is None or (backend is not None and target_ok(backend)):
-                    found.add("cca_ladder")
-            if name in _FACTS and target is not None and target_ok(target):
-                explicit = next((k.value for k in node.keywords if k.arg == "explicit"), None)
-                path = literal(explicit) if explicit is not None else None
-                default = explicit is None or isinstance(explicit, ast.Constant) and explicit.value is None
-                if selected_target is None or (
-                    isinstance(selected_facts, dict) and (
-                        default or _path(path, context.get("command_cwd")) in selected_facts.get("paths", ())
-                    )
-                ):
-                    found.add("facts")
-            if name in _PROFILES and target is not None and target_ok(target):
-                return ("profile", literal(target))
-            arg = argument(node, "profile")
-            if name in _LEVERS and arg is not None:
-                profile = values.get(arg.id) if isinstance(arg, ast.Name) else expression(arg)
-                if isinstance(profile, tuple) and profile[0] == "profile":
-                    found.add("derived")
-            if name in _GENERATORS:
-                kind = "target" if name.endswith((".generate_skeleton", ".emit_contracts")) else (
-                    "llvm_extension_plan" if ".llvm_plan." in name else "dialect_plan"
-                )
-                plan_arg = argument(node, kind)
-                plan = values.get(plan_arg.id) if isinstance(plan_arg, ast.Name) else (
-                    expression(plan_arg) if plan_arg is not None else None)
-                if selected_target is None or (
-                    isinstance(plan, tuple) and plan == ("plan", selected_target)
-                ) or (plan_arg is not None and target_ok(plan_arg)):
-                    found.add("scaffold")
-            known = _FACTS | _PROFILES | _LEVERS | _GENERATORS | _BIJECTIONS | _LADDERS | {
-                "pathlib.Path", "json.dumps"}
-            pure = {"print", "list", "dict", "tuple", "set", "str", "repr", "len", "bool", "int", "float",
-                    "sorted", "range", "enumerate", "zip", "min", "max", "isinstance", "hasattr"}
-            if name not in known and not (
-                isinstance(node.func, ast.Name) and node.func.id in pure and node.func.id not in shadowed
-            ):
-                opaque = True
-            return None
-        if isinstance(node, ast.Dict):
-            plan = None
-            for key, value in zip(node.keys, node.values):
-                if key is not None:
-                    expression(key)
-                expression(value)
-                if isinstance(key, ast.Constant) and key.value == "target":
-                    plan = ("plan", literal(value))
-            return plan
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)):
-            # The outer iterable is evaluated; the body may run zero times.
-            if node.generators:
-                expression(node.generators[0].iter)
-            if any(isinstance(child, (ast.Call, ast.NamedExpr)) for child in ast.walk(node)
-                   if child is not node.generators[0].iter):
-                # The outer iterable has already executed; the body/filters may mutate imports.
-                body = [node.elt] if hasattr(node, "elt") else [node.key, node.value]
-                body += [condition for generator in node.generators for condition in generator.ifs]
-                if any(isinstance(child, (ast.Call, ast.NamedExpr)) for expr in body for child in ast.walk(expr)):
-                    opaque = True
-            return None
-        if isinstance(node, ast.BoolOp):
-            if node.values:
-                expression(node.values[0])
-            if any(isinstance(child, (ast.Call, ast.NamedExpr))
-                   for tail in node.values[1:] for child in ast.walk(tail)):
-                opaque = True
-            return None
-        if isinstance(node, ast.IfExp):
-            expression(node.test)
-            if isinstance(node.test, ast.Constant):
-                expression(node.body if node.test.value else node.orelse)
-            else:
-                opaque = True
-            return None
-        for child in ast.iter_child_nodes(node):
-            expression(child)
-        return literal(node)
-
-    def block(statements):
-        nonlocal opaque
-        for statement in statements:
-            if opaque:
-                break
-            if isinstance(statement, ast.Import):
-                for alias in statement.names:
-                    local = alias.asname or alias.name.split(".")[0]
-                    aliases[local] = alias.name if alias.asname else alias.name.split(".")[0]
-                    shadowed.add(local)
-            elif isinstance(statement, ast.ImportFrom):
-                if statement.level or not statement.module:
-                    aliases.clear()
-                    continue
-                for alias in statement.names:
-                    if alias.name == "*":
-                        aliases.clear()
-                    else:
-                        aliases[alias.asname or alias.name] = statement.module + "." + alias.name
-                        shadowed.add(alias.asname or alias.name)
-            elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
-                value = expression(statement.value) if statement.value is not None else None
-                targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-                for target in targets:
-                    if isinstance(target, ast.Name):
-                        aliases.pop(target.id, None)
-                        shadowed.add(target.id)
-                        values[target.id] = value if value is not None else literal(statement.value)
-                    else:
-                        opaque = True  # Attribute mutation may replace an imported API.
-            elif isinstance(statement, ast.Expr):
-                expression(statement.value)
-            elif isinstance(statement, ast.Assert):
-                expression(statement.test)
-            elif isinstance(statement, ast.If):
-                expression(statement.test)
-                if isinstance(statement.test, ast.Constant):
-                    block(statement.body if statement.test.value else statement.orelse)
-                else:
-                    opaque = True
-            elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                opaque = True  # Classes, defaults/decorators and function dispatch are intentionally opaque.
-            elif isinstance(statement, (ast.For, ast.While, ast.Try, ast.With, ast.Match)):
-                opaque = True
-            elif not isinstance(statement, (ast.Pass, ast.Global, ast.Nonlocal)):
-                opaque = True
-    block(tree.body)
-    return frozenset(found)
+        words = shlex.split(text) if text.partition(" ")[0].endswith("sh") else []
+    except ValueError:
+        words = []
+    return words[2] if len(words) == 3 and words[1] in {"-c", "-lc"} else text
 
 
-def mutates_submission(source):
-    """Keep script-contained writes in the same conservative first-edit boundary."""
+def shows_answer(call, kind):
+    """The output holds this tool's answer: its keys with data after them, as opposed to source code."""
+
+    def key(name):
+        values = [part.lstrip() for quote in "\"'" for part in call.result_text.split(f"{quote}{name}{quote}:")[1:]]
+        return any(value.startswith(_DATA) or value[:1].isdigit() for value in values)
+
+    text = command_text(call)
+    return any(all(key(name) and f'"{name}":' not in text for name in keys) for keys in BROKERED[kind][2])
+
+
+def _json(text):
     try:
-        tree = ast.parse(source)
-    except SyntaxError:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def answered(roots, channel):
+    """``(request, answer, time asked)`` for every request below ``roots`` that this broker answered."""
+    for root in roots:
+        for path in sorted((Path(root) / channel).glob("resp_*.json")):
+            request = path.with_name("req_" + path.name.removeprefix("resp_"))
+            if request.is_file():
+                yield (
+                    _json(request.read_text(errors="replace")),
+                    _json(path.read_text(errors="replace")),
+                    (request.stat().st_mtime),
+                )
+
+
+def times_answered(roots, kind):
+    """When the author asked each request of this kind that got an answer; None if no such record was kept."""
+    channel, commands, _ = BROKERED.get(kind, (None, (), ()))
+    if channel is None or not any((Path(root) / channel).is_dir() for root in roots):
+        return None
+    return [
+        asked
+        for request, answer, asked in answered(roots, channel)
+        if request.get("cmd") in commands and answer and not answer.get("error")
+    ]
+
+
+def full_report(body):
+    """A finished self-check of the whole core suite. It may have failing capsules."""
+    rows = body.get("per_capsule")
+    return (
+        body.get("scope") == "all"
+        and body.get("suite") in {None, "core"}
+        and not body.get("error")
+        and not body.get("partial")
+        and isinstance(rows, list)
+        and len(rows) == body.get("n_capsules") == body.get("n_result_rows", len(rows)) > 0
+    )
+
+
+def shows_full_report(call):
+    text = call.result_text
+    starts = [0, *(i + 1 for i, char in enumerate(text) if char == "\n")]
+    for start in starts:
+        if text.startswith("{", start):
+            try:
+                body, _ = json.JSONDecoder().raw_decode(text, start)
+            except ValueError:
+                continue
+            if full_report(body):
+                return True
+    return False
+
+
+def _split_heredocs(text):
+    """The command lines without heredoc bodies, and each body with the line that opens it."""
+    lines, outer, bodies = text.splitlines(), [], []
+    while lines:
+        line = lines.pop(0)
+        outer.append(line)
+        _, opened, rest = line.partition("<<")
+        if opened and rest.lstrip("-").strip() and not rest.startswith("<"):
+            end, body = rest.lstrip("-").split()[0].strip("'\";)&|"), []
+            while lines and lines[0].strip() != end:
+                body.append(lines.pop(0))
+            lines[:1] = []
+            bodies.append((line, "\n".join(body)))
+    return outer, bodies
+
+
+def python_text(calls):
+    """For each call, the Python it ran: heredocs, ``-c`` text, and scripts that the author had saved."""
+    saved, out = {}, []
+    for call in calls:
+        if isinstance(call.input.get("content"), str) and call.input.get("file_path"):
+            saved[PurePath(str(call.input["file_path"])).name] = call.input["content"]
+        outer, bodies = _split_heredocs(command_text(call))
+        for line, body in bodies:
+            if "python" not in line:
+                targets = (word.strip("'\";") for after in line.split(">")[1:] for word in after.split()[:1])
+                saved.update((PurePath(target).name, body) for target in targets)
+        ran = [body for line, body in bodies if "python" in line]
+        for at, line in enumerate(outer):
+            if "python" in line:
+                names = {PurePath(word.strip("'\";)")).name for word in line.split()}
+                ran += [body for name, body in saved.items() if name in names]
+                if " -c" in line:
+                    ran.append("\n".join(outer[at:]))
+        out.append("\n".join(ran))
+    return out
+
+
+def makes_call(source, kind):
+    """``source`` imports the library function and calls it, under its own name or another one."""
+    modules, functions = LIBRARY[kind]
+    if "import" not in source or not any(module in source for module in modules):
         return False
-    paths = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and any(
-            isinstance(value, ast.Constant) and isinstance(value.value, str) and "submission/" in value.value
-            for value in ast.walk(node.value)
-        ):
-            paths.update(target.id for target in node.targets if isinstance(target, ast.Name))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        name = node.func.attr if isinstance(node.func, ast.Attribute) else (
-            node.func.id if isinstance(node.func, ast.Name) else ""
-        )
-        if name not in {"write_text", "write_bytes", "mkdir", "unlink", "rename", "open"}:
-            continue
-        target = node.func.value if isinstance(node.func, ast.Attribute) else (node.args[0] if node.args else None)
-        if target is not None and any(
-            (isinstance(value, ast.Constant) and isinstance(value.value, str) and "submission/" in value.value)
-            or (isinstance(value, ast.Name) and value.id in paths) for value in ast.walk(target)
+    names = [name for name in functions if name in source]
+    names += [part.split()[0].strip(",;()\"'") for name in names for part in source.split(f"{name} as ")[1:]]
+    return any(f"{name}(" in source for name in names)
+
+
+def names_submission(word):
+    """The word is a path at or below ``submission``, or assigns one (``S=submission``, ``--out=submission/x``)."""
+    return "submission" in PurePath(word.rpartition("=")[2]).parts
+
+
+def _statements(line):
+    """The words of each simple command on the line."""
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:  # A quote that spans lines.
+        words = line.split()
+    statements = [[]]
+    for word in words:
+        if word and set(word) <= set(";&|()") and word != "&":
+            statements.append([])
+        else:
+            statements[-1].append(word)
+    return statements
+
+
+def _packed(text):
+    return text.replace(" ", "").replace('"', "'")
+
+
+def _python_edits(source):
+    """The Python writes to a path that it spells with ``submission``, also through variables."""
+    names = set()
+
+    def below(text):
+        words = "".join(char if char.isalnum() or char == "_" else " " for char in text).split()
+        return "submission" in words or not names.isdisjoint(words)
+
+    for line in source.replace("--submission", "").replace(";", "\n").splitlines():
+        packed = _packed(line)
+        if (
+            any(below(packed.partition(mark)[0]) for mark in _AFTER_PATH if mark in packed)
+            or any(below(packed.partition(mark)[2]) for mark in _BEFORE_PATH)
+            or any(below(packed.partition(mark)[2].partition(",")[2]) for mark in _TO_SECOND if "shutil" in source)
         ):
             return True
+        name, _, value = line.partition(" in " if line.lstrip().startswith("for ") else "=")
+        if below(value) and not value.startswith("="):
+            names.update(name.replace(",", " ").split())
+    return False
+
+
+def edits_submission(call, python):
+    """The call changes ``submission/``. Reading or listing it is not a change."""
+    changes = [call.input, *(call.input.get("changes") or ())]
+    target = " ".join(
+        str(change.get(key) or "") for change in changes for key in ("file_path", "path", "patch", "_raw")
+    )
+    if call.name.lower().rpartition(".")[2] in {"write", "edit", "multiedit", "write_file", "apply_patch"}:
+        return "submission/" in target
+    if _python_edits(python):
+        return True
+    inside, variables = False, []
+
+    def below(word):
+        return names_submission(word) or word.startswith(tuple(variables)) or (inside and not word.startswith("/"))
+
+    for words in (words for line in _split_heredocs(command_text(call))[0] for words in _statements(line)):
+        variables += [
+            mark + word.partition("=")[0]
+            for word in words
+            if "=" in word and names_submission(word)
+            for mark in ("$", "${")
+        ]
+        programs = {PurePath(word).name for word in words}
+        if words[:1] == ["cd"]:
+            inside = len(words) > 1 and ".." not in words[1] and below(words[1])
+        elif inside and python and any(mark in _packed(python) for mark in _AFTER_PATH):
+            return True
+        elif any(set(word) <= set("&>") and ">" in word and below(target) for word, target in zip(words, words[1:])):
+            return True
+        elif programs & _TO_LAST and below(words[-1]):
+            return True
+        elif programs & _TO_ANY or (
+            programs & {"sed", "perl"} and any(word[:1] == "-" and "i" in word.partition(".")[0] for word in words)
+        ):
+            if any(below(word) for word in words[1:] if word[:1] != "-" or "=" in word):
+                return True
     return False

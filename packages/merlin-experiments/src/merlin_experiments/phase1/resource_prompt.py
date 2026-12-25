@@ -155,7 +155,7 @@ def append_resource_guidance(ws: Path, run_dir: Path, options, *, device_ir_budg
     """Append before provenance, including when a treatment supplied its own task."""
     task = Path(ws) / "TASK.md"
     if task.read_text().startswith(
-        "# Phase 1: Gemmini compiler for complete models"  # target-ok: selected Gemmini full-model Phase 1 path
+        "# Phase 1: Gemmini compiler"  # target-ok: selected Gemmini full-model Phase 1 path
     ):
         from . import joint_control
 

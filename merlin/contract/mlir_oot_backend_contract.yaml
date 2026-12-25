@@ -94,6 +94,9 @@ logical_kernel_abi:
     # an output the kernel does not write (or wrote only during warm-up) cannot match by accident.
     poison_byte: 165
     access: write_only
+    protected_memory: "a program may write only its outputs and its readwrite scratch; the harness fails a
+      program that changes an input or the bytes just before or after a tensor."
+  result_types: "every result is declared with the shape and the data type that the source program returns."
   result_names: >-
     A program in the interface dialect names its results; use those names. A plain linalg function does
     not, so declare `operand_naming: positional` in the command buffer and name the outputs freely: the
@@ -177,7 +180,8 @@ whole_program_attribution:
   host_compute_boundary: >-
     In an accepted device task, scalar addressing, loop control and dispatch are
     legitimate host instructions; arithmetic on tensor elements is not. Helper
-    functions remain inside the same audit boundary. Explicit host tasks may
+    functions remain inside the same audit boundary. A program whose host work the
+    audit cannot count from its emitted LLVM does not pass. Explicit host tasks may
     compute only independently ineligible work; moving eligible source operations
     into host tasks does not waive accelerator placement. Missing or opaque
     computation ownership remains unverified, never implicitly clean.

@@ -12,6 +12,7 @@ import shlex
 import sys
 from pathlib import Path
 
+import pytest
 from merlin_experiments.phase1 import conformance as C
 
 from merlin.common.paths import repo_root
@@ -68,17 +69,26 @@ def _transcript(
     return path
 
 
-# What agent_selfcheck.py actually prints.  The conformance check reads the REPORT rather than the exit
-# status, because the script exits non-zero whenever a capsule is still failing -- gating on success made
-# "did you run the self-check?" a restatement of the score.
-_SELFCHECK_REPORT = '{"n_capsules": 20, "n_passed": 3, "all_pass": false, "per_capsule": []}'
+# What the tools really print, because the conformance check reads the answers. agent_selfcheck.py exits
+# non-zero whenever a capsule is still failing, so its exit status says nothing about whether it ran.
+_SELFCHECK_REPORT = json.dumps(
+    {"scope": "all", "n_capsules": 1, "n_passed": 0, "all_pass": False, "per_capsule": [{"capsule": "a"}]}
+)
+_ANSWERS = {
+    "agent_selfcheck": _SELFCHECK_REPORT,
+    "cca_contract": '{"orphan_fields": [], "orphan_routes": [], "ladder_errors": [], "clean": true}',
+    "action_catalog": '{"axis": "a", "ladder": [{"target_seam": "x", "forkable_now": false}], "n": 1}',
+    "isa_tools.py asm": '{"words": ["0x0000007b"], "word_lines": [".word 0x0000007b"], "n": 1}',
+    "isa_tools.py disasm": '{"records": [{"class": "A"}], "n": 1}',
+    "isa_tools.py lint": '{"findings": [], "class_histogram": {"A": 1}, "capability_utilization": {}}',
+}
 
 
 def _default_output(call: tuple[str, dict], failed: bool) -> str:
     command = str(call[1].get("command") or call[1].get("cmd") or "")
-    if "agent_selfcheck" in command:
-        return _SELFCHECK_REPORT
-    return "ok" if not failed else "failed"
+    if failed and "agent_selfcheck" not in command:
+        return "failed"
+    return next((answer for tool, answer in _ANSWERS.items() if tool in command), "ok")
 
 
 def _submission(root: Path, py: dict[str, str]) -> Path:
@@ -127,6 +137,7 @@ def test_regex_and_missing_tools_flagged(tmp_path):
             ("bash", {"command": "python isa_tools.py disasm submission/kernel.S"}),  # isa_tools used, but no asm/cca
             ("bash", {"command": "python3 agent_selfcheck.py --capsules AT0"}),  # only one capsule
         ],
+        outputs={1: _SELFCHECK_REPORT.replace('"all"', '"subset"')},
     )
     v = C.compute(
         tp,
@@ -238,6 +249,7 @@ def test_full_selfcheck_counts_complete_nonzero_grade_response(tmp_path):
     complete = json.dumps(
         {
             "sim": "spike",
+            "scope": "all",
             "n_capsules": 2,
             "n_passed": 1,
             "all_pass": False,
@@ -260,7 +272,7 @@ def test_full_selfcheck_does_not_credit_nonzero_error_or_partial_response(tmp_pa
     calls = [("bash", {"command": "python3 agent_selfcheck.py --capsules all"})]
     for name, output in (
         ("error", '{"error":"broker timed out"}'),
-        ("partial", '{"n_capsules":2,"per_capsule":[{"capsule":"C0"}]}'),
+        ("partial", '{"scope":"all","n_capsules":2,"per_capsule":[{"capsule":"C0"}]}'),
     ):
         tp = _transcript(tmp_path / f"{name}.jsonl", calls, failed={0}, outputs={0: output})
         verdict = C.compute(tp, sub, "raw_baseline", "inline_asm_insn", resolved_tools=set())
@@ -854,7 +866,6 @@ def test_a_composed_command_still_yields_its_python_evidence(tmp_path):
 
     The extractor accepted only a bare, uncomposed `python -c` or a lone heredoc, so a wrapper or a
     `;` made the RTL discovery invisible and five arm-4 checks reported False."""
-    sub = _submission(tmp_path, {"backend.py": "import ast\n"})
     tp = _transcript(
         tmp_path / "t.jsonl",
         [
@@ -869,8 +880,7 @@ def test_a_composed_command_still_yields_its_python_evidence(tmp_path):
         outputs={0: "{'target': 't', 'arrays': [{'name': 'mesh'}]}"},
     )
     calls = C._tool_calls(tp)
-    assert "facts.load_facts" in C._python_call_names(calls[0])
-    assert C._rtl_facts_evidence(calls[0]) is True
+    assert C.used(calls[0], "facts") is True
 
 
 def test_echoed_api_text_is_still_not_evidence(tmp_path):
@@ -883,8 +893,7 @@ def test_echoed_api_text_is_still_not_evidence(tmp_path):
         outputs={0: "{'target': 't', 'arrays': []}"},
     )
     calls = C._tool_calls(tp)
-    assert C._python_call_names(calls[0]) == ()
-    assert C._rtl_facts_evidence(calls[0]) is False
+    assert C.used(calls[0], "facts") is False
 
 
 def test_facts_evidence_does_not_depend_on_print_style(tmp_path):
@@ -897,7 +906,7 @@ def test_facts_evidence_does_not_depend_on_print_style(tmp_path):
             ],
             outputs={0: body},
         )
-        assert C._rtl_facts_evidence(C._tool_calls(tp)[0]) is True, body
+        assert C.used(C._tool_calls(tp)[0], "facts") is True, body
 
 
 def test_running_the_selfcheck_is_not_the_same_as_passing_it(tmp_path):
@@ -922,3 +931,28 @@ def test_a_selfcheck_that_produced_no_report_is_not_evidence(tmp_path):
         outputs={0: "python3 agent_selfcheck.py --capsules all"},
     )
     assert C._full_selfcheck(C._tool_calls(tp)) is False
+
+
+@pytest.mark.parametrize(
+    ("graded_at", "expected"),
+    [("2026-01-01T01:00:00+00:00", False), ("2026-01-01T03:00:00+00:00", None)],
+    ids=["while_the_author_worked", "after_the_author_finished"],
+)
+def test_unread_rtl_checks_count_only_if_they_arrived_in_time(tmp_path, graded_at, expected):
+    rounds, history = tmp_path / "rounds", tmp_path / "qa_history"
+    rounds.mkdir()
+    history.mkdir()
+    transcript = _transcript(rounds / "round_00.transcript.jsonl", [("Bash", {"command": "ls"})])
+    with transcript.open("a") as stream:
+        stream.write('{"type": "assistant", "message": {}, "timestamp": "2026-01-01T02:00:00.000Z"}\n{"type": "assist')
+    early = {"graded_at": "2026-01-01T00:30:00+00:00", "rtl_checks": None}
+    (history / "verdict_fast_1.json").write_text(json.dumps(early))
+    (history / "verdict_round_00.json").write_text(json.dumps({"graded_at": graded_at, "rtl_checks": [{}]}))
+    verdict = C.compute(
+        transcript,
+        _submission(tmp_path, {}),
+        "merlin_assisted",
+        "inline_asm_insn",
+        resolved_tools={"rtl_generators", "rtl_facts"},
+    )
+    assert verdict["checks"]["rtl_checks_read"] is expected

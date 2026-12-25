@@ -522,6 +522,45 @@ def test_materialized_borrowed_result_is_copied_before_return(stride):
     assert "memref.reinterpret_cast %arg0" in result.stdout
 
 
+def _sum_with_added_argument(strides):
+    """``a + added``, where the capture states a layout for ``a`` alone and the build added an argument."""
+    record = dict(shape=[3, 5], stride=strides, storage_offset=0)
+    return (
+        "builtin.module"
+        + module_attribute(dict(inputs=[record], results=[None]))
+        + """ {
+      func.func @forward(%a: tensor<3x5xf32>, %added: tensor<3x5xf32>) -> tensor<3x5xf32>
+          attributes {llvm.emit_c_interface} {
+        %empty = tensor.empty() : tensor<3x5xf32>
+        %result = linalg.add ins(%a, %added : tensor<3x5xf32>, tensor<3x5xf32>)
+            outs(%empty : tensor<3x5xf32>) -> tensor<3x5xf32>
+        func.return %result : tensor<3x5xf32>
+      }
+    }"""
+    )
+
+
+def test_a_contiguous_input_record_admits_an_added_argument(tmp_path):
+    path, library = tmp_path / "model.ll", tmp_path / "model.so"
+    path.write_text(lower_to_llvm_ir(_sum_with_added_argument([5, 1]), workdir=tmp_path))
+    subprocess.run(
+        [str(clang()), "-shared", "-fPIC", "-O1", str(path), "-o", str(library)], check=True, capture_output=True
+    )
+    a = np.arange(15, dtype=np.float32).reshape(3, 5)
+    arrays = [a, 100 * a, np.full((3, 5), np.nan, np.float32)]
+    descriptors = [
+        Descriptor(v.ctypes.data, v.ctypes.data, 0, (ctypes.c_int64 * 2)(3, 5), (ctypes.c_int64 * 2)(5, 1))
+        for v in arrays
+    ]
+    ctypes.CDLL(str(library))._mlir_ciface_forward(*map(ctypes.byref, descriptors))
+    np.testing.assert_array_equal(arrays[2], 101 * a)
+
+
+def test_a_strided_input_record_refuses_an_added_argument(tmp_path):
+    with pytest.raises(RuntimeError, match="input layout ABI count mismatch"):
+        lower_to_llvm_ir(_sum_with_added_argument([6, 1]), workdir=tmp_path)
+
+
 @pytest.mark.parametrize("strides,offset", [([5, 1], 0), ([1, 3], 2), ([0, 1], 1)])
 def test_captured_inputs_with_output_parameters(tmp_path, strides, offset):
     """Out-params copy values while loads retain the captured physical layout."""

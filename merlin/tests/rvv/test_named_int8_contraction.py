@@ -16,22 +16,33 @@ import pytest
 from merlin.common.paths import repo_root
 
 
-def test_the_canonical_predicate_matches_what_linalg_matmul_promises():
-    """A named op ASSERTS an indexing convention. mlir-opt --linalg-generalize-named-ops on a
-    mixed-type matmul yields maps (d0,d2),(d2,d1)->(d0,d1) with parallel/parallel/reduction; the
-    predicate must accept exactly that and nothing else, or we would be relabelling a contraction
-    into a convention it does not have -- a correctness bug, not a missed optimization."""
-    from merlin.llvmlower.passes_quant_int import _is_canonical_matmul as ok
+@pytest.mark.parametrize(
+    ("rhs", "emitted"), [("(d2, d1)", "linalg.matmul"), ("(d1, d2)", "linalg.generic")], ids=["plain", "transposed"]
+)
+def test_only_a_plain_matrix_product_gets_the_name(rhs, emitted):
+    """The name states the index maps. On a transposed operand it would state another program."""
+    from merlin.frontends.linalg_mlir import parse_mlir_text
+    from merlin.llvmlower.passes_quant_int import lower_contraction_int8
 
-    assert ok(3, [[0, 2], [2, 1]], [0, 1], [False, False, True])
-    # a transposed B is NOT linalg.matmul
-    assert not ok(3, [[0, 2], [1, 2]], [0, 1], [False, False, True])
-    # batched (4-D) is not, even with otherwise-canonical inner maps
-    assert not ok(4, [[0, 1, 3], [0, 3, 2]], [0, 1, 2], [False, False, False, True])
-    # reduction on the wrong axis is not
-    assert not ok(3, [[0, 2], [2, 1]], [0, 1], [False, True, False])
-    # swapped operands are not
-    assert not ok(3, [[2, 1], [0, 2]], [0, 1], [False, False, True])
+    maps = ", ".join(f"affine_map<(d0, d1, d2) -> {dims}>" for dims in ("(d0, d2)", rhs, "(d0, d1)"))
+    matrix = "tensor<4x4xf32>"
+    module = parse_mlir_text(
+        f"""func.func @f(%a: {matrix}, %b: {matrix}) -> {matrix} {{
+  %e = tensor.empty() : {matrix}
+  %y = linalg.generic {{indexing_maps = [{maps}], iterator_types = ["parallel", "parallel", "reduction"]}}
+      ins(%a, %b : {matrix}, {matrix}) outs(%e : {matrix}) {{
+  ^bb0(%x: f32, %w: f32, %s: f32):
+    %p = arith.mulf %x, %w : f32
+    %t = arith.addf %s, %p : f32
+    linalg.yield %t : f32
+  }} -> {matrix}
+  return %y : {matrix}
+}}"""
+    )
+    assert lower_contraction_int8(module, named_contraction=True) == 1
+    contractions = [op.name for op in module.walk() if op.name.startswith("linalg.") and len(op.operands) == 3
+                    and str(op.results[0].type.element_type) == "i32"]  # fmt: skip
+    assert contractions == [emitted]
 
 
 def test_the_feature_is_registered_and_default_off():

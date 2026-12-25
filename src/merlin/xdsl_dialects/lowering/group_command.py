@@ -22,11 +22,12 @@ reason (:class:`~.compute_groups.NoCapsuleForm`); nothing here knows a target.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from merlin.common import mlir_query as mq
+from merlin.kernels import products as KP
 from merlin.kernels import shapes as KS
 
 from . import compute_groups as CG
@@ -58,6 +59,9 @@ class GroupProgram:
     notes: tuple[str, ...] = field(default_factory=tuple)
     #: Disjoint matrix slices. The entry itself describes ONE slice, not flattened batch rows.
     batch_shape: tuple[int, ...] = ()
+    #: Bounds the closing quantize has inside its type's range. The entry does not hold them: the
+    #: caller owes the capture this clamp of the integers the program returns, which is exact.
+    result_bounds: tuple[int, int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         record = {
@@ -72,6 +76,8 @@ class GroupProgram:
         }
         if self.batch_shape:
             record["batch_shape"] = list(self.batch_shape)
+        if self.result_bounds:
+            record["result_bounds"] = list(self.result_bounds)
         return record
 
 
@@ -178,29 +184,62 @@ def _is_plain_contraction(root, rows: int, reduced: int, columns: int, batch: in
     prefix = [] if batch is None else [batch]
     if list(lhs) != [*prefix, rows, reduced] or list(rhs) != [*prefix, reduced, columns]:
         return False
-    maps = KS.indexing_maps(root)
-    if maps is None:
-        return mq.op_name(root) == ("linalg.matmul" if batch is None else "linalg.batch_matmul")
-    rank = 2 if batch is None else 3
-    if len(maps) != 3 or any(len(m) != rank for m in maps):
-        return False
-    dims = [[KS._dim_position(e) for e in m] for m in maps[:3]]
-    if any(d is None for m in dims for d in m):
-        return False
-    (m0, k0), (k1, n1), (m2, n2) = [m[-2:] for m in dims]
-    if not (m0 == m2 and n1 == n2 and k0 == k1 and len({m0, n1, k0}) == 3):
-        return False
-    if batch is None:
-        return True
-    b0, b1, b2 = [m[0] for m in dims]
-    loops = KS._iterator_types(root)
-    return (
-        b0 == b1 == b2
-        and {b0, m0, n1, k0} == set(range(4))
-        and loops is not None
-        and len(loops) == 4
-        and all(kind == ("reduction" if i == k0 else "parallel") for i, kind in enumerate(loops))
-    )
+    return KP.matrix_product_refusal(root) is None
+
+
+def _require_followed_operands(
+    group: CG.Group, indices: Sequence[int], *, movement: Collection[str] = ("linalg.transpose", "tensor.extract_slice")
+) -> None:
+    """Refuse an operand moved, after its dequantize, by a step no call can repeat on the integers."""
+    for index in indices:
+        adapters, _dequantize, _dtype = CG._input_chain(list(group.root.operands)[index])
+        for op in CG.moving_adapters(adapters):
+            if mq.op_name(op) not in movement or (mq.op_name(op) != "linalg.transpose" and len(op.operands) != 1):
+                raise CG.NoCapsuleForm(
+                    f"{mq.op_name(op)} moves operand {index} between its dequantize and the contraction, "
+                    "and the statement reads that operand before the dequantize"
+                )
+
+
+def _state_readout(group: CG.Group, entry: dict[str, Any]) -> None:
+    """State the readout's multiplier: the three scales of the group's own quantize and dequantizes.
+
+    Refuses a readout that does more than the statement's bias, that multiplier, relu and the closing bounds.
+    """
+    try:
+        numerics = GN.numerics_of(group)
+    except GN.GroupNumericsError as error:
+        # Unreadable arithmetic is a group no capsule can state, said with its reason -- never an
+        # exception that takes the whole capture's census down with it.
+        raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
+    if numerics.multiplier is None:
+        raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
+    kinds = [CG.classify(member).kind for member in group.members]
+    if CG.DEQUANTIZE in kinds and CG.SCALE in kinds:
+        raise CG.NoCapsuleForm("the group multiplies its result by a factor the readout's scales do not hold")
+    _shape, dtype = mq.type_shape_dtype(group.members[-1].results[0].type)
+    if not str(dtype).startswith("i"):
+        raise CG.NoCapsuleForm(f"the group closes as {dtype}, not as an integer readout")
+    entry["acc_scale"] = float(numerics.multiplier)
+
+
+def _result_bounds(group: CG.Group) -> tuple[int, int] | None:
+    """The bounds of ``group``'s closing quantize, or ``None`` if saturation to its type applies them."""
+    kinds = [CG.classify(member).kind for member in group.members]
+    if CG.QUANTIZE not in kinds:
+        return None
+    if CG.CLAMP in kinds:
+        raise CG.NoCapsuleForm(
+            "the group clamps its result before the closing quantize, and the statement holds no bounds"
+        )
+    quantize = group.members[kinds.index(CG.QUANTIZE)]
+    low, high = GN._int_attr(quantize, "quant_min"), GN._int_attr(quantize, "quant_max")
+    _shape, dtype = mq.type_shape_dtype(quantize.results[0].type)
+    top = (1 << (int(str(dtype)[1:]) - 1)) - 1
+    if low is None or high is None or not -top - 1 <= low <= high <= top:
+        raise CG.NoCapsuleForm(f"the closing quantize saturates to [{low}, {high}], outside the range of {dtype}")
+    saturates = high == top and (low == -top - 1 or (CG.RELU in kinds and low <= 0))
+    return None if saturates else (low, high)
 
 
 def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgram:
@@ -230,6 +269,7 @@ def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgr
         )
     if _window(group, 0, reduced) is not None or _window(group, 1, reduced) is not None:
         raise CG.NoCapsuleForm("a windowed contraction over two activations is not stated")
+    _require_followed_operands(group, (0, 1))
     side, _bias = _bias_side(group)
     if side is not None:
         raise CG.NoCapsuleForm("a bias on a contraction of two activations has no stored operand to follow")
@@ -241,15 +281,7 @@ def _activation_contraction(group: CG.Group, base: dict[str, Any]) -> GroupProgr
         raise CG.NoCapsuleForm("a pooled contraction of two activations is not stated")
     entry.update({"op": "matmul", "M": rows, "K": reduced, "N": columns, STATIONARY_KEY: STATIONARY_ACTIVATION})
     if "acc_scale" in entry["epilogue"]:
-        try:
-            numerics = GN.numerics_of(group)
-        except GN.GroupNumericsError as error:
-            # Unreadable arithmetic is a group no capsule can state, said with its reason -- never an
-            # exception that takes the whole capture's census down with it.
-            raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
-        if numerics.multiplier is None:
-            raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
-        entry["acc_scale"] = float(numerics.multiplier)
+        _state_readout(group, entry)
     return GroupProgram(
         entry=entry,
         stored_operand=None,
@@ -306,6 +338,39 @@ def _attr_ints(op, key: str) -> list[int] | None:
     return None
 
 
+def _fill_value(value) -> float | int | None:
+    """The one number a tensor is filled with, or ``None``."""
+    owner = getattr(value, "owner", None)
+    if hasattr(owner, "operands") and mq.op_name(owner) == "linalg.fill":
+        value = owner.operands[0]
+    return GN._constant_of(value)
+
+
+def _require_gather_order(adapters, shape, order: tuple[list[int], list[int]], activation_index: int) -> None:
+    """Refuse a gather whose patches reach the contraction in another order than the statement gives them.
+
+    The statement lists the reduction as channel, then taps, and the positions row by row. The gather's
+    own axes and the ``adapters`` after it (last one first) are followed element by element.
+    """
+    import numpy as np
+
+    size = int(np.prod(shape, dtype=np.int64))
+    value = np.arange(size).reshape(shape)
+    depth, positions = (int(np.prod([shape[axis] for axis in axes], dtype=np.int64)) for axes in order)
+    rest = [axis for axis in range(len(shape)) if axis not in (*order[0], *order[1])]  # extents of one
+    wanted = np.transpose(value, [*rest, *order[0], *order[1]]).reshape(-1)
+    for op in reversed(adapters):
+        if mq.op_name(op) == "linalg.transpose":
+            value = np.transpose(value, _attr_ints(op, "permutation"))
+        elif CG.classify(op).kind == CG.VIEW:
+            value = value.reshape(mq.type_shape_dtype(op.results[0].type)[0])
+        elif op in CG.moving_adapters(adapters):
+            raise CG.NoCapsuleForm(f"{mq.op_name(op)} moves the gathered patches before the contraction")
+    matrix = value.T if activation_index == 0 else value  # [reduction, positions]
+    if depth * positions != size or not np.array_equal(matrix.reshape(-1), wanted):
+        raise CG.NoCapsuleForm("the gathered patches do not reach the contraction in the statement's order")
+
+
 def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, Any] | None:
     """Convolution geometry when the activation operand is a windowed gather, else ``None``.
 
@@ -321,6 +386,9 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
     if len(gathers) != 1:
         raise CG.NoCapsuleForm("more than one windowed gather feeds the contraction")
     gather = gathers[0]
+    place = adapters.index(gather)
+    if any(mq.op_name(op) != "tensor.insert_slice" for op in CG.moving_adapters(adapters[place + 1 :])):
+        raise CG.NoCapsuleForm("the image is moved between its dequantize and the gather by more than a padding")
     maps = KS.indexing_maps(gather)
     in_shape, _ = mq.type_shape_dtype(gather.operands[0].type)
     out_shape, _ = mq.type_shape_dtype(gather.results[0].type)
@@ -348,18 +416,21 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
     outs: list[int] = []
     padded: list[int] = []
     window_axes: list[int] = []
+    leading: list[int] = []  # the reduction's axes and the positions' axes, in the order the statement reads them
+    trailing: list[int] = []
     channels = batch = 1
     for axis, expr in enumerate(maps[0]):
         plain = KS._dim_position(expr)
         if plain is not None:
             if plain < split:
                 channels *= int(out_shape[plain])
+                leading.append(plain)
             else:
                 batch *= int(out_shape[plain])
             continue
         dims = sorted(CG._dims_of(expr))
-        stride = CG._stride_of(expr)
         tap = [d for d in dims if d < split]
+        stride = CG._stride_of(expr, tap)
         place = [d for d in dims if d >= split]
         if len(dims) != 2 or len(tap) != 1 or len(place) != 1 or stride is None:
             raise CG.NoCapsuleForm("a gather index is not `position * stride + tap`")
@@ -368,8 +439,11 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
         strides.append(int(stride))
         padded.append(int(in_shape[axis]))
         window_axes.append(axis)
+        leading.append(tap[0])
+        trailing.append(place[0])
     if len(taps) != 2:
         raise CG.NoCapsuleForm("the window is not two-dimensional")
+    _require_gather_order(adapters[: adapters.index(gather)], out_shape, (leading, trailing), activation_index)
     if batch != 1:
         raise CG.NoCapsuleForm(f"a batch of {batch} is not one convolution command")
     before = [0, 0]
@@ -381,6 +455,11 @@ def _window(group: CG.Group, activation_index: int, reduced: int) -> dict[str, A
         offsets, extents = _attr_ints(pads[0], "static_offsets"), _attr_ints(pads[0], "static_sizes")
         if offsets is None or extents is None:
             raise CG.NoCapsuleForm("the padding is not static")
+        halo = pads[0].operands[1]
+        # A halo the program never writes may hold anything, the unit's zero included.
+        unwritten = getattr(halo.owner, "name", None) == "tensor.empty"
+        if not unwritten and _fill_value(halo) != 0:
+            raise CG.NoCapsuleForm("the image is padded with something other than a constant zero")
         before = [offsets[axis] for axis in window_axes]
         sizes = [extents[axis] for axis in window_axes]
     after = [padded[i] - before[i] - sizes[i] for i in range(2)]
@@ -442,7 +521,7 @@ def _pool(group: CG.Group) -> dict[str, Any]:
         if KS._dim_position(expr) is not None:
             continue
         taps = [d for d in sorted(CG._dims_of(expr)) if kinds[d] == "reduction"]
-        step = CG._stride_of(expr)
+        step = CG._stride_of(expr, taps)
         if len(taps) != 1 or step is None or taps[0] not in extents:
             raise CG.NoCapsuleForm("a pooling index is not `position * stride + tap`")
         size.append(int(extents[taps[0]]))
@@ -492,12 +571,18 @@ def program(
     ``extents`` is the module's contraction-extent table (``model_coverage._contraction_extents``); a
     caller stating every group of one module passes it, because without it each call walks the whole
     module again (quadratic in the model: 69% of a 1551-group statement's time)."""
-    from merlin.runtime.commandbuffer import EPILOGUE_STAGES
-
     if group.fusion and group.fusion.get("cut") != "bare":
         from .group_output_program import program as output_program
 
         return output_program(group, weight_args=weight_args, name=name, extents=extents)
+    stated = _statement(group, weight_args, name, extents)
+    return replace(stated, result_bounds=_result_bounds(group))
+
+
+def _statement(group: CG.Group, weight_args, name, extents) -> GroupProgram:
+    """The entry of a group whose readout is its own, without the closing bounds."""
+    from merlin.runtime.commandbuffer import EPILOGUE_STAGES
+
     base = CG.capsule_entry(group, name=name, extents=extents)  # the stage names, and the refusals that go with them
     if group.window_mean is not None:
         return GroupProgram(
@@ -519,6 +604,7 @@ def program(
         )
         return GroupProgram(entry=base, stored_operand=None, transposed=False, notes=notes)
     if base["op"] == "conv2d":
+        _require_followed_operands(group, (0, 1), movement=())
         return GroupProgram(entry=base, stored_operand=1, transposed=False)  # already a windowed root
     shape, _ = mq.type_shape_dtype(group.root.results[0].type)
     if len(shape) == 3:
@@ -557,7 +643,12 @@ def program(
     notes: list[str] = []
     window = _window(group, 1 - stored, reduced)
     column_order = None
-    gathered = None if window is not None else _host_gather_window(group, 1 - stored, positions, reduced)
+    activation_adapters, _dequantize, _dtype = CG._input_chain(list(group.root.operands)[1 - stored])
+    moved = CG.moving_adapters(activation_adapters)
+    # A host gather builds [positions, depth]; read any other way round it is a matrix like any other.
+    gathered = None
+    if window is None and stored == 1 and not moved:
+        gathered = _host_gather_window(group, 1 - stored, positions, reduced)
     if gathered is not None:
         # A CONVOLUTION THE CAPTURE LOWERED ON THE HOST is stated as that convolution, from the image
         # before the gather: the patch matrix is the host's lowering strategy, not the layer.
@@ -577,6 +668,7 @@ def program(
         notes.append("the capture gathers the patches on the host; the unit's convolution forms them itself")
     else:
         entry.update({"op": "matmul", "M": positions, "K": reduced, "N": features})
+        _require_followed_operands(group, () if window is not None else (1 - stored,))
         if window is not None:
             notes.append("a one-tap unit-stride window is a contraction over positions")
     if "maxpool" in entry["epilogue"]:
@@ -587,15 +679,7 @@ def program(
             spatial, _ = mq.type_shape_dtype(member.results[0].type)
             raise CG.NoCapsuleForm(f"a pooled contraction over {list(spatial)} needs its input plane stated")
     if "acc_scale" in entry["epilogue"]:
-        try:
-            numerics = GN.numerics_of(group)
-        except GN.GroupNumericsError as error:
-            # Unreadable arithmetic is a group no capsule can state, said with its reason -- never an
-            # exception that takes the whole capture's census down with it.
-            raise CG.NoCapsuleForm(f"the group's numerics cannot be read: {error}") from error
-        if numerics.multiplier is None:
-            raise CG.NoCapsuleForm("the group's requantization multiplier is not a compile-time number")
-        entry["acc_scale"] = float(numerics.multiplier)
+        _state_readout(group, entry)
     if stored == 0:
         notes.append("the capture computes the transpose: the stored tensor is its left operand")
     return GroupProgram(
@@ -607,6 +691,31 @@ def program(
         column_order=column_order,
         notes=tuple(notes),
     )
+
+
+def accumulator_seed(group: CG.Group):
+    """The accumulator's starting value that ``group``'s statement leaves out, or ``None`` for none.
+
+    A stated program computes the product from a zero accumulator. A caller that runs it in the
+    group's place owes the capture this value, added to the program's result: exact in i32, whose
+    addition is modular, when that result is the contraction's own. Every other starting value is
+    refused, because a readout on the device would round and clamp before the addition.
+    """
+    from .interface_lowering import accumulated_inits, init_contributes_nothing
+
+    seeds = [value for value in accumulated_inits(group.root) if not init_contributes_nothing(value)]
+    if not seeds:
+        return None
+    if KS.accumulator_init(group.root) != "int32_seed":
+        raise CG.NoCapsuleForm("the contraction's starting value is neither zero nor a recognised i32 seed")
+    result = group.root.results[0]
+    raw = not any(operand is result for member in group.members for operand in member.operands)
+    if not raw and (group.fusion or {}).get("cut") != "accumulator":
+        raise CG.NoCapsuleForm(
+            "the contraction's starting value would have to be added before the group's readout, "
+            "which the device applies to the product alone"
+        )
+    return seeds[0]
 
 
 class NoDeviceShape(ValueError):

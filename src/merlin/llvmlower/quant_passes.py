@@ -91,6 +91,7 @@ def apply_quant(
     prequant_gather: bool = False,
     report_out: dict[str, dict] | None = None,
     select: Callable[[Any], bool] | None = None,
+    zero_arguments: frozenset[int] = frozenset(),
 ) -> dict[str, int]:
     """Run the selected int8 quant passes IN CANONICAL ORDER (mutating ``module``). ``passes=None`` starts
     with all six historical passes and applies the optional-pass selection. An explicit list is
@@ -112,6 +113,9 @@ def apply_quant(
     that expands it (the ``quantize_before_gather`` feature). Default False keeps the datapath
     byte-identical; True is a genuine NUMERIC change (per-tensor instead of per-parallel-row
     activation scale) and is gated on the accuracy check like any other, never assumed bit-exact.
+
+    ``zero_arguments`` are the function arguments whose stored values are all zero
+    (:func:`.calibrated_operand.zero_arguments`), so that a symmetric weight's zero point costs nothing.
 
     ``report_out``, when given, collects each pass's own counters under its registry name — how many
     ops it rewrote, and for the two passes that can find nothing to do, WHY. A pass reporting only
@@ -140,5 +144,7 @@ def apply_quant(
             kw["prequant_gather"] = True
         if report_out is not None and n in ("contraction_int8", "conv_int8"):
             kw["report_out"] = report_out.setdefault(n, {})
+        if zero_arguments and n in ("contraction_int8", "conv_int8"):
+            kw["zero_arguments"] = zero_arguments
         out[n] = fn(module, **kw)
     return out

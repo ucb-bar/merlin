@@ -221,9 +221,11 @@ def _resolve(val, _depth: int = 0, *, _word_bits: int | None = None, _bindings=N
 
 def _asm_template(op) -> str:
     """The instruction TEMPLATE an ``llvm.inline_asm`` op carries (``.insn …`` / ``fence``), read from its
-    ``asm_string`` property — the same place in the parsed op regardless of surface spelling."""
-    s = getattr(op, "properties", {}).get("asm_string")
-    return (getattr(s, "data", "") or "").strip()
+    ``asm_string`` property — the same place in the parsed op regardless of surface spelling. Comments, empty
+    statements and the braces of ``${0}`` are dropped; several statements stay several, joined by ``;``."""
+    text = getattr(getattr(op, "properties", {}).get("asm_string"), "data", "") or ""
+    statements = (part.strip() for line in text.splitlines() for part in line.split("#", 1)[0].split(";"))
+    return "; ".join(filter(None, statements)).replace("${", "$").replace("}", "")
 
 
 def _parse_insn(template: str, custom_opcode: int | None) -> tuple[int, bool] | None:
@@ -233,9 +235,10 @@ def _parse_insn(template: str, custom_opcode: int | None) -> tuple[int, bool] | 
     fact — not string-matched to a literal — so ``0x7b``/``0x7B``/``123`` all work and a different
     target's opcode is respected. ``func3`` (RoCC xd/xs1/xs2) is NOT constrained: it varies per
     instruction; identity is func7. Both the 2-operand (rd=x0) and 3-operand (rd=a GPR) forms are
-    accepted; L2/L3 RTL is the correctness gate."""
+    accepted; L2/L3 RTL is the correctness gate. The template must be this one instruction: a second
+    one after it (a separator, a line break) would run on the host without being seen."""
     fields = [f.strip() for f in template.split(",")]
-    if len(fields) < 4:
+    if not 4 <= len(fields) <= 6 or not all(f.lstrip("$%").isalnum() for f in fields[1:]):
         return None
     head = fields[0].split()  # e.g. [".insn", "r", "0x7b"]
     if len(head) != 3 or head[0] != ".insn" or head[1] != "r":

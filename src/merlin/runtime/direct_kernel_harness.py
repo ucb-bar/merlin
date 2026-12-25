@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import math
+import struct
 from dataclasses import dataclass
 
 from merlin.common.quant_formats import get
@@ -280,6 +281,54 @@ _OUTPUT_POISON_C = """static void merlin_poison_bytes(void *storage, uint64_t by
   }
 }
 """
+
+
+# Bytes before and after every tensor that no kernel may change. A power of two, so that it keeps
+# the alignment of a tensor behind it whichever of the two is larger.
+GUARD_BYTES = 256
+#: The console row of a kernel that changed an input or a guard: this marker and the tensor's name.
+MEMORY_DAMAGE = "MEMORY_DAMAGE"
+MEMORY_DAMAGE_REASON = "the program changed memory it may not write"
+_DIGEST_PRIME = 0x100000001B3
+_MEMORY_CHECK_C = """static uint64_t merlin_input_digest(const unsigned char *bytes,uint64_t count){
+  typedef uint64_t merlin_digest_word __attribute__((__may_alias__));
+  uint64_t digest=0;
+  for(;count>=8;count-=8,bytes+=8){
+    uint64_t word=*(const volatile merlin_digest_word*)bytes;
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+    word=__builtin_bswap64(word);
+#endif
+    digest=(digest^word)*UINT64_C(0x100000001b3);
+    digest^=digest>>32;
+  }
+  for(;count;count--,bytes++){
+    digest=(digest^*(const volatile unsigned char*)bytes)*UINT64_C(0x100000001b3);
+    digest^=digest>>32;
+  }
+  return digest;
+}
+static int merlin_zone_changed(const volatile unsigned char *zone,unsigned count,unsigned char byte){
+  while(count--) if(*zone++!=byte) return 1;
+  return 0;
+}
+static int merlin_memory_damaged;
+static void merlin_damage(const char *row){ htif_puts(row); merlin_memory_damaged=1; }
+"""
+
+
+def _digest(raw):
+    """``merlin_input_digest`` of ``raw``: any one changed word changes it, whatever its value.
+
+    The shift brings high bits down: a product by an odd number alone never moves a change of the top
+    bit, so the changed signs of two values would cancel.
+    """
+    whole = len(raw) // 8 * 8
+    words = struct.unpack(f"<{whole // 8}Q", raw[:whole])
+    digest = 0
+    for word in (*words, *raw[whole:]):
+        digest = ((digest ^ word) * _DIGEST_PRIME) & 0xFFFFFFFFFFFFFFFF
+        digest ^= digest >> 32
+    return digest
 
 
 def _identifier(value):
@@ -553,6 +602,14 @@ def render_direct_kernel(
         poison_symbol += "_"
     if output_poison is not None:
         declarations.extend(_OUTPUT_POISON_C.replace("merlin_poison_bytes", poison_symbol).splitlines())
+    # Guard zones around every tensor, and a digest of every input, compared after the call. The report
+    # is a console row, which the memory and packet transports do not read, and a complete-call timer
+    # would measure the check, so those keep the plain storage.
+    guarded = output_poison is not None and not memory and not packet and complete_call_timing is None
+    guard = max(GUARD_BYTES, abi.tensor_alignment)
+    checks = []
+    if guarded:
+        declarations.extend(_MEMORY_CHECK_C.splitlines())
     if complete_call_timing is not None:
         declarations.extend(complete_call_timing.declarations())
     if kernel_call_timing is not None:
@@ -562,6 +619,8 @@ def render_direct_kernel(
         if width > abi.tensor_alignment:
             raise ValueError("direct kernel software alignment is smaller than a container word")
         payload = "0"
+        zone = bytes([output_poison]) * guard if guarded else b""
+        extent = count * width
         if access != "write" and name not in mutable:
             from .tensor_payload import TensorPayload
 
@@ -578,7 +637,30 @@ def render_direct_kernel(
                 declarations.append(f"extern unsigned char {symbol}[{count * width}];")
                 continue
             raw = _raw(tensors[name], inputs[name], count=count, width=width, dtype=dtype, byte_order=abi.byte_order)
-            payload = ",".join(f"0x{value:02x}" for value in raw)
+            payload = ",".join(f"0x{value:02x}" for value in zone + raw + zone)
+        if guarded:
+            declarations.append(
+                f"static unsigned char guarded_{index}[{guard + extent + guard}] "
+                f"__attribute__((aligned({max(abi.tensor_alignment, 8)}),used))={{{payload}}};"
+            )
+            # The tensor stays a sized object of its own in the symbol table, for readers of the ELF.
+            declarations.append(f"extern unsigned char tensor_{index}[{extent}];")
+            declarations.append(
+                f'__asm__(".set tensor_{index},guarded_{index}+{guard}\\n.type tensor_{index},%object\\n'
+                f'.size tensor_{index},{extent}\\n");'
+            )
+            if access == "read":
+                changed = (
+                    f"merlin_input_digest(guarded_{index},UINT64_C({guard + extent + guard}))"
+                    f"!=UINT64_C({_digest(zone + raw + zone):#x})"
+                )
+            else:
+                changed = "||".join(
+                    f"merlin_zone_changed(guarded_{index}+{start},{guard},{output_poison})"
+                    for start in (0, guard + extent)
+                )
+            checks.append(f'  if({changed}) merlin_damage("{MEMORY_DAMAGE} {name}\\n");')
+            continue
         declarations.append(
             f"static unsigned char tensor_{index}[{count * width}] "
             f"__attribute__((aligned({abi.tensor_alignment})))={{{payload}}};"
@@ -643,6 +725,18 @@ def render_direct_kernel(
         if output_poison is None:
             return []
         lines = []
+        if guarded:
+            return [
+                indent + f"{poison_symbol}(guarded_{index}+{start},UINT64_C({size}),{output_poison});"
+                for index, access, (count, width, _) in slots.values()
+                for start, size in (
+                    [(0, guard + count * width + guard)]
+                    if access == "write"
+                    else [(0, guard), (guard + count * width, guard)]
+                    if access == "readwrite"
+                    else []
+                )
+            ]
         for index, access, (count, width, _) in slots.values():
             if access == "write":
                 lines.append(indent + f"{poison_symbol}(tensor_{index},UINT64_C({count * width}),"
@@ -705,6 +799,9 @@ def render_direct_kernel(
             body.extend(phase_plan.end("history_copy", "    "))
             body.extend(phase_plan.store("history_copy", index="invocation", byte_order=abi.byte_order, indent="    "))
         body.append("  }")
+    if guarded:
+        body.extend(checks)
+        body.append("  if(merlin_memory_damaged){ htif_exit(0); return 0; }")
     # The selected coherent reader resolves these actual linked static objects.
     # It owns full-value admission; DONE alone supplies no output or effect proof.
     if packet:

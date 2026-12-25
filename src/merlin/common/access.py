@@ -219,7 +219,7 @@ MODULE_ACCESS = (
     _module("merlin_experiments.phase1.recovery", "grader"),
     _module("merlin_experiments.phase1.conformance", "grader"),
     _module("merlin_experiments.phase1.conformance_sources", "grader"),
-    _module("merlin_experiments.phase1.conformance_selfcheck", "grader"),
+    _module("merlin_experiments.phase1.conformance_rules", "grader"),
     _module("merlin_experiments.corpus.release", "grader"),
     _module("merlin_experiments.corpus.preparation", "grader"),
     _module("merlin.runtime.reference", "oracle"),
@@ -343,20 +343,6 @@ MODULE_ACCESS = (
 def declared_modules(origin: str, *, items: tuple[ModuleAccess, ...] = MODULE_ACCESS) -> tuple[str, ...]:
     """Declared identity does not disappear when the corresponding optional source is absent."""
     return tuple(dict.fromkeys(module for item in items if item.origin == origin for module in item.modules))
-
-
-def module_paths(item: ModuleAccess) -> tuple[str, ...]:
-    """All supported source locations, including both sides of a staged compatibility cutover."""
-    paths: list[str] = []
-    for module in item.modules:
-        for source in PYTHON_SOURCE_ROOTS:
-            if not module_matches(module, source.namespace):
-                continue
-            tail = module[len(source.namespace) :].lstrip(".").replace(".", "/")
-            base = str(PurePosixPath(source.path) / tail)
-            # A module may become a package without changing its import identity.
-            paths.extend((base,) if item.directory else (base + ".py", base))
-    return tuple(dict.fromkeys(paths))
 
 
 def _runtime_search_paths(root: Path) -> tuple[Path, ...]:

@@ -640,6 +640,7 @@ def resolve_plan(
                 "MERLIN_GSIM_MAX_SLOTS",
                 "MERLIN_GSIM_STARTUP_PRELOAD",
                 "MERLIN_SPIKE_MAX_SLOTS",
+                "MERLIN_VERILATOR_MAX_SLOTS",
                 "MERLIN_OPERATOR_GRADE_PROCESSES",
                 "MERLIN_GRADE_PROCS",
                 "MERLIN_GRADE_PROCS_STARTUP_S",

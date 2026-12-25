@@ -193,9 +193,8 @@ def test_it_is_staged_into_the_workspace():
 
 
 def test_the_agent_is_told_it_exists():
-    """The launch-generated task block is authoritative over bundled prose, so the tool is named there
-    -- and the same block corrects the stale "you are relaunched each round" framing that made an
-    agent look for a new verdict instead of waiting for one."""
+    """The launch-generated task block names the tool and says that grading goes on while the agent works.
+    An agent that expected a new session per grade looked for a verdict instead of waiting for one."""
     import inspect
 
     from merlin_experiments.phase1 import task_staging
@@ -204,4 +203,4 @@ def test_the_agent_is_told_it_exists():
     i = loop.index("def task_runtime_scope_block")
     block = loop[i : i + 4000]
     assert "await_verdict.py" in block
-    assert "not relaunched" in block.lower() or "NOT relaunched" in block
+    assert "grades snapshots while you work" in block

@@ -18,6 +18,7 @@ from xdsl.ir import BlockArgument, Operation
 from xdsl.ir.affine import AffineBinaryOpExpr, AffineBinaryOpKind, AffineConstantExpr, AffineDimExpr
 
 from ..program import DTYPE_BYTES, Decline, Op, Program, prod, row_major
+from ..spelling import publish_in_order
 from . import ir
 
 PRIORITY = 20
@@ -516,4 +517,5 @@ def match(func, text) -> Program | None:
             return None
         p.ops.append(Op("fill", {"dst": n}, {"value_code": c, "output_dtype": ir.dtype(v.type)}))
     p.outputs = results
+    publish_in_order(p)
     return p

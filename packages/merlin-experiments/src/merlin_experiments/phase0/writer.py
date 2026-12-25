@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+from functools import partial
 from pathlib import Path
 
 import yaml
@@ -24,6 +25,7 @@ from .numerics import (
     specir_oracle_source_identity,
 )
 from .sealed_generation import capture_source
+from .telling_stimulus import widen
 
 INTEGER_CONTRACTION_BOUND_OPS = frozenset(
     {
@@ -989,6 +991,8 @@ def _write_capsule_inner(entry, binding, out_root, facts_sha: str = "", *, captu
         bind_capsule(cap, mlir)
     if cap["operation"]["op"] == "component_program":
         cap["numerical_semantics"] = copy.deepcopy(entry.get("numerical_semantics") or {})
+    elif regime == "int" and entry["cat"] != "_perf" and entry.get("outcome") is None:
+        cap = widen(cap, lambda drawn: CG.golden({**drawn, "__dir__": ""}), partial(_integer_reference_bound, entry))
     d = Path(out_root) / entry["cat"] / entry["name"]
     d.mkdir(parents=True, exist_ok=True)
     (d / "capsule.yaml").write_text(yaml.safe_dump(cap, sort_keys=False), encoding="utf-8")

@@ -22,6 +22,10 @@ attention/batched generics); anything else is left for the f32 fallback (``lower
 
 from __future__ import annotations
 
+from merlin.kernels.products import NAMED_MAPS, NotAProduct, signed_refusal, sum_of_products
+
+from .calibrated_operand import NotReusable
+from .calibrated_operand import read as read_calibrated
 from .passes_quant_rsqrt import lower_rsqrt_int as lower_rsqrt_int
 from .quant_scope import prequantized_source
 
@@ -73,97 +77,6 @@ def _is_dequant(op) -> bool:
     )
 
 
-def _is_dequant_per_tensor(op) -> bool:
-    """Whether ``op`` is model2MLIR's PT2E activation dequantize boundary."""
-    name = getattr(op, "op_name", None)
-    return (
-        getattr(op, "name", None) == "builtin.unregistered"
-        and name is not None
-        and name.data == "quant_ext.dequantize_per_tensor"
-    )
-
-
-def _constant_int(value) -> int | None:
-    """Read an integer constant through a rank-0 tensor.splat, if exact."""
-    owner = getattr(value, "owner", None)
-    if getattr(owner, "name", None) == "tensor.splat" and owner.operands:
-        owner = getattr(owner.operands[0], "owner", None)
-    if getattr(owner, "name", None) != "arith.constant":
-        return None
-    attr = getattr(owner, "value", None)
-    raw = getattr(getattr(attr, "value", None), "data", None)
-    return int(raw) if isinstance(raw, int) else None
-
-
-def _per_tensor_dequant_through_reshape(value):
-    """Reuse symmetric calibrated bytes through statically proven reshapes.
-
-    A scalar dequantization scale commutes with element-preserving reshape.
-    Replaying only those layouts in i8 avoids requantizing a calibrated input
-    merely because a framework flattened it before a matrix multiplication.
-    """
-    import math
-
-    from xdsl.dialects.builtin import TensorType, i8
-
-    layouts = []
-    current = value
-    seen = set()
-    while getattr(current.owner, "name", None) in {"tensor.collapse_shape", "tensor.expand_shape", "tensor.cast"}:
-        op = current.owner
-        if id(op) in seen or len(op.results) != 1 or not op.operands:
-            return None
-        seen.add(id(op))
-        src, dst = op.operands[0].type, current.type
-        if not isinstance(src, TensorType) or not isinstance(dst, TensorType):
-            return None
-        ss, ds = src.get_shape(), dst.get_shape()
-        if any(d < 0 for d in (*ss, *ds)) or math.prod(ss) != math.prod(ds):
-            return None
-        layouts.append(op)
-        current = op.operands[0]
-    deq = current.owner
-    if not (
-        _is_dequant_per_tensor(deq)
-        and len(deq.operands) >= 3
-        and _constant_int(deq.operands[2]) == 0
-        and isinstance(deq.operands[0].type, TensorType)
-        and deq.operands[0].type.element_type == i8
-        and isinstance(deq.operands[1].type, TensorType)
-        and deq.operands[1].type.get_shape() == ()
-    ):
-        return None
-    quantized = deq.operands[0]
-    ops = []
-    for layout in reversed(layouts):
-        replay = type(layout).create(
-            operands=[quantized, *layout.operands[1:]],
-            result_types=[TensorType(i8, layout.results[0].type.get_shape())],
-            attributes=dict(layout.attributes),
-            properties=dict(layout.properties),
-        )
-        ops.append(replay)
-        quantized = replay.results[0]
-    return quantized, deq.operands[1], ops
-
-
-def _is_canonical_matmul(ndim: int, in_maps, out_dims, red_flags) -> bool:
-    """Is this exactly ``C[m,n] += A[m,k] * B[k,n]`` -- the convention ``linalg.matmul`` asserts?
-
-    Checked STRUCTURALLY against the contraction view, never assumed from the op's origin. A named
-    op is a promise about indexing: emitting one for a contraction whose maps differ (a transposed
-    B, a batched or reduced-rank form) would silently change what the op means, which is a
-    correctness bug rather than a missed optimization. Everything that does not match keeps the
-    generic form and simply stays out of reach of the named-op schedules.
-    """
-    return (
-        ndim == 3
-        and list(red_flags) == [False, False, True]
-        and [list(m) for m in in_maps] == [[0, 2], [2, 1]]
-        and list(out_dims) == [0, 1]
-    )
-
-
 def _select_targets(targets, select, key=None):
     """Keep only the targets the caller's ``select`` predicate admits.
 
@@ -210,10 +123,9 @@ def _emit_torchao_reciprocal_tensor(scale):
     divisions is therefore the number of rows/groups, independent of their reduction width.
     """
     from xdsl.dialects import arith, tensor
-    from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, FloatAttr
+    from xdsl.dialects.builtin import FloatAttr
     from xdsl.dialects.linalg import ops as L
-    from xdsl.ir import Block, Region
-    from xdsl.ir.affine import AffineMap
+    from xdsl.ir import Block
 
     scale_type = scale.type
     rank = len(scale_type.get_shape())
@@ -222,15 +134,7 @@ def _emit_torchao_reciprocal_tensor(scale):
     one = arith.ConstantOp(FloatAttr(1.0, scale_type.element_type))
     reciprocal = arith.DivfOp(one.results[0], body.args[0])
     body.add_ops([one, reciprocal, L.YieldOp(reciprocal.result)])
-    identity = AffineMapAttr(AffineMap.identity(rank))
-    generic = L.GenericOp(
-        inputs=(scale,),
-        outputs=(empty.results[0],),
-        body=Region(body),
-        indexing_maps=ArrayAttr([identity, identity]),
-        iterator_types=ArrayAttr([L.IteratorTypeAttr(L.IteratorType.PARALLEL)] * rank),
-        result_types=(scale_type,),
-    )
+    generic = _generic([scale], empty.results[0], body, [range(rank)] * 2, [False] * rank)
     return [empty, generic], generic.results[0]
 
 
@@ -514,22 +418,13 @@ def _emit_prequant_gather(gather, reshapes):
     Returns ``(i8_value, scale_ssa, pre_ops, dead_ops, mode)``. ``pre_ops`` are to be inserted before
     the contraction; ``dead_ops`` are the f32 chain this replaces, erased once nothing live reads it.
     """
-    from xdsl.dialects import arith, tensor
-    from xdsl.dialects import math as mathd
-    from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, FloatAttr, TensorType, f32, i8
+    from xdsl.dialects import tensor
+    from xdsl.dialects.builtin import TensorType, i8
     from xdsl.dialects.linalg import ops as L
     from xdsl.ir import Block, Region
-    from xdsl.ir.affine import AffineMap
-
-    par, red = L.IteratorType.PARALLEL, L.IteratorType.REDUCTION
-
-    def amap(n, dims):
-        return AffineMapAttr(AffineMap(n, 0, tuple(dims)))
 
     src = gather.inputs[0]
-    ash = list(src.type.get_shape())
-    r = len(ash)
-    sc_t = TensorType(f32, [])
+    r = len(src.type.get_shape())
     kind, extents, _why = _gather_coverage(gather)
     if kind is None:
         return None
@@ -546,64 +441,10 @@ def _emit_prequant_gather(gather, reshapes):
         pre_amax.append(sl)
         amax_src = sl.results[0]
 
-    # --- per-TENSOR abs-max (rank-0 result) ---
-    amx_e = tensor.EmptyOp((), sc_t)
-    zero_f = arith.ConstantOp(FloatAttr(0.0, f32))
-    amx_f = L.FillOp(inputs=[zero_f.results[0]], outputs=[amx_e.results[0]], res=[sc_t])
-    rb = Block(arg_types=[f32, f32])
-    a_in, acc_in = rb.args
-    ab = mathd.AbsFOp(a_in)
-    mx = arith.MaximumfOp(ab.result, acc_in)
-    rb.add_ops([ab, mx, L.YieldOp(mx.result)])
-    in_map = amap(r, AffineMap.identity(r).results)
-    amx = L.GenericOp(
-        inputs=(amax_src,),
-        outputs=(amx_f.results[0],),
-        body=Region(rb),
-        indexing_maps=ArrayAttr([in_map, amap(r, [])]),
-        iterator_types=ArrayAttr([L.IteratorTypeAttr(red)] * r),
-        result_types=(sc_t,),
-    )
-    # --- s = amax / 127 ---
-    sc_e = tensor.EmptyOp((), sc_t)
-    c127 = arith.ConstantOp(FloatAttr(127.0, f32))
-    sb = Block(arg_types=[f32, f32])
-    s_in, _unused = sb.args
-    safe_scale = _emit_torchao_symmetric_scale(sb, s_in, c127.results[0])
-    sb.add_op(L.YieldOp(safe_scale))
-    s_a = L.GenericOp(
-        inputs=(amx.results[0],),
-        outputs=(sc_e.results[0],),
-        body=Region(sb),
-        indexing_maps=ArrayAttr([amap(0, []), amap(0, [])]),
-        iterator_types=ArrayAttr([]),
-        result_types=(sc_t,),
-    )
-    reciprocal_ops, reciprocal = _emit_torchao_reciprocal_tensor(s_a.results[0])
-    # --- quantize the SOURCE (not the expansion): q = fptosi(clamp(roundeven(x*(1/s)), +-127)) ---
     # Quantizes ALL of A, including elements outside the covered box, which may therefore saturate at
     # +-127. That is sound because the gather never reads them: the only consumer of this i8 tensor is
     # the gather rebuilt below, whose read set is exactly the box the scale was derived from.
-    ident_r = AffineMap.identity(r).results
-    i8_src_t = TensorType(i8, ash)
-    q_e = tensor.EmptyOp((), i8_src_t)
-    c127n = arith.ConstantOp(FloatAttr(-127.0, f32))
-    qb = Block(arg_types=[f32, f32, i8])
-    xv, inv_sv, _q = qb.args
-    q1 = arith.MulfOp(xv, inv_sv)
-    q2 = mathd.RoundEvenOp(q1.result)
-    q3 = arith.MinimumfOp(q2.result, c127.results[0])
-    q4 = arith.MaximumfOp(q3.result, c127n.results[0])
-    q5 = arith.FPToSIOp(q4.result, i8)
-    qb.add_ops([q1, q2, q3, q4, q5, L.YieldOp(q5.result)])
-    q = L.GenericOp(
-        inputs=(src, reciprocal),
-        outputs=(q_e.results[0],),
-        body=Region(qb),
-        indexing_maps=ArrayAttr([amap(r, ident_r), amap(r, []), amap(r, ident_r)]),
-        iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * r),
-        result_types=(i8_src_t,),
-    )
+    quantize_ops, amx, s_a, q = _quantize_symmetric(src, [], scanned=amax_src)
     # --- the SAME gather, now moving i8 (identical maps, iterators and empty body) ---
     g_t = TensorType(i8, list(gather.results[0].type.get_shape()))
     g_e = tensor.EmptyOp((), g_t)
@@ -618,7 +459,7 @@ def _emit_prequant_gather(gather, reshapes):
         result_types=(g_t,),
     )
     g8.attributes.update({k: v for k, v in gather.attributes.items() if k.startswith("prov.")})
-    pre = pre_amax + [amx_e, zero_f, amx_f, amx, sc_e, c127, s_a] + reciprocal_ops + [q_e, c127n, q, g_e, g8]
+    pre = [*pre_amax, *quantize_ops, g_e, g8]
     # The quantization ops belong to the region the gather came from, so they carry ITS identity with
     # a role of their own. Without this a profile joining on `prov.fqn` falls back to the MLIR op name
     # and every activation quantize in the model collapses into one `linalg.generic` bucket.
@@ -644,6 +485,187 @@ def _emit_prequant_gather(gather, reshapes):
     return cur, s_a.results[0], pre, dead, mode
 
 
+def _calibrated_operands(op, in_maps, red_flags, zero_arguments) -> list:
+    """The captured codes behind each input of ``op`` (``None`` for one that has none).
+
+    Raises :class:`NotReusable` when an integer contraction over them would not be the capture's.
+    """
+    found = [read_calibrated(value, zero_arguments) for value in op.inputs]
+    for operand, dims in zip(found, in_maps):
+        if operand is not None and operand.axis is not None and red_flags[dims[operand.axis]]:
+            raise NotReusable("the operand's scale runs over the reduction")
+    offset = [index for index, operand in enumerate(found) if operand is not None and operand.zero is not None]
+    if len(offset) == 2:
+        raise NotReusable("both operands have a zero point that is not proved to be zero")
+    for index in offset:
+        other = in_maps[1 - index]
+        if sorted(d for d in other if red_flags[d]) != [d for d, reduced in enumerate(red_flags) if reduced]:
+            raise NotReusable("the other operand does not run over the whole reduction once")
+    return found
+
+
+def _generic(inputs, start, body, maps, kinds):
+    """A ``linalg.generic`` over ``maps`` given as lists of loop dims, reducing where ``kinds`` is true."""
+    from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Region
+    from xdsl.ir.affine import AffineDimExpr, AffineMap
+
+    return L.GenericOp(
+        inputs=tuple(inputs),
+        outputs=(start,),
+        body=Region(body),
+        indexing_maps=ArrayAttr(
+            [AffineMapAttr(AffineMap(len(kinds), 0, tuple(AffineDimExpr(d) for d in dims))) for dims in maps]
+        ),
+        iterator_types=ArrayAttr(
+            [L.IteratorTypeAttr(L.IteratorType.REDUCTION if k else L.IteratorType.PARALLEL) for k in kinds]
+        ),
+        result_types=(start.type,),
+    )
+
+
+def _quantize_symmetric(value, kept: list[int], *, scanned=None):
+    """Quantize ``value`` to ``i8`` as TorchAO does at run time.
+
+    There is one scale, ``max|x| / 127``, for each index of the ``kept`` axes. ``scanned`` is the part
+    of ``value`` that the maximum is taken over, if not all of it. Returns every op in order, then the
+    three that give the maximum, the scale and the codes.
+    """
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects import math as mathd
+    from xdsl.dialects.builtin import FloatAttr, TensorType, f32, i8
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Block
+
+    shape = list(value.type.get_shape())
+    every = range(len(shape))
+    scale_t = TensorType(f32, [shape[axis] for axis in kept])
+    largest_e = tensor.EmptyOp((), scale_t)
+    zero = arith.ConstantOp(FloatAttr(0.0, f32))
+    start = L.FillOp(inputs=[zero.results[0]], outputs=[largest_e.results[0]], res=[scale_t])
+    body = Block(arg_types=[f32, f32])
+    magnitude = mathd.AbsFOp(body.args[0])
+    larger = arith.MaximumfOp(magnitude.result, body.args[1])
+    body.add_ops([magnitude, larger, L.YieldOp(larger.result)])
+    largest = _generic(
+        [value if scanned is None else scanned],
+        start.results[0],
+        body,
+        [every, kept],
+        [axis not in kept for axis in every],
+    )
+
+    scale_e = tensor.EmptyOp((), scale_t)
+    high = arith.ConstantOp(FloatAttr(127.0, f32))
+    body = Block(arg_types=[f32, f32])
+    body.add_op(L.YieldOp(_emit_torchao_symmetric_scale(body, body.args[0], high.results[0])))
+    each = range(len(kept))
+    scale = _generic([largest.results[0]], scale_e.results[0], body, [each, each], [False] * len(kept))
+    reciprocal_ops, reciprocal = _emit_torchao_reciprocal_tensor(scale.results[0])
+
+    # q = fptosi(clamp(roundeven(x * (1 / s)), -127, 127))
+    codes_e = tensor.EmptyOp((), TensorType(i8, shape))
+    low = arith.ConstantOp(FloatAttr(-127.0, f32))
+    body = Block(arg_types=[f32, f32, i8])
+    scaled = arith.MulfOp(body.args[0], body.args[1])
+    rounded = mathd.RoundEvenOp(scaled.result)
+    below = arith.MinimumfOp(rounded.result, high.results[0])
+    clamped = arith.MaximumfOp(below.result, low.results[0])
+    code = arith.FPToSIOp(clamped.result, i8)
+    body.add_ops([scaled, rounded, below, clamped, code, L.YieldOp(code.result)])
+    codes = _generic([value, reciprocal], codes_e.results[0], body, [every, kept, every], [False] * len(shape))
+    ops = [largest_e, zero, start, largest, scale_e, high, scale, *reciprocal_ops, codes_e, low, codes]
+    return ops, largest, scale, codes
+
+
+def _subtract_zero_point(total, zero, zero_dims: list[int], codes, places: list[int | None]):
+    """``total - zero * (the other operand's codes summed over the reduction)``, exact in i32.
+
+    ``sum_k a[k] * (b[k] - z) = sum_k a[k] * b[k] - z * sum_k a[k]`` when ``z`` does not run over the
+    reduction. ``places`` gives, per axis of ``codes``, its place in the result, or ``None`` for a
+    reduced one; ``zero_dims`` the place the zero point runs over. Returns ``(value, ops)``.
+    """
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects.builtin import TensorType, i32
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Block
+
+    kept = [axis for axis, place in enumerate(places) if place is not None]
+    sum_t = TensorType(i32, [codes.type.get_shape()[axis] for axis in kept])
+    empty = tensor.EmptyOp((), sum_t)
+    nothing = arith.ConstantOp.from_int_and_width(0, 32)
+    start = L.FillOp(inputs=[nothing.results[0]], outputs=[empty.results[0]], res=[sum_t])
+    body = Block(arg_types=[codes.type.element_type, i32])
+    wide = arith.ExtSIOp(body.args[0], i32)
+    step = arith.AddiOp(wide.result, body.args[1])
+    body.add_ops([wide, step, L.YieldOp(step.result)])
+    summed = _generic([codes], start.results[0], body, [range(len(places)), kept], [place is None for place in places])
+
+    rank = len(total.type.get_shape())
+    out = tensor.EmptyOp((), total.type)
+    kind = zero.type.element_type
+    body = Block(arg_types=[i32, i32, kind, i32])
+    accumulated, share, offset, _ = body.args
+    ops = []
+    if kind != i32:
+        ops.append((arith.TruncIOp if kind.width.data > 32 else arith.ExtSIOp)(offset, i32))
+        offset = ops[0].results[0]
+    owed = arith.MuliOp(share, offset)
+    left = arith.SubiOp(accumulated, owed.result)
+    body.add_ops([*ops, owed, left, L.YieldOp(left.result)])
+    corrected = _generic(
+        [total, summed.results[0], zero],
+        out.results[0],
+        body,
+        [range(rank), [places[axis] for axis in kept], zero_dims, range(rank)],
+        [False] * rank,
+    )
+    return corrected.results[0], [empty, nothing, start, summed, out, corrected]
+
+
+def _requant_body(scales: list):
+    """``f32(acc) * scale * ...``, computed in f64 when the capture holds a scale in f64."""
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import f32, f64, i32
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Block
+
+    body = Block(arg_types=[i32, *scales, f32])
+    compute = f64 if f64 in scales else f32
+    current = arith.SIToFPOp(body.args[0], compute)
+    ops = [current]
+    for scale in body.args[1:-1]:
+        if scale.type != compute:
+            ops.append(arith.ExtFOp(scale, compute))
+            scale = ops[-1].results[0]
+        current = arith.MulfOp(current.results[0], scale)
+        ops.append(current)
+    if compute != f32:
+        current = arith.TruncFOp(current.results[0], f32)
+        ops.append(current)
+    body.add_ops([*ops, L.YieldOp(current.results[0])])
+    return body
+
+
+def _add_start(product, start) -> list:
+    """The ops adding a contraction's starting value to its product; none for a start that holds nothing."""
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects.linalg import ops as L
+    from xdsl.ir import Block
+
+    from merlin.xdsl_dialects.lowering.interface_lowering import init_contributes_nothing
+
+    if init_contributes_nothing(start):
+        return []
+    rank = len(product.type.get_shape())
+    empty = tensor.EmptyOp((), product.type)
+    body = Block(arg_types=[product.type.element_type] * 3)
+    total = arith.AddfOp(body.args[0], body.args[1])
+    body.add_ops([total, L.YieldOp(total.result)])
+    return [empty, _generic([product, start], empty.results[0], body, [range(rank)] * 3, [False] * rank)]
+
+
 def lower_contraction_int8(
     module,
     *,
@@ -651,6 +673,7 @@ def lower_contraction_int8(
     select=None,
     prequant_gather: bool = False,
     report_out: "dict | None" = None,
+    zero_arguments=(),
 ) -> int:
     """Rewrite f32-accumulator contractions into i8×i8→i32 + requant. Returns count.
 
@@ -661,6 +684,11 @@ def lower_contraction_int8(
     argument for both abs-max modes, and what this does NOT preserve (it is a genuine numeric change
     against the per-row scheme -- not bit-identical, and it must not be reported as such).
 
+    ``zero_arguments`` are the function arguments known to hold only zeros
+    (:func:`.calibrated_operand.zero_arguments`). A zero point that is not proved to be zero is kept:
+    its share of the sum is taken off the accumulator. A quantized operand whose codes cannot stand for
+    it exactly leaves the contraction in float, and ``report_out`` says why.
+
     ``report_out``, when given, is filled with counters: ``prequant_gather_rewrites``, one
     ``prequant_gather_mode_*`` per abs-max mode taken, one ``prequant_gather_refused_*`` per reason an
     operand was left alone, and ``prequant_gather_erased_ops`` for the f32 expansion chain removed.
@@ -668,60 +696,27 @@ def lower_contraction_int8(
     the refusal reasons are counted instead of being an early ``continue``.
     """
     from xdsl.dialects import arith, tensor
-    from xdsl.dialects import math as mathd
-    from xdsl.dialects.builtin import (
-        AffineMapAttr,
-        ArrayAttr,
-        BFloat16Type,
-        Float16Type,
-        FloatAttr,
-        TensorType,
-        f32,
-        i8,
-        i32,
-    )
+    from xdsl.dialects.builtin import BFloat16Type, Float16Type, TensorType, f32, i8, i32
     from xdsl.dialects.linalg import ops as L
-    from xdsl.ir import Block, Region
-    from xdsl.ir.affine import AffineDimExpr, AffineMap
-
-    par, red = L.IteratorType.PARALLEL, L.IteratorType.REDUCTION
-
-    def amap(n, dims):
-        return AffineMapAttr(AffineMap(n, 0, tuple(dims)))
+    from xdsl.ir import Block
 
     def contraction_view(op):
-        """(ndim, in_maps[list of dim-index lists], out_dims, iters[bool reduction])
-        for a linalg.matmul or a mul(f|i)+add(f|i)-bodied reduction generic; else None."""
-        if op.name == "linalg.matmul":
-            # standard 2-D: (m,n,k); lhs (m,k), rhs (k,n), out (m,n)
-            return 3, [[0, 2], [2, 1]], [0, 1], [False, False, True]
-        if op.name != "linalg.generic" or len(op.inputs) != 2:
+        """The sum of products a linalg.matmul or a generic computes; else None."""
+        if op.name not in ("linalg.matmul", "linalg.generic") or len(op.inputs) != 2:
+            return None
+        try:
+            product = sum_of_products(op)
+        except NotAProduct:
             return None
         # conv / non-projection contractions (input map carries a stride/dilation affine
         # expression like (d2*16+d5)) are handled by lower_conv_int8, which preserves the
         # exact maps — the matmul rebuild below would drop the compound terms.
-        if any(not isinstance(r, AffineDimExpr) for m in op.indexing_maps for r in m.data.results):
+        if any(product.unsigned) or any(dim is None for dims in product.maps for dim in dims):
             return None
-        iters = [getattr(a, "data", a) for a in op.iterator_types]
-        if not any(i == red for i in iters):
-            return None
-        bn = [b.name for b in op.body.blocks[0].ops]
-        if not (("arith.mulf" in bn and "arith.addf" in bn) or ("arith.muli" in bn and "arith.addi" in bn)):
-            return None
-        maps = list(op.indexing_maps)
-        ndim = maps[0].data.num_dims
-
-        def dimlist(m):
-            return [r.position for r in m.data.results if isinstance(r, AffineDimExpr)]
-
-        in_maps = [dimlist(maps[0]), dimlist(maps[1])]
-        out_dims = dimlist(maps[-1])
-        red_flags = [it == red for it in iters]
         # only identity-projection outputs (out = the parallel dims, in order)
-        par_dims = [d for d in range(ndim) if not red_flags[d]]
-        if out_dims != par_dims:
+        if list(product.maps[2]) != [d for d in range(product.loops) if d not in product.reduced]:
             return None
-        return ndim, in_maps, out_dims, red_flags
+        return product
 
     targets = []
     for op in module.walk():
@@ -751,13 +746,21 @@ def lower_contraction_int8(
 
     n = 0
     dead_chain_ops: list = []
-    for op, (ndim, in_maps, out_dims, red_flags) in targets:
+    for op, product in targets:
+        *in_maps, out_dims = product.maps
+        red_flags = [dim in product.reduced for dim in range(product.loops)]
         block = op.parent_block()
         out_t = op.results[0].type
         P = len(out_dims)  # output / parallel rank
-        d_par = AffineMap.identity(P).results
         # output-position of each iterator dim (parallel dims only)
         pos_of = {d: out_dims.index(d) for d in out_dims}
+        try:
+            calibrated = _calibrated_operands(op, in_maps, red_flags, zero_arguments)
+        except NotReusable as why:
+            # The float fallback (`lower_quant_ext`) computes the capture's own statement.
+            _bump(report_out, "left_in_float")
+            _bump(report_out, f"left_in_float: {why}")
+            continue
         pre = []  # ops to insert before `op`
 
         i8_inputs = []
@@ -765,65 +768,24 @@ def lower_contraction_int8(
         for oi, operand in enumerate(op.inputs):
             operand = prequantized_source(operand)  # reuse captured bytes behind an exact widening
             dims = in_maps[oi]  # iterator dims this operand indexes
-            red_pos = [p for p, d in enumerate(dims) if red_flags[d]]  # positions in operand
             par_pos = [p for p, d in enumerate(dims) if not red_flags[d]]
             par_outpos = [pos_of[dims[p]] for p in par_pos]  # -> requant out dims
             shp = list(operand.type.get_shape())
-            sc_shape = [shp[p] for p in par_pos]
-            sc_t = TensorType(f32, sc_shape)
-            r = len(shp)
 
-            # A linear layer commonly reaches linalg as
-            #   transpose(dequantize_per_channel(i8_weight)).
-            # Treating the transpose result as an arbitrary f32 operand would dequantize the
-            # whole constant, scan it for a new max, and requantize it on every inference.  The
-            # transpose is pure data movement and commutes exactly with dequantization, so retain
-            # the calibrated i8 bytes/scales and transpose those bytes instead.  A later target
-            # packer may hoist this sole-use constant layout offline; scalar/RVV paths still see
-            # the explicit, target-neutral i8 transpose.
-            transpose = operand.owner if getattr(operand.owner, "name", None) == "linalg.transpose" else None
-            transposed_deq = (
-                transpose.inputs[0].owner
-                if transpose is not None and list(transpose.permutation.get_values()) == [1, 0]
-                else None
-            )
-            transposed_scalar_scale = (
-                _is_dequant_per_tensor(transposed_deq)
-                and len(transposed_deq.operands) >= 3
-                and _constant_int(transposed_deq.operands[2]) == 0
-            )
-            if (
-                (_is_dequant(transposed_deq) or transposed_scalar_scale)
-                and isinstance(transposed_deq.operands[0].type, TensorType)
-                and transposed_deq.operands[0].type.element_type == i8
-                and len(shp) == 2
-            ):
-                i8_t = TensorType(i8, shp)
-                tr_empty = tensor.EmptyOp((), i8_t)
-                tr_i8 = L.TransposeOp(transposed_deq.operands[0], tr_empty.results[0], transpose.permutation, i8_t)
-                pre += [tr_empty, tr_i8]
-                i8_inputs.append(tr_i8.results[0])
-                # Per-tensor PT2E weights carry one scalar scale; preserving it
-                # avoids a second, numerically different dynamic quantization.
-                scale_vals.append((transposed_deq.operands[1], [] if transposed_scalar_scale else par_outpos))
-                _bump(report_out, "transposed_quantized_weight_reused")
-                continue
-
-            if _is_dequant(operand.owner):
-                # weight: use i8 source directly; per-channel scale (already over par dims)
-                deq = operand.owner
-                i8_inputs.append(deq.operands[0])
-                scale_vals.append((deq.operands[1], par_outpos))
-                continue
-            static_input = _per_tensor_dequant_through_reshape(operand)
-            if static_input is not None:
-                quantized, scale, layout_ops = static_input
-                pre += layout_ops
-                i8_inputs.append(quantized)
-                scale_vals.append((scale, []))
-                _bump(report_out, "static_activation_reused")
-                if layout_ops:
-                    _bump(report_out, "static_activation_reshape_reused")
+            # A quantized operand keeps its captured codes and scale, moved the way the capture moves
+            # them. Dequantizing it and quantizing the result again would scan a whole constant on
+            # every inference, and would replace a calibrated scale by one read off the current input.
+            found = calibrated[oi]
+            if found is not None:
+                pre += found.ops
+                i8_inputs.append(found.codes)
+                scale_vals.append((found.scale, [] if found.axis is None else [pos_of[dims[found.axis]]]))
+                if found.steps == ("linalg.transpose",):
+                    _bump(report_out, "transposed_quantized_weight_reused")
+                elif found.axis is None:
+                    _bump(report_out, "static_activation_reused")
+                    if found.steps and set(found.steps) <= {*_RESHAPE_OPS, "tensor.cast"}:
+                        _bump(report_out, "static_activation_reshape_reused")
                 continue
             if operand.type.element_type != f32:
                 if isinstance(operand.type.element_type, (BFloat16Type, Float16Type)):
@@ -835,14 +797,7 @@ def lower_contraction_int8(
                     eb = Block(arg_types=[operand.type.element_type, f32])
                     extended = arith.ExtFOp(eb.args[0], f32)
                     eb.add_ops([extended, L.YieldOp(extended.result)])
-                    ext = L.GenericOp(
-                        inputs=(operand,),
-                        outputs=(ext_e.results[0],),
-                        body=Region(eb),
-                        indexing_maps=ArrayAttr([amap(r, AffineMap.identity(r).results)] * 2),
-                        iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * r),
-                        result_types=(f32_t,),
-                    )
+                    ext = _generic([operand], ext_e.results[0], eb, [range(len(shp))] * 2, [False] * len(shp))
                     pre.extend([ext_e, ext])
                     operand = ext.results[0]
                 else:
@@ -877,81 +832,16 @@ def lower_contraction_int8(
                     continue
 
             # dynamic per-(parallel-row) quant of an f32 activation
-            ident_r = AffineMap.identity(r).results
-            red_iters = ArrayAttr([L.IteratorTypeAttr(red if p in red_pos else par) for p in range(r)])
-            sc_map_in = amap(r, ident_r)
-            sc_map_out = amap(r, [ident_r[p] for p in par_pos])
-            # abs-max
-            amx_e = tensor.EmptyOp((), sc_t)
-            zero_f = arith.ConstantOp(FloatAttr(0.0, f32))
-            amx_f = L.FillOp(inputs=[zero_f.results[0]], outputs=[amx_e.results[0]], res=[sc_t])
-            rb = Block(arg_types=[f32, f32])
-            a_in, acc_in = rb.args
-            ab = mathd.AbsFOp(a_in)
-            mx = arith.MaximumfOp(ab.result, acc_in)
-            rb.add_ops([ab, mx, L.YieldOp(mx.result)])
-            amx = L.GenericOp(
-                inputs=(operand,),
-                outputs=(amx_f.results[0],),
-                body=Region(rb),
-                indexing_maps=ArrayAttr([sc_map_in, sc_map_out]),
-                iterator_types=red_iters,
-                result_types=(sc_t,),
-            )
-            # s = amax / 127
-            sc_e = tensor.EmptyOp((), sc_t)
-            c127 = arith.ConstantOp(FloatAttr(127.0, f32))
-            ident_p = AffineMap.identity(len(sc_shape)).results
-            sb = Block(arg_types=[f32, f32])
-            s_in, _ = sb.args
-            safe_scale = _emit_torchao_symmetric_scale(sb, s_in, c127.results[0])
-            sb.add_op(L.YieldOp(safe_scale))
-            sc = L.GenericOp(
-                inputs=(amx.results[0],),
-                outputs=(sc_e.results[0],),
-                body=Region(sb),
-                indexing_maps=ArrayAttr([amap(len(sc_shape), ident_p), amap(len(sc_shape), ident_p)]),
-                iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * len(sc_shape)),
-                result_types=(sc_t,),
-            )
-            reciprocal_ops, reciprocal = _emit_torchao_reciprocal_tensor(sc.results[0])
-            # quantize: q = fptosi(clamp(roundeven(x*(1/s)), -127, 127))
-            i8_t = TensorType(i8, shp)
-            q_e = tensor.EmptyOp((), i8_t)
-            c127n = arith.ConstantOp(FloatAttr(-127.0, f32))
-            qb = Block(arg_types=[f32, f32, i8])
-            xv, inv_sv, _ = qb.args
-            q1 = arith.MulfOp(xv, inv_sv)
-            q2 = mathd.RoundEvenOp(q1.result)
-            q3 = arith.MinimumfOp(q2.result, c127.results[0])
-            q4 = arith.MaximumfOp(q3.result, c127n.results[0])
-            q5 = arith.FPToSIOp(q4.result, i8)
-            qb.add_ops([q1, q2, q3, q4, q5, L.YieldOp(q5.result)])
-            q = L.GenericOp(
-                inputs=(operand, reciprocal),
-                outputs=(q_e.results[0],),
-                body=Region(qb),
-                indexing_maps=ArrayAttr([amap(r, ident_r), sc_map_out, amap(r, ident_r)]),
-                iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * r),
-                result_types=(i8_t,),
-            )
-            pre += [amx_e, zero_f, amx_f, amx, sc_e, c127, sc, *reciprocal_ops, q_e, c127n, q]
-            i8_inputs.append(q.results[0])
-            scale_vals.append((sc.results[0], par_outpos))
+            quantize_ops, _, scale, codes = _quantize_symmetric(operand, par_pos)
+            pre += quantize_ops
+            i8_inputs.append(codes.results[0])
+            scale_vals.append((scale.results[0], par_outpos))
 
         # i8×i8→i32 contraction (reuse maps/iters)
         acc_t = TensorType(i32, list(out_t.get_shape()))
         acc_e = tensor.EmptyOp((), acc_t)
         zi = arith.ConstantOp.from_int_and_width(0, 32)
         acc_f = L.FillOp(inputs=[zi.results[0]], outputs=[acc_e.results[0]], res=[acc_t])
-        mm_maps = ArrayAttr(
-            [
-                amap(ndim, [AffineDimExpr(d) for d in in_maps[0]]),
-                amap(ndim, [AffineDimExpr(d) for d in in_maps[1]]),
-                amap(ndim, [AffineDimExpr(d) for d in out_dims]),
-            ]
-        )
-        mm_iters = ArrayAttr([L.IteratorTypeAttr(red if red_flags[d] else par) for d in range(ndim)])
         mb = Block(arg_types=[i8, i8, i32])
         av, bv, acc = mb.args
         ea = arith.ExtSIOp(av, i32)
@@ -976,49 +866,39 @@ def lower_contraction_int8(
         # (batch, conv, transposed or otherwise non-canonical maps) keeps the generic: a named op
         # asserts an indexing convention, and claiming one the op does not have would be a
         # correctness bug, not a missed optimization.
-        if named_contraction and _is_canonical_matmul(ndim, in_maps, out_dims, red_flags):
+        if named_contraction and product.loops == 3 and product.maps == NAMED_MAPS["linalg.matmul"]:
             i8mm = L.MatmulOp(inputs=tuple(i8_inputs), outputs=(acc_f.results[0],), res=(acc_t,))
         else:
-            i8mm = L.GenericOp(
-                inputs=tuple(i8_inputs),
-                outputs=(acc_f.results[0],),
-                body=Region(mb),
-                indexing_maps=mm_maps,
-                iterator_types=mm_iters,
-                result_types=(acc_t,),
-            )
+            i8mm = _generic(i8_inputs, acc_f.results[0], mb, [*in_maps, out_dims], red_flags)
+
+        total, zero_ops = i8mm.results[0], []
+        for oi, found in enumerate(calibrated):
+            if found is not None and found.zero is not None:
+                total, zero_ops = _subtract_zero_point(
+                    total,
+                    found.zero,
+                    [] if found.axis is None else [pos_of[in_maps[oi][found.axis]]],
+                    i8_inputs[1 - oi],
+                    [None if red_flags[d] else pos_of[d] for d in in_maps[1 - oi]],
+                )
+                _bump(report_out, "zero_point_subtracted")
 
         # requant: out_f32 = sitofp(acc) * scale_lhs * scale_rhs
-        sc_inputs, sc_maps = [], [amap(P, d_par)]
-        for ssa, outpos in scale_vals:
-            if ssa is None:
-                continue
-            sc_inputs.append(ssa)
-            sc_maps.append(amap(P, [d_par[p] for p in outpos]))
+        scales = [(ssa, outpos) for ssa, outpos in scale_vals if ssa is not None]
         out_e = tensor.EmptyOp((), out_t)
-        wb = Block(arg_types=[i32] + [f32] * len(sc_inputs) + [f32])
-        accv = wb.args[0]
-        svs = wb.args[1 : 1 + len(sc_inputs)]
-        cur = arith.SIToFPOp(accv, f32)
-        ops_w = [cur]
-        for sv in svs:
-            m = arith.MulfOp(cur.result, sv)
-            ops_w.append(m)
-            cur = m
-        wb.add_ops(ops_w + [L.YieldOp(cur.result)])
-        requant = L.GenericOp(
-            inputs=(i8mm.results[0], *sc_inputs),
-            outputs=(out_e.results[0],),
-            body=Region(wb),
-            indexing_maps=ArrayAttr(sc_maps + [amap(P, d_par)]),
-            iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * P),
-            result_types=(out_t,),
+        requant = _generic(
+            [total, *(ssa for ssa, _ in scales)],
+            out_e.results[0],
+            _requant_body([ssa.type.element_type for ssa, _ in scales]),
+            [range(P), *(outpos for _, outpos in scales), range(P)],
+            [False] * P,
         )
         _carry_prov(op, contraction=i8mm, requant=requant)
 
-        for new in pre + [acc_e, zi, acc_f, i8mm, out_e, requant]:
+        added = _add_start(requant.results[0], op.outputs[0])
+        for new in pre + [acc_e, zi, acc_f, i8mm, *zero_ops, out_e, requant, *added]:
             block.insert_op_before(new, op)
-        op.results[0].replace_all_uses_with(requant.results[0])
+        op.results[0].replace_all_uses_with((added or [requant])[-1].results[0])
         block.detach_op(op)
         n += 1
 
@@ -1042,7 +922,7 @@ def lower_contraction_int8(
 lower_matmul_int8 = lower_contraction_int8
 
 
-def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) -> int:
+def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None, zero_arguments=()) -> int:
     """Rewrite an f32 conv (``linalg.generic`` whose input map carries stride/dilation affine
     expressions, ``prov.op = conv2d``) into an i8×i8→i32 conv: the activation is dynamically
     quantized **per-tensor** (a conv pixel feeds many outputs, so a per-output-row act scale is
@@ -1069,8 +949,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
     zero candidates. ``merlin/tests/ir/test_quantize_before_gather.py`` asserts that on a real bundle,
     so the deadness is a gated fact instead of a comment."""
     from xdsl.dialects import arith, tensor
-    from xdsl.dialects import math as mathd
-    from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, FloatAttr, TensorType, f32, i8, i32
+    from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, TensorType, f32, i8, i32
     from xdsl.dialects.linalg import ops as L
     from xdsl.ir import Block, Region
     from xdsl.ir.affine import AffineDimExpr, AffineMap
@@ -1079,48 +958,6 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
 
     def amap(n, dims):
         return AffineMapAttr(AffineMap(n, 0, tuple(dims)))
-
-    def static_activation(act):
-        """Recover PT2E's calibrated i8 activation, commuting through zero-padding.
-
-        Returns ``(i8_value, scale, ops_to_insert)``. Refuses any non-zero
-        zero-point: padding q=0 is exact only for the symmetric W8A8 contract.
-        """
-        from xdsl.dialects.tensor import InsertSliceOp
-
-        owner = getattr(act, "owner", None)
-        pad = None
-        if _is_dequant_per_tensor(owner):
-            deq = owner
-        elif getattr(owner, "name", None) == "tensor.insert_slice":
-            source_owner = getattr(owner.source, "owner", None)
-            if not _is_dequant_per_tensor(source_owner):
-                return None
-            deq, pad = source_owner, owner
-        else:
-            return None
-        if len(deq.operands) < 3 or _constant_int(deq.operands[2]) != 0:
-            return None
-        qvalue, scale = deq.operands[0], deq.operands[1]
-        if not (isinstance(qvalue.type, TensorType) and qvalue.type.element_type == i8):
-            return None
-        if pad is None:
-            return qvalue, scale, []
-
-        # The frontend pads real zero using splat+insert_slice. For symmetric
-        # quantization zero maps exactly to i8 zero, so form the same view in i8
-        # instead of scanning and dynamically requantizing the padded f32 tensor.
-        padded_t = TensorType(i8, list(act.type.get_shape()))
-        zero = arith.ConstantOp.from_int_and_width(0, 8)
-        base = tensor.SplatOp(zero.results[0], [], padded_t)
-        inserted = InsertSliceOp.from_static_parameters(
-            qvalue,
-            base.results[0],
-            list(pad.static_offsets.iter_values()),
-            list(pad.static_sizes.iter_values()),
-            list(pad.static_strides.iter_values()),
-        )
-        return inserted.results[0], scale, [zero, base, inserted]
 
     targets = []
     n_generics = n_compound = n_windowed = n_conv_prov = 0
@@ -1154,8 +991,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         out_t = op.results[0].type
         if not (isinstance(out_t, TensorType) and out_t.element_type == f32):
             continue
-        bn = [b.name for b in op.body.blocks[0].ops]
-        if not (("arith.mulf" in bn and "arith.addf" in bn) or ("arith.muli" in bn and "arith.addi" in bn)):
+        if signed_refusal(op) is not None:
             continue
         # operand 0 = activation (compound map); operand 1 = weight (dequant i8, or plain f32 —
         # torchao leaves conv weights f32, so we dynamically per-output-channel quantize them).
@@ -1169,17 +1005,25 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
 
     n = 0
     n_static_activation = 0
+    refused: dict[str, int] = {}
     for op in targets:
         block = op.parent_block()
         maps = list(op.indexing_maps)
         iters = [getattr(a, "data", a) for a in op.iterator_types]
-        ndim = maps[0].data.num_dims
         red_flags = [it == red for it in iters]
         act, wt = op.inputs[0], op.inputs[1]
         out_t = op.results[0].type
-        ash = list(act.type.get_shape())
-        r = len(ash)
         pre = []
+
+        try:
+            recovered, weight = read_calibrated(act, zero_arguments), read_calibrated(wt, zero_arguments)
+            if any(found is not None and found.zero is not None for found in (recovered, weight)):
+                raise NotReusable("a convolution operand has a zero point that is not proved to be zero")
+            if recovered is not None and recovered.axis is not None:
+                raise NotReusable("the activation's scale runs over an axis")
+        except NotReusable as why:
+            _bump(refused, f"left_in_float: {why}")
+            continue
 
         # --- weight -> i8 + per-output-channel scale s_w ---
         wt_exprs = list(maps[1].data.results)  # iterator expression per weight axis
@@ -1192,134 +1036,30 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
             terms, _const = _affine_terms(expr)
             if terms and all(0 <= d < len(red_flags) and not red_flags[d] for d, _coeff in terms):
                 wt_keep.append(ax)
-        if _is_dequant(wt.owner):
-            deq = wt.owner
-            wt_i8, s_w = deq.operands[0], deq.operands[1]  # already i8 + per-channel scale
+        if weight is not None:
+            if weight.axis is None:
+                wt_keep = []  # one scale for the whole weight
+            elif [weight.axis] != wt_keep:
+                _bump(refused, "left_in_float: the weight's scale does not run over its output channels")
+                continue
+            wt_i8, s_w = weight.codes, weight.scale  # already i8 + its captured scale
+            pre += weight.ops
         else:
             # dynamically per-output-channel quantize the f32 weight (reduce over its kernel axes)
-            wsh = list(wt.type.get_shape())
-            wr = len(wsh)
-            ws_shape = [wsh[ax] for ax in wt_keep]
-            ws_t = TensorType(f32, ws_shape)
-            id_w = AffineMap.identity(wr).results
-            keep_res = [id_w[ax] for ax in wt_keep]
-            w_amx_e = tensor.EmptyOp((), ws_t)
-            wzero = arith.ConstantOp(FloatAttr(0.0, f32))
-            w_amx_f = L.FillOp(inputs=[wzero.results[0]], outputs=[w_amx_e.results[0]], res=[ws_t])
-            wrb = Block(arg_types=[f32, f32])
-            wa, wacc = wrb.args
-            wab = mathd.AbsFOp(wa)
-            wmx = arith.MaximumfOp(wab.result, wacc)
-            wrb.add_ops([wab, wmx, L.YieldOp(wmx.result)])
-            w_amx = L.GenericOp(
-                inputs=(wt,),
-                outputs=(w_amx_f.results[0],),
-                body=Region(wrb),
-                indexing_maps=ArrayAttr([amap(wr, id_w), amap(wr, keep_res)]),
-                iterator_types=ArrayAttr([L.IteratorTypeAttr(par if ax in wt_keep else red) for ax in range(wr)]),
-                result_types=(ws_t,),
-            )
-            ws_e = tensor.EmptyOp((), ws_t)
-            wc127 = arith.ConstantOp(FloatAttr(127.0, f32))
-            id_k = AffineMap.identity(len(ws_shape)).results
-            wsb = Block(arg_types=[f32, f32])
-            ws_in, _ = wsb.args
-            safe_wscale = _emit_torchao_symmetric_scale(wsb, ws_in, wc127.results[0])
-            wsb.add_op(L.YieldOp(safe_wscale))
-            s_w_g = L.GenericOp(
-                inputs=(w_amx.results[0],),
-                outputs=(ws_e.results[0],),
-                body=Region(wsb),
-                indexing_maps=ArrayAttr([amap(len(ws_shape), id_k), amap(len(ws_shape), id_k)]),
-                iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * len(ws_shape)),
-                result_types=(ws_t,),
-            )
-            s_w = s_w_g.results[0]
-            reciprocal_ops, reciprocal = _emit_torchao_reciprocal_tensor(s_w)
-            wi8_t = TensorType(i8, wsh)
-            wq_e = tensor.EmptyOp((), wi8_t)
-            wc127n = arith.ConstantOp(FloatAttr(-127.0, f32))
-            wqb = Block(arg_types=[f32, f32, i8])
-            wxv, inv_wsv, _ = wqb.args
-            wq1 = arith.MulfOp(wxv, inv_wsv)
-            wq2 = mathd.RoundEvenOp(wq1.result)
-            wq3 = arith.MinimumfOp(wq2.result, wc127.results[0])
-            wq4 = arith.MaximumfOp(wq3.result, wc127n.results[0])
-            wq5 = arith.FPToSIOp(wq4.result, i8)
-            wqb.add_ops([wq1, wq2, wq3, wq4, wq5, L.YieldOp(wq5.result)])
-            wq = L.GenericOp(
-                inputs=(wt, reciprocal),
-                outputs=(wq_e.results[0],),
-                body=Region(wqb),
-                indexing_maps=ArrayAttr([amap(wr, id_w), amap(wr, keep_res), amap(wr, id_w)]),
-                iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * wr),
-                result_types=(wi8_t,),
-            )
-            wt_i8 = wq.results[0]
-            pre += [w_amx_e, wzero, w_amx_f, w_amx, ws_e, wc127, s_w_g, *reciprocal_ops, wq_e, wc127n, wq]
+            quantize_ops, _, scale, codes = _quantize_symmetric(wt, wt_keep)
+            pre += quantize_ops
+            wt_i8, s_w = codes.results[0], scale.results[0]
 
-        recovered = static_activation(act)
         if recovered is not None:
-            q_value, s_a_value, static_ops = recovered
-            pre += static_ops
+            q_value, s_a_value = recovered.codes, recovered.scale
+            pre += recovered.ops
             n_static_activation += 1
         else:
             # Dynamic fallback for legacy weight-only captures. A PT2E static
             # capture must reuse the calibrated branch above for every conv.
-            sc_t = TensorType(f32, [])
-            ident_r = AffineMap.identity(r).results
-            amx_e = tensor.EmptyOp((), sc_t)
-            zero_f = arith.ConstantOp(FloatAttr(0.0, f32))
-            amx_f = L.FillOp(inputs=[zero_f.results[0]], outputs=[amx_e.results[0]], res=[sc_t])
-            rb = Block(arg_types=[f32, f32])
-            a_in, acc_in = rb.args
-            ab = mathd.AbsFOp(a_in)
-            mx = arith.MaximumfOp(ab.result, acc_in)
-            rb.add_ops([ab, mx, L.YieldOp(mx.result)])
-            amx = L.GenericOp(
-                inputs=(act,),
-                outputs=(amx_f.results[0],),
-                body=Region(rb),
-                indexing_maps=ArrayAttr([amap(r, ident_r), amap(r, [])]),
-                iterator_types=ArrayAttr([L.IteratorTypeAttr(red)] * r),
-                result_types=(sc_t,),
-            )
-            sc_e = tensor.EmptyOp((), sc_t)
-            c127 = arith.ConstantOp(FloatAttr(127.0, f32))
-            sb = Block(arg_types=[f32, f32])
-            s_in, _ = sb.args
-            safe_scale = _emit_torchao_symmetric_scale(sb, s_in, c127.results[0])
-            sb.add_op(L.YieldOp(safe_scale))
-            s_a = L.GenericOp(
-                inputs=(amx.results[0],),
-                outputs=(sc_e.results[0],),
-                body=Region(sb),
-                indexing_maps=ArrayAttr([amap(0, []), amap(0, [])]),
-                iterator_types=ArrayAttr([]),
-                result_types=(sc_t,),
-            )
-            reciprocal_ops, reciprocal = _emit_torchao_reciprocal_tensor(s_a.results[0])
-            i8_t = TensorType(i8, ash)
-            q_e = tensor.EmptyOp((), i8_t)
-            c127n = arith.ConstantOp(FloatAttr(-127.0, f32))
-            qb = Block(arg_types=[f32, f32, i8])
-            xv, inv_sv, _ = qb.args
-            q1 = arith.MulfOp(xv, inv_sv)
-            q2 = mathd.RoundEvenOp(q1.result)
-            q3 = arith.MinimumfOp(q2.result, c127.results[0])
-            q4 = arith.MaximumfOp(q3.result, c127n.results[0])
-            q5 = arith.FPToSIOp(q4.result, i8)
-            qb.add_ops([q1, q2, q3, q4, q5, L.YieldOp(q5.result)])
-            q = L.GenericOp(
-                inputs=(act, reciprocal),
-                outputs=(q_e.results[0],),
-                body=Region(qb),
-                indexing_maps=ArrayAttr([amap(r, ident_r), amap(r, []), amap(r, ident_r)]),
-                iterator_types=ArrayAttr([L.IteratorTypeAttr(par)] * r),
-                result_types=(i8_t,),
-            )
-            pre += [amx_e, zero_f, amx_f, amx, sc_e, c127, s_a, *reciprocal_ops, q_e, c127n, q]
-            q_value, s_a_value = q.results[0], s_a.results[0]
+            quantize_ops, _, scale, codes = _quantize_symmetric(act, [])
+            pre += quantize_ops
+            q_value, s_a_value = codes.results[0], scale.results[0]
         # --- i8×i8→i32 conv: EXACT original maps + iterators preserved ---
         acc_t = TensorType(i32, list(out_t.get_shape()))
         acc_e = tensor.EmptyOp((), acc_t)
@@ -1348,7 +1088,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         d_par = AffineMap.identity(P).results
         # weight's (single) parallel iterator dim -> output channel position
         scale_exprs = [wt_exprs[ax] for ax in wt_keep]
-        if not scale_exprs:
+        if not scale_exprs and weight is None:
             continue
         # The output map is an identity projection of the parallel iterator prefix for every
         # admitted direct conv. Reusing the weight's parallel expression therefore maps a rank-1
@@ -1356,12 +1096,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         if out_dims != list(range(P)):
             continue
         out_e = tensor.EmptyOp((), out_t)
-        wb = Block(arg_types=[i32, f32, f32, f32])
-        accv, sav, swv, _ = wb.args
-        cur = arith.SIToFPOp(accv, f32)
-        m1 = arith.MulfOp(cur.result, sav)
-        m2 = arith.MulfOp(m1.result, swv)
-        wb.add_ops([cur, m1, m2, L.YieldOp(m2.result)])
+        wb = _requant_body([s_a_value.type.element_type, s_w.type.element_type])
         requant = L.GenericOp(
             inputs=(i8cv.results[0], s_a_value, s_w),
             outputs=(out_e.results[0],),
@@ -1372,9 +1107,10 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
         )
         _carry_prov(op, contraction=i8cv, requant=requant)
 
-        for new in pre + [acc_e, zi, acc_f, i8cv, out_e, requant]:
+        added = _add_start(requant.results[0], op.outputs[0])
+        for new in pre + [acc_e, zi, acc_f, i8cv, out_e, requant, *added]:
             block.insert_op_before(new, op)
-        op.results[0].replace_all_uses_with(requant.results[0])
+        op.results[0].replace_all_uses_with((added or [requant])[-1].results[0])
         block.detach_op(op)
         n += 1
     if report_out is not None:
@@ -1387,6 +1123,7 @@ def lower_conv_int8(module, *, select=None, report_out: "dict | None" = None) ->
                 "lowered": n,
                 "static_activation_reused": n_static_activation,
                 "dynamic_activation_quantized": n - n_static_activation,
+                **refused,
             }
         )
     # SAY SO when a module is full of convolutions and this pass found none of them. Silence here is

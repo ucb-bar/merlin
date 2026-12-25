@@ -1,0 +1,22 @@
+{
+  "suite": "operations",
+  "all_pass": false,
+  "n_passed": 316,
+  "n_cases": 319,
+  "summary": "55/57 operations and 316/319 cases pass",
+  "error": null,
+  "failing": [
+    {
+      "case": "cumsum.default/int32/past_bounds/dim=1,dtype=int8",
+      "detail": "declined: this case must run on the accelerator, and declining it does not pass. no lowering for [\"aten.cumsum.default\"] %0=linalg.generic(?,?){indexing_maps=[affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types=[#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>, #linalg.iterator_type<reduction>]}:tensor<20x65xi8>[%1:i32,%2:i8| %3=arith.constant(){value=0 : i8}:i8; %4=linalg.index(){dim=1 : i64}:index; %5=linalg.index(){dim=2 : i64}:index; %6=arith.cmpi(%5,%4){predicate=7 : i64}:i1; %7=arith.trunci(%1):i8; %8=arith.select(%6,%7,%3):i8; %9=arith.addi(%2,%8){overflowFlags=#arith.overflow<none>}:i8; linalg.yield(%9)] (masked reduction) [as a mixed program: no lowering for [\"aten.cumsum.default\"] %0=linalg.generic(?,?){indexing_maps=[affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types=[#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>, #linalg.iterator_type<reduction>]}:tensor<20x65xi8>[%1:i32,%2:i]"
+    },
+    {
+      "case": "cumsum.default/int8/past_bounds/dim=1,dtype=none",
+      "detail": "declined: this case must run on the accelerator, and declining it does not pass. no lowering for prefix_sum on tensor<20x65xi64> [as a mixed program: no device contraction in this program]"
+    },
+    {
+      "case": "sum.dim_IntList/int8/past_bounds/dim=[0],dtype=none,keepdim=false",
+      "detail": "declined: this case must run on the accelerator, and declining it does not pass. no lowering for linear combination on tensor<20x65xi64> [as a mixed program: no device contraction in this program]"
+    }
+  ]
+}

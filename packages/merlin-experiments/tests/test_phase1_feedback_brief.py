@@ -214,3 +214,14 @@ def test_an_unreadable_verdict_withholds_the_public_build_advisory(tmp_path):
     withheld = "\n".join(brief._public_build_section(tmp_path))
     assert "Withheld" in withheld and "verdict_round_r0000_t000002.json" in withheld
     assert "| 8 |" not in withheld
+
+
+def test_the_first_session_is_not_told_about_earlier_rounds(tmp_path):
+    from merlin_experiments.phase1.feedback import brief
+
+    run, workspace = tmp_path / "run", tmp_path / "workspace"
+    run.mkdir()
+    (run / "ERRATA.md").write_text("# Phase 1 brief\n\nThe goal.\n")
+    text = brief.build(run, workspace, 0)
+    assert "The goal." in text
+    assert not any(word in text for word in ("FRESH session", "prior round", "iteration_notes", "EVERY round"))

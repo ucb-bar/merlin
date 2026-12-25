@@ -146,7 +146,7 @@ def weight_loader(bundle_dir: str | Path, manifest: dict):
     bundle_dir = Path(bundle_dir)
     st = bundle_dir / "weights.safetensors"
     hdr, payload_off = load_safetensors_header(st)
-    raw = st.read_bytes()
+    raw = np.memmap(st, dtype=np.uint8, mode="r")
     # safetensors' own dtype spelling -> numpy. An unknown spelling is a refusal, not a default.
     dt = {
         "F64": np.float64,

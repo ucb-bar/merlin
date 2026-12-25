@@ -92,10 +92,9 @@ def test_distinct_batch_counts_have_distinct_typed_calls_to_the_same_slice_progr
 
 def test_a_different_rhs_batch_coordinate_is_not_restated_as_disjoint_slices():
     module = mq.parse(_source((3,), rhs_batch_axis=1))
-    groups = [g for g in CG.form_groups(module, "synthetic", oracle=Oracle()) if g.placement != CG.HOST]
-    assert groups
-    with pytest.raises(CG.NoCapsuleForm, match="batch|coordinate|orientation"):
-        GC.program(groups[0], weight_args=())
+    (group,) = [g for g in CG.form_groups(module, "synthetic", oracle=Oracle()) if g.macs]
+    assert group.placement == CG.HOST and group.refusal == CG.NO_DEVICE_FORM
+    assert "index maps" in group.reason
 
 
 @pytest.mark.parametrize("stored", [(), (1,)])

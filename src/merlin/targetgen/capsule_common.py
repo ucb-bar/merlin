@@ -377,6 +377,68 @@ def validate_interface_tensor_dtypes(cb: dict, interface_mlir: str) -> None:
         raise schemas.ContractViolation("command-buffer/interface ABI mismatch: " + "; ".join(problems))
 
 
+def _source_results(names: list[str], source: str) -> dict[str, tuple[list[int], str]] | None:
+    """``(shape, dtype)`` of each result of the source program, under the name the buffer gives it."""
+    from .contract import harness_render
+
+    if "merlin_iface." in source:
+        from .contract.interface_emit import InterfaceGrammarError, parse_interface_mlir
+
+        try:
+            declared = parse_interface_mlir(source)
+            results = harness_render.logical_outputs(declared, harness_render.logical_abi().published_by)
+            buffers = [harness_render._output_buffer(declared, name) for name in results]
+        except (InterfaceGrammarError, harness_render.HarnessRenderError):
+            return None
+        return {buffer.name: (list(buffer.shape), buffer.dtype) for buffer in buffers}
+    from merlin.common.mlir_query import forward_signature
+
+    try:
+        results = forward_signature(source)[1]
+    except Exception:  # noqa: BLE001 -- not a program with one typed entry function: nothing to compare
+        return None
+    # A plain function does not name its results: the buffer lists them in the function's order.
+    return dict(zip(names, results, strict=False))
+
+
+def validate_result_types(cb: dict, source: str) -> None:
+    """Require the results of the source program, each with its shape and dtype, and no others.
+
+    The value comparison flattens, because the console does, so a transposed or flattened result with
+    the right numbers in the right order would pass it. It also reads only the results it expects, so
+    an extra one would raise the CPU-work budget unseen. A source without readable result types is
+    left to its other checks, and so is a missing result, which the value comparison names.
+    """
+    from merlin.common import quant_formats as qf
+
+    from .contract import harness_render
+
+    tensors = cb.get("tensors") or {}
+    names = (cb.get("kernel_abi") or {}).get("outputs") or harness_render.logical_outputs(
+        cb, harness_render.logical_abi().published_by
+    )
+    expected = _source_results(names, source) if names else None
+    problems = []
+    for name in names if expected is not None else ():
+        if name not in expected:
+            problems.append(f"the source program does not return {name!r}")
+            continue
+        got = tensors.get(name) or {}
+        if not isinstance(got.get("shape"), list):
+            continue
+        shape, dtype = expected[name]
+        same_type = got.get("dtype") == dtype or (
+            qf.has(str(got.get("dtype"))) and qf.has(dtype) and qf.get(got["dtype"]) == qf.get(dtype)
+        )
+        if got["shape"] != shape or not same_type:
+            problems.append(
+                f"result {name!r} must be {shape} of {dtype}, as the source program returns it, "
+                f"and it is declared {got['shape']} of {got.get('dtype')}"
+            )
+    if problems:
+        raise schemas.ContractViolation("command-buffer/interface ABI mismatch: " + "; ".join(problems))
+
+
 def load_capsule(capsule_dir: str | Path, *, contract: str | Path | None = None) -> dict:
     """Load + validate a capsule.yaml; stamp its directory for interface-MLIR resolution."""
     d = Path(capsule_dir)
@@ -551,6 +613,10 @@ def run_entrypoints(
     cb, artifact = lower_interface(
         pkg, iface_path, paths.generated, contract=contract, timeout=timeout, artifact_name=fourth_output_name
     )
+    try:
+        validate_result_types(cb, iface_path.read_text(encoding="utf-8"))
+    except schemas.ContractViolation as error:
+        raise CertFailure("command_buffer_schema", _cat("PROTOCOL_VIOLATION"), str(error)) from error
     return pkg, cb, artifact
 
 
