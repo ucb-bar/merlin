@@ -203,6 +203,74 @@ int main(void) {
     subprocess.run([exe], check=True, capture_output=True, timeout=30)
 
 
+@pytest.mark.parametrize("name, fraction, bias, top", [("f8E4M3FN", 3, 7, 0x7F), ("f8E5M2", 2, 15, 0x7C)])
+def test_compile_host_rounds_fp8_casts_once(tmp_path, cc, name, fraction, bias, top):
+    """The numbers halfway between two FP8 numbers and their f32 neighbors, and every FP8 number back in f32."""
+    try:
+        for tool in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(tool)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    source = tmp_path / "source.mlir"
+    source.write_text(f"""
+module {{
+  func.func @forward(%wide: tensor<1xf32>, %narrow: tensor<1x{name}>) -> (tensor<1x{name}>, tensor<1xf32>) {{
+    %zero = arith.constant 0 : index
+    %a = tensor.extract %wide[%zero] : tensor<1xf32>
+    %b = tensor.extract %narrow[%zero] : tensor<1x{name}>
+    %c = arith.truncf %a : f32 to {name}
+    %d = arith.extf %b : {name} to f32
+    %e = tensor.empty() : tensor<1x{name}>
+    %f = tensor.empty() : tensor<1xf32>
+    %g = tensor.insert %c into %e[%zero] : tensor<1x{name}>
+    %h = tensor.insert %d into %f[%zero] : tensor<1xf32>
+    return %g, %h : tensor<1x{name}>, tensor<1xf32>
+  }}
+}}
+""")
+    compiled = tmp_path / "compile"
+    compiled.mkdir()
+    artifact = compile_host(source, compiled, 4, 30, profile=HostProfile(target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text(f"""
+#include <math.h>
+#include <stdint.h>
+enum {{ FRACTION = {fraction}, BIAS = {bias}, TOP = {top} }};
+extern void forward(const float *, const uint8_t *, uint8_t *, float *);
+
+static uint8_t narrow(float x) {{ uint8_t zero = 0, code; float y; forward(&x, &zero, &code, &y); return code; }}
+static float widen(uint8_t code) {{ float zero = 0, y; uint8_t x; forward(&zero, &code, &x, &y); return y; }}
+
+static float value(int code) {{
+  int exponent = code >> FRACTION, fraction = code & ((1 << FRACTION) - 1);
+  return exponent ? ldexpf((1 << FRACTION) + fraction, exponent - BIAS - FRACTION) : ldexpf(fraction, 1 - BIAS - FRACTION);
+}}
+
+int main(void) {{
+  for (int code = 0; code < TOP; ++code) {{
+    float here = value(code), half = (here + value(code + 1)) / 2;
+    for (int sign = 0; sign < 2; ++sign) {{
+      float s = sign ? -1 : 1;
+      int bit = sign << 7;
+      if (widen(code | bit) != s * here || !signbit(widen(code | bit)) != !sign) return 1;
+      if (narrow(s * here) != (code | bit)) return 2;
+      if (narrow(s * nextafterf(half, 0)) != (code | bit)) return 3;
+      if (narrow(s * half) != (code + (code & 1) | bit)) return 4;
+      if (narrow(s * nextafterf(half, INFINITY)) != (code + 1 | bit)) return 5;
+    }}
+  }}
+  for (int code = TOP; code < 128; ++code)
+    if (!(code == 0x7C ? isinf(widen(code)) : isnan(widen(code)))) return 6;
+  if (narrow(1e30f) != TOP || narrow(-INFINITY) != (TOP | 128) || (narrow(NAN) & 127) != 127) return 7;
+  return 0;
+}}
+""")
+    exe = tmp_path / "program"
+    subprocess.run([cc, runner, artifact, "-lm", "-o", exe], check=True, capture_output=True)
+    assert subprocess.run([exe], timeout=30).returncode == 0
+
+
 def test_compile_and_link_scalar_program_cli(tmp_path, cc):
     from merlin.cli import main
 

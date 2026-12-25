@@ -49,6 +49,9 @@ The standard host compiler evaluates strict scalar FP32 exponentials in FP64
 and rounds each result back to FP32. The same rule applies to host code in a
 mixed program. It reduces platform differences before an INT8 rounding
 boundary and keeps the surrounding arithmetic in FP32.
+Casts between FP32 and the formats `f8E4M3FN` and `f8E5M2` become integer and
+FP32 operations that round once, as PyTorch does. MLIR's own expansion rounds
+to FP16 first.
 [Host math lowering](../src/merlin/runtime/host_math.py)
 
 ## Running a captured session
