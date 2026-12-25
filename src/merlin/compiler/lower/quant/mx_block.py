@@ -72,7 +72,10 @@ def _product(b, lhs, rhs):
 
 
 def _byte(b, tensor_value, axes):
-    raw = b.emit(tensor.ExtractOp, tensor_value, axes, i8)
+    element = tensor_value.type.element_type
+    raw = b.emit(tensor.ExtractOp, tensor_value, axes, element)
+    if element != i8:       # an FP8 number, read as its bits
+        raw = b.emit(arith.BitcastOp, raw, i8)
     return b.emit(arith.ExtUIOp, raw, i32)
 
 
@@ -157,10 +160,12 @@ def emit(block, signature, *, host=False):
             term = _round(b, _product(b, a, w), exponent, fraction, host=host)
             carry = _round(b, partial, exponent, fraction, host=host)
             partial = _round(b, e(arith.AddfOp, carry, term), exponent, fraction, host=host)
-        a = _scale(b, lhs, row, group, extent=m, depth=depth, format=format, activation=True)
-        w = _scale(b, rhs, column, group, extent=n, depth=depth, format=format, activation=False)
-        scale = _power(b, e(arith.SubiOp, e(arith.AddiOp, a, w), b.constant(254)))
-        scaled = _round(b, e(arith.MulfOp, partial, scale), 8, 7, host=host)
+        if not signature.unit_scales:
+            a = _scale(b, lhs, row, group, extent=m, depth=depth, format=format, activation=True)
+            w = _scale(b, rhs, column, group, extent=n, depth=depth, format=format, activation=False)
+            scale = _power(b, e(arith.SubiOp, e(arith.AddiOp, a, w), b.constant(254)))
+            partial = e(arith.MulfOp, partial, scale)
+        scaled = _round(b, partial, 8, 7, host=host)
         return _round(b, e(arith.AddfOp, total, scaled), 8, 7, host=host)
 
     value = b.loop(depth // window, zero, window_sum)

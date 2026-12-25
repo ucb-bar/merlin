@@ -122,6 +122,18 @@ def mx_fp8_block_product(left, right, m, n, lane_precision):
     return _dot(a, b, left[block::block + 1], right[block * n:], lane_precision)
 
 
+def mx_fp8_unscaled_product(left, right, m, n, lane_precision):
+    """:func:`mx_fp8_block_product` of A [M, K] and B [K, N] without scales, which are all 1."""
+    block = 2 * len(lane_precision)
+    if not isinstance(left, bytes) or not isinstance(right, bytes):
+        raise ValueError("expected two byte tensors of E4M3 numbers")
+    if len(left) != m * block or len(right) != block * n:
+        raise ValueError("operand byte counts differ from the declared tile")
+    one = bytes([127])
+    rows = b"".join(left[i * block:(i + 1) * block] + one for i in range(m))
+    return mx_fp8_block_product(rows, right + one * n, m, n, lane_precision)
+
+
 def mx_packed_block_product(left, right, m, n, lane_precision, fmt, depth=None):
     """Packed codes, block-major E8M0 scales, and optional codebooks shared over K."""
     if fmt not in {"fp4", "fp6_lut"} or (m % 2 or n % 2) or not all(isinstance(x, bytes) for x in (left, right)):

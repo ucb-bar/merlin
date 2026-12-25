@@ -38,8 +38,9 @@ def tile_inputs(signature):
                     raw.flat[start:start + 12] = np.frombuffer(codebook.to_bytes(12, "little"), np.uint8)
         elif signature.lane_precision:
             raw = rng.choice(np.array([0, 8, 24, 46, 54, 65, 71, 73, 74, 136, 162, 184, 198], np.uint8), shape)
-            scale = (slice(None), -1) if not args else (-1, slice(None))
-            raw[scale] = rng.integers(123, 132, size=(extent,), dtype=np.uint8)
+            if signature.block_scaled:
+                scale = (slice(None), -1) if not args else (-1, slice(None))
+                raw[scale] = rng.integers(123, 132, size=(extent,), dtype=np.uint8)
         elif signature.element == "i8":
             raw = rng.integers(0, 256, size=shape, dtype=np.uint8)
         else:
@@ -50,7 +51,7 @@ def tile_inputs(signature):
 
 @pytest.mark.parametrize(("target", "mapping", "seeded"), [
     ("gemmini", "matmul", False), ("atlas", "mxu0_matmul", False), ("atlas", "mxu1_matmul", False),
-    ("atlas", "mxu1_matmul", True), ("mx_gemmini", "projection", False),
+    ("atlas", "mxu1_matmul", True), ("mx_gemmini", "projection", False), ("mx_gemmini", "matmul_fp8_unscaled", False),
     ("mx_gemmini", "matmul_fp4", False), ("mx_gemmini", "matmul_fp6_lut", False),
 ])
 def test_verified_tile_host_body_matches_independent_words(tmp_path, target, mapping, seeded):
@@ -92,7 +93,7 @@ def test_verified_tile_host_body_matches_independent_words(tmp_path, target, map
             if signature.packed_format == "fp6_lut":
                 metadata = extent // 2 * k + extent * (k // (2 * len(signature.lane_precision)))
                 zero_lhs.flat[metadata:] = 0
-        elif signature.lane_precision:
+        elif signature.block_scaled:
             zero_lhs[:, :-1] = 0
         else:
             zero_lhs.fill(0)

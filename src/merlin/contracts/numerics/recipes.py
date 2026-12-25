@@ -149,6 +149,7 @@ def floating_recipe(design, mapping):
 
     signature = virtual_tile_signatures(design).get(mapping)
     if (signature is None or signature.seeded or signature.element != "f8E4M3FN" or signature.result != "bf16"
+            or signature.lane_precision     # the mesh of MX-Gemmini rounds in its own way
             or design.software["mappings"][mapping]["operation"] != "matmul"
             or not design.tile_storage(mapping)["fits"]):
         return None

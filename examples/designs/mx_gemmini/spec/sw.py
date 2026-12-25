@@ -275,6 +275,8 @@ class MxGemminiTarget:
             "mappings": {
                 "projection": _matmul([dim, dim, dim], "mx_fp8", ["rhs"], NATIVE_STAGES),
                 "matmul_fp8": _matmul(block, "mx_fp8", [], NATIVE_STAGES),
+                # FP8 numbers without scales. The loop still reads some, so the lowering binds a buffer of ones (127).
+                "matmul_fp8_unscaled": _matmul(block, "mx_fp8_unscaled", [], NATIVE_STAGES),
                 "matmul_fp4": _matmul(block, "mx_fp4", [], NATIVE_STAGES),
                 "matmul_fp6_lut": _matmul(block, "mx_fp6_lut", [],
                                           NATIVE_STAGES[:1] + CODEBOOK_STAGES + NATIVE_STAGES[1:]),

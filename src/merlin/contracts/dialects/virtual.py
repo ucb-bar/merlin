@@ -88,6 +88,12 @@ class VirtualTileSignature:
     packed_format: str = ""
     seeded: bool = False
     operand_exponents: tuple[int, int] = ()  # admitted biased E4M3 exponents besides signed zero
+    unit_scales: bool = False   # block-scaled arithmetic whose scales are all 1, so the operands hold none
+
+    @property
+    def block_scaled(self):
+        """Do the operand buffers carry scales?"""
+        return bool(self.lane_precision) and not self.unit_scales
 
     @property
     def shapes(self):
@@ -97,24 +103,30 @@ class VirtualTileSignature:
             if self.packed_format == "fp6_lut":
                 metadata += 12
             return (1, m // 2 * (k + metadata)), (1, n // 2 * (k + metadata)), (m, n)
-        if self.lane_precision:
+        if self.block_scaled:
             return (m, k + 1), (k + 1, n), (m, n)
         return (m, k), (n, k) if self.transposed else (k, n), (m, n)
 
 
+_MX_FP8 = {
+    "model": {"engine": "mx_fp8_block_reference", "version": 1},
+    "activation": "e4m3_codes_with_final_e8m0_column",
+    "weight": "e4m3_codes_with_final_e8m0_row",
+    "result": "bf16",
+    "product": "truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
+    "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
+    "scale_domain": "paired_exponent_in_normal_range",
+    "output_domain": "normal_or_zero_bf16",
+}
+_MX_FP8_UNSCALED = {**_MX_FP8, "activation": "e4m3_codes", "weight": "e4m3_codes",
+                    "input_domain": "finite_e4m3_codes", "scale_domain": "every_scale_is_one"}
+
+
 def mx_fp8_tile_signature(design, mapping):
-    """Admit the selected finite MXFP8 ABI with explicit code and scale bytes."""
+    """Admit the selected finite MXFP8 ABI: code bytes with explicit scale bytes, or FP8 numbers whose scales are all 1."""
     row = design.software["mappings"].get(mapping)
-    if row is None or design.reduction_policy(mapping) != {
-        "model": {"engine": "mx_fp8_block_reference", "version": 1},
-        "activation": "e4m3_codes_with_final_e8m0_column",
-        "weight": "e4m3_codes_with_final_e8m0_row",
-        "result": "bf16",
-        "product": "truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
-        "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
-        "scale_domain": "paired_exponent_in_normal_range",
-        "output_domain": "normal_or_zero_bf16",
-    }:
+    policy = None if row is None else design.reduction_policy(mapping)
+    if policy not in (_MX_FP8, _MX_FP8_UNSCALED):
         return None
     reduction = design.numerics["reductions"][row["reduction"]]
     operand, accumulator, result = (design.numerics["formats"][reduction[role]]
@@ -140,7 +152,11 @@ def mx_fp8_tile_signature(design, mapping):
         "E8M0", 127, 2 * window, 255,
     ):
         return None
-    return VirtualTileSignature((m, n, 2 * window), False, "i8", "bf16", tuple(tuple(lane) for lane in lanes))
+    unscaled = policy == _MX_FP8_UNSCALED
+    if unscaled and k != 2 * window:
+        return None
+    return VirtualTileSignature((m, n, 2 * window), False, "f8E4M3FN" if unscaled else "i8", "bf16",
+                                tuple(tuple(lane) for lane in lanes), unit_scales=unscaled)
 
 
 def virtual_tile_signatures(design):
@@ -296,7 +312,8 @@ def _implementation(signature):
     if signature.packed_format:
         return mx_block.mx_packed_block_product, (m, n, signature.lane_precision, signature.packed_format, k)
     if signature.lane_precision:
-        return mx_block.mx_fp8_block_product, (m, n, signature.lane_precision)
+        return (mx_block.mx_fp8_unscaled_product if signature.unit_scales else mx_block.mx_fp8_block_product,
+                (m, n, signature.lane_precision))
     if signature.element == "i8":
         return integer_tile_product, (m, n, k, signature.transposed)
     return tile_product, (m, n, k, signature.transposed, signature.operand_exponents)
@@ -321,7 +338,7 @@ def sample_virtual_tile(design, mapping, rng):
 
     The block-scaled references (:mod:`merlin.contracts.numerics.mx_block`) are defined on a bounded domain and
     raise outside it, so their tiles cannot be exercised with uniform bytes. ``rng`` is a
-    ``numpy.random.Generator``; the arrays have the tile's operand shapes and its ``i8`` element type.
+    ``numpy.random.Generator``; the arrays have the tile's operand shapes and its element type.
     """
     signature = virtual_tile_signatures(design).get(mapping)
     if signature is None or signature.seeded or not signature.lane_precision:
@@ -333,7 +350,14 @@ def sample_virtual_tile(design, mapping, rng):
                                                      k, bias)
     else:
         operands = mx_block.mx_fp8_block_operands(rng, m, n, signature.lane_precision, bias)
-    return [operand.reshape(shape).view("int8") for operand, shape in zip(operands, signature.shapes[:2], strict=True)]
+        if signature.unit_scales:
+            operands = [operands[0][:, :k].copy(), operands[1][:k].copy()]
+    element = "int8"
+    if signature.unit_scales:
+        import ml_dtypes
+
+        element = ml_dtypes.float8_e4m3fn
+    return [operand.reshape(shape).view(element) for operand, shape in zip(operands, signature.shapes[:2], strict=True)]
 
 
 def virtual_files(design):
@@ -356,7 +380,7 @@ def virtual_files(design):
         'from xdsl.interpreter import InterpreterFunctions, impl, register_impls',
         *(inspect.getsource(f) for f in helpers),
     ]
-    if {mx_block.mx_fp8_block_product, mx_block.mx_packed_block_product} & implementations:
+    if any(implementation.__module__ == mx_block.__name__ for implementation in implementations):
         module.append(inspect.getsource(mx_block))
     if any(signature.seeded for signature in signatures.values()):
         module.append(inspect.getsource(anchored))
@@ -434,7 +458,7 @@ def _witness(name, signature):
             payloads.append(f"activation[{lane}], weight[{lane * n // 2}] = 2, 12  # E2M1 +1 and -2")
         return _witness_source(name, "\n    ".join(payloads),
                                f"out.read_bytes() == bytes.fromhex('80c0') + bytes({2 * (m * n - 1)})")
-    if signature.lane_precision:
+    if signature.block_scaled:
         # Non-identity scale for the active row makes this exercise both E8M0 buffers.
         scales = f"\n    activation[{k}::{a_cols}] = bytes([127]) * {m}\n"
         scales += f"    weight[{k * n}:] = bytes([127]) * {n}\n    activation[-1] = 128"

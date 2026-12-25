@@ -55,7 +55,8 @@ def _types(design, mapping, seeded):
         if seeded:
             raise InterfaceError(f"{mapping} does not support a seeded packed block tile")
         lhs, rhs, result = signature.shapes
-        return [builtin.TensorType(builtin.i8, shape) for shape in (lhs, rhs)], builtin.TensorType(builtin.bf16, result)
+        element = builtin.i8 if signature.block_scaled else builtin.Float8E4M3FNType()
+        return [builtin.TensorType(element, shape) for shape in (lhs, rhs)], builtin.TensorType(builtin.bf16, result)
     row = design.software["mappings"][mapping]
     reduction = design.numerics["reductions"][row["reduction"]]
     roles = {s["role"] for s in row["stages"]}

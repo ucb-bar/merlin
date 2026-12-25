@@ -140,13 +140,13 @@ class TiledProduct(torch.nn.Module):
         self.signature = virtual_tile_signatures(design)[mapping]
         self.recipe = reference_recipe(design, mapping)
         self.identity = (design.name, mapping, design.sha256, self.recipe["contract_sha256"])
-        self.operands = (BlockScaledOperands if self.signature.lane_precision else ScaledOperands)(design, mapping, **options)
+        self.operands = (BlockScaledOperands if self.signature.block_scaled else ScaledOperands)(design, mapping, **options)
 
     def forward(self, lhs, rhs):
         (m, k), n, (tm, tn, tk) = lhs.shape, rhs.shape[1], self.signature.mnk
         pad = torch.nn.functional.pad
         lhs, rhs = lhs.float(), rhs.float()
-        if self.signature.lane_precision:
+        if self.signature.block_scaled:
             lhs, rhs = pad(lhs, (0, -k % tk, 0, -m % tm)), pad(rhs, (0, -n % tn, 0, -k % tk))
             first = [[self.operands.first(part) for part in row.split(tk, 1)] for row in lhs.split(tm, 0)]
             second = [[self.operands.second(part) for part in column.split(tk, 0)] for column in rhs.split(tn, 1)]

@@ -193,19 +193,22 @@ def packed_block(name, projection, product):
     }
 
 
+MX_FP8 = {
+    "operand": "mxfp8", "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
+    "mac": None, "add": None, "readout": None,
+    "unsupported": "MX block-scaled arithmetic uses the selected packed block contract. "
+                   "The scalar integer reference does not evaluate it.",
+    "policy": {"model": {"engine": "mx_fp8_block_reference", "version": 1},
+               "activation": "e4m3_codes_with_final_e8m0_column",
+               "weight": "e4m3_codes_with_final_e8m0_row", "result": "bf16",
+               "product": "truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
+               "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
+               "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"},
+}
 REDUCTIONS = {
-    "mx_fp8": {
-        "operand": "mxfp8", "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
-        "mac": None, "add": None, "readout": None,
-        "unsupported": "MX block-scaled arithmetic uses the selected packed block contract. "
-                       "The scalar integer reference does not evaluate it.",
-        "policy": {"model": {"engine": "mx_fp8_block_reference", "version": 1},
-                   "activation": "e4m3_codes_with_final_e8m0_column",
-                   "weight": "e4m3_codes_with_final_e8m0_row", "result": "bf16",
-                   "product": "truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
-                   "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
-                   "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"},
-    },
+    "mx_fp8": MX_FP8,
+    "mx_fp8_unscaled": {**MX_FP8, "policy": {**MX_FP8["policy"], "activation": "e4m3_codes", "weight": "e4m3_codes",
+                                             "input_domain": "finite_e4m3_codes", "scale_domain": "every_scale_is_one"}},
     "mx_fp4": packed_block("fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
     "mx_fp6_lut": packed_block("fp6_lut", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
 }

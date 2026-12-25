@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[3]
     ("atlas", "mxu1_matmul", True),
     ("mx_gemmini", "projection", False),
     ("mx_gemmini", "matmul_fp8", False),
+    ("mx_gemmini", "matmul_fp8_unscaled", False),
     ("mx_gemmini", "matmul_fp4", False),
     ("mx_gemmini", "matmul_fp6_lut", False),
 ])
@@ -53,7 +54,7 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
     else:
         codes = np.array([0, *range(16, 60), *range(144, 188)], dtype=np.uint8)
         data = [rng.choice(codes, size=shape) for shape in signature.shapes[:2]]
-        if signature.lane_precision:
+        if signature.block_scaled:
             data[0][:, -1] = rng.integers(125, 130, m, dtype=np.uint8)
             data[1][-1, :] = rng.integers(125, 130, n, dtype=np.uint8)
     if seeded:

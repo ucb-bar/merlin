@@ -59,7 +59,7 @@ class FloatingTileQuantization(torch.nn.Module):
         self.profile = floating_recipe(design, mapping)
         self.scale = design.numerics["policy"].get("operand_scale")
         self.encoding = None
-        if self.signature.lane_precision:
+        if self.signature.block_scaled:
             if self.scale is None or self.scale["exponent_shift"] != 0:
                 raise ValueError("the selected MX operand encoder requires unshifted E8M0 scales")
             if self.signature.packed_format and self.signature.packed_format != "fp4":
@@ -74,7 +74,7 @@ class FloatingTileQuantization(torch.nn.Module):
 
     def encode(self, lhs, rhs):
         """Pack both live operands to their physical tile types."""
-        if self.signature.lane_precision:
+        if self.signature.block_scaled:
             return (mx_operands(lhs, rhs, self.encoding) if self.encoding is not None
                     else self.direct_operands(lhs, rhs))
         torch._assert_async(torch.isfinite(lhs).all() & torch.isfinite(rhs).all(),

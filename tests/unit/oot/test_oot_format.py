@@ -109,7 +109,7 @@ def test_automatic_levels_follow_the_selected_design(tmp_path, target, mapping):
     assert report.manifest.chain == ["input", "tile", "isa", "llvm"]
     expected = {mapping}
     if target == "mx_gemmini":
-        expected.update(("matmul_fp8", "matmul_fp4", "matmul_fp6_lut"))
+        expected.update(("matmul_fp8", "matmul_fp8_unscaled", "matmul_fp4", "matmul_fp6_lut"))
     if target == "atlas":
         expected.add("mxu1_matmul")
     assert set(report.manifest.tile_mappings) == expected

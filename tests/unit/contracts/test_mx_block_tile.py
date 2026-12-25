@@ -151,7 +151,7 @@ def test_multiblock_packed_tile_uses_separate_row_and_column_scales(selected, ma
         with_tile_reduction(design, [mapping], 8192)
 
 
-@pytest.mark.parametrize("mapping", ["projection", "matmul_fp8", "matmul_fp4", "matmul_fp6_lut"])
+@pytest.mark.parametrize("mapping", ["projection", "matmul_fp8", "matmul_fp8_unscaled", "matmul_fp4", "matmul_fp6_lut"])
 def test_sampled_tile_operands_are_inside_the_reference_domain(mapping):
     design = load_design(DESIGN)
     shapes = virtual_tile_signatures(design)[mapping].shapes

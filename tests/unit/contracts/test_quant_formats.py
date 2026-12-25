@@ -73,8 +73,8 @@ def test_float_encodings_and_block_scaled_storage():
         mx["operand_scale"]["codec"] == "E8M0" and mx["operand_scale"]["elements"] == 32
     )
     selected = {name: [p["name"] for p in row["projections"] if p["selected"]] for name, row in mappings.items()}
-    assert selected == {"projection": ["mxfp8"], "matmul_fp8": ["mxfp8"], "matmul_fp4": ["mxfp4"],
-                        "matmul_fp6_lut": ["mxfp6_lut"]}
+    assert selected == {"projection": ["mxfp8"], "matmul_fp8": ["mxfp8"], "matmul_fp8_unscaled": ["mxfp8"],
+                        "matmul_fp4": ["mxfp4"], "matmul_fp6_lut": ["mxfp6_lut"]}
     fp6 = next(p for p in mx["projections"] if p["name"] == "mxfp6_lut")
     assert fp6["operand"]["bits"] == 6 and fp6["stored_bits_per_element"] == 4
     assert not mx["integer_grids"] and atlas["static_int8_adapter"]["limitation"]
