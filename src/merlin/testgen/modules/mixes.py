@@ -11,7 +11,7 @@ A mix is written as a recipe. Each line is one value: an input, or an operator a
 The operators and their names are in :mod:`.pool`. A value that no line reads is a result. The weights and inputs follow from
 the recipe, so a line can be removed or changed to find an error. ``deal`` makes the recipes. It shuffles the operators and
 uses each one once, so the mixes repeat little. It runs every line, and only puts an operator where its result is finite, not
-too large, and different from its operands.
+too large, and different from its operands, and where the call has no known bug (:mod:`.known`).
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import zlib
 import torch
 from torch import nn
 
+from . import known
 from .pool import OPERATORS
 
 LENGTH = 6              # operators in a mix, about
@@ -102,9 +103,9 @@ class _Draft:
         return [new[0], *old, new[1]] if self.rng.random() < 0.25 else [*old, *new]
 
     def add(self, name):
-        """Put an operator at the first place where it is useful."""
+        """Put an operator at the first place where it is useful and no known bug is in the way."""
         run, whole = _operator(name, self.sizes["width"]), (self.sizes["tokens"], self.sizes["width"])
-        choices = self._choices()
+        choices, bug = self._choices(), None
         for chosen in product(choices, repeat=OPERATORS[name].operands):
             if len({one for one in chosen if isinstance(one, int)}) < sum(isinstance(one, int) for one in chosen):
                 continue        # x - x tests nothing
@@ -114,11 +115,15 @@ class _Draft:
                 fresh += [] if isinstance(one, int) else [(one, _input(one, places[-1], self.sizes))]
             values = [*self.values, *(value for _, value in fresh)]
             operands = [values[place] for place in places]
-            if _fits(name, operands, whole) and _useful(result := run(*operands), operands):
+            if not _fits(name, operands, whole):
+                continue
+            result, why = known.run(run, *operands)
+            bug = bug or why
+            if not why and _useful(result, operands):
                 for kind, value in fresh:
                     self._line(kind, value)
                 return self._line(" ".join([name, *map(str, places)]), result, places)
-        raise ValueError(f"the operator {name} fits no input")
+        raise known.KnownBug(bug) if bug else ValueError(f"the operator {name} fits no input")
 
 
 def alone(name, sizes):

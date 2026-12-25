@@ -1,6 +1,7 @@
 """Choose modules that test what a design can compute with as little overlap as possible, and capture them.
 
-1. Capture every module of the library with model2MLIR, and read what it emits (:mod:`.scope`).
+1. Capture every module of the library with model2MLIR, and read what it emits (:mod:`.scope`). Those that run into a known bug
+   are left out (:mod:`.known`).
 2. Choose the modules that test each step at least once and repeat as few steps as possible. The one that is tested in many
    shapes around a tile is always among them, if the device can run it.
 3. Mix the operators at random (:mod:`.mixes`): each one in scope once, and between them some for the host.
@@ -26,6 +27,7 @@ import tempfile
 from merlin.common.digest import write_pretty_json
 from merlin.contracts.isa.computations import COMPUTATIONS, CONVOLUTION
 
+from . import known
 from .scope import MOVING, Emitted, emitted, hand_offs, outside, scope, untested
 from .sizes import tile_of, usual
 
@@ -79,20 +81,38 @@ def measure(out, names, files, table, *, tile, whole, sweep, mixes=None):
             for name, each in found.items()}
 
 
-def measure_each(files, table, *, tile, whole, processes):
-    """What each module of the library emits, and what each operator of the pool emits in a program of its own."""
+def with_known_bugs(tile):
+    """{name: what goes wrong} for the modules of the library and the operators of the pool that a batch cannot have."""
+    from .library import EXAMPLES, build
+    from .mixes import alone
+    from .pool import OPERATORS
+
+    programs = build({"names": list(EXAMPLES), "tile": tile, "sweep": False}, seed=0)
+    found = {program.name: why for program in programs if (why := known.run(program.module, *program.inputs)[1])}
+    for name in OPERATORS:
+        try:
+            alone(name, usual(tile))
+        except known.KnownBug as bug:
+            found[name] = str(bug)
+    return found
+
+
+def measure_each(files, table, *, tile, whole, processes, leave_out=()):
+    """What each module of the library emits, and what each operator of the pool emits in a program of its own. Those in
+    ``leave_out`` are not captured."""
     from .library import EXAMPLES
     from .mixes import alone
     from .pool import OPERATORS
 
-    pool = {"only_" + re.sub(r"\W", "_", name): name for name in OPERATORS}
-    jobs = [(list(EXAMPLES), {})] + [([], {program: alone(pool[program], usual(tile)) for program in list(pool)[i::processes]})
+    modules = [name for name in EXAMPLES if name not in leave_out]
+    pool = {"only_" + re.sub(r"\W", "_", name): name for name in OPERATORS if name not in leave_out}
+    jobs = [(modules, {})] + [([], {program: alone(pool[program], usual(tile)) for program in list(pool)[i::processes]})
                                      for i in range(processes)]
     with tempfile.TemporaryDirectory() as every, ThreadPoolExecutor(processes) as workers:
         parts = workers.map(lambda i: measure(Path(every, str(i)), jobs[i][0], files, table, tile=tile, whole=whole, sweep=False,
                                               mixes=jobs[i][1]), range(len(jobs)))
         found = {name: one for part in parts for name, one in part.items()}
-    return {name: found[name] for name in EXAMPLES}, {name: found[program] for program, name in pool.items()}
+    return {name: found[name] for name in modules}, {name: found[program] for program, name in pool.items()}
 
 
 def _cheapest(has, cost):
@@ -183,8 +203,8 @@ def report(design, limits, found, chosen, mixes=(), reasons=None):
 def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4):
     """Write the module tests of a design to ``out`` and return the report. ``table`` is that of ``merlin design aten``.
 
-    ``files`` register more modules. ``names`` takes these modules instead of choosing, and no mixes. Another ``seed`` mixes the
-    operators in another way. ``processes`` captures run at the same time."""
+    ``files`` register more modules. ``names`` takes these modules instead of choosing, also those with a known bug, and no
+    mixes. Another ``seed`` mixes the operators in another way. ``processes`` captures run at the same time."""
     from .library import EXAMPLES, add_files, cases
     from .mixes import deal
     from .pool import LEFT_OUT, full_name
@@ -195,18 +215,20 @@ def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4
     add_files(files)
     if unknown := set(names or ()) - EXAMPLES.keys():
         raise ValueError(f"there is no module {', '.join(sorted(unknown))}")
-    limits, tile, found, recipes = scope(design, table), tile_of(design), {}, {}
+    limits, tile, found, recipes, bugs = scope(design, table), tile_of(design), {}, {}, {}
     whole = any(COMPUTATIONS[name].group == CONVOLUTION for name in limits.computations)
     if not names:
-        found, pool = measure_each(files, table, tile=tile, whole=whole, processes=processes)
+        bugs = with_known_bugs(tile)
+        found, pool = measure_each(files, table, tile=tile, whole=whole, processes=processes, leave_out=bugs)
         recipes = deal(*split(pool, limits), usual(tile), seed)
         swept = [name for name, one in found.items() if EXAMPLES[name].sweep and one.small <= limits.small
                  and not outside(one.steps, limits.done)]
         names = choose(found, limits, swept)
     chosen = measure(out, list(names), files, table, tile=tile, whole=whole, sweep=True, mixes=recipes)
     checks = verify(out / "bundle")
-    result = {"tile": tile, "seed": seed, **report(
-        design, limits, found | chosen, list(names), recipes, {full_name(name): why for name, why in LEFT_OUT.items()})}
+    reasons = {full_name(name): why for name, why in (LEFT_OUT | bugs).items()}
+    result = {"tile": tile, "seed": seed, **report(design, limits, found | chosen, list(names), recipes, reasons),
+              "left out for a known bug": bugs}
     result["mixes"] = {name: {
         "recipe": recipe,
         "operators": sorted(chosen[name].operators),

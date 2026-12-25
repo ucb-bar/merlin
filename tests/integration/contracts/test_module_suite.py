@@ -10,6 +10,7 @@ pytest.importorskip("m2m")
 from merlin.contracts import load_design  # noqa: E402
 from merlin.contracts.isa.computations import COMPUTATIONS  # noqa: E402
 from merlin.testgen.modules import run_modules  # noqa: E402
+from merlin.testgen.modules import known  # noqa: E402
 from merlin.testgen.modules.library import EXAMPLES  # noqa: E402
 from merlin.testgen.modules.mixes import INPUTS, deal, program  # noqa: E402
 from merlin.testgen.modules.pool import full_name  # noqa: E402
@@ -22,7 +23,8 @@ TABLE = {"computations": {name: {"whole": []} for name in COMPUTATIONS} | {
          "operators": {"aten.full.default": {"whole": ["fill"], "lowerings": []}}}
 
 
-@pytest.mark.parametrize("name, missing", [("gemmini", set()), ("mx_gemmini", {"quantize"}), ("atlas", set())])
+@pytest.mark.parametrize("name, missing", [("gemmini", set()), ("mx_gemmini", {"quantize"}),
+                                           ("atlas", {"quantize", "dequantize"})])      # the host cannot cast to FP8 yet
 def test_the_library_tests_every_computation_that_pytorch_can_express(name, missing, tmp_path):
     result = run_modules(load_design(DESIGNS / name / "spec"), tmp_path / "out", TABLE)
     assert result["missing"]["computations"].keys() == missing
@@ -52,6 +54,14 @@ def test_a_batch_uses_every_operator_of_the_device_once_and_follows_from_its_see
     for recipe in recipes.values():
         module, inputs = program(recipe, usual(16))
         assert all(value.isfinite().all() for value in module(*inputs))
+
+
+def test_no_mix_makes_a_call_with_a_known_bug():
+    """The result of conv1d is a transposed matrix, which lerp cannot read."""
+    for seed in range(8):
+        for recipe in deal({"conv1d", "lerp.Tensor"}, (), usual(16), seed).values():
+            module, inputs = program(recipe, usual(16))
+            assert known.run(module, *inputs)[1] is None
 
 
 def test_a_file_adds_a_module(tmp_path):

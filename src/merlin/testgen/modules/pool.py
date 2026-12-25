@@ -207,7 +207,8 @@ LAYERS = {
 # endregion
 
 
-# Operators that a program for a device cannot have yet, so they have no entry above.
+# Operators that a program for a device cannot have yet, so they have no entry above. A call that only fails for some operands
+# is in known.py.
 LEFT_OUT = {
     **dict.fromkeys(("_fft_r2c", "clamp.Tensor", "clamp_max.Tensor", "clamp_min.Tensor", "clip.Tensor", "index_add", "kthvalue",
                      "max", "max_pool1d", "min", "nansum", "trace"), "model2MLIR does not lower it"),
