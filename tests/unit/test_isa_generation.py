@@ -149,7 +149,7 @@ def test_sizes_come_from_what_can_be_lowered():
 
     assert found("gemmini", "move_in") == {"row": (1, 16, 16), "column": (1, 16, 64)}
     assert found("atlas", "mxu0_matmul") == dict.fromkeys("mkn", (32, 32, 32))
-    assert found("mx_gemmini", "loop_matmul", "mxfp8") == {"m": (1, 32, 256), "k": (32, 32, 2048), "n": (32, 32, 512)}
+    assert found("mx_gemmini", "loop_matmul", "mxfp8") == {"m": (1, 32, 512), "k": (32, 32, 2048), "n": (32, 32, 512)}
     assert found("mx_gemmini", "loop_matmul", "mxfp4") == {"m": (32, 32, 512), "k": (32, 32, 4096), "n": (32, 32, 512)}
 
 
