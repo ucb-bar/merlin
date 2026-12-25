@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from collections import Counter
-from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -101,9 +100,6 @@ def check_chains(module, design, events):
         depths[op.results[0]] = depths.pop(source)
     vectors = bf16_vector_recipes(design, SEEDED)
     instructions = {lane["instruction"] for lane in vectors.values()}
-    issued = [event["name"] for event in events if event["name"] in instructions]
-    if issued != [vectors["scale"]["instruction"] for _ in scales]:
-        raise ValueError("vector operations differ from the selected tile exits")
     edges = module.attributes.get(REUSE, ())
     # The two-tile control has exactly one unselected handoff. It has to
     # traverse the BF16 register pair before the accumulating instruction.
@@ -114,9 +110,15 @@ def check_chains(module, design, events):
         raise ValueError("unexpected rounded partial selection")
     roles = {stage["instruction"]: stage["role"] for stage in design.software["mappings"][SEEDED]["stages"]}
     slots, live, completed = set(), {}, []
+    scaled = 0
     pair = None
     for event in events:
         name = event["name"]
+        if name in instructions:
+            if scaled >= len(scales) or name != vectors["scale"]["instruction"] or scaled >= len(completed):
+                raise ValueError("expected a selected scale after a completed readout")
+            scaled += 1
+            continue
         if not name.startswith("VMAT"):
             continue
         fields = event["fields"]
@@ -141,8 +143,10 @@ def check_chains(module, design, events):
             raise ValueError(f"unexpected {name} or missing weight/accumulator")
     if reload or live or sorted(completed) != sorted(depths.values()):
         raise ValueError("issued K chains differ from selected rounded continuations")
+    if scaled != len(scales):
+        raise ValueError("missing a selected scale after the final K panel")
     return {"logical_tiles": len(tiles), "chains": completed, "retained_partials": len(edges),
-            "scaled_readouts": len(scales)}
+            "scaled_readouts": scaled}
 
 
 def dma_wait_cycles(trace):
@@ -245,10 +249,7 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
     option = declarations.option(ROOT / "sims", "penguin-functional")
     if option.locate("simulator").resolve() != runner or declarations.sha256(runner) != runner_sha256:
         raise ValueError("image panel requires its pinned Penguin runner")
-    args = [*option.run["args"], "--output", "trace.log", "--dram", f"initial.bin@{start:#x}",
-            "--dump-dram", f"final.bin@{start:#x}:{len(memory)}"]
-    outputs = [{"actual": "final.bin", "expected": "expected.bin"}]
-    engine = engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
+    engine = grade.penguin_frame(option, start, len(memory), trace=True)
     declarations.check(engine, None)
     outcome = engines.Outcome(mapping, "matmul", {}, False)
     with engine.hold():
@@ -269,7 +270,8 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
         if dma and all(sum(d["bytes"] for d in dma if d["op"] == op and d["mem"] == "dram") == profile[key]
                        for op, key in (("load", "dma_read_bytes"), ("store", "dma_write_bytes"))):
             evidence["context_sha256"] = canonical_sha256([runner_sha256, option.run, "fresh-process"])
-            evidence["trial_sha256"] = canonical_sha256([args, image.compile_sha256, sha256_bytes(memory), dma])
+            evidence["trial_sha256"] = canonical_sha256([engine.option.run["args"], image.compile_sha256,
+                                                         sha256_bytes(memory), dma])
     # Replay the same guarded frame. Keep this correctness gate separate from the Penguin score.
     for option in declarations.level(ROOT / "sims", "cycle-accurate").options:
         if option.name != "atlas-core":
@@ -568,14 +570,23 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
            if "rtl_cycles" in row.get("profile", {})}
     if rtl:
         metrics["rtl_cycles_by_case"] = rtl
-    if result["passed"] and soc:
+    if soc:
         if __package__:
             from .speed import placed_panel
         else:
             from speed import placed_panel
 
-        placed_panel(design, cases, output, result, seed=record["seed"], baseline=(base, qualified) if baseline else None,
-                     workload=panel.parent.name == "workload", unpinned=unpinned)
+        # A failed SoC tier must never report the functional simulator's score.
+        result["metrics"] = {"panel_sha256": result["panel_sha256"], "speedup": None}
+        if result["passed"]:
+            try:
+                placed_panel(design, cases, output, result, seed=record["seed"],
+                             baseline=(base, qualified) if baseline else None,
+                             workload=panel.parent.name == "workload", unpinned=unpinned)
+            except ValueError as exc:
+                result["passed"] = False
+                result["checks"].append({"name": "soc", "passed": False, "detail": str(exc)})
+                result["summary"] += f". SoC replay failed: {exc}"
     if result["passed"] and compare:
         metrics["single_image"] = single_image
         for program in sorted({cases[name]["program"] for name in runs}):

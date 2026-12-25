@@ -66,10 +66,11 @@ def test_functional_and_unpaired_results_cannot_supply_an_objective():
     unpinned.engine_build = {"pinned": False}
     with pytest.raises(ValueError, match="same inputs and pinned RTL"):
         speed.comparison(unpinned, unpinned, confirm=True)
-    other = report(100)
-    other.results[0].profile["operands_sha256"] = "different"
-    with pytest.raises(ValueError, match="same inputs and pinned RTL"):
-        speed.comparison(report(100), other, confirm=False)
+    for key in ("operands_sha256", "guarded_golden_sha256", "live_bytes", "resident_bytes", "readback_bytes"):
+        other = report(100)
+        other.results[0].profile[key] = 4
+        with pytest.raises(ValueError, match="same inputs and pinned RTL"):
+            speed.comparison(report(100), other, confirm=False)
     for cycles in (None, 0):
         with pytest.raises(ValueError, match="positive RTL cycles"):
             speed.comparison(report(cycles), report(100), confirm=True)
@@ -117,7 +118,8 @@ def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(
 
     def checked(a, b):
         return {"panel_sha256": "panel", "passed": True, "checks": [], "summary": "", "metrics": {},
-                "cases": {k: {"cycles": t, "launches": 1} for k, t in zip(cases, (a, b, 1), strict=True)}}
+                "cases": {k: {"cycles": t, "launches": 1, "profile": {"dma_loads": 3, "dma_stores": 2, "dma_waits": 5}}
+                          for k, t in zip(cases, (a, b, 1), strict=True)}}
 
     monkeypatch.setattr(speed, "measure_placed", measure)
     design = SimpleNamespace(name="atlas")
@@ -129,6 +131,7 @@ def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(
     assert metrics["speedup"] == pytest.approx((2 * 100 / 101)**.5)
     assert metrics["cycles_by_program"] == {"fused": 50, "scaled": 101}
     assert metrics["profile_by_program"]["fused"]["bytes"]["resident_bytes"] == 8
+    assert metrics["profile_by_program"]["fused"]["commands"] == {"dma_loads": 3, "dma_stores": 2, "dma_waits": 5}
     confirm_gain(candidate, baseline)
     assert not candidate["passed"]  # One program regressed.
     with pytest.raises(ValueError, match="unpaired"):
@@ -234,6 +237,10 @@ def test_timing_profile_counts_repeated_beats_in_partial_reads():
     profile = grade.transfers(design, events, 0, 4 * beat, track_reads=True)
     assert profile["dma_read_bytes"] == 4 * beat and profile["dma_reread_bytes"] == beat
     assert profile["dma_write_bytes"] == beat
+    assert profile["dma_loads"] == 2 and profile["dma_stores"] == 1
+    split = [transfer("DMA_LOAD_ANY", addr, beat) for addr in (0, beat)]
+    assert grade.transfers(design, split, 0, 2 * beat)["dma_loads"] == 2
+    assert grade.transfers(design, events[:1], 0, 2 * beat)["dma_loads"] == 1
     output = [{"address": 3 * beat, "bytes": beat}]
     assert grade.transfers(design, events, 0, 4 * beat, outputs=output)["dma_write_bytes"] == beat
     for extra in (events[-1], transfer("DMA_LOAD_ANY", 3 * beat, beat), transfer("DMA_STORE_ANY", 0, beat)):
@@ -243,7 +250,8 @@ def test_timing_profile_counts_repeated_beats_in_partial_reads():
         grade.transfers(design, events, 0, 3 * beat, track_reads=True)
 
 
-def test_standalone_grading_protects_the_original_cache(tmp_path, monkeypatch):
+@pytest.fixture
+def standalone_panel(tmp_path, monkeypatch):
     import json
 
     import placed
@@ -253,7 +261,7 @@ def test_standalone_grading_protects_the_original_cache(tmp_path, monkeypatch):
     kit.mkdir()
     (kit / "run.json").write_text(json.dumps({"codex": {"deny_read": ["grader", str(cache)]}}))
     panel = kit / "panel.json"
-    panel.write_text('{"cases": {}}')
+    panel.write_text('{"cases": {}, "seed": 42}')
     monkeypatch.setenv("MERLIN_CACHE", str(tmp_path / "other"))
     monkeypatch.setattr(placed, "ROOT", kit)
     monkeypatch.setattr(placed.declarations, "option", lambda *_: SimpleNamespace(locate=lambda _: panel))
@@ -261,10 +269,29 @@ def test_standalone_grading_protects_the_original_cache(tmp_path, monkeypatch):
 
     def grade_panel(*args, deny, **kwargs):
         assert set(deny) == {kit / "grader", cache}
-        return {"passed": True, "panel_sha256": "", "cases": {}, "metrics": {}}
+        return {"passed": True, "panel_sha256": "inputs", "cases": {}, "metrics": {"speedup": 2.0},
+                "summary": "exact", "checks": []}
 
     monkeypatch.setattr(placed.image_panel, "grade", grade_panel)
-    assert placed.evaluate(None, panel, tmp_path)["passed"]
+    return panel
+
+
+def test_standalone_grading_protects_the_original_cache(tmp_path, standalone_panel):
+    import placed
+
+    assert placed.evaluate(None, standalone_panel, tmp_path)["passed"]
+
+
+def test_failed_soc_replay_cannot_report_a_functional_speedup(tmp_path, standalone_panel, monkeypatch):
+    import placed
+
+    def failed_replay(*args, **kwargs):
+        raise ValueError("bad guard word")
+
+    monkeypatch.setattr(speed, "placed_panel", failed_replay)
+    result = placed.evaluate(None, standalone_panel, tmp_path, soc=True)
+    assert not result["passed"] and result["metrics"]["speedup"] is None
+    assert result["checks"][-1] == {"name": "soc", "passed": False, "detail": "bad guard word"}
 
 
 def test_serial_region_costs_require_the_same_checked_image_at_each_cut():

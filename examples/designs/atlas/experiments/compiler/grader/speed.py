@@ -96,7 +96,7 @@ def execute(directory, choice, tools, outcome, *, repeated, timeout):
     with engine.hold(label=f"Atlas SoC {outcome.program}"):
         engine.execute(tools, [job], timeout_s=timeout)
     if not outcome.passed or not outcome.cycles or outcome.cycles <= 0:
-        raise ValueError(f"RTL did not verify the complete timed product: {outcome.detail}")
+        raise ValueError(f"RTL did not verify {outcome.program}: {outcome.detail}")
     log = (directory / f"{engine.name}.log").read_text()
     outcome.profile.update(host=phases(log, outcome.cycles, repeated=repeated), host_elf_sha256=sha256_file(elf))
     return outcome
@@ -173,11 +173,14 @@ def placed_panel(design, cases, output, result, *, seed, baseline=None, workload
     metrics.update(timing_scope="host+device (packed call)", panel_sha256=result["panel_sha256"],
                    harness_source_sha256=sha256_file(HOST),
                    launches_by_case={name: result["cases"][name]["launches"] for name in names})
-    # Keep hashes in soc.json. Give the agent the four timed phases and their byte counts.
+    # Pair the measured phases with traffic from the same qualified image.
     metrics["profile_by_program"] = {
-        row.program: {"cycles": row.profile["host"], "bytes": {
-            key: row.profile[key] for key in ("live_bytes", "resident_bytes", "readback_bytes", "image_bytes")
-        }} for row in current.results
+        row.program: {
+            "cycles": row.profile["host"],
+            "bytes": {key: row.profile[key] for key in ("live_bytes", "resident_bytes", "readback_bytes", "image_bytes")},
+            "commands": {key: result["cases"][row.program]["profile"][key]
+                         for key in ("dma_loads", "dma_stores", "dma_waits")},
+        } for row in current.results
     }
     if previous and measured["passed"]:
         gains = {row.program: base.cycles / row.cycles
@@ -249,10 +252,12 @@ def comparison(current, baseline, *, confirm):
             or current.engine_build != baseline.engine_build):
         raise ValueError("paired timing requires the same inputs and pinned RTL build")
     pairs = list(zip(current.results, baseline.results, strict=True))
+    hashes = ("operands_sha256", "guarded_golden_sha256")
+    traffic = ("live_bytes", "resident_bytes", "readback_bytes")
     for row, base in pairs:
         if (row.program != base.program or row.shape != base.shape or
-                any(not row.profile.get(k) or row.profile[k] != base.profile.get(k)
-                    for k in ("operands_sha256", "guarded_golden_sha256"))):
+                any(not row.profile.get(k) for k in hashes) or
+                any(row.profile.get(k) != base.profile.get(k) for k in hashes + traffic)):
             raise ValueError("paired timing requires the same inputs and pinned RTL build")
         if any(r.passed and (r.cycles is None or r.cycles <= 0) for r in (row, base)):
             raise ValueError("paired timing requires positive RTL cycles for each passing program")

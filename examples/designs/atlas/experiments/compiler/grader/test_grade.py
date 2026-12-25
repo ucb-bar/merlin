@@ -14,6 +14,8 @@ from merlin.common.digest import sha256_file
 from merlin.contracts import load_design
 from merlin.contracts.io import write_design
 from merlin.contracts.isa import decode, encode
+from merlin.oot import engines
+from merlin.oot.engines import declarations
 from merlin.verification.design_reference import ordered_fp8
 
 
@@ -126,6 +128,78 @@ def test_schedule_feedback(penguin, word):
         with pytest.raises(ValueError) as error:
             grade.grade_image(penguin, seq + word("ECALL"), public_only=True)
         assert reason in str(error.value)
+
+
+def run_vector(design, directory, code, start, initial, expected):
+    image = directory / "program.bin"
+    image.write_bytes(code)
+    (directory / "initial.bin").write_bytes(initial)
+    (directory / "expected.bin").write_bytes(expected)
+    option = declarations.option(grade.ROOT / "sims", "penguin-functional")
+    engine = grade.penguin_frame(option, start, len(initial))
+    declarations.check(engine, None)
+    result = engines.Outcome("vector", "vector", {}, False)
+    with engine.hold():
+        engine.execute(None, [engines.Job(image, directory, design.name, result)], timeout_s=30)
+    return result
+
+
+@pytest.mark.parametrize("issue", [32, 33])
+def test_vload_and_scale_share_a_physical_write_port(penguin, word, tmp_path, issue):
+    load = word("VLOAD", destination=0, rs1=0, immediate=0)
+    scale = word("VMUL_BF16", destination=32, lhs=8, rhs=10)
+    drain = word("DELAY", cycles=127) + word("ECALL")
+    # m0 writes bank 0 through cycle 34. m32 starts writing two cycles after issue.
+    code = load + word("DELAY", cycles=issue - 2) + scale + drain
+    result = run_vector(penguin, tmp_path, code, grade.A_BASE, bytes(32), bytes(32))
+    if issue == 32:
+        assert not result.passed and "MrfBankWrite(0) taken" in result.detail
+    else:
+        assert result.passed, result.detail
+
+
+def test_attention_pack_preserves_the_difference_between_bf16_and_fp32_softmax(penguin, word, tmp_path):
+    """Thirty equal keys suffice to disprove an exact VPU replacement for host softmax."""
+    import numpy as np
+
+    from merlin.contracts.numerics.recipes import scaled_recipe
+    from merlin.verification.design_reference import scaled_fp8
+
+    shift = scaled_recipe(penguin, "mxu1_matmul", recipe="tile_static")["probability"]
+    limit = penguin.reduction_policy("mxu1_matmul")["encoding"]["finite_max"]
+    valid = np.arange(32) < 30
+
+    # The reciprocal table at 30 yields 17/512. FP32 keeps 1/30 through normalization.
+    def packed(p):
+        return scaled_fp8(np.where(valid, p, 0.)[None, :], limit, rule=shift)[0]
+
+    expected = packed(17 / 512)
+    assert expected[0, 0] == 0x50 and packed(1 / 30)[0, 0] == 0x51
+
+    # Two consecutive 32x16 planes. VFP8PACK preserves their physical order.
+    def planes(row):
+        return np.repeat(row.reshape(2, 1, 16), 32, axis=1).tobytes()
+
+    guard = b"\x5a" * 32
+    start = grade.A_BASE - len(guard)
+    frame = guard + planes(np.where(valid, 0, 0xff80).astype("<u2"))  # max-subtracted scores, masked by -inf
+    initial = frame + b"\xff" * 1024 + guard
+    wait = word("DMA_WAIT_ANY", channel=0)
+    dma = {"channel": 0, "local_address_register": 0, "host_address_register": 1, "size_register": 2}
+    gap = word("DELAY", cycles=127)
+    code = b"".join((
+        word("DMA_CONFIG_ANY", channel=0, host_base_register=0),
+        word("LUI", rd=1, upper_immediate=grade.A_BASE >> 12),
+        word("ADDI", rd=2, rs1=0, immediate=1024), word("ADDI", rd=2, rs1=2, immediate=1024),
+        word("DMA_LOAD_ANY", **dma), wait, word("SELI", scale_register=1, scale_bits=127 + shift),
+        word("VLOAD", destination=0, rs1=0, immediate=0), gap, word("VLOAD", destination=1, rs1=0, immediate=8), gap,
+        word("VEXP", destination=2, source=0), gap, word("VREDSUM_ROW_BF16", destination=4, source=2), gap,
+        word("VRECIP_BF16", destination=6, source=4), gap, word("VMUL_BF16", destination=8, lhs=2, rhs=6), gap,
+        word("VFP8PACK", destination=10, source=8, scale_register=1), gap, word("VSTORE", source=10, rs1=0, immediate=0), gap,
+        word("ADDI", rd=1, rs1=1, immediate=1024), word("ADDI", rd=1, rs1=1, immediate=1024),
+        word("ADDI", rd=2, rs1=0, immediate=1024), word("DMA_STORE_ANY", **dma), wait, word("ECALL")))
+    result = run_vector(penguin, tmp_path, code, start, initial, frame + planes(expected) + guard)
+    assert result.passed, result.detail
 
 
 def test_dma_retirement_past_the_default_trace_limit(prepared_design, tmp_path, word):

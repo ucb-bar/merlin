@@ -119,7 +119,7 @@ Each generated test starts with a PyTorch module. For logical matrix products, p
 
 The shared Merlin cache stores each checked split through the selected `merlin_iface` input. It keys on the design, hardware facts, generator and frontend sources, numerical dependencies, execution settings and the split's seed or capture hashes. Use the same private `MERLIN_EVAL_SEED` and `MERLIN_CACHE` with a fresh `--out` to reuse every split. The development seed is fixed. Check `grader/*-cache.json` for the keys and `grader/held-out.json` for the sealed panels. Keep both and the cache private. Each run binds its own grader and simulator evidence, compiles the selected interface again and reruns the simulations.
 
-Development and qualification require the same 18 cases with different inputs. Each of the five scored Penguin kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
+Development and qualification require the same 19 cases with different inputs. Each of the five scored Penguin kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
 
 | Kernel | Cases | Purpose | Scored choice |
 | --- | ---: | --- | --- |
@@ -130,8 +130,9 @@ Development and qualification require the same 18 cases with different inputs. E
 | MXU1 32×1056×32 | 1 | Carry a rounded partial through 33 steps, one input pair beyond the register file | Yes |
 | MXU1 32×256×64 | 1 | Reuse activations across output columns | Yes |
 | MXU1 63×225×31 | 1 | Reuse weights across rows with tails in all three dimensions | Yes |
-| MXU1 128×64×288 | 1 | Exercise repeated DMA command slot use across independent outputs | No |
-| MXU1 64×64×256 with a column scale | 1 | Check register banks and a shared VPU exit after each rounded reduction | SoC only |
+| MXU1 128×64×288 with a column scale | 1 | Reuse DMA slots and check physical register bank conflicts across 36 VPU exits | No |
+| MXU1 64×64×192 with a column scale | 1 | Check overlapping MXU and VPU writes with one output column group per VMEM bank | SoC only |
+| MXU1 64×64×512 with a column scale | 1 | Fill every physical register bank pair if one row of results is kept live | No |
 | MXU1 32×8224×32 | 1 | Require staging space reuse past one VMEM bank | No |
 
 The [shape rules](performance.py) use the tile, register file, accumulators, weight slots, DMA channels and bank size. The shared planner checks storage and rejects duplicate padded grids. The host pads the tiles. A numerical boundary inside the long products makes a missed BF16 rounding step observable after cancellation. Preparation compares raw BF16 values against independent integer arithmetic and verifies each selected plan reproduces its interface.
@@ -151,9 +152,11 @@ python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$ru
 
 Add `--soc` to `prepare.py --performance` with the pinned EE290 simulator and RISC-V toolchain. This selects paired Shuttle and Atlas RTL speedups for fused bias and ReLU and the scaled MXU1 grid. Both the Penguin and SoC confirmation tiers require at least 1.02× geometric mean speedup with no scored regression.
 
-With `MERLIN_LOOP_WORKSPACE` set to the compiler and `MERLIN_BASELINE` to the frozen reference, run `python "$kit/grader/placed.py" --speed --soc --out "$TMPDIR/atlas-pair"`. The driver initializes one guarded DRAM frame and keeps stored weights there. It checks two calls on the same operands and reports setup and the first call separately. The second call includes refreshing live inputs, uploading instructions, launching and polling, and copying outputs. The poll already covers Atlas DMA and computation.
+With `MERLIN_LOOP_WORKSPACE` set to the compiler and `MERLIN_BASELINE` to the frozen reference, run `python "$kit/grader/placed.py" --speed --soc --out "$TMPDIR/atlas-pair"`. The driver initializes one guarded DRAM frame and keeps stored weights and static calibration factors there. It checks two calls on the same operands and reports setup and the first call separately. The second call includes refreshing live inputs, uploading instructions, launching and polling, and copying outputs. The poll already covers Atlas DMA and computation. The profile reports issued DMA loads, stores and waits separately from bytes transferred.
 
 On a kit with workload captures, `--workload --soc` checks individual packed calls. These measurements exclude host operations between images, including the FP32 attention mask and softmax. Use a linked host driver for end-to-end timing.
+
+Keep the FP32 softmax boundary when checking exact results. With 30 equal valid scores and two masked scores, the [VPU reciprocal check](grader/test_grade.py) gives FP8 byte `0x50` for each valid probability. The FP32 reference gives `0x51` at the same scale.
 
 ## Shape sweep and workload windows
 
@@ -174,6 +177,8 @@ python "$src/prepare.py" --out "$TMPDIR/atlas-transfer" --facts out/tools/circt/
 ```
 
 Set `M2` to the model2MLIR checkout. Selection uses the captured dataflow and tile geometry. Static scales use the full parent operand or output-channel panel. Dynamic scales use complete row groups, whole im2col activations or whole attention heads. Every selected window keeps all K panels. With multiple captures, the studies live under `grader/workload/performance/w0/`, `w1/` and so on in argument order. The sweep and workloads are final checks only.
+
+For each workload window, preparation reads the multiplier from the quantized PyTorch graph and checks it against the independently computed exponents. A normal BF16 scale at most one can run on the VPU after the final MXU readout. Each distinct scale group needs one broadcast tile. If the factors exceed the numerical or storage limits, the image returns raw BF16 and the host restores the scale. See `restored` and `scale_bytes` in `timing.json`. Host operations between images remain outside the packed-call timings.
 
 ## SmolVLA evaluation
 
