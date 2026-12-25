@@ -143,8 +143,7 @@ class TiledProduct(torch.nn.Module):
         self.operands = (BlockScaledOperands if self.signature.lane_precision else ScaledOperands)(design, mapping, **options)
 
     def forward(self, lhs, rhs):
-        (m, n, k), (tm, tn, tk) = (*lhs.shape, rhs.shape[1]), self.signature.mnk
-        m, k, n = lhs.shape[0], lhs.shape[1], rhs.shape[1]
+        (m, k), n, (tm, tn, tk) = lhs.shape, rhs.shape[1], self.signature.mnk
         pad = torch.nn.functional.pad
         lhs, rhs = lhs.float(), rhs.float()
         if self.signature.lane_precision:
@@ -157,7 +156,8 @@ class TiledProduct(torch.nn.Module):
         first = [[self._typed(part) for part in row.split(tk, 1)] for row in a.split(tm, 0)]
         second = [[self._typed(part.T if self.signature.transposed else part) for part in column.split(tk, 0)]
                   for column in b.split(tn, 1)]
-        return self._products(first, second)[:m, :n] * row * column
+        # The factors first: a result times one of them can leave the range of FP32 when the number itself does not.
+        return self._products(first, second)[:m, :n] * (row * column)
 
     @staticmethod
     def _typed(codes):
