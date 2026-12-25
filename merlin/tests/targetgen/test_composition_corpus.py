@@ -294,6 +294,30 @@ def test_movement_pooling_has_fenced_positive_and_refusal_twins(software, facts,
             mq.parse(source).verify()
 
 
+def test_requirements_follow_the_source_and_not_one_tiling(software, facts, binding):
+    seen = set()
+    for entry in prepare_entries(entries(software, facts)):
+        if entry.get("outcome") == "refuse":
+            continue
+        cap, source = CS.build(entry, binding)
+        bind_capsule(cap, source)
+        parameters, attributes = cap["expected"]["mode_parameters"], cap["operation"]["attributes"]
+        seen |= set(parameters)
+        if "column_scale_bits" in parameters.get("readout_multipliers", {}):
+            declared = parameters["readout_multipliers"]
+            assert len(declared["column_scale_bits"]) == declared["shape"][1] == attributes["N"]
+            assert len(set(declared["column_scale_bits"])) <= len(attributes["case"]["multipliers"])
+        for index, operand in enumerate(parameters.get("scaled_accumulate_load", {}).get("operands", [])):
+            leaf = cap["inputs"][operand["input"]["arg_index"]]
+            assert (leaf["name"], leaf["shape"]) == (("Left", "Right")[index], operand["shape"])
+        if "k_extension" in parameters:
+            # Work per output tile: whole digit tiles, whatever the output width.
+            extra = parameters["k_extension"]["extension_k"]
+            assert extra % facts["tile_dim"] == 0
+            seen.add(("k_extension", extra // facts["tile_dim"], attributes["N"] > facts["tile_dim"]))
+    assert {"readout_multipliers", "column_block", "scaled_accumulate_load", ("k_extension", 1, True)} <= seen
+
+
 def test_generated_bias_has_an_explicit_source_operand(software, facts, binding):
     entry = next(
         e for e in prepare_entries(entries(software, facts)) if e["composition_instance"]["shape_class"] == "bias_relu"

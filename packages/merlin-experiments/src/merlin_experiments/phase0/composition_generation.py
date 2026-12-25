@@ -184,8 +184,10 @@ def _bind_stages(cap, stages):
             source_bound=case["source_partial_bound"],
             residual_range=case["residual_range"],
         )
+        # Each residual column meets its own diagonal digits, so one output tile does one tile of
+        # work per digit however wide the output is.
         parameters["k_extension"] = dict(
-            source_k=case["source_k"], extension_k=extension["extended_k"] - case["source_k"]
+            source_k=case["source_k"], extension_k=len(extension["tile_digits"]) * facts["tile_dim"]
         )
     if "shared_input" in modes:
         # Logical name only; the trace checker also needs the execution owner's
