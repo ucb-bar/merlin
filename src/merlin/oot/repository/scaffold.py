@@ -200,10 +200,10 @@ def create(
         if mappings:
             if "dispatch_tile" not in raw["accepts"]:
                 raw["accepts"].append("dispatch_tile")
-            # The plain form is a product of integers. A design whose mappings all take block-scaled or packed
-            # operands cannot be given one, and neither can its probe.
-            if not accepts and base is None and not any(
-                    bounded_signed_dot(spec, name, 1) for name in spec.software["mappings"]):
+            # The plain form is a product of integers of any size. A compiler for named tiles does not need it, and a
+            # design whose mappings all take block-scaled or packed operands cannot be given one.
+            if not accepts and base is None and (tile_mappings is not None or not any(
+                    bounded_signed_dot(spec, name, 1) for name in spec.software["mappings"])):
                 raw["accepts"].remove("dispatch")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
