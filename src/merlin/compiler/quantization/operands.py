@@ -101,8 +101,9 @@ class ScaledOperands(torch.nn.Module):
     """The operands of a tile whose format has no scales, FP8 of E4M3.
 
     The host gives each row of the first operand and each column of the second one a power of two that makes the largest
-    element fit, and multiplies the results by them. The device takes no small numbers without a leading one, so they
-    become zero.
+    element fit, and multiplies the results by them. A device that adds up its products as for a block-scaled format has no
+    room for the largest numbers of FP8, so the power follows the scale rule of that format. A device that admits only some
+    exponents takes no small numbers without a leading one, so they become zero.
     """
 
     def __init__(self, design, mapping):
@@ -110,19 +111,26 @@ class ScaledOperands(torch.nn.Module):
         self.signature = signature = virtual_tile_signatures(design)[mapping]
         if signature.element != "f8E4M3FN" or signature.result != "bf16":
             raise ValueError(f"{design.name}.{mapping} does not multiply FP8 into BF16")
-        low, high = signature.operand_exponents or (1, 15)
-        self.largest = e4m3_operand_bounds(low, high)["max_magnitude"]
-        self.first_normal = low << 3
-        self.zero = 128 if signature.operand_exponents else 0       # the sign bit, if there is a negative zero
+        self.first_normal = self.zero = 0
+        if signature.unit_scales:
+            name = design.numerics["reductions"][design.software["mappings"][mapping]["reduction"]]["operand"]
+            self.rules = [scale_rule(design, name, operand) for operand in OPERANDS]
+        else:
+            low, high = signature.operand_exponents or (1, 15)
+            self.rules = [{"mode": "rceil", "max_pos": e4m3_operand_bounds(low, high)["max_magnitude"]}] * 2
+            self.first_normal = low << 3
+            self.zero = 128 if signature.operand_exponents else 0       # the sign bit, if there is a negative zero
 
     def forward(self, value, axis):
-        """The numbers of the format and the FP32 factor of each row or column. The block is the whole axis."""
+        """The numbers of the format and the FP32 factor of each row (axis 1, the first operand) or column (axis 0, the
+        second). The block is the whole axis."""
         from m2m.ir.block_scaled import SCALE, block_encode
         from m2m.ir.float_storage import decode
 
-        codes, scales = block_encode(value, self.signature.element, axis, value.shape[axis], mode="rceil",
-                                     max_pos=self.largest, smallest_peak=2.0**-60)
-        codes = torch.where((codes.int() & 127) < self.first_normal, codes.int() & self.zero, codes.int()).to(torch.int8)
+        codes, scales = block_encode(value, self.signature.element, axis, value.shape[axis],
+                                     **{**self.rules[1 - axis], "smallest_peak": 2.0**-60})
+        if self.first_normal:
+            codes = torch.where((codes.int() & 127) < self.first_normal, codes.int() & self.zero, codes.int()).to(torch.int8)
         return codes, decode(scales, SCALE)
 
 

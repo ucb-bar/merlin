@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize("name, mapping, error", [
-    ("mx_gemmini", "projection", 0.08), ("mx_gemmini", "matmul_fp8", 0.08), ("mx_gemmini", "matmul_fp4", 0.25),
+    ("mx_gemmini", "projection", 0.08), ("mx_gemmini", "matmul_fp8", 0.08),
+    ("mx_gemmini", "matmul_fp8_unscaled", 0.08), ("mx_gemmini", "matmul_fp4", 0.25),
     ("mx_gemmini", "matmul_fp6_lut", 0.25), ("atlas", "mxu0_matmul", 0.05), ("atlas", "mxu1_matmul", 0.05)])
 def test_a_product_on_tiles_is_compiled_as_pytorch_computes_it(tmp_path, name, mapping, error):
     torch = pytest.importorskip("torch")
