@@ -33,6 +33,7 @@ from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
+RTL_TIMEOUT_S = 900.0  # the RTL needs minutes for a program that Spike finishes in a second
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
 SEED_SPACE = 2**30
@@ -87,7 +88,8 @@ TOOLS = (
                 "instruction classes in metrics.profile_by_program) or cycle-accurate (the RTL: exact cycles, slow). "
                 "Or name one engine (spike, spike-timing, verilator, gsim). The Spike-based levels execute each "
                 "accelerator command at once, so check completion against RTL when qualifying a schedule. "
-                "Slow levels (cycle-accurate) can take minutes. Pass wait=false to submit the run as "
+                f"Slow levels (cycle-accurate) can take minutes: a program is stopped after {RTL_TIMEOUT_S:.0f} s there and "
+                f"after {TIMEOUT_S:.0f} s on the other levels. Pass wait=false to submit the run as "
                 "a background job on a snapshot of the repository as it is now, keep working, and collect it with "
                 "oot_result (oot_status shows whether it is queued, with its place in the queue, or running). A few "
                 "jobs run at once; more wait their turn. Jobs end with your turn. Pass an out directory inside "
@@ -302,7 +304,8 @@ def _execute(args, label, count, work) -> int:
     from merlin.oot.grading import run as execution
 
     args.sims = args.design = None  # only the design's own declarations: a sims/ file names what gets executed
-    if _fpga(args, _repo(args)):
+    level = _level(args, _repo(args))
+    if level == "fpga-sim":
         print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
         return 2
     try:
@@ -310,12 +313,12 @@ def _execute(args, label, count, work) -> int:
     except OSError as exc:
         print(f"error: cannot create output directory: {exc}")
         return 2
-    jobs = execution.jobs_for(count)
+    jobs, limit = execution.jobs_for(count), RTL_TIMEOUT_S if level == "cycle-accurate" else TIMEOUT_S
     with _without(HIDDEN_ENV):
         try:
             report, verdict = cpu.run_at(
                 cpu.priority(cpu_pool.CHECK), work, _repo(args), cpus=jobs, label=f"oot_{label} {out.name}",
-                seed=agent_seed(args.seed), sandbox=True, out=out, timeout_s=TIMEOUT_S, jobs=jobs, **_simulator(args),
+                seed=agent_seed(args.seed), sandbox=True, out=out, timeout_s=limit, jobs=jobs, **_simulator(args),
             )  # fmt: skip
         except (execution.ToolsMissing, RuntimeError, ValueError) as exc:
             print(f"error: {exc}")
@@ -337,16 +340,14 @@ def _execute(args, label, count, work) -> int:
     return 0 if verdict["passed"] else 1
 
 
-def _fpga(args, repo: Path) -> bool:
-    """Whether the run asks for the FPGA: the ``fpga-sim`` level, or an engine declared at that level."""
-    if args.fidelity == "fpga-sim":
-        return True
+def _level(args, repo: Path) -> str | None:
+    """The fidelity level the run asks for, or the one that declares its engine; None if no level declares it."""
     if not args.engine:
-        return False
+        return args.fidelity or "functional"
     from merlin.oot.engines import ToolsMissing, declarations
     from merlin.oot.repository.manifest import load
 
     try:
-        return declarations.option(declarations.sims_dir(load(repo).target), args.engine).fidelity == "fpga-sim"
+        return declarations.option(declarations.sims_dir(load(repo).target), args.engine).fidelity
     except (ToolsMissing, ValueError, OSError):
-        return False  # not declared: the run itself says so
+        return None  # not declared: the run itself says so

@@ -269,7 +269,9 @@ def test_the_agents_blocking_run_works_at_check_priority_in_the_session_scratch(
     broker.call("oot_run", {"engine": "spike", "count": 1})
     assert seen["out"].parent == tmp_path and seen["jobs"] == 1
     assert seen["priority"] == cpu_pool.CHECK
-    assert oot.MAX_COUNT >= 1
+    for level, limit in (("functional", oot.TIMEOUT_S), ("cycle-accurate", oot.RTL_TIMEOUT_S)):
+        broker.call("oot_run", {"fidelity": level, "count": 1})
+        assert seen["timeout_s"] == limit
 
 
 def test_the_broker_launch_carries_the_job_limit_and_the_agents_class(tmp_path):
