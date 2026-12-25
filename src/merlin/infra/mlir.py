@@ -14,7 +14,9 @@ def tensor_to_llvm(*, bare_pointers=False, expand_bf16=False, stack_limit=None, 
     return (f"builtin.module(func.func({host}),"
             "one-shot-bufferize{bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map},"
             "buffer-results-to-out-params{modify-public-functions hoist-static-allocs},"
-            f"{promote}buffer-deallocation-pipeline,"
+            # Freeing many buffers in one place calls a private helper with arrays of unknown length. Bare pointers cannot
+            # pass these, so the helper is inlined.
+            f"{promote}buffer-deallocation-pipeline,inline{{default-pipeline=}},"
             f"func.func(convert-linalg-to-loops{arith}),convert-scf-to-cf,expand-strided-metadata,lower-affine,"
             "convert-math-to-llvm,convert-math-to-libm,finalize-memref-to-llvm,convert-arith-to-llvm,"
             "convert-index-to-llvm,convert-cf-to-llvm,"

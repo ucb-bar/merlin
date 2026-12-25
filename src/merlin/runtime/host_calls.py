@@ -68,7 +68,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     source.write_text(ir_text(module))
 
     pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=expand_bf16, fuse_host=True)
-    boundary = "buffer-deallocation-pipeline,"
+    boundary = "buffer-deallocation-pipeline,inline{default-pipeline=},"
     ahead, tail = pipeline.split(boundary, 1)
     buffered = directory / "buffers.mlir"
     tool = llvm_tool("mlir-opt")

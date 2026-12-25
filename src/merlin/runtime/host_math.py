@@ -25,15 +25,17 @@ def widen_strict_exp(module) -> int:
     return count
 
 
-
-# The formats below 16 bits. xDSL states the exponent bits, fraction bits and bias of each.
-SMALL_FLOATS = (builtin.Float8E4M3FNType, builtin.Float8E5M2Type, builtin.Float4E2M1FNType)
+# The formats below 16 bits that hold numbers. xDSL states the exponent bits, fraction bits and bias of each.
+SMALL_FLOATS = (builtin.Float8E4M3FNType, builtin.Float8E5M2Type, builtin.Float6E3M2FNType, builtin.Float6E2M3FNType,
+                builtin.Float4E2M1FNType)
+# The scale of a block of such numbers: a power of two, without a sign and without zero.
+SCALE = builtin.Float8E8M0FNUType
 
 
 def expand_float_casts(module) -> int:
-    """Compute the casts between f32, bf16, FP8 and FP4 with integer and f32 operations.
+    """Compute the casts between f32, bf16, FP8, FP6, FP4 and block scales with integer and f32 operations.
 
-    LLVM has no casts for FP8 and FP4. On RISC-V its cast from f32 to bf16 calls ``__truncsfbf2``, which the libgcc of
+    LLVM has no casts for the formats below 16 bits. On RISC-V its cast from f32 to bf16 calls ``__truncsfbf2``, which the libgcc of
     GCC 13 does not have. MLIR's own expansion (``arith-expand``) narrows to FP8 through f16, which rounds twice. In FP4
     it rounds halfway cases up, and numbers between -0.5 and -0.25 lose their sign. Here every number is first written as
     f32, which is exact, and then rounded once, to the nearest and to even in the middle. LLVM's cast from bf16 to f32 is
@@ -44,7 +46,7 @@ def expand_float_casts(module) -> int:
         if not isinstance(op, (arith.ExtFOp, arith.TruncFOp)):
             continue
         source, target = kinds = op.input.type, op.result.type
-        known = all(kind in (builtin.f32, builtin.bf16) or isinstance(kind, SMALL_FLOATS) for kind in kinds)
+        known = all(kind in (builtin.f32, builtin.bf16) or isinstance(kind, (*SMALL_FLOATS, SCALE)) for kind in kinds)
         if not known or kinds == (builtin.bf16, builtin.f32):
             continue
         ops = []
@@ -55,6 +57,8 @@ def expand_float_casts(module) -> int:
 
         if isinstance(source, SMALL_FLOATS):
             bits = _widen(add, op.input)
+        elif isinstance(source, SCALE):
+            bits = _widen_scale(add, op.input)
         elif source == builtin.bf16:
             half = add(arith.ExtUIOp(add(arith.BitcastOp(op.input, builtin.i16)), builtin.i32))
             bits = add(arith.ShLIOp(half, _i32(add, 16)))
@@ -62,6 +66,8 @@ def expand_float_casts(module) -> int:
             bits = add(arith.BitcastOp(op.input, builtin.i32))
         if isinstance(target, SMALL_FLOATS):
             code = _narrow(add, bits, target)
+        elif isinstance(target, SCALE):
+            code = _narrow_scale(add, bits)
         elif target == builtin.bf16:
             code = _narrow_bf16(add, bits, op.input if source == builtin.f32 else None)
         else:
@@ -87,10 +93,10 @@ def _layout(kind):
 
 
 def _narrow(add, bits, target):
-    """The code of the FP8 or FP4 number nearest to an f32 number.
+    """The code of the FP8, FP6 or FP4 number nearest to an f32 number.
 
     A number that is too large becomes infinity in f8E5M2 and NaN in f8E4M3FN, as in PyTorch, and the largest number in
-    f4E2M1FN, which has neither. NaN has no code in f4E2M1FN and becomes the largest number too.
+    the FP6 and FP4 formats, which have neither. NaN has no code there and becomes the largest number too.
     """
     fraction, bias, last, first = _layout(target)
     drop = 23 - fraction
@@ -125,7 +131,7 @@ def _narrow_bf16(add, bits, number):
 
 
 def _widen(add, number):
-    """The bits of the f32 number equal to an FP8 or FP4 number."""
+    """The bits of the f32 number equal to an FP8, FP6 or FP4 number."""
     fraction, bias, last, first = _layout(number.type)
     width = number.type.bitwidth
     bits = add(arith.ExtUIOp(add(arith.BitcastOp(number, builtin.IntegerType(width))), builtin.i32))
@@ -141,3 +147,25 @@ def _widen(add, number):
         size = add(arith.SelectOp(add(arith.CmpiOp(code, _i32(add, first), "ult")), size, other))
     sign = add(arith.ShLIOp(add(arith.AndIOp(bits, _i32(add, 1 << width - 1))), _i32(add, 32 - width)))
     return add(arith.OrIOp(size, sign))
+
+
+def _narrow_scale(add, bits):
+    """The code of the power of two nearest to an f32 number, whose sign is dropped, as in PyTorch.
+
+    The middle of two powers of two goes up. Infinity and NaN become NaN, the code after the largest power of two.
+    """
+    size = add(arith.AndIOp(bits, _i32(add, 0x7FFFFFFF)))
+    # The smallest scale, 2**-127, is half of the smallest normal number of f32 and has no exponent field of its own.
+    normal = add(arith.ExtUIOp(add(arith.CmpiOp(size, _i32(add, 1 << 23), "uge")), builtin.i32))
+    rounded = add(arith.AddiOp(size, add(arith.AddiOp(normal, _i32(add, (1 << 22) - 1)))))
+    code = add(arith.MinUIOp(add(arith.ShRUIOp(rounded, _i32(add, 23))), _i32(add, 255)))
+    return add(arith.TruncIOp(code, builtin.i8))
+
+
+def _widen_scale(add, number):
+    """The bits of the f32 number equal to a block scale: the code is its exponent field."""
+    code = add(arith.ExtUIOp(add(arith.BitcastOp(number, builtin.i8)), builtin.i32))
+    field = add(arith.ShLIOp(code, _i32(add, 23)))
+    smallest = add(arith.CmpiOp(code, _i32(add, 0), "eq"))
+    number = add(arith.SelectOp(smallest, _i32(add, 1 << 22), field))
+    return add(arith.SelectOp(add(arith.CmpiOp(code, _i32(add, 255), "eq")), _i32(add, 0x7FC00000), number))

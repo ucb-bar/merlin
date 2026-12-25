@@ -49,14 +49,23 @@ The standard host compiler evaluates strict scalar FP32 exponentials in FP64
 and rounds each result back to FP32. The same rule applies to host code in a
 mixed program. It reduces platform differences before an INT8 rounding
 boundary and keeps the surrounding arithmetic in FP32.
-Casts between FP32, BF16, `f8E4M3FN`, `f8E5M2` and `f4E2M1FN` become integer and
+Casts between FP32, BF16, FP8 (`f8E4M3FN`, `f8E5M2`), FP6 (`f6E3M2FN`,
+`f6E2M3FN`), FP4 (`f4E2M1FN`) and block scales (`f8E8M0FNU`) become integer and
 FP32 operations that round once, to the nearest number and to even in the middle.
 A number too large for the format becomes infinity in BF16 and `f8E5M2`, NaN in
-`f8E4M3FN` and the largest number, 6, in `f4E2M1FN`. A tensor of `f4E2M1FN` keeps
-one number per byte, in the lower four bits. MLIR's own expansion is not used: it
-rounds to FP16 before FP8, and in FP4 it rounds halfway cases up and drops the
-sign of small numbers.
+`f8E4M3FN` and `f8E8M0FNU`, and the largest number in the FP6 and FP4 formats. A
+block scale is a power of two, so the sign of a number is dropped and the middle of
+two scales goes up, as in PyTorch. Tensors of FP6 and FP4 keep one number per byte, in
+the lower bits. MLIR's own expansion is not used: it rounds to FP16 before FP8, and in
+FP4 it rounds halfway cases up and drops the sign of small numbers.
 [Host math lowering](../src/merlin/runtime/host_math.py)
+
+A device tile takes its operands in a layout of its own: with the scales of the blocks
+beside the codes, two FP4 codes in a byte, or indices into a codebook. `TiledProduct`
+splits a product of FP32 matrices into the tiles of a design, converts the operands on
+the host by the scale rule of the design's `app.py`, and converts the BF16 results back.
+It consists of PyTorch operations, so a captured program contains the conversion.
+[Operand layouts](../src/merlin/compiler/quantization/operands.py)
 
 ## Running a captured session
 
