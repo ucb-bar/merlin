@@ -199,6 +199,7 @@ Recipe admission accepts whole contracts keyed by design and recipe digest, or t
 | `merlin oot compile REPO INPUT --out DIR` | Compile receipt and stage chain for supplied IR |
 | `merlin oot probe REPO --families matmul,matmul_chain --seed 7` | Compilation of unseen programs through the plan and target stages |
 | `merlin oot run REPO --fidelity functional --seed 7` | Execution of a linked harness against independent outputs |
+| `merlin oot tiles REPO --fidelity cycle-accurate` | Programs of one to six device tiles against the design's numerics, their cycles and the utilization of the mesh |
 | `merlin oot offload REPO` | Evidence that product results depend on accelerator commands |
 | `merlin oot rtl-checks REPO --gate fence_before_return,output_store_coverage` | Trace checks against the design's command and storage rules |
 | `merlin oot qualify REPO --bundle BUNDLE --whole-phase` | Whole captured phases against their saved inputs and outputs |

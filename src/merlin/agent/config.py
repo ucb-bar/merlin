@@ -240,6 +240,7 @@ class OotSpec:
     design_input: str | None = None
     input: str = PREPARED
     accepts: tuple[str, ...] = ()
+    tile_mappings: tuple[str, ...] | None = None    # the tiles to support, by default every one of the design
     author_lowering: bool = False
     host_compilation: str | None = None
     outlined_dispatches: bool = False
@@ -500,6 +501,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         design_input=data.get("design_input"),
         input=str(data.get("input", PREPARED)),
         accepts=tuple(str(form) for form in data.get("accepts", ())),
+        tile_mappings=tuple(map(str, data["tile_mappings"])) if data.get("tile_mappings") else None,
         author_lowering=author_lowering,
         host_compilation=host_compilation,
         outlined_dispatches=outlined_dispatches,

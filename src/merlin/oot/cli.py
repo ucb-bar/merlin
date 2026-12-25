@@ -138,6 +138,29 @@ def _probe(args) -> int:
     return 0 if report.passed else 1
 
 
+def _tiles(args) -> int:
+    from merlin.oot.grading import tile_programs
+
+    mappings = args.mappings.split(",") if args.mappings else None
+    try:
+        report, least = tile_programs.grade(
+            _repo(args), mappings=mappings, final=args.final, draws=args.draws, seed=args.seed, sandbox=args.sandbox,
+            timeout_s=args.timeout, out=args.out, **_simulator(args))
+    except ManifestError as error:
+        return _manifest_refusal(args, error)
+    except RuntimeError as error:       # no usable simulator
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    found = tile_programs.verdict(report, least)
+    if args.verdict:
+        print(json.dumps(found))
+        return 0
+    for check in found["checks"]:
+        print(f"{'ok  ' if check['passed'] else 'FAIL'} {check['name']}: {check['detail']}")
+    print(found["summary"])
+    return 0 if found["passed"] else 1
+
+
 def _compile(args) -> int:
     if args.validate and (args.through or not all((args.design, args.facts, args.commands, args.lean_project))):
         print("error: --validate requires a full compile plus --design, --facts, --commands and --lean-project",
@@ -1136,6 +1159,19 @@ def register(commands) -> None:
     ex.add_argument("--keep", action="store_true",
                     help="keep every program's ELF, objects and harness (default: passing programs keep only records)")
     ex.set_defaults(func=_run)
+    several = commands.add_parser("tiles", help="run programs of one to six tiles, check every bit and measure the cycles")
+    several.add_argument("repo", type=Path, nargs="?")
+    _simulator_options(several, execution.DEFAULT_FIDELITY)
+    several.add_argument("--mappings", metavar="A,B", help="the tile mappings that the compiler has to support (default: "
+                         "those of its manifest)")
+    several.add_argument("--final", action="store_true", help="other programs, for a tier that grades the last round")
+    several.add_argument("--draws", type=int, default=1, help="sets of operands for each program")
+    several.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
+    several.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per simulation")
+    several.add_argument("--out", type=Path, help="where the files go (default: the run folder, else a temporary one)")
+    several.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
+    several.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    several.set_defaults(func=_tiles)
     fixed = commands.add_parser("grade-panel", help="compile and execute a prepared fixed test panel")
     fixed.add_argument("repo", type=Path, nargs="?")
     fixed.add_argument("--kind", choices=("functional", "dense", "paper", "performance"), required=True)

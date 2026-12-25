@@ -169,6 +169,18 @@ def test_an_soc_run_extends_a_base_run(tmp_path):
     assert record["base"]["commit"] == result.state.base["commit"]
 
 
+def test_a_run_can_ask_for_some_of_the_tiles_of_a_design(tmp_path):
+    _config(tmp_path, "tiles")
+    raw = json.loads((tmp_path / "tiles.json").read_text())
+    raw["task"]["paths"] = {"DESIGN": str(REPO / "examples/designs/mx_gemmini/spec")}
+    raw["oot"] |= {"target": "mx_gemmini", "input": "merlin.placed", "design_input": "DESIGN",
+                   "tile_mappings": ["matmul_fp8_unscaled"]}
+    (tmp_path / "tiles.json").write_text(json.dumps(raw))
+    config = load_config(tmp_path / "tiles.json", run_dir=tmp_path / "tiles")
+    Architect(config, runners={"author": Author(config.workspace)})._start(False)
+    assert json.loads((config.workspace / "merlin-oot.json").read_text())["tile_mappings"] == ["matmul_fp8_unscaled"]
+
+
 def test_a_seeded_run_gives_every_tier_the_seed_version_as_its_baseline(tmp_path):
     first = _config(tmp_path, "first")
     unseeded = Architect(first, runners={"author": Author(first.workspace)})
