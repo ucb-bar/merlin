@@ -7,7 +7,8 @@ two calls of one operator apart, such as ``amax:rows`` and ``amax:columns``.
 To add an operator, add it to a table below. model2MLIR has to be able to lower it. Whether the device or the host runs it is
 measured, and the report of a design lists the operators in its scope that nothing calls.
 
-Every result is an FP32 matrix of ``tokens`` x ``width``, or has one row or one column of it, so that any operator can read it.
+Every result is a matrix of ``tokens`` x ``width`` in the format that a design computes in, or has one row or one column of it, so
+that any operator can read it.
 """
 
 from __future__ import annotations
@@ -110,9 +111,14 @@ def _one(x, column):
     return x[0, column:column + 1].squeeze(0)
 
 
+def _less(sums, count):
+    """Sums of ``count`` products, scaled to the size of one. Integers are scaled when they are multiplied again."""
+    return sums * (1 / count) if sums.is_floating_point() else sums
+
+
 def _back(product):
     """a b^T is tokens x tokens. Times b it has the usual shape again."""
-    return lambda a, b: product(a, b) @ b * (1 / b.shape[1])
+    return lambda a, b: _less(product(a, b) @ b, b.shape[1])
 
 
 def _real(spectrum):
@@ -145,14 +151,13 @@ WHOLE = {           # {number of operands: {name: function}}
         "logspace": lambda x: x * aten.logspace.default(-1, 1, x.shape[1], 2.0),
         "logspace.Tensor_Scalar": lambda x: aten.logspace.Tensor_Scalar(_one(x, 0), 1, x.shape[1], 2.0)[None],
         "logspace.Scalar_Tensor": lambda x: aten.logspace.Scalar_Tensor(-1, _one(x, 1), x.shape[1], 2.0)[None],
-        "logspace.Tensor_Tensor": lambda x: aten.logspace.Tensor_Tensor(_one(x, 0), _one(x, 1), x.shape[1], 2.0)[None],
-        "to.dtype:fp8": lambda x: torch.clamp(x * 16, -448, 448).to(torch.float8_e4m3fn).float() * (1 / 16)},
+        "logspace.Tensor_Tensor": lambda x: aten.logspace.Tensor_Tensor(_one(x, 0), _one(x, 1), x.shape[1], 2.0)[None]},
     2: {"matmul": _back(lambda a, b: aten.matmul.default(a, b.t())),
         "linalg_matmul": _back(lambda a, b: aten.linalg_matmul.default(a, b.t())),
         "inner": _back(aten.inner.default),
         "tensordot": _back(lambda a, b: aten.tensordot.default(a, b, [1], [1])),
-        "chain_matmul": lambda a, b: aten.chain_matmul.default([a, b.t(), b]) * (1 / b.shape[1]),
-        "linalg_multi_dot": lambda a, b: aten.linalg_multi_dot.default([a, b.t(), b]) * (1 / b.shape[1]),
+        "chain_matmul": lambda a, b: _less(torch.chain_matmul(a, b.t(), b), b.shape[1]),
+        "linalg_multi_dot": lambda a, b: _less(torch.linalg.multi_dot([a, b.t(), b]), b.shape[1]),
         "outer": lambda a, b: aten.outer.default(a[:, 0], b[0]), "ger": lambda a, b: aten.ger.default(a[:, 0], b[0]),
         "kron": lambda a, b: aten.kron.default(a[:, :1], b[:1]),
         "glu": lambda a, b: aten.glu.default(torch.cat([a, b], 1), 1)},
@@ -180,19 +185,6 @@ class _BatchNorm(nn.BatchNorm1d):
         self.running_mean, self.running_var = torch.randn(width), torch.rand(width) + 0.5
 
 
-class _Integer(nn.Module):
-    """An int8 matrix product with ReLU, scaled back to int8."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.register_buffer("weight", torch.randint(-128, 128, (width, width), dtype=torch.int8))
-
-    def forward(self, x):
-        x = torch.clamp(torch.round(x * 16), -128, 127).to(torch.int8)
-        x = torch.relu(x.int() @ self.weight.int()).float() * (1 / 512)
-        return torch.clamp(torch.round(x), -128, 127).to(torch.int8).float() * (1 / 16)
-
-
 LAYERS = {
     "linear": lambda width: nn.Linear(width, width),
     "conv1d": lambda width: _Conv1d(width, width, 3, padding=1, bias=False),
@@ -201,7 +193,6 @@ LAYERS = {
     "conv2d.padding": lambda width: _Conv2d(width, width, 3, padding="same", bias=False),
     "conv2d:depthwise": lambda width: _Conv2d(width, width, 3, padding=1, groups=width, bias=False),
     "batch_norm": _BatchNorm,
-    "matmul:int8": _Integer,
 }
 
 # endregion

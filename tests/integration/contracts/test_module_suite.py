@@ -4,19 +4,21 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 pytest.importorskip("m2m")
 
 from merlin.contracts import load_design  # noqa: E402
 from merlin.contracts.isa.computations import COMPUTATIONS  # noqa: E402
 from merlin.testgen.modules import run_modules  # noqa: E402
 from merlin.testgen.modules import known  # noqa: E402
+from merlin.testgen.modules.formats import Formats, native  # noqa: E402
 from merlin.testgen.modules.library import EXAMPLES  # noqa: E402
-from merlin.testgen.modules.mixes import INPUTS, deal, program  # noqa: E402
+from merlin.testgen.modules.mixes import INPUTS, _steady, deal, program  # noqa: E402
 from merlin.testgen.modules.pool import full_name  # noqa: E402
 from merlin.testgen.modules.sizes import usual  # noqa: E402
-from merlin.testgen.modules.suite import with_known_bugs  # noqa: E402
+from merlin.testgen.modules.suite import left_out  # noqa: E402
 
+INTEGERS, FLOATS = Formats("i8", "i32"), Formats("f8E4M3FN", "bf16")
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 NEG = {"op": "aten.neg.default", "arguments": {"self": {"operand": 0}}}
 TABLE = {"computations": {name: {"whole": []} for name in COMPUTATIONS} | {
@@ -24,49 +26,69 @@ TABLE = {"computations": {name: {"whole": []} for name in COMPUTATIONS} | {
          "operators": {"aten.full.default": {"whole": ["fill"], "lowerings": []}}}
 
 
-@pytest.mark.parametrize("name, missing", [("gemmini", set()), ("mx_gemmini", {"quantize"}), ("atlas", set())])
-def test_the_library_tests_every_computation_that_pytorch_can_express(name, missing, tmp_path):
+@pytest.mark.parametrize("name", ["gemmini", "mx_gemmini", "atlas"])
+def test_a_design_gets_programs_in_its_own_formats_that_leave_nothing_to_the_host(name, tmp_path):
     result = run_modules(load_design(DESIGNS / name / "spec"), tmp_path / "out", TABLE)
-    assert result["missing"]["computations"].keys() == missing
-    assert len(result["modules"]) < len(EXAMPLES)
-    assert not any(row["not in the design"] for row in result["modules"].values())
+    assert not any(row["on the host"] for part in ("modules", "mixes") for row in result[part].values())
+    assert not any("host" in hand_off for hand_off in result["hand-offs"])
+    assert "matmul_edges" in result["modules"] and len(result["modules"]) < len(EXAMPLES)
     programs = {name: one for row in result["modules"].values() for name, one in row["programs"].items()}
     assert all(one["lowered program equals PyTorch"] for one in programs.values())
-    # No block only repeats others. The sweep is there for its shapes.
-    assert all(row["only here"] for name, row in result["modules"].items() if name != "matmul_edges")
-    assert [name for name, row in result["modules"].items() if len(row["programs"]) > 1] == ["matmul_edges"]
     assert all(row["lowered program equals PyTorch"] for row in result["mixes"].values())
+    assert [name for name, row in result["modules"].items() if len(row["programs"]) > 1] == ["matmul_edges"]
     # Each entry of the pool calls the operator that it is named after.
     assert all({full_name(line.split()[0]) for line in row["recipe"] if line not in INPUTS} <= set(row["operators"])
                for row in result["mixes"].values())
-    assert {"array > vector", "memory > vector", "vector > vector", "vector > array", "vector > host", "host > vector"} <= (
-        result["hand-offs"].keys())
+
+
+@pytest.mark.parametrize("formats, operand, vector", [(INTEGERS, torch.int8, torch.int32),
+                                                      (FLOATS, torch.float8_e4m3fn, torch.bfloat16)])
+def test_what_is_only_multiplied_is_stored_in_the_format_that_the_array_multiplies(formats, operand, vector):
+    class Twice(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer, self.offset = torch.nn.Linear(4, 4), torch.nn.Parameter(torch.randn(4))
+
+        def forward(self, x, other):
+            return self.layer(x) @ other.t() + self.offset.sum(), other + self.offset
+
+    module, (x, other) = native(Twice().eval(), (torch.randn(4, 4), torch.randn(4, 4)), formats)
+    layer = module.module.layer
+    assert (x.dtype, layer.weight.dtype, layer.bias.dtype) == (operand, operand, vector)
+    assert (other.dtype, module.module.offset.dtype) == (vector, vector)        # these are added, too
+    assert {value.dtype for value in module(x, other)} == {vector}
 
 
 @pytest.mark.parametrize("seed", range(3))
-def test_a_batch_uses_every_operator_of_the_device_once_and_follows_from_its_seed(seed):
-    device = {"linear", "relu", "add.Tensor", "exp", "sum.dim_IntList:rows", "cat", "rsqrt", "matmul"}
-    host = {"log2", "where.self"}
-    recipes = deal(device, host, usual(16), seed)
+def test_a_batch_uses_every_operator_once_and_follows_from_its_seed(seed):
+    operators = {"linear", "relu", "add.Tensor", "exp", "sum.dim_IntList:rows", "cat", "rsqrt", "matmul"}
+    recipes = deal(operators, usual(16), FLOATS, seed)
     used = [line.split()[0] for recipe in recipes.values() for line in recipe if line not in INPUTS]
-    assert sorted(used) == sorted(device | host)
-    assert recipes == deal(device, host, usual(16), seed) != deal(device, host, usual(16), seed + 1)
+    assert sorted(used) == sorted(operators)
+    assert recipes == deal(operators, usual(16), FLOATS, seed) != deal(operators, usual(16), FLOATS, seed + 1)
     for recipe in recipes.values():
-        module, inputs = program(recipe, usual(16))
+        module, inputs = program(recipe, usual(16), FLOATS)
         assert all(value.isfinite().all() for value in module(*inputs))
+
+
+def test_no_mix_has_a_result_that_rounding_decides():
+    """At 1000, the next BF16 number is 4 further, which can turn a sine around."""
+    small, large = torch.ones(8, 16, dtype=torch.bfloat16), torch.full((8, 16), 1000, dtype=torch.bfloat16)
+    assert _steady("sin", (small,), small.sin(), 16, FLOATS)
+    assert not _steady("sin", (large,), large.sin(), 16, FLOATS)
 
 
 def test_no_mix_makes_a_call_with_a_known_bug():
     """The result of conv1d is a transposed matrix, which lerp cannot read."""
     for seed in range(8):
-        for recipe in deal({"conv1d", "lerp.Tensor"}, (), usual(16), seed).values():
-            module, inputs = program(recipe, usual(16))
+        for recipe in deal({"conv1d", "lerp.Tensor"}, usual(16), FLOATS, seed).values():
+            module, inputs = program(recipe, usual(16), FLOATS)
             assert known.run(module, *inputs)[1] is None
 
 
 def test_what_cannot_avoid_a_known_bug_is_left_out(monkeypatch):
     monkeypatch.setattr(known, "BUGS", {"tanh": (lambda operands, options: True, "a reason")})
-    assert with_known_bugs(16) == {"gelu_feed_forward": "a reason", "tanh": "a reason"}
+    assert {name for name, why in left_out(16, FLOATS).items() if why == "a reason"} == {"gelu_feed_forward", "tanh"}
 
 
 def test_a_file_adds_a_module(tmp_path):
@@ -78,4 +100,4 @@ def test_a_file_adds_a_module(tmp_path):
                              names=["self_gate"])
     finally:
         EXAMPLES.pop("self_gate", None)
-    assert result["modules"]["self_gate"]["not in the design"] == ["roundeven"]
+    assert result["modules"]["self_gate"]["on the host"] == ["roundeven"]

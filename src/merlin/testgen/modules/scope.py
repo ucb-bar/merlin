@@ -10,9 +10,18 @@ the compiler gets nothing new from it (``untested``).
 ``emitted`` reads the same from a captured program. Its operators are the ones that PyTorch exported and the ones that
 model2MLIR saw after PyTorch split them. Its computations come from the lowered program, step by step.
 
-Formats matter in one way. Most modules compute in FP32, and the formats of a design are applied to them by quantization. A
-module that itself stores numbers in 8 bits or less only fits a design with that format. Sizes and the order of axes are not
-compared.
+An operation of a design may do several steps in one go, and none of them alone: Gemmini scales a sum and rounds it to int8 when
+it stores it, but it cannot multiply two matrices element by element. So a step only counts by itself if an operation does just
+that. Otherwise the program needs all steps of the operation, in its order (``whole``).
+
+Every program starts and ends in the formats of the design (:mod:`.formats`). One that takes or returns anything else needs the
+host, as does one that computes block scales, which the tests leave out for now.
+
+The array multiplies numbers of its own format. ``emitted`` follows each factor of a product back to one, over movement and
+exact casts. To widen a factor belongs to the product, and is no step for the host.
+
+This is a rough check that errs on the side of the host. Apart from the factors, it does not look at the formats inside of a
+program, nor at sizes and the order of axes.
 """
 
 from __future__ import annotations
@@ -24,8 +33,11 @@ from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMEN
 from merlin.contracts.isa.operations import format_rows, steps as steps_of
 from merlin.contracts.numerics.data_format import DataFormat
 
+from .formats import formats_of
+
 # Moving data is part of running anything, and a cast belongs to the formats around it.
 MOVING = {name for name, row in COMPUTATIONS.items() if row.group == MOVEMENT} | {"cast", "bitcast"}
+CASTS = {"arith.extf", "arith.truncf", "arith.extsi", "arith.sitofp"}
 EVERYWHERE = {"copy"}       # every program loads its inputs and stores its results
 FORMATS = {"cast", "bitcast"}
 
@@ -33,9 +45,15 @@ FORMATS = {"cast", "bitcast"}
 @dataclass(frozen=True)
 class Scope:
     computations: dict      # computation -> the formats of the results that the design computes with it
-    done: frozenset         # these and what the same operations do with a fixed operand, such as negf with a mul by -1
+    done: frozenset         # those that an operation does alone, and what it does with a fixed operand, as negf is a mul by -1
+    whole: frozenset        # the steps of each operation that does several, in order
     operators: dict         # ATen operator -> the ways to lower it, each a list of steps
-    small: frozenset        # the MLIR types with 8 bits or less that its operations take and PyTorch can store
+    formats: object         # what programs start in and compute in
+
+    @property
+    def requantizes(self):
+        """Can the device convert a value that it computed to the format that it multiplies?"""
+        return "quantize" in self.done or any(names[-1] == "quantize" for names in self.whole)
 
 
 @dataclass(frozen=True)
@@ -43,8 +61,9 @@ class Emitted:
     operators: frozenset
     computations: frozenset
     steps: tuple            # the lowered program, as merlin.testgen.support.lowering gives it
-    small: frozenset        # the MLIR types with 8 bits or less that it stores numbers in
+    ends: frozenset         # the MLIR types of its inputs, weights and results
     flow: tuple = ()        # the operations of the program and where their operands come from, from the same module
+    factors: frozenset = frozenset()    # the MLIR types of the numbers that it multiplies without converting them to the operand format
 
 
 def _inside(step, have):
@@ -57,12 +76,27 @@ def _label(step):
     return step["computation"] or f"?{step.get('aten') or step['mlir']}"
 
 
-def outside(steps, have):
+def outside(steps, have, whole=()):
     """The steps that the design has no operation for. Movement is left out."""
-    return [_label(step) for step in steps if step["computation"] not in MOVING and not _inside(step, have)]
+    steps, found = [step for step in steps if step["computation"] not in MOVING], []
+    while steps:
+        size = max((len(names) for names in whole if len(names) <= len(steps) and all(
+            name in (step["computation"], *step.get("also", ())) for name, step in zip(names, steps))), default=0)
+        if not size and not _inside(steps[0], have):
+            found.append(_label(steps[0]))
+        steps = steps[size or 1:]
+    return found
 
 
-def hand_offs(flow, have):
+def on_host(one, limits):
+    """What the host has to do in a program: steps, and formats at its ends that the device does not take."""
+    foreign = one.ends - {limits.formats.operand, limits.formats.vector}
+    return [*dict.fromkeys(name for own, _ in one.flow for name in outside(own, limits.done, limits.whole)),
+            *(f"a tensor of {kind}" for kind in sorted(foreign)),
+            *(f"a matrix product of {kind} numbers" for kind in sorted(one.factors))]
+
+
+def hand_offs(flow, have, whole=()):
     """{"array > vector": how often} for the data that a program passes on. ``array`` computes matrix products and convolutions,
     ``vector`` is every other operation of the device, and ``host`` computes what the device has no operation for. ``memory``
     counts if all operands come from there. Movement belongs to the steps around it."""
@@ -70,10 +104,11 @@ def hand_offs(flow, have):
     for own, sources in flow:
         before = set().union(*({"memory"} if source is None else at[source] for source in sources)) or {"memory"}
         before = before - {"memory"} or before
+        host = outside(own, have, whole)
         for step in own:
             if step["computation"] in MOVING:
                 continue
-            here = ("host" if not _inside(step, have) else
+            here = ("host" if _label(step) in host else
                     "array" if CONTRACTIONS.intersection(_names([step])) else "vector")
             counts.update(f"{place} > {here}" for place in before)
             before = {here}
@@ -122,23 +157,30 @@ def _ways(row, plain, have):
 
 def scope(design, table):
     """The computations and the ATen operators that a design has operations for."""
-    computations, used = {}, set()
+    computations, alone, whole = {}, set(), set()
+    scaled = {name for name, row in design.numerics["formats"].items() if DataFormat.from_record(name, row).scales}
     for record in design.isa.get("operations", {}).values():
+        kinds = tuple(steps_of(record))
         for row, _ in format_rows(record):
-            used |= set(row.values())
-            for kind in steps_of(record):
-                computations.setdefault(kind, set()).update(row[name] for name in record["results"])
+            results = {row[name] for name in record["results"]}
+            if results & scaled:        # the device would compute block scales
+                continue
+            for kind in kinds:
+                computations.setdefault(kind, set()).update(results)
+            if len(kinds) == 1:
+                alone |= {*kinds}
+            else:
+                whole.add(kinds)
     if not computations:
         raise ValueError(f"{design.name} describes no operations in its ISA view")
     plain, meaning = _plain(table), {}
     for name, entries in plain.items():
         for entry in entries:
             meaning.setdefault(entry["op"], set()).add(name)
-    done = _with_constants(plain, computations)
-    formats = [DataFormat.from_record(name, row) for name, row in design.numerics["formats"].items() if name in used]
-    small = {row.element.mlir for row in formats if row.element.bits <= 8 and not row.scales and not row.codebook}
+    done = _with_constants(plain, alone)
     operators = {name: ways for name, row in table["operators"].items() if (ways := _ways(row, meaning.get(name, set()), done))}
-    return Scope({name: sorted(results) for name, results in computations.items()}, done, operators, frozenset(small))
+    return Scope({name: sorted(results) for name, results in computations.items()}, done, frozenset(whole), operators,
+                 formats_of(design))
 
 
 def _names(steps):
@@ -147,7 +189,56 @@ def _names(steps):
         yield from _names(step.get("made_of", ()))
 
 
-def emitted(record, text, table):
+def _from(value, kind):
+    """Does a number in ``value`` come from one of the type ``kind``, with only movement and exact casts in between?"""
+    from xdsl.dialects.builtin import TensorType
+    from xdsl.ir import BlockArgument
+
+    from merlin.testgen.support.lowering import number
+
+    if str(value.type.element_type if isinstance(value.type, TensorType) else value.type) == kind or number(value) == 0:
+        return True
+    if isinstance(value, BlockArgument):
+        loop = value.block.parent_op()
+        return loop.name == "linalg.generic" and _from(loop.operands[value.index], kind)
+    op = value.owner
+    if op.name == "linalg.generic":
+        return _from(op.body.block.last_op.operands[value.index], kind)
+    read = [one for one in op.operands if isinstance(one.type, TensorType) or op.name in CASTS]
+    return op.name == "tensor.empty" or (op.name in CASTS or _moves(op)) and bool(read) and all(_from(one, kind) for one in read)
+
+
+def _moves(op):
+    return op.name.startswith("tensor.") or op.name in ("linalg.transpose", "linalg.broadcast")
+
+
+def _factors(main, kind):
+    """The types of the factors of matrix products and convolutions that do not come from numbers of the type ``kind``."""
+    from merlin.testgen.support.lowering import operation_steps
+
+    return frozenset(str(value.type.element_type) for op in main.walk()
+                     if op.name.startswith("linalg.") and CONTRACTIONS.intersection(_names(operation_steps(op, set())))
+                     for value in op.operands[:2] if not _from(value, kind))
+
+
+def _folded(flow):
+    """The operations of a program without the ones that widen the factors of a product, which is a part of the product."""
+    flow = [([*own], sources) for own, sources in flow]
+    readers = {place: [i for i, (_, sources) in enumerate(flow) if place in sources] for place in range(len(flow))}
+
+    def multiplied(place):
+        """Do only products read this result, over any movement?"""
+        return bool(readers[place]) and all(
+            CONTRACTIONS.intersection(_names(flow[i][0])) or
+            all(step["computation"] in MOVING for step in flow[i][0]) and multiplied(i) for i in readers[place])
+
+    for place, (own, _) in enumerate(flow):
+        if own and own[-1]["computation"] == "dequantize" and multiplied(place):
+            own.pop()
+    return tuple((tuple(own), sources) for own, sources in flow)
+
+
+def emitted(record, text, table, formats):
     """The operators and computations of a program of an m2m bundle: its ``record`` in the manifest and its MLIR."""
     from xdsl.dialects.builtin import TensorType
 
@@ -157,12 +248,12 @@ def emitted(record, text, table):
     operators = frozenset(name for name in (*record["aten_ops"], *(site["overload"] for site in record["original_aten_sites"]))
                           if name.startswith("aten."))
     module = parse(text)
-    types = {value.type.element_type for op in module.walk() for value in (*op.operands, *op.results)
-             if isinstance(value.type, TensorType)}
+    main = next(op for op in module.ops if op.name == "func.func" and op.body.blocks)
+    ends = {str(kind.element_type) for kind in (*main.function_type.inputs, *main.function_type.outputs)
+            if isinstance(kind, TensorType)}
     found = tuple(steps(module))
     rows = (table["operators"].get(name, {"whole": ()}) for name in operators)
     # A constant is no step, so an operator such as full only shows by its name. It has to have a single meaning.
     single = {next(iter(whole)) for row in rows if len(whole := set(row["whole"])) == 1}
     return Emitted(operators, frozenset({*_names(found), *(single & MOVING), *EVERYWHERE}), found,
-                   frozenset(str(kind) for kind in types if hasattr(kind, "bitwidth") and 1 < kind.bitwidth <= 8),
-                   tuple(flow(module)))
+                   frozenset(ends), _folded(flow(module)), _factors(main, formats.operand))

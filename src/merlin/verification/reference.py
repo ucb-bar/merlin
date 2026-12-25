@@ -797,6 +797,18 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
     ]
 
 
+def _ordered_matmul(op, env):
+    """A named product in a low precision: its region adds one product after another, as in the generic form."""
+    from xdsl.ir.affine import AffineDimExpr, AffineMap
+
+    maps = [AffineMap(3, 0, tuple(map(AffineDimExpr, dims))) for dims in ((0, 2), (2, 1), (0, 1))]
+    elements = [_elem(value.type) for value in op.operands]
+    raw = [env[id(value)] for value in op.operands]
+    space = [np.shape(raw[0])[0], np.shape(raw[1])[1], np.shape(raw[0])[1]]
+    views = [_map_view(_load(value, element), amap, space) for value, element, amap in zip(raw, elements, maps, strict=True)]
+    return _sequential_reduction(op, op.regions[0].block, env, views, space, [2], maps, [_shape(op.results[0].type)], elements, 2)
+
+
 def _extract(op, env):
     source = np.asarray(env[id(op.operands[0])])
     indices = tuple(np.asarray(env[id(value)], dtype=np.int64) for value in op.operands[1:])
@@ -928,8 +940,6 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
         maps = op.properties.get("indexing_maps")
         a, b, c = (env[id(o)] for o in op.operands)
         element = _elem(op.results[0].type)
-        if any(_elem(v.type) in _REDUCED_FLOATS for v in op.operands):
-            raise LinalgNumpyError("low-precision matmul requires an explicit ordered reduction")
         if maps is not None:
             identity = [str(m.data) for m in maps.data] == [
                 "(d0, d1, d2) -> (d0, d2)",
@@ -938,6 +948,8 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
             ]
             if not identity:
                 raise LinalgNumpyError(f"linalg.matmul with maps {[str(m.data) for m in maps.data]} is not evaluated")
+        if any(_elem(v.type) in _REDUCED_FLOATS for v in op.operands):
+            return _ordered_matmul(op, env)
         product = np.matmul(_load(a, _elem(op.operands[0].type)), _load(b, _elem(op.operands[1].type)))
         return [_store(_cast_to(product + _load(c, element), element), element)]
     if name == "linalg.fill":

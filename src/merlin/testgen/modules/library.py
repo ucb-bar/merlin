@@ -4,6 +4,9 @@ To add one, write the module and put ``@example`` with its inputs above it. Noth
 operators and computations it emits is measured (:mod:`merlin.testgen.modules.scope`). A module in a file of its own is
 added with ``merlin design module-tests --modules FILE``.
 
+A module is written for any number format. :mod:`.formats` makes it start in the formats of a design and compute in them, so it
+holds no conversions itself.
+
 A dimension of an input is a number or the name of a size: ``width`` is one tile of the design, ``hidden`` is two, and
 ``tokens`` is a few rows. The constructor gets the sizes that it has parameters for. With ``sweep``, a module is a matrix
 product with the sizes ``m``, ``k`` and ``n``, and is tested with many shapes around a tile
@@ -27,6 +30,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .formats import Formats, native
 from .sizes import AXES, around, usual
 
 
@@ -54,10 +58,6 @@ def example(*inputs, sweep=False):
 
 def shape(dimensions, sizes):
     return tuple(sizes[size] if isinstance(size, str) else size for size in dimensions)
-
-
-def int8(*dimensions):
-    return lambda rng, sizes: torch.randint(-128, 128, shape(dimensions, sizes), dtype=torch.int8, generator=rng)
 
 
 def positions(count):
@@ -105,6 +105,19 @@ class FeedForward(nn.Module):
     def forward(self, x):
         mean = x.square().sum(dim=-1, keepdim=True) * (1 / x.shape[-1])
         return x + self.down(torch.relu(self.up(x * torch.rsqrt(mean + 1e-5))).square())
+
+
+@example(("tokens", "width"))
+class ReluFeedForward(nn.Module):
+    """The first feed-forward block of transformers: a wider layer with a bias, ReLU, a second layer, and the residual. An
+    integer design scales the first result back to its operand format."""
+
+    def __init__(self, width, hidden):
+        super().__init__()
+        self.up, self.down = nn.Linear(width, hidden), nn.Linear(hidden, width, bias=False)
+
+    def forward(self, x):
+        return x + self.down(torch.relu(self.up(x)))
 
 
 @example(("tokens", "width"))
@@ -192,7 +205,7 @@ class MelSpectrogram(nn.Module):
     def forward(self, frames):
         real, imaginary = frames @ self.cos, frames @ self.sin
         log = torch.log2(torch.clamp_min(torch.sqrt(real.square() + imaginary.square()) @ self.bands, 1e-6))
-        return torch.cat([log, torch.full(log.shape, -20.0)])
+        return torch.cat([log, torch.full(log.shape, -20.0, dtype=log.dtype)])
 
 
 @example(("tokens", "width"), ("width",))
@@ -224,45 +237,6 @@ class NearestNegative(nn.Module):
 # endregion
 
 
-# region 3. Low precision
-
-def narrow(x, scale):
-    return torch.clamp(torch.round(x.float() * scale), -128, 127).to(torch.int8)
-
-
-@example(int8("tokens", "width"))
-class IntegerFeedForward(nn.Module):
-    """An int8 feed-forward block: a layer with an int32 bias and ReLU, a second layer, and the residual. Each result is scaled
-    back to int8."""
-
-    def __init__(self, width, hidden):
-        super().__init__()
-        for name, size in (("up", (width, hidden)), ("down", (hidden, width))):
-            self.register_buffer(name, torch.randint(-128, 128, size, dtype=torch.int8))
-        self.register_buffer("bias", torch.randint(-1000, 1000, (hidden,), dtype=torch.int32))
-
-    def forward(self, x):
-        up = narrow(torch.relu(x.int() @ self.up.int() + self.bias), 1 / 1024)
-        down = narrow(up.int() @ self.down.int(), 1 / 1024)
-        return narrow(x.int() + down.int(), 0.5)
-
-
-@example(("tokens", "width"), ("tokens", "width"))
-class Float8Keys(nn.Module):
-    """The scores of an attention whose keys are kept as FP8 numbers with one scale. PyTorch does not limit a number that is
-    too large for FP8, so the module does."""
-
-    def __init__(self, width):
-        super().__init__()
-        self.key = nn.Linear(width, width, bias=False)
-
-    def forward(self, x, query):
-        keys = torch.clamp(self.key(x) * 16, -448, 448).to(torch.float8_e4m3fn)
-        return query @ (keys.float() * (1 / 16)).transpose(0, 1)
-
-# endregion
-
-
 def add_files(files):
     """Run files that register more modules."""
     for number, file in enumerate(files):
@@ -280,14 +254,14 @@ def cases(name, tile, sweep=True):
 
 
 def build(params, *, seed):
-    """The programs of an m2m workload: ``params`` has the ``names`` of the modules, the ``tile`` of the design, whether to
-    ``sweep`` the shapes around it, the ``files`` with more modules, and the recipes of the ``mixes``."""
+    """The programs of an m2m workload: ``params`` has the ``names`` of the modules, the ``tile`` and the ``formats`` of the
+    design, whether to ``sweep`` the shapes around the tile, the ``files`` with more modules, and the recipes of the ``mixes``."""
     from m2m.workload import Program
 
     from .mixes import program as mixed
 
     add_files(params.get("files", ()))
-    programs = []
+    programs, formats = [], Formats(**params["formats"])
     for name in params["names"]:
         one = EXAMPLES[name]
         takes = inspect.signature(one.module).parameters
@@ -298,5 +272,6 @@ def build(params, *, seed):
                 module = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
             inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng)
                            for draw in one.inputs)
-            programs.append(Program(program, module.requires_grad_(False), inputs))
-    return programs + [Program(name, *mixed(recipe, usual(params["tile"]))) for name, recipe in params.get("mixes", {}).items()]
+            programs.append(Program(program, *native(module, inputs, formats)))
+    return programs + [Program(name, *mixed(recipe, usual(params["tile"]), formats))
+                       for name, recipe in params.get("mixes", {}).items()]
