@@ -49,9 +49,13 @@ The standard host compiler evaluates strict scalar FP32 exponentials in FP64
 and rounds each result back to FP32. The same rule applies to host code in a
 mixed program. It reduces platform differences before an INT8 rounding
 boundary and keeps the surrounding arithmetic in FP32.
-Casts between FP32 and the formats `f8E4M3FN` and `f8E5M2` become integer and
-FP32 operations that round once, as PyTorch does. MLIR's own expansion rounds
-to FP16 first.
+Casts between FP32, BF16, `f8E4M3FN`, `f8E5M2` and `f4E2M1FN` become integer and
+FP32 operations that round once, to the nearest number and to even in the middle.
+A number too large for the format becomes infinity in BF16 and `f8E5M2`, NaN in
+`f8E4M3FN` and the largest number, 6, in `f4E2M1FN`. A tensor of `f4E2M1FN` keeps
+one number per byte, in the lower four bits. MLIR's own expansion is not used: it
+rounds to FP16 before FP8, and in FP4 it rounds halfway cases up and drops the
+sign of small numbers.
 [Host math lowering](../src/merlin/runtime/host_math.py)
 
 ## Running a captured session
@@ -108,7 +112,8 @@ Both session commands write `assembly.json` after linking. It gives relative pat
 A compiler repository may supply `runtime/host.json` for the native session.
 Its `target_triple`, `compatible_triples` and `object_flags` apply to LLVM
 emission for both host and OOT phases. `expand_bf16` enables the MLIR cast
-expansion for host phases. Set `optimize_host_ir` to opt into upstream LLVM's
+expansion for host phases. Casts from FP32 to BF16 do not need it.
+Set `optimize_host_ir` to opt into upstream LLVM's
 `default<O2>` pipeline before host object generation. It preserves the selected
 target and IR arithmetic flags. `contraction_lanes` selects scalar output blocking
 for host contractions with an explicit ordered FMA loop, a contiguous output axis,
