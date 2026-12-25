@@ -118,10 +118,14 @@ def _bind_stages(cap, stages):
         if "pool" in stages:
             side = case["pool_in_dims"][0]
             rows = ((side + 2 * case["padding"][0] - case["pool_window"][0]) // case["pool_stride"][0] + 1) ** 2
-        tile = semantic["composition_facts"]["tile_dim"]
-        stores = (rows + tile - 1) // tile
+        scheme, bits = semantic["quantization_scheme"], params["readout_multiplier_bits"]
+        columns = cap["operation"]["attributes"]["N"]
+        blocked = scheme["weight_scale_granularity"] == "column_block"
+        width = scheme["columns_per_scale"] if blocked else columns
+        # Bound to the output, not to one tiling's store count: any schedule must give every
+        # element its own column's multiplier, once.
         parameters["readout_multipliers"] = dict(
-            acc_scale_bits=[bits for bits in params["readout_multiplier_bits"] for _ in range(stores)]
+            column_scale_bits=[bits[column // width] for column in range(columns)], shape=[rows, columns]
         )
         if "runtime_scale_input" in params:
             name = params["runtime_scale_input"]
@@ -129,12 +133,9 @@ def _bind_stages(cap, stages):
             if len(inputs) != 1:
                 raise ValueError("runtime readout scale must bind one capsule input")
             parameters["readout_multipliers"]["input"] = dict(kind="argbase", arg_index=inputs[0], offset=0)
-        if semantic["quantization_scheme"]["weight_scale_granularity"] == "column_block":
+        if blocked:
             modes["column_block"] = True
-            parameters["column_block"] = dict(
-                acc_scale_bits=params["readout_multiplier_bits"],
-                stores_per_block=[stores] * len(params["readout_multiplier_bits"]),
-            )
+            parameters["column_block"] = copy.deepcopy(parameters["readout_multipliers"])
     if "accumulator_preload" in modes:
         seeds = [index for index, row in enumerate(cap["inputs"]) if row["role"] == "bias"]
         if not seeds and "constant_seed" in case:
@@ -228,7 +229,9 @@ def _bind_validated_capsule(cap, source):
             parameters["shared_input"] = dict(input=dict(kind="argbase", arg_index=global_inputs["A"], offset=0))
         outputs = [global_outputs[prefix + name] for name in node["operation"]["attributes"]["outputs"]]
         mode = "readout_multipliers" if node["operation"]["attributes"]["case"]["exit"] == "requant" else "i32_exit"
-        parameters.setdefault(mode, {})["outputs"] = [dict(kind="argbase", arg_index=i, offset=0) for i in outputs]
+        parameters.setdefault(mode, {})
+        for name in {mode, "column_block"} & set(parameters):
+            parameters[name]["outputs"] = [dict(kind="argbase", arg_index=i, offset=0) for i in outputs]
         mapping = {
             i: global_inputs[leaf["name"] if not shared or leaf["name"] == "A" else prefix + leaf["name"]]
             for i, leaf in enumerate(node["inputs"])

@@ -545,8 +545,11 @@ def _readout(
         return _runtime_readout(commits, parameters, relu=relu, rows=rows, scale_loads=scale_loads)
     commits = _output_commits(commits, parameters)
     columns = parameters.get("column_scale_bits")
+    # A column binding judges every store by the source columns it holds, whichever schedule wrote it.
+    per_block = per_block and columns is None
     count = _element_count(parameters["shape"]) if "shape" in parameters else None
-    covered = set()
+    # One declaration may govern several outputs; each is covered on its own.
+    scoped, covered = "outputs" in parameters, set()
     expected = [] if columns is not None else _integers(parameters, "acc_scale_bits")
     stores_per_block = _integers(parameters, "stores_per_block") if per_block else None
     if stores_per_block is not None:
@@ -575,6 +578,7 @@ def _readout(
                 cells = _store_cells(store, config)
                 if any(c < 0 or c >= count or columns[c % len(columns)] != gains[0] for c in cells):
                     raise ValueError("readout store exceeds its source column partition")
+                cells = [(_buffer_identity(_known(store, "dram")) if scoped else None, cell) for cell in cells]
                 if len(set(cells)) != len(cells) or covered.intersection(cells):
                     raise ValueError("readout stores overlap source output elements")
                 covered.update(cells)
@@ -588,7 +592,7 @@ def _readout(
                 raise ValueError("readout lacks a finite non-unit accumulator scale")
     if Counter(observed) != Counter(expected):
         raise ValueError("readout multiplier multiset differs from declared stores")
-    if count is not None and len(covered) != count:
+    if count is not None and len(covered) != count * max(1, len({buffer for buffer, _ in covered})):
         raise ValueError("readout stores do not cover every source output element")
     if per_block:
         boundary = 0

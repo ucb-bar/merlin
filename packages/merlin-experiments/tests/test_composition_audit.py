@@ -1386,6 +1386,31 @@ def test_partition_readout_refuses_missing_overlapping_or_unbound_stores(fault):
         CA._readout(CA._events(rows, {})[0], parameters)
 
 
+@pytest.mark.parametrize("schedule", ["by_rows", "by_columns"])
+def test_a_declared_scale_is_independent_of_the_store_schedule(schedule):
+    # A 6x6 output on a 3-wide array: four tile stores in either order, one configuration.
+    corners = [(0, 0), (0, 3), (3, 0), (3, 3)]
+    if schedule == "by_columns":
+        corners = [(0, 0), (3, 0), (0, 3), (3, 3)]
+    config = _row("CONFIG_ST", acc_scale_bits=_bits(0.5), out_stride_bytes=6, pool_stride=0)
+    stores = [_row("MVOUT", dram={**_operand(2), "offset": 6 * row + col}) for row, col in corners]
+    parameters = dict(column_scale_bits=[_bits(0.5)] * 6, shape=[6, 6])
+    CA._readout(CA._events([config, *stores], {})[0], parameters)
+    CA._readout(CA._events([config, *stores], {})[0], parameters, per_block=True)
+    # Two declared outputs are each covered in full; one cannot stand in for the other.
+    second = copy.deepcopy(stores)
+    for row in second:
+        row["decoded"]["dram"]["arg_index"] = 3
+    both = dict(parameters, outputs=[_operand(2), _operand(3)])
+    CA._readout(CA._events([config, *stores, *second], {})[0], both)
+    with pytest.raises(ValueError, match="do not cover"):
+        CA._readout(CA._events([config, *stores, *second[:3]], {})[0], both)
+    # The accelerator returning raw sums for the CPU to scale is not this work.
+    stores[3]["decoded"]["readout"] = "i32"
+    with pytest.raises(ValueError, match="narrow i8 store"):
+        CA._readout(CA._events([config, *stores], {})[0], parameters)
+
+
 def _bound_load_case():
     operands = [
         dict(input=_operand(i), shape=[2, 6], scale_bits=_bits(scale), accumulate=i == 1)

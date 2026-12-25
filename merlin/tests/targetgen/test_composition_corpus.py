@@ -817,7 +817,7 @@ def test_narrow_bypass_still_binds_an_identity_readout(software, facts, binding)
     cap, source = CS.build(prepare_entries([entry])[0], binding)
     bind_capsule(cap, source)
     assert cap["expected"]["modes"]["readout_multipliers"]
-    assert set(cap["expected"]["mode_parameters"]["readout_multipliers"]["acc_scale_bits"]) == {0x3F800000}
+    assert set(cap["expected"]["mode_parameters"]["readout_multipliers"]["column_scale_bits"]) == {0x3F800000}
 
 
 @pytest.mark.parametrize(
