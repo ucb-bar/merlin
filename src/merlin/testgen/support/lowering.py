@@ -560,7 +560,7 @@ def flow(module):
             read = [value for inner in op.walk() for value in inner.operands
                     if isinstance(value.type, TensorType) and not _constant(value) and not _made_in(value, op)]
             sources = set().union(*(origin.get(value, {None}) for value in read))
-            if own := _operation_steps(op, done):
+            if own := operation_steps(op, done):
                 found.append((own, sources))
                 sources = {len(found) - 1}
             origin |= {result: sources for result in op.results}
@@ -575,10 +575,11 @@ def _made_in(value, op):
 
 
 def _block(block, done):
-    return [step for op in block.ops for step in _operation_steps(op, done)]
+    return [step for op in block.ops for step in operation_steps(op, done)]
 
 
-def _operation_steps(op, done):
+def operation_steps(op, done):
+    """The steps of one operation of a program. ``done`` collects the scalar operations that belong to a step."""
     name = _operation(op)
     if name in NOTHING or op.results and all(map(_constant, op.results)):
         return []

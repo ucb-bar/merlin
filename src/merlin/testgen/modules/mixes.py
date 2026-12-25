@@ -1,8 +1,9 @@
 """Pseudorandom programs of ATen operators that need not belong together.
 
-The blocks of :mod:`.library` join operators as networks do. A compiler also has to be right when others meet, and when the
-device can run only a part of a program. A mix has both: a matrix product may feed an exponential, two operators may follow
-each other on the vector unit, one may start from memory, and between them are some that only the host can run.
+The blocks of :mod:`.library` join operators as networks do. A compiler also has to be right when others meet: a matrix product
+may feed an exponential, two operators may follow each other on the vector unit, and one may start from memory. A mix only has
+operators that the device can run, in the formats of the design. How a compiler splits a program between the device and the host
+is not tested here.
 
 A mix is written as a recipe. Each line is one value: an input, or an operator and the numbers of the values that it reads::
 
@@ -11,7 +12,8 @@ A mix is written as a recipe. Each line is one value: an input, or an operator a
 The operators and their names are in :mod:`.pool`. A value that no line reads is a result. The weights and inputs follow from
 the recipe, so a line can be removed or changed to find an error. ``deal`` makes the recipes. It shuffles the operators and
 uses each one once, so the mixes repeat little. It runs every line, and only puts an operator where its result is finite, not
-too large, and different from its operands, and where the call has no known bug (:mod:`.known`).
+too large, in the format that the design computes in, different from its operands and not at the mercy of rounding, and where
+the call has no known bug (:mod:`.known`).
 """
 
 from __future__ import annotations
@@ -24,10 +26,11 @@ import torch
 from torch import nn
 
 from . import known
+from .formats import STORED, TOLERANCE, Native, native
 from .pool import OPERATORS
 
 LENGTH = 6              # operators in a mix, about
-LARGEST = 100           # magnitude of a value
+LARGEST = {True: 2**30, False: 100}         # magnitude of a value, for integers and for floating point
 
 INPUTS = {
     "normal": lambda shape, rng: torch.randn(shape, generator=rng),
@@ -66,9 +69,20 @@ class Mix(nn.Module):
         return tuple(values[place] for place in self.results)
 
 
-def program(recipe, sizes):
-    """The module of a recipe and its inputs."""
-    return Mix(recipe, sizes["width"]), tuple(_input(line, place, sizes) for place, line in enumerate(recipe) if line in INPUTS)
+def program(recipe, sizes, formats):
+    """The module of a recipe and its inputs, in the formats of a design."""
+    inputs = tuple(_input(line, place, sizes) for place, line in enumerate(recipe) if line in INPUTS)
+    return native(Mix(recipe, sizes["width"]), inputs, formats)
+
+
+def _call(name, operands, width, formats):
+    """The result of an operator in the formats of a design, and the known bug in the way. Not every operator takes them."""
+    run = _operator(name, width)
+    try:
+        module, operands = native(run, operands, formats) if isinstance(run, nn.Module) else (Native(run, formats), operands)
+        return known.run(module, *operands)
+    except (RuntimeError, NotImplementedError, TypeError):
+        return None, None
 
 
 def _fits(name, operands, whole):
@@ -78,71 +92,87 @@ def _fits(name, operands, whole):
         operator.axis is None or operands[0].shape[operator.axis] > 1)
 
 
-def _useful(result, operands):
-    """Is the result an FP32 number of a usual size, and more than a copy or a constant?"""
-    return (result.dtype == torch.float32 and bool(result.isfinite().all()) and float(result.abs().max()) <= LARGEST
-            and (result.numel() == 1 or float(result.std()) > 1e-2)
+def _useful(result, operands, formats):
+    """Is the result a number of a usual size in the right format, and more than a copy or a constant?"""
+    return (result.dtype == STORED[formats.vector] and bool(result.isfinite().all())
+            and float(result.double().abs().max()) <= LARGEST[formats.integer]
+            and (result.numel() == 1 or float(result.double().std()) > 1e-2)
             and not any(torch.equal(result, value) for value in operands))
+
+
+def _steady(name, operands, result, width, formats):
+    """Does the result hardly change if the operands are off by one step? The sine of a large BF16 number is nearly arbitrary,
+    and so is a sum of many that cancel out. Such a result says nothing about a compiler."""
+    if formats.integer:
+        return True
+    moved = tuple(value + value.abs() * (-1) ** place * 2.0**-7 for place, value in enumerate(operands))
+    other = _call(name, moved, width, formats)[0]
+    return other is not None and float((other.double() - result.double()).norm()) <= TOLERANCE * float(result.double().norm())
 
 
 class _Draft:
     """A recipe that is being written, with its values."""
 
-    def __init__(self, sizes, rng):
-        self.sizes, self.rng, self.recipe, self.values, self.unread = sizes, rng, [], [], set()
+    def __init__(self, sizes, formats, rng, separate=()):
+        self.sizes, self.formats, self.rng, self.separate = sizes, formats, rng, separate
+        self.recipe, self.values, self.unread, self.taken = [], [], set(), set()
 
     def _line(self, line, value, reads=()):
         self.recipe.append(line)
         self.values.append(value)
         self.unread = self.unread - set(reads) | {len(self.values) - 1}
 
-    def _choices(self):
-        """Operands in the order to try them: mostly the last value, sometimes a new input, then results that nothing reads."""
-        old = sorted(range(len(self.values)), key=lambda place: (place in self.unread, place), reverse=True)
+    def _choices(self, name):
+        """Operands in the order to try them: mostly the last value, sometimes a new input, then results that nothing reads.
+        One of the operators in ``separate`` gets inputs of its own."""
+        old = sorted(set(range(len(self.values))) - self.taken, key=lambda place: (place in self.unread, place), reverse=True)
         new = self.rng.sample(sorted(INPUTS), len(INPUTS))
+        if name in self.separate:
+            return new
         return [new[0], *old, new[1]] if self.rng.random() < 0.25 else [*old, *new]
 
     def add(self, name):
         """Put an operator at the first place where it is useful and no known bug is in the way."""
-        run, whole = _operator(name, self.sizes["width"]), (self.sizes["tokens"], self.sizes["width"])
-        choices, bug = self._choices(), None
+        whole = self.sizes["tokens"], self.sizes["width"]
+        choices, bug = self._choices(name), None
         for chosen in product(choices, repeat=OPERATORS[name].operands):
             if len({one for one in chosen if isinstance(one, int)}) < sum(isinstance(one, int) for one in chosen):
                 continue        # x - x tests nothing
             fresh, places = [], []
             for one in chosen:
                 places.append(one if isinstance(one, int) else len(self.values) + len(fresh))
-                fresh += [] if isinstance(one, int) else [(one, _input(one, places[-1], self.sizes))]
+                fresh += [] if isinstance(one, int) else [
+                    (one, self.formats.start(_input(one, places[-1], self.sizes), self.formats.vector))]
             values = [*self.values, *(value for _, value in fresh)]
             operands = [values[place] for place in places]
             if not _fits(name, operands, whole):
                 continue
-            result, why = known.run(run, *operands)
+            result, why = _call(name, tuple(operands), whole[1], self.formats)
             bug = bug or why
-            if not why and _useful(result, operands):
+            if result is not None and not why and _useful(result, operands, self.formats) and _steady(
+                    name, operands, result, whole[1], self.formats):
                 for kind, value in fresh:
                     self._line(kind, value)
+                self.taken |= set(places) if name in self.separate else set()
                 return self._line(" ".join([name, *map(str, places)]), result, places)
-        raise known.KnownBug(bug) if bug else ValueError(f"the operator {name} fits no input")
+        raise known.KnownBug(bug) if bug else ValueError(f"it gives no useful result in {self.formats.vector}")
 
 
-def alone(name, sizes):
+def alone(name, sizes, formats):
     """A recipe with only this operator."""
-    draft = _Draft(sizes, random.Random(name))
+    draft = _Draft(sizes, formats, random.Random(name))
     draft.add(name)
     return draft.recipe
 
 
-def deal(device, host, sizes, seed):
-    """{name: recipe} in which every operator of ``device`` occurs once. Between them are operators of ``host``, evenly spread
-    and at most one for two of the device."""
+def deal(operators, sizes, formats, seed, separate=()):
+    """{name: recipe} in which every one of these operators occurs once. ``separate`` are the products of a design that cannot
+    convert a computed value for them. They only read inputs that nothing else reads."""
     rng = random.Random(seed)
-    device, host = (rng.sample(names, len(names)) for names in (sorted(device), sorted(host)))
-    places = [((i + 0.5) / len(part), name) for part in (device, host[:len(device) // 2]) for i, name in enumerate(part)]
-    deck = [name for _, name in sorted(places)]
+    deck = rng.sample(sorted(operators), len(operators))
     recipes, count = {}, max(1, round(len(deck) / LENGTH))
     for i in range(count):
-        draft = _Draft(sizes, rng)
+        draft = _Draft(sizes, formats, rng, separate)
         for name in deck[len(deck) * i // count:len(deck) * (i + 1) // count]:
             draft.add(name)
         recipes[f"mix_{i}"] = draft.recipe

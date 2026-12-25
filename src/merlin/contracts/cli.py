@@ -381,7 +381,7 @@ def _module_tests(args):
     for name, row in result["modules"].items():
         print(f"{name}: {', '.join(op.removeprefix('aten.').removesuffix('.default') for op in row['operators'])}"
               + (f" (in {len(row['programs'])} shapes)" if len(row["programs"]) > 1 else "")
-              + (f" (not in the design: {', '.join(row['not in the design'])})" if row["not in the design"] else ""))
+              + (f" (on the host: {', '.join(row['on the host'])})" if row["on the host"] else ""))
     for name, row in result["mixes"].items():
         print(f"{name}: {', '.join(row['recipe'])}" + (f" (on the host: {', '.join(row['on the host'])})" if row["on the host"] else ""))
     print("data goes from " + ", ".join(f"{name.replace(' > ', ' to ')} {count}x" for name, count in result["hand-offs"].items()))

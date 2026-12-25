@@ -1,5 +1,5 @@
-"""Which operators a design has in scope, which modules are chosen for it, and their sizes. The table has only what the
-tests need."""
+"""Which operators a design has in scope, what a program leaves to the host, which modules are chosen, and their sizes. The
+table has only what the tests need."""
 
 from pathlib import Path
 
@@ -7,7 +7,8 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.computations import COMPUTATIONS
-from merlin.testgen.modules.scope import Emitted, hand_offs, outside, scope, untested
+from merlin.testgen.modules.formats import formats_of
+from merlin.testgen.modules.scope import Emitted, _folded, hand_offs, on_host, outside, scope, untested
 from merlin.testgen.modules.sizes import around, tile_of
 from merlin.testgen.modules.suite import choose, report
 from merlin.testgen.workload.study_geometry import shape_probes
@@ -49,24 +50,52 @@ def limits(name, table):
 
 def test_an_operator_is_in_scope_if_the_design_computes_it_or_all_of_its_steps(table):
     gemmini, mx = limits("gemmini", table), limits("mx_gemmini", table)
-    assert {name.split(".")[1] for name in gemmini.operators} == {"add", "mul", "multiply", "neg", "mm", "addcmul"}
-    assert mx.operators.keys() - gemmini.operators.keys() == {"aten.sub.Tensor", "aten.exp.default"}    # softmax has a div
-    assert "negf" in gemmini.done and "negf" not in gemmini.computations
+    assert {name.split(".")[1] for name in gemmini.operators} == {"add", "mm"}
+    assert {name.split(".")[1] for name in mx.operators.keys() - gemmini.operators.keys()} == {
+        "sub", "mul", "multiply", "neg", "exp", "addcmul"}      # softmax has a div
+    assert "negf" in mx.done and "negf" not in mx.computations
 
 
 def test_an_operator_that_only_a_special_argument_turns_into_another_one_is_not_in_scope(table):
     """The table lowers elu with alpha = 0, which is a relu."""
-    assert "max" in limits("gemmini", table).computations and "aten.elu.default" not in limits("gemmini", table).operators
+    assert "max" in limits("mx_gemmini", table).done and "aten.elu.default" not in limits("mx_gemmini", table).operators
 
 
-def test_a_block_scaled_format_is_not_one_that_a_module_can_store(table):
-    stored = [limits(name, table).small & {"i8", "f8E4M3FN"} for name in ("gemmini", "mx_gemmini", "atlas")]
-    assert stored == [{"i8"}, set(), {"f8E4M3FN"}]
+def test_programs_use_the_formats_of_the_matrix_products():
+    formats = [formats_of(load_design(DESIGNS / name / "spec")) for name in ("gemmini", "mx_gemmini", "atlas")]
+    assert [(one.operand, one.vector) for one in formats] == [("i8", "i32"), ("f8E4M3FN", "bf16"), ("f8E4M3FN", "bf16")]
 
 
-def module(operators, steps, small=()):
+def one(names, *sources):
+    """An operation of a program: its steps, and the numbers of the operations that it reads."""
+    return tuple({"computation": name, "mlir": ""} for name in names.split()), set(sources)
+
+
+def module(operators, steps, ends=("bf16",)):
+    flow = one(steps, None),
     return Emitted(frozenset(f"aten.{name}" for name in operators.split()), frozenset({*steps.split(), "copy"}),
-                   tuple({"computation": name, "mlir": ""} for name in steps.split()), frozenset(small))
+                   flow[0][0], frozenset(ends), flow)
+
+
+def test_a_step_that_the_design_only_does_together_with_others_needs_all_of_them(table):
+    """Gemmini scales a sum when it rounds it to int8, but multiplies no matrices element by element."""
+    gemmini = limits("gemmini", table)
+    assert on_host(module("", "matmul mul quantize", ["i8"]), gemmini) == []
+    assert on_host(module("", "matmul max mul quantize", ["i8"]), gemmini) == []
+    assert on_host(module("", "mul add quantize", ["i8"]), gemmini) == ["mul", "quantize"]
+
+
+def test_a_program_in_other_formats_needs_the_host(table):
+    mx = limits("mx_gemmini", table)
+    assert on_host(module("", "matmul exp", ["f8E4M3FN", "bf16"]), mx) == []
+    assert on_host(module("", "exp", ["bf16", "f32"]), mx) == ["a tensor of f32"]
+
+
+def test_to_widen_the_factors_belongs_to_the_product():
+    flow = [one("dequantize", None), one("transpose", 0), one("matmul", 1, None), one("dequantize", None), one("exp", 3),
+            one("quantize dequantize", 4), one("matmul", 5)]
+    assert [[step["computation"] for step in own] for own, _ in _folded(flow)] == [
+        [], ["transpose"], ["matmul"], ["dequantize"], ["exp"], ["quantize"], ["matmul"]]
 
 
 def test_an_operator_needs_no_test_if_all_its_steps_are_tested_movement_included():
@@ -79,32 +108,26 @@ def test_an_operator_needs_no_test_if_all_its_steps_are_tested_movement_included
 
 
 def test_hand_offs_follow_the_data_through_movement():
-    def one(names, *sources):
-        return [{"computation": name, "mlir": ""} for name in names.split()], set(sources)
-
     flow = [one("matmul", None), one("transpose", 0), one("exp mul", 1, None), one("log2", 2), one("exp", None)]
     assert hand_offs(flow, {"matmul", "exp", "mul"}) == {
         "array > vector": 1, "memory > array": 1, "memory > vector": 1, "vector > host": 1, "vector > vector": 1}
 
 
-def test_modules_are_chosen_that_repeat_the_fewest_steps(table):
+def test_modules_are_chosen_that_repeat_the_fewest_steps_and_need_no_host(table):
     mx = limits("mx_gemmini", table)
     found = {"swept": module("mm.default add.Tensor", "matmul transpose add"),
              "repeats": module("exp.default add.Tensor mul.Tensor", "add mul exp add"),
              "scale": module("mul.Tensor", "mul"),
              "activation": module("exp.default sub.Tensor", "exp sub"),
-             "host": module("mul.Tensor softmax.int", "abs mul div"),
-             "integer": module("sub.Tensor", "sub", ["i8"])}
-    assert outside(found["host"].steps, mx.done) == ["div"]
-    assert choose(found, mx, ["swept"]) == ["swept", "scale", "activation", "host"]        # abs needs the host here
-    found["magnitude"] = module("abs.default", "abs")
+             "host": module("mul.Tensor softmax.int", "rsqrt mul div")}
+    assert on_host(found["host"], mx) == ["div"]
     names = choose(found, mx, ["swept"])
-    assert names == ["swept", "scale", "activation", "magnitude"]
+    assert names == ["swept", "scale", "activation"]
     result = report(load_design(DESIGNS / "mx_gemmini/spec"), mx, found, names)
     assert result["modules"]["activation"]["only here"] == ["exp", "sub"]
-    assert result["coverage"]["steps"] == {"in all modules": 6, "different": 6}
+    assert result["coverage"]["steps"] == {"in all modules": 5, "different": 5}
     assert result["missing"]["operators"]["aten.neg.default"]["steps that nothing tests"] == []
-    assert result["missing"]["computations"]["quantize"] == ["mxfp4", "mxfp6_lut", "mxfp8"]
+    assert result["missing"]["computations"]["rsqrt"] == ["bf16"]
 
 
 def test_sizes_follow_the_largest_tile_of_the_matrix_products():
