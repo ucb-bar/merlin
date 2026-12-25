@@ -67,7 +67,7 @@ def test_arguments_become_the_fields_and_registers_of_an_operation():
 
 
 @pytest.mark.parametrize("change, message", (
-    ({"n": 16}, "not a multiple of 32"), ({"m": 48}, "3 is not a multiple of 2"),
+    ({"n": 16}, "not a multiple of 32"),
     ({"k": 48}, "not a multiple of 32"), ({"k": 1 << 21}, "does not fit"),
     ({"depth": 1}, "no option"), ({"LOOP_WS.full_c": 1}, "no option"),
 ))
@@ -84,8 +84,8 @@ def test_a_field_that_counts_in_steps_refuses_a_size_between_them():
 @pytest.mark.parametrize("name, change, message", (
     ("mxfp8", {"k": 2080}, "8320 of LOOP_SCRATCHPAD_ROWS, which is 8192"),
     ("mxfp8", {"k": 2080, "LOOP_WS.a_half": 1, "LOOP_WS.b_half": 2}, None),  # one loop with the whole scratchpad
-    # Four tiles share a group of accumulator rows, and a narrow result leaves most of each group empty.
-    ("mxfp8", {"m": 256, "n": 64}, None), ("mxfp8", {"m": 288, "n": 32}, "288 of LOOP_ACCUMULATOR_ROWS, which is 256"),
+    # Two by two tiles share a group of accumulator rows, and an odd row of tiles leaves half of its group empty.
+    ("mxfp8", {"m": 512, "n": 32}, None), ("mxfp8", {"m": 528, "n": 32}, "272 of LOOP_ACCUMULATOR_ROWS, which is 256"),
     ("mxfp4", {"m": 512, "n": 32}, None), ("mxfp4", {"m": 544, "n": 32}, "272 of LOOP_ACCUMULATOR_ROWS, which is 256"),
     # One set of weight codebooks serves the whole loop, or each block of 32 along k has its own.
     ("mxfp6_lut", {"n": 256, "k": 128}, None),
@@ -98,7 +98,7 @@ def test_a_use_that_takes_more_than_config_py_gives_is_refused(name, change, mes
 
 @pytest.mark.parametrize("name, index", (("mxfp8", "m"), ("mxfp8", "k"), ("mxfp4", "n")))
 def test_the_largest_size_is_the_last_one_that_is_accepted(name, index):
-    """The addresses are not known yet. An FP8 loop accepts every other group of 16 rows, so the search has gaps."""
+    """The addresses are not known yet. Most indices only take every 32nd size, so the search has gaps."""
     use = Use("loop_matmul", loop(name).formats, {"m": 32, "n": 32, "k": 32})
     legal = [size for size in range(1, 700) if not refusal(MX, replace(use, arguments={**use.arguments, index: size}))]
     for most in (32, 48, 100, 699):
