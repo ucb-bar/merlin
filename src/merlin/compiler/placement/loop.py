@@ -1,12 +1,109 @@
-"""Prove ownership for a synchronous dense contraction in a host-driven loop."""
+"""Find placed calls and check the host control flow around them.
+
+A generated compiler repository carries a copy of this file, so it uses xDSL and no other Merlin module than
+:mod:`merlin.common.placed_ir`.
+"""
 
 from dataclasses import dataclass
 
-from xdsl.dialects import arith, builtin, math, scf, tensor
+from xdsl.dialects import arith, builtin, func, math, scf, tensor
 from xdsl.dialects.linalg.ops import FillOp, GenericOp, YieldOp
-from xdsl.ir import BlockArgument
+from xdsl.ir import BlockArgument, ParametrizedAttribute
 from xdsl.ir.affine import AffineMap
 from xdsl.traits import Pure
+
+from merlin.common.placed_ir import PLACEMENT, entry_function
+
+
+def _symbol_references(attribute):
+    if isinstance(attribute, builtin.SymbolRefAttr):
+        yield attribute
+    elif isinstance(attribute, builtin.DictionaryAttr):
+        for value in attribute.data.values():
+            yield from _symbol_references(value)
+    elif isinstance(attribute, builtin.ArrayAttr):
+        for value in attribute:
+            yield from _symbol_references(value)
+    elif isinstance(attribute, ParametrizedAttribute):
+        for value in attribute.parameters:
+            yield from _symbol_references(value)
+
+
+def placed_calls(module):
+    """Pair every placed call in the entry and its checked SCF scopes with the function it calls."""
+    entry = entry_function(module)
+    if len(entry.body.blocks) != 1:
+        raise ValueError("placed MLIR requires a single entry block")
+    definitions = {op.sym_name.data: op for op in module.ops
+                   if isinstance(op, func.FuncOp) and PLACEMENT in op.attributes}
+    if not definitions:
+        return []
+    block = entry.body.block
+    calls = []
+    bound = set()
+    for op in module.walk():
+        for attr in (*op.attributes.values(), *op.properties.values()):
+            for ref in _symbol_references(attr):
+                name = ref.root_reference.data
+                if name not in definitions:
+                    continue
+                if (not isinstance(op, func.CallOp) or not supports_device_scope(op, block)
+                        or attr is not op.callee or ref.nested_references or name in bound):
+                    raise ValueError("a placed computation requires one direct entry-block call site or checked SCF scope")
+                calls.append((op, definitions[name]))
+                bound.add(name)
+    if bound != definitions.keys():
+        raise ValueError("placed computations must have a call in the entry or a checked SCF scope")
+    return calls
+
+
+def dispatch_steps(graph):
+    """Enumerate the lexical dispatch sites of a program schedule; execution chooses one branch dynamically."""
+    for step in graph["steps"]:
+        if "callee" in step:
+            yield step
+        for branch in step.get("branches", ()):
+            yield from dispatch_steps(branch)
+        if "loop" in step:
+            yield from dispatch_steps(step["loop"])
+
+
+def in_conditional_scope(op, entry):
+    """Only single-execution structured branch edges can contain placed calls."""
+    while op.parent is not entry:
+        block = op.parent
+        if block is None or len(block.parent.blocks) != 1 or not isinstance(op.parent_op(), scf.IfOp):
+            return False
+        op = op.parent_op()
+    return True
+
+
+def scalar_loop(loop):
+    """Admit existing synchronous scalar recurrences."""
+    return (eligible_loop(loop)
+            and all(isinstance(value.type, (builtin.IndexType, builtin.IntegerType)) for value in loop.iter_args))
+
+
+def supports_device_scope(op, entry, *, inputs=None, results=None, tensor_loops=True):
+    """Check a static call scope and prove every live value across a loop backedge."""
+    structured, loop = enclosing_loop(op, entry)
+    if not structured:
+        return False
+    if loop is None:
+        return True
+    if not eligible_loop(loop):
+        return False
+    operands = op.operands if inputs is None else inputs
+    outputs = op.results if results is None else results
+    if not scalar_loop(loop):
+        return tensor_loops and recurrence(loop, op, entry, operands, outputs) is not None
+    return (len(operands) == 2 and operands[0] is not operands[1] and len(outputs) == 1
+            and all(borrowed(value, entry) and dense_matrix(value) for value in operands)
+            and dense_matrix(outputs[0]) and bool(outputs[0].uses)
+            and all(isinstance(use.operation, tensor.ExtractOp) and use.index == 0
+                    and use.operation.parent is op.parent and op.is_before_in_block(use.operation)
+                    for use in outputs[0].uses)
+            and pure_host_loop(loop, candidate=op, entry=entry, outputs=outputs))
 
 
 def enclosing_loop(operation, entry):

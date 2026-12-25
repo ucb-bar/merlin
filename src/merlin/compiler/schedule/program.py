@@ -18,6 +18,7 @@ from merlin.compiler.dialects.schedule import (
 )
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
+from merlin.compiler.placement.loop import dispatch_steps
 from merlin.runtime.graph import assemble_regions
 
 FILENAME = "program-schedule.mlir"
@@ -124,17 +125,6 @@ class ProgramSchedule:
         for port, value in enumerate(returns):
             lifetimes[value]["return_ports"].append(port)
         return {"input_count": len(arguments), "steps": steps, "returns": returns, "values": lifetimes}, tiles
-
-
-def dispatch_steps(graph):
-    """Enumerate lexical dispatch sites; execution chooses one branch dynamically."""
-    for step in graph["steps"]:
-        if "callee" in step:
-            yield step
-        for branch in step.get("branches", ()):
-            yield from dispatch_steps(branch)
-        if "loop" in step:
-            yield from dispatch_steps(step["loop"])
 
 
 def _branch_scope(graph, path):

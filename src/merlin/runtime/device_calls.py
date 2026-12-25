@@ -1,4 +1,8 @@
-"""Construct host-to-device calls using only standard xDSL operations."""
+"""Construct host-to-device calls using only standard xDSL operations.
+
+A generated compiler repository carries a copy of this file and of :mod:`merlin.compiler.placement.loop`, because it runs
+where Merlin's source is not readable.
+"""
 
 from hashlib import sha256
 from io import StringIO
@@ -14,18 +18,17 @@ HOST_TEMPORARY_ALIGNMENT = 64
 
 def replace_with_call(module, entry, operation, symbol, *, arguments=None, result_types=None, restore=None):
     """Replace a tensor operation with a bare-pointer output-parameter call."""
-    from merlin.compiler.placement import loop as loop_scope
-    from merlin.compiler.placement.outlined import scalar_loop, supports_device_scope
+    from merlin.compiler.placement.loop import enclosing_loop, recurrence as find_recurrence, scalar_loop, supports_device_scope
 
     block = entry.body.block
     if not supports_device_scope(operation, block, inputs=arguments):
         raise ValueError("native device calls require an entry operation or a checked SCF scope")
     arguments = operation.operands if arguments is None else arguments
-    _, loop = loop_scope.enclosing_loop(operation, block)
+    _, loop = enclosing_loop(operation, block)
     if loop is not None and not scalar_loop(loop):
         if result_types is not None or restore is not None:
             raise ValueError("tensor recurrence requires a raw native call without layout adapters")
-        recurrence = loop_scope.recurrence(loop, operation, block, arguments, operation.results)
+        recurrence = find_recurrence(loop, operation, block, arguments, operation.results)
         _bind_recurrence(module, entry, operation, symbol, arguments, recurrence)
         return
     expected = [value.type for value in operation.results]
@@ -171,7 +174,7 @@ def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, resu
 
 def bind_group(module, entry, calls, symbol):
     """Replace an adjacent group inside the same entry or branch block."""
-    from merlin.compiler.placement.outlined import in_conditional_scope
+    from merlin.compiler.placement.loop import in_conditional_scope
 
     members = set(calls)
     if (len(calls) < 2 or not in_conditional_scope(calls[0], entry.body.block)
@@ -191,7 +194,7 @@ def bind_group(module, entry, calls, symbol):
 
 
 def _scheduled_calls(module, entry, calls, schedule):
-    from merlin.compiler.schedule.program import dispatch_steps
+    from merlin.compiler.placement.loop import dispatch_steps
 
     source = StringIO()
     Printer(stream=source, print_generic_format=True).print_op(module)
@@ -227,14 +230,14 @@ def _scheduled_calls(module, entry, calls, schedule):
 
 def connect(module, contracts, symbols, *, program_schedule=None):
     """Build host calls in lexical order from compiler-provided device symbols."""
-    from merlin.compiler.frontend import ir
-    from merlin.compiler.placement import outlined
+    from merlin.common.placed_ir import entry_function
+    from merlin.compiler.placement.loop import placed_calls
 
     if set(symbols) != {row["index"] for row in contracts}:
         raise ValueError("device symbols must cover each placed dispatch index exactly once")
-    entry = ir.entry_function(module)
-    dispatches = outlined.dispatches(module)
-    calls = [dispatch.call for dispatch in dispatches]
+    entry = entry_function(module)
+    placed = placed_calls(module)
+    calls = [call for call, _ in placed]
     if program_schedule is not None:
         calls = _scheduled_calls(module, entry, calls, program_schedule)
     bindings = {}
@@ -244,7 +247,7 @@ def connect(module, contracts, symbols, *, program_schedule=None):
         bind_dispatch(module, entry, call, symbols[row["index"]], contract=row)
         if row["command_proof"]:
             bindings[str(row["index"])] = symbols[row["index"]]
-    for dispatch in dispatches:
-        Rewriter.erase_op(dispatch.function)
+    for _, function in placed:
+        Rewriter.erase_op(function)
     return bindings
 

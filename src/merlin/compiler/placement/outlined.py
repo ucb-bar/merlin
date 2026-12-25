@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 from math import prod
 
-from xdsl.dialects import builtin, func, scf, tensor
-from xdsl.ir import Block, ParametrizedAttribute, Region
+from xdsl.dialects import builtin, func, scf
+from xdsl.ir import Block, Region
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.placed_ir import PLACEMENT, REUSE, UNITS
@@ -12,6 +12,11 @@ from merlin.compiler.discovery.convolution_window import Convolution
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, _check_tensor_body, structured
 from merlin.compiler.placement import loop as loop_scope
+from merlin.compiler.placement.loop import (
+    in_conditional_scope as in_conditional_scope,
+    scalar_loop as scalar_loop,
+    supports_device_scope as supports_device_scope,
+)
 
 
 @dataclass(frozen=True)
@@ -112,84 +117,13 @@ def stamp(module, units, tiles=()):
     module.attributes[UNITS] = builtin.DictionaryAttr({key: builtin.StringAttr(value) for key, value in selected.items()})
 
 
-def _symbol_references(attribute):
-    if isinstance(attribute, builtin.SymbolRefAttr):
-        yield attribute
-    elif isinstance(attribute, builtin.DictionaryAttr):
-        for value in attribute.data.values():
-            yield from _symbol_references(value)
-    elif isinstance(attribute, builtin.ArrayAttr):
-        for value in attribute:
-            yield from _symbol_references(value)
-    elif isinstance(attribute, ParametrizedAttribute):
-        for value in attribute.parameters:
-            yield from _symbol_references(value)
-
-
 def dispatches(module):
     """Resolve unique placed calls in the entry and its checked SCF scopes."""
-    entry = ir.entry_function(module)
-    if len(entry.body.blocks) != 1:
-        raise InterfaceError("placed MLIR requires a single entry block")
-    definitions = {op.sym_name.data: op for op in module.ops
-                   if isinstance(op, func.FuncOp) and PLACEMENT in op.attributes}
-    if not definitions:
-        return []
-    block = entry.body.block
-    calls = []
-    bound = set()
-    for op in module.walk():
-        for attr in (*op.attributes.values(), *op.properties.values()):
-            for ref in _symbol_references(attr):
-                name = ref.root_reference.data
-                if name not in definitions:
-                    continue
-                if (not isinstance(op, func.CallOp) or not supports_device_scope(op, block)
-                        or attr is not op.callee or ref.nested_references or name in bound):
-                    raise InterfaceError("a placed computation requires one direct entry-block call site or checked SCF scope")
-                calls.append(Dispatch(op, definitions[name]))
-                bound.add(name)
-    if bound != definitions.keys():
-        raise InterfaceError("placed computations must have a call in the entry or a checked SCF scope")
-    return calls
-
-
-def in_conditional_scope(op, entry):
-    """Only single-execution structured branch edges can contain placed calls."""
-    while op.parent is not entry:
-        block = op.parent
-        if block is None or len(block.parent.blocks) != 1 or not isinstance(op.parent_op(), scf.IfOp):
-            return False
-        op = op.parent_op()
-    return True
-
-
-def scalar_loop(loop):
-    """Admit existing synchronous scalar recurrences."""
-    return (loop_scope.eligible_loop(loop)
-            and all(isinstance(value.type, (builtin.IndexType, builtin.IntegerType)) for value in loop.iter_args))
-
-
-def supports_device_scope(op, entry, *, inputs=None, results=None, tensor_loops=True):
-    """Check a static call scope and prove every live value across a loop backedge."""
-    structured, loop = loop_scope.enclosing_loop(op, entry)
-    if not structured:
-        return False
-    if loop is None:
-        return True
-    if not loop_scope.eligible_loop(loop):
-        return False
-    operands = op.operands if inputs is None else inputs
-    outputs = op.results if results is None else results
-    if not scalar_loop(loop):
-        return tensor_loops and loop_scope.recurrence(loop, op, entry, operands, outputs) is not None
-    return (len(operands) == 2 and operands[0] is not operands[1] and len(outputs) == 1
-            and all(loop_scope.borrowed(value, entry) and loop_scope.dense_matrix(value) for value in operands)
-            and loop_scope.dense_matrix(outputs[0]) and bool(outputs[0].uses)
-            and all(isinstance(use.operation, tensor.ExtractOp) and use.index == 0
-                    and use.operation.parent is op.parent and op.is_before_in_block(use.operation)
-                    for use in outputs[0].uses)
-            and loop_scope.pure_host_loop(loop, candidate=op, entry=entry, outputs=outputs))
+    ir.entry_function(module)
+    try:
+        return [Dispatch(call, function) for call, function in loop_scope.placed_calls(module)]
+    except ValueError as exc:
+        raise InterfaceError(str(exc)) from exc
 
 
 def adapt_tile_panel(module, design):

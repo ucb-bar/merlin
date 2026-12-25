@@ -279,7 +279,7 @@ def create(
             )
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
     if manifest.outlined_dispatches and manifest.host_compilation == "merlin":
-        files["tools/_host_abi.py"] = resources("merlin.runtime").joinpath("device_calls.py").read_text()
+        files.update(_host_abi())
     if generated:
         files["pyproject.toml"] += (
             f'\n[tool.setuptools.package-data]\n"{target}_mlir.dialect.isa" = ["machine.json"]\n'
@@ -292,6 +292,23 @@ def create(
         path.write_text(text)
         written.append(path)
     return written
+
+
+# Merlin modules that build the host graph, and their names in ``tools/`` of a repository.
+HOST_ABI = {"merlin.runtime.device_calls": "_host_abi", "merlin.compiler.placement.loop": "_placed_calls",
+            "merlin.common.placed_ir": "_placed_ir"}
+
+
+def _host_abi():
+    """Copies that import each other, because an author's compiler runs where Merlin's source is not readable."""
+    files = {}
+    for module, name in HOST_ABI.items():
+        package, _, stem = module.rpartition(".")
+        text = resources(package).joinpath(f"{stem}.py").read_text()
+        for other, local in HOST_ABI.items():
+            text = text.replace(f"from {other} import ", f"from {local} import ")
+        files[f"tools/{name}.py"] = text
+    return files
 
 
 def _tile_import(spec, mappings):

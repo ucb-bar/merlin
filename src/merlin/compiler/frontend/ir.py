@@ -23,6 +23,7 @@ from xdsl.dialects.tensor import Tensor
 from xdsl.ir import Dialect
 from xdsl.printer import Printer
 
+from merlin.common.placed_ir import entry_function as entry_function
 from merlin.common.xdsl_parse import parse_module
 
 
@@ -91,16 +92,6 @@ def op_name(op: Any) -> str:
     if op.name == "builtin.unregistered":
         return op.op_name.data
     return op.name
-
-
-def entry_function(module: ModuleOp) -> Any:
-    from merlin.common.placed_ir import PLACEMENT
-
-    functions = [op for op in module.ops if op.name == "func.func" and op.body.blocks
-                 and PLACEMENT not in op.attributes]
-    if len(functions) != 1:
-        raise ValueError(f"expected one function with a body, found {len(functions)}")
-    return functions[0]
 
 
 def element_type(value_type: Any) -> str | None:

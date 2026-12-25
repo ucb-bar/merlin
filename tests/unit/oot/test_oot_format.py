@@ -3,6 +3,8 @@
 import copy
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,11 +12,14 @@ import pytest
 from tests.assertions import raises
 from oot_fixtures import make_compiler
 
+from merlin.compiler.frontend import ir
+from merlin.compiler.interface.tiles import tile_program
 from merlin.contracts import load_design
 from merlin.contracts.dialects.machine import isa_digest
 from merlin.contracts.dialects.machine_check import check as check_machine
 from merlin.oot.cli import main
 from merlin.oot.grading import probe
+from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository import layout, scaffold
 from merlin.oot.repository.manifest import ManifestError, parse
 
@@ -138,6 +143,37 @@ def test_scaffold_admits_only_selected_legal_tile_mappings(tmp_path):
     for invalid in ((), ("projection", "projection"), ("absent",)):
         with raises(ValueError, contains="select distinct legal design mappings"):
             scaffold.create(tmp_path / "reject", **options, tile_mappings=invalid)
+
+
+def test_the_host_helper_runs_without_merlin(tmp_path):
+    """An author's compiler runs in a sandbox that hides Merlin's source."""
+    spec = DESIGNS / "mx_gemmini" / "spec"
+    design = load_design(spec)
+    scaffold.create(tmp_path / "repo", target=design.name, flavor="xdsl", levels=["tile", "isa"], design=spec,
+                    input="merlin.placed", author_lowering=True)
+    placed = PlacedProgram(tile_program(design, "projection", outlined=True), [design])
+    text = ir.print_generic(placed.module)
+    context = {"dispatches": placed.contracts(), "program_schedule": PlacedProgram(text, [design]).schedule.record()}
+    (tmp_path / "program.json").write_text(json.dumps({"text": text, **context}))
+    code = """if True:
+        import json, sys
+        sys.modules["merlin"] = None
+        from _host_abi import connect
+        from xdsl.context import Context
+        from xdsl.dialects import get_all_dialects
+        from xdsl.parser import Parser
+        context = Context()
+        for name, dialect in get_all_dialects().items():
+            context.register_dialect(name, dialect)
+        program = json.load(open("program.json"))
+        module = Parser(context, program["text"]).parse_module()
+        connect(module, program["dispatches"], {0: "device_routine"}, program_schedule=program["program_schedule"])
+        module.verify()
+        print([op.sym_name.data for op in module.ops])
+    """
+    run = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
+                         env={**os.environ, "PYTHONPATH": str(tmp_path / "repo/tools")})
+    assert run.stdout.strip() == "['forward', 'device_routine']", run.stderr
 
 
 def test_a_compiler_passes_check_and_probe(tmp_path):
