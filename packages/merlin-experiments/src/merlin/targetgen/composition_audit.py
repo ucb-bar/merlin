@@ -725,7 +725,7 @@ def _bound_scaled_loads(loads, operands):
     ordered = all("accumulate" in part for part in operands)
     for load, config in loads:
         if _known(load, "is_acc_addr") is not True:
-            if not ordered and _known(load, "is_acc_addr") is False and _buffer_identity(load.get("dram")) not in wanted:
+            if not ordered and _buffer_identity(_known(load, "dram")) not in wanted:
                 continue  # Scratchpad work beside the sum, such as the operands of a seed.
             raise ValueError("scaled operand load does not target the accumulator")
         identity = _identity(_known(load, "dram"))
@@ -755,6 +755,11 @@ def _bound_scaled_loads(loads, operands):
 
 
 def _k_extension(commits, parameters, hardware):
+    """Every stored tile receives at least the K tiles its source and extension rows can fill.
+
+    How the extension digits are packed is the schedule's choice, and a dense one also multiplies
+    zero blocks, so more work is allowed; less cannot hold the declared rows.
+    """
     source, extension = parameters.get("source_k"), parameters.get("extension_k")
     if type(source) is not int or source <= 0 or type(extension) is not int or extension <= 0:
         raise ValueError("UNKNOWN: k_extension needs source and coefficient-digit K extents")
@@ -785,8 +790,11 @@ def _k_extension(commits, parameters, hardware):
             if any(type(value) is not int or value <= 0 for value in (rows, cols)):
                 raise ValueError("UNKNOWN: pooled K-extension image extent is unresolved")
             destinations = [base + offset for offset in range(0, rows * cols, tile)]
+        # A store narrower than the array needs only its own columns' share of the digit rows.
+        columns = min(tile, store.get("cols") or tile)
+        needed = (source + -(-extension * columns // tile) + tile - 1) // tile
         for address in destinations:
-            if pending.pop(address, 0) != extended:
+            if pending.pop(address, 0) < needed:
                 raise ValueError("k_extension lacks the declared extra K tiles per output")
     if pending:
         raise ValueError("K-extension compute work targets a different accumulator output")

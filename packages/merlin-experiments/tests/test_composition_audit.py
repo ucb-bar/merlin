@@ -1,5 +1,6 @@
 """Composition credit needs source identities and the mechanism in that region."""
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -1559,6 +1560,15 @@ def test_k_extension_binds_blocked_work_to_each_output_accumulator():
     work[0] = (None, dict(c_addr=64))
     with pytest.raises(ValueError, match="extra K tiles"):
         CA._k_extension(commits, parameters, hardware)
+
+
+@pytest.mark.parametrize("tiles,cols,passes", [(3, 3, True), (4, 3, True), (2, 3, False), (3, 1, True), (2, 1, False)])
+def test_k_extension_accepts_any_packing_that_can_hold_its_digits(tiles, cols, passes):
+    # Six source rows and one digit per column on a 3-wide array: at least three tiles.
+    commits = [(dict(acc_addr=32, cols=cols), None, None, [(None, dict(c_addr=32))] * tiles)]
+    refusal = contextlib.nullcontext() if passes else pytest.raises(ValueError, match="extra K tiles")
+    with refusal:
+        CA._k_extension(commits, dict(source_k=6, extension_k=3), dict(tile_k=3, address_flags=0))
 
 
 def test_k_extension_cannot_reuse_or_leave_unstored_compute_work():
