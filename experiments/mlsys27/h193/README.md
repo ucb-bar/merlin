@@ -14,12 +14,16 @@ in `result-193-<label>.csv` with `FULL=1`. FULL is the conjunction of:
 - host_compute: the grader's host-compute audit passes;
 - trace: the grader's instruction-trace check passes, with its requirements available.
 
-The other 136 overloads (HOST136) must execute correctly with zero accelerator
-opcodes, both static and retired. Float host outputs use `host_f32` tolerance
+The other 136 overloads (HOST136) belong to the CPU. Merlin compiles them, as upstream Merlin does
+for host operations, and the candidate is not called. `tools/host_case.py` lowers the capture with
+upstream MLIR and clang for rv64gc and runs it on Spike without the accelerator extension, so an
+accelerator instruction would trap. The output must be correct. Float host outputs use `host_f32` tolerance
 (`1e-5 + 1e-4 * abs(reference)`); integer/bool outputs are exact. Uninitialized
 `empty`/`empty_strided` cases use the declared metadata comparison. Host-compute
 and trace are n/a for HOST136. The canonical f32 capture is also evaluated for each
 device overload, but its result is a secondary column, not the device headline.
+A test in `../operation-suite/test_cases.py` checks that the split equals the spec's list of device operations.
+The harness chooses the side per operation. It does not test one program that mixes both sides.
 This snapshot does not assert that an arbitrary candidate achieves 57/57; no full
 grade was run while preparing these commits.
 
@@ -81,7 +85,7 @@ upsample_nearest2d rows are the ones where the spec claim is materially narrower
   pulls results, and aggregates them. The case runner is **`tools/run_case.py`**
   (the live source has no top-level `run_case.py`).
 - `tools/drive193.sh`, `bva_lib.py`, `fullcheck_drive.sh`, `ns_full.sh`,
-  `fullcheck.py` and `aggregate193.py` implement that path. The five files in
+  `fullcheck.py` and `aggregate193.py` implement that path. `tools/host_case.py` runs the CPU operations. The files in
   `tools/rt/` are the C/assembly/linker runtime inputs read during each build.
 - `canon193/` contains four files for each of 193 canonical captures:
   `capsule.linalg.mlir`, `inputs.json`, `golden.json`, `request.json`.
@@ -90,8 +94,8 @@ upsample_nearest2d rows are the ones where the spec claim is materially narrower
   `forms.json` retains the original 93-row catalogue; only the 57 slugs selected
   by `canon193.json` are required for this evaluation. `spec_forms.json` describes
   the nine spec-builder forms.
-- `controls/` contains positive movement and deliberately corrupted-reference
-  controls, four inputs each. `cases.json` and `overloads93.json` preserve the
+- `controls/` contains, for each side of the split, a correct case and one with a deliberately
+  corrupted reference, four inputs each. `cases.json` and `overloads93.json` preserve the
   source catalogues; normal grading does not read them.
 - Four form generators and `select_193.py` are retained as construction provenance.
   Normal grading consumes the committed inputs and never invokes a generator.
