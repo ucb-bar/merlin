@@ -266,7 +266,8 @@ def test_task_paths_fill_the_task_text(tmp_path, monkeypatch):
     for tier in raw["grader"]["tiers"]:
         tier["cwd"] = str(EXAMPLE.parent / "grader")
     (tmp_path / "run.json").write_text(json.dumps(raw))
-    assert load_config(tmp_path / "run.json").task == f"Read {tmp_path / 'inputs'}."
+    config = load_config(tmp_path / "run.json")
+    assert (config.name, config.task) == (raw["name"], f"Read {tmp_path / 'inputs'}.")
     raw["task"]["paths"]["DESIGN"] = "$MERLIN_TEST_PUBLIC_ROOT/inputs"
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with raises(ConfigError, contains="MERLIN_TEST_PUBLIC_ROOT"):
