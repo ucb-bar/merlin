@@ -39,7 +39,7 @@ a verified RTL simulator is available. Capsule requirements remain authoritative
 a missing required adapter makes the result incomplete.
 
 The direct Verilator adapter holds one of four per-user advisory slots under
-`/tmp/merlin_verilator_slots_<uid>` and includes slot wait in its wall budget.
+`/tmp/merlin_verilator_slots_<uid>`; waiting for one is not charged to the program's time limit.
 All participating grades share these slots. Unrelated native simulator launches
 do not participate. Do not nest reservations or launch concurrent children in
 one reservation. Runtime checks reopen the pin before and after execution and

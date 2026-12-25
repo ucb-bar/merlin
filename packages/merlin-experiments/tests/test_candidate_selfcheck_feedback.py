@@ -128,18 +128,13 @@ def test_oracle_timeout_reason_does_not_exculpate_or_blame_emitted_program():
     assert "timed out after 1800 seconds" in reason
 
 
-def test_waiting_for_a_simulator_slot_is_a_timeout_and_a_crash_is_not(tmp_path):
+def test_an_expired_time_limit_is_a_timeout_and_a_crash_is_not():
     from merlin.common.execution_deadline import ExecutionDeadline
-    from merlin.targetgen.rtl_simulator_slot import verilator_slot
 
-    tmp_path.chmod(0o700)
-    with pytest.raises(TimeoutError) as waited:
-        with verilator_slot(timeout=0, root=tmp_path):
-            pass
     with pytest.raises(TimeoutError) as expired:
         ExecutionDeadline(0.0, 1e-9).remaining()
     killed = subprocess.TimeoutExpired("simulator", 1200)
-    assert all(selfcheck.CR._wall_budget_expired(error) for error in (waited.value, expired.value, killed))
+    assert all(selfcheck.CR._wall_budget_expired(error) for error in (expired.value, killed))
     assert not selfcheck.CR._wall_budget_expired(RuntimeError("simulator exited with status 1"))
 
 

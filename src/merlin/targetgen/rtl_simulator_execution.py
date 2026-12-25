@@ -23,15 +23,14 @@ class SimulatorExecution:
 
 
 def run_verified(execution: SimulatorExecution, operation):
-    """Reopen an optional hardware pin around an operation using the remaining budget."""
+    """Reopen an optional hardware pin around an operation; its time limit starts once a simulator is free."""
     started = time.monotonic()
     backend, engine, target = execution.backend, execution.engine, execution.target
     timeout, unavailable = execution.timeout, execution.unavailable
-    slot = verilator_slot(timeout=timeout) if engine == "verilator" else nullcontext(timeout)
-    with slot as remaining:
+    with verilator_slot() if engine == "verilator" else nullcontext():
         admitted = time.monotonic()
         binding = verify_selected(backend, engine, target) if engine != "spike" else None
-        remaining -= time.monotonic() - admitted
+        remaining = timeout - (time.monotonic() - admitted)
         if remaining <= 0:
             raise unavailable("RTL simulator verification exhausted the capsule deadline")
         result = operation(remaining)

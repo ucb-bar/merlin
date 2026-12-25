@@ -43,37 +43,20 @@ def _try_reserve(root: Path) -> int | None:
     return None
 
 
-def _wait_for_slot(root: Path, deadline: float) -> tuple[int, float]:
-    fd = None
-    try:
-        while fd is None:
-            fd = _try_reserve(root)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Verilator slot wait exhausted the capsule deadline")
-            if fd is None:
-                time.sleep(min(0.1, remaining))
-        return fd, remaining
-    except BaseException:
-        if fd is not None:
-            os.close(fd)
-        raise
-
-
 @contextmanager
-def verilator_slot(*, timeout: float, root: Path | None = None):
-    """Reserve one of the same user's shared slots; release on exit or process death.
+def verilator_slot(root: Path | None = None):
+    """Wait for one of the same user's shared slots; release on exit or process death.
 
-    The wait consumes the caller's wall budget. These advisory locks coordinate
-    Merlin adapters; unrelated native launches do not participate in the policy.
-    Callers must not nest reservations or run concurrent children in one slot.
+    The wait is not charged to the caller's time limit. It ends because every holder runs under its own
+    limit. These advisory locks coordinate Merlin adapters; unrelated native launches do not participate
+    in the policy. Callers must not nest reservations or run concurrent children in one slot.
     """
     root = root or Path("/tmp") / f"merlin_verilator_slots_{os.getuid()}"
     _private_directory(root)
-    deadline = time.monotonic() + timeout
-    fd, remaining = _wait_for_slot(root, deadline)
+    while (fd := _try_reserve(root)) is None:
+        time.sleep(0.1)
     try:
-        yield remaining
+        yield
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)

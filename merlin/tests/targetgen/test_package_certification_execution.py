@@ -9,10 +9,9 @@ from merlin.targetgen import package_certification, rtl_simulator_execution
 
 def _slot(events):
     @contextmanager
-    def reserve(*, timeout):
+    def reserve():
         events.append("admitted")
-        assert timeout == 30
-        yield 17
+        yield
         events.append("released")
 
     return reserve
@@ -34,7 +33,7 @@ def _verifier(events, pin_state):
 def _executor(events):
     def execute(cb, llvm, **options):
         assert events == ["admitted", "verified"]
-        assert 0 < options["timeout"] <= 17
+        assert 0 < options["timeout"] <= 30
         assert options["inputs"] == {"Activation": [[3]]}
         events.append("executed")
         return {

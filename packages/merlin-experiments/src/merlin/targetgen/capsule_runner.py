@@ -380,7 +380,7 @@ def simulator_adapter(sim: str, target: str, selection: dict | None = None, *, r
 
         observer = _PREPARED_EXECUTION_OBSERVER.get()
         # Reopen the selected hardware pin around the readback call and spend only the budget left
-        # after slot admission and verification.
+        # after verification.
         res = run_verified(
             SimulatorExecution(backend, sim, target, timeout, unavailable=OracleUnavailable),
             lambda remaining: run_with_readback(

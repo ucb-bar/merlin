@@ -15,15 +15,15 @@ def adapter(monkeypatch):
     calls = []
 
     @contextmanager
-    def slot(**kwargs):
+    def slot():
         calls.append("slot")
-        yield 90
+        yield
 
     monkeypatch.setattr(rtl_simulator_execution, "verilator_slot", slot)
 
     def execute(*args, **kwargs):
         calls.append("execute")
-        assert kwargs["timeout"] <= 90
+        assert 0 < kwargs["timeout"] <= 100
         return {"oracle": {"kind": "rtl_verilator"}}
 
     monkeypatch.setattr(capsule_runner.oot_compile, "run_on_oracle", execute)
