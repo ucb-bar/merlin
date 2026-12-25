@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from merlin.compiler.frontend import ir
 
 # ``i1`` is one byte per element holding 0 or 1: the storage LLVM gives ``memref<...xi1>`` (byte-addressed
-# GEP, ``sb``/``lbu``) and numpy gives ``bool``.
+# GEP, ``sb``/``lbu``) and numpy gives ``bool``. The FP6 and FP4 types also take one byte per element, with the code in the
+# low bits. How a device packs them is part of its own operand layout.
 CTYPES = {"i1": "uint8_t", "i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "bf16": "uint16_t",
-          "f8E4M3FN": "uint8_t", "f32": "float", "f64": "double"}
+          **dict.fromkeys(("f8E4M3FN", "f8E5M2", "f8E8M0FNU", "f6E3M2FN", "f6E2M3FN", "f4E2M1FN"), "uint8_t"),
+          "f32": "float", "f64": "double"}
 
 
 @dataclass(frozen=True)
