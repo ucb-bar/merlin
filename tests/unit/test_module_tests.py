@@ -10,7 +10,7 @@ from merlin.contracts.isa.computations import COMPUTATIONS
 from merlin.testgen.modules.formats import formats_of
 from merlin.testgen.modules.scope import Emitted, _folded, hand_offs, on_host, outside, scope, untested
 from merlin.testgen.modules.sizes import around, tile_of
-from merlin.testgen.modules.suite import choose, report
+from merlin.testgen.modules.suite import report
 from merlin.testgen.workload.study_geometry import shape_probes
 
 DESIGNS = Path(__file__).resolve().parents[2] / "examples/designs"
@@ -113,19 +113,16 @@ def test_hand_offs_follow_the_data_through_movement():
         "array > vector": 1, "memory > array": 1, "memory > vector": 1, "vector > host": 1, "vector > vector": 1}
 
 
-def test_modules_are_chosen_that_repeat_the_fewest_steps_and_need_no_host(table):
+def test_the_report_says_what_only_one_module_tests_and_what_is_left_to_the_host(table):
     mx = limits("mx_gemmini", table)
     found = {"swept": module("mm.default add.Tensor", "matmul transpose add"),
-             "repeats": module("exp.default add.Tensor mul.Tensor", "add mul exp add"),
-             "scale": module("mul.Tensor", "mul"),
              "activation": module("exp.default sub.Tensor", "exp sub"),
-             "host": module("mul.Tensor softmax.int", "rsqrt mul div")}
-    assert on_host(found["host"], mx) == ["div"]
-    names = choose(found, mx, ["swept"])
-    assert names == ["swept", "scale", "activation"]
-    result = report(load_design(DESIGNS / "mx_gemmini/spec"), mx, found, names)
+             "split": module("mul.Tensor div.Tensor", "mul div")}
+    result = report(load_design(DESIGNS / "mx_gemmini/spec"), mx, found, list(found))
+    assert result["modules"]["split"]["on the host"] == ["div"]
+    assert result["coverage"]["modules"] == {"on the device alone": 2, "in all": 3}
     assert result["modules"]["activation"]["only here"] == ["exp", "sub"]
-    assert result["coverage"]["steps"] == {"in all modules": 5, "different": 5}
+    assert result["coverage"]["steps"] == {"in all modules": 6, "different": 6}
     assert result["missing"]["operators"]["aten.neg.default"]["steps that nothing tests"] == []
     assert result["missing"]["computations"]["rsqrt"] == ["bf16"]
 

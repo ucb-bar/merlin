@@ -1,14 +1,15 @@
-"""Choose modules that test what a design can compute with as little overlap as possible, and capture them.
+"""Capture small PyTorch modules as tests of a design, and measure what they test.
 
 1. Capture every module of the library with model2MLIR, and read what it emits (:mod:`.scope`). Those that run into a known bug
-   are left out (:mod:`.known`).
-2. Choose the modules that test each step at least once and repeat as few steps as possible. The one that is tested in many
-   shapes around a tile is always among them, if the device can run it.
+   (:mod:`.known`), or that model2MLIR or Merlin's frontend does not take in the formats of the design, are left out.
+2. Take all others. What the device has no operation for is no reason to leave a module out: the operations of a design change,
+   and the tests should not change with them. The report says what each module leaves to the host. If that is too much, split the
+   module in the library.
 3. Mix the operators that the device can run at random (:mod:`.mixes`), each one once.
 4. Write these as an m2m workload, with a bundle: PyTorch's inputs and results, and the lowered programs.
 5. Check each lowered program against PyTorch's results with Merlin's own evaluator.
 
-All programs start in the formats of the design (:mod:`.formats`), and none is taken that gives the host something to compute.
+All programs start in the formats of the design (:mod:`.formats`), so the host converts no inputs.
 
 The report lists what every module tests, the operators in scope that nothing calls, and why. Of every module and mix it also
 says how often data goes from the array to the vector unit, to the host, and so on.
@@ -172,50 +173,13 @@ def measure_each(files, table, *, tile, formats, whole, processes, leave_out=())
             {pool.get(name, name): why for name, why in failed.items()})
 
 
-def _cheapest(has, cost):
-    """The names that together have everything at the lowest cost. The search is exact: it always takes a thing that few have,
-    and tries each of those."""
-    owners = {}
-    for name, things in has.items():
-        for thing in things:
-            owners.setdefault(thing, []).append(name)
-    best = [float("inf"), ()]
-
-    def search(left, chosen, spent):
-        if spent >= best[0]:
-            return
-        if not left:
-            best[:] = spent, chosen
-            return
-        rare = min(left, key=lambda thing: (len(owners[thing]), thing))
-        for name in sorted(owners[rare], key=lambda name: (cost[name], name)):
-            search(left - has[name], (*chosen, name), spent + cost[name])
-
-    search(frozenset(owners), (), 0)
-    return best[1]
-
-
-def choose(found, limits, first=()):
-    """The modules that test each step once and repeat as few steps as possible, in the order of ``found``.
-
-    A step is a computation of the design, or one that an operator in scope is lowered to. The modules in ``first`` are taken
-    in any case. A module that needs the host is not taken."""
-    fits = {name: one for name, one in found.items() if not on_host(one, limits)}
-    steps = {step["computation"] for ways in limits.operators.values() for way in ways for step in way} | limits.computations.keys()
-    has = {name: one.computations & steps for name, one in fits.items()}
-    done = frozenset().union(*(has.get(name, ()) for name in first))
-    cost = {name: 1 + len(_computing(one)) for name, one in fits.items()}
-    chosen = {*first, *_cheapest({name: things - done for name, things in has.items() if name not in first}, cost)}
-    return [name for name in found if name in chosen]
-
-
 def _computing(one):
     return [step for step in one.steps if step["computation"] not in MOVING]
 
 
 def report(design, limits, found, chosen, mixes=(), reasons=None):
-    """What the chosen modules and the mixes test of a design, how much the modules repeat, and what is missing. ``reasons``
-    says why no program can call an operator."""
+    """What the modules in ``chosen`` and the mixes test of a design, how much the modules repeat, and what is missing.
+    ``reasons`` says why no program can call an operator."""
     names = {name: found[name].computations for name in chosen}
     tests = {name: found[name] for name in (*chosen, *mixes)}
     tested = frozenset().union(*(one.computations for one in tests.values()))
@@ -225,7 +189,9 @@ def report(design, limits, found, chosen, mixes=(), reasons=None):
         "design": design.name,
         "coverage": {"computations": {"tested": len(tested & limits.computations.keys()), "in scope": len(limits.computations)},
                      "operators": {"called": len(used), "in scope": len(limits.operators)},
-                     "steps": {"in all modules": len(steps), "different": len(set(steps))}},
+                     "steps": {"in all modules": len(steps), "different": len(set(steps))},
+                     "modules": {"on the device alone": sum(not on_host(found[name], limits) for name in chosen),
+                                 "in all": len(chosen)}},
         "modules": {name: {
             "only here": sorted(names[name] - frozenset().union(*(names[other] for other in chosen if other != name))),
             "computations": sorted(names[name] & limits.computations.keys()),
@@ -246,8 +212,8 @@ def report(design, limits, found, chosen, mixes=(), reasons=None):
 def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4):
     """Write the module tests of a design to ``out`` and return the report. ``table`` is that of ``merlin design aten``.
 
-    ``files`` register more modules. ``names`` takes these modules instead of choosing, also those with a known bug or with work
-    for the host, and no mixes. Another ``seed`` mixes the operators in another way. ``processes`` captures run at the same time."""
+    ``files`` register more modules. ``names`` takes only these modules, also those with a known bug, and no mixes. Another
+    ``seed`` mixes the operators in another way. ``processes`` captures run at the same time."""
     from .library import EXAMPLES, add_files, cases
     from .mixes import deal
     from .pool import LEFT_OUT, full_name
@@ -266,15 +232,13 @@ def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4
         found, pool, failed = measure_each(files, table, tile=tile, formats=formats, whole=whole, processes=processes,
                                            leave_out=bugs)
         bugs |= failed
-        bugs |= {name: f"it needs the host for {', '.join(host)}" for name, one in (found | pool).items()
-                 if (host := on_host(one, limits))}
+        bugs |= {name: f"it needs the host for {', '.join(host)}" for name, one in pool.items() if (host := on_host(one, limits))}
         bugs |= {name: "PyTorch calls another operator in these formats" for name, one in pool.items()
                  if name not in bugs and full_name(name) not in one.operators}
         products = [name for name, one in pool.items() if CONTRACTIONS & one.computations]
         recipes = deal([name for name in pool if name not in bugs], usual(tile), formats, seed,
                        () if limits.requantizes else products)
-        swept = [name for name in found if EXAMPLES[name].sweep and name not in bugs]
-        names = choose(found, limits, swept)
+        names = list(found)
     chosen = measure(out, list(names), files, table, tile=tile, formats=formats, whole=whole, sweep=True, mixes=recipes)
     checks = verify(out / "bundle", formats)
     reasons = {full_name(name): why for name, why in (LEFT_OUT | bugs).items()}
