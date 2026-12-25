@@ -31,56 +31,51 @@ class Rule:
 RULES = (
     Rule(
         ("cca_used", "arm4_cca_bijection_used", "arm4_cca_escalation_ladder_used"),
-        "Call `check_bijection` and `escalation_ladder`. They list the compiler choices this target "
-        "offers and where each one is made.",
+        "`check_bijection` and `escalation_ladder` list the compiler choices of this target and where each is made.",
         "from cca_contract import check_bijection\nfrom action_catalog import escalation_ladder\n",
         'print(check_bijection("{target}"))\nprint(escalation_ladder("spatial.dataflow", "{target}"))\n',
     ),
     Rule(
         ("rtl_facts_used",),
-        "Call `load_facts`, so that sizes and encodings come from the hardware description. Opening "
-        "the JSON file does not count.",
+        "`load_facts` gives sizes and encodings from the hardware description. Opening the JSON file does not count.",
         "from merlin.targetgen.rtl.facts import load_facts\n",
         'print(list(load_facts("{target}")))\n',
     ),
     Rule(
         ("rtl_derived_levers_used",),
-        "Call `derived_levers`. It names the optimizations this hardware allows.",
+        "`derived_levers` names the choices that the hardware description supports.",
         "from merlin.targetgen.rtl_backend import derived_levers, target_profile\n",
         'print(derived_levers(target_profile("{target}")))\n',
     ),
     Rule(
         ("scaffold_generators_used",),
-        "Run one scaffold generator. It shows the package structure the tools expect; you need not use its output.",
+        "`generate` is a scaffold generator. You need not use its output.",
         "from merlin.targetgen.generate.xdsl import generate\n",
         'print(len(generate({{"target": "{target}", "ops": []}})))\n',
     ),
     Rule(
         ("no_regex_ok",),
-        "Use no regular expressions (Python's `re`) in `submission/`. Parse with xDSL or a small tokenizer: "
-        "a pattern that is slightly too narrow drops valid input without an error.",
+        "Use no regular expressions (Python's `re`) in `submission/`. A pattern that is too narrow drops valid "
+        "input without an error. Parse with xDSL or a small tokenizer.",
     ),
     Rule(
         ("isa_tools_used",),
-        "Run `python isa_tools.py lint FILE` or `python isa_tools.py disasm FILE` on code you emitted. "
-        "It decodes your instructions independently of your own encoder.",
+        "Once your compiler emits code, run `python3 isa_tools.py lint FILE` on a file with the emitted LLVM. "
+        "It decodes your instructions independently.",
     ),
     Rule(
         ("asm_used",),
-        "Assemble instruction words with `python isa_tools.py asm FILE`. A word packed by hand can "
-        "decode to a different instruction.",
+        "Assemble instruction words with `python3 isa_tools.py asm FILE`, not by hand.",
     ),
     Rule(
         ("full_selfcheck",),
-        "Finish one self-check over all core capsules: `python agent_selfcheck.py --capsules all`, "
-        "collected with `--attach ID` if it is still running. It does not have to pass. Focused checks "
-        "miss what an edit broke elsewhere.",
+        "Finish one self-check of all core capsules, `python3 agent_selfcheck.py --capsules all`. "
+        "For this rule it does not have to pass.",
     ),
     Rule(
         ("rtl_checks_read",),
-        "When `qa/verdict.json` contains an `rtl_checks` block, read that block. It reports illegal "
-        "commands that a numerical check can miss. Do not wait for it: the rule does not count if the block "
-        "never arrives while you work.",
+        "If `qa/verdict.json` contains an `rtl_checks` block, read it. It names commands that may be illegal, "
+        "which a numerical check can miss. Do not wait for the block.",
     ),
 )
 
@@ -150,22 +145,16 @@ def author_block(target: str, arm: str, endpoint_kind: str, resolved_tools: Iter
     startup = [rule for rule in rules if rule.calls]
     lines = [
         "\n\n## Scored working rules\n",
-        "Besides correctness, the harness reports whether you followed these rules. It reads them from your "
-        "commands and from `submission/`. Each call is needed once.\n",
+        "The harness also scores the rules below, from your commands and from `submission/`. "
+        "Each command is needed once.\n",
     ]
     if startup:
-        when = (
-            "Make these calls before your first change to `submission/`, so that they can inform the design:\n"
-            if ORDER_CHECK in checks
-            else "Make these calls:\n"
-        )
+        when = "Before your first change to `submission/`, run" if ORDER_CHECK in checks else "Run"
         lines += [
-            when,
-            *(f"- {rule.text}" for rule in startup),
-            "\nThis command makes them all. Run it from the workspace root, by itself, because the harness "
-            "does not follow calls through functions, loops or pipelines:\n",
+            f"{when} this command from the workspace root:\n",
             f"```sh\npython3 - <<'PY'\n{startup_script(target, checks)}PY\n```\n",
-            "While you work:\n",
+            *(f"- {rule.text}" for rule in startup),
+            "\nWhile you work:\n",
         ]
     lines += [f"- {rule.text}" for rule in rules if not rule.calls]
     return "\n".join(lines) + "\n"

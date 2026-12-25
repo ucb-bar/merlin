@@ -17,11 +17,9 @@ the author's TASK.md; this module only observes whether each one holds.
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import importlib.util
 import json
-from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -29,7 +27,11 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import conformance_rules as rules
-from . import conformance_shell as shell
+from . import conformance_sources as sources
+
+#: The startup tools that must answer before the first edit, and every tool whose use is scored.
+STARTUP = ("bijection", "ladder", "facts", "levers", "scaffold")
+_KINDS = (*STARTUP, "isa", "asm")
 
 
 def _load_scan_file():
@@ -113,10 +115,8 @@ class ToolCall:
     result_text: str
     start_event: int | None = None
     end_event: int | None = None
-    execution_context: dict | None = None
-    discovery_calls: frozenset[str] | None = None
-    source_attribution: str | None = None
-    source_mutation: bool = False
+    started: float | None = None  # Unix seconds, when the client records times.
+    python: str = ""  # The Python text that the call ran.
 
 
 def _content_text(content) -> str:
@@ -162,12 +162,6 @@ def _tool_calls(tpath: Path) -> list[ToolCall]:
     )
     results: dict[str, dict] = {}
     result_positions = {}
-    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
-    execution_context = init.get("conformance_context")
-    # Clients without a bound context still record the directory they were started in.
-    workspace = (
-        execution_context.get("workspace") if isinstance(execution_context, dict) else None
-    ) or init.get("cwd")
     for position, e in enumerate(events):
         if e.get("type") != "user":
             continue
@@ -208,218 +202,54 @@ def _tool_calls(tpath: Path) -> list[ToolCall]:
                         result_text=_content_text(result.get("content")) if result is not None else "",
                         start_event=position,
                         end_event=result_positions.get(tool_id),
-                        execution_context=(execution_context if isinstance(execution_context, dict)
-                                           or execution_context is None else {"invalid": True}),
+                        started=_unix_time(e),
                     )
                 )
-    from . import conformance_sources as sources
-
-    out = [replace(call, execution_context=sources.validate_context(call.execution_context)) for call in out]
-    attributed = sources.attribute(out)
-    return [replace(call, discovery_calls=frozenset().union(*(
-        sources.discovery(source, {**(call.execution_context or {}), "workspace": workspace,
-                                   "command_cwd": evidence.cwd})
-        for source in evidence.sources
-    )), source_attribution=evidence.reason, source_mutation=any(
-        sources.mutates_submission(source)
-        for source in evidence.sources
-    )) for call, evidence in zip(out, attributed)]
+    return [replace(call, python=python) for call, python in zip(out, sources.python_text(out))]
 
 
-def _command_text(call: ToolCall) -> str:
-    return str(call.input.get("command") or call.input.get("cmd") or "")
+def _unix_time(event: dict) -> float | None:
+    stamp = event.get("timestamp") or event.get("arrived_at")
+    return datetime.fromisoformat(stamp).timestamp() if isinstance(stamp, str) else None
 
 
-def _ran_script(call: ToolCall, script: str, *subcommands: str) -> bool:
-    """A successful call that runs ``script SUBCOMMAND``, wherever it sits in a composed command."""
-    if not call.succeeded:
-        return False
-    runs = (shell.script_arguments(command, script) for command in shell.commands(_command_text(call)))
-    return any(arguments and arguments[0] in subcommands for arguments in runs)
+def _worked(call: ToolCall) -> bool:
+    """The call succeeded, and no Python failure shows that a pipe or a later command hid.
+
+    A reader that stops early, such as ``head``, is not a failure of the program before it.
+    """
+    failed = "Traceback (most recent call last)" in call.result_text and "BrokenPipeError" not in call.result_text
+    return call.succeeded and not failed
 
 
-#: Executables that write.
-_MUTATING_EXECUTABLES = {"cp", "mv", "install", "mkdir", "touch", "rm", "tee", "truncate", "patch"}
-
-
-def _python_fragments(call: ToolCall) -> tuple[str, ...]:
-    """Every inline Python source the command runs; a quoted or echoed mention is not one."""
-    return shell.python_sources(_command_text(call))
-
-
-def _qualname(node: ast.AST) -> str:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        base = _qualname(node.value)
-        return f"{base}.{node.attr}" if base else node.attr
-    return ""
-
-
-def _python_call_names(call: ToolCall) -> tuple[str, ...]:
-    """Qualified names of every Python call the command actually executes (all fragments)."""
-    names: list[str] = []
-    for source in _python_fragments(call):
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            continue
-        names += [_qualname(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
-    return tuple(names)
-
-
-def _call_index(calls: list[ToolCall], predicate) -> int | None:
-    return next((i for i, call in enumerate(calls) if call.succeeded and predicate(call)), None)
-
-
-def _discovery_calls(call: ToolCall) -> frozenset[str]:
-    if call.discovery_calls is not None:
-        return call.discovery_calls
-    from . import conformance_sources as sources
-
-    evidence = sources.attribute([call])[0]
-    return frozenset().union(*(sources.discovery(source, {
-        **(sources.validate_context(call.execution_context) or {}), "command_cwd": evidence.cwd,
-    }) for source in evidence.sources))
-
-
-def _cca_evidence(call: ToolCall, *, script: str, subcommand: str, api: str) -> bool:
-    discovery = "cca_bijection" if api == "check_bijection" else "cca_ladder"
-    if discovery in _discovery_calls(call):
-        return True
-    return _ran_script(call, script, subcommand)
-
-
-def _cca_ran(calls: list[ToolCall], *, script: str, subcommand: str, api: str) -> bool:
-    """The contract tool ran at some point; unlike startup discovery, its order and form are free."""
-    return any(
-        _cca_evidence(call, script=script, subcommand=subcommand, api=api)
-        or (call.succeeded and any(name.rpartition(".")[2] == api for name in _python_call_names(call)))
-        for call in calls
-    )
-
-
-def _names_submission(word: str) -> bool:
-    """The word is a path at or below ``submission``, or assigns one (``S=submission``, ``--out=submission/x``)."""
-    return "submission" in Path(word.rpartition("=")[2]).parts
-
-
-def _submission_mutation(call: ToolCall) -> bool:
-    """Conservative first-authoring boundary used by Arm4's discovery-before-edit requirement."""
-    if call.source_mutation:
-        return True
-    name = call.name.lower().split(".")[-1]
-    target_text = " ".join(
-        str(call.input.get(k) or "") for k in ("file_path", "path", "patch", "content", "new_string", "_raw")
-    )
-    targets_submission = "submission/" in target_text or "/submission/" in target_text
-    if targets_submission and name in {"write", "edit", "multiedit", "write_file", "apply_patch"}:
-        return True
-
-    text = _command_text(call)
-    commands = shell.commands(text)
-    if not commands:
-        return "submission" in text  # Nothing unprovable is waved through.
-    words = [word for command in commands for word in (*command.words, *command.writes)]
-    if "submission/" not in text and not any(_names_submission(word) for word in words):
-        return False
-    moved = any(command.program == "cd" for command in commands)
-
-    def in_submission(path: str) -> bool:
-        if path == "/dev/null":
-            return False
-        return _names_submission(path) or "$" in path or (moved and not path.startswith("/"))
-
-    # A command that only mentions the tree is not an edit: `ls submission 2>/dev/null` is typically an
-    # author's first call, and reading it as one makes the order rule impossible to satisfy.
-    for command in commands:
-        if any(in_submission(path) for path in command.writes):
-            return True
-        argv = command.argv
-        if (command.program in _MUTATING_EXECUTABLES or (command.program == "sed" and "-i" in argv)) and any(
-            in_submission(word) for word in argv[1:]
-        ):
-            return True
-    from . import conformance_sources as sources
-
-    if any(sources.mutates_submission(source) for source in _python_fragments(call)):
-        return True
-    if len(commands) > 1:
-        return False
-    names = _python_call_names(call)
-    if any(
-        name.endswith((".write_text", ".write_bytes", ".mkdir", ".unlink", ".rename"))
-        or name in {"write_text", "write_bytes", "mkdir", "unlink", "rename", "open"}
-        for name in names
-    ):
-        return True
-    # Unknown commands touching the answer tree fail closed.  These are the simple readers/checkers the
-    # workflow legitimately runs before authoring; everything else establishes the edit boundary.
-    return commands[0].program not in {
-        "cat",
-        "jq",
-        "grep",
-        "rg",
-        "head",
-        "tail",
-        "sed",
-        "awk",
-        "ls",
-        "find",
-        "stat",
-        "file",
-        "wc",
-        "diff",
-        "python",
-        "python3",
-        "isa_tools.py",
-        "agent_selfcheck.py",
-    }
+def used(call: ToolCall, kind: str) -> bool:
+    """The call shows that the author used this tool; the kinds are those of ``conformance_sources``."""
+    shown = kind in sources.BROKERED and call.result_present and sources.shows_answer(call, kind)
+    return shown or (kind in sources.LIBRARY and _worked(call) and sources.makes_call(call.python, kind))
 
 
 def _rtl_checks_read(calls: list[ToolCall]) -> bool:
-    """Prove that the final authoring round read the RTL feedback produced by the harness.
-
-    ``qa/verdict.json`` is the only allowed arm-4 readback surface.  A successful ``jq``/Python command
-    that explicitly selects ``rtl_checks`` is sufficient.  A whole-file read (``cat``/Read) is credited
-    only when its persisted result contains the block, so reading a missing/stale verdict cannot pass.
-    """
+    """The author read ``rtl_checks`` from ``qa/verdict.json``, and the block that came back had content."""
     for call in calls:
-        if not call.succeeded:
+        text = sources.command_text(call) + call.python
+        source = text + str(call.input.get("file_path") or call.input.get("path") or "")
+        if not _worked(call) or not ("verdict" in source or "qa/*" in source) or 'rtl_checks":' in text:
             continue
-        name = call.name.lower().split(".")[-1]
-        command = str(call.input.get("command") or call.input.get("cmd") or "")
-        ex = command.lower()
-        file_path = str(call.input.get("file_path") or call.input.get("path") or "").lower()
-        addresses_verdict = "qa/verdict.json" in ex or "qa/verdict.json" in file_path
-        if not addresses_verdict:
-            continue
-        # Direct file-read tools are evidence.  Shell evidence must be one simple read operation; echo,
-        # comments and composed commands cannot turn a fabricated string into readback evidence.
-        direct_read = name in {"read", "read_file", "open_file"}
-        readers = {"cat", "jq", "grep", "rg", "head", "tail", "sed", "awk", "python", "python3"}
-        reader = next((c.program for c in shell.commands(command) if c.program in readers), None)
-        shell_read = reader is not None
-        if not direct_read and not shell_read:
-            continue
-        if shell_read and reader in {"python", "python3"}:
-            calls_in_source = _python_call_names(call)
-            if not any(name == "open" or name.endswith((".read_text", ".read_bytes")) for name in calls_in_source):
-                continue
-        result = call.result_text.strip()
-        # jq/awk may print just the selected list (without its key); require a non-empty structured
-        # readback.  Whole-file reads must visibly contain the exact key, not ``rtl_checks_error``.
+        # The block follows its key, which a reader may print with or without quotes.
+        after_key = [part.lstrip("\"' ") for part in call.result_text.split("rtl_checks")[1:]]
+        blocks = [part[1:].strip() for part in after_key if part.startswith(":")]
+        if any(block and not block.startswith(("null", "None", "[]", "{}")) for block in blocks):
+            return True
+        # A reader that selects the block prints it, or parts of its rows, without the key.
         if (
-            reader in {"jq", "awk", "python", "python3"}
-            and "rtl_checks" in ex
-            and result.lower() not in {"", "null", "none", "[]", "{}"}
+            "rtl_checks" in text
+            and not blocks
+            and "rtl_checks_note" not in call.result_text
+            and (
+                "".join(call.result_text.split()).startswith("[{")
+                or any(word in call.result_text for word in ("capsule", "reject", "accept", "findings"))
+            )
         ):
-            return True
-        result_lower = result.lower()
-        if '"rtl_checks"' in result_lower or "'rtl_checks'" in result_lower:
-            return True
-        # A loop that prints every key of the verdict shows it unquoted: `rtl_checks : [...]`.
-        if any(line.partition(":")[0].strip() == "rtl_checks" for line in result_lower.splitlines()):
             return True
     return False
 
@@ -453,55 +283,33 @@ def _rtl_checks_arrived(tpath: Path) -> bool:
     )
 
 
-def _full_selfcheck(calls: list[ToolCall], channels: Iterable[Path] = ()) -> bool:
-    """Did the agent run the self-check over the WHOLE capsule set?
+def _evidence_roots(tpath: Path, sub_dir: Path) -> tuple[Path, ...]:
+    """Where the brokers' answers are: the live workspace, or the copy that a finished run keeps."""
+    return sub_dir.parent, tpath.parent.parent / "agent_evidence_snapshot"
 
-    This is a workflow check, so it reads the INVOCATION and the fact that a real report came back --
-    deliberately NOT the exit status. ``agent_selfcheck.py`` exits non-zero whenever ``all_pass`` is
-    false, so gating on success made this a restatement of the score: a run could satisfy it only by
-    already passing every capsule, and every partial run was marked non-conformant for a workflow step
-    it had in fact performed 76 times (measured, atlas arm-4, 2026-09-04). Forgery is still excluded,
-    because a fabricated echo does not produce a capsule report.
-    """
-    from .conformance_selfcheck import all_invocation, answered_all_request, completed_all_request
 
-    if completed_all_request(calls) or answered_all_request(calls, channels):
-        return True
-    for call in calls:
-        if not call.result_present:
-            continue
-        if all_invocation(call) and _is_selfcheck_report(call.result_text):
+def _full_selfcheck(calls: list[ToolCall], roots: Iterable[Path] = ()) -> bool:
+    """The author finished a self-check of the whole core suite. This asks for the check, not for a pass."""
+    return any(
+        sources.shows_full_report(call)
+        or (call.name == "self_check" and call.input.get("capsules") in (None, "", "all"))
+        for call in calls
+        if call.result_present
+    ) or any(sources.full_report(answer) for _, answer, _ in sources.answered(roots, ".qa_channel"))
+
+
+def _startup_preceded_editing(calls: list[ToolCall], ran: dict, times: dict) -> bool:
+    """Every startup tool answered before the first change to the submission began."""
+    edit = next((call for call in calls if sources.edits_submission(call, call.python)), None)
+
+    def in_time(kind: str) -> bool:
+        if edit is None:
             return True
-        # the bedrock self_check tool: default (no capsules key) or an explicit "all"
-        if call.name == "self_check" and call.input.get("capsules") in (None, "", "all"):
-            return True
-    return False
+        return any(edit.started is not None and asked < edit.started for asked in times[kind] or ()) or any(
+            used(call, kind) and call.end_event is not None and call.end_event < edit.start_event for call in calls
+        )
 
-
-def _is_selfcheck_report(result: str) -> bool:
-    """A real capsule report came back -- the per-capsule totals the grader itself emits."""
-    body = result.lower()
-    return "n_capsules" in body and ("n_passed" in body or "all_pass" in body)
-
-
-def _selfcheck_channels(tpath: Path, sub_dir: Path) -> tuple[Path, ...]:
-    """Where the self-check broker's answers are: the live workspace, or the copy a finished run retains."""
-    return (
-        sub_dir.parent / ".qa_channel",
-        tpath.parent.parent / "agent_evidence_snapshot" / ".qa_channel",
-    )
-
-
-def _startup_preceded_editing(calls: list[ToolCall], startup: tuple[int | None, ...]) -> bool:
-    """Every startup call ran, and had finished when the first change to the submission began."""
-    if any(index is None for index in startup):
-        return False
-    first_edit = next((call for call in calls if _submission_mutation(call)), None)
-    if first_edit is None:
-        return True
-    return first_edit.start_event is not None and all(
-        calls[i].end_event is not None and calls[i].end_event < first_edit.start_event for i in startup
-    )
+    return all(ran[kind] and in_time(kind) for kind in STARTUP)
 
 
 def compute(
@@ -531,31 +339,28 @@ def compute(
     # still be frozen. A MODIFIED file under a directory named `xdsl` stays charged.
     has_py = bool(list(sub_dir.rglob("*.py"))) if sub_dir.exists() else False
 
-    bijection = {"script": "cca_contract.py", "subcommand": "check-bijection", "api": "check_bijection"}
-    ladder = {"script": "action_catalog.py", "subcommand": "escalation-ladder", "api": "escalation_ladder"}
-    derived_idx = _call_index(calls, lambda call: "derived" in _discovery_calls(call))
-    facts_idx = _call_index(calls, lambda call: "facts" in _discovery_calls(call))
-    scaffold_idx = _call_index(calls, lambda call: "scaffold" in _discovery_calls(call))
-    bijection_idx = _call_index(calls, lambda call: _cca_evidence(call, **bijection))
-    ladder_idx = _call_index(calls, lambda call: _cca_evidence(call, **ladder))
-    startup = (bijection_idx, ladder_idx, derived_idx, facts_idx, scaffold_idx)
+    roots = _evidence_roots(tpath, sub_dir)
+    times = {kind: sources.times_answered(roots, kind) for kind in _KINDS}
+    ran = {
+        kind: any(used(call, kind) for call in calls) if times[kind] is None else bool(times[kind]) for kind in _KINDS
+    }
     observed = {
         # Only an arm that wrote Python can have written a regex in it.
         "no_regex_ok": False if regex_scan_error else (not regex_hits) if has_py else None,
-        "isa_tools_used": any(_ran_script(call, "isa_tools.py", "asm", "disasm", "lint", "debug") for call in calls),
-        "asm_used": any(_ran_script(call, "isa_tools.py", "asm") for call in calls),
-        "cca_used": _cca_ran(calls, **bijection) and _cca_ran(calls, **ladder),
-        "full_selfcheck": _full_selfcheck(calls, _selfcheck_channels(tpath, sub_dir)),
+        "isa_tools_used": ran["isa"],
+        "asm_used": ran["asm"],
+        "cca_used": ran["bijection"] and ran["ladder"],
+        "full_selfcheck": _full_selfcheck(calls, roots),
         # A partial RTL surface is a malformed EL4 treatment, not EL3. Fail closed so
         # removing one of the two grants cannot silently downgrade its contract.
         "arm4_toolset_complete": tools is not None and rules.RTL_TOOLS <= tools,
-        "rtl_derived_levers_used": derived_idx is not None,
-        "rtl_facts_used": facts_idx is not None,
-        "scaffold_generators_used": scaffold_idx is not None,
+        "rtl_derived_levers_used": ran["levers"],
+        "rtl_facts_used": ran["facts"],
+        "scaffold_generators_used": ran["scaffold"],
         "rtl_checks_read": _rtl_checks_read(calls) or (False if _rtl_checks_arrived(tpath) else None),
-        "arm4_cca_bijection_used": bijection_idx is not None,
-        "arm4_cca_escalation_ladder_used": ladder_idx is not None,
-        rules.ORDER_CHECK: _startup_preceded_editing(calls, startup),
+        "arm4_cca_bijection_used": ran["bijection"],
+        "arm4_cca_escalation_ladder_used": ran["ladder"],
+        rules.ORDER_CHECK: _startup_preceded_editing(calls, ran, times),
     }
     # The rule table decides what is scored, so nothing is scored that the author was not told.
     checks = {name: observed[name] if name in applies else None for name in rules.CHECKS}
@@ -574,7 +379,6 @@ def compute(
         "regex_hits": regex_hits,
         "vendored_regex_files": vendored_regex,
         "tool_evidence": tool_evidence,
-        "discovery_source_attribution": dict(Counter(call.source_attribution or "attributed" for call in calls)),
         "arm": arm,
         "endpoint_kind": endpoint_kind,
         "resolved_tools": sorted(tools) if tools is not None else None,

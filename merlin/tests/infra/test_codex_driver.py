@@ -618,16 +618,17 @@ def test_real_execution_dispatch_records_bound_discovery_context_and_source_cust
         "from generate.xdsl import generate as G\n"
         "b=B('fixture')\nladder=L('spatial.dataflow', 'fixture')\n"
         "f=F.load_facts('fixture')\np=P('fixture')\nl=D(p)\n"
-        "plan={'target':'fixture','ops':[]}\na=G(plan)\nprint('startup complete')\n"
+        "plan={'target':'fixture','ops':[]}\na=G(plan)\nprint(b, ladder)\n"
     )
     commands = [f"cat > {script} <<'PY'\n{source}PY", f"python3 {script}",
                 "echo candidate > submission/backend.py"]
+    printed = "{'orphan_routes': [], 'ladder_errors': []}\n{'target_seam': 'x', 'forkable_now': False}"
     stream = _stream()[:2]
     for index, command in enumerate(commands):
         item = {"id": f"item_{index}", "type": "command_execution", "command": command,
                 "aggregated_output": "", "exit_code": None, "status": "in_progress"}
         stream += [{"type": "item.started", "item": item}, {"type": "item.completed", "item": {
-            **item, "aggregated_output": "startup complete", "exit_code": 0, "status": "completed"}}]
+            **item, "aggregated_output": printed, "exit_code": 0, "status": "completed"}}]
     stream.append({"type": "turn.completed", "usage": _REAL_USAGE})
     fake = _fake_codex(tmp_path, stream)
     monkeypatch.setenv("CODEX_BIN", str(fake))
@@ -648,12 +649,12 @@ def test_real_execution_dispatch_records_bound_discovery_context_and_source_cust
         assert binding["selected_facts"] is None
     verdict = C.compute(path, ws / "submission", "merlin_assisted", "",
                         resolved_tools={"rtl_facts", "rtl_generators"})
-    assert verdict["checks"]["rtl_facts_used"] is selected
+    assert verdict["checks"]["rtl_facts_used"] is True
     assert verdict["checks"]["rtl_derived_levers_used"] is True
     assert verdict["checks"]["scaffold_generators_used"] is True
     assert verdict["checks"]["arm4_cca_bijection_used"] is True
     assert verdict["checks"]["arm4_cca_escalation_ladder_used"] is True
-    assert verdict["checks"]["arm4_discovery_before_submission_mutation"] is selected
+    assert verdict["checks"]["arm4_discovery_before_submission_mutation"] is True
 
 
 def test_opencode_rendered_primary_prompt_preserves_the_same_pre_edit_order(tmp_path, monkeypatch):

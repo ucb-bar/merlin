@@ -1,11 +1,10 @@
 """Extract public-safe abstraction-use witnesses from completed author commands.
 
-These are structural shell-request witnesses, not dynamic API invocation counts.
-Executable argv and executable Python fragments use the Phase 1 conformance
-scanner; facts/levers/scaffolds retain its output-corroboration requirements.
-ISA tools use resolved argv rather than the legacy substring-based check.
+These are witnesses, not dynamic API invocation counts. A brokered tool is seen by
+its answer in the output, a library call by the Python text that ran; both use the
+Phase 1 conformance scanner. An ISA debug run has no key of its own, so it is not split out.
 
-Categories overlap. An AST call site need not have executed, and a successful
+Categories overlap. A call in the text need not have executed, and a successful
 outer shell does not prove that every composed subcommand succeeded. Missing
 witnesses do not prove non-use. A use/progress timeline is observational evidence,
 not a causal ablation. No raw command, output or source-file path is exported;
@@ -14,52 +13,19 @@ not a causal ablation. No raw command, output or source-file path is exported;
 
 from __future__ import annotations
 
-import ast
 import shlex
-from pathlib import Path
+from dataclasses import replace
 from typing import Any
 
-from merlin_experiments.phase1 import conformance, conformance_shell
+from merlin_experiments.phase1 import conformance, conformance_sources
 
-
-def _isa_actions(call: conformance.ToolCall) -> set[str]:
-    actions = set()
-    for command in conformance_shell.commands(call.input["command"]):
-        arguments = conformance_shell.script_arguments(command, "isa_tools.py")
-        if arguments and arguments[0] in {"asm", "disasm", "lint", "debug"}:
-            actions.add(arguments[0])
-    return actions
+#: The keys that only the answer of each ISA tool action has.
+_ISA_ANSWERS = {"asm": "mlir", "disasm": "instructions", "lint": "class_histogram"}
 
 
 def _direct_facts_read(call: conformance.ToolCall) -> bool:
     """Keep direct frozen-facts inspection separate from the load_facts API."""
-    for fragment in conformance._python_fragments(call):
-        try:
-            tree = ast.parse(fragment)
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "open"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-            ):
-                continue
-            path = Path(node.args[0].value)
-            mode = node.args[1] if len(node.args) > 1 else None
-            mode = next((kw.value for kw in node.keywords if kw.arg == "mode"), mode)
-            read_mode = mode is None or (isinstance(mode, ast.Constant) and mode.value in {"r", "rb"})
-            if path.name == "facts.json" and "rtl_facts" in path.parts and read_mode:
-                return True
-    for command in conformance_shell.commands(call.input["command"]):
-        if command.program in {"cat", "head", "tail", "sed", "jq"} and any(
-            Path(arg).name == "facts.json" and "rtl_facts" in Path(arg).parts for arg in command.argv[1:]
-        ):
-            return True
-    return False
+    return call.succeeded and "rtl_facts/" in call.input["command"] and "facts.json" in call.input["command"]
 
 
 def abstraction_markers(metrics: dict[str, Any], agent_path: str) -> list[dict[str, Any]]:
@@ -84,27 +50,17 @@ def abstraction_markers(metrics: dict[str, Any], agent_path: str) -> list[dict[s
             succeeded,
             str(item.get("aggregated_output") or ""),
         )
-        discovered = conformance._discovery_calls(call)
+        call = replace(call, python=conformance_sources.python_text([call])[0])
         evidence = {
-            "cca_bijection": conformance._cca_evidence(
-                call,
-                script="cca_contract.py",
-                subcommand="check-bijection",
-                api="check_bijection",
-            ),
-            "cca_escalation_ladder": conformance._cca_evidence(
-                call,
-                script="action_catalog.py",
-                subcommand="escalation-ladder",
-                api="escalation_ladder",
-            ),
-            "derived_levers": "derived" in discovered,
-            "rtl_facts": "facts" in discovered,
-            "scaffold": "scaffold" in discovered,
+            "cca_bijection": conformance.used(call, "bijection"),
+            "cca_escalation_ladder": conformance.used(call, "ladder"),
+            "derived_levers": conformance.used(call, "levers"),
+            "rtl_facts": conformance.used(call, "facts"),
+            "scaffold": conformance.used(call, "scaffold"),
             "direct_facts_file_inspection": _direct_facts_read(call),
         }
-        actions = _isa_actions(call)
-        evidence.update({f"isa_{kind}": kind in actions for kind in ("asm", "disasm", "lint", "debug")})
+        if conformance.used(call, "isa"):
+            evidence.update({f"isa_{kind}": f'"{key}"' in call.result_text for kind, key in _ISA_ANSWERS.items()})
         markers.extend(
             {
                 "category": category,

@@ -3,10 +3,72 @@
 from __future__ import annotations
 
 import ast
+import shlex
 from pathlib import Path
 
-from .conformance_shell import tokens as _tokens
-from .conformance_sources import _commands, _strict_unwrap
+
+def _tokens(command: str) -> list[str]:
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return []
+
+
+def _commands(command, tokenize):
+    """Recognize simple sequential statements and quoted heredocs, retaining their source."""
+    if "`" in command or "$(" in command:
+        return None
+    lines, commands, i = command.splitlines(), [], 0
+    while i < len(lines):
+        raw = lines[i]
+        tokens = tokenize(raw)
+        if not tokens and raw.strip():
+            end = next((j for j in range(i + 1, len(lines) + 1) if tokenize("\n".join(lines[i:j]))), None)
+            if end is None:
+                return None
+            tokens = tokenize("\n".join(lines[i:end]))
+            i = end - 1
+        if any(t in {"|", "||", "&", "(", ")", ";;"} for t in tokens):
+            return None
+        body = None
+        if "<<" in tokens:
+            at = tokens.index("<<")
+            if len(tokens) != at + 2:
+                return None
+            delimiter = tokens[at + 1]
+            suffix = raw.partition("<<")[2].lstrip()  # Empty when the heredoc opens on a later line.
+            if not suffix.startswith(("'" + delimiter + "'", '"' + delimiter + '"')):
+                return None
+            end = next((j for j in range(i + 1, len(lines)) if lines[j] == delimiter), None)
+            if end is None:
+                return None
+            body = "\n".join(lines[i + 1:end]) + "\n"
+            tokens = tokens[:at]
+            i = end
+        groups = [[]]
+        for token in tokens:
+            if token in {";", "&&"}:
+                groups.append([])
+            else:
+                groups[-1].append(token)
+        groups = [group for group in groups if group]
+        for n, group in enumerate(groups):
+            commands.append((group, body if n == len(groups) - 1 else None))
+        i += 1
+    return commands
+
+
+def _strict_unwrap(command, tokenize):
+    for _ in range(4):
+        tokens = tokenize(command)
+        if not tokens or Path(tokens[0]).name not in {"bash", "sh", "dash", "zsh", "ksh"}:
+            return command
+        if len(tokens) != 3 or tokens[1] not in {"-c", "-lc"}:
+            return None
+        command = tokens[2]
+    return None
 
 
 def _data_assignment(statement: ast.stmt) -> bool:
@@ -117,8 +179,8 @@ def read_view(command: str) -> str:
     """
     if len(command) > 256 * 1024:
         return command
-    unwrapped = _strict_unwrap(command)
-    commands = _commands(unwrapped) if unwrapped is not None else None
+    unwrapped = _strict_unwrap(command, _tokens)
+    commands = _commands(unwrapped, _tokens) if unwrapped is not None else None
     if commands is None:
         return command
     projected = unwrapped
@@ -159,7 +221,7 @@ def read_view(command: str) -> str:
 
 def public_feedback_context(command: str) -> bool:
     """Recognize simple content/listing commands that cannot change their own cwd."""
-    unwrapped = _strict_unwrap(command)
+    unwrapped = _strict_unwrap(command, _tokens)
     if unwrapped is None or "\n" in unwrapped or "$(" in unwrapped or "`" in unwrapped:
         return False
     tokens = _tokens(unwrapped)

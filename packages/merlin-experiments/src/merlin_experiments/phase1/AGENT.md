@@ -140,17 +140,16 @@ The native controller injects its sandbox command; providers must not import the
 Provider discovery stays target-inert. The recursive implementation source inventory pins
 these modules, including the standalone resource sampler.
 
-`conformance_sources.py` is a grader-only, bounded observer of persisted command/source custody.
-It accepts reachable admitted SDK imports rather than incidental printing/alias spelling. Successful
-literal saved-script writes must precede their successful execution, and every required discovery
-must finish before the first submission mutation. It does not execute source, read current scripts
-to backdate evidence, or make opaque shell/Python behavior pass. Unsupported forms remain explicit
-unattributed evidence; the numerical, offload and final formal gates remain separate.
+`conformance_sources.py` is grader-only and finds the evidence for the scored working rules. A broker's
+own record of requests and answers decides where it was kept. Without it, the tool's answer in the output of a
+call counts. A library call counts by the Python that ran without a failure. This does not depend on how the
+shell command is written, so do not add spellings to it. The order
+rule alone reads commands, to find the first change to `submission/`. The numerical, offload and formal
+gates are separate.
 
 `conformance_rules.py` is the one table of scored working rules: which checks apply to a tool set and the
 sentence each author reads about them. `conformance.compute` scores it and `task_staging` writes it into
-TASK.md, so add or change a rule there and nowhere else. `conformance_shell.py` splits a recorded shell
-command into the commands it runs; quoted text, heredoc bodies and comments are never commands.
+TASK.md, so add or change a rule there and nowhere else.
 
 `treatments.py` owns invocation-local callback selection and attribution for the native
 fullsuite/RTL adapters. Callback owners must belong to the existing implementation source
