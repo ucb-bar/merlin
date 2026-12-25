@@ -56,7 +56,11 @@ def test_joint_brief_handles_continuous_keys_and_keeps_errata(tmp_path):
     assert 'Compiler approach ledger' in text
 
 
-def test_legacy_brief_selection_unchanged(tmp_path):
-    (tmp_path / 'ws').mkdir()
-    (tmp_path / 'run').mkdir()
-    assert brief.build(tmp_path / 'run', tmp_path / 'ws', 0).startswith('# Round brief')
+def test_a_run_without_joint_capabilities_gets_the_round_brief(tmp_path):
+    run, notes = tmp_path / 'run', tmp_path / 'ws/submission/docs/iteration_notes.md'
+    run.mkdir()
+    notes.parent.mkdir(parents=True)
+    assert brief.build(run, tmp_path / 'ws', 0) == 'No round has been graded yet.\n'
+    notes.write_text('The reductions are next.')
+    text = brief.build(run, tmp_path / 'ws', 1)
+    assert text.startswith('# Round brief') and 'The reductions are next.' in text

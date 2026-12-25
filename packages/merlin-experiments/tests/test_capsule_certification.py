@@ -357,7 +357,7 @@ def publish_author(s):
                                 {
                                     "type": "tool_result",
                                     "tool_use_id": "check",
-                                    "content": '{"n_capsules": 2, "n_passed": 2}',
+                                    "content": '{"scope": "all", "n_capsules": 2, "per_capsule": [{}, {}]}',
                                     "is_error": False,
                                 }
                             ]
