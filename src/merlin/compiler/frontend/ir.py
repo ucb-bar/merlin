@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import io
 from collections import Counter
+from functools import lru_cache
+from operator import is_
 from typing import Any
 
 from xdsl.context import Context
@@ -34,8 +36,32 @@ def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
     return ctx
 
 
-def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
+LARGEST_KEPT = 1 << 22      # characters
+
+
+class _Dialects(tuple):
+    """Dialects as a key: equal if they are the same objects, since a Dialect has no hash."""
+
+    __slots__ = ()
+
+    def __hash__(self):
+        return hash(tuple(map(id, self)))
+
+    def __eq__(self, other):
+        return len(self) == len(other) and all(map(is_, self, other))
+
+
+@lru_cache(maxsize=16)
+def _parsed(text, dialects):
     return parse_module(context(dialects=dialects), text)
+
+
+def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
+    """A module of the caller's own. The steps of one compilation read the same text again and again, and a copy takes a
+    tenth of the time, so the last programs are kept, except for large ones."""
+    if len(text) > LARGEST_KEPT:
+        return parse_module(context(dialects=dialects), text)
+    return _parsed(text, _Dialects(dialects)).clone()
 
 
 def generic_form(text: str, *, timeout: float = 120) -> str:
