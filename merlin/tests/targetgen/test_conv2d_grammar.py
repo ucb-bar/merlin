@@ -31,6 +31,7 @@ for exactly that.
 
 from __future__ import annotations
 
+import struct
 import textwrap
 
 import pytest
@@ -384,10 +385,11 @@ class TestAConvolutionCarriesTheReadoutACommitDoes:
         }  # fmt: skip
         capsule, text = CS.build_conv2d(entry, _binding())
         attrs = capsule["operation"]["attributes"]
-        assert (attrs["bias"], attrs["acc_scale"]) == ("B", 0.0123)
+        held = struct.unpack("f", struct.pack("f", 0.0123))[0]  # the readout multiplier is an fp32 register
+        assert (attrs["bias"], attrs["acc_scale"]) == ("B", held)
         assert [i["role"] for i in capsule["inputs"]] == ["weight", "input", "bias"]
         (command,) = [c for c in IE.parse_interface_mlir(text)["commands"] if c["opcode"] == "CONV2D"]
-        assert (command["attributes"]["bias"], command["attributes"]["acc_scale"]) == ("B", 0.0123)
+        assert (command["attributes"]["bias"], command["attributes"]["acc_scale"]) == ("B", held)
 
     def test_the_generator_refuses_a_stage_without_its_parameter_and_a_parameter_without_its_stage(self):
         from merlin.targetgen import corpus_spec as CS
