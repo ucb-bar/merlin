@@ -992,10 +992,13 @@ def check_composition(trace, expected, *, target):
     from .native_instruction_audit import require_observed_kernels
 
     if "composition_evidence" not in trace:
+        reason = trace.get("composition_evidence_error")
         return {
             "status": "fail",
             "violations": [
-                "composition audit: not measured in this tier. The grader supplies its evidence from the executed "
+                f"composition audit: UNKNOWN: the executed instructions could not be collected: {reason}"
+                if reason
+                else "composition audit: not measured in this tier. The grader supplies its evidence from the executed "
                 "instruction trace of a later tier; a package cannot supply it. The modes the capsule declares "
                 "are still required"
             ],

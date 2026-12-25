@@ -10,6 +10,7 @@ import json
 import math
 import os
 import subprocess
+import tempfile
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
@@ -439,6 +440,29 @@ def audit_declared_emission(decoded, routed, spec, *, target):
     return reports
 
 
+def _observed_kernel_work(*, elf, trace, routed, facts):
+    from merlin.common.facts_view import interface
+
+    table = interface(facts.get("facts", facts), "funct_decode_table") or {}
+    opcode = table.get("custom_opcode")
+    names = {int(code) for code in table.get("names", {})}
+    if type(opcode) is not int or not names:
+        raise ValueError("UNKNOWN: selected RTL custom instruction table is absent")
+    if (
+        not isinstance(routed, list)
+        or not routed
+        or any(
+            not isinstance(row, Mapping) or not isinstance(row.get("symbol"), str) or not row["symbol"]
+            for row in routed
+        )
+    ):
+        raise ValueError("UNKNOWN: no source-bound routed kernels")
+    expected = Counter(row["symbol"] for row in routed)
+    ranges = _function_ranges(elf, set(expected))
+    observed = _retirement_counts(trace, ranges, opcode, names)
+    return _instruction_report(expected, observed, elf, opcode)
+
+
 def audit_case_instructions(*, elf, trace, routed, facts, software_spec=None, target=None):
     """Count executed custom commands inside and outside source-bound ELF kernels.
 
@@ -446,27 +470,8 @@ def audit_case_instructions(*, elf, trace, routed, facts, software_spec=None, ta
     grader's selected ELF, live retirement trace and region_offload.routed data.
     A static ELF scan is deliberately insufficient to credit an observed entry.
     """
-    from merlin.common.facts_view import interface
-
     try:
-        table = interface(facts.get("facts", facts), "funct_decode_table") or {}
-        opcode = table.get("custom_opcode")
-        names = {int(code) for code in table.get("names", {})}
-        if type(opcode) is not int or not names:
-            raise ValueError("UNKNOWN: selected RTL custom instruction table is absent")
-        if (
-            not isinstance(routed, list)
-            or not routed
-            or any(
-                not isinstance(row, Mapping) or not isinstance(row.get("symbol"), str) or not row["symbol"]
-                for row in routed
-            )
-        ):
-            raise ValueError("UNKNOWN: no source-bound routed kernels")
-        expected = Counter(row["symbol"] for row in routed)
-        ranges = _function_ranges(elf, set(expected))
-        observed = _retirement_counts(trace, ranges, opcode, names)
-        report = _instruction_report(expected, observed, elf, opcode)
+        report = _observed_kernel_work(elf=elf, trace=trace, routed=routed, facts=facts)
         observed_target = target or facts.get("target") or facts.get("facts", facts).get("target")
         selected = software_spec
         if selected is None:
@@ -727,6 +732,92 @@ def run_selected_functional(backend, elf, *, timeout, retirement_trace=None):
     if callable(declared_runner):
         return declared_runner(elf, timeout=bounded, capture_bytes=True)
     return backend.run_elf(elf, simulator="spike", timeout=bounded, capture_bytes=True)
+
+
+def _entry_arguments(capsule, cb):
+    """The pointer registers of the linked entry, identified by source argument and result ordinals.
+
+    The runner staged the operands in source-argument order, renaming them only in
+    ``cb["canonical_inputs"]``, and judged the results by the declared output names, so neither identity
+    is the package's claim. Other pointers (scratch the harness allocated) stay identified by their
+    linked objects.
+    """
+    from merlin.common.quant_formats import storage_bits
+    from merlin.targetgen.contract.harness_render import logical_abi, logical_interface
+
+    operands = [*(cb.get("canonical_inputs") or (leaf["name"] for leaf in capsule["inputs"]))]
+    names = [*operands, *capsule["operation"]["attributes"]["outputs"]]
+    # RISC-V psABI pointer registers a0..a7, as in the shared native trace reader.
+    arguments = [
+        dict(
+            arg_index=names.index(buffer.name),
+            register=register,
+            byte_extent=math.prod(buffer.shape) * storage_bits(buffer.dtype) // 8,
+        )
+        for register, buffer in zip(range(10, 18), logical_interface(cb, logical_abi()))
+        if buffer.name in names
+    ]
+    if len(operands) != len(capsule["inputs"]) or len(arguments) != len(names):
+        raise ValueError("UNKNOWN: a source operand or result has no pointer register at the linked entry")
+    return arguments
+
+
+def executed_composition(capsule, cb, *, elf, target, timeout, directory):
+    """The graded ELF's committed instructions and composition evidence, or why there are none."""
+    try:
+        return _executed_composition(capsule, cb, elf=elf, target=target, timeout=timeout, directory=directory)
+    except Exception as error:  # noqa: BLE001 -- absent evidence fails the declared composition
+        return {"composition_evidence_error": f"{type(error).__name__}: {error}"}
+
+
+def _executed_composition(capsule, cb, *, elf, target, timeout, directory):
+    """Run the ELF once more with a commit log, which can be large and is deleted once decoded.
+
+    One linked entry holds the whole source program, so it is the only routed kernel.
+    """
+    from merlin.runtime.backends.base import get_backend
+    from merlin.targetgen.contract.harness_render import resolve
+    from merlin.targetgen.rtl.facts import load_facts
+
+    from .frozen_placement import _program, host_chain_consumers, read
+    from .trace_check import _bound_trace_view
+
+    composition = capsule["expected"]["composition"]
+    frozen = read(capsule, capsule["__dir__"])
+    source = _program(capsule, Path(capsule["__dir__"])).read_text()
+    digest = frozen["program_sha256"]
+    symbol = resolve(target)[1].entry_symbol
+    routed = [dict(symbol=symbol, region_id=digest, source_op_indices=composition["source_op_indices"])]
+    runtime_abi = {symbol: _entry_arguments(capsule, cb)}
+    with tempfile.TemporaryDirectory(prefix="retired-", dir=directory) as scratch:
+        trace = Path(scratch) / "retirement.log"
+        run_selected_functional(get_backend(target), elf, timeout=timeout, retirement_trace=trace)
+        native = _observed_kernel_work(elf=elf, trace=trace, routed=routed, facts=load_facts(target))
+        decoded = decode_retirement_trace(elf=elf, trace=trace, routed=routed, target=target, runtime_abi=runtime_abi)
+    entered = [row for row in decoded["instructions"] if "runtime_buffer_bindings" in row]
+    arguments = [binding for row in entered[:1] for binding in row["runtime_buffer_bindings"]]
+    # The runner surrounds each operand with guard bytes inside one linked object; that object is no
+    # other buffer.
+    statics = [
+        b
+        for b in elf_object_buffers(elf)
+        if not any(
+            b["base"] <= a["base"] and a["base"] + a["byte_extent"] <= b["base"] + b["byte_extent"] for a in arguments
+        )
+    ]
+    for row in entered:
+        row["static_buffer_bindings"] = statics
+    bound = _bound_trace_view(decoded, target)
+    decoded = bound[0] if bound is not None else decoded
+    decoded["composition_evidence"] = dict(
+        frozen_placement=frozen,
+        source_sha256=digest,
+        routed_source_sha256=digest,
+        routed=routed,
+        host_intermediate_consumers=host_chain_consumers(source, frozen, composition),
+        native_instruction_audit=native,
+    )
+    return decoded
 
 
 def _composition_routes(record, *, policy, target):

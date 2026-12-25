@@ -777,6 +777,140 @@ def test_owned_composition_executes_then_produces_and_replays_instruments(
         owned._audit_owned_composition(fresh_record, policy=policy, facts=facts_document, target="synthetic")
 
 
+def _graded_program(composition_execution_inputs, tmp_path, monkeypatch):
+    """A capsule, its staged command buffer and a functional engine that replays the ELF's commit log."""
+    import yaml
+
+    from merlin.runtime.backends import base
+    from merlin.targetgen.contract import harness_render
+
+    native, policy, document, _ = composition_execution_inputs
+    capsule = yaml.safe_load(Path(policy["capsule_declaration"]["path"]).read_text())
+    tensor = {"shape": [3, 3], "dtype": "i8"}
+    capsule.update(
+        name="readout",
+        inputs=[{"name": "A", "role": "input", **tensor}],
+        operation={"attributes": {"outputs": ["Y"]}},
+        __dir__=str(tmp_path),
+    )
+    cb = {
+        "tensors": {"arg0": {"role": "input", **tensor}, "Y": {"role": "output", **tensor}},
+        "canonical_inputs": {"arg0": {}},
+        "kernel_abi": {
+            "kind": "whole_program",
+            "args": [{"tensor": "arg0", "access": "read"}, {"tensor": "Y", "access": "write"}],
+            "outputs": ["Y"],
+        },
+    }
+    log = b"core 0: 3 0x1000 (0x00000013) x10 0x1000 x11 0x2000\n"
+    log += Path(native["retirement_trace"]["path"]).read_bytes()
+    runner = tmp_path / "functional.py"
+    runner.write_text(f"import sys\nsys.stderr.buffer.write({log!r})\n")
+    argv = [sys.executable, str(runner), "-l", "--log-commits"]
+    backend = SimpleNamespace(functional_trace_invocation=lambda elf: ([*argv, str(elf)], dict(os.environ)))
+    monkeypatch.setattr(base, "get_backend", lambda _: backend)
+    monkeypatch.setattr(harness_render, "resolve", lambda _: (None, SimpleNamespace(entry_symbol="fused")))
+    monkeypatch.setattr(facts, "load_facts", lambda _: document)
+    # The replayed decoder already names each store by its source result.
+    monkeypatch.setattr(CA, "_logical_runtime_operands", lambda rows, *, target: rows)
+    arguments = dict(elf=Path(native["elf"]["path"]), target="synthetic", timeout=10, directory=tmp_path)
+    return capsule, cb, arguments, runner
+
+
+def test_the_grader_collects_the_evidence_of_a_composition_from_the_executed_elf(
+    composition_execution_inputs, tmp_path, monkeypatch
+):
+    capsule, cb, arguments, runner = _graded_program(composition_execution_inputs, tmp_path, monkeypatch)
+    executed = NA.executed_composition(capsule, cb, **arguments)
+    assert TC.check({"instructions": []}, capsule["expected"], target="synthetic")["status"] == "fail"
+    verdict = TC.check({"instructions": []}, capsule["expected"], target="synthetic", executed=executed)
+    assert verdict["status"] == "pass", verdict
+    store = next(row for row in executed["instructions"] if row["class"] == "MVOUT")
+    assert store["runtime_buffer_bindings"] == [
+        {"arg_index": 0, "base": 0x1000, "byte_extent": 9},
+        {"arg_index": 1, "base": 0x2000, "byte_extent": 9},
+    ]
+    assert not list(tmp_path.glob("retired-*"))
+
+
+@pytest.mark.parametrize("fault", ["engine", "program", "unnamed_output"])
+def test_evidence_the_grader_cannot_collect_fails_the_composition(
+    composition_execution_inputs, tmp_path, monkeypatch, fault
+):
+    capsule, cb, arguments, runner = _graded_program(composition_execution_inputs, tmp_path, monkeypatch)
+    if fault == "engine":
+        runner.write_text("raise SystemExit(1)")
+    elif fault == "program":
+        (tmp_path / "interface.mlir").write_text("module {}")
+    else:
+        capsule["operation"]["attributes"]["outputs"] = ["Z"]
+    executed = NA.executed_composition(capsule, cb, **arguments)
+    verdict = TC.check({"instructions": []}, capsule["expected"], target="synthetic", executed=executed)
+    assert verdict["status"] == "fail" and "UNKNOWN" in verdict["violations"][0]
+
+
+@pytest.mark.parametrize("scaled_on", ["accelerator", "host"])
+def test_a_graded_capsule_is_judged_on_what_its_elf_committed(tmp_path, monkeypatch, scaled_on):
+    from merlin.common.paths import repo_root
+    from merlin.targetgen import capsule_golden
+    from merlin.targetgen import capsule_runner as CR
+    from merlin.targetgen.capsule_common import load_capsule
+    from merlin.targetgen.runner_config import RunnerConfig
+
+    capsule = load_capsule(
+        repo_root() / "merlin/contract/capsules/isa/A2_single_tile_matmul", contract=repo_root() / "merlin/contract"
+    )
+    executed, capsule["expected"] = _readout_case()
+    if scaled_on == "host":
+        # The accelerator returns raw sums and the CPU scales them: right numbers, undeclared work.
+        for row in executed["instructions"]:
+            if row["class"] == "CONFIG_ST":
+                row["decoded"].update(acc_scale_bits=_bits(1.0), acc_scale=1.0, relu=False)
+            elif row["class"] == "MVOUT":
+                row["decoded"].update(readout="i32")
+    out = capsule["operation"]["attributes"]["out"]
+    names = [row["name"] for row in capsule["inputs"]]
+    cb = {
+        "target": "gemmini",
+        "tensors": {
+            **{row["name"]: dict(row) for row in capsule["inputs"]},
+            out: {"shape": [16, 16], "dtype": "i32", "role": "output"},
+        },
+        "commands": [],
+        "kernel_abi": {
+            "kind": "whole_program",
+            "args": [*({"tensor": n, "access": "read"} for n in names), {"tensor": out, "access": "write"}],
+            "outputs": [out],
+        },
+    }
+    monkeypatch.setattr(CR, "run_entrypoints", lambda *a, **k: (object(), cb, "module {}"))
+    monkeypatch.setattr(CR.RD, "decode_module", lambda *a, **k: {"instructions": []})
+    collected = []
+    monkeypatch.setattr(NA, "executed_composition", lambda *a, **k: collected.append(k["elf"]) or executed)
+    golden = capsule_golden.golden(capsule)
+    result = CR.run_capsule(
+        capsule,
+        "unused-package",
+        runs_root=tmp_path,
+        run_id="composition",
+        config=RunnerConfig(
+            target="gemmini",
+            suite="composition",
+            dtype="i8",
+            fourth_output_name="lowered.llvm.mlir",
+            tier_sim={"L2": "spike", "L3": "gsim"},
+            rtl_tiers=frozenset({"L3"}),
+            oracle_tiers=("L2", "L3"),
+            perf_fields=(),
+            trace_gate="rocc_insn",
+        ),
+        oracle_adapters=dict.fromkeys(("L2", "L3"), lambda *a: {"outputs": golden, "cycles": 1, "oracle": "test"}),
+    )
+    assert result["status"] == "pass", result.get("failure")
+    assert result["trace_check"]["status"] == ("pass" if scaled_on == "accelerator" else "fail")
+    assert len(collected) == 1
+
+
 def test_original_source_def_use_finds_host_arithmetic_even_with_matching_chain_placement():
     source = """module {
       func.func @forward(%a: i32, %b: i32) -> i32 {

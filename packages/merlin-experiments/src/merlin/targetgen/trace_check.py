@@ -533,12 +533,16 @@ def check(
     target: str | None = None,
     lowered_module=None,
     alternatives: dict | None = None,
+    executed: dict | None = None,
 ) -> dict:
     """Validate ``trace`` against capsule ``expected`` (+ optional command buffer).
 
     These findings do not change the numerical/native verdict. Applicable structural evidence is
     required separately by formal qualification and public completion feedback. An unavailable
     selected operand/schedule protocol records missing evidence, rather than a numerical defect.
+
+    ``executed`` is the grader's own decode of the instructions the graded ELF committed; a declared
+    composition is judged on it, while every other rule reads the emitted ``trace``.
 
     ``target`` names whose derived facts the two residency modes read (the load-state selector, the
     retain sentinel and the accumulator bound)."""
@@ -638,7 +642,7 @@ def check(
 
     composition_result = None
     if "composition" in expected or expected.get("stage_scoped_modes"):
-        composition_result = check_composition(trace, expected, target=target)
+        composition_result = check_composition(executed or trace, expected, target=target)
         violations.extend(composition_result["violations"])
     elif any(modes.get(mode) for mode in MODES):
         try:

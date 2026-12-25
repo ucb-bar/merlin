@@ -800,6 +800,13 @@ class BoundRoCCBackend:
         extension = self._engine_identity("spike")["extension"]
         return tuple(extension["flags"]), _path(extension["path"]).parent
 
+    def functional_trace_invocation(self, elf):
+        """The selected functional command, logging every retired instruction and its writes to stderr."""
+        flags = self._engine_identity("spike")["extension"]["flags"]
+        template = (arg.replace("{elf}", str(elf)) for arg in self.execution_argv_template("spike"))
+        block = self._engine("spike")
+        return [block["binary"]["path"], *flags, "-l", "--log-commits", *template], dict(block["environment"])
+
     def verilator_path(self):
         self._engine_identity("verilator")
         return _path(self._engine("verilator")["binary"]["path"])

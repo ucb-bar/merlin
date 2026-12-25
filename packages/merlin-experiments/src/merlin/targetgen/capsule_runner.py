@@ -5197,6 +5197,7 @@ def run_capsule(
         # Bound whether or not the trace gate runs: `None` means "nobody parsed these bytes here",
         # which the plan evidence answers by parsing them itself.
         _parsed_lowered_shared = None
+        _check_trace = None
 
         # --- trace gate (optional; only for targets whose ISA has a decoder+checker plugin) --------
         # A command-ISA target (systolic, trace_gate="rocc_insn") decodes the emitted .insn stream to a
@@ -5272,19 +5273,23 @@ def run_capsule(
             # its address model is pointer_args: DRAM addresses must derive from the kernel's args, not be
             # baked. (A fixed-preload oracle — e.g. the program oracle — would pass "fixed_preload"; the
             # model is the harness's, derivable per oracle, not a target literal.)
-            trace_check_res = _grade_cpu_step(
-                TCK.check,
-                trace,
-                capsule.get("expected", {}),
-                cb=cb,
-                address_model="pointer_args",
-                # A design with a hardware loop performs several declared
-                # classes with one instruction; its contract says which.
-                subsumes=TCK.subsumption_for(eff_target),
-                # Whose derived facts a declared residency mode reads.
-                target=eff_target,
-                lowered_module=_parsed_lowered_shared,
-            )
+            def _check_trace(executed=None):
+                return _grade_cpu_step(
+                    TCK.check,
+                    trace,
+                    capsule.get("expected", {}),
+                    cb=cb,
+                    address_model="pointer_args",
+                    # A design with a hardware loop performs several declared
+                    # classes with one instruction; its contract says which.
+                    subsumes=TCK.subsumption_for(eff_target),
+                    # Whose derived facts a declared residency mode reads.
+                    target=eff_target,
+                    lowered_module=_parsed_lowered_shared,
+                    executed=executed,
+                )
+
+            trace_check_res = _check_trace()
             # The MODE-FREE movement diagnostic, kept OUT of `violations` on purpose. It is a
             # whole-program performance observation, not a conformance one: `violations` feeds
             # `trace_all_pass`, which gates the run's formal verdict, and a program that moves one tile
@@ -5423,6 +5428,7 @@ def run_capsule(
 
         _cache_refusals: dict = {}  # tier -> why its certificate could not even be looked up
         _executed_here = False  # has ANY tier actually run in this process, for this capsule?
+        executed = None  # the committed instructions of a declared composition, once a tier has passed
 
         def _stamp_cache_refusals() -> None:
             stamp_cache_refusals(tiers, _cache_refusals)
@@ -6009,6 +6015,21 @@ def run_capsule(
                 run_id=run_id,
                 simulation_context=_simulation_context,
             )
+            if okt and executed is None and _check_trace is not None and "composition" in capsule.get("expected", {}):
+                # The emitted text cannot show which operands were live, so a declared composition is
+                # judged on what the first passing tier's own ELF committed.
+                from .elf_lanes import PACKAGE_ELF_NAME
+                from .native_instruction_audit import executed_composition
+
+                executed = executed_composition(
+                    capsule,
+                    cb,
+                    elf=paths.generated / PACKAGE_ELF_NAME,
+                    target=eff_target,
+                    timeout=timeout,
+                    directory=paths.generated,
+                )
+                trace_check_res = {**trace_check_res, **_check_trace(executed)}
             # Only a MANDATORY/gold tier mismatch fails the capsule. An ADDITIVE lower-fidelity tier
             # (one not in required_oracle_tiers — e.g. a fast functional model with known approximation
             # gaps) records its fail in the tiers dict but must NOT abort: aborting here would pre-empt the
