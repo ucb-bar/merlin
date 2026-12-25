@@ -24,7 +24,8 @@ from merlin_experiments.phase0.declarations import for_target
 from merlin.targetgen import corpus_spec as CS
 from merlin.targetgen import semantic_families as SF
 from merlin.targetgen.corpora import descriptor_path
-from merlin.targetgen.target_experiment import load_target_experiment
+from merlin.targetgen.rtl_checks_generic import protocol_from_contract
+from merlin.targetgen.target_experiment import load_capability_manifest, load_target_experiment
 
 
 def _binding(target: str):
@@ -106,16 +107,20 @@ def test_a_class_the_shared_vocabulary_cannot_place_is_kept(rocc):
 
     The plumbing classes (CONFIG*, FLUSH) are exactly this case -- ``_ISA_CLASS_FAMILY`` maps them to
     no family on purpose -- so they must survive into a non-contraction op's demand rather than being
-    dropped along with the multiply.
+    dropped along with the multiply. The one exception is declared, not guessed: a class whose contract
+    role is configuring the array is owed only by a program that runs the array.
     """
     for target in rocc:
         b = _binding(target)
         odt = b.cap_dtype(b.accum_dtype)
         full = b.classes_for(op="matmul", output_dtype=odt)
-        unplaceable = [c for c in full if SF.from_isa_class(c) is None]
+        protocol = protocol_from_contract(load_capability_manifest(target).contract)
+        array_setup = protocol.classes("config_compute") if protocol else frozenset()
+        unplaceable = [c for c in full if SF.from_isa_class(c) is None and c not in array_setup]
         if not unplaceable:
             continue
         got = b.classes_for(op="movement", output_dtype=odt, movement=True)
+        assert not array_setup & set(got), f"{target}: a movement capsule owes array configuration"
         assert set(unplaceable) <= set(got), (
             f"{target}: classes {sorted(set(unplaceable) - set(got))} were dropped from a movement "
             f"capsule, but the shared vocabulary files them under no family -- silently dropping what "

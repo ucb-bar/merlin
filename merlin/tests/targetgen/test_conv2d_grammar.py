@@ -411,3 +411,15 @@ class TestAConvolutionCarriesTheReadoutACommitDoes:
         capsule, text = CS.build_conv2d(entry, _binding())
         assert "bias" not in capsule["operation"]["attributes"] and "acc_scale" not in text
         assert [i["role"] for i in capsule["inputs"]] == ["weight", "input"]
+
+
+def test_accumulation_is_demanded_only_when_the_window_is_deeper_than_one_array_tile():
+    from merlin.targetgen import corpus_spec as CS
+
+    binding = _binding()
+    base = {"name": "depth", "kind": "layer", "source_role": "public", "source_reference": "t", "kh": 1, "kw": 1}
+    demanded = {
+        depth: CS.build_conv2d({**base, "ci": depth}, binding)[0]["expected"]["modes"]["k_accumulate"]
+        for depth in (1, binding.tile_dim, binding.tile_dim + 1)
+    }
+    assert demanded == {1: False, binding.tile_dim: False, binding.tile_dim + 1: True}

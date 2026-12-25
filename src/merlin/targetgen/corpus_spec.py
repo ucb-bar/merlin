@@ -512,6 +512,10 @@ def _classes_source(te, contract: dict, *, taxonomy: dict | None = None) -> Call
     if unordered:
         raise ValueError(f"encoding.stage_scoped_classes names classes outside corpus_issue_order: {sorted(unordered)}")
     scoped = {cls: frozenset(stages) for cls, stages in scoped.items()}
+    from .rtl_checks_generic import protocol_from_contract
+
+    protocol = protocol_from_contract(contract)
+    compute_setup = protocol.classes("config_compute") if protocol is not None else frozenset()
 
     def _from_encoding(*, op="matmul", output_dtype=None, epilogue=(), movement=False):
         # ⚠️ NOT `list(classes)` unconditionally. This deriver was written for the matmul family and is
@@ -527,15 +531,15 @@ def _classes_source(te, contract: dict, *, taxonomy: dict | None = None) -> Call
         # (`semantic_families._ISA_CLASS_FAMILY`, whose whole job is this mapping) rather than named
         # here. A class that table does not recognise -- CONFIG*/FLUSH plumbing, or a spelling it has
         # not learned -- is KEPT: dropping what we cannot classify is the silent-drop this repo's
-        # parsing rule forbids, and over-requiring plumbing is harmless where over-requiring a multiply
-        # is not.
+        # parsing rule forbids.
         from merlin.targetgen import semantic_families as _sf
 
         prims = _sf.primitives_of(_sf.from_op(op) or "")
         carried = {str(stage) for stage in epilogue or ()}
         owed = [c for c in classes if c not in scoped or scoped[c] & carried]
         if movement or (prims and "contraction" not in prims):
-            return [c for c in owed if _sf.from_isa_class(c) != "contraction"]
+            # The array's own configuration has no effect on a program that never runs the array.
+            return [c for c in owed if _sf.from_isa_class(c) != "contraction" and c not in compute_setup]
         return owed
 
     return _from_encoding
@@ -2241,7 +2245,10 @@ def build_conv2d(entry: dict, binding: CorpusBinding) -> tuple[dict, str]:
             "instruction_classes": binding.classes_for(
                 op="conv2d", output_dtype=odt, epilogue=epilogue, movement=False
             ),
-            "modes": dict(entry["modes"]) if "modes" in entry else {"conv2d": True, "k_accumulate": True},
+            # One array tile of depth is a single product: only a deeper window has partial sums to add.
+            "modes": dict(entry["modes"])
+            if "modes" in entry
+            else {"conv2d": True, "k_accumulate": Kdim > binding.tile_dim},
         },
         "required_oracle_tiers": list(binding.tiers),
         "vcs": "optional",
