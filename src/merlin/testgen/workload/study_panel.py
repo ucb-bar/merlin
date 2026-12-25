@@ -385,6 +385,7 @@ def _source_samples(program, phase, source, data, live):
                 sites["module", op.attributes["prov.fqn"].data].append(i)
 
     pending, samples, origins, roles, peaks = {}, {}, {}, {}, {}
+    stored = set()
     heads = None
     seen = set()
 
@@ -413,6 +414,12 @@ def _source_samples(program, phase, source, data, live):
                 role = "conv"
                 # A stride can omit the largest input from the im2col matrix.
                 peaks[index] = float(args[0].abs().amax())
+            # An RHS is not necessarily a parameter. In attention both sides
+            # change at inference time. Admit only directly stored tensors.
+            position = 2 if str(node.target) in ("aten.addmm.default", "aten.baddbmm.default") else 1
+            if (role not in ("qk", "pv") and len(node.args) > position
+                    and getattr(node.args[position], "op", None) == "get_attr"):
+                stored.add(index)
             for row, choices in zip(phase, groups, strict=True):
                 if not any(index in group for group in choices):
                     continue
@@ -429,6 +436,7 @@ def _source_samples(program, phase, source, data, live):
                         row["source_operations"] = group
                         row["pytorch_sites"] = [origins[i] for i in group]
                         row["product_roles"] = [roles[i] for i in group]
+                        row["stored_weights"] = [i in stored for i in group]
                         if any(i in peaks for i in group):
                             row["input_peaks"] = [peaks.get(i) for i in group]
                         samples.update((i, pending[i]) for i in group)

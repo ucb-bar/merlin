@@ -97,8 +97,8 @@ def _live_window(a, w, m, n, *, complete=False, reuse=False):
 
 
 def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=None, input_peaks=None,
-             complete=False, reuse=False):
-    """Bind the observed PyTorch operands once per SSA edge. Keep raw BF16 partials live across K."""
+             complete=False, reuse=False, stored_weights=(), allow_scale=True):
+    """Bind the observed PyTorch operands once per SSA edge. Restore only after the last K panel."""
     import torch
     from m2m.api import convert
     from m2m.contract_tile import tile
@@ -109,6 +109,7 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
     m, n, k = design.software["mappings"][MAPPING]["tile"]
     arguments, chains, expected, windows = [], [], [], []
     panels = {}
+    resident = set()
 
     def bind(key, observed):
         if key not in panels:
@@ -125,6 +126,7 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
     left = pairs[0][0]
     row_ids = window_indices(left.shape[0], m, complete=complete, reuse=reuse)
     restored = np.empty((left.shape[0], pairs[0][1].shape[1]), np.float32) if complete else None
+    restore = False
     for index, (lhs, rhs) in enumerate(pairs):
         if not np.array_equal(left, lhs):
             raise ValueError("the source does not have identical shared activations")
@@ -139,6 +141,11 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
         if len(tiles) != depth * len(row_ids) * len(exported):
             raise ValueError("authored product changed the logical tile grid")
         (a, sa), (w, sw) = _encode(design, scales, lhs, rhs, role, peak)
+        # Only a head with one shared, normal BF16 factor can use this exit.
+        # Keep other recipes and out-of-range scales on the host.
+        if allow_scale and role in ("qk", "pv") and len(pairs) == len(sa) == len(sw) == 1:
+            shift = sa[0] + sw[0]
+            restore = -126 <= shift <= 0
         if not _live_window(a, w, m, n, complete=complete, reuse=reuse):
             raise ValueError(f"{name}: sampled FP8 inputs have no common nonzero reduction lane")
         for i, j in itertools.product(row_ids, col_ids):
@@ -150,8 +157,11 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
                 observed, padded(a, i, m), padded(w, j, n), k, sum(exponents))
             a_ids = bind(("lhs", i), activation)
             w_ids = bind((index, j), weight)
+            if stored_weights and stored_weights[index]:
+                resident.update(a_ids if role == "conv" else w_ids)
             chains.append(list(zip(a_ids, w_ids, strict=True)))
-            expected.append(torch.from_numpy(words).view(torch.bfloat16))
+            result_words = restored_tile.view(np.uint16) if restore else words
+            expected.append(torch.from_numpy(result_words).view(torch.bfloat16))
             rows = [i*m, min((i+1)*m, lhs.shape[0])]
             cols = [j*n, min((j+1)*n, rhs.shape[1])]
             restored_window = restored_tile[:rows[1]-rows[0], :cols[1]-cols[0]]
@@ -163,6 +173,9 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
             windows.append({"rows": rows, "columns": cols, "logical_k": lhs.shape[1],
                             "padded_k": activation.shape[1], "exponents": exponents})
 
+    if restore:
+        arguments.append(torch.full((n,), 2. ** shift, dtype=torch.bfloat16))
+
     class Products(torch.nn.Module):
         def forward(self, *args):
             outputs = []
@@ -170,6 +183,8 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
                 partial = None
                 for a, w in chain:
                     partial = tile(args[a], args[w], *identity, partial)
+                if restore:
+                    partial = (partial.float() * args[-1].float()).bfloat16()
                 outputs.append(partial)
             return tuple(outputs)
 
@@ -181,11 +196,15 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
         raise ValueError("timing capture contains opaque calls")
     for actual, golden in zip(exported.module()(*args), expected, strict=True):
         if not torch.equal(actual.view(torch.uint16), golden.view(torch.uint16)):
-            raise ValueError(f"{name} differs from the independent raw BF16 reference")
+            raise ValueError(f"{name} differs from the independent BF16 reference")
     bundle = directory / "bundle"
     write_capture(bundle, name, converted, tuple(expected), recipe=tile_recipe, export=exported)
     placement = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    source, = lower(bundle, [design], placement, tile_recipe=tile_recipe)
+    ordered = None
+    if restore:
+        placement["placement"]["execution"] = "ordered"
+        ordered = {design.name: [MAPPING]}
+    source, = lower(bundle, [design], placement, tile_recipe=tile_recipe, ordered_mappings=ordered)
     search = source.dispatch_search
     edges = [e["id"] for e in search["tile_reuse_candidates"] if e["kind"] == "retain_rounded_partial"]
     if len(edges) != sum(len(chain) - 1 for chain in chains):
@@ -194,14 +213,16 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
     selected = selected_plan(placement, [search])
     if edges:
         selected["placement"]["automatic"]["tile_reuse"][search["program_key"]] = edges
-        source, = lower(bundle, [design], selected, tile_recipe=tile_recipe)
+        source, = lower(bundle, [design], selected, tile_recipe=tile_recipe, ordered_mappings=ordered)
+    if restore and source.placement["dispatches"] != search["bound_tile_count"] + len(chains):
+        raise ValueError("scale restoration was not placed after every K chain")
     write([source], directory / "placed", selected)
     return {"program": name, "windows": windows, "tiles": search["bound_tile_count"],
-            "retained": len(edges), "role": role}, restored
+            "retained": len(edges), "role": role, "restored": restore, "resident_inputs": sorted(resident)}, restored
 
 
 def _shapes(design, geometry):
-    """Three scored access patterns, storage limits and one rounded handoff."""
+    """Exercise operand reuse, storage limits, rounded handoffs and a shared scale."""
     m, k, n = geometry["tile_mkn"]
     constants = design.configuration["constants"]
     acc, slots = constants["ACCUMULATORS"], constants["WEIGHT_SLOTS"]
@@ -215,6 +236,8 @@ def _shapes(design, geometry):
         "dma_wrap": (2 * acc * m, slots * k, (channels + 1) * n),
         "bank_capacity": (m, (bank + 1) * k, n),
         "partial": (m, k + 1, n),
+        # Stream one BF16 scale across independent chains and a full DMA ring.
+        "scaled": (acc * m, slots * k, channels * n),
     }
     # Reserve distinct padded programs, including more live outputs than accumulators.
     heldout = {
@@ -222,6 +245,9 @@ def _shapes(design, geometry):
         "odd_rows": ((acc + 1) * m, (2 * channels + 1) * k, n),
     }
     cases = synthetic_cases(geometry, {**shapes, **heldout})
+    cases["scaled"]["padded_storage_bytes"] += 2 * m * n
+    if cases["scaled"]["padded_storage_bytes"] > geometry["storage_bytes"]:
+        raise ValueError("scaled exceeds the verified storage capacity")
     return ({key: cases[key] for key in shapes}, {key: cases[key] for key in heldout})
 
 
@@ -253,6 +279,10 @@ def _write_study(destination, panel, programs, checks):
         options = {"plan": placed / "selected-plan.json"}
         if row.get("score_group"):
             options["score_group"] = row["score_group"]
+        if "resident_inputs" in row:
+            options["resident_inputs"] = row["resident_inputs"]
+        if row.get("soc_probe"):
+            options["soc_probe"] = True
         cases.append((name, placed / name / "interface.mlir", root / "bundle", name, options))
     return cases
 
@@ -287,10 +317,16 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
         scored.setdefault(row["grid_mkn"], name)
     for name, row in cases.items():
         pair = _operands(row["shape_mkn"], geometry["tile_mkn"][1], rng)
-        record, _ = _capture(design, destination / name, name, [pair], quantizer, recipe=recipe, complete=True)
+        scaled = name == "scaled"
+        record, _ = _capture(design, destination / name, name, [pair], quantizer, recipe=recipe, complete=True,
+                             stored_weights=(not scaled,), role="qk" if scaled else None)
         if record["tiles"] != row["cost"]:
             raise ValueError("placed tile count differs from the synthetic grid")
-        if name in scored.values() and name not in ("dma_wrap", "bank_capacity", "partial"):
+        if scaled:
+            if not record["restored"]:
+                raise ValueError("the synthetic scale probe needs a legal BF16 exit")
+            record["soc_probe"] = True
+        if name in scored.values() and name not in ("dma_wrap", "bank_capacity", "partial", "scaled"):
             record["score_group"] = name
         programs.append(record)
     panel = {**geometry, "source": "synthetic", "seed": seed, "performance_candidates": cases, "kind": panel}
@@ -336,17 +372,22 @@ def emit_workload(design, facts, bundle, destination, quantizer, *, prefix="", r
         if key in bridges:
             # Materialize one complete head. Preserve the original mask, scaling and softmax.
             names = [f"{name}_left", f"{name}_right"]
+            # The broadcast argument occupies one physical BF16 tile per image.
+            fits = row["window_bytes"] + 2 * m * n <= panel["storage_bytes"]
             first, scores = _capture(design, destination / names[0], names[0], pairs[:1],
-                                     quantizer, recipe=recipe, role=roles[0], complete=True)
+                                     quantizer, recipe=recipe, role=roles[0], complete=True, allow_scale=fits)
             activation = bridges[key](scores)
             second, _ = _capture(design, destination / names[1], names[1], [(activation, pairs[1][1])],
-                                 quantizer, recipe=recipe, role=roles[1], complete=True)
+                                 quantizer, recipe=recipe, role=roles[1], complete=True, allow_scale=fits)
             rows = [first, second]
+            if any(case["restored"] for case in rows):
+                row["window_bytes"] += 2 * m * n
         else:
             if len(set(roles)) != 1:
                 raise ValueError("shared inputs require compatible quantization roles")
             probe, _ = _capture(design, destination / name, name, pairs, quantizer, recipe=recipe, role=roles[0],
-                                input_peaks=row.get("input_peaks"), reuse=row["reuse_rows"])
+                                input_peaks=row.get("input_peaks"), reuse=row["reuse_rows"],
+                                stored_weights=row["stored_weights"])
             rows = [probe]
         if sum(case["tiles"] for case in rows) != row["cost"]:
             raise ValueError("placed tile count differs from the selected workload window")

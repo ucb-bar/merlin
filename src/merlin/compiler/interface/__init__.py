@@ -113,6 +113,8 @@ def _check_commit(op: Any) -> None:
 
 
 def _check_ordered(op, block, inner, designs, pins):
+    from xdsl.ir import Operation
+
     from merlin.compiler.discovery.finite_dot import ordered_tile_resources
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
     from merlin.contracts.numerics.recipes import (
@@ -122,7 +124,7 @@ def _check_ordered(op, block, inner, designs, pins):
         ordered_matrix_recipe,
     )
 
-    from .tiles import contract_digest
+    from .tiles import TILE, contract_digest
 
     names = [op_name(o) for o in inner]
     product = names[0] == MATMUL
@@ -165,10 +167,18 @@ def _check_ordered(op, block, inner, designs, pins):
     design = next((d for d in designs or () if d.name == unit), None)
     if (design is None or pins[unit].data != design.sha256 or mapping not in virtual_tile_signatures(design)
             or not ordered_tile_resources(design, mapping, a[1] if product else 1, column=column is not None)
-            or not ordered_matrix_recipe(design, mapping)
             or op.attributes["contract_sha256"].data != contract_digest(design, mapping)
             or (epilogue and "_".join(epilogue) not in bf16_vector_recipes(design, mapping))):
         raise InterfaceError("ordered dispatch requires the selected design, product and vector recipe")
+    if not ordered_matrix_recipe(design, mapping):
+        # A bound tile supplies its own reduction contract. It does not
+        # authorize an unbound matrix product or a standalone vector region.
+        tile = op.operands[0].owner
+        if (product or epilogue != ["scale"] or not isinstance(tile, Operation) or op_name(tile) != TILE
+                or not op.operands[0].has_one_use()
+                or any(tile.attributes.get(key) != op.attributes[key] for key in ("unit", "mapping", "contract_sha256"))
+                or "fused" not in bf16_vector_recipes(design, mapping)["scale"]["dispatches"]):
+            raise InterfaceError("ordered scale requires the selected bound tile readout")
     return {"unit": unit, "matmuls": int(product)}
 
 

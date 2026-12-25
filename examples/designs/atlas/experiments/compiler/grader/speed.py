@@ -1,51 +1,193 @@
-"""Compare one verified MXU0 image per compiler on the declared Atlas SoC Verilator."""
+"""Measure verified Atlas images with the same trusted Shuttle driver."""
 
 import argparse
 import json
+import math
 import os
+import re
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import grade
 import numpy as np
 
-from merlin.common.digest import sha256_bytes, sha256_file
+from merlin.common import cpu_pool
+from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.contracts import load_design
 from merlin.oot import engines
-from merlin.oot.grading.run import RunReport, baseline_repo, verdict
+from merlin.oot.grading.run import RunReport, baseline_repo, jobs_for, ordered, verdict
+from merlin.runtime.device_image import load_image
 from merlin.runtime.toolchain import Tools
+
+if __package__:
+    from . import grade
+else:
+    import grade
+
+HOST = Path(__file__).with_name("host.c")
 
 
 def write_case(directory, image, design, seed):
     initial, expected = grade.buffers(design, seed)
     events = grade.issued_events(design, image, directory)
     profile = grade.transfers(design, events, grade.A_BASE, grade.A_BASE + len(expected))
-    with (directory / "case.h").open("w") as source:
-        print(f"#define FRAME_START {grade.A_BASE:#x}UL", file=source)
-        for name, data in (("program", image), ("initial", initial), ("expected", expected)):
-            values = ",".join(hex(int(word)) for word in np.frombuffer(data, "<u4"))
-            print(f"static const uint32_t {name}[] = {{{values}}};", file=source)
+    m, n, _ = design.software["mappings"][grade.MAPPING]["tile"]
+    write_frame(directory, design, image, grade.A_BASE, initial, expected, grade.C_BASE, 2 * m * n, [])
     return {"cca": profile, "operands_sha256": sha256_bytes(initial), "guarded_golden_sha256": sha256_bytes(expected)}
+
+
+def write_frame(directory, design, image, start, initial, expected, output, size, refresh):
+    """Set up one reusable frame. Only the listed input spans change during inference."""
+    capacity = design.software["configuration"]["imem_bytes"]
+    if (len(initial) != len(expected) or len(initial) % 4 or not 0 < len(image) <= capacity or len(image) % 4
+            or not start <= output < output + size <= start + len(initial) or (output | size | start) % 4):
+        raise ValueError("invalid Atlas frame or image size")
+    off = output - start
+    if (initial[:off] != expected[:off] or initial[off + size:] != expected[off + size:]
+            or (refresh and initial[off:off + size] != b"\xff" * size)):
+        raise ValueError("expected a poisoned output and identical guarded inputs")
+    setup = bytearray(initial)
+    live, spans = bytearray(), []
+    previous = start
+    for address, length in sorted(refresh):
+        if not previous <= address < address + length <= output or (address | length) % 4:
+            raise ValueError("expected distinct word-aligned input spans")
+        previous = address + length
+        offset = address - start
+        spans.append(f"{{{offset // 4},{length // 4},{len(live) // 4}}}")
+        live.extend(initial[offset:offset + length])
+        # Before either call no live slot may already contain the desired data.
+        setup[offset:offset + length] = bytes(x ^ 255 for x in initial[offset:offset + length])
+    with (directory / "case.h").open("w") as source:
+        print(f"#define FRAME_START {start:#x}UL", file=source)
+        print(f"#define OUTPUT_OFFSET {(output - start) // 4}", file=source)
+        print(f"#define OUTPUT_WORDS {size // 4}", file=source)
+        print(f"#define CALLS {2 if refresh else 1}", file=source)
+        print(f"static const volatile unsigned program_words = {len(image) // 4};", file=source)
+        print("static const struct { unsigned offset, words, source; } refresh[] = {"
+              + ",".join(spans) + "};", file=source)
+        for name, data in (("program", image), ("initial", setup), ("live", live), ("expected", expected)):
+            values = ",".join(hex(int(word)) for word in np.frombuffer(data, "<u4"))
+            count = capacity // 4 if name == "program" else ""
+            print(f"static const uint32_t {name}[{count}] __attribute__((aligned(64))) = {{{values}}};", file=source)
+    return len(live)
+
+
+def phases(log, cycles, *, repeated):
+    """Use Shuttle's rdcycle boundaries. The poll already spans device execution and DMA."""
+    setup, = re.findall(r"atlas-setup cycles=(\d+)", log)
+    rows = re.findall(r"atlas-call stage=(\d+) upload=(\d+) launch_wait=(\d+) readback=(\d+)", log)
+    timing = [dict(zip(("stage", "upload", "launch_wait", "readback"), map(int, row), strict=True)) for row in rows]
+    if (not int(setup) or len(timing) != 1 + repeated or any(min(row.values()) <= 0 for row in timing)
+            or cycles != (sum(timing[-1].values()) if repeated else timing[0]["launch_wait"])):
+        raise ValueError("incomplete or inconsistent Atlas host timing")
+    return {"setup": int(setup), "first_call": sum(timing[0].values()), **timing[-1]}
+
+
+def execute(directory, choice, tools, outcome, *, repeated, timeout):
+    host = directory / HOST.name
+    host.write_bytes(HOST.read_bytes())
+    elf = directory / "host.elf"
+    with cpu_pool.slot(label="link Atlas SoC harness"):
+        if error := tools.link([host], elf):
+            raise engines.ToolsMissing(f"could not link trusted Atlas measurement harness: {error}")
+    engine = choice.engine
+    job = engines.Job(elf, directory, "atlas", outcome, unpinned=choice.engine_build.get("unpinned", False))
+    with engine.hold(label=f"Atlas SoC {outcome.program}"):
+        engine.execute(tools, [job], timeout_s=timeout)
+    if not outcome.passed or not outcome.cycles or outcome.cycles <= 0:
+        raise ValueError(f"RTL did not verify the complete timed product: {outcome.detail}")
+    log = (directory / f"{engine.name}.log").read_text()
+    outcome.profile.update(host=phases(log, outcome.cycles, repeated=repeated), host_elf_sha256=sha256_file(elf))
+    return outcome
 
 
 def measure(design, image, choice, tools, seed, directory):
     directory.mkdir()
     profile = write_case(directory, image, design, seed)
-    host = directory / "mxu0_host.c"
-    host.write_bytes(Path(__file__).with_name(host.name).read_bytes())
-    elf = directory / "mxu0.elf"
-    if error := tools.link([host], elf):
-        raise engines.ToolsMissing(f"could not link trusted Atlas measurement harness: {error}")
     m, n, k = design.software["mappings"][grade.MAPPING]["tile"]
     outcome = engines.Outcome(grade.MAPPING, "matmul", {"m": m, "n": n, "k": k}, False)
-    engine = choice.engine
-    with engine.hold():
-        engine.execute(tools, [engines.Job(elf, directory, design.name, outcome)], timeout_s=300)
-    if not outcome.passed or not outcome.cycles or outcome.cycles <= 0:
-        raise ValueError(f"RTL did not verify the complete timed product: {outcome.detail}")
-    outcome.profile.update(profile, image_sha256=sha256_bytes(image), host_elf_sha256=sha256_file(elf))
-    return outcome
+    outcome.profile.update(profile, image_sha256=sha256_bytes(image))
+    return execute(directory, choice, tools, outcome, repeated=False, timeout=300)
+
+
+def measure_placed(design, choice, tools, name, directory, receipt, resident, *, timeout):
+    """Time a qualified placed image at the packed ABI with its fixed inputs in host DRAM."""
+    if not receipt["passed"] or receipt["launches"] != 1:
+        raise ValueError("SoC timing requires a single qualified image")
+    if "regions" in receipt:
+        receipt, = receipt["regions"]
+        directory, = directory.glob("[0-9]*")
+    image = load_image(directory / "compiled/compile.json", design, digest=receipt["compile_sha256"])
+    source = directory / "execution"
+    initial = (source / "initial.bin").read_bytes()
+    expected = (source / "expected.bin").read_bytes()
+    if image.code != (source / "program.bin").read_bytes() or expected != (source / "final.bin").read_bytes():
+        raise ValueError("SoC timing requires the verified device image and guarded output")
+    inputs, outputs = image.abi["inputs"], image.abi["outputs"]
+    if (any(type(i) is not int or i not in range(len(inputs)) for i in resident)
+            or len(set(resident)) != len(resident) or len(resident) == len(inputs)):
+        raise ValueError("invalid resident input selection")
+    refresh = [(slot["address"], slot["bytes"]) for i, slot in enumerate(inputs) if i not in resident]
+    dest = directory / "soc"
+    dest.mkdir()
+    start = grade.A_BASE - design.software["configuration"]["vmem_line_bytes"]
+    size = sum(slot["bytes"] for slot in outputs)
+    live = write_frame(dest, design, image.code, start, initial, expected, outputs[0]["address"], size, refresh)
+    outcome = engines.Outcome(name, image.record["mapping"], {}, False)
+    outcome.profile.update(operands_sha256=sha256_bytes(initial), guarded_golden_sha256=sha256_bytes(expected),
+                           image_sha256=sha256_bytes(image.code), image_bytes=len(image.code),
+                           live_bytes=live, readback_bytes=size,
+                           resident_bytes=sum(inputs[i]["bytes"] for i in resident))
+    return execute(dest, choice, tools, outcome, repeated=True, timeout=timeout)
+
+
+def placed_panel(design, cases, output, result, *, seed, baseline=None, workload=False, unpinned=False):
+    """Replay the qualified bytes on Shuttle. Never combine clocks or estimate host costs."""
+    if unpinned and baseline:
+        raise ValueError("unpaired diagnostics only for unpinned SoC builds")
+    if baseline and baseline[1]["panel_sha256"] != result["panel_sha256"]:
+        raise ValueError("SoC timing requires identical panel inputs")
+    tools = Tools.find(repo=grade.ROOT)
+    choice = engines.select(design.name, engine="verilator-atlas", tools=tools,
+                            sims=grade.ROOT / "sims", unpinned=unpinned)
+    names = [name for name, entry in cases.items() if workload or entry.get("soc_probe")]
+    if not names:
+        raise ValueError("no SoC probes in this panel")
+
+    def replay(directory, checked):
+        def one(name):
+            return measure_placed(design, choice, tools, name, directory / name, checked["cases"][name],
+                                  cases[name]["resident_inputs"], timeout=14400 if workload else 1800)
+
+        report = RunReport.chosen(choice, seed, [], str(directory))
+        report.jobs = jobs_for(len(names))
+        report.results = ordered(one, names, report.jobs)
+        write_pretty_json(directory / "soc.json", report.to_dict())
+        return report
+
+    previous = replay(*baseline) if baseline else None
+    current = replay(output, result)
+    measured = comparison(current, previous, confirm=False) if previous else verdict(current)
+    metrics = measured["metrics"]
+    metrics.update(timing_scope="host+device (packed call)", panel_sha256=result["panel_sha256"],
+                   harness_source_sha256=sha256_file(HOST),
+                   launches_by_case={name: result["cases"][name]["launches"] for name in names})
+    # Keep hashes in soc.json. Give the agent the four timed phases and their byte counts.
+    metrics["profile_by_program"] = {
+        row.program: {"cycles": row.profile["host"], "bytes": {
+            key: row.profile[key] for key in ("live_bytes", "resident_bytes", "readback_bytes", "image_bytes")
+        }} for row in current.results
+    }
+    if previous and measured["passed"]:
+        gains = {row.program: base.cycles / row.cycles
+                 for row, base in zip(current.results, previous.results, strict=True)}
+        metrics["speedup_by_program"] = gains
+        metrics["speedup"] = math.prod(gains.values()) ** (1 / len(gains))
+    result["checks"].extend(measured["checks"])
+    result["summary"] += f". {len(names)} packed calls checked twice on {current.engine}"
+    result["passed"] &= measured["passed"]
+    result["metrics"] = metrics
 
 
 def evaluate(repo, design, choice, tools, seeds, directory):
@@ -96,7 +238,7 @@ def compare(repo, *, confirm=False, admit=False):
         result["metrics"]["baseline_image_sha256"] = base.results[0].profile["image_sha256"]
     result["metrics"].update(design_sha256=design.sha256,
                              source_sha256=sha256_file(grade.ROOT / "public/program.mlir"),
-                             harness_source_sha256=sha256_file(Path(__file__).with_name("mxu0_host.c")),
+                             harness_source_sha256=sha256_file(HOST),
                              simulator_declaration_sha256=sha256_file(grade.ROOT / "sims/cycle-accurate.json"))
     return result
 

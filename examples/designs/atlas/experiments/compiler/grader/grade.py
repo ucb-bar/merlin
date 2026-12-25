@@ -152,7 +152,7 @@ def issued_events(design, image, directory):
     return path["events"]
 
 
-def transfers(design, events, start, end, *, track_reads=False):
+def transfers(design, events, start, end, *, track_reads=False, outputs=()):
     """Require resolved DMA within the case's DRAM aperture and retirement before timing stops."""
     constants = design.configuration["constants"]
     beat = constants["DMA_BEAT_BYTES"]
@@ -160,6 +160,7 @@ def transfers(design, events, start, end, *, track_reads=False):
               "programmed_delay_cycles": 0, "vloads": 0, "vstores": 0}
     upper = 0
     reads = set()
+    writes = set()
     for event in events:
         name, operands = event["name"], event["operands"]
         if name == "DELAY":
@@ -178,8 +179,17 @@ def transfers(design, events, start, end, *, track_reads=False):
             if address % beat or size % beat or size > constants["DMA_MAX_BYTES"]:
                 raise ValueError("timed DMA requires whole aligned beats within the declared transfer limit")
             totals["dma_read_bytes" if name == "DMA_LOAD_ANY" else "dma_write_bytes"] += size
-            if track_reads and name == "DMA_LOAD_ANY":
+            if (track_reads or outputs) and name == "DMA_LOAD_ANY":
                 reads.update(range(address, address + size, beat))
+            if outputs and name == "DMA_STORE_ANY":
+                writes.update(range(address, address + size, beat))
+    if outputs:
+        # Only final results may leave the device. No spilling a partial to
+        # an output slot and reading it back before the final commit.
+        required = {i for slot in outputs
+                    for i in range(slot["address"], slot["address"] + slot["bytes"], beat)}
+        if writes != required or reads & writes or len(writes) * beat != totals["dma_write_bytes"]:
+            raise ValueError("expected one write per result beat and no DRAM handoff")
     if track_reads:
         totals["dma_reread_bytes"] = totals["dma_read_bytes"] - len(reads) * beat
     return totals

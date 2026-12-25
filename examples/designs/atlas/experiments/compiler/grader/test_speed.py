@@ -75,6 +75,66 @@ def test_functional_and_unpaired_results_cannot_supply_an_objective():
             speed.comparison(report(cycles), report(100), confirm=True)
 
 
+def test_repeated_call_refreshes_only_live_spans_and_counts_the_wait_once(tmp_path):
+    design = SimpleNamespace(software={"configuration": {"imem_bytes": 32}})
+    inputs = b"\x11" * 4 + b"\x22" * 4
+    args = (tmp_path, design, bytes(4), 0, inputs + b"\xff" * 4, inputs + bytes(4), 8, 4)
+    assert speed.write_frame(*args, [(4, 4)]) == 4
+    text = (tmp_path / "case.h").read_text()
+    assert "#define CALLS 2" in text and "{1,1,0}" in text
+    assert "{0x11111111,0xdddddddd,0xffffffff}" in text and "{0x22222222}" in text
+    for invalid in ([(0, 4), (0, 4)], [(4, 8)], [(1, 4)]):
+        with pytest.raises(ValueError, match="input spans"):
+            speed.write_frame(*args, invalid)
+
+    first = "atlas-setup cycles=90\natlas-call stage=20 upload=5 launch_wait=30 readback=4\n"
+    both = first + "atlas-call stage=10 upload=5 launch_wait=30 readback=4\n"
+    assert speed.phases(both, 49, repeated=True) == {
+        "setup": 90, "first_call": 59, "stage": 10, "upload": 5, "launch_wait": 30, "readback": 4}
+    assert speed.phases(first, 30, repeated=False)["first_call"] == 59
+    for log, cycles in ((first, 49), (both, 79), (both, 198)):
+        with pytest.raises(ValueError, match="inconsistent"):
+            speed.phases(log, cycles, repeated=True)
+
+
+def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(tmp_path, monkeypatch):
+    from placed import confirm_gain
+
+    choice = SimpleNamespace(engine=SimpleNamespace(name="verilator-atlas", fidelity="cycle-accurate"),
+                             engine_build={"pinned": True}, choice={})
+    monkeypatch.setattr(speed.engines, "select", lambda *args, **kwargs: choice)
+    monkeypatch.setattr(speed.Tools, "find", lambda **kwargs: None)
+    cases = {"fused": {"soc_probe": True, "resident_inputs": [1, 2]},
+             "scaled": {"soc_probe": True, "resident_inputs": []}, "control": {}}
+
+    def measure(design, choice, tools, name, directory, receipt, resident, *, timeout):
+        assert resident == cases[name]["resident_inputs"]
+        row = report(receipt["cycles"]).results[0]
+        row.program = name
+        row.profile.update(host={"launch_wait": 40}, image_bytes=4, live_bytes=8, readback_bytes=12,
+                           resident_bytes=4 * len(resident))
+        return row
+
+    def checked(a, b):
+        return {"panel_sha256": "panel", "passed": True, "checks": [], "summary": "", "metrics": {},
+                "cases": {k: {"cycles": t, "launches": 1} for k, t in zip(cases, (a, b, 1), strict=True)}}
+
+    monkeypatch.setattr(speed, "measure_placed", measure)
+    design = SimpleNamespace(name="atlas")
+    (tmp_path / "new").mkdir()
+    (tmp_path / "old").mkdir()
+    baseline, candidate = checked(100, 100), checked(50, 101)
+    speed.placed_panel(design, cases, tmp_path / "new", candidate, seed=42, baseline=(tmp_path / "old", baseline))
+    metrics = candidate["metrics"]
+    assert metrics["speedup"] == pytest.approx((2 * 100 / 101)**.5)
+    assert metrics["cycles_by_program"] == {"fused": 50, "scaled": 101}
+    assert metrics["profile_by_program"]["fused"]["bytes"]["resident_bytes"] == 8
+    confirm_gain(candidate, baseline)
+    assert not candidate["passed"]  # One program regressed.
+    with pytest.raises(ValueError, match="unpaired"):
+        speed.placed_panel(design, cases, tmp_path, candidate, seed=42, baseline=(tmp_path, baseline), unpinned=True)
+
+
 def test_placed_speed_scores_each_graph_once_and_keeps_all_gates():
     from placed import confirm_gain
 
@@ -174,6 +234,11 @@ def test_timing_profile_counts_repeated_beats_in_partial_reads():
     profile = grade.transfers(design, events, 0, 4 * beat, track_reads=True)
     assert profile["dma_read_bytes"] == 4 * beat and profile["dma_reread_bytes"] == beat
     assert profile["dma_write_bytes"] == beat
+    output = [{"address": 3 * beat, "bytes": beat}]
+    assert grade.transfers(design, events, 0, 4 * beat, outputs=output)["dma_write_bytes"] == beat
+    for extra in (events[-1], transfer("DMA_LOAD_ANY", 3 * beat, beat), transfer("DMA_STORE_ANY", 0, beat)):
+        with pytest.raises(ValueError, match="DRAM handoff"):
+            grade.transfers(design, [*events, extra], 0, 4 * beat, outputs=output)
     with pytest.raises(ValueError, match="outside"):
         grade.transfers(design, events, 0, 3 * beat, track_reads=True)
 
