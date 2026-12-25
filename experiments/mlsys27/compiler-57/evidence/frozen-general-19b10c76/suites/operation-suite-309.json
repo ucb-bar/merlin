@@ -1,9 +1,0 @@
-{
-  "suite": "operations",
-  "all_pass": true,
-  "n_passed": 309,
-  "n_cases": 309,
-  "summary": "57/57 operations and 309/309 cases pass",
-  "error": null,
-  "failing": []
-}
