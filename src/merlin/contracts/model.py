@@ -316,7 +316,6 @@ class Design:
 
     def tile_storage(self, mapping):
         """Minimum two input tiles plus one accumulator tile, without overlap."""
-        self.validate()
         row = self.software["mappings"][mapping]
         reduction = self.numerics["reductions"][row["reduction"]]
         formats = self.numerics["formats"]
