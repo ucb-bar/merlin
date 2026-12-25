@@ -7,6 +7,7 @@ from merlin.contracts.isa.encoding import validate_modes
 from . import isa_operations as state
 from .config import GemminiConfig
 from .isa_encoding import GemminiEncoding, SourceRegisters
+from .nums import ACCUMULATOR_BITS, OPERAND_BITS
 
 # Whether a compiler for this design may emit the hardware loops.
 HARDWARE_LOOP = {
@@ -103,7 +104,11 @@ class GemminiISA(InstructionCatalog):
 
     def __init__(self, cfg):
         super().__init__()
-        encoding = GemminiEncoding(cfg.mesh_dim, cfg.scratchpad_rows, cfg.accumulator_rows)
+        # One DMA request carries one row of a move, so its size bounds the columns.
+        self.move_columns = 8 * cfg.dma_max_bytes // OPERAND_BITS
+        self.wide_move_columns = 8 * cfg.dma_max_bytes // ACCUMULATOR_BITS
+        encoding = GemminiEncoding(cfg.mesh_dim, cfg.scratchpad_rows, cfg.accumulator_rows,
+                                   move_columns=self.move_columns, accumulator_bits=ACCUMULATOR_BITS)
         self.csrs = state.csrs(encoding.config)
         self.operations = state.operations(cfg.mesh_dim)
         self.command = self.family(encoding.rocc)
@@ -129,9 +134,12 @@ class GemminiISA(InstructionCatalog):
                  requirement="Normalization is unavailable in this ISA profile."),
             funct=0,
         )
+        wide_load = (f"A row loaded into the accumulator at full width (the shrink bit of the load context clear) has at "
+                     f"most {self.wide_move_columns} columns: the DMA reads {self.move_columns} bytes for a row and writes "
+                     "one block of accumulator elements.")
         for mnemonic, funct in {"MVIN2": 1, "MVIN": 2, "MVIN3": 14}.items():
             command(mnemonic, "Load a host tile into local rows.", funct=funct, operands=tiles.move_in,
-                    payload="move_in")
+                    payload="move_in", requirement=wide_load)
         command("MVOUT", "Store local rows to host.", funct=3, operands=tiles.move_out)
         command("STORE_SPAD", "Store to local scratchpad.", funct=23, operands=tiles.store_scratchpad,
                 availability="disabled", requirement="STORE_SPAD is unavailable in this ISA profile.")

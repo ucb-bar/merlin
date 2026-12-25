@@ -4,6 +4,8 @@ from dataclasses import dataclass, replace
 
 from .config import POOL_BITS, ROCC_OPCODE, XLEN
 
+RELU = 1  # activation selectors above it (layer norm, iGELU, softmax) need a normalizer, which this design lacks
+
 
 @dataclass(frozen=True)
 class OperandField:
@@ -38,6 +40,13 @@ def packed(*names, width=None, offset=0, **widths):
         fields.append(OperandField(name, offset, size))
         offset += size
     return tuple(fields)
+
+
+def bounded(layout, **maxima):
+    """Limit the named fields to the largest value the hardware accepts."""
+    if missing := maxima.keys() - {field.name for field in layout}:
+        raise ValueError(f"no field to bound: {sorted(missing)}")
+    return tuple(replace(field, maximum=maxima.get(field.name, field.maximum)) for field in layout)
 
 
 def prefixed(prefix, layout):
@@ -128,13 +137,13 @@ class GemminiEncoding:
     ))
     none = SourceRegisters()
 
-    def __init__(self, tile_extent, scratchpad_rows, accumulator_rows):
+    def __init__(self, tile_extent, scratchpad_rows, accumulator_rows, *, move_columns, accumulator_bits):
         if min(tile_extent, scratchpad_rows, accumulator_rows) < 1:
             raise ValueError("tile extent and logical row counts must be positive")
         row_bits = max(1, (max(scratchpad_rows, accumulator_rows) - 1).bit_length())
         count_bits = tile_extent.bit_length()
-        self.config = self.Config(row_bits, count_bits)
-        self.tiles = self.Tiles(tile_extent, row_bits, count_bits)
+        self.config = self.Config(row_bits, count_bits, accumulator_bits)
+        self.tiles = self.Tiles(tile_extent, row_bits, count_bits, move_columns)
         self.matrix = self.MatrixLoop(scratchpad_rows)
 
     @staticmethod
@@ -144,12 +153,8 @@ class GemminiEncoding:
 
     class Config:
         """CONFIG forms, selected by the low two bits of rs1."""
-        execute = SourceRegisters.selected(config_type, 0,
-            rs1=(bits("dataflow", 2), bits("activation", 4, 3), bits("strides_only", 7), bits("transpose_a", 8),
-                 bits("transpose_b", 9), bits("a_stride", 31, 16), bits("accumulator_scale_bits", 63, 32)),
-            rs2=packed(input_shift=32, relu6_shift=16, c_stride=16))
-        pool = packed("activation", "pool_stride", "pool_size", "upper_padding", "left_padding",
-                      width=POOL_BITS, offset=2)
+        pool = bounded(packed("activation", "pool_stride", "pool_size", "upper_padding", "left_padding",
+                              width=POOL_BITS, offset=2), activation=RELU)
         shape = packed("pool_out_dim", "pool_out_rows", "pool_out_columns", "out_rows", "out_columns",
                        width=8, offset=24)
         store = SourceRegisters.selected(config_type, 2, rs1=pool + shape,
@@ -159,7 +164,14 @@ class GemminiEncoding:
                  bits("constant_type", 18), bits("constant", 63, 32)),
             rs2=words("qb", "qc"))
 
-        def __init__(self, row_bits, count_bits):
+        def __init__(self, row_bits, count_bits, accumulator_bits):
+            # The shift register holds log2(accumulator width) bits. A larger shift would lose its high bits.
+            shift = (1 << (accumulator_bits - 1).bit_length()) - 1
+            self.execute = SourceRegisters.selected(config_type, 0,
+                rs1=(bits("dataflow", 2), bits("activation", 4, 3, maximum=RELU), bits("strides_only", 7),
+                     bits("transpose_a", 8), bits("transpose_b", 9), bits("a_stride", 31, 16),
+                     bits("accumulator_scale_bits", 63, 32)),
+                rs2=bounded(packed(input_shift=32, relu6_shift=16, c_stride=16), input_shift=shift))
             self.load = SourceRegisters.selected(config_type, 1,
                 rs1=(bits("shrink", 2), OperandField("state", 3, 2, maximum=2),
                      OperandField("pixel_repeats", 8, count_bits), OperandField("block_stride", 16, row_bits),
@@ -167,12 +179,14 @@ class GemminiEncoding:
                 rs2=(bits("host_stride_bytes", 63, 0),))
 
     class Tiles:
-        def __init__(self, tile_extent, row_bits, count_bits):
+        def __init__(self, tile_extent, row_bits, count_bits, move_columns):
             address = (bits("row", row_bits - 1, 0), bits("garbage", row_bits), bits("norm_command", 28, 26),
                        bits("read_full", 29), bits("accumulate", 30), bits("is_accumulator", 31))
 
-            # Moves have seven column bits. Mesh dimensions are bounded by the tile.
-            move = (*address, bits("columns", 38, 32), OperandField("rows", 48, count_bits))
+            # A move covers at most one tile of rows, and one DMA request of operand bytes in a row.
+            # Mesh dimensions are bounded by the tile.
+            move = (*address, OperandField("columns", 32, move_columns.bit_length(), maximum=move_columns),
+                    OperandField("rows", 48, count_bits, maximum=tile_extent))
             mesh = (*address, OperandField("columns", 32, count_bits, maximum=tile_extent),
                     OperandField("rows", 48, count_bits, maximum=tile_extent))
 
@@ -186,7 +200,7 @@ class GemminiEncoding:
             self.preload = SourceRegisters(prefixed("preload", mesh), prefixed("destination", mesh))
 
     class MatrixLoop:
-        options = (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8))
+        options = (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=RELU))
         control = flags("transpose_a", "transpose_b", "residual_add", "skip_load_a", "skip_load_b",
                         "skip_load_d", "skip_execute", "skip_store", "advance_accumulator", "scratchpad_only")
         launch = SourceRegisters(options + scratchpad_ids, (*control, bits("c_scratchpad_address", 63, 32)))
@@ -202,7 +216,8 @@ class GemminiEncoding:
         transforms = flags("no_bias", "rotate_weights", "transpose_output_1203", "transpose_weight_1203",
                            "transpose_weight_0132", "transpose_input_3120", "depthwise")
         launch = SourceRegisters((*transforms, bits("max_pixels_per_row", 15, 8), *scratchpad_ids),
-                                 (*flags("no_pool", "downsample", "input_dilated"), bits("activation", 4, 3)))
+                                 (*flags("no_pool", "downsample", "input_dilated"),
+                                  bits("activation", 4, 3, maximum=RELU)))
 
         tensor_shape = SourceRegisters(
             halfwords("batch", "input_rows", "input_channels", "output_channels"),
