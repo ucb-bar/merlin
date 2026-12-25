@@ -108,7 +108,9 @@ def test_automatic_levels_follow_the_selected_design(tmp_path, target, mapping):
     if target == "atlas":
         expected.add("mxu1_matmul")
     assert set(report.manifest.tile_mappings) == expected
-    assert "dispatch_tile" in report.manifest.accepts
+    # Only Gemmini multiplies plain integers, which the other form asks for.
+    forms = {"dispatch", "dispatch_tile"} if target == "gemmini" else {"dispatch_tile"}
+    assert set(report.manifest.accepts) == forms
     assert (repo / "dialect/tile/Tile.td").is_file()
     catalog = json.loads((repo / "dialect/isa/machine.json").read_text())
     assert catalog["isa_sha256"] == isa_digest(load_design(design))

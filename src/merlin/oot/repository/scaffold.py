@@ -186,6 +186,7 @@ def create(
     if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
         from merlin.contracts.dialects.virtual import virtual_tile_signatures
         from merlin.contracts.isa.policy import forbidden, instruction_uses
+        from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 
         prohibited = forbidden(spec)
         mappings = sorted(name for name in virtual_tile_signatures(spec)
@@ -198,6 +199,11 @@ def create(
         if mappings:
             if "dispatch_tile" not in raw["accepts"]:
                 raw["accepts"].append("dispatch_tile")
+            # The plain form is a product of integers. A design whose mappings all take block-scaled or packed
+            # operands cannot be given one, and neither can its probe.
+            if not accepts and base is None and not any(
+                    bounded_signed_dot(spec, name, 1) for name in spec.software["mappings"]):
+                raw["accepts"].remove("dispatch")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
                 generated.update(_tile_import(spec, mappings))
