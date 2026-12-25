@@ -70,7 +70,7 @@ def integer_reference(a, b, m, n, k):
 
 
 def ordered_reference(a, b, m, n, k):
-    return tile_product(raw(a["elements"]), raw(b["elements"].T), m, n, k, True), "<u2"
+    return tile_product(raw(a["elements"]), raw(b["elements"].T), m, n, k, True, (1, 14)), "<u2"
 
 
 def anchored_reference(a, b, m, n, k):
