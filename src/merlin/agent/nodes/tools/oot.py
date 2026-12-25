@@ -108,6 +108,25 @@ TOOLS = (
                 background=True,
             ),
             Action(
+                "oot_tiles",
+                "For a compiler whose manifest lists tile mappings: compile programs of one to six device tiles, run them on "
+                "a simulator and compare every bit. For each mapping one more program multiplies matrices of several tiles, "
+                "which the host cuts and puts together. These are the kinds of programs that `merlin oot tiles` grades, with "
+                "operands from your own seed. With timing (cycle-approx, cycle-accurate) metrics.utilization_by_program is "
+                "the share of the cycles that the multiplications need at least. Pass wait=false for cycle-accurate, as in "
+                "oot_run.",
+                ("tiles",),
+                (
+                    Param("repo", "path", "repository root (default: the workspace)", positional=True),
+                    Param("fidelity", "str", "functional, cycle-approx or cycle-accurate (default functional)"),
+                    Param("engine", "str", "one declared engine instead of a level"),
+                    Param("mappings", "str", "some of the manifest's tile mappings, comma-separated (default: all)"),
+                    Param("seed", "int", f"which operands (default {PUBLIC_SEED})"),
+                    Param("out", "out", "new workspace directory for harness, compile artifacts and logs, such as .tmp/tiles"),
+                ),
+                background=True,
+            ),
+            Action(
                 "oot_images",
                 "For a compiler that emits device images: compile programs, run their images on the simulator that the "
                 "grader uses and compare every output bit. Give a panel of example programs, all of it or some names, or "
@@ -163,6 +182,7 @@ def register(commands) -> None:
     cli.register(commands)
     commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
+    commands.choices["tiles"].set_defaults(func=_tiles, seed=PUBLIC_SEED)
     commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
     images = commands.add_parser("images")
     images.add_argument("repo", type=Path, nargs="?")
@@ -250,33 +270,56 @@ def _images(args) -> int:
 
 
 def _run(args) -> int:
-    from merlin.oot.cli import _families, _repo, _simulator
+    from merlin.oot.cli import _families
     from merlin.oot.grading import run as execution
 
     if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
         print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
         return 2
+
+    def work(repo, *, priority, **options):
+        report = execution.run(repo, count=args.count, families=_families(args), max_dim=args.max_dim, isa=args.isa,
+                               priority=priority, **options)
+        return report, execution.verdict(report)
+
+    return _execute(args, "run", args.count, work)
+
+
+def _tiles(args) -> int:
+    from merlin.oot.grading import tile_programs
+
+    def work(repo, *, priority, **options):
+        report, least = tile_programs.grade(repo, mappings=args.mappings.split(",") if args.mappings else None,
+                                            priority=priority, **options)
+        return report, tile_programs.verdict(report, least)
+
+    return _execute(args, "tiles", MAX_COUNT, work)
+
+
+def _execute(args, label, count, work) -> int:
+    """Run programs on a simulator and print each one's result. ``work`` returns the report and its verdict."""
+    from merlin.oot.cli import _repo, _simulator
+    from merlin.oot.grading import run as execution
+
     args.sims = args.design = None  # only the design's own declarations: a sims/ file names what gets executed
     if _fpga(args, _repo(args)):
         print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
         return 2
     try:
-        out = _output(args.out, "run")
+        out = _output(args.out, label)
     except OSError as exc:
         print(f"error: cannot create output directory: {exc}")
         return 2
-    jobs = execution.jobs_for(args.count)
+    jobs = execution.jobs_for(count)
     with _without(HIDDEN_ENV):
         try:
-            report = cpu.run_at(
-                cpu.priority(cpu_pool.CHECK), execution.run, _repo(args), cpus=jobs, label=f"oot_run {out.name}",
-                count=args.count, seed=agent_seed(args.seed), families=_families(args), sandbox=True, out=out,
-                timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, jobs=jobs, **_simulator(args),
+            report, verdict = cpu.run_at(
+                cpu.priority(cpu_pool.CHECK), work, _repo(args), cpus=jobs, label=f"oot_{label} {out.name}",
+                seed=agent_seed(args.seed), sandbox=True, out=out, timeout_s=TIMEOUT_S, jobs=jobs, **_simulator(args),
             )  # fmt: skip
         except (execution.ToolsMissing, RuntimeError, ValueError) as exc:
             print(f"error: {exc}")
             return 2
-    verdict = execution.verdict(report)
     programs = []
     for r in report.results:
         dest = out / r.program

@@ -231,6 +231,22 @@ def test_broker_runs_as_a_module(tmp_path):
     assert json.loads(proc.stdout)["result"]["tools"][0]["name"] == "design_inspect"
 
 
+def test_oot_tiles_reports_the_utilization_and_keeps_out_of_the_graders_results(tmp_path, monkeypatch):
+    from merlin.agent.nodes.tools import oot
+    from merlin.oot.grading import run as execution
+    from merlin.oot.grading import tile_programs
+
+    def fake_grade(repo, **options):
+        assert options["seed"] == oot.SEED_SPACE + 3 and options["mappings"] == ["a", "b"] and options["out"].is_dir()
+        rows = [execution.Outcome("a_0", "dispatch_tile", {}, True, "", 50)]
+        return execution.RunReport("sim", options["seed"], [], rows, fidelity=options["fidelity"]), {"a_0": 20}
+
+    monkeypatch.setattr(tile_programs, "grade", fake_grade)
+    monkeypatch.setenv("MERLIN_AGENT_SCRATCH", str(tmp_path))
+    text, error = _broker(tmp_path, "oot").call("oot_tiles", {"fidelity": "cycle-accurate", "seed": 3, "mappings": "a,b"})
+    assert not error and json.loads(text)["metrics"]["utilization"] == 0.4, text
+
+
 def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     from merlin.agent.nodes.tools import oot
     from merlin.oot.grading import run as execution

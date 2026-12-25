@@ -252,14 +252,14 @@ def test_priority_is_read_by_name_or_number_and_passed_or_held():
     assert cpu.run_at(cpu_pool.CHECK, holds, 2, label="mine") == (2, ["mine"])  # else one is held around it
 
 
-def test_the_agents_blocking_run_takes_a_check_slot_in_the_session_scratch(tmp_path, monkeypatch):
+def test_the_agents_blocking_run_works_at_check_priority_in_the_session_scratch(tmp_path, monkeypatch):
     from merlin.agent.nodes.tools import oot
     from merlin.oot.grading import run as execution
 
     seen = {}
 
     def fake_run(repo, **options):
-        seen.update(held=cpu_pool.status()["held"], out=options["out"], jobs=options["jobs"])
+        seen.update(options)
         return execution.RunReport("spike", options["seed"], [], [])
 
     monkeypatch.setattr(execution, "run", fake_run)
@@ -268,7 +268,7 @@ def test_the_agents_blocking_run_takes_a_check_slot_in_the_session_scratch(tmp_p
     broker = Broker([TOOLS["oot"]], _workspace(tmp_path), [], None)
     broker.call("oot_run", {"engine": "spike", "count": 1})
     assert seen["out"].parent == tmp_path and seen["jobs"] == 1
-    assert seen["held"] == [f"oot_run {seen['out'].name}"]
+    assert seen["priority"] == cpu_pool.CHECK
     assert oot.MAX_COUNT >= 1
 
 
