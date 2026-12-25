@@ -14,14 +14,8 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 
-def _transposed(operands, options):
-    return any(not operand.is_contiguous() for operand in operands)
-
-
-BUGS = {        # ATen function -> (does a call with these tensors and keywords run into it?, what goes wrong)
-    # Fixed in model2MLIR by "lower lerp of a transposed tensor". Remove this when Merlin's submodule has that commit.
-    "lerp": (_transposed, "model2MLIR leaves a call to prims.copy_strided if an operand of lerp is transposed"),
-}
+# ATen function -> (does a call with these tensors and keywords run into it?, what goes wrong)
+BUGS: dict[str, tuple] = {}
 
 
 class KnownBug(ValueError):
