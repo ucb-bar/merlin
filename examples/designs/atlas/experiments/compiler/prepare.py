@@ -320,6 +320,7 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
                 public.mkdir()
             cases = generate(root, public)
             evidence = [*root.rglob("*.pt2"), *root.rglob("annotations.json"), *root.rglob("pytorch/**/program.mlir"),
+                        *root.rglob("host.mlir"), *root.rglob("host-*.bin"),
                         *root.rglob("study.json"), *root.rglob("timing.json")]
             write_panel(IMAGE_PANEL, spec, cases, root / "selection.json", evidence=sorted(evidence))
 
@@ -331,6 +332,8 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         # These belong to this run. Reusing frontend work must never reuse a simulator result.
         evidence = ["facts/facts.json", "cca.json", "grader/grade.py", "grader/placed.py", "grader/speed.py", "grader/host.c",
                     "sims/functional.json", "sims/cycle-accurate.json"]
+        if tier == "workload":
+            evidence.append("grader/attention.h")
         record.setdefault("evidence", []).extend(panel_member(root, out / path) for path in evidence)
         panel = root / "panel.json"
         write_pretty_json(panel, {**record, "runner_sha256": runner, "seed": identity.get("seed", 0)})
@@ -439,8 +442,8 @@ the fused MXU0 bias and ReLU and the scaled MXU1 grid. The five
 Penguin probes still have their own confirmation. Both tiers require a 2% gain
 on independent operands with no regression on any scored program.
 
-Read the soc-speed profiles. Stage refreshes live inputs, including both sides
-of attention and its scale. Stored weights and bias stay in host DRAM.
+Read the soc-speed profiles. Stage refreshes the live operands declared by
+each probe. Stored weights and bias stay in host DRAM.
 Upload writes the emitted words to IMEM. Launch_wait
 includes synchronization and all Atlas DMA and compute. Readback copies the
 returned tensors. The sum of these four phases on the repeated call is scored.
@@ -580,6 +583,8 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
     for name in ("grader", "sims", "facts"):
         (out / name).mkdir()
     graders = ["grade.py", "speed.py", "host.c"]
+    if workload:
+        graders.append("attention.h")
     if bundles is not None:
         graders.append("placed.py")
     for name in graders:

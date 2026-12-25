@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from prepare import staged_config
 
 from merlin.agent import stages
@@ -275,11 +276,11 @@ def test_synthetic_probe_checks_bf16_rounding_between_k_panels():
     assert partial == (bytes(2),)
 
 
-def test_capture_drives_shared_activations_and_host_boundary():
+@pytest.mark.parametrize("mask_shape", [(2, 5, 33), (2, 1, 33)])
+def test_capture_drives_shared_activations_and_host_boundary(tmp_path, mask_shape):
     from types import SimpleNamespace
 
     import numpy as np
-    import pytest
 
     from merlin.testgen.workload.study_panel import (
         _bridge,
@@ -296,7 +297,7 @@ def test_capture_drives_shared_activations_and_host_boundary():
             scores = q.bmm(k)
             return x @ w, x @ u, ((scores + mask) * .25).softmax(-1).bmm(v)
 
-    shapes = [(7, 33), (33, 61), (33, 61), (2, 5, 4), (2, 4, 33), (2, 33, 4), (2, 5, 33)]
+    shapes = [(7, 33), (33, 61), (33, 61), (2, 5, 4), (2, 4, 33), (2, 33, 4), mask_shape]
     rng = torch.Generator().manual_seed(0)
     args = tuple(torch.randn(*shape, generator=rng) for shape in shapes)
     source = convert(torch.export.export(Products(), args), args)
@@ -311,7 +312,11 @@ def test_capture_drives_shared_activations_and_host_boundary():
     pair, = [row for row in selected if row["host_boundary"]]
     record, replay = _bridge(program, *pair["source_operations"])
     reference.evaluate(source.module, inputs, substitute=lambda op, i, r, env: record(i, r, env))
-    np.testing.assert_allclose(replay(np.zeros((5, 33))), (args[-1][0] * .25).softmax(-1).numpy(), atol=1e-7)
+    actual = replay(np.zeros((5, 33)), directory=tmp_path)
+    expected = (args[-1][0] * .25).softmax(-1).expand(5, 33)
+    np.testing.assert_allclose(actual, expected.numpy(), atol=1e-7)
+    assert (tmp_path / "host-0.bin").read_bytes() == inputs[-1][:1].tobytes()
+    assert "tensor<1x5x33xf32>" in (tmp_path / "host.mlir").read_text()
     pair["window_fits"] = False
     with pytest.raises(ValueError, match="batched-chain"):
         _select(candidates)

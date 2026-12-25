@@ -154,7 +154,15 @@ Add `--soc` to `prepare.py --performance` with the pinned EE290 simulator and RI
 
 With `MERLIN_LOOP_WORKSPACE` set to the compiler and `MERLIN_BASELINE` to the frozen reference, run `python "$kit/grader/placed.py" --speed --soc --out "$TMPDIR/atlas-pair"`. The driver initializes one guarded DRAM frame and keeps stored weights and static calibration factors there. It checks two calls on the same operands and reports setup and the first call separately. The second call includes refreshing live inputs, uploading instructions, launching and polling, and copying outputs. The poll already covers Atlas DMA and computation. The profile reports issued DMA loads, stores and waits separately from bytes transferred.
 
-On a kit with workload captures, `--workload --soc` checks individual packed calls. These measurements exclude host operations between images, including the FP32 attention mask and softmax. Use a linked host driver for end-to-end timing.
+After compiler selection, replay the workload separately. The optimization tiers never see these inputs. Set `MERLIN_LOOP_WORKSPACE` to the selected compiler. Use `mlir-opt`, `mlir-translate`, `opt`, `llc` and `clang` from the same LLVM build with RISC-V support.
+
+```sh
+python "$kit/grader/placed.py" --workload --soc --out "$TMPDIR/atlas-workload"
+```
+
+For a linked attention head, the grader runs both images once in the same RTL simulation. Shuttle unpacks live BF16 scores, executes the captured FP32 operations with the original mask, and produces the FP8 probabilities and BF16 multiplier for the second product. Both start poisoned. The driver checks both complete guarded frames against the independent goldens. The host uses a static workspace and caches `expf` only for identical FP32 arguments, starting empty for each head. The driver enables Saturn integer vectors for packing. FP32 reductions stay scalar because vector reductions triggered a Shuttle scoreboard assertion on RTL.
+
+`verification.json` lists linked pairs in `linked_heads`. The total includes both calls, `forward` and `pack`. The first readback includes unpacking. Setup, poisoning and correctness checks are outside the timed intervals. Other samples use the repeated packed call above. `soc.json` records the per-window evidence. These windows start with packed external operands and omit preprocessing and the rest of the graph.
 
 Keep the FP32 softmax boundary when checking exact results. With 30 equal valid scores and two masked scores, the [VPU reciprocal check](grader/test_grade.py) gives FP8 byte `0x50` for each valid probability. The FP32 reference gives `0x51` at the same scale.
 
@@ -178,7 +186,7 @@ python "$src/prepare.py" --out "$TMPDIR/atlas-transfer" --facts out/tools/circt/
 
 Set `M2` to the model2MLIR checkout. Selection uses the captured dataflow and tile geometry. Static scales use the full parent operand or output-channel panel. Dynamic scales use complete row groups, whole im2col activations or whole attention heads. Every selected window keeps all K panels. With multiple captures, the studies live under `grader/workload/performance/w0/`, `w1/` and so on in argument order. The sweep and workloads are final checks only.
 
-For each workload window, preparation reads the multiplier from the quantized PyTorch graph and checks it against the independently computed exponents. A normal BF16 scale at most one can run on the VPU after the final MXU readout. Each distinct scale group needs one broadcast tile. If the factors exceed the numerical or storage limits, the image returns raw BF16 and the host restores the scale. See `restored` and `scale_bytes` in `timing.json`. Host operations between images remain outside the packed-call timings.
+For each workload window, preparation reads the multiplier from the quantized PyTorch graph and checks it against the independently computed exponents. A normal BF16 scale at most one can run on the VPU after the final MXU readout. Each distinct scale group needs one broadcast tile. If the factors exceed the numerical or storage limits, the image returns raw BF16 and the host reference restores the scale outside the timer. See `restored` and `scale_bytes` in `timing.json`. Linking requires scale restoration on both images. For each linked pair, preparation checks the outlined head against the full FP32 replay and seals its MLIR and extra inputs with the captures.
 
 ## SmolVLA evaluation
 
@@ -193,7 +201,7 @@ python "$src/prepare.py" --out "$TMPDIR/atlas-evaluation" --facts out/tools/circ
   --performance --atlas-core path/to/AtlasCore.fir --workload "$bundle"
 ```
 
-Use this kit's `staged.json` for both stages. The workload adds a final tier alongside the held-out synthetic checks. It changes no public program, performance weight or promotion check. The pinned capture yields five device programs in four groups. The two sides of attention share one group, with the mask, scaling and softmax computed by the host reference during preparation. These windows cover selected products. End-to-end policy accuracy and latency require separate measurements.
+Use this kit's `staged.json` for both stages. The workload adds a final tier alongside the held-out synthetic checks. It changes no public program, performance weight or promotion check. The pinned capture yields five device programs in four groups. The two sides of attention share one group. Use the separate `--workload --soc` command above to measure the live handoff. End-to-end policy accuracy and latency require separate measurements.
 
 `grader/workload/performance/study.json` records sites, shapes and selection. `timing.json` records the windows, FP32 replay and reference versions. The [earlier SmolVLA experiment](../../../../../docs/atlas-smolvla-performance.md) used application windows during optimization. Keep its results separate.
 
