@@ -47,6 +47,24 @@ class SessionHarness:
 
 
 @dataclass(frozen=True)
+class CompiledPreparation:
+    """A native `forward` that computes operands of a phase before the session starts to count.
+
+    It reads the phase arguments at the positions `arguments`. Its results are parameters of the phase, between the
+    arguments of the program and its results.
+    """
+
+    kind: str
+    artifact: Path
+    arguments: tuple[int, ...]
+    parameters: Sequence[Param]
+
+    @property
+    def results(self):
+        return [param for param in self.parameters if param.output]
+
+
+@dataclass(frozen=True)
 class CompiledPhase:
     """A caller-checked native `forward` and its physical bare-pointer ABI."""
 
@@ -54,6 +72,7 @@ class CompiledPhase:
     artifact: Path
     parameters: Sequence[Param]
     layouts: Mapping[int, dict] = field(default_factory=dict)
+    preparations: Sequence[CompiledPreparation] = ()
 
 
 @dataclass(frozen=True)
@@ -104,6 +123,9 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
     outputs = [elf, out / "arguments.S", out / "arguments.bin", out / "session.c"]
     for directory in phase_dirs:
         outputs.extend(directory / name for name in ("phase-input.o", "renamed.o", "phase.o"))
+    preparations = [(phase_dirs[index] / f"prepare-{one.kind}", f"merlin_prepare_{index}_{one.kind}", one)
+                    for index, phase in enumerate(phases) for one in phase.preparations]
+    outputs.extend(directory / name for directory, _, _ in preparations for name in ("renamed.o", "phase.o"))
     if any(directory.is_symlink() for directory in phase_dirs) or any(
         path.exists() or path.is_symlink() for path in outputs
     ):
@@ -116,7 +138,8 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
                                 [(phase.parameters, phase.layouts) for phase in phases],
                                 cycle_reader=profile.cycle_reader, storage_type=storage_type,
                                 argument_layout=argument_layout, input_sequences=input_sequences,
-                                rotate_feedback=rotate_feedback)
+                                rotate_feedback=rotate_feedback,
+                                preparations=[phase.preparations for phase in phases])
         env = tools.child_env()
         linked, selected_digests = [], []
         for index, (obj, directory) in enumerate(zip(objects, phase_dirs, strict=True)):
@@ -127,7 +150,11 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
                 subprocess.run([tools.cc, *tools.cflags, "-c", obj, "-o", assembled], check=True, env=env)
                 obj = assembled
             linked.append(rename_phase(obj, directory, f"merlin_phase_{index}", tools.objcopy, env=env))
-        if error := tools.link([harness.source, harness.arguments, *linked], elf, host=host,
+        prepared = []
+        for directory, symbol, one in preparations:
+            directory.mkdir(exist_ok=True)
+            prepared.append(rename_phase(Path(one.artifact), directory, symbol, tools.objcopy, env=env))
+        if error := tools.link([harness.source, harness.arguments, *linked, *prepared], elf, host=host,
                                link_inputs=host_link_inputs(profile) if link_inputs is None else link_inputs,
                                far_session=harness.far_arguments):
             raise RuntimeError(f"session link: {error}")
@@ -175,6 +202,15 @@ def _feedback_rotations(bundle, repeats, phases, recurrent):
                 continue
             rotations[sink] = source
     return rotations
+
+
+def _separate_prepared(program, params, preparations):
+    """The parameters that the bundle declares, and those that the preparations of the phase supply."""
+    results = [param for one in preparations for param in one.results]
+    first, end = len(program.arguments), len(program.arguments) + len(results)
+    if [(param.element, param.shape) for param in params[first:end]] != [(r.element, r.shape) for r in results]:
+        raise ValueError(f"{program.name}: compiled signature differs from its preparation")
+    return [*params[:first], *params[end:]], params[first:end]
 
 
 def _aligned_tensor_bytes(size):
@@ -232,8 +268,13 @@ def _assembly(binary, arguments, far):
 
 
 def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None,
-                  argument_layout="near", input_sequences=None, rotate_feedback=False) -> SessionHarness:
-    """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
+                  argument_layout="near", input_sequences=None, rotate_feedback=False,
+                  preparations=None) -> SessionHarness:
+    """Emit one ELF entry for the session using the declared argument sources and live producer edges.
+
+    `preparations` holds the `CompiledPreparation`s of each phase. They run before the counted session, and their
+    cycles are reported per kind.
+    """
     if set(repeats) - {p.name for p in bundle.programs} or any(
         type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
     ):
@@ -247,6 +288,10 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
         return (param.element == authored and (authored == stored
                 or np.dtype(storage_dtype(authored)).itemsize == np.dtype(storage_dtype(stored)).itemsize))
 
+    preparations = preparations or [()] * len(phases)
+    separate = [_separate_prepared(program, params, ones)
+                for program, (params, _), ones in zip(bundle.programs, phases, preparations, strict=True)]
+    phases = [(params, layouts) for (params, _), (_, layouts) in zip(separate, phases, strict=True)]
     initial, recurrent = session_bindings(bundle)
     rotations = _feedback_rotations(bundle, repeats, phases, recurrent) if rotate_feedback else {}
     rotated_results = set(rotations.values())
@@ -264,6 +309,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
         return f"{symbol}[{(repeats[phase] - 1) % 2}]" if (phase, idx) in rotated_results else symbol
 
     declarations, calls, embedded = [], [], []
+    prepare = {}
     sequence_records, rotation_records = [], []
     weights = {}
     mutable_bytes = 0
@@ -274,7 +320,9 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
             count = repeats.get(p.name, 1)
             if len(params) != len(p.arguments) + len(p.results):
                 raise ValueError(f"{p.name}: compiled function arity differs from bundle")
-            argtypes = ["void *" if v.output else "const void *" for v in params]
+            ready = separate[i][1]
+            argtypes = ["void *" if v.output else "const void *"
+                        for v in [*params[:len(p.arguments)], *ready, *params[len(p.arguments):]]]
             declarations.append(f"extern void merlin_phase_{i}({', '.join(argtypes) or 'void'});")
             files, arguments, feedback = {}, [], []
             input_index = 0
@@ -339,6 +387,19 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                         feedback.append(f"    memcpy({state}, {output(*next_source)}, {size});")
                 else:
                     arguments.append(first_value)
+            buffers = [f"ready_{i}_{n}" for n in range(len(ready))]
+            for symbol, param in zip(buffers, ready, strict=True):
+                mutable_bytes += param.nbytes + _TENSOR_ALIGNMENT - 1
+                declarations.append(f"static unsigned char {symbol}[{param.nbytes}] "
+                                    f"__attribute__((aligned({_TENSOR_ALIGNMENT})));")
+            remaining = iter(buffers)
+            for one in preparations[i]:
+                symbol = f"merlin_prepare_{i}_{one.kind}"
+                types = ["void *" if param.output else "const void *" for param in one.parameters]
+                declarations.append(f"extern void {symbol}({', '.join(types)});")
+                values = [*(arguments[index] for index in one.arguments), *(next(remaining) for _ in one.results)]
+                prepare.setdefault(one.kind, []).append(f"  {symbol}({', '.join(values)});")
+            arguments.extend(buffers)
             for j, (res, param) in enumerate(zip(p.results, params[len(p.arguments):], strict=True)):
                 if not param.output or not matches_storage(param, res) or param.shape != res.tensor.shape:
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")
@@ -403,13 +464,27 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
 """
     code += "\n".join(declarations) + "\n__attribute__((noinline)) void forward(void) {\n"
     code += "\n".join(calls) + "\n}\n"
-    code += "\nint main(void) {\n  unsigned long start = cycle();\n  forward();\n"
+    # The counted window of main holds the model alone, so each preparation counts in a function of its own.
+    for kind, lines in prepare.items():
+        code += f"\n__attribute__((noinline)) unsigned long prepare_{kind}(void) {{\n  unsigned long start = cycle();\n"
+        code += "\n".join(lines) + "\n  return cycle() - start;\n}\n"
+    code += "\nint main(void) {\n"
+    code += "".join(f"  unsigned long {kind} = prepare_{kind}();\n" for kind in prepare)
+    code += "  unsigned long start = cycle();\n  forward();\n"
     code += "  unsigned long elapsed = cycle() - start;\n" + "\n".join(results)
+    code += "".join(f'\n  printf("merlin-prepare {kind} %lu\\n", {kind});' for kind in prepare)
     code += f'\n  printf("{MARKER} cycles=%lu mismatches=0\\n", elapsed);\n  return 0;\n}}\n'
     harness, arguments = out / "session.c", out / "arguments.S"
     harness.write_text(code)
     arguments.write_text(_assembly(binary, embedded, far))
     return SessionHarness(harness, arguments, far, tuple(sequence_records), tuple(rotation_records))
+
+
+def read_preparations(log: Path):
+    """The cycles of each kind of preparation, which the cycles of the session do not include."""
+    with log.open(errors="replace") as stream:
+        rows = [line.split() for line in stream if line.startswith("merlin-prepare ")]
+    return {kind: int(cycles) for _, kind, cycles in rows}
 
 
 def read_outputs(log: Path, program):

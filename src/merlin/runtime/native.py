@@ -31,7 +31,9 @@ from .abi import signature
 from .artifact import link_input
 from .host_calls import finish_host_graph
 from .host_phase import compile_host, phase_placement
-from .native_session import CompiledPhase, link_compiled_session, read_outputs, rename_phase as rename_phase, session_bindings
+from .native_session import (CompiledPhase, link_compiled_session, read_outputs, read_preparations,
+                             rename_phase as rename_phase, session_bindings)
+from .pre_model import compile_preparations, split
 
 
 # Each core in the default bare-metal startup has a 128 KiB stack shared with TLS.
@@ -75,6 +77,14 @@ def _phase_input(module, source: Path, *, placed_context=None, designs=(), diale
 
 
 
+def _changing_inputs(bundle, program, input_sequences):
+    """The arguments of a program that a phase produces or that differ between invocations."""
+    initial, feedback = session_bindings(bundle)
+    changing = initial.keys() | feedback.keys() | (input_sequences or {}).keys()
+    inputs = [index for index, argument in enumerate(program.arguments) if argument.kind == "input"]
+    return {index for port, index in enumerate(inputs) if (program.name, port) in changing}
+
+
 def _phase_provenance(input_text, native_text, *, source):
     """Bind the native ABI entry to the placed payload and its upstream passes."""
     before, after = sha256_text(input_text), sha256_text(native_text)
@@ -115,6 +125,12 @@ def _assembly(out, bundle, session, phases, placements, compilation, inputs):
                         "abi": "merlin.c", "parameters": [asdict(param) for param in phase.parameters],
                         "argument_kinds": [argument.kind for argument in captured.arguments],
                         "input_layouts": list(phase.layouts.values()), **generated,
+                        "preparations": [
+                            {"kind": one.kind, "symbol": f"merlin_prepare_{i}_{one.kind}", "arguments": one.arguments,
+                             "parameters": [asdict(param) for param in one.parameters],
+                             "source": _artifact(out, source.parent / f"prepare-{one.kind}" / "source.mlir"),
+                             "linked_object": _artifact(out, source.parent / f"prepare-{one.kind}" / "phase.o")}
+                            for one in phase.preparations],
                         "link_input": _artifact(out, phase.artifact, sha256=link_input_sha256),
                         "linked_object": _artifact(out, obj)})
 
@@ -277,6 +293,11 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                     values["context"] = str(directory / "context.json")
             else:
                 module = program.module
+            preparations = ()
+            if placed_input and manifest.outlined_dispatches and manifest.host_compilation == "merlin":
+                varying = _changing_inputs(admitted, admitted.programs[i], input_sequences)
+                preparations = compile_preparations(split(module, varying=varying), phase, tools, dialects=dialects,
+                                                    timeout=timeout_s)
             text, context_file = _phase_input(
                 module, source,
                 placed_context=context if report is not None and manifest.outlined_dispatches else None,
@@ -318,7 +339,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 artifact = link_input(compiled, record, parameter_count=len(params), target_triple=host_profile.target_triple,
                                       object_flags=host_profile.object_flags,
                                       compatible_triples=host_profile.compatible_triples)
-            phases.append(CompiledPhase(program.name, artifact, params, layouts))
+            phases.append(CompiledPhase(program.name, artifact, params, layouts, preparations))
             compilation.append((source, sha256_text(text), schedule_sha256))
         host = any(p["executor"] == "host" for p in placements)
         shared_host = manifest is not None and manifest.host_compilation == "merlin"
@@ -355,6 +376,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     (out / "session.json").write_text(json.dumps({
         "schema": "merlin.runtime.native_session.v1", "engine": runner.name, "fidelity": runner.fidelity,
         "engine_build": choice.engine_build, "elf_sha256": elf_digest, "cycles": outcome.cycles,
+        "preparation_cycles": read_preparations(out / f"{runner.name}.log"),
         "program": {"path": binary.name, "format": "elf", "abi": "merlin.c", "sha256": elf_digest},
         "assembly": _artifact(out, out / ASSEMBLY),
         "argument_layout": "far" if harness.far_arguments else "near",
