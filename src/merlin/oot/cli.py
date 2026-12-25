@@ -489,7 +489,8 @@ def _grade_images(args) -> int:
         out = args.out or execution.default_out(f"device-images-{mode}-{tier}", 0) / "panel"
         result = image_panel.grade(_repo(args), evaluator_path("panel"), args.design, evaluator_path("checker"),
                                    evaluator_path("runner"), out,
-                                   baseline=baseline, interlocked=args.interlocked, timeout=args.timeout)
+                                   baseline=baseline, interlocked=args.interlocked, timeout=args.timeout,
+                                   sandbox=not args.no_sandbox)
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1212,6 +1213,7 @@ def register(commands) -> None:
         images.add_argument(f"--{name}-env", default=default)
     images.add_argument("--out", type=Path)
     images.add_argument("--interlocked", action="store_true", help="use the model's interlocked execution mode")
+    images.add_argument("--no-sandbox", action="store_true", help="run a trusted compiler without the Codex sandbox")
     images.add_argument("--timeout", type=float, default=120)
     images.add_argument("--verdict", action="store_true")
     images.set_defaults(func=_grade_images)

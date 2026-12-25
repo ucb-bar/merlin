@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from functools import partial
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -20,12 +21,15 @@ from merlin.contracts.isa.policy import forbidden
 from merlin.oot.grading import probe
 from merlin.oot.repository import hooks
 from merlin.oot.repository.manifest import load
+from merlin.runtime import image_program
 from merlin.runtime.device_image import emit_image_call, load_image
 from merlin.verification.numerical import load_arguments, load_program
 
 INPUTS = {name: f"MERLIN_IMAGE_{name.upper()}" for name in ("panel", "checker", "runner")}
 IMAGE_PANEL = "merlin.oot.image_panel.v1"
 RV64_PANEL = "merlin.oot.rv64_panel.v1"
+# What a wrong compiler or image can cause. It fails its program and the grading goes on.
+FAILURES = (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.TimeoutExpired)
 
 
 def required_inputs(argv, cwd, *, defaults=INPUTS, subpaths=None):
@@ -152,7 +156,40 @@ def write_panel(schema, design_path, cases, destination, **metadata):
                                     "design_sha256": load_design(design_path).sha256})
 
 
-def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120):
+def _program(module, design, arguments, goldens, destination, compile_and_run):
+    """Run a program with host operations: the host part on this machine, every group of device calls as one image.
+
+    The expected outputs of an image come from the arithmetic in its placed functions. The program goes on with them, so
+    one wrong image does not hide the next one.
+    """
+    images = image_program.split(module, design)
+    with cpu_pool.slot(label=f"compile {destination.name} host program"):
+        host = image_program.link(module, images, destination / "host")
+        references = [image_program.link(image_program.on_host(ir.parse(image.interface), design), (),
+                                         destination / image.symbol / "reference") for image in images]
+    runs = {}
+
+    def device(index, values):
+        expected = references[index](values)
+        image = images[index]
+        runs[image.symbol] = compile_and_run(source=image.interface, arguments=values, goldens=expected,
+                                             destination=destination / image.symbol)
+        return expected
+
+    exact = host(arguments, device) == goldens
+    failed = [f"{symbol}: {run['summary']}" for symbol, run in runs.items() if not run["passed"]]
+    if not exact:
+        failed.append("the program differs from PyTorch with exact images")
+    return {"passed": not failed, "summary": "; ".join(failed) or f"exact with {len(runs)} device images",
+            "cycles": None if failed else sum(run["cycles"] for run in runs.values()), "images": runs}
+
+
+def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
+          sandbox=True):
+    """Compile every program of a panel and compare its results with the capture, byte by byte.
+
+    Without ``sandbox`` the compiler runs like any other program, for a compiler that is trusted or already confined.
+    """
     repo, panel, out = (Path(path).resolve() for path in (repo, panel, out))
     design_path = Path(design_path).resolve(strict=True)
     design = load_design(design_path)
@@ -177,6 +214,42 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
     protected = (out, panel, adapter.parent, runner.parent,
                  *((Path(baseline).parent,) if baseline else ()),
                  *(path for interface, bundle, _ in cases.values() for path in (interface, bundle)))
+    def execute(source, context, arguments, goldens, destination):
+        """Compile a placed program to one image and run it with the evaluator's checker."""
+        with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
+            work = Path(scratch)
+            candidate = work / "input.mlir"
+            candidate.write_text(source)
+            settings = work / "context.json"
+            write_pretty_json(settings, context)
+            built = work / "build" / "compiled"
+            with cpu_pool.slot(label=f"compile {destination.name} image"):
+                probe.compile(repo, candidate, built, context=settings, design=design_path, timeout_s=timeout,
+                              sandbox=sandbox, deny=protected, scratch=built.parent)
+            copied = destination / "compiled"
+            shutil.copytree(built, copied, symlinks=True)
+        receipt = copied / "compile.json"
+        pinned = destination / "input.mlir"
+        pinned.write_text(source)
+        signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
+        image = load_image(receipt, design)
+        if len(image.code) % 4:
+            raise ValueError("an Atlas device image must contain complete 32-bit words")
+        for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
+            instruction, _ = decode(design.isa["instructions"], word)
+            if instruction in prohibited:
+                raise ValueError(f"word {index}: {prohibited[instruction].why()}")
+        with cpu_pool.slot(label=f"simulate {destination.name} image"):
+            return module.check(image, arguments, goldens, destination / "execution", runner=runner,
+                                runner_sha256=runner_sha256, interlocked=interlocked, timeout=timeout, design=design,
+                                signature=signature)
+
+    def attempt(**options):
+        try:
+            return execute(**options)
+        except FAILURES as error:
+            return {"passed": False, "summary": str(error), "cycles": None}
+
     results = {}
     for name, (interface, bundle, program) in cases.items():
         destination = out / name
@@ -184,40 +257,18 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
         try:
             load_bundle(bundle).program(program)
             data = load_program(bundle, program, io_only=True)
+            arguments, goldens = ([value.tobytes() for value in values] for values in (data.arguments, data.goldens))
             context = hooks.context(controls, recipe=hooks.recipe_of(bundle), designs={design.name: str(design_path)})
-            with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
-                work = Path(scratch)
-                source = work / "input.mlir"
-                if manifest.outlined_dispatches:
-                    placed = outlined.adapt_tile_panel(ir.parse(interface.read_text()), design)
-                    source.write_text(ir.print_generic(placed))
-                else:
-                    source.write_bytes(interface.read_bytes())
-                settings = work / "context.json"
-                write_pretty_json(settings, context)
-                built = work / "build" / "compiled"
-                with cpu_pool.slot(label=f"compile {name} image"):
-                    probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
-                                  deny=protected, scratch=built.parent)
-                copied = destination / "compiled"
-                shutil.copytree(built, copied, symlinks=True)
-                receipt = copied / "compile.json"
-                pinned = destination / "input.mlir"
-                shutil.copyfile(source, pinned)
-                signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
-                image = load_image(receipt, design)
-                if len(image.code) % 4:
-                    raise ValueError("an Atlas device image must contain complete 32-bit words")
-                for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
-                    instruction, _ = decode(design.isa["instructions"], word)
-                    if instruction in prohibited:
-                        raise ValueError(f"word {index}: {prohibited[instruction].why()}")
-            with cpu_pool.slot(label=f"simulate {name} image"):
-                results[name] = module.check(image, [value.tobytes() for value in data.arguments],
-                                             [value.tobytes() for value in data.goldens], destination / "execution",
-                                             runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
-                                             timeout=timeout, design=design, signature=signature)
-        except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.TimeoutExpired) as exc:
+            source = interface.read_text()
+            if manifest.outlined_dispatches:
+                placed = outlined.adapt_tile_panel(ir.parse(source), design)
+                if image_program.has_host_operations(placed, design):
+                    results[name] = _program(placed, design, arguments, goldens, destination,
+                                             partial(attempt, context=context))
+                    continue
+                source = ir.print_generic(placed)
+            results[name] = execute(source, context, arguments, goldens, destination)
+        except FAILURES as exc:
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
