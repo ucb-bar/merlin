@@ -99,7 +99,9 @@ Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search
 
 ## Synthetic performance checks
 
-Use this for a new staged compiler experiment. Preparation takes the RTL facts and the design. It needs the frontend above plus model2MLIR `f19f492` and the reference functions from Atlas-TorchAO `6400f1258dadc7c14ce623320062adda42cd826f`. Set `ATLAS_TORCHAO_ROOT` to that checkout. Put the reviewed `atlas_mlir_native.mxu1_capture` numerical module on `PYTHONPATH`. The experiment uses the quantizer from `starter/frontend/torchao_quantizer.py`. No checkpoint or application capture is required.
+Use the RTL facts, the Atlas design and the frontend above with model2MLIR `f19f492`. Preparation gets its MXU1 quantizer from `starter/frontend/torchao_quantizer.py`. A separate NumPy reference checks the encoded operands and every rounded BF16 partial. Synthetic preparation needs neither a checkpoint nor a reference compiler.
+
+The default `tensor` recipe preserves the original calibrated tests. Pass `--recipe tile_static` for calibrated activations and grouped weights or `--recipe tile_dynamic` for live activation scales. The recipe enters the split cache key and each performance study. It applies to the MXU1 products. The timing probes measure raw device operations, excluding host calibration and scale restoration. For optional weight optimization, use the [model quantizer](../../../../../docs/fusion-dispatch-quantization.md#calibrate-an-exported-model) on a connected graph with its stored parameters.
 
 ```sh
 src=examples/designs/atlas/experiments/compiler
@@ -162,7 +164,7 @@ python "$src/prepare.py" --out "$TMPDIR/atlas-transfer" --facts out/tools/circt/
   --performance --sweep --workload "$TMPDIR/tiny" --workload "$TMPDIR/resnet"
 ```
 
-Set `M2` to the model2MLIR checkout. Selection uses the captured dataflow and tile geometry. The host calibrates on whole parent operands before taking output windows. The selected windows keep all K panels. With multiple captures, the studies live under `grader/workload/performance/w0/`, `w1/` and so on in argument order. The sweep and workloads are final checks only.
+Set `M2` to the model2MLIR checkout. Selection uses the captured dataflow and tile geometry. Static scales use the full parent operand or output-channel panel. Dynamic scales use complete row groups, whole im2col activations or whole attention heads. Every selected window keeps all K panels. With multiple captures, the studies live under `grader/workload/performance/w0/`, `w1/` and so on in argument order. The sweep and workloads are final checks only.
 
 ## SmolVLA evaluation
 

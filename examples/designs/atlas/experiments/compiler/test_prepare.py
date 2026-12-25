@@ -317,6 +317,11 @@ def test_prebound_cache_does_not_require_torchao(tmp_path, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}")
     version = metadata.version
+    static = _inputs(tmp_path, performance=True, quantize=False)
+    live = _inputs(tmp_path, performance=True, quantize=False, recipe="tile_dynamic")
+    assert static["quantization"]["recipe"] == "tensor"
+    assert live["quantization"]["activation_rows"] == live["quantization"]["weight_rows"] == 32
+    assert static != live
 
     def installed(name):
         if name == "torchao":
@@ -367,12 +372,11 @@ def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
 
 
 def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
-    import os
     from runpy import run_path
 
     import numpy as np
     import pytest
-    from performance import ATLAS, _capture, _references
+    from performance import ATLAS, _capture
 
     from merlin.contracts import load_design
     from merlin.oot.repository import scaffold
@@ -381,9 +385,7 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
 
     torch = pytest.importorskip("torch")
     pytest.importorskip("m2m.quantize.authored")
-    pytest.importorskip("atlas_mlir_native.mxu1_capture")
-    if not os.environ.get("ATLAS_TORCHAO_ROOT"):
-        pytest.skip("set ATLAS_TORCHAO_ROOT for the calibrated frontend")
+    pytest.importorskip("torchao")
     spec = ATLAS / "spec"
     starter = tmp_path / "starter"
     scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"],
@@ -393,7 +395,7 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     w = np.ones((33, 61), np.float32)
     # A maximum outside the selected tail must still determine the weight scale.
     w[0, 0] = 4.
-    record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer, *_references())
+    record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer)
     assert record["tiles"] == 4 and record["retained"] == 2
     source = torch.export.load(tmp_path / "pytorch/0/source.pt2")
     assert any(node.target == torch.ops.aten.matmul.default for node in source.graph.nodes)
@@ -402,6 +404,14 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     assert len(data.arguments) == 6
     for result in data.goldens:
         np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**14), ((0, 25), (0, 3))))
+    grouped, _ = _capture(load_design(spec), tmp_path / "group", "probe", [(a, w)], quantizer, recipe="tile_static")
+    assert grouped["windows"][0]["exponents"] == [-8, -8]
+    # Convolution reverses the operand roles. A skipped pixel still sets the
+    # static input range, while the live scale observes just the used columns.
+    for recipe, value in (("tile_static", 6), ("tile_dynamic", -8)):
+        conv, _ = _capture(load_design(spec), tmp_path / recipe, "probe", [(w.T, a.T)], quantizer,
+                           role="conv", recipe=recipe, input_peaks=[16384.])
+        assert conv["windows"][0]["exponents"] == [-8, value]
 
 
 def _sample_products(tmp_path, model, args, tile):
@@ -428,7 +438,7 @@ def _sample_products(tmp_path, model, args, tile):
     _, cover = _select(cases)
     rows = [cases[key] for key in cover["selected"]]
 
-    def live(lhs, rhs, **window):
+    def live(lhs, rhs, *, role, input_peak, **window):
         a, w = (torch.from_numpy(x).to(torch.float8_e4m3fn).view(torch.uint8) for x in (lhs, rhs.T))
         return _live_window(a, w, tile[0], tile[2], **window)
 
@@ -508,6 +518,7 @@ def test_workload_samples_masked_probabilities_from_pytorch(tmp_path):
 
     args = torch.ones(1, 2, 3, 4), torch.ones(3, 3, dtype=torch.bool).tril()
     (row,), samples = _sample_products(tmp_path, Attention(), args, (4, 4, 4))
+    assert row["product_roles"] == ["qk", "pv"]
     probabilities, _ = samples[row["source_operations"][1]]
     np.testing.assert_allclose(probabilities, [[1, 0, 0], [.5, .5, 0], [1/3, 1/3, 1/3]])
 
@@ -555,6 +566,8 @@ def test_workload_replays_im2col_across_the_batch(tmp_path):
 
     args = torch.arange(150, dtype=torch.float32).reshape(2, 3, 5, 5), torch.ones(4, 3, 2, 2)
     (row,), samples = _sample_products(tmp_path, Conv(), args, (4, 4, 4))
+    assert row["product_roles"] == ["conv"]
+    assert row["input_peaks"] == [float(args[0].abs().max())]
     weights, columns = samples[row["source_operations"][0]]
     assert weights.shape == (4, 12) and columns.shape == (12, 32)
     np.testing.assert_array_equal(columns[:, ::16].T, args[0][:, :, :2, :2].reshape(2, 12))

@@ -90,7 +90,7 @@ def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, co
             a, w = (env[id(v)] for v in op.operands[:2])
             tiles.append((a.view(np.uint8), w.view(np.uint8), results[0].view(np.uint16)))
 
-    actual = evaluate(converted.module, [array(x) for x in arguments],
+    actual = evaluate(converted.module, [array(arg.value.detach()) for arg in converted.arguments],
                       evaluate_bound=evaluator([design]), substitute=observe)
     for result, expected in zip(actual, outputs, strict=True):
         if not exact_words(result, array(expected)):
@@ -127,21 +127,54 @@ def capture_rows(design, mapping, signature, directory, repository):
     return (a, b, w), np.concatenate((first[split:], second[:split])).astype("<u2").tobytes()
 
 
-def check_reduction(design, mapping, directory, repository):
-    """Compare the generated TorchAO rewrite with an independent provider capture."""
+def _compare_provider(repository, provider, mapping, operands):
+    """A second implementation of the same m2m tile needs its own registry."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(dir=operands.parent) as tmp:
+        section = Path(tmp) / "reference"
+        subprocess.run([sys.executable, "-m", "merlin.cli", "design", "quant-section", repository / "frontend/spec",
+                        "--oot", provider, "--mapping", mapping, "--inputs", operands, "--full-reduction",
+                        "--out", section], check=True, stdout=subprocess.DEVNULL)
+        with np.load(operands, allow_pickle=False) as actual, np.load(section / "tensors.npz", allow_pickle=False) as ref:
+            for key in actual.files:
+                np.testing.assert_array_equal(actual[key], ref[key], strict=True, err_msg=key)
+
+
+def capture_reduction(design, mapping, directory, repository, lhs, rhs, *, provider=None):
+    """Capture one output tile and check every rounded continuation against a separate oracle."""
     import torch
 
-    from merlin.oot.repository.torchao_adapter import build_quantizer
+    from merlin.oot.repository.torchao_adapter import (
+        build_quantizer,
+        quantization_profile,
+    )
+    from merlin.verification.design_reference import check_scaled_tile, scaled_fp8
 
     class Matmul(torch.nn.Module):
         def forward(self, lhs, rhs):
             return lhs @ rhs
 
-    with np.load(directory / "tensors.npz", allow_pickle=False) as data:
-        args = tuple(torch.from_numpy(data[key]) for key in ("lhs", "rhs"))
-        rule = build_quantizer(repository, mapping, design_sha256=design.sha256, calibration_inputs=args)
-        tiles, (result,) = capture_tiles(design, mapping, directory / "pytorch", Matmul(), args, rule, count=1)
-        for i, key in enumerate(("lhs_fp8", "rhs_fp8")):
-            np.testing.assert_array_equal(np.concatenate([tile[i] for tile in tiles], 1), data[key], strict=True)
-        np.testing.assert_array_equal(tiles[-1][2], data["result_bf16"], strict=True)
-        np.testing.assert_array_equal(result.view(np.uint16), data["restored_bf16"], strict=True)
+    profile = quantization_profile(repository, mapping, design_sha256=design.sha256)
+    source = profile["recipe"]["quantization"]
+    m, n, k = source["tile_mnk"]
+    if lhs.shape[0] != m or rhs.shape[1] != n:
+        raise ValueError("expected one logical output tile")
+    args = tuple(torch.from_numpy(x) for x in (lhs, rhs))
+    rule = build_quantizer(repository, mapping, design_sha256=design.sha256, calibration_inputs=args)
+    tiles, (result,) = capture_tiles(design, mapping, directory / "pytorch", Matmul(), args, rule, count=1)
+    limit = profile["policy"]["encoding"]["finite_max"]
+    a, (sa,) = scaled_fp8(lhs, limit, rule=source["activation_rule"])
+    w, (sw,) = scaled_fp8(rhs.T, limit, rule=source["weight_rule"])
+    a, w = (np.pad(x, ((0, 0), (0, -x.shape[1] % k))) for x in (a, w))
+    (a, w), raw, restored = check_scaled_tile(tiles, a, w, k, sa + sw)
+    np.testing.assert_array_equal(result.view(np.uint16), restored.view(np.uint16), strict=True)
+    np.savez(directory / "tensors.npz", lhs=lhs, rhs=rhs, lhs_fp8=a, rhs_fp8=w,
+             lhs_exponent=np.int32(sa), rhs_exponent=np.int32(sw), result_bf16=raw, restored_bf16=restored.view(np.uint16))
+    write_pretty_json(directory / "recipe.json", profile["recipe"])
+    (directory / "program.mlir").write_text((directory / "pytorch/program.mlir").read_text())
+    if provider is not None:
+        _compare_provider(repository, provider, mapping, directory / "tensors.npz")

@@ -34,13 +34,52 @@ work=$(mktemp -d)
 python -m merlin.cli oot new "$work/oot" --target atlas --flavor xdsl \
   --levels tile,isa --input merlin_iface --output encoded_isa --design examples/designs/atlas/spec
 python tests/integration/contracts/check_torchao.py "$work/oot" mxu0_matmul "$work/mxu0"
+python tests/integration/contracts/check_torchao.py "$work/oot" mxu1_matmul "$work/mxu1"
 ```
 
 The [example](../tests/integration/contracts/check_torchao.py) loads the hook with `runpy.run_path`. It calls `profile(mapping)` to inspect the recipe, then passes `quantizer(mapping)` to model2MLIR's `rewrite` on an exported PyTorch matmul. Inspect `annotations.json`, `deployed.pt2`, `bundle/recipe.json` and `interface/dispatch-selection.md` under `$work/mxu0`. The check replays the selected virtual plan and compares BF16 words in PyTorch, captured MLIR and Merlin's interface against an independent reference. It stops before device code generation.
 
 - **MXU0** accepts a pair of finite CPU FP32 operands for one logical output tile. It transposes the weight as declared, casts at unit scale to E4M3 and rounds each ordered accumulation step to BF16.
-- **MXU1** takes `calibration_inputs=(lhs, rhs)` for a complete reduction. The trusted frontend needs the `python/` directory of `atlas-calibrated-quantizer` on `PYTHONPATH` and `ATLAS_TORCHAO_ROOT` set to `atlas-upstream-quantizer` from [the source pins](../sources.lock.json). Run the same check with `mxu1_matmul "$work/mxu1"` to see two K panels and the rounded partial reuse candidate. The bundle records the full calibrated `recipe`. The generated OOT admits the raw `tile_recipe` only. A compiler consuming the calibrated source directly must independently admit its policy.
+- **MXU1** takes `calibration_inputs=(lhs, rhs)` for one logical reduction. The example checks two K panels and reuse of the rounded BF16 partial. The source `recipe` records scaling. The generated backend admits the raw `tile_recipe` after scaling and packing. The frontend restores the scale once after the last panel.
 - **Gemmini** uses the same hook with `quantizer("matmul", model=model, calibration_count=4, quant_format="W4A4")`. model2MLIR builds the PT2E quantizer for the layers covered by that recipe.
+
+### Calibrate an exported model
+
+The Atlas [numerical spec](../examples/designs/atlas/spec/nums.py) declares scale rules and allowed weight optimizers. Use the generated hook from the example above. A calibration sample is a tuple of positional CPU tensors.
+
+```sh
+python - "$work/oot" <<'PY'
+import runpy
+import sys
+from pathlib import Path
+
+import torch
+from m2m.quantize.authored import rewrite
+
+hook = runpy.run_path(str(Path(sys.argv[1]) / "frontend/torchao_quantizer.py"))
+model = torch.nn.Sequential(torch.nn.Linear(33, 34), torch.nn.Linear(34, 16)).eval()
+x = torch.randn(2, 33)
+source = torch.export.export(model, (x,))
+quantizer = hook["quantizer"]("mxu1_matmul", recipe="tile_static",
+                             calibration_samples=[(x,)], weight_optimizer="awq_gptq")
+graph, sites = rewrite(source, quantizer)
+assert all(site["status"] == "replaced" for site in sites)
+program = torch.export.export(graph, (x,))
+print(program.module()(x).shape, sites[1]["weight_exponents"])
+PY
+```
+
+| Recipe | Linear activation | Weight | Q, K, V within each head | Probability |
+| --- | --- | --- | --- | --- |
+| `tensor` (default) | Calibrated per site | One tensor | Live reference | Live reference |
+| `tile_static` | Calibrated per site | Output panel | Live reference | Fixed exponent −8 |
+| `tile_dynamic` | Live row block | Output panel | Live never-clip | Live never-clip |
+
+The reference exponent is the BF16 peak's binary exponent minus eight. All-zero groups use zero. The never-clip rule increases the exponent by one if the resulting magnitude would exceed 448. Panel weights and live linear row blocks use never-clip. Their widths come from the mapping's N and M dimensions respectively. Each exponent covers the full K dimension, including a padded final instruction.
+
+Choose `none` (default), `awq`, `gptq` or `awq_gptq`. For the bring-up recipes `atlas_v1_awq_tile_static` and `atlas_v1_awq_tile`, pair `awq_gptq` with `tile_static` and `tile_dynamic` respectively. Without optimization, `tile_dynamic` can take `calibration_samples=[]`. The graph computes live scales on every invocation. Static linear calibration and weight optimization require samples.
+
+AWQ rescales compatible producers and every linear reader together. It leaves unsupported edges unchanged. GPTQ compensates rounding errors on the pinned weight grid. Optimization refuses shared linear weights. Site reports record the selected scales, calibration and weight hashes and any applied fold. Check refusals when integrating a model. This frontend covers stored linear weights and recognized softmax attention pairs. The isolated matrix probe uses the operand-pair API and has no upstream parameters to optimize.
 
 ## Use an OOT quantizer for a PyTorch section
 

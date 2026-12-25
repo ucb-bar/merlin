@@ -122,11 +122,15 @@ def _instruction_products(design, root, provider, frontend):
     from merlin.compiler.interface.tiles import materialize_tiles, reuse_candidates
     from merlin.oot.repository.quantization import QuantizationProvider
 
-    capture = QuantizationProvider(provider, design)
     for mapping, spec in design.software["mappings"].items():
         policy = design.reduction_policy(mapping)
         if spec["operation"] != "matmul" or policy.get("reduction_cadence") != "per_instruction":
             continue
+        authored = frontend is not None and spec["reduction"] in design.numerics.get("quantization", {})
+        if not authored:
+            if provider is None:
+                continue
+            capture = QuantizationProvider(provider, design)
         m, n, k = spec["tile"]
         rule = policy["accumulation"]
         if rule["instruction_k"] != k or not design.tile_storage(mapping)["fits"]:
@@ -145,11 +149,12 @@ def _instruction_products(design, root, provider, frontend):
                 values = [cap, -cap, 0., -0., 1.0625, -1.1875]
                 lhs.flat[:len(values)] = values[:lhs.size]
                 rhs.flat[:len(values)] = values[:rhs.size]
-            capture.capture(mapping, lhs, rhs, folder, full_reduction=True)
-            if frontend is not None and policy.get("model", {}).get("engine") == "anchored_integer_dot":
-                from merlin.testgen.quantization.authored import check_reduction
+            if authored:
+                from merlin.testgen.quantization.authored import capture_reduction
 
-                check_reduction(design, mapping, folder, frontend)
+                capture_reduction(design, mapping, folder, frontend, lhs, rhs, provider=provider)
+            else:
+                capture.capture(mapping, lhs, rhs, folder, full_reduction=True)
             module = ir.parse((folder / "program.mlir").read_text())
             recipe = json.loads((folder / "recipe.json").read_text())
             tiles = materialize_tiles(module, [design], recipe)
@@ -157,7 +162,8 @@ def _instruction_products(design, root, provider, frontend):
             if len(tiles) != (depth + k - 1) // k or (depth > k and not any(
                     c["kind"] == "retain_rounded_partial" for c in reuse)):
                 raise ValueError(f"{mapping}: captured tile chain does not cover the declared reduction")
-            yield folder, {"kind": "instruction_product", "mapping": mapping, "logical_k": depth, "reuse": reuse}
+            yield folder, {"kind": "instruction_product", "mapping": mapping, "logical_k": depth,
+                           "reuse": reuse, "authored": authored}
 
 
 def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats, quantization_provider, oot):
@@ -191,7 +197,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
 
     inputs = []
     frontend = oot if (oot / "frontend/spec").is_dir() else None
-    if quantization_provider is not None:
+    if quantization_provider is not None or design.numerics.get("quantization"):
         inputs.extend(_instruction_products(design, root, quantization_provider, frontend))
     support = {}
     if any(s["operation"] == "matmul" for s in design.software["mappings"].values()) or bf16_vector_recipes(design):
@@ -206,8 +212,9 @@ def _build(design, root, programs, bundles, store, z3, section_bundles, calibrat
                 inputs.append((root / "operators" / case["directory"], {"kind": "pytorch", **origin}))
     for mapping, signature in virtual_tile_signatures(design).items():
         if signature.mnk[0] >= 2:
+            reduction = design.software["mappings"][mapping]["reduction"]
             authored = quant["mappings"][mapping]["floating_recipe"] or (
-                signature.seeded and quantization_provider is not None
+                signature.seeded and reduction in design.numerics.get("quantization", {})
             )
             folder = _tile_case(design, root, mapping, signature, frontend if authored else None)
             inputs.append((folder, {"kind": "virtual_tile", "mapping": mapping}))
@@ -298,7 +305,7 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
             "Run `python -m pytest tests/capsules` in the OOT with the capture environment active. "
             "Set `MERLIN_DESIGN_SPEC` to replay discovery. For authored generation, use the projected "
             "views or also set `MERLIN_DESIGN_SPECIR_SOURCE` to the trusted SpecIR checkout. "
-            "For instruction products set `MERLIN_QUANTIZATION_PROVIDER` to the trusted capture OOT. "
+            "For external instruction captures set `MERLIN_QUANTIZATION_PROVIDER` to the trusted capture OOT. "
             "Set `MERLIN_LEAN_PROJECT` and optionally `MERLIN_LAKE` for fresh kernel checks.\n\n"
             + "\n".join(links) + "\n")
         root.rename(out)

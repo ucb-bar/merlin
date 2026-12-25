@@ -116,3 +116,85 @@ def matmul(design, mapping, lhs, rhs):
             output.append(readout(accumulator))
         result.append(output)
     return result
+
+
+def scaled_fp8(values, limit, *, rows=None, rule="reference", input_peak=None):
+    """Independent BF16 observation and E4M3 packing across whole reduction rows."""
+    import ml_dtypes
+    import numpy as np
+
+    x = np.asarray(values, dtype=ml_dtypes.bfloat16).astype(np.float32)
+    if not np.isfinite(x).all():
+        raise ValueError("expected finite BF16 calibration operands")
+    if type(rule) is int:
+        shifts = np.array([rule])
+    else:
+        peaks = np.maximum.reduceat(np.abs(x).max(axis=1), np.arange(0, len(x), rows or len(x)))
+        if input_peak is not None:
+            peaks = np.asarray([input_peak], dtype=ml_dtypes.bfloat16).astype(np.float32)
+        shifts = np.where(peaks == 0, 0, np.frexp(peaks)[1] - np.frexp(limit)[1])
+        if rule == "never_clip":
+            shifts += peaks > np.ldexp(float(limit), shifts)
+        elif rule != "reference":
+            raise ValueError(f"unknown scale rule {rule}")
+    shift = np.repeat(shifts, rows or len(x))[:len(x), None]
+    scaled = np.ldexp(x.astype(np.float64), -shift)
+    # Round the four significant bits before flushing subnormal results.
+    fraction, exponent = np.frexp(scaled)
+    rounded = np.ldexp(np.rint(fraction * 16), exponent - 4)
+    normal = (np.abs(x) >= np.finfo(np.float32).tiny) & (np.abs(rounded) >= 2. ** -6)
+    codes = np.where(normal, rounded.clip(-limit, limit), 0.).astype(ml_dtypes.float8_e4m3fn)
+    return codes.view(np.uint8), shifts.tolist()
+
+
+def anchored_fp8(lhs, weight, k):
+    """Yield each BF16 readout using exact products and the common power-of-two grid.
+
+    At each instruction the largest term sets the binary point. Truncate
+    individual terms toward zero, wrap the sum, then round once to eight
+    significant bits. Using binary64 avoids double rounding through FP32.
+    """
+    import ml_dtypes
+    import numpy as np
+
+    def decode(bits):
+        if bits.dtype != np.uint8 or bits.ndim != 2:
+            raise ValueError("expected a matrix of raw E4M3 bytes")
+        mag = bits & 0x7f
+        if np.any(((mag < 8) & (bits != 0)) | (mag == 127)):
+            raise ValueError("expected finite normal E4M3 or positive zero")
+        return bits.view(ml_dtypes.float8_e4m3fn).astype(np.float64)
+
+    a, b = decode(lhs), decode(weight)
+    if a.shape[1] != b.shape[1] or not a.shape[1] or a.shape[1] % k:
+        raise ValueError("expected complete matching reduction panels")
+    partial = np.zeros((len(a), len(b)), dtype=np.float64)
+    for start in range(0, a.shape[1], k):
+        products = a[:, None, start:start+k] * b[None, :, start:start+k]
+        terms = np.concatenate((products, partial[:, :, None]), axis=-1)
+        peak = np.abs(terms).max(axis=-1)
+        unit = np.frexp(peak)[1] - 1 + (k + 1).bit_length() + 1 - 31
+        aligned = np.ldexp(terms, -unit[:, :, None]).astype(np.int64)
+        total = aligned.sum(axis=-1).astype(np.int32).astype(np.float64)
+        step = np.frexp(total)[1] - 8
+        partial = np.ldexp(np.rint(np.ldexp(total, -step)), step + unit)
+        info = ml_dtypes.finfo(ml_dtypes.bfloat16)
+        partial = np.where(np.abs(partial) < float(info.tiny), 0., partial.clip(-float(info.max), float(info.max)))
+        yield partial.astype(ml_dtypes.bfloat16).view(np.uint16)
+
+
+def check_scaled_tile(tiles, lhs, weight, k, exponent):
+    """Check the observed byte streams and each BF16 readout before restoring once."""
+    import ml_dtypes
+    import numpy as np
+
+    operands = tuple(np.concatenate([tile[i] for tile in tiles], 1) for i in (0, 1))
+    for observed, expected in zip(operands, (lhs, weight), strict=True):
+        np.testing.assert_array_equal(observed, expected, strict=True)
+    for (_, _, actual), raw in zip(tiles, anchored_fp8(lhs, weight, k), strict=True):
+        np.testing.assert_array_equal(actual, raw, strict=True)
+    value = np.ldexp(raw.view(ml_dtypes.bfloat16).astype(np.float32), exponent).astype(ml_dtypes.bfloat16)
+    nonzero = value.astype(np.float32)[raw != 0]
+    if not np.isfinite(nonzero).all() or (np.abs(nonzero) < np.finfo(np.float32).tiny).any():
+        raise ValueError("scale restoration exceeds the finite normal BF16 domain")
+    return operands, raw, value

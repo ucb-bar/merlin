@@ -368,6 +368,7 @@ def _sample(pair, info, site):
 
 def _source_samples(program, phase, source, data, live):
     """Retain only viable windows from the original PyTorch sites, before lowering."""
+    from merlin.compiler.quantization.dataflow import attention_products
     from merlin.testgen.quantization.authored import check_source
 
     products = _products(program)
@@ -383,11 +384,12 @@ def _source_samples(program, phase, source, data, live):
                 # Older m2m captures recorded the originating module only.
                 sites["module", op.attributes["prov.fqn"].data].append(i)
 
-    pending, samples, origins = {}, {}, {}
+    pending, samples, origins, roles, peaks = {}, {}, {}, {}, {}
+    heads = None
     seen = set()
 
     def observe(node, args, kwargs):
-        nonlocal wanted
+        nonlocal wanted, heads
         indices = sites.get(("site", node.name))
         if not indices and str(node.target) in ("aten.linear.default", "aten.scaled_dot_product_attention.default"):
             paths = [path for path, _ in node.meta.get("nn_module_stack", {}).values() if path]
@@ -400,13 +402,25 @@ def _source_samples(program, phase, source, data, live):
         if wanted.isdisjoint(indices):
             return
         seen.update(indices)
-        for index, pair in zip(indices, _source_products(node.target, args, kwargs), strict=True):
+        if heads is None:
+            heads = attention_products(node.graph)
+        pairs = _source_products(node.target, args, kwargs)
+        for part, (index, pair) in enumerate(zip(indices, pairs, strict=True)):
+            role = heads.get(node)
+            if str(node.target) == "aten.scaled_dot_product_attention.default":
+                role = ("qk", "pv")[part]
+            elif str(node.target) in ("aten.conv1d.default", "aten.conv2d.default", "aten.convolution.default"):
+                role = "conv"
+                # A stride can omit the largest input from the im2col matrix.
+                peaks[index] = float(args[0].abs().amax())
             for row, choices in zip(phase, groups, strict=True):
                 if not any(index in group for group in choices):
                     continue
                 a, b = _sample(pair, products[index], node.name)
                 origins[index] = node.name
-                if live(a, b, complete=row["host_boundary"], reuse=row["reuse_rows"]):
+                roles[index] = role
+                if live(a, b, role=role, input_peak=peaks.get(index),
+                        complete=row["host_boundary"], reuse=row["reuse_rows"]):
                     pending[index] = (a.copy(), b.copy())
                 else:
                     choices[:] = [group for group in choices if index not in group]
@@ -414,6 +428,9 @@ def _source_samples(program, phase, source, data, live):
                     if all(i in pending for i in group):
                         row["source_operations"] = group
                         row["pytorch_sites"] = [origins[i] for i in group]
+                        row["product_roles"] = [roles[i] for i in group]
+                        if any(i in peaks for i in group):
+                            row["input_peaks"] = [peaks.get(i) for i in group]
                         samples.update((i, pending[i]) for i in group)
                         choices.clear()
                         break

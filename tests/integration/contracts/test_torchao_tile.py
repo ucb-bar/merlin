@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -59,6 +58,13 @@ def test_generated_quantizer_pins_design_and_admission(tmp_path):
         profile("absent")
     with pytest.raises(ValueError, match="numerical spec"):
         profile("mxu0_matmul", scale=0.5)
+    with pytest.raises(ValueError, match="does not declare"):
+        profile("mxu1_matmul", recipe="undeclared")
+    with pytest.raises(ValueError, match="does not declare"):
+        profile("mxu1_matmul", weight_optimizer="undeclared")
+    selected = profile("mxu1_matmul", recipe="tile_dynamic")["recipe"]["quantization"]
+    m, n, _ = load_design(ATLAS).software["mappings"]["mxu1_matmul"]["tile"]
+    assert (selected["activation_rows"], selected["weight_rows"]) == (m, n)
     schemes = oot / "global-opt/quantization/schemes.json"
     selected = profile("mxu0_matmul")
     original = schemes.read_text()
@@ -76,6 +82,182 @@ def test_generated_quantizer_pins_design_and_admission(tmp_path):
     (oot / "frontend/spec/app.py").write_bytes((changed / "app.py").read_bytes())
     with pytest.raises(ValueError, match="differs from the prepared design"):
         profile("mxu0_matmul")
+    design.numerics["quantization"]["anchored_dot"]["recipes"]["tile_static"]["probability"] = True
+    with pytest.raises(ValueError, match="invalid probability scale"):
+        design.validate()
+
+
+@pytest.fixture
+def scaled(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    hook = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))
+
+    def apply(source, **options):
+        return rewrite(source, hook["quantizer"]("mxu1_matmul", **options))
+
+    return torch, apply
+
+
+def test_scaled_tail_keeps_one_grid_over_k_and_live_activation_rows(tmp_path, scaled):
+    torch, apply = scaled
+
+    class Product(torch.nn.Module):
+        def forward(self, x, w):
+            return x @ w
+
+    x, w = torch.ones(33, 33), torch.zeros(33, 33)
+    w[0, :32], w[-1, -1] = 1., .25
+    source = torch.export.export(Product(), (x, w))
+    live = x.clone()
+    live[-1, :] *= 1024
+    for recipe in ("tile_static", "tile_dynamic"):
+        graph, (site,) = apply(source, calibration_inputs=(x, w), recipe=recipe)
+        assert site["weight_exponents"] == (-8, -10)
+        path = tmp_path / f"{recipe}.pt2"
+        torch.export.save(torch.export.export(graph, (x, w)), path)
+        run = torch.export.load(path).module()
+        expected = live @ w
+        if recipe == "tile_static":
+            expected[-1] = 1.75 * (x @ w)[-1]
+        assert torch.equal(run(live, w), expected.bfloat16())
+        assert not run(x * 0, w).any()
+        with pytest.raises(RuntimeError, match="finite BF16"):
+            run(x * float("nan"), w)
+
+
+def test_scaled_sites_keep_distinct_calibration_and_pinned_weights(scaled):
+    torch, apply = scaled
+
+    class Projections(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = torch.nn.Linear(4, 4)
+            self.b = torch.nn.Linear(4, 4)
+
+        def forward(self, x, scale):
+            return self.a(x), self.b(x * scale)
+
+    x = torch.eye(4).reshape(1, 4, 4)
+    # A denoising timestep may be a single broadcast value with stride zero.
+    scale = torch.tensor(8.).expand(1)
+    model = Projections().eval()
+    with torch.no_grad():
+        model.a.weight.fill_(.123)
+        model.b.weight.fill_(.236)
+    source = torch.export.export(model, (x, scale))
+    saved = {name: t.clone() for name, t in source.state_dict.items()}
+    with pytest.raises(ValueError, match="requires calibration"):
+        apply(source, calibration_samples=[])
+    # Finite activations can still overflow the covariance used by GPTQ.
+    with pytest.raises(ValueError, match="finite symmetric Gram"):
+        apply(source, calibration_samples=[(1e20 * x, scale)], weight_optimizer="gptq")
+    graph, sites = apply(source, calibration_samples=[(x, scale), (2 * x, scale)],
+                         recipe="tile_static", weight_optimizer="gptq")
+    assert [s["activation_exponent"] for s in sites] == [-7, -4]
+    assert all(torch.equal(saved[name], t) for name, t in source.state_dict.items())
+    assert all(s["weight_sha256"] != s["source_weight_sha256"] for s in sites)
+    assert all(y.shape == x.shape and y.isfinite().all() for y in graph(x, scale))
+
+
+def test_awq_folds_only_when_every_use_can_be_compensated(scaled):
+    torch, apply = scaled
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = torch.nn.Linear(4, 4)
+            self.a = torch.nn.Linear(4, 4)
+            self.b = torch.nn.Linear(4, 4)
+            self.gain = torch.nn.Parameter(torch.ones(4))
+
+        def forward(self, x):
+            h = self.gain * x if self.mode.startswith("gain") else self.up(x)
+            if self.mode == "square":
+                h = h * h
+            z = h.to(x.dtype) if self.mode.startswith("gain") else h
+            y = self.a(z) + self.b(z)
+            return y + h if self.mode.endswith("residual") else y
+
+    model = Block().eval()
+    x = torch.arange(16).float().reshape(4, 4)
+    for mode in ("fold", "residual", "square", "gain", "gain_residual", "tied"):
+        model.mode = mode
+        if mode == "tied":
+            model.b.weight = model.a.weight
+            with pytest.raises(ValueError, match="unshared"):
+                apply(torch.export.export(model, (x,)), calibration_samples=[(x,)], weight_optimizer="awq")
+            continue
+        graph, sites = apply(torch.export.export(model, (x,)), calibration_samples=[(x,)], weight_optimizer="awq")
+        folds = [s["awq"] for s in sites if "awq" in s]
+        if mode in ("fold", "gain"):
+            assert len(folds) == 2 and folds[0] == folds[1]
+            dense = Block().eval()
+            dense.mode = mode
+            dense.load_state_dict(graph.state_dict(), strict=False)
+            torch.testing.assert_close(dense(x), model(x))
+        else:
+            assert not folds
+
+
+def test_optimized_gated_projection_matches_bringup_recipes(scaled):
+    torch, apply = scaled
+
+    class Gated(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate = torch.nn.Linear(3, 4, bias=False)
+            self.up = torch.nn.Linear(3, 4, bias=False)
+            self.down = torch.nn.Linear(4, 2, bias=False)
+
+        def forward(self, x):
+            return self.down(torch.nn.functional.silu(self.gate(x)) * self.up(x))
+
+    model = Gated().eval()
+    with torch.no_grad():
+        for i, weight in enumerate(model.parameters()):
+            ramp = torch.arange(weight.numel()).reshape_as(weight)
+            weight.copy_(((7 * ramp + 5 * i) % 17 - 8) / 13)
+    x = torch.tensor([[2., -1., .125], [-3., .5, -.75], [1., 3., .25], [.5, 1., -.5]])
+    source = torch.export.export(model, (x,))
+    # BF16 words from atlas-torchao eea3faee, reference_hw IPT (ref_cpu).
+    # Calibrate on x, then double the input to distinguish the live scale.
+    expected = {
+        "tile_static": [[49029, 16012], [48863, 16038], [16000, 16121], [48762, 16131]],
+        "tile_dynamic": [[49153, 16028], [16039, 48992], [48790, 16448], [48762, 16131]],
+    }
+    for recipe, words in expected.items():
+        graph, sites = apply(source, calibration_samples=[(x,)], recipe=recipe, weight_optimizer="awq_gptq")
+        assert sites[-1]["awq"]["alpha"] == .75
+        assert graph(2 * x).bfloat16().view(torch.uint16).tolist() == words
+
+
+def test_scaled_attention_keeps_mask_and_per_head_domains(scaled):
+    torch, apply = scaled
+
+    class Attention(torch.nn.Module):
+        def forward(self, q, k, v, mask):
+            return torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+    q = torch.ones(1, 2, 2, 3)
+    v = q.clone()
+    v[:, 1] *= 65536
+    mask = torch.tensor([[True, False], [False, False]])
+    args = q, q.clone(), v, mask
+    graph, sites = apply(torch.export.export(Attention(), args), recipe="tile_static", calibration_samples=[])
+    assert [s["role"] for s in sites] == ["qk", "pv"]
+    assert sites[1]["quantization"]["probability"] == -8
+    assert torch.equal(graph(*args), Attention()(*args))
+
+    class BroadcastKey(torch.nn.Module):
+        def forward(self, q, k, v):
+            return (q @ k.transpose(-2, -1)).softmax(-1) @ v
+
+    # The PV operands alone are compatible. Do not convert half a pair.
+    source = torch.export.export(BroadcastKey(), (q, q[:, :1].clone(), v))
+    with pytest.raises(ValueError, match="expanded batch and head"):
+        apply(source, recipe="tile_dynamic", calibration_samples=[])
 
 
 @pytest.mark.parametrize("mapping", ["mxu0_matmul", "mxu1_matmul"])
@@ -83,9 +265,6 @@ def test_generated_rule_through_virtual_interface(tmp_path, mapping):
     pytest.importorskip("m2m.quantize.authored")
     oot = _frontend(tmp_path, "atlas")
     if mapping == "mxu1_matmul":
-        pytest.importorskip("atlas_mlir_native.mxu1_capture")
-        if not os.environ.get("ATLAS_TORCHAO_ROOT"):
-            pytest.skip("set ATLAS_TORCHAO_ROOT for the calibrated frontend")
         with pytest.raises(ValueError, match="calibration operand pair"):
             run_path(str(oot / "frontend/torchao_quantizer.py"))["quantizer"](mapping)
     # model2MLIR binds a contract to one eager implementation per process.

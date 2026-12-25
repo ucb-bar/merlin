@@ -131,23 +131,33 @@ def test_instruction_product(case, design, tmp_path):
 
     from merlin.oot.repository.quantization import QuantizationProvider
 
-    if "MERLIN_QUANTIZATION_PROVIDER" not in os.environ:
-        pytest.skip("set MERLIN_QUANTIZATION_PROVIDER to the trusted numerical capture OOT")
-    provider = QuantizationProvider(os.environ["MERLIN_QUANTIZATION_PROVIDER"], design)
     folder = ROOT / case["directory"]
+    mapping = case["origin"]["mapping"]
+    authored = case["origin"]["authored"]
+    provider = os.environ.get("MERLIN_QUANTIZATION_PROVIDER")
     with np.load(folder / "tensors.npz", allow_pickle=False) as data:
         # Recompute from the logical operands and register the recipe for PT2 execution.
-        provider.capture(case["origin"]["mapping"], data["lhs"], data["rhs"], tmp_path, full_reduction=True)
-        if "pytorch/source.pt2" in case["origin"].get("pytorch", {}):
-            from merlin.testgen.quantization.authored import check_reduction
+        if authored:
+            from merlin.testgen.quantization.authored import capture_reduction
 
-            check_reduction(design, case["origin"]["mapping"], tmp_path, ROOT.parents[1])
-        for name in ("recipe.json", "program.mlir", "quantizer.mlir"):
+            capture_reduction(design, mapping, tmp_path, ROOT.parents[1], data["lhs"], data["rhs"], provider=provider)
+        else:
+            if provider is None:
+                pytest.skip("set MERLIN_QUANTIZATION_PROVIDER to the trusted numerical capture OOT")
+            capture = QuantizationProvider(provider, design)
+            capture.capture(mapping, data["lhs"], data["rhs"], tmp_path, full_reduction=True)
+        for name in ("recipe.json", "program.mlir"):
             assert (folder / name).read_bytes() == (tmp_path / name).read_bytes()
         with np.load(tmp_path / "tensors.npz", allow_pickle=False) as fresh:
             assert set(fresh.files) == set(data.files)
             for name in fresh.files:
                 np.testing.assert_array_equal(fresh[name], data[name], strict=True)
+        if authored:
+            deployed = torch.export.load(folder / "pytorch/program.pt2").module()
+            value = deployed(torch.from_numpy(data["lhs"]), torch.from_numpy(data["rhs"]))
+            np.testing.assert_array_equal(value.view(torch.uint16).numpy(), data["restored_bf16"], strict=True)
+            return
+        assert (folder / "quantizer.mlir").read_bytes() == (tmp_path / "quantizer.mlir").read_bytes()
         quantize = torch.export.load(folder / "quantizer.pt2").module()
         encoded = quantize(torch.from_numpy(data["lhs"]), torch.from_numpy(data["rhs"]))
         for key, operand in zip(("lhs_fp8", "rhs_fp8"), encoded, strict=True):

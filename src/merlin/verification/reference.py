@@ -352,9 +352,12 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         return np.asarray(args[0], dtype=storage_dtype(source)).view(storage_dtype(element))
     if name.startswith("math."):
         x = fl(args[0])
+        # Base-two operations from refactor/incremental-migration at 6c076ccb928c.
         with np.errstate(all="ignore"):
             if name == "math.exp":
                 y = np.exp(x)
+            elif name == "math.exp2":
+                y = np.exp2(x)
             elif name == "math.erf":
                 y = _erf(x)
             elif name == "math.tanh":
@@ -381,6 +384,8 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
                 y = np.cos(x)
             elif name == "math.log":
                 y = np.log(x)
+            elif name == "math.log2":
+                y = np.log2(x)
             elif name == "math.powf":
                 y = np.power(x, fl(args[1]))
             else:

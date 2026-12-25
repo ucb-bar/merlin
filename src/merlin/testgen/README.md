@@ -23,10 +23,12 @@ In `candidates.json`, `conditional_vectors` describes the standalone lane. The `
 from materializing BF16 and applying it separately (`separate`). Both require every K panel first.
 The two-panel inputs cancel at output [0,0] so an early ReLU changes that result.
 
-For per-instruction reductions, pass `--quantization-provider PATH` to `design capsules` and set
-`MERLIN_QUANTIZATION_PROVIDER` to the same trusted OOT for replay. Its admitted design digest,
-Python dependencies and model2MLIR contract-tile support must match the capture environment.
-This runs the provider's numerical capture code. A design alone supplies no oracle for such a mapping.
+For per-instruction reductions with a declared scale recipe and a generated frontend,
+`design capsules` checks the PyTorch rewrite against a separate numerical reference.
+To compare against an additional trusted OOT, pass `--quantization-provider PATH` and
+set `MERLIN_QUANTIZATION_PROVIDER` to the same OOT during replay. The provider
+runs in its own process and must implement the same design revision. For reductions
+without an authored frontend, the provider supplies the capture itself.
 
 | Input and question | Python entry point | CLI and output |
 | --- | --- | --- |

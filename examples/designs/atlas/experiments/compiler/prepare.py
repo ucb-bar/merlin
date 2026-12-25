@@ -218,7 +218,7 @@ def vector_boundaries(design, root, seed):
         yield form, interface, bundle, form, {"plan": selection, "graph": True}
 
 
-def _inputs(out, *, performance=False, quantize=True):
+def _inputs(out, *, performance=False, quantize=True, recipe=None):
     """Mirror design corpus identity in refactor/incremental-migration at 1f0e21cce."""
     from importlib.metadata import version
 
@@ -232,8 +232,9 @@ def _inputs(out, *, performance=False, quantize=True):
     starter = out / "starter"
     paths = [HERE / "prepare.py", HERE / "grader/grade.py",
              starter / "global-opt/quantization/schemes.json", out / "facts/facts.json", out / "cca.json"]
+    design = load_design(out / "spec")
     inputs = {
-        "design": load_design(out / "spec").sha256,
+        "design": design.sha256,
         "frontend": hash_tree(starter / "frontend")["sha256"],
         "merlin": source("merlin"), "model2mlir": source("m2m"),
         "packages": {name: version(name) for name in ("torch", "numpy", "ml-dtypes", "xdsl", "safetensors")},
@@ -243,12 +244,12 @@ def _inputs(out, *, performance=False, quantize=True):
     if quantize:
         inputs["packages"]["torchao"] = version("torchao")
     if performance:
-        from performance import _references
+        from performance import MAPPING as performance_mapping
 
-        _references()  # Check the reviewed sources even on a hit.
+        from merlin.contracts.numerics.recipes import scaled_recipe
+
         paths.append(HERE / "performance.py")
-        inputs["provider"] = source("atlas_mlir_native.mxu1_capture")
-        inputs["packages"]["numba"] = version("numba")
+        inputs["quantization"] = scaled_recipe(design, performance_mapping, recipe=recipe)
     inputs["generators"] = {path.name: sha256_file(path) for path in paths}
     return inputs
 
@@ -280,7 +281,7 @@ def _cached(out, tier, identity, generate):
     write_pretty_json(out / "grader" / f"{tier}-cache.json", {"key": entry.name, "inputs": identity})
 
 
-def paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep):
+def paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe):
     from merlin.api import load_bundle
     from merlin.oot.grading.image_panel import (
         IMAGE_PANEL,
@@ -296,7 +297,7 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
     if private_seed < 0:
         raise ValueError("MERLIN_EVAL_SEED must be nonnegative")
     quantize = ordered or not bundles
-    inputs = _inputs(out, performance=performance, quantize=quantize)
+    inputs = _inputs(out, performance=performance, quantize=quantize, recipe=recipe)
     quantizer = run_path(str(out / "starter/frontend/torchao_quantizer.py"))["quantizer"] if quantize else None
     pins = {}
     runner = sha256_file(penguin.locate("simulator"))
@@ -337,7 +338,7 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
             # The bias + ReLU cuts already exercise both individual operations.
             for stage in sorted(bf16_vector_recipes(design, MAPPING).keys() - {"bias", "relu", "bias_relu"}):
                 cases.extend(ordered_capture(design, root / stage, public, seed, quantizer, epilogue=stage))
-            probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer)
+            probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer, recipe=recipe)
             cases.extend(probes)
             if public:
                 for name, interface, *_ in probes:
@@ -359,7 +360,8 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         from performance import emit_synthetic, emit_workload
 
         def synthetic(root, _, *, seed):
-            cases = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer, panel=root.name)
+            cases = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer,
+                                   panel=root.name, recipe=recipe)
             if root.name == "heldout":
                 cases.extend(ordered_capture(design, root, None, seed, quantizer, chain=True))
                 cases.extend(vector_boundaries(design, root, seed))
@@ -376,7 +378,8 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
             for i, bundle in enumerate(workloads):
                 prefix = f"w{i}_" if len(workloads) > 1 else ""
                 dest = root / "performance" / prefix.rstrip("_")
-                cases.extend(emit_workload(design, out / "facts", bundle, dest, quantizer, prefix=prefix))
+                cases.extend(emit_workload(design, out / "facts", bundle, dest, quantizer, prefix=prefix,
+                                           recipe=recipe))
             return cases
 
         parents = [sha256_file(load_bundle(p).path / "bundle.json") for p in workloads]
@@ -524,12 +527,14 @@ def add_shared_schedule(out, functional):
 
 
 def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workload=None, atlas_core=None,
-            shared_schedule=False, sweep=False):
+            shared_schedule=False, sweep=False, recipe=None):
     """Prepare the original product or the placed programs from the same design and facts."""
     if performance:
         bundles, ordered = bundles or [], True
     if (workload or sweep) and not performance:
         raise ValueError("--workload and --sweep require --performance")
+    if recipe is not None and not performance:
+        raise ValueError("--recipe requires --performance")
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
@@ -571,7 +576,7 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
     subprocess.run([*cli, "oot", "check", starter, "--design", spec], check=True)
     if bundles is not None:
         workloads = [workload] if isinstance(workload, Path) else (workload or [])
-        return paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep)
+        return paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe)
     write_pretty_json(out / "run.json", functional)
     write_pretty_json(out / "staged.json", staged_config(functional))
     design = load_design(spec)
@@ -615,6 +620,7 @@ if __name__ == "__main__":
                         help="also run the placed images on the AtlasCore FIRRTL used for --facts")
     parser.add_argument("--performance", action="store_true",
                         help="grade hardware-sized synthetic kernels, including shared weights and ordered covers")
+    parser.add_argument("--recipe", help="MXU1 scale recipe for performance probes from the numerical spec")
     parser.add_argument("--sweep", action="store_true", help="evaluate the private shape sweep after selection")
     parser.add_argument("--workload", type=Path, action="append", metavar="BUNDLE",
                         help="evaluate a private FP32 capture after selection, repeat for additional workloads")
@@ -630,4 +636,5 @@ if __name__ == "__main__":
 
         configure_replay(args.workload)
     prepare(args.out.resolve(), args.facts.resolve(), args.shared_rhs, args.ordered, performance=args.performance,
-            workload=args.workload, atlas_core=args.atlas_core, shared_schedule=args.shared_schedule, sweep=args.sweep)
+            workload=args.workload, atlas_core=args.atlas_core, shared_schedule=args.shared_schedule, sweep=args.sweep,
+            recipe=args.recipe)

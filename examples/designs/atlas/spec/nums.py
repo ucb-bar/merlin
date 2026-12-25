@@ -99,6 +99,21 @@ class AtlasMath:
 # MulRec instead rounds the product to BF16 nearest even.
 BF16_READOUT = {"add": "high16", "sub": "high16", "mul": "bf16_rne"}
 
+# Source policies for a complete logical reduction. Panel widths come from
+# the mapping. The raw instruction always receives E4M3 and a BF16 seed.
+MXU1_QUANTIZATION = {
+    "default": "tensor",
+    "recipes": {
+        "tensor": {"activation": "static", "activation_rule": "reference",
+                   "weight": "tensor", "weight_rule": "reference", "qkv": "reference", "probability": "reference"},
+        "tile_static": {"activation": "static", "activation_rule": "reference",
+                        "weight": "panel", "weight_rule": "never_clip", "qkv": "reference", "probability": -8},
+        "tile_dynamic": {"activation": "block", "activation_rule": "never_clip",
+                         "weight": "panel", "weight_rule": "never_clip", "qkv": "never_clip", "probability": "never_clip"},
+    },
+    "weight_optimizers": ["none", "awq", "gptq", "awq_gptq"],
+}
+
 
 def _reduction(**extra):
     return {"operand": "operand", "partial_sum": "partial_sum", "accumulator": "accumulator", "result": "result",
@@ -111,6 +126,7 @@ def numerics(tile):
         "schema": "merlin.design.nums", "target": "atlas",
         "formats": {"operand": OPERAND, "partial_sum": ACCUMULATOR, "accumulator": ACCUMULATOR, "result": ACCUMULATOR},
         "functions": {},
+        "quantization": {"anchored_dot": MXU1_QUANTIZATION},
         "reductions": {
             "fp8_bf16_systolic": _reduction(
                 unsupported="FP8/BF16 matrix arithmetic is not implemented by the public integer reference."),

@@ -65,7 +65,7 @@ class Design:
             "sw": {"readout_bindings", "vector_bindings"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256"},
-            "nums": {"readouts", "regression"},  # absent budgets select exact comparison
+            "nums": {"readouts", "regression", "quantization"},  # absent budgets select exact comparison
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
             fields = set(view) if isinstance(view, dict) else set()
@@ -248,7 +248,16 @@ class Design:
                     elif not isinstance(control["selector"], str) or not control["selector"]:
                         raise ValueError("stage selector must name a scheduling parameter")
         from .numerics.readout import validate_readouts
+        from .numerics.recipes import validate_scaled_recipes
         validate_readouts(self)
+        quantization = self.numerics.get("quantization", {})
+        if not isinstance(quantization, dict):
+            raise ValueError("expected source quantization recipes by reduction")
+        for name, options in quantization.items():
+            if name not in self.numerics["reductions"]:
+                raise ValueError(f"quantization names an unknown reduction: {name}")
+            policy = self.numerics["reductions"][name].get("policy", self.numerics["policy"])
+            validate_scaled_recipes(options, policy)
         seen = set()
         generators = self.application.get("reference_kernels", {})
         if not isinstance(generators, dict):

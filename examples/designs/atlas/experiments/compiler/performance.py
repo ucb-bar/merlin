@@ -10,9 +10,11 @@ from pathlib import Path
 import numpy as np
 
 from merlin.common.digest import sha256_file, write_pretty_json
+from merlin.common.paths import module_source_path
 from merlin.compiler.interface.tiles import reference_recipe
 from merlin.compiler.pipeline import lower, selected_plan, write
 from merlin.contracts import load_design
+from merlin.contracts.numerics.recipes import scaled_recipe
 from merlin.testgen.quantization.floating import write_capture
 from merlin.testgen.workload.study_geometry import shape_probes
 from merlin.testgen.workload.study_panel import (
@@ -22,12 +24,10 @@ from merlin.testgen.workload.study_panel import (
     timing_geometry,
     window_indices,
 )
+from merlin.verification.design_reference import check_scaled_tile, scaled_fp8
 
 ATLAS = Path(__file__).resolve().parents[2]
 MAPPING = "mxu1_matmul"
-# Standalone numerical sources from atlas-torchao@6400f1258dadc7c14ce623320062adda42cd826f.
-ENCODING = "3d9c8c4284121c6f8b71b75643619b61669796597112cd1969173223eedea470"
-DOT = "68eebd2333ce30c6cc29d9a02308e37ee98646a7fc1941d70e88c3e015e525a9"
 
 
 def configure_replay(captures):
@@ -45,78 +45,72 @@ def configure_replay(captures):
     torch.use_deterministic_algorithms(True)
 
 
-def _reference(source, digest):
-    root = os.environ.get("ATLAS_TORCHAO_ROOT")
-    if not root:
-        raise ValueError("set ATLAS_TORCHAO_ROOT to the reviewed atlas-torchao checkout")
-    path = Path(root) / "src" / source
-    if sha256_file(path) != digest:
-        raise ValueError(f"{source} differs from the pinned Atlas reference")
-    return runpy.run_path(str(path))
+def _encode(design, source, lhs, rhs, role, input_peak=None):
+    """Independent scale observation on the source matrices, before cropping or padding."""
+    limit = design.reduction_policy(MAPPING)["encoding"]["finite_max"]
+    if role in ("qk", "pv"):
+        rule = source["probability" if role == "pv" else "qkv"]
+        return scaled_fp8(lhs, limit, rule=rule), scaled_fp8(rhs.T, limit, rule=source["qkv"])
+    if role == "conv":
+        # im2col is W @ columns. Only a linear groups activation rows.
+        groups = source["tile_mnk"][0] if source["weight_rows"] else None
+        return (scaled_fp8(lhs, limit, rows=groups, rule=source["weight_rule"]),
+                scaled_fp8(rhs.T, limit, rule=source["activation_rule"],
+                           input_peak=input_peak if source["activation"] == "static" else None))
+    return (scaled_fp8(lhs, limit, rows=source["activation_rows"], rule=source["activation_rule"]),
+            scaled_fp8(rhs.T, limit, rows=source["weight_rows"], rule=source["weight_rule"]))
 
 
-def _references():
-    return (_reference("reference/ref_numerics.py", ENCODING)["quantize"],
-            _reference("mxu/accum_torch.py", DOT)["ipt_linear_bits"])
-
-
-def _restore(raw, exponents):
+def _windows(design, directory, quantizer, lhs, rhs, rows, columns, source, role, input_peak):
+    """Retain whole-parent statistics and full K even for a tail window."""
     import torch
-
-    value = raw.float().mul(2. ** sum(exponents)).bfloat16()
-    nonzero = raw != 0
-    if not value.isfinite().all() or (value[nonzero].abs() < torch.finfo(torch.bfloat16).tiny).any():
-        raise ValueError("scale restoration exceeds the finite normal BF16 domain")
-    return value.float().numpy()
-
-
-def _windows(design, directory, quantizer, lhs, rhs, rows, columns):
-    """Calibrate the full parent, then export the requested output windows at full logical K."""
-    import torch
-    from torch.nn.functional import pad
 
     from merlin.testgen.quantization.authored import capture_tiles
 
-    m, n, _ = design.software["mappings"][MAPPING]["tile"]
+    m, n, _ = source["tile_mnk"]
     a, b = (torch.from_numpy(v.copy()) for v in (lhs, rhs))
-    calibration = (a if len(a) >= m else pad(a, (0, 0, 0, m - len(a))),
-                   b if b.shape[1] >= n else pad(b, (0, n - b.shape[1])))
-    rule = quantizer(MAPPING, calibration_inputs=calibration)
     args = (a[rows.start*m:rows.stop*m].clone(),
             b[:, columns.start*n:columns.stop*n].clone(memory_format=torch.contiguous_format))
+    # A panel-aligned slice contains its own complete weight groups.
+    calibration = [a, b]
+    if source["weight_rows"]:
+        index = 0 if role == "conv" else 1
+        calibration[index] = args[index]
+    if role == "conv" and source["activation"] == "static" and input_peak is not None:
+        calibration[1] = torch.tensor(input_peak)
+    rule = quantizer(MAPPING, calibration_inputs=calibration, recipe=source["recipe"], role=role)
 
-    class Windows(torch.nn.Module):
+    class Product(torch.nn.Module):
         def forward(self, x, w):
-            x = pad(x, (0, 0, 0, -x.shape[0] % m))
-            w = pad(w, (0, -w.shape[1] % n))
-            return tuple(x[i:i+m] @ w[:, j:j+n] for i in range(0, x.shape[0], m) for j in range(0, w.shape[1], n))
+            return x @ w
 
-    return capture_tiles(design, MAPPING, directory, Windows(), args, rule, count=len(rows)*len(columns))
+    return capture_tiles(design, MAPPING, directory, Product(), args, rule, count=1)
 
 
 def _live_window(a, w, m, n, *, complete=False, reuse=False):
     """Check the actual packed rows and columns, ignoring the sign bit of zero."""
     rows = window_indices(len(a), m, complete=complete, reuse=reuse)
     cols = window_indices(len(w), n, complete=complete)
-    left = (a[rows.start*m:rows.stop*m] & 0x7f).any(dim=0)
-    right = (w[cols.start*n:cols.stop*n] & 0x7f).any(dim=0)
+    left = (a[rows.start*m:rows.stop*m] & 0x7f).any(axis=0)
+    right = (w[cols.start*n:cols.stop*n] & 0x7f).any(axis=0)
     return bool((left & right).any())
 
 
-def _capture(design, directory, name, pairs, quantizer, quantize, product, *, complete=False, reuse=False):
+def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=None, input_peaks=None,
+             complete=False, reuse=False):
     """Bind the observed PyTorch operands once per SSA edge. Keep raw BF16 partials live across K."""
     import torch
     from m2m.api import convert
     from m2m.contract_tile import tile
 
-    recipe = reference_recipe(design, MAPPING)
-    identity = design.name, MAPPING, design.sha256, recipe["contract_sha256"]
+    scales = scaled_recipe(design, MAPPING, recipe=recipe)
+    tile_recipe = reference_recipe(design, MAPPING)
+    identity = design.name, MAPPING, design.sha256, tile_recipe["contract_sha256"]
     m, n, k = design.software["mappings"][MAPPING]["tile"]
     arguments, chains, expected, windows = [], [], [], []
     panels = {}
 
-    def bind(key, observed, golden):
-        np.testing.assert_array_equal(observed, golden.numpy(), strict=True)
+    def bind(key, observed):
         if key not in panels:
             start = len(arguments)
             packed = torch.from_numpy(observed).view(torch.float8_e4m3fn)
@@ -126,41 +120,46 @@ def _capture(design, directory, name, pairs, quantizer, quantize, product, *, co
 
     def padded(value, i, step):
         panel = value[i*step:(i+1)*step]
-        return torch.nn.functional.pad(panel, (0, -panel.shape[1] % k, 0, step-len(panel)))
+        return np.pad(panel, ((0, step - len(panel)), (0, -panel.shape[1] % k)))
 
     left = pairs[0][0]
-    a, sa = quantize(torch.from_numpy(left.copy()))
     row_ids = window_indices(left.shape[0], m, complete=complete, reuse=reuse)
     restored = np.empty((left.shape[0], pairs[0][1].shape[1]), np.float32) if complete else None
     for index, (lhs, rhs) in enumerate(pairs):
         if not np.array_equal(left, lhs):
             raise ValueError("the source does not have identical shared activations")
         col_ids = window_indices(rhs.shape[1], n, complete=complete)
-        tiles, outputs = _windows(design, directory / "pytorch" / str(index), quantizer, lhs, rhs, row_ids, col_ids)
+        # An im2col activation uses one live exponent over all spatial positions.
+        full = role == "conv" and scales["activation_rows"]
+        exported = window_indices(rhs.shape[1], n, complete=True) if full else col_ids
+        peak = input_peaks[index] if input_peaks else None
+        tiles, (output,) = _windows(design, directory / "pytorch" / str(index), quantizer,
+                                   lhs, rhs, row_ids, exported, scales, role, peak)
         depth = (lhs.shape[1] + k - 1) // k
-        if len(tiles) != depth * len(row_ids) * len(col_ids) or len(outputs) != len(row_ids) * len(col_ids):
+        if len(tiles) != depth * len(row_ids) * len(exported):
             raise ValueError("authored product changed the logical tile grid")
-        w, sw = quantize(torch.from_numpy(rhs.T.copy()))
+        (a, sa), (w, sw) = _encode(design, scales, lhs, rhs, role, peak)
         if not _live_window(a, w, m, n, complete=complete, reuse=reuse):
             raise ValueError(f"{name}: sampled FP8 inputs have no common nonzero reduction lane")
-        exponents = [int(sa), int(sw)]
-        for p, (i, j) in enumerate(itertools.product(row_ids, col_ids)):
+        for i, j in itertools.product(row_ids, col_ids):
+            exponents = [sa[i if len(sa) > 1 else 0], sw[j if len(sw) > 1 else 0]]
+            r, c = row_ids.index(i), exported.index(j)
+            p = r * len(exported) + c
             observed = tiles[p*depth:(p+1)*depth]
-            activation, weight = padded(a, i, m), padded(w, j, n)
-            a_ids = bind(("lhs", i), np.concatenate([x for x, _, _ in observed], 1), activation)
-            w_ids = bind((index, j), np.concatenate([y for _, y, _ in observed], 1), weight)
+            (activation, weight), words, restored_tile = check_scaled_tile(
+                observed, padded(a, i, m), padded(w, j, n), k, sum(exponents))
+            a_ids = bind(("lhs", i), activation)
+            w_ids = bind((index, j), weight)
             chains.append(list(zip(a_ids, w_ids, strict=True)))
-            words = product(activation, weight, vec_len=k, variant="numba", compile=False).to(torch.uint16)
-            np.testing.assert_array_equal(observed[-1][2], words.numpy(), strict=True)
-            raw = words.view(torch.bfloat16)
-            expected.append(raw)
-            restored_window = _restore(raw, exponents)
-            if outputs[p].astype(np.float32).tobytes() != restored_window.tobytes():
-                raise ValueError("authored scale restoration differs from the independent BF16 reference")
+            expected.append(torch.from_numpy(words).view(torch.bfloat16))
             rows = [i*m, min((i+1)*m, lhs.shape[0])]
             cols = [j*n, min((j+1)*n, rhs.shape[1])]
+            restored_window = restored_tile[:rows[1]-rows[0], :cols[1]-cols[0]]
+            result = output[r*m:(r+1)*m, c*n:(c+1)*n]
+            if result.tobytes() != restored_window.tobytes():
+                raise ValueError("authored scale restoration differs from the independent BF16 reference")
             if complete:
-                restored[slice(*rows), slice(*cols)] = restored_window[:rows[1]-rows[0], :cols[1]-cols[0]]
+                restored[slice(*rows), slice(*cols)] = restored_window
             windows.append({"rows": rows, "columns": cols, "logical_k": lhs.shape[1],
                             "padded_k": activation.shape[1], "exponents": exponents})
 
@@ -184,9 +183,9 @@ def _capture(design, directory, name, pairs, quantizer, quantize, product, *, co
         if not torch.equal(actual.view(torch.uint16), golden.view(torch.uint16)):
             raise ValueError(f"{name} differs from the independent raw BF16 reference")
     bundle = directory / "bundle"
-    write_capture(bundle, name, converted, tuple(expected), recipe=recipe, export=exported)
+    write_capture(bundle, name, converted, tuple(expected), recipe=tile_recipe, export=exported)
     placement = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    source, = lower(bundle, [design], placement, tile_recipe=recipe)
+    source, = lower(bundle, [design], placement, tile_recipe=tile_recipe)
     search = source.dispatch_search
     edges = [e["id"] for e in search["tile_reuse_candidates"] if e["kind"] == "retain_rounded_partial"]
     if len(edges) != sum(len(chain) - 1 for chain in chains):
@@ -195,9 +194,10 @@ def _capture(design, directory, name, pairs, quantizer, quantize, product, *, co
     selected = selected_plan(placement, [search])
     if edges:
         selected["placement"]["automatic"]["tile_reuse"][search["program_key"]] = edges
-        source, = lower(bundle, [design], selected, tile_recipe=recipe)
+        source, = lower(bundle, [design], selected, tile_recipe=tile_recipe)
     write([source], directory / "placed", selected)
-    return {"program": name, "windows": windows, "tiles": search["bound_tile_count"], "retained": len(edges)}, restored
+    return {"program": name, "windows": windows, "tiles": search["bound_tile_count"],
+            "retained": len(edges), "role": role}, restored
 
 
 def _shapes(design, geometry):
@@ -241,7 +241,8 @@ def _write_study(destination, panel, programs, checks):
     write_pretty_json(destination / "study.json", panel)
     write_pretty_json(destination / "timing.json", {
         "schema": "merlin.tile_timing.v1", "source_checks": checks, "programs": programs,
-        "encoding_sha256": ENCODING, "dot_sha256": DOT, "timing_scope": "device",
+        "reference_sha256": sha256_file(module_source_path("merlin.verification.design_reference")),
+        "timing_scope": "device",
         "study_panel_sha256": sha256_file(destination / "study.json"),
     })
     cases = []
@@ -269,7 +270,7 @@ def _sweep(geometry):
     return cases
 
 
-def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="development"):
+def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="development", recipe=None):
     """Generate a fixed panel from the machine. No application shapes or tensors are inputs."""
     geometry = timing_geometry(design, facts, MAPPING, commands=ATLAS / "cca.json")
     if panel == "sweep":
@@ -277,7 +278,6 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
     else:
         development, unseen = _shapes(design, geometry)
         cases = unseen if panel == "heldout" else development
-    quantize, product = _references()
     destination.mkdir(parents=True, exist_ok=False)
     rng = np.random.default_rng(seed)
     programs = []
@@ -287,13 +287,14 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
         scored.setdefault(row["grid_mkn"], name)
     for name, row in cases.items():
         pair = _operands(row["shape_mkn"], geometry["tile_mkn"][1], rng)
-        record, _ = _capture(design, destination / name, name, [pair], quantizer, quantize, product, complete=True)
+        record, _ = _capture(design, destination / name, name, [pair], quantizer, recipe=recipe, complete=True)
         if record["tiles"] != row["cost"]:
             raise ValueError("placed tile count differs from the synthetic grid")
         if name in scored.values() and name not in ("dma_wrap", "bank_capacity", "partial"):
             record["score_group"] = name
         programs.append(record)
     panel = {**geometry, "source": "synthetic", "seed": seed, "performance_candidates": cases, "kind": panel}
+    panel["quantization"] = scaled_recipe(design, MAPPING, recipe=recipe)
     probes = _write_study(destination, panel, programs, {})
     if "partial" in cases:
         # The same two-panel source also has a legal cut at its rounded BF16 result.
@@ -309,20 +310,18 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
     return probes
 
 
-def emit_workload(design, facts, bundle, destination, quantizer, *, prefix=""):
+def emit_workload(design, facts, bundle, destination, quantizer, *, prefix="", recipe=None):
     """Select application windows for evaluation after compiler selection."""
-    import torch
-
     panel, capture, prepared = plan(design, facts, bundle, MAPPING, commands=ATLAS / "cca.json")
-    quantize, product = _references()
     if panel["performance_cover"]["uncovered"]:
         raise ValueError(f"incomplete performance cover: {panel['performance_cover']['uncovered']}")
     selected = panel["performance_cover"]["selected"]
     m, _, n = panel["tile_mkn"]
 
-    def live(lhs, rhs, **window):
-        a, _ = quantize(torch.from_numpy(lhs))
-        w, _ = quantize(torch.from_numpy(rhs.T))
+    panel["quantization"] = scaled_recipe(design, MAPPING, recipe=recipe)
+
+    def live(lhs, rhs, *, role, input_peak, **window):
+        (a, _), (w, _) = _encode(design, panel["quantization"], lhs, rhs, role, input_peak)
         return _live_window(a, w, m, n, **window)
 
     operands, bridges, checks = live_products(panel, capture, prepared, live=live)
@@ -333,18 +332,21 @@ def emit_workload(design, facts, bundle, destination, quantizer, *, prefix=""):
         name = f"{prefix}perf_{i}"
         row = panel["performance_candidates"][key]
         pairs = [operands[row["program"], op] for op in row["source_operations"]]
+        roles = row["product_roles"]
         if key in bridges:
             # Materialize one complete head. Preserve the original mask, scaling and softmax.
             names = [f"{name}_left", f"{name}_right"]
             first, scores = _capture(design, destination / names[0], names[0], pairs[:1],
-                                     quantizer, quantize, product, complete=True)
+                                     quantizer, recipe=recipe, role=roles[0], complete=True)
             activation = bridges[key](scores)
             second, _ = _capture(design, destination / names[1], names[1], [(activation, pairs[1][1])],
-                                 quantizer, quantize, product, complete=True)
+                                 quantizer, recipe=recipe, role=roles[1], complete=True)
             rows = [first, second]
         else:
-            probe, _ = _capture(design, destination / name, name, pairs, quantizer, quantize, product,
-                                reuse=row["reuse_rows"])
+            if len(set(roles)) != 1:
+                raise ValueError("shared inputs require compatible quantization roles")
+            probe, _ = _capture(design, destination / name, name, pairs, quantizer, recipe=recipe, role=roles[0],
+                                input_peaks=row.get("input_peaks"), reuse=row["reuse_rows"])
             rows = [probe]
         if sum(case["tiles"] for case in rows) != row["cost"]:
             raise ValueError("placed tile count differs from the selected workload window")
@@ -358,8 +360,9 @@ if __name__ == "__main__":
     parser.add_argument("--facts", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--oot", type=Path, required=True, help="prepared OOT with the generated TorchAO hook")
+    parser.add_argument("--recipe", help="MXU1 scale recipe from the numerical spec")
     args = parser.parse_args()
     configure_replay([args.bundle])
     quantizer = runpy.run_path(str(args.oot / "frontend/torchao_quantizer.py"))["quantizer"]
-    cases = emit_workload(load_design(ATLAS / "spec"), args.facts, args.bundle, args.out, quantizer)
+    cases = emit_workload(load_design(ATLAS / "spec"), args.facts, args.bundle, args.out, quantizer, recipe=args.recipe)
     print(f"{len(cases)} checked device programs in {args.out}")

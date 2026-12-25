@@ -125,6 +125,52 @@ def recipe(
     return result
 
 
+def validate_scaled_recipes(options, policy):
+    """Source scale choices must preserve the contract's single scale over K."""
+    model, scale = policy.get("model"), policy.get("scale")
+    if (not isinstance(options, dict) or set(options) != {"default", "recipes", "weight_optimizers"}
+            or not isinstance(options["recipes"], dict) or not isinstance(options["default"], str)
+            or options["default"] not in options["recipes"]
+            or not isinstance(model, dict) or model.get("engine") != "anchored_integer_dot"
+            or not isinstance(scale, dict) or scale.get("constant_over") != "reduction"):
+        raise ValueError("expected scaled recipes with a default and a constant reduction scale")
+    interval = scale.get("exponent")
+    if (not isinstance(interval, list) or len(interval) != 2
+            or any(type(v) is not int for v in interval) or interval[0] > interval[1]):
+        raise ValueError("scaled recipes require an ordered exponent interval")
+    optimizers = options["weight_optimizers"]
+    if (not isinstance(optimizers, list) or "none" not in optimizers
+            or any(key not in ("none", "awq", "gptq", "awq_gptq") for key in optimizers)):
+        raise ValueError("unsupported weight optimizers")
+    low, high = interval
+    rules = ("reference", "never_clip")
+    for name, spec in options["recipes"].items():
+        if (not isinstance(name, str) or not name or not isinstance(spec, dict)
+                or set(spec) != {"activation", "activation_rule", "weight", "weight_rule", "qkv", "probability"}
+                or spec["activation"] not in ("static", "block") or spec["weight"] not in ("tensor", "panel")
+                or any(spec[k] not in rules for k in ("activation_rule", "weight_rule", "qkv"))):
+            raise ValueError(f"invalid scaled recipe {name!r}")
+        probability = spec["probability"]
+        if probability not in rules and not (type(probability) is int and low <= probability <= high):
+            raise ValueError(f"invalid probability scale for {name!r}")
+
+
+def scaled_recipe(design, mapping, *, recipe=None, weight_optimizer="none"):
+    """Resolve the source recipe independently of raw virtual tile admission."""
+    binding = design.software["mappings"][mapping]
+    options = design.numerics.get("quantization", {}).get(binding["reduction"])
+    if not options:
+        raise ValueError(f"{mapping} has no source scale recipes in its numerical spec")
+    name = options["default"] if recipe is None else recipe
+    if not isinstance(name, str) or name not in options["recipes"] or weight_optimizer not in options["weight_optimizers"]:
+        raise ValueError(f"{mapping} does not declare recipe {name!r} with optimizer {weight_optimizer!r}")
+    m, n, _ = binding["tile"]
+    source = options["recipes"][name]
+    return {**source, "recipe": name, "weight_optimizer": weight_optimizer, "tile_mnk": binding["tile"],
+            "activation_rows": m if source["activation"] == "block" else None,
+            "weight_rows": n if source["weight"] == "panel" else None}
+
+
 def floating_recipe(design, mapping):
     """A guarded raw FP8 quantizer for a finite, ordered BF16 contraction."""
     from ..dialects.virtual import virtual_tile_signatures
