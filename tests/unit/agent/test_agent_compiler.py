@@ -120,10 +120,11 @@ def test_final_tiers_grade_the_last_round_commit_before_the_version_is_tagged(tm
     assert record["task"]["eval_seed"] == 3
 
 
-def test_a_seeded_run_starts_from_the_last_version_and_is_told_so(tmp_path):
+def test_a_seeded_run_starts_from_the_last_version_and_is_told_so(tmp_path, monkeypatch):
     first = _config(tmp_path, "first")
     Architect(first, runners={"author": Author(first.workspace)}).run()
-    second = _config(tmp_path, "second", seed=first.run_dir)
+    monkeypatch.setenv("MERLIN_TEST_SEED", str(first.run_dir))
+    second = _config(tmp_path, "second", seed="$MERLIN_TEST_SEED")
     author = Author(second.workspace)
     author.turn = 2  # the seed already compiles; this author only takes notes
     result = Architect(second, runners={"author": author}).run()

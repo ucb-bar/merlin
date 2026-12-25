@@ -624,6 +624,15 @@ def settings_digest(path: Path) -> str:
     return digests[0] if len(digests) == 1 else sha256_bytes("".join(digests).encode())
 
 
+def _seed_source(value: str) -> str:
+    """The path of a seed. A compiler outside of the checkout is named by ``$NAME``."""
+    if not value.startswith("$"):
+        return value
+    if not (path := config_env(value[1:])):
+        raise ConfigError(f"seed.from: set {value[1:]} to a run directory or a compiler repository")
+    return path
+
+
 def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False) -> RunConfig:
     """Read a run config from JSON. ``run_dir`` overrides the file's value.
 
@@ -715,7 +724,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         compiler_profile=raw.get("compiler_profile"),
         native_target=raw.get("design") if raw.get("compiler_profile") == "native" else None,
         oot=oot,
-        seed=Seed(rel(raw["seed"]["from"]), raw["seed"].get("ref")) if raw.get("seed") else None,
+        seed=Seed(rel(_seed_source(raw["seed"]["from"])), raw["seed"].get("ref")) if raw.get("seed") else None,
         source=path,
         workspace_template=rel(raw.get("workspace_template")),
         codex=CodexSettings.from_dict(raw.get("codex", {}), {}, rel),
