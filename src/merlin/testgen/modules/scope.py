@@ -14,8 +14,9 @@ An operation of a design may do several steps in one go, and none of them alone:
 it stores it, but it cannot multiply two matrices element by element. So a step only counts by itself if an operation does just
 that. Otherwise the program needs all steps of the operation, in its order (``whole``).
 
-Every program starts and ends in the formats of the design (:mod:`.formats`). One that takes or returns anything else needs the
-host, as does one that computes block scales, which the tests leave out for now.
+Every program starts in the formats of the design (:mod:`.formats`). One that takes or returns anything else needs the host, as
+does one that computes block scales. This decides which operators the mixes use. The modules are tested in any case, and the
+report says what they leave to the host.
 
 The array multiplies numbers of its own format. ``emitted`` follows each factor of a product back to one, over movement and
 exact casts. To widen a factor belongs to the product, and is no step for the host.

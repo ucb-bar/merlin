@@ -92,13 +92,13 @@ def register(subparsers):
     isa_tests.add_argument("--aten", type=Path, metavar="TABLE",
                            help="the file of `merlin design aten`: PyTorch checks the results a second time")
     isa_tests.set_defaults(func=_checked(_isa_tests))
-    modules = subparsers.add_parser("module-tests", help="choose and capture small PyTorch modules that test a design")
+    modules = subparsers.add_parser("module-tests", help="capture small PyTorch modules that test a design")
     modules.add_argument("spec", type=Path)
     modules.add_argument("--aten", required=True, type=Path, metavar="TABLE", help="the file of `merlin design aten`")
     modules.add_argument("--out", required=True, type=Path)
     modules.add_argument("--modules", action="append", default=[], type=Path, metavar="FILE",
                          help="a Python file with more modules (repeatable)")
-    modules.add_argument("--module", action="append", metavar="NAME", help="take this module instead of choosing (repeatable)")
+    modules.add_argument("--module", action="append", metavar="NAME", help="only this module, and no mixes (repeatable)")
     modules.add_argument("--seed", type=int, default=0, help="mix the operators in another way")
     modules.add_argument("--processes", type=int, default=4, help="captures at the same time")
     modules.set_defaults(func=_checked(_module_tests))

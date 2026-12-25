@@ -27,11 +27,13 @@ TABLE = {"computations": {name: {"whole": []} for name in COMPUTATIONS} | {
 
 
 @pytest.mark.parametrize("name", ["gemmini", "mx_gemmini", "atlas"])
-def test_a_design_gets_programs_in_its_own_formats_that_leave_nothing_to_the_host(name, tmp_path):
+def test_a_design_gets_every_module_in_its_own_formats(name, tmp_path):
     result = run_modules(load_design(DESIGNS / name / "spec"), tmp_path / "out", TABLE)
-    assert not any(row["on the host"] for part in ("modules", "mixes") for row in result[part].values())
-    assert not any("host" in hand_off for hand_off in result["hand-offs"])
-    assert "matmul_edges" in result["modules"] and len(result["modules"]) < len(EXAMPLES)
+    assert not any(row["on the host"] for row in result["mixes"].values())
+    assert {*result["modules"]} | {*result["left out"]} >= {*EXAMPLES}
+    assert not any("needs the host" in result["left out"].get(name, "") for name in EXAMPLES)
+    assert not any(kind.startswith("a tensor of f32") for name in ("matmul_edges", "relu_feed_forward")
+                   for kind in result["modules"][name]["on the host"])
     programs = {name: one for row in result["modules"].values() for name, one in row["programs"].items()}
     assert all(one["lowered program equals PyTorch"] for one in programs.values())
     assert all(row["lowered program equals PyTorch"] for row in result["mixes"].values())
@@ -88,7 +90,7 @@ def test_no_mix_makes_a_call_with_a_known_bug():
 
 def test_what_cannot_avoid_a_known_bug_is_left_out(monkeypatch):
     monkeypatch.setattr(known, "BUGS", {"tanh": (lambda operands, options: True, "a reason")})
-    assert {name for name, why in left_out(16, FLOATS).items() if why == "a reason"} == {"gelu_feed_forward", "tanh"}
+    assert {name for name, why in left_out(16, FLOATS).items() if why == "a reason"} == {"gelu_layer", "tanh"}
 
 
 def test_a_file_adds_a_module(tmp_path):

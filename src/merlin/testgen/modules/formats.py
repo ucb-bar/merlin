@@ -14,7 +14,7 @@ Atlas           FP8           BF16
 An input or a weight that is only multiplied is stored in ``operand``, any other one in ``vector``. A computed value that is
 multiplied next is converted. Whether the device can do that is measured like any other step (:mod:`.scope`).
 
-This is a first, rough version. What it leaves for later:
+What is left for later:
 
 - Block scales, and the formats FP4 and FP6. A block-scaled FP8 counts as FP8 whose scales are all 1. ``Formats`` is the place
   to add them: it needs the codes and the scales of an operand, and the rule that the device has for the scales.
@@ -22,8 +22,7 @@ This is a first, rough version. What it leaves for later:
 - An FP8 number has no scale of its own. A value above 448 becomes 448, and small ones lose accuracy.
 - Integer convolutions and pooling, which Merlin's frontend or model2MLIR does not take. Gemmini has operations for them.
 - :mod:`.scope` finds what an operation does in several steps only within one loop of the lowered program. MX-Gemmini's
-  largest magnitude (``abs`` and ``reduce_max``) are two loops, so nothing tests it.
-- Programs that a compiler has to split between the device and the host. None is made any more.
+  largest magnitude (``abs`` and ``reduce_max``) are two loops, so they count as work for the host.
 """
 
 from __future__ import annotations
