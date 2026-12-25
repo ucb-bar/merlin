@@ -2,7 +2,7 @@
 
 Merlin builds and evaluates accelerator compilers. It imports model2MLIR captures, applies shared transformations, and outlines legal regions as standard MLIR functions with placement metadata. An out-of-tree compiler lowers those calls into its target dialects and executable code. Merlin also extracts RTL facts, lifts compiled kernels, and checks compiler output against independently generated numerical references.
 
-The repository includes design examples for [Gemmini](examples/designs/gemmini/), [Atlas](examples/designs/atlas/), and [MX-Gemmini](examples/designs/mx_gemmini/).
+The repository includes design examples for [Gemmini](examples/designs/gemmini/), [Atlas](examples/designs/atlas/), [MX-Gemmini](examples/designs/mx_gemmini/), and [NVDLA](examples/designs/nvdla/).
 
 ## Install and try it
 

@@ -1,0 +1,38 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "nvdla",
+  "fidelity": "functional",
+  "about": "NVDLA's SystemC C model: bit-exact layer results, no timing. Declared, not runnable by Merlin yet: no driver turns a compiled program into the trace file the player reads. sims/check_isa.py runs it directly.",
+  "options": [
+    {
+      "name": "nvdla-cmod",
+      "driver": null,
+      "about": "The C model of nv_small behind sims/cmod_player.cpp, which plays a trace.bin of register accesses and memory images. Built by sims/build.sh.",
+      "sources": [
+        {
+          "name": "nvdla-hw",
+          "repo": "https://github.com/nvdla/hw.git",
+          "commit": "1a65f1f5b48268accaa47c95f95c2601918be095",
+          "env": "MERLIN_EXT_NVDLA_HW"
+        },
+        {
+          "name": "systemc",
+          "repo": "https://github.com/accellera-official/systemc.git",
+          "commit": "5fc1469339775b54b1fcc2020ac744a58be5b50e"
+        }
+      ],
+      "build": {
+        "config": "nv_small",
+        "recipe": "examples/designs/nvdla/sims/build.sh $MERLIN_EXT_NVDLA_HW $MERLIN_EXT_NVDLA_SIMS"
+      },
+      "binaries": {
+        "simulator": {
+          "env": "MERLIN_EXT_NVDLA_SIMS",
+          "path": "bin/nvdla-cmod"
+        }
+      },
+      "run": {},
+      "remote": null
+    }
+  ]
+}

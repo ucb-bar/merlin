@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 
 
-@pytest.mark.parametrize("target", ["gemmini", "atlas", "mx_gemmini"])
+@pytest.mark.parametrize("target", ["gemmini", "atlas", "mx_gemmini", "nvdla"])
 def test_instruction_and_payload_records_round_trip(target):
     module = importlib.util.spec_from_file_location("check_shared", Path(__file__).with_name("check_shared.py"))
     checker = importlib.util.module_from_spec(module)

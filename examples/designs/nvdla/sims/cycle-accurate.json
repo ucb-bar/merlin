@@ -1,0 +1,35 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "nvdla",
+  "fidelity": "cycle-accurate",
+  "about": "The nv_small RTL under Verilator, with the same register writes and memory images as the C model. Declared, not runnable by Merlin yet: no driver turns a compiled program into the trace file the player reads. sims/check_isa.py runs it directly.",
+  "options": [
+    {
+      "name": "nvdla-verilator",
+      "driver": null,
+      "about": "NVDLA's own Verilator player (verif/verilator/nvdla.cpp) around NV_nvdla, the accelerator without a host processor. Memory answers each read after 32 cycles. Built by sims/build.sh.",
+      "sources": [
+        {
+          "name": "nvdla-hw",
+          "repo": "https://github.com/nvdla/hw.git",
+          "commit": "1a65f1f5b48268accaa47c95f95c2601918be095",
+          "env": "MERLIN_EXT_NVDLA_HW"
+        }
+      ],
+      "build": {
+        "config": "nv_small",
+        "verilator": "5.022",
+        "ram_models": "vmod/rams/fpga/model",
+        "recipe": "examples/designs/nvdla/sims/build.sh $MERLIN_EXT_NVDLA_HW $MERLIN_EXT_NVDLA_SIMS"
+      },
+      "binaries": {
+        "simulator": {
+          "env": "MERLIN_EXT_NVDLA_SIMS",
+          "path": "bin/nvdla-rtl"
+        }
+      },
+      "run": {},
+      "remote": null
+    }
+  ]
+}

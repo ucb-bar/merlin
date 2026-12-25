@@ -1,0 +1,17 @@
+{
+  "status": "First, partial declarations for the nv_small configuration.",
+  "hardware": {
+    "repository": "https://github.com/nvdla/hw",
+    "revision": "1a65f1f5b48268accaa47c95f95c2601918be095"
+  },
+  "notices": [
+    "licenses/nvdla.txt"
+  ],
+  "public_format": "merlin.design",
+  "sources": {
+    "architecture": "https://nvdla.org/hw/v1/hwarch.html",
+    "register_fields": "outdir/nv_small/spec/manual/opendla.py, generated from spec/manual/*.rdl. sims/check_isa.py compares every instruction with it.",
+    "request_word": "vmod/nvdla/csb_master/NV_NVDLA_csb_master.v",
+    "trace_format": "verif/verilator/nvdla.cpp, which sims/cmod_player.cpp follows"
+  }
+}
