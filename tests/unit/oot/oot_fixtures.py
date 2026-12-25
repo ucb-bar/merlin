@@ -70,6 +70,8 @@ def emit(text, out):
     types = read_attribute(text, "shape")
     types = "8x8xi8,8x8xi8,8x8xi32" if types == "fixed" else types
     dims = [[int(d) for d in t.split("x")[:-1]] for t in types.split(",")]
+    if len(dims) not in (3, 4) or any(len(shape) != 2 for shape in dims[:2]):
+        return None  # a batch or a tile: this C has one plain matrix product
     (m, k), n, bias = dims[0], dims[1][1], len(dims) == 4
     source = C_SOURCE % (m, k, n, "const int32_t *bias, " if bias else "", "bias[j]" if bias else "0")
     (out / "forward.c").write_text(source.replace("PRODUCT", "{product}"))
