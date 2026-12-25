@@ -173,3 +173,18 @@ def test_whole_model_runs_under_the_original_executor(lean, monkeypatch):
     assert row["status"] == "pass"
     [(original, run_id, timeout)] = seen
     assert type(original) is R._Executor and (run_id, timeout) == ("whole", 7)
+
+
+def test_a_wrapped_simulator_is_graded_in_this_interpreter(lean, monkeypatch, tmp_path):
+    from merlin.targetgen import circt_gate
+
+    monkeypatch.setenv(I.PROCESSES_ENV, "4")
+    wrapped = circt_gate.gated_adapter(lambda *_: None, target="toy")
+    with lean.scope() as executor:
+        monkeypatch.setattr(executor, "_helpers", lambda: pytest.fail("a wrapper cannot reach a helper"))
+        assert (
+            executor.grade_capsule(
+                {"name": "a", "kind": "layer"}, tmp_path, target="toy", adapters={"L3": wrapped}, contract=None
+            )
+            is None
+        )

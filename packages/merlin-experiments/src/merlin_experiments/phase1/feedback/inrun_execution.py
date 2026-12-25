@@ -186,6 +186,8 @@ class InRunExecutor:
             return self._whole_model(capsule, package_dir, target=target, adapters=adapters, **arguments)
         if self._processes < 2 or capsule.get("kind") == "model" or selected_host_leaf(capsule):
             return None
+        if not all(map(OC.is_original, (adapters or {}).values())):
+            return None  # a wrapped simulator holds live state that a helper cannot rebuild
         selection = OC.adapter_selection(adapters, target=target)
         row = (
             self._helpers()
