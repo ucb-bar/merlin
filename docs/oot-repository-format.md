@@ -162,7 +162,7 @@ For checked local schedules, add `input_sha256` and `command_scf`. Each entry bi
 
 For a standalone placed xDSL compiler, set `--output device_image` when creating the starter. The last target conversion implements `emit_image(machine, context)`. Return bytes, an ABI object and format metadata with one `mapping` or an ordered list of distinct `mappings`. Include the word count for `raw-le32`.
 
-The receipt pins input, design, ISA, image and ABI digests. Both a raw image and a bare-metal ELF can be named `program.bin`. The [runtime adapter](runtime.md#calling-an-oot-device-image-from-mlir) selects the loader by format.
+Merlin supplies the design and ISA digests in the compile context's `design_digests`. The generated `tools/_image.py` uses only the standard library to write a receipt that pins input, design, ISA, image and ABI digests. Both a raw image and a bare-metal ELF can be named `program.bin`. The [runtime adapter](runtime.md#calling-an-oot-device-image-from-mlir) selects the loader by format.
 
 </details>
 

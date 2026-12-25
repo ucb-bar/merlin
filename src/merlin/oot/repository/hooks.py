@@ -55,7 +55,7 @@ from xdsl.utils.exceptions import ParseError, VerifyException
 
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_file
 from merlin.common.text import identifier
-from merlin.oot.repository.manifest import PLACED, PLACED_INPUTS, SHARED_COMMANDS, Manifest
+from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED, PLACED_INPUTS, SHARED_COMMANDS, Manifest
 from merlin.oot.repository.manifest import load as load_manifest
 
 PLAN = "global-opt/plan.json"
@@ -940,9 +940,22 @@ def _lib_passes(passes: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]
 
 def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None, candidates: str | None = None,
             dispatches=None, program_schedule=None) -> dict[str, Any]:
-    """What Merlin hands the driver beside the program (``{context}``)."""
+    """What Merlin hands the driver beside the program (``{context}``).
+
+    ``design_digests`` has what the receipt of a device image says about each design. A compiler that runs in a sandbox
+    cannot load the design to compute it.
+    """
+    digests = {}
+    if designs and hooks.manifest.output == DEVICE_IMAGE:
+        from merlin.contracts import load_design
+        from merlin.contracts.machine import isa_digest
+
+        for name, path in designs.items():
+            design = load_design(Path(path))
+            digests[name] = {"design_sha256": design.sha256, "isa_sha256": isa_digest(design)}
     return {"schema": CONTEXT_SCHEMA, "input": hooks.manifest.input, "knobs": hooks.knob_values(),
             "quantization": recipe, "dispatch_candidates": candidates, **({"designs": designs} if designs else {}),
+            **({"design_digests": digests} if digests else {}),
             **({"dispatches": dispatches} if dispatches is not None else {}),
             **({"program_schedule": program_schedule} if program_schedule is not None else {})}
 
