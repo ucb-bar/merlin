@@ -67,6 +67,37 @@ def _dataflow_code(facts, target, mode):
     )
 
 
+def _tile(target, isa):
+    """The array edge the decoder publishes, else the one the selected RTL facts derive."""
+    dimension = isa.get("DIM")
+    if dimension is None:
+        from merlin.targetgen.corpus_spec import _hardware_tile_dim
+        from merlin.targetgen.target_registry import load_contract
+
+        dimension = _hardware_tile_dim(target, load_contract(target))
+    if type(dimension) is not int or dimension <= 0:
+        raise ValueError("UNKNOWN: contraction tile geometry is underived")
+    return dimension
+
+
+def _block_stride(target, config):
+    """The on-chip row distance between the array-wide blocks of one load, from its configuration word.
+
+    The contract names the configuration bundle and the RTL facts lay out its fields.
+    """
+    from merlin.targetgen.rocc.semantics import bundle_layouts, field_slot
+    from merlin.targetgen.rtl.facts import load_facts
+    from merlin.targetgen.target_registry import load_contract
+
+    selection = ((load_contract(target).get("rtl_extraction") or {}).get("load_states") or {}).get("selection") or {}
+    bundle = (selection.get("config_field") or {}).get("bundle")
+    slot = field_slot(bundle_layouts(load_facts(target)["facts"]).get(bundle), "stride")
+    word = (config.get("rs1") or {}).get("raw")
+    if slot is None or type(word) is not int:
+        raise ValueError("UNKNOWN: on-chip stride of a multi-block load is unresolved")
+    return word >> slot[0] & (1 << slot[1]) - 1
+
+
 def _selected_hardware(target, needs):
     """Only load facts needed by the requested modes; absent is never a default."""
     hardware = {}
@@ -75,12 +106,19 @@ def _selected_hardware(target, needs):
 
         facts = load_facts(target)
         hardware["output_stationary"] = _dataflow_code(facts, target, "output_stationary")
-    if needs & {"scaled_accumulate_load", "k_extension", "contraction_lineage", "accumulator_preload", "runtime_dma"}:
+    if needs & {
+        "scaled_accumulate_load",
+        "k_extension",
+        "contraction_lineage",
+        "accumulator_preload",
+        "runtime_dma",
+        "load_blocks",
+    }:
         from merlin.targetgen.rocc.decode import _semantics
 
         semantics = _semantics(target)
         observer = getattr(semantics, "operand_observer", None) or semantics
-        if needs & {"scaled_accumulate_load", "runtime_dma"}:
+        if needs & {"scaled_accumulate_load", "runtime_dma", "load_blocks"}:
             mapping = getattr(observer, "load_states", None)
             if mapping is None:
                 from merlin.targetgen.composition_facts import load_state_mapping
@@ -105,13 +143,10 @@ def _selected_hardware(target, needs):
                 raise ValueError("UNKNOWN: DMA input element width is not byte-addressable")
             hardware["input_bytes"] = bits // 8
             hardware["max_load_bytes"] = getattr(mapping, "max_element_bytes", None)
-        if needs & {"k_extension", "contraction_lineage", "accumulator_preload"}:
+        if needs & {"k_extension", "contraction_lineage", "accumulator_preload", "load_blocks"}:
             isa = observer.isa_constants(target)
-        if "k_extension" in needs:
-            dimension = isa.get("DIM")
-            if type(dimension) is not int or dimension <= 0:
-                raise ValueError("UNKNOWN: contraction tile geometry is underived")
-            hardware["tile_k"] = dimension
+        if needs & {"k_extension", "load_blocks"}:
+            hardware["tile_k"] = _tile(target, isa)
         if needs & {"k_extension", "contraction_lineage", "accumulator_preload"}:
             masks = [
                 step.get("mask")
@@ -309,8 +344,12 @@ def _without_rows(resident, start, end):
     return remaining
 
 
-def _contraction_lineage(instructions, hardware):
-    """Require every readout element to belong to still-resident contraction work."""
+def _contraction_lineage(instructions, hardware, *, loads_produce):
+    """Require every readout element to belong to still-resident producer work.
+
+    An accumulator load is itself the producer of an operand sum. Anywhere else it replaces the
+    contraction result, so its rows no longer count.
+    """
     resident, preload = [], None
     for row in instructions:
         kind, decoded = row.get("class"), row.get("decoded") or {}
@@ -319,8 +358,8 @@ def _contraction_lineage(instructions, hardware):
         elif kind in _COMPUTES:
             resident.append(_accumulator_span(preload or {}, "c_addr", "c_rows", "c_cols", hardware))
         elif kind in _LOADS and decoded.get("is_acc_addr") is True:
-            start, end, _ = _accumulator_span(decoded, "spad_addr", "rows", "cols", hardware)
-            resident = _without_rows(resident, start, end)
+            span = _accumulator_span(decoded, "spad_addr", "rows", "cols", hardware)
+            resident = [*_without_rows(resident, *span[:2]), *([span] if loads_produce else [])]
         elif kind == "MVOUT":
             start, end, cols = _accumulator_span(decoded, "acc_addr", "rows", "cols", hardware)
             covered = start
@@ -738,6 +777,28 @@ def _k_extension(commits, parameters, hardware):
         raise ValueError("K-extension compute work targets a different accumulator output")
 
 
+def _single_block_loads(instructions, hardware, target):
+    """Replace each load wider than the array by the blocks its compute commands address.
+
+    Only the on-chip rows are split; the memory operand still names the whole transfer.
+    """
+    result, configs, tile = [], {}, hardware["tile_k"]
+    for row in instructions:
+        kind, decoded = row.get("class"), row.get("decoded") or {}
+        if kind == "CONFIG_LD":
+            configs[_known(decoded, "state_id")] = row
+        cols = decoded.get("cols") if kind in _LOADS else None
+        if type(cols) is not int or cols <= tile:
+            result.append(row)
+            continue
+        start = _known(decoded, "spad_addr")
+        stride = _block_stride(target, configs.get(hardware["load_states"][kind], {}))
+        for index, first in enumerate(range(0, cols, tile)):
+            block = dict(decoded, spad_addr=start + index * stride, cols=min(tile, cols - first))
+            result.append(dict(row, decoded=block))
+    return result
+
+
 def _shared_input(instructions, parameters):
     expected = _buffer_identity(parameters.get("input"))
     live, loaded, outputs = {}, Counter(), {}
@@ -781,11 +842,16 @@ def check_modes(instructions, modes, parameters, *, target, runtime_scale_loads=
     needs = {name for name, required in modes.items() if required}
     if any(row.get("class") in _COMPUTES for row in instructions):
         needs.add("contraction_lineage")
+    if needs & {"accumulator_preload", "shared_input"} or any(
+        row.get("class") in _LOADS and row["decoded"].get("is_acc_addr") is True for row in instructions
+    ):
+        needs.add("load_blocks")
     hardware = _selected_hardware(target, needs)
+    blocks = _single_block_loads(instructions, hardware, target) if "load_blocks" in needs else instructions
     if "contraction_lineage" in needs:
-        _contraction_lineage(instructions, hardware)
+        _contraction_lineage(blocks, hardware, loads_produce="scaled_accumulate_load" in needs)
     if "accumulator_preload" in needs:
-        _accumulator_seed(instructions, parameters.get("accumulator_preload", {}), hardware)
+        _accumulator_seed(blocks, parameters.get("accumulator_preload", {}), hardware)
     commits, computes, loads = _events(instructions, hardware)
     if not commits:
         raise ValueError("UNKNOWN: composition has no output store")
@@ -830,7 +896,7 @@ def check_modes(instructions, modes, parameters, *, target, runtime_scale_loads=
     if "k_extension" in needs:
         _k_extension(commits, parameters.get("k_extension", {}), hardware)
     if "shared_input" in needs:
-        _shared_input(instructions, parameters.get("shared_input", {}))
+        _shared_input(blocks, parameters.get("shared_input", {}))
 
 
 def _dma_footprint(kind, decoded, config, hardware):

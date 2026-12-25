@@ -276,6 +276,39 @@ def test_scaled_operand_sum_does_not_require_a_contraction():
     assert _check(case)["status"] == "fail"
 
 
+def test_operand_sum_may_seed_its_accumulator_with_a_contraction():
+    def case(load):
+        rows = [
+            _row("CONFIG_LD", state_id=6, scale_bits=_bits(0.625)),
+            *_compute(),
+            _row("MVIN", is_acc_addr=True, accumulate=True, **load),
+            _row("MVOUT", acc_addr=34, rows=3),
+        ]
+        return _case(rows, {"scaled_accumulate_load": True}, {"scaled_accumulate_load": {"scale_bits": [_bits(0.625)]}})
+
+    # Rows 32..34 hold the seed and the added operand reaches the stored rows 34..36.
+    assert _check(case({"spad_addr": 34}))["status"] == "pass"
+    assert "not written" in _check(case({"spad_addr": 40}))["violations"][0]
+
+
+@pytest.mark.parametrize("stride,status", [(3, "pass"), (5, "fail")])
+def test_a_load_wider_than_the_array_fills_one_block_per_configured_stride(
+    monkeypatch, selected_hardware, stride, status
+):
+    from merlin.targetgen import target_registry
+
+    layout = {"name": "register_bundle_layouts", "bundles": {"Load": {"fields": {"stride": {"offset": 9, "width": 4}}}}}
+    monkeypatch.setitem(selected_hardware[0]["facts"], "interfaces", [layout])
+    selection = {"selection": {"config_field": {"bundle": "Load"}}}
+    monkeypatch.setattr(target_registry, "load_contract", lambda _: {"rtl_extraction": {"load_states": selection}})
+    config = dict(_row("CONFIG_LD", state_id=6), rs1={"kind": "const", "raw": stride << 9 | 0b101})
+    rows = [config, _row("MVIN", spad_addr=8, cols=6, dram=_operand(0))]
+    for output in (1, 2):
+        rows += [*_compute(), *_compute(), _row("MVOUT", dram=_operand(output))]
+        rows[-2]["decoded"]["a_spad"] = 11
+    assert _check(_case(rows, {"shared_input": True}, {"shared_input": {"input": _operand(0)}}))["status"] == status
+
+
 def test_pool_window_is_effective_at_store_and_missing_fields_fail_closed():
     fields = dict(pool_stride=2, pool_size=3, pool_out_dim=19, porows=7, pocols=8, orows=13, ocols=15, upad=1, lpad=2)
     case = _case(
@@ -870,6 +903,7 @@ def test_retired_shared_input_uses_observed_runtime_argument_bases(
         lambda _: SimpleNamespace(
             isa_constants=lambda _: {
                 "CUSTOM_OPCODE": 43,
+                "DIM": 3,
                 "OPERAND_FIELDS": {"PRELOAD": {"fields": [{"as": "flag", "mask": 512}]}},
             },
             decode_instruction=lambda code, *a: copy.deepcopy(codes[code]),
