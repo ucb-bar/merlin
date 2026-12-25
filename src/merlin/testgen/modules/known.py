@@ -13,20 +13,14 @@ from __future__ import annotations
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-FP8 = {torch.float8_e4m3fn, torch.float8_e5m2}
-
 
 def _transposed(operands, options):
     return any(not operand.is_contiguous() for operand in operands)
 
 
-def _fp8(operands, options):
-    return bool(FP8 & {options.get("dtype"), *(operand.dtype for operand in operands)})
-
-
 BUGS = {        # ATen function -> (does a call with these tensors and keywords run into it?, what goes wrong)
+    # Fixed in model2MLIR by "lower lerp of a transposed tensor". Remove this when Merlin's submodule has that commit.
     "lerp": (_transposed, "model2MLIR leaves a call to prims.copy_strided if an operand of lerp is transposed"),
-    "_to_copy": (_fp8, "Merlin cannot compile a cast from or to FP8 for the host"),
 }
 
 

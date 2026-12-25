@@ -15,6 +15,7 @@ from merlin.testgen.modules.library import EXAMPLES  # noqa: E402
 from merlin.testgen.modules.mixes import INPUTS, deal, program  # noqa: E402
 from merlin.testgen.modules.pool import full_name  # noqa: E402
 from merlin.testgen.modules.sizes import usual  # noqa: E402
+from merlin.testgen.modules.suite import with_known_bugs  # noqa: E402
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 NEG = {"op": "aten.neg.default", "arguments": {"self": {"operand": 0}}}
@@ -23,8 +24,7 @@ TABLE = {"computations": {name: {"whole": []} for name in COMPUTATIONS} | {
          "operators": {"aten.full.default": {"whole": ["fill"], "lowerings": []}}}
 
 
-@pytest.mark.parametrize("name, missing", [("gemmini", set()), ("mx_gemmini", {"quantize"}),
-                                           ("atlas", {"quantize", "dequantize"})])      # the host cannot cast to FP8 yet
+@pytest.mark.parametrize("name, missing", [("gemmini", set()), ("mx_gemmini", {"quantize"}), ("atlas", set())])
 def test_the_library_tests_every_computation_that_pytorch_can_express(name, missing, tmp_path):
     result = run_modules(load_design(DESIGNS / name / "spec"), tmp_path / "out", TABLE)
     assert result["missing"]["computations"].keys() == missing
@@ -62,6 +62,11 @@ def test_no_mix_makes_a_call_with_a_known_bug():
         for recipe in deal({"conv1d", "lerp.Tensor"}, (), usual(16), seed).values():
             module, inputs = program(recipe, usual(16))
             assert known.run(module, *inputs)[1] is None
+
+
+def test_what_cannot_avoid_a_known_bug_is_left_out(monkeypatch):
+    monkeypatch.setattr(known, "BUGS", {"tanh": (lambda operands, options: True, "a reason")})
+    assert with_known_bugs(16) == {"gelu_feed_forward": "a reason", "tanh": "a reason"}
 
 
 def test_a_file_adds_a_module(tmp_path):
