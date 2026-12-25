@@ -112,13 +112,14 @@ def _selected_hardware(target, needs):
         "contraction_lineage",
         "accumulator_preload",
         "runtime_dma",
-        "load_blocks",
+        "array_blocks",
+        "load_states",
     }:
         from merlin.targetgen.rocc.decode import _semantics
 
         semantics = _semantics(target)
         observer = getattr(semantics, "operand_observer", None) or semantics
-        if needs & {"scaled_accumulate_load", "runtime_dma", "load_blocks"}:
+        if needs & {"scaled_accumulate_load", "runtime_dma", "load_states"}:
             mapping = getattr(observer, "load_states", None)
             if mapping is None:
                 from merlin.targetgen.composition_facts import load_state_mapping
@@ -143,9 +144,9 @@ def _selected_hardware(target, needs):
                 raise ValueError("UNKNOWN: DMA input element width is not byte-addressable")
             hardware["input_bytes"] = bits // 8
             hardware["max_load_bytes"] = getattr(mapping, "max_element_bytes", None)
-        if needs & {"k_extension", "contraction_lineage", "accumulator_preload", "load_blocks"}:
+        if needs & {"k_extension", "contraction_lineage", "accumulator_preload", "array_blocks"}:
             isa = observer.isa_constants(target)
-        if needs & {"k_extension", "load_blocks"}:
+        if needs & {"k_extension", "array_blocks"}:
             hardware["tile_k"] = _tile(target, isa)
         if needs & {"k_extension", "contraction_lineage", "accumulator_preload"}:
             masks = [
@@ -724,6 +725,8 @@ def _bound_scaled_loads(loads, operands):
     covered = {key: set() for key in wanted}
     ordered = all("accumulate" in part for part in operands)
     for load, config in loads:
+        if not ordered and load.get("dram_source") == "zero_fill":
+            continue  # A zero seed holds no operand.
         if _known(load, "is_acc_addr") is not True:
             if not ordered and _buffer_identity(_known(load, "dram")) not in wanted:
                 continue  # Scratchpad work beside the sum, such as the operands of a seed.
@@ -800,24 +803,29 @@ def _k_extension(commits, parameters, hardware):
         raise ValueError("K-extension compute work targets a different accumulator output")
 
 
-def _single_block_loads(instructions, hardware, target):
-    """Replace each load wider than the array by the blocks its compute commands address.
+def _array_blocks(instructions, hardware, target):
+    """Replace each transfer wider than the array by the blocks its compute commands address.
 
-    Only the on-chip rows are split; the memory operand still names the whole transfer.
+    A load places successive blocks its configured stride apart. A store command has no such field:
+    its blocks are one array height apart. Only the on-chip rows are split; the memory operand still
+    names the whole transfer.
     """
     result, configs, tile = [], {}, hardware["tile_k"]
     for row in instructions:
         kind, decoded = row.get("class"), row.get("decoded") or {}
         if kind == "CONFIG_LD":
             configs[_known(decoded, "state_id")] = row
-        cols = decoded.get("cols") if kind in _LOADS else None
+        cols = decoded.get("cols") if kind in _LOADS or kind == "MVOUT" else None
         if type(cols) is not int or cols <= tile:
             result.append(row)
             continue
-        start = _known(decoded, "spad_addr")
-        stride = _block_stride(target, configs.get(hardware["load_states"][kind], {}))
+        address, stride = "acc_addr", tile
+        if kind in _LOADS:
+            address, stride = "spad_addr", _block_stride(target, configs.get(hardware["load_states"][kind], {}))
+        start = _known(decoded, address)
         for index, first in enumerate(range(0, cols, tile)):
-            block = dict(decoded, spad_addr=start + index * stride, cols=min(tile, cols - first))
+            block = dict(decoded, cols=min(tile, cols - first))
+            block[address] = start + index * stride
             result.append(dict(row, decoded=block))
     return result
 
@@ -865,12 +873,12 @@ def check_modes(instructions, modes, parameters, *, target, runtime_scale_loads=
     needs = {name for name, required in modes.items() if required}
     if any(row.get("class") in _COMPUTES for row in instructions):
         needs.add("contraction_lineage")
-    if needs & {"accumulator_preload", "shared_input"} or any(
-        row.get("class") in _LOADS and row["decoded"].get("is_acc_addr") is True for row in instructions
-    ):
-        needs.add("load_blocks")
+    if needs & {"contraction_lineage", "accumulator_preload", "shared_input"}:
+        needs.add("array_blocks")
+        if any(row.get("class") in _LOADS for row in instructions):
+            needs.add("load_states")
     hardware = _selected_hardware(target, needs)
-    blocks = _single_block_loads(instructions, hardware, target) if "load_blocks" in needs else instructions
+    blocks = _array_blocks(instructions, hardware, target) if "array_blocks" in needs else instructions
     if "contraction_lineage" in needs:
         _contraction_lineage(blocks, hardware, loads_produce="scaled_accumulate_load" in needs)
     if "accumulator_preload" in needs:
@@ -917,7 +925,7 @@ def check_modes(instructions, modes, parameters, *, target, runtime_scale_loads=
             # state, so leaked scale/activation configuration is observable.
             raise ValueError("raw i32 exit requires identity scale and no activation")
     if "k_extension" in needs:
-        _k_extension(commits, parameters.get("k_extension", {}), hardware)
+        _k_extension(_events(blocks, hardware)[0], parameters.get("k_extension", {}), hardware)
     if "shared_input" in needs:
         _shared_input(blocks, parameters.get("shared_input", {}))
 
@@ -971,6 +979,8 @@ def _logical_runtime_operands(instructions, *, target):
         if bindings is None or row.get("class") not in _LOADS | {"MVOUT"}:
             continue
         decoded = row["decoded"]
+        if decoded.get("dram_source") == "zero_fill":
+            continue  # The decoder says this load reads no memory, so no buffer stands behind it.
         operand = _known(decoded, "dram")
         if not isinstance(operand, dict) or operand.get("kind") != "const" or type(operand.get("raw")) is not int:
             raise ValueError("UNKNOWN: runtime memory operand is not a concrete address")

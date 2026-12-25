@@ -310,6 +310,31 @@ def test_a_load_wider_than_the_array_fills_one_block_per_configured_stride(
     assert _check(_case(rows, {"shared_input": True}, {"shared_input": {"input": _operand(0)}}))["status"] == status
 
 
+def test_a_store_wider_than_the_array_drains_one_block_per_array_height():
+    def case(second_block):
+        rows = [*_compute(), *_compute(), _row("MVOUT", cols=5)]
+        rows[2]["decoded"].update(c_addr=second_block, c_cols=2)
+        rows.insert(0, _row("CONFIG_ST"))
+        return _case(rows, {"i32_exit": True}, {})
+
+    for rows, status in ((35, "pass"), (38, "fail")):
+        trace, expected = case(rows)
+        trace["instructions"][-2]["decoded"]["readout"] = "i32"
+        assert _check((trace, expected))["status"] == status
+
+
+def test_a_zero_fill_load_reads_no_buffer_and_supplies_no_operand():
+    loads, operands = _bound_load_case()
+    for part in operands:
+        del part["accumulate"]
+    zero = {"is_acc_addr": True, "accumulate": False, "dram_source": "zero_fill", "dram": {"kind": "const", "raw": 0}}
+    for load, _ in loads:
+        load["accumulate"] = True
+    CA._scaled_load([(zero, {}), *loads], dict(operands=operands))
+    with pytest.raises(ValueError):
+        CA._scaled_load([(zero, {}), *loads[1:]], dict(operands=operands))
+
+
 def test_pool_window_is_effective_at_store_and_missing_fields_fail_closed():
     fields = dict(pool_stride=2, pool_size=3, pool_out_dim=19, porows=7, pocols=8, orows=13, ocols=15, upad=1, lpad=2)
     case = _case(
@@ -567,6 +592,7 @@ def composition_execution_inputs(tmp_path, monkeypatch, native_files):
         lambda _: SimpleNamespace(
             isa_constants=lambda _: {
                 "CUSTOM_OPCODE": 43,
+                "DIM": 3,
                 "OPERAND_FIELDS": {
                     "PRELOAD": {"fields": [{"as": "flag", "mask": 512}]},
                 },
