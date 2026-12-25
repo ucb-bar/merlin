@@ -146,7 +146,13 @@ def _bind_stages(cap, stages):
         else:
             parameters["accumulator_preload"] = dict(input=dict(kind="argbase", arg_index=seeds[0], offset=0))
     if "scaled_accumulate_load" in modes:
-        parameters["scaled_accumulate_load"] = dict(scale_bits=params["operand_multiplier_bits"])
+        shape = [cap["operation"]["attributes"][extent] for extent in ("M", "N")]
+        parameters["scaled_accumulate_load"] = dict(
+            operands=[
+                dict(input=dict(kind="argbase", arg_index=index, offset=0), shape=shape, scale_bits=bits)
+                for index, bits in enumerate(params["operand_multiplier_bits"])
+            ]
+        )
     if "pool" in stages:
         side = case["pool_in_dims"][0]
         window, stride = case["pool_window"][0], case["pool_stride"][0]
@@ -238,9 +244,10 @@ def _bind_validated_capsule(cap, source):
         }
 
         for name, parameter in parameters.items():
-            if "input" in parameter and name != "shared_input":
-                operand = parameter["input"]
-                operand["arg_index"] = mapping[operand["arg_index"]]
+            for bound in (parameter, *parameter.get("operands", [])):
+                if "input" in bound and name != "shared_input":
+                    operand = bound["input"]
+                    operand["arg_index"] = mapping[operand["arg_index"]]
         producers.extend(expected["composition"]["producer_source_op_indices"])
         for stage, members in local_stages.items():
             name = prefix + stage

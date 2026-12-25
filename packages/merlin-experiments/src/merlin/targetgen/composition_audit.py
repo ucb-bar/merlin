@@ -711,14 +711,22 @@ def _scaled_load(loads, parameters):
 
 
 def _bound_scaled_loads(loads, operands):
+    """Every element of both operands is loaded once, at its declared scale, into one sum.
+
+    An operand that declares no ``accumulate`` leaves the order to the schedule: the first load of
+    an element may overwrite or add to a seed, the second must accumulate.
+    """
     if not isinstance(operands, list) or len(operands) != 2:
         raise ValueError("UNKNOWN: scaled operand sum needs both source operands")
     wanted = {_buffer_identity(part["input"]): part for part in operands}
     if len(wanted) != len(operands):
         raise ValueError("UNKNOWN: scaled operands have ambiguous source bindings")
     covered = {key: set() for key in wanted}
+    ordered = all("accumulate" in part for part in operands)
     for load, config in loads:
         if _known(load, "is_acc_addr") is not True:
+            if not ordered and _known(load, "is_acc_addr") is False and _buffer_identity(load.get("dram")) not in wanted:
+                continue  # Scratchpad work beside the sum, such as the operands of a seed.
             raise ValueError("scaled operand load does not target the accumulator")
         identity = _identity(_known(load, "dram"))
         key = _buffer_identity(_known(load, "dram"))
@@ -729,7 +737,7 @@ def _bound_scaled_loads(loads, operands):
         if (
             _known(config, "scale_bits") != part["scale_bits"]
             or _known(config, "shrink") != 1
-            or _known(load, "accumulate") is not part["accumulate"]
+            or (ordered and _known(load, "accumulate") is not part["accumulate"])
         ):
             raise ValueError("scaled load differs from its proved source operand configuration")
         offset, rows, cols, stride = identity[-1], _known(load, "rows"), _known(load, "cols"), _known(config, "stride")
@@ -738,6 +746,9 @@ def _bound_scaled_loads(loads, operands):
         cells = [offset + r * stride + c for r in range(rows) for c in range(cols)]
         if any(c < 0 or c >= count for c in cells) or len(set(cells)) != len(cells) or covered[key].intersection(cells):
             raise ValueError("scaled operand loads overlap or exceed the source tensor")
+        added = any(seen.intersection(cells) for other, seen in covered.items() if other != key)
+        if added and _known(load, "accumulate") is not True:
+            raise ValueError("scaled operand load overwrites the other operand")
         covered[key].update(cells)
     if any(len(covered[key]) != _element_count(part["shape"]) for key, part in wanted.items()):
         raise ValueError("scaled loads do not cover every source operand element")

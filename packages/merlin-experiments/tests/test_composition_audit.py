@@ -1460,6 +1460,34 @@ def test_bound_scaled_load_refuses_changed_operand_configuration_or_coverage(fau
         CA._scaled_load(loads, dict(operands=operands))
 
 
+@pytest.mark.parametrize("fault", [None, "both_overwrite", "missing", "scale", "scratchpad"])
+def test_scaled_loads_without_a_declared_order_accept_any_order_of_one_sum(fault):
+    loads, operands = _bound_load_case()
+    for part in operands:
+        del part["accumulate"]
+    # The right operand comes first here, after unrelated scratchpad work for a seed.
+    loads = [({"is_acc_addr": False, "dram": _operand(7)}, {}), *loads[2:], *loads[:2]]
+    for index, (load, _) in enumerate(loads[1:]):
+        load["accumulate"] = index >= 2
+    CA._scaled_load(loads, dict(operands=operands))
+    if fault is None:
+        # A seeded accumulator lets both operands accumulate.
+        for load, _ in loads:
+            load["accumulate"] = True
+        return CA._scaled_load(loads, dict(operands=operands))
+    if fault == "both_overwrite":
+        loads[-1][0]["accumulate"] = False
+    elif fault == "missing":
+        loads.pop()
+    elif fault == "scale":
+        # Unit-scale loads leave the scaling to the CPU.
+        loads[1][1]["scale_bits"] = _bits(1.0)
+    else:
+        loads[-1][0]["is_acc_addr"] = False
+    with pytest.raises(ValueError):
+        CA._scaled_load(loads, dict(operands=operands))
+
+
 @pytest.mark.parametrize("shrink,expected", [(0, 18), (1, 9)])
 def test_accumulator_dma_footprint_uses_active_shrink(shrink, expected):
     hardware = dict(max_load_bytes=4, input_bytes=1)
