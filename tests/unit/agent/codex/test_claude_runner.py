@@ -126,3 +126,16 @@ def test_cut_off_turn_counts_streamed_requests_as_a_lower_bound():
     stream.feed({"type": "assistant", "parent_tool_use_id": None, "message": {**message, "content": []}})
     assert stream.thread_usage() is None
     assert stream.streamed_usage() == Usage(input_tokens=115, cached_input_tokens=100, output_tokens=7)
+
+
+def test_only_the_author_s_own_session_folder_of_claude_is_readable(tmp_path):
+    home, workspace = tmp_path / "home", tmp_path / "work"
+    own = claude_runner.own_session_files(workspace, home)
+    for path in (own, own.parent / "other", home / ".claude/memory"):
+        path.mkdir(parents=True)
+    document = settings_document(CodexSettings(runner="claude"), workspace, home)
+    denied = {rule for rule in document["permissions"]["deny"] if rule.startswith("Read(")}
+    assert {f"Read(/{own.parent / 'other'})", f"Read(/{home / '.claude/memory'})"} <= denied
+    assert not any(f"Read(/{path})" in denied for path in (own, *own.parents))
+    assert document["sandbox"]["filesystem"]["allowRead"] == [str(own)]
+    assert str(home / ".claude") in document["sandbox"]["filesystem"]["denyRead"]

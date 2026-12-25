@@ -62,7 +62,8 @@ SANDBOX_STUBS = (
 )  # fmt: skip
 SANDBOX_STUB_DIRS = ("node_modules", ".claude")
 # Variables passed to the claude process; everything else stays with the launcher.
-PASSED_ENV = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TZ")
+# CLAUDE_ENV_FILE is sourced before each Bash command: ~/.bashrc can put another Python before the experiment's one.
+PASSED_ENV = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TZ", "CLAUDE_ENV_FILE", "AUTHOR_VENV")
 QUIET_ENV = {
     "TERM": "dumb",
     "SHELL": "/bin/bash",
@@ -113,11 +114,30 @@ def private_claude_files(home: Path) -> list[Path]:
     return [home / ".claude", home / ".claude.json", home / ".codex"]
 
 
+def own_session_files(workspace: Path, home: Path) -> Path:
+    """Where Claude Code saves the author's long command outputs, which it then tells the author to read."""
+    return home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(workspace.resolve()))
+
+
+def _all_but(hidden: list[Path], kept: Path) -> list[Path]:
+    """The hidden paths, with the ones above ``kept`` replaced by everything else in them: a deny rule has no exception."""
+    paths = []
+    for path in hidden:
+        while path in kept.parents:
+            step = path / kept.relative_to(path).parts[0]
+            paths += sorted(child for child in path.iterdir() if child != step) if path.is_dir() else []
+            path = step
+        if path != kept:
+            paths.append(path)
+    return paths
+
+
 def settings_document(settings: CodexSettings, workspace: Path, home: Path) -> dict[str, Any]:
     """The ``--settings`` JSON: the Bash sandbox and the file tools' permission rules."""
     hidden, _ = hideable((*settings.deny_read, *private_claude_files(home)))
+    own = own_session_files(workspace, home)
     deny = ["WebFetch", "WebSearch"]
-    for path in hidden:
+    for path in _all_but(hidden, own.resolve()):
         for tool in ("Read", "Edit"):
             deny += [f"{tool}(/{path})", f"{tool}(/{path}/**)"]
     allow = [t for t in ALLOWED_TOOLS if not (t in ("Task", "TaskStop") and settings.helpers == 0)]
@@ -133,7 +153,8 @@ def settings_document(settings: CodexSettings, workspace: Path, home: Path) -> d
             "allowUnsandboxedCommands": False,
             "autoAllowBashIfSandboxed": True,
             "network": network,
-            "filesystem": {"denyRead": [str(p) for p in hidden]},
+            "filesystem": {"denyRead": [str(p) for p in hidden],
+                           "allowRead": sorted({str(own), str(own.resolve())})},
         },
         "permissions": {
             "defaultMode": "acceptEdits",
@@ -204,6 +225,7 @@ class ClaudeRunner:
         files = {"settings": turn_dir / "claude-settings.json", "instructions": turn_dir / "instructions.md"}
         files["settings"].write_text(json.dumps(settings_document(self.settings, self.workspace, self.home), indent=2))
         files["instructions"].write_text(self.instructions)
+        own_session_files(self.workspace, self.home).mkdir(parents=True, exist_ok=True)
         mcp = mcp_document(self.settings)
         if mcp is not None:
             files["mcp"] = turn_dir / "claude-mcp.json"
