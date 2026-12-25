@@ -634,6 +634,13 @@ def test_a_stage_cannot_promote_a_seed_that_fails_a_new_gate(tmp_path):
     assert "commit" not in rec["stages"][1] and "final" not in rec
 
 
+def test_a_seed_that_cannot_be_graded_stops_the_stage_before_an_author_starts(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [scored("crash")], "performance/gen-0/arm-0": [scored(1.2)]})
+    assert driver(p).run() == "interrupted"
+    assert not record(p)["stages"][1].get("generations")
+
+
 def test_an_exclusive_confirm_tier_runs_once_per_stage(tmp_path):
     p = plan(tmp_path, [PERFORMANCE | {"confirm": ["fpga", "confirm"]}])
     script(tmp_path, {
