@@ -13,7 +13,7 @@ merlin agent doctor "$CONFIG"
 merlin agent run "$CONFIG" --level 1
 ```
 
-Use `merlin agent study STUDY --plan` to inspect arms and repeats. For a prepared compiler study, add `--prepared-inputs PREP/prep.json` to validate the captures and configuration used to produce the receipt. `merlin agent status RUN_DIR` summarizes a run; `run --resume --run-dir RUN_DIR` continues it. [Agentic-loop notebook](../../../examples/tutorials/03-agentic-loop-experiment.ipynb) · [Gemmini study](../../../examples/designs/gemmini/experiments/)
+Use `merlin agent study STUDY --plan` to inspect arms and repeats. For a prepared compiler study, add `--prepared-inputs PREP/prep.json` to validate the captures and configuration used to produce the receipt. `merlin agent grade CONFIG COMPILER --out DIR` grades a finished compiler with every tier of a run configuration, without an agent. `merlin agent status RUN_DIR` summarizes a run; `run --resume --run-dir RUN_DIR` continues it. [Agentic-loop notebook](../../../examples/tutorials/03-agentic-loop-experiment.ipynb) · [Gemmini study](../../../examples/designs/gemmini/experiments/)
 
 ## Configure the task and grading
 

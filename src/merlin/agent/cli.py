@@ -1,4 +1,4 @@
-"""Commands: ``run``, ``study``, ``status``, ``tools``, ``levels``, ``loops``, ``doctor`` and ``final``.
+"""Commands: ``run``, ``study``, ``status``, ``tools``, ``levels``, ``loops``, ``doctor``, ``grade`` and ``final``.
 
 ``register(commands)`` follows the ``merlin`` command's group convention (see
 ``merlin/cli.py``); ``python -m merlin.agent`` runs the same commands on their own.
@@ -28,7 +28,10 @@ import functools
 import json
 import logging
 import os
+import secrets
+import shutil
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -365,6 +368,36 @@ def _final(args: argparse.Namespace) -> int:
     return 0 if final.get("passed") else 1
 
 
+@_command
+def _grade(args: argparse.Namespace) -> int:
+    """Grade a compiler as a round of the run does, and then as its end does. MERLIN_EVAL_SEED draws the programs."""
+    from merlin.agent.nodes.steps.grade import CommandGrader
+
+    tiers = load_config(args.config).tiers
+    if unknown := set(args.tier) - {tier.name for tier in tiers}:
+        raise ConfigError(f"{args.config} has no tier {', '.join(sorted(unknown))}")
+    out = args.out.resolve()
+    if out.exists():
+        raise ConfigError(f"{out} exists: a grade needs a new directory")
+    shutil.copytree(args.compiler, out / "compiler", ignore=shutil.ignore_patterns(".git"))
+    env = {"MERLIN_BASELINE": os.environ.get("MERLIN_BASELINE") or str(out / "compiler"),
+           "MERLIN_EVAL_SEED": os.environ.get("MERLIN_EVAL_SEED") or str(secrets.randbelow(2**31))}
+    failed = 0
+    for tier in tiers:
+        if args.tier and tier.name not in args.tier:
+            continue
+        start = time.monotonic()
+        verdict = CommandGrader(tier, env=env | ({"MERLIN_FINAL": "1"} if tier.final else {})).grade(out / "compiler", 0, out)
+        (out / f"{tier.name}.json").write_text(json.dumps(verdict.to_dict(), indent=1))
+        good = verdict.passed and not verdict.error
+        failed += not good
+        print(f"  {'ok' if good else 'fail':<5} {tier.name:<28} {time.monotonic() - start:5.0f} s  {(verdict.error or verdict.summary)[:300]}", flush=True)
+        for check in verdict.failing()[:8]:
+            print(f"        {check.name}: {check.detail[:200]}", flush=True)
+    print(f"\n{failed} failing tier(s)" if failed else "\nall tiers passed")
+    return 1 if failed else 0
+
+
 def register(commands) -> None:
     run = commands.add_parser("run", help="run or resume an experiment")
     run.add_argument("config", type=Path)
@@ -428,6 +461,12 @@ def register(commands) -> None:
         "--level", type=int, action="append", default=[], help="check the tool inputs at this level (repeatable)"
     )
     doctor.set_defaults(func=_doctor)
+    grade = commands.add_parser("grade", help="grade a finished compiler with the tiers of a run config, without an agent")
+    grade.add_argument("config", type=Path)
+    grade.add_argument("compiler", type=Path)
+    grade.add_argument("--out", type=Path, required=True, help="a new directory for the verdicts and the graded programs")
+    grade.add_argument("--tier", action="append", default=[], metavar="NAME", help="only this tier (repeatable)")
+    grade.set_defaults(func=_grade)
     final = commands.add_parser("final", help="grade a stopped run's final tiers again, without agent turns")
     final.add_argument("config", type=Path)
     final.add_argument("--run-dir", type=Path, help="override the config's run directory")

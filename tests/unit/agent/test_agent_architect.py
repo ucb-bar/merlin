@@ -331,6 +331,21 @@ def test_final_tiers_grade_once_after_the_run_stops(tmp_path):
     assert result.final_passed is True
 
 
+def test_a_finished_compiler_is_graded_with_every_tier_and_no_agent(tmp_path, capsys):
+    from merlin.agent import cli
+
+    codes = {}
+    for name, code in (("right", RIGHT), ("wrong", WRONG)):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "kernel.py").write_text(code)
+        codes[name] = cli.main(["grade", str(EXAMPLE), str(folder), "--out", str(tmp_path / f"{name}-out")])
+    assert codes == {"right": 0, "wrong": 1}
+    names = [tier.name for tier in load_config(EXAMPLE).tiers]
+    assert all((tmp_path / "wrong-out" / f"{name}.json").is_file() for name in names)
+    assert cli.main(["grade", str(EXAMPLE), str(folder), "--out", str(tmp_path / "wrong-out")]) == 2
+
+
 def test_solved_means_the_non_final_tiers_pass_whatever_the_final_grade(tmp_path):
     result = make(tmp_path, [(TRUNCATES, TurnStatus.COMPLETED, report())])[0].run()
     assert result.reason is StopReason.SOLVED and result.converged and result.exit_code == 0
