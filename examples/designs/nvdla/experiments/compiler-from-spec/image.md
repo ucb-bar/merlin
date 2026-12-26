@@ -23,10 +23,11 @@ This is the whole file for a convolution with a bias: an image of 16 lines, 64 c
      "terms": [{"axis": 1, "stride": 512}, {"axis": 2, "stride": 8},
                {"axis": 3, "divide": 8, "stride": 8192}, {"axis": 3, "modulo": 8, "stride": 1}]},
     {"index": 1, "layout": "kernels", "address": 2147508224, "bytes": 4320, "axes": [0, 1, 2, 3]},
-    {"index": 2, "layout": "strided", "address": 2147512544, "bytes": 48, "terms": [{"axis": 0, "stride": 2}]}
+    {"index": 2, "layout": "strided", "address": 2147512544, "bytes": 48, "half": "low", "terms": [{"axis": 0, "stride": 2}]},
+    {"index": 2, "layout": "strided", "address": 2147512592, "bytes": 48, "half": "high", "terms": [{"axis": 0, "stride": 2}]}
   ],
   "outputs": [
-    {"index": 0, "layout": "strided", "address": 2147512592, "bytes": 20832,
+    {"index": 0, "layout": "strided", "address": 2147512640, "bytes": 20832,
      "terms": [{"axis": 1, "stride": 496}, {"axis": 2, "stride": 8},
                {"axis": 3, "divide": 8, "stride": 6944}, {"axis": 3, "modulo": 8, "stride": 1}]}
   ]
@@ -48,6 +49,7 @@ address + sum over the terms of (i[axis] // divide) % modulo * stride
 - `stride` counts bytes. `divide` is 1 if it is absent, and without `modulo` there is no remainder.
 - Two elements of a tensor cannot share a byte, so every axis with more than one index needs its terms.
 - `bits` is the size of an element in memory: 8 for INT8 and 16 for INT16 if it is absent. An INT8 input can have `"bits": 16`. The host then stores it as INT16 with the same values. INT16 is little-endian.
+- `half` is for the bias, the only INT32 input. NVDLA reads it as two arrays of INT16, so it needs two entries. The one with `"half": "low"` stores `low = (bias + 32768) % 65536 - 32768` of every element, and the one with `"half": "high"` stores `high = (bias + 32768) // 65536`. Then `bias = low + 65536 * high`. Both have 16 bits, also if `bits` is absent. No bias of a program is above 2147450879, which is the largest one with such halves.
 - The first input of the example is a cube with packed lines. A line has 64 atoms of 8 bytes, so the line stride is 512, and a surface has 16 lines. The axis 0 counts images and has a single index here. With several images it needs a term as well, such as `{"axis": 0, "stride": 24576}`.
 
 **`repeat`** is for an input whose numbers a layer reads more than once. The host writes every element again at each of the offsets `0, stride, ..., (count - 1) * stride`. With several entries it does so for every sum of their offsets. These are 22 numbers, one for each channel, in a cube with one line of 20 columns. Every pixel has the same numbers:
@@ -112,11 +114,11 @@ The programs are files in the generic form of MLIR, and the functions below are 
 - `ties = "away"` says that a scaled result is rounded with halves away from zero.
 - `program` is there if the operation comes from a PyTorch program that scales or rounds a little differently. Ignore it: the body and the other attributes say what to compute.
 
-The body of the function says the same in linalg. The tensors are INT8, except for the bias, which is INT16. They can be far larger than one layer allows. The operations `add_per_channel` and `multiply_per_channel` never come by themselves, but a compiler may use them, like every other row.
+The body of the function says the same in linalg. The tensors are INT8, except for the bias, which is INT32. They can be far larger than one layer allows. The operations `add_per_channel` and `multiply_per_channel` never come by themselves, but a compiler may use them, like every other row.
 
 A result can go to any later calls and can be an output as well. A later call reads it as its first operand, or in an elementwise operation as either operand of the form `whole`. Kernels, the second factor of a product and biases are always arguments of `forward`. Several calls can read the same argument, and several calls can have the same function.
 
-**Arithmetic.** Sums and products are exact integers. A scaled result is `clamp(round(x * scale), -128, 127)`, computed exactly, with halves rounded away from zero. A scale is always a number that the format `scale` of `$DESIGN/nums.py` holds, and any of its numbers can come. Every result has to be equal to the expected one, except for averages.
+**Arithmetic.** Sums and products are exact integers, and a sum with its bias fits into INT32. A scaled result is `clamp(round(x * scale), -128, 127)`, computed exactly, with halves rounded away from zero. A scale is always a number that the format `scale` of `$DESIGN/nums.py` holds, and any of its numbers can come. Every result has to be equal to the expected one, except for averages.
 
 **Elementwise operations** (`scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `maximum`, `minimum`, `multiply`). The result has `group` rows of `element` numbers, both of any size. The numbers of a row are the channels, and each row is one pixel.
 
@@ -144,7 +146,7 @@ func.func private @__merlin_dispatch_2(%x: tensor<2x14x11x22xi8>) -> tensor<2x5x
 **Matrix products** (`matmul`, `matmul_relu`, `matmul_bias`, `matmul_bias_relu`). The factors are `[m, k]` and `[k, n]`, the bias has n numbers, and the result is `[m, n]`.
 
 ```mlir
-func.func private @__merlin_dispatch_3(%a: tensor<20x22xi8>, %b: tensor<22x17xi8>, %bias: tensor<17xi16>) -> tensor<20x17xi8>
+func.func private @__merlin_dispatch_3(%a: tensor<20x22xi8>, %b: tensor<22x17xi8>, %bias: tensor<17xi32>) -> tensor<20x17xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "matmul_bias_relu", ties = "away",
                                     computation = ["matmul", "add", "max", "mul", "quantize"],
                                     operands = ["whole", "whole", "element", 0.0 : f32, 0.00184696913 : f32], ...}}
@@ -153,7 +155,7 @@ func.func private @__merlin_dispatch_3(%a: tensor<20x22xi8>, %b: tensor<22x17xi8
 **Convolutions** (`convolution`, `convolution_relu`, `convolution_bias`, `convolution_bias_relu`). The image is `[image, line, column, channel]`, the kernels are `[kernel line, kernel column, channel, kernel]`, the bias has one number for each kernel, and the result is `[image, line, column, kernel]`.
 
 ```mlir
-func.func private @__merlin_dispatch_4(%x: tensor<2x14x11x22xi8>, %w: tensor<3x3x22x17xi8>, %bias: tensor<17xi16>) -> tensor<2x13x2x17xi8>
+func.func private @__merlin_dispatch_4(%x: tensor<2x14x11x22xi8>, %w: tensor<3x3x22x17xi8>, %bias: tensor<17xi32>) -> tensor<2x13x2x17xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "convolution_bias", ties = "away",
                                     computation = ["conv_2d_nhwc_hwcf", "add", "mul", "quantize"],
                                     operands = ["whole", "whole", "element", 0.000573992729 : f32],
@@ -176,7 +178,7 @@ The accesses of an image are also compared with the rules for waits. What breaks
 The tool `oot_images` compiles programs with the compiler in the workspace, runs their images and compares the outputs. It stops a program after 120 seconds, or after 900 seconds with `max_dim` or `program`. An image that waits for a bit that never comes is found at once.
 
 - `operations=40, seed=3` draws programs of the operations in the manifest: each one alone, then other forms, several in one program, and calls that use each other's results. `only="matmul,add"` draws from these operations. With `max_dim=1024` the products and convolutions get large in one direction or in several. Above 1024 a few convolutions cannot be computed, because one group of eight kernels fills the CBUF.
-- `program="my.mlir", seed=3` runs a placed program that you wrote or changed. Its inputs are random numbers of the whole range, and the expected outputs come from the arithmetic in the placed functions.
+- `program="my.mlir", seed=3` runs a placed program that you wrote or changed. Its inputs are random numbers of the whole range, only a bias stays below 2^24, and the expected outputs come from the arithmetic in the placed functions.
 - `out=".tmp/first"` keeps the files. For each program there are the input (`input.mlir`), the compiler's output (`compiled/`) and the files of the run in `execution/`.
 - `interlocked` changes nothing, since the C model has no interlocks to add.
 
