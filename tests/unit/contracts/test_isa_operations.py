@@ -150,7 +150,7 @@ def test_a_smaller_memory_in_config_py_gives_smaller_loops():
     ("gemmini", Use("loop_residual_add", {"a": "int8", "b": "int8", "scale": "fp32", "y": "int8"}, {"row": 528, "column": 16}),
      "LOOP_ACCUMULATOR_ROWS"),
     ("atlas", Use("transfer_in", {"x": "bytes", "y": "bytes"}, {"byte": 4128}), "DMA_MAX_BYTES"),
-    ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 65288}), "VMEM_LINES_PER_BANK"),
+    ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 393216}), "VMEM_LINES"),
 ))
 def test_every_target_states_its_limits(name, use, message):
     reason = refusal(load_design(DESIGNS / name / "spec"), use)

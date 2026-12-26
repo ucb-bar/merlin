@@ -125,7 +125,7 @@ def vector_operations(named):
 
 def moves(bank_lines):
     """Transfers. The addresses and the byte count are in scalar registers. An address in VMEM counts words of four
-    bytes."""
+    bytes, but SELD takes it in bytes."""
     def copy(unit, mnemonic, source, target, named, **more):
         return operation(unit, [mnemonic], {"x": ["byte"], "y": ["byte"]}, ["y"], [{"x": "bytes", "y": "bytes"}],
                          named, kind="copy", storage={"x": [source], "y": [target]}, **more)
@@ -133,10 +133,10 @@ def moves(bank_lines):
     scalar = {"operands": {"x": [], "y": []}, "results": ["y"], "formats": [{"x": "e8m0", "y": "e8m0"}]}
 
     def lines(mnemonic, address):
-        """A vector move takes the lines of one register, all in one bank. Its immediate counts registers."""
+        """A vector move takes the lines of one register, from a multiple of its size on. Its immediate counts 32 words."""
         words = f"({address} + {SIZE} * sext({mnemonic}.immediate, 12))"
         return {"sizes": {"byte": SIZE * SIZE}, "registers": {f"{address}_register": address}, "limits": {
-            "VMEM_LINES": [f"{words} / {SIZE // 4} + {SIZE}"],
+            "VMEM_LINES": [f"{SIZE} * ({words} / {SIZE * SIZE // 4}) + {SIZE}"],
             "VMEM_LINES_PER_BANK": [f"{words} // {SIZE // 4} % {bank_lines} + {SIZE}"]}}
 
     def transfer(host, local):
@@ -157,7 +157,7 @@ def moves(bank_lines):
             "size_register": "size_register", "local_address_register": "x_register",
             "host_address_register": "y_register"}, **transfer("y", "x")),
         "load_scale": operation("scalar", ["SELD"], **scalar, named={"rs1": "x_register", "scale_register": "y"},
-                                kind="copy", registers={"x_register": "x"},
+                                kind="copy", registers={"x_register": "4 * x"},
                                 storage={"x": ["vmem"], "y": ["e8m0_scale_register"]}),
         "set_scale": operation("scalar", ["SELI"], **scalar, named={"scale_bits": "x", "scale_register": "y"},
                                kind="fill", storage={"y": ["e8m0_scale_register"]}),

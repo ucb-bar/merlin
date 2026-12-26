@@ -3,7 +3,8 @@
     shape         each index at its smallest size and around one tile, the others at one tile
     limit         an index at its largest size, if that is more than a few tiles: only turned into commands
     values        the value profiles that the formats of a row call for
-    option        each instruction field that a use may set, set to 1: only turned into commands
+    option        each instruction field that a use may set, set to 1 or the next power of two that it can have: only turned into
+                  commands
     switch        two uses that need different values in the same CSR. A small set covers every change of a register that a
                   use can meet
     no such row   operand formats that the hardware does not have: asking for them has to be refused
@@ -82,7 +83,9 @@ def generate(target, only=None):
                     yield Case("values", operation, row, profile, wide if profile == "every code" else tile.sizes, turns)
             for option, record in options(target.isa, operation, row).items():
                 if record.get("maximum", 1):       # a reserved field only takes 0
-                    yield Case("option", operation, row, option, tile.sizes, options={option: 1})
+                    value = next((value for value in (1, 2, 4, 8, 16) if lowers(
+                        target, operation, row, tile.sizes, {option: value})), 1)
+                    yield Case("option", operation, row, option, tile.sizes, options={option: value})
         yield from _missing_rows(target, operation, [formats for formats, _ in rows])
     yield from _switches(target, tiles)
 
