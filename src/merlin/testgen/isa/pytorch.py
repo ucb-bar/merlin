@@ -216,7 +216,7 @@ class _Builder:
         types = [self.type_of[name] for name in operands if self.number(name) is None and self.type_of[name] != "bool"]
         whole = all(dtype in RANGE for dtype in types)
         entry = self.pick(self.fitting(kind, operands, attributes, integers=whole), choice, kind)
-        small = kind in ("add", "sub", "mul") and all(dtype in NARROW for dtype in types)       # these wrap
+        small = kind in ("add", "sub", "mul") and all(dtype in NARROW for dtype in types)
         operands = [name if self.number(name) is not None else self.aligned(self.convert(
             name, "int32") if small else self.computable(name), target) for name in operands]
         types = [self.type_of[name] for name in operands if self.number(name) is None and self.type_of[name] != "bool"]
@@ -243,7 +243,7 @@ class _Builder:
         have = self.maps[name]
         if kind in PADDED or kind in ("tril", "triu"):
             ends = list(step.changed) or list(step.axes)[-2:]
-            for index in ends if kind in PADDED else [ends]:         # PyTorch pads the last axis first
+            for index in ends if kind in PADDED else [ends]:
                 last = [index] if kind in PADDED else index
                 name = self.ordered(name, [*(other for other in self.maps[name] if other not in last), *last])
                 given = {**attributes, **({"amounts": attributes["amounts"][index]} if kind in PADDED else {})}
@@ -408,7 +408,6 @@ class _Builder:
             kind, operands = step.kind, [names.get(name, name) for name in step.inputs]
             choice, group, last = choices[number], COMPUTATIONS[kind].group, step.result if step.result in results else results[-1]
             attributes, target = self.attributes(step), last if step.result == last else None
-            # In the middle of several steps a value has the order of its largest operand.
             order = self.maps[target] if target else max((self.maps[name] for name in operands if name in self.maps), key=len)
             shape = order if step.axes is None else [index for index in dict.fromkeys([*order, *step.axes]) if index in step.axes]
             if group == CONVERSION:

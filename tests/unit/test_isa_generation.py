@@ -16,6 +16,7 @@ import pytest
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import integer_tile_product, tile_product
 from merlin.contracts.isa.operations import format_rows
+from merlin.contracts.isa.steps import with_tied
 from merlin.contracts.numerics import anchored, mx_block
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E2M1, E3M2, E4M3, F16, F32, INT8, INT32
@@ -250,7 +251,32 @@ def test_an_image_carries_operands_over_every_memory_and_knows_no_names():
         assert [list(fields.values()) for _, fields in other] == [list(fields.values()) for _, fields in program]
 
 
-@pytest.mark.parametrize("kind", ["bitcast", "ctlz", "bitwise_not", "reshape", "masked_select"])
+X, MASK, OLD = np.array([[1.0, 5, -2], [4, 0, 3]]), np.array([[1.0, 0, 1], [0, 0, 1]]), np.full((2, 3), 9.0)
+TILE = ["i", "j"]
+
+
+@pytest.mark.parametrize("steps, operands, values, expected", [
+    ([{"kind": "add", "inputs": ["x", "x"], "result": "sum"}, {"kind": "select", "inputs": ["mask", "sum", "old"]}],
+     {"mask": TILE, "x": TILE, "old": TILE, "y": TILE}, {"mask": MASK, "old": OLD}, {"y": np.where(MASK, 2 * X, OLD)}),
+    ([{"kind": "mul", "inputs": ["x", "old"], "result": "y"}, {"kind": "add", "inputs": ["x", "old"], "result": "z"}],
+     {"x": TILE, "old": TILE, "y": TILE, "z": TILE}, {"old": OLD}, {"y": X * OLD, "z": X + OLD}),
+    ([{"kind": "leaky_relu", "attributes": {"slope": "s"}}, {"kind": "reduce_max", "attributes": {"axes": ["i"]}}],
+     {"x": TILE, "s": [], "y": ["j"]}, {"s": 0.5}, {"y": np.array([4.0, 5, 3])}),
+    ([{"kind": "take", "attributes": {"axis": "j"}}], {"x": TILE, "at": ["n"], "y": ["i", "n"]}, {"at": np.array([2.0, 0])},
+     {"y": X[:, [2, 0]]}),
+    ([{"kind": "pad", "attributes": {"amounts": {"j": ["low", 1]}, "value": 7}}], {"x": TILE, "y": ["i", "n"]}, {},
+     {"y": np.pad(X, [(0, 0), (2, 1)], constant_values=7)}),
+    ([{"kind": "slice", "attributes": {"axis": "j", "start": 1}}], {"x": TILE, "y": ["n", "i"]}, {}, {"y": X[:, 1:].T}),
+    ([{"kind": "reverse", "attributes": {"axis": ["i"]}}], {"x": TILE, "y": TILE}, {}, {"y": X[::-1]}),
+], ids=["mask", "two results", "operand as slope", "lookup", "pad", "slice", "reverse"])
+def test_a_step_names_its_inputs_attributes_and_result(steps, operands, values, expected):
+    record = {"steps": steps, "operands": operands, "results": [name for name in ("y", "z") if name in operands]}
+    sizes = with_tied(record, {"i": 2, "j": 3, "low": 2, **({"n": 2} if "at" in operands else {})})
+    found = meaning(record, {"x": X, **values}, sizes)
+    assert {name: result.tolist() for name, result in found.items()} == {name: result.tolist() for name, result in expected.items()}
+
+
+@pytest.mark.parametrize("kind", ["bitcast", "ctlz", "bitwise_not", "reshape"])
 def test_a_kind_without_a_computed_result_is_refused(kind):
     target = design("atlas")
     isa = deepcopy(target.isa)

@@ -39,7 +39,7 @@ def test_the_simulator_computes_what_the_description_says(name, only, tmp_path):
 
 # The PyTorch operators that the bundled designs need, and a few more forms of some of them.
 OPERATORS = """_to_copy.default abs.default add.Tensor addmm.default amax.default amin.default clamp.default clone.default
-    conv2d.default cos.default div.Tensor exp.default expand.default full.default log2.default max_pool2d.default
+    constant_pad_nd.default conv2d.default cos.default div.Tensor exp.default expand.default full.default log2.default max_pool2d.default
     maximum.default minimum.default mm.default mul.Tensor permute.default pow.Scalar pow.Tensor_Scalar reciprocal.default
     relu.default round.default rsqrt.default select.int sin.default sqrt.default sub.Tensor sum.dim_IntList tanh.default unsqueeze.default
     convolution.default matmul.default linear.default square.default""".split()

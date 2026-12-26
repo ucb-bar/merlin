@@ -32,9 +32,10 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMENTWISE, MOVEMENT
-from merlin.contracts.isa.operations import format_rows, steps as steps_of
+from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMENTWISE, MOVEMENT, POOLING
+from merlin.contracts.isa.operations import format_rows
 from merlin.contracts.isa.realize import Device
+from merlin.contracts.isa.steps import plain as follows, steady
 from merlin.contracts.numerics.data_format import DataFormat
 
 from .formats import formats_of
@@ -170,7 +171,9 @@ def scope(design, table):
     computations, alone, whole = {}, set(), set()
     scaled = {name for name, row in design.numerics["formats"].items() if DataFormat.from_record(name, row).scales}
     for record in design.isa.get("operations", {}).values():
-        kinds = tuple(steps_of(record))
+        kinds = tuple(step.kind for step in steady(record))
+        if not follows(record) and {COMPUTATIONS[kind].group for kind in kinds} != {POOLING}:
+            continue
         for row, _ in format_rows(record):
             results = {row[name] for name in record["results"]}
             if results & scaled:        # the device would compute block scales

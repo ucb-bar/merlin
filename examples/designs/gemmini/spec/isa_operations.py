@@ -182,7 +182,6 @@ def stores(dim):
     pooling = {"pool_stride": "stride", "pool_size": "window", "pool_out_rows": "row", "pool_out_columns": "column",
                "pool_out_dim": "y.pitch / pixel_bytes", "out_rows": "x_row", "out_columns": "x_column",
                "upper_padding": "upper_padding", "left_padding": "left_padding", "host_stride_bytes": "pixel_bytes"}
-    # The image goes on with zeros as far as the last window reaches.
     amounts = {f"x_{index}": [padding, f"({index} - 1) * stride + window - {padding} - x_{index}"]
                for index, padding in (("row", "upper_padding"), ("column", "left_padding"))}
     return {

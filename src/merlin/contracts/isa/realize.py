@@ -44,7 +44,7 @@ from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, POOLING, REDUCT
 from .effect_expression import Expr
 from .operations import argument_names, arguments as uses, format_rows, operations, steps
 from .policy import forbidden
-from .steps import steady
+from .steps import plain, steady
 
 RULES = {
     "negf(x)": "mul(x, -1)",
@@ -174,6 +174,8 @@ def _offers(design):
         groups = {COMPUTATIONS[kind].group for kind in steps(record)}
         if not groups <= {ELEMENTWISE, REDUCTION, CONVERSION} or "init" in record or banned.keys() & {*record["instructions"]}:
             continue
+        if not plain(record):
+            continue
         for used, _ in format_rows(record):
             kinds = [formats.get(used[key]) for key in used if record["operands"][key]]
             if any(kind is None or kind.scales or kind.codebook for kind in kinds):
@@ -206,7 +208,7 @@ def _loaded(design, formats, name, used):
         rows = [row for row, _ in format_rows(record)]
         if record["storage"][key] != ["host"]:
             rows = [{key: row[x], **{other: used[other] for other in used if other != key}}
-                    for copy in operations(design.isa).values() if copy.get("kind") == "copy"
+                    for copy in operations(design.isa).values() if steps(copy) == ["copy"]
                     for x, y in [(next(iter(copy["operands"])), copy["results"][0])]
                     if copy["storage"][x] == ["host"] and copy["storage"][y] == record["storage"][key]
                     for row, _ in format_rows(copy) if row[y] == used[key]]
