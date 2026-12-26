@@ -12,8 +12,8 @@ A mix is written as a recipe. Each line is one value: an input, or an operator a
 The operators and their names are in :mod:`.pool`. A value that no line reads is a result. The weights and inputs follow from
 the recipe, so a line can be removed or changed to find an error. ``deal`` makes the recipes. It shuffles the operators and
 uses each one once, so the mixes repeat little. It runs every line, and only puts an operator where its result is finite, not
-too large, in the format that the design computes in, different from its operands and not at the mercy of rounding, and where
-the call has no known bug (:mod:`.known`).
+too large, in the format that the design computes in, different from its operands and not at the mercy of rounding, where
+the call has no known bug (:mod:`.known`), and where a result of the mix still shows if any operator returns zeros instead.
 """
 
 from __future__ import annotations
@@ -102,6 +102,12 @@ def _useful(result, operands, formats):
             and not any(torch.equal(result, value) for value in operands))
 
 
+def _close(found, result, formats):
+    """Would a grader take this for the result?"""
+    allowed = 0 if formats.integer else TOLERANCE
+    return float((found.double() - result.double()).norm()) <= allowed * float(result.double().norm())
+
+
 def _steady(name, operands, result, width, formats, computed=()):
     """Does the result hardly change if the operands are off by one step? The sine of a large BF16 number is nearly arbitrary,
     and so is a sum of many that cancel out. Such a result says nothing about a compiler. The operands at the places ``computed``
@@ -112,7 +118,7 @@ def _steady(name, operands, result, width, formats, computed=()):
     moved = tuple(value + (value.abs() + size) * (-1) ** place * 2.0**-7
                   for place, (value, size) in enumerate(zip(operands, typical, strict=True)))
     other = _call(name, moved, width, formats)[0]
-    return other is not None and float((other.double() - result.double()).norm()) <= TOLERANCE * float(result.double().norm())
+    return other is not None and _close(other, result, formats)
 
 
 class _Draft:
@@ -120,7 +126,7 @@ class _Draft:
 
     def __init__(self, sizes, formats, rng, separate=()):
         self.sizes, self.formats, self.rng, self.separate = sizes, formats, rng, separate
-        self.recipe, self.values, self.unread, self.taken = [], [], set(), set()
+        self.recipe, self.values, self.unread, self.taken, self.zeroed = [], [], set(), set(), {}
 
     def _line(self, line, value, reads=()):
         self.recipe.append(line)
@@ -138,6 +144,20 @@ class _Draft:
 
     def _computed(self, chosen):
         return isinstance(chosen, int) and self.recipe[chosen] not in INPUTS
+
+    def _zeroed(self, name, places, values, result):
+        """{operator: all values if it returned zeros}, with a new operator that reads ``places``. None if the graders would not
+        notice that for one of them, as a maximum can hide a small operand."""
+        now, last = [*values, result], self.unread - set(places) | {len(values)}
+        found = {len(values): [*values, torch.zeros_like(result)]}
+        for wrong, others in self.zeroed.items():
+            others = [*others, *values[len(others):]]
+            same = all(others[place] is values[place] for place in places)
+            other = result if same else _call(name, tuple(others[place] for place in places), self.sizes["width"], self.formats)[0]
+            found[wrong] = [*others, other]
+        shown = all(others[-1] is not None and any(not _close(others[place], now[place], self.formats) for place in last)
+                    for others in found.values())
+        return found if shown else None
 
     def add(self, name):
         """Put an operator at the first place where it is useful and no known bug is in the way."""
@@ -158,7 +178,9 @@ class _Draft:
             result, why = _call(name, tuple(operands), whole[1], self.formats)
             bug = bug or why
             if result is not None and not why and _useful(result, operands, self.formats) and _steady(
-                    name, operands, result, whole[1], self.formats, {i for i, one in enumerate(chosen) if self._computed(one)}):
+                    name, operands, result, whole[1], self.formats, {i for i, one in enumerate(chosen) if self._computed(one)}) and (
+                    zeroed := self._zeroed(name, places, values, result)):
+                self.zeroed = zeroed
                 for kind, value in fresh:
                     self._line(kind, value)
                 self.taken |= set(places) if name in self.separate else set()

@@ -9,6 +9,7 @@ pytest.importorskip("m2m")
 
 from merlin.contracts import load_design  # noqa: E402
 from merlin.contracts.isa.computations import COMPUTATIONS  # noqa: E402
+from merlin.contracts.isa.realize import TOLERANCE  # noqa: E402
 from merlin.testgen.modules import run_modules  # noqa: E402
 from merlin.testgen.modules import known  # noqa: E402
 from merlin.testgen.modules.dependencies import DEPENDENCIES  # noqa: E402
@@ -69,8 +70,9 @@ def test_what_is_only_multiplied_is_stored_in_the_format_that_the_array_multipli
     assert {value.dtype for value in module(x, other)} == {vector}
 
 
-@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("seed", range(4))
 def test_a_batch_uses_every_operator_once_and_follows_from_its_seed(seed):
+    """And if an operator gives zeros, some result of its mix is further off than the graders allow."""
     operators = {"linear", "relu", "add.Tensor", "exp", "sum.dim_IntList:rows", "cat", "rsqrt", "matmul"}
     recipes = deal(operators, usual(16), FLOATS, seed)
     used = [line.split()[0] for recipe in recipes.values() for line in recipe if line not in INPUTS]
@@ -78,7 +80,13 @@ def test_a_batch_uses_every_operator_once_and_follows_from_its_seed(seed):
     assert recipes == deal(operators, usual(16), FLOATS, seed) != deal(operators, usual(16), FLOATS, seed + 1)
     for recipe in recipes.values():
         module, inputs = program(recipe, usual(16), FLOATS)
-        assert all(value.isfinite().all() for value in module(*inputs))
+        results, run = module(*inputs), module.module.run
+        assert all(value.isfinite().all() for value in results)
+        for place, right in run.items():
+            run[place] = lambda *operands, right=right: torch.zeros_like(right(*operands))
+            assert any((wrong.float() - result.float()).norm() > TOLERANCE * result.float().norm()
+                       for wrong, result in zip(module(*inputs), results, strict=True)), recipe[place]
+            run[place] = right
 
 
 def test_no_mix_has_a_result_that_rounding_decides():
