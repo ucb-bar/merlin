@@ -46,6 +46,7 @@ from typing import Any
 
 from merlin.agent.nodes import cpu
 from merlin.common import cache, cpu_pool
+from merlin.infra.processes import stop_tree
 
 SCRATCH_ENV = "MERLIN_AGENT_SCRATCH"
 DEFAULT_LIMIT = 2
@@ -85,7 +86,8 @@ def forget_group(scratch: Path, pgid: int) -> None:
 
 
 def kill_groups(scratch: Path) -> list[int]:
-    """Kill the recorded process groups of ``scratch`` that still have a process whose environment names it."""
+    """Kill the recorded process groups of ``scratch`` that still have a process whose environment names it, with
+    everything they started."""
     groups = scratch / "groups"
     recorded = {int(p.name) for p in groups.glob("*") if p.name.isdigit()} if groups.is_dir() else set()
     if not recorded:
@@ -99,9 +101,8 @@ def kill_groups(scratch: Path) -> list[int]:
                 continue
         except (OSError, ValueError, IndexError):  # gone meanwhile, or not ours to read
             continue
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgrp, signal.SIGKILL)
-            killed.append(pgrp)
+        stop_tree(pgrp)
+        killed.append(pgrp)
     return killed
 
 

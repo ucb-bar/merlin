@@ -6,7 +6,6 @@ import contextlib
 import hashlib
 import json
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,7 @@ from xdsl.utils.exceptions import ParseError, VerifyException
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
+from merlin.infra.processes import stop_tree
 from merlin.infra.toolchains import ToolNotFound
 from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED_INPUTS, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
@@ -26,6 +26,7 @@ from merlin.runtime.artifact import check_artifact
 COMPILE_SCHEMA = "merlin.oot.compile"
 NOT_STARTED = "bwrap: execvp codex-linux-sandbox"
 RESTARTS_S = (0.5, 2, 5)
+TIMEOUTS = "MERLIN_LOOP_TIMEOUTS"
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ def _compile_env(repo, values, env, *, temporary_parent=None):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
     environment.pop("MERLIN_EVAL_SEED", None)       # it tells which programs come
+    environment.pop(TIMEOUTS, None)
     if environment.get("MERLIN_COMPILER_PROFILE") == "native":
         environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
         environment.pop("PYTHONPATH", None)
@@ -150,6 +152,7 @@ def run_command(
                 _record_restart(environment, values.get("out", str(repo)))
                 time.sleep(wait)
     except subprocess.TimeoutExpired:
+        _record_timeout(repo, Path(values.get("input", "build")).stem, timeout_s)
         return f"timed out after {timeout_s:.0f}s"
     except (OSError, ValueError) as exc:
         return f"could not invoke {argv[0]}: {exc}"
@@ -175,29 +178,17 @@ def _record_restart(environment: dict, out: str) -> None:
             file.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "round": environment.get("MERLIN_LOOP_ROUND"), "out": out}) + "\n")
 
 
+def _record_timeout(repo: Path, program: str, timeout_s: float) -> None:
+    """One line in the file that a grader names in :data:`TIMEOUTS`, which it reads if this process never reports."""
+    if path := os.environ.get(TIMEOUTS):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as file:
+            file.write(json.dumps({"repository": str(repo), "program": program, "limit_s": timeout_s}) + "\n")
+
+
 def _stop_compile(proc: subprocess.Popen) -> None:
-    # Bubblewrap may put the actual compiler in another session. Capture
-    # descendants before killing the launcher and reparenting its children.
-    with contextlib.ExitStack() as handles:
-        pending = [proc.pid]
-        while pending:
-            pid = pending.pop()
-            with contextlib.suppress(OSError):
-                fd = os.pidfd_open(pid)
-                handles.callback(os.close, fd)
-                signal.pidfd_send_signal(fd, signal.SIGSTOP)
-                handles.callback(_kill_child, fd)
-                for thread in Path(f"/proc/{pid}/task").glob("*/children"):
-                    with contextlib.suppress(OSError):
-                        pending.extend(map(int, thread.read_text().split()))
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+    stop_tree(proc.pid)
     proc.wait()
-
-
-def _kill_child(fd: int) -> None:
-    with contextlib.suppress(ProcessLookupError):
-        signal.pidfd_send_signal(fd, signal.SIGKILL)
 
 
 def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False,

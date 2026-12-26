@@ -9,7 +9,8 @@ Tiers run in order, cheapest first. The ladder stops at the first failed gate
 or at the end of its named group. Peer gates in a group produce independent
 diagnostics. A tier that crashes, times out or prints no verdict is a *grader
 error*, which is reported separately from a failing grade: it says nothing about
-the agent's work.
+the agent's work. But if a compile of the graded repository reached its own limit
+before the tier timed out, the grade fails: that program could not pass anymore.
 
 The command sees these environment variables:
 
@@ -17,6 +18,7 @@ The command sees these environment variables:
 ``MERLIN_LOOP_ROUND``      round index
 ``MERLIN_LOOP_RUN_DIR``    the run directory
 ``MERLIN_LOOP_DENY``       paths the code under test must not read (for sandboxed graders)
+``MERLIN_LOOP_TIMEOUTS``   the file in which Merlin's compiler driver notes each compile that timed out
 ``MERLIN_CPU_PRIORITY``    ``GRADE``: the class of the shared CPU allowance its work takes
                            (:mod:`merlin.agent.nodes.cpu`; a tier's own ``env`` may override it)
 
@@ -51,7 +53,8 @@ architect, and Merlin's source directory is put first on ``PYTHONPATH``, so a
 grader can use Merlin (``{python} -m merlin.oot check``) from any directory.
 
 Each tier runs in its own process group, which is killed when the tier ends, times out or
-is interrupted, so nothing it started outlives it. Inside an agent run (:data:`LAUNCH`, set
+is interrupted, so nothing it started outlives it. The compiles have sessions of their own and are
+killed with a tier that times out or is interrupted. Inside an agent run (:data:`LAUNCH`, set
 by :mod:`merlin.agent.nodes.steps.background`) a tier also gets that grade's environment
 and its process group is noted in the run's scratch directory, for the next session to
 kill should the run itself be killed.
@@ -83,6 +86,7 @@ from merlin.agent.codex.transcript import clip
 from merlin.agent.config import GradeTier
 from merlin.agent.nodes import cpu
 from merlin.common import cache, cpu_pool
+from merlin.infra.processes import stop_tree
 
 if TYPE_CHECKING:
     from merlin.agent.nodes.steps.base import RoundContext
@@ -221,6 +225,8 @@ class CommandGrader:
             timeout = min(timeout, left)
         launch = LAUNCH.get() or Launch()
         extra = dict(launch.env)
+        timeouts = run_dir / "oot-run" / f"round-{round_index:03d}-{self.tier.name}-timeouts.jsonl"
+        timeouts.unlink(missing_ok=True)
         if cpu.ENV in self.env:  # a tier that chose its own class keeps it: nothing lowers it
             extra.pop(cpu_pool.PRIORITY_FILE_ENV, None)
         env = {
@@ -233,6 +239,7 @@ class CommandGrader:
             "MERLIN_LOOP_WORKSPACE": str(workspace),
             "MERLIN_LOOP_ROUND": str(round_index),
             "MERLIN_LOOP_RUN_DIR": str(run_dir),
+            "MERLIN_LOOP_TIMEOUTS": str(timeouts),
         }
         try:
             proc = subprocess.Popen(
@@ -254,7 +261,8 @@ class CommandGrader:
             _end(proc)
             if timeout < self.tier.timeout_s:
                 return self._cutoff()
-            return Verdict(False, error=f"tier {self.tier.name} timed out after {timeout:.0f}s")
+            return _hanging(workspace, timeouts) or Verdict(
+                False, error=f"tier {self.tier.name} timed out after {timeout:.0f}s")
         except BaseException:  # interrupted (Ctrl-C, or SIGTERM turned into SystemExit): take the tier down too
             _end(proc)
             raise
@@ -277,14 +285,25 @@ class CommandGrader:
         return replace(verdict, artifacts=artifacts)
 
 
+def _hanging(workspace: Path, timeouts: Path) -> Verdict | None:
+    """The failing verdict of a tier that ran out of time, if compiles of ``workspace`` had reached their own limit."""
+    rows = [json.loads(line) for line in timeouts.read_text().splitlines()] if timeouts.is_file() else []
+    late = [row for row in rows if Path(row["repository"]) == workspace.resolve()]
+    if not late:
+        return None
+    summary = f"{len(late)} compile(s) did not finish within {late[0]['limit_s']:.0f}s, and the time of the tier ran out"
+    programs = ", ".join(dict.fromkeys(row["program"] for row in late))
+    return Verdict(False, (Check("compile", False, f"{summary}: {programs}"),), 0.0, summary=summary)
+
+
 def _kill_group(pgid: int) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signal.SIGKILL)
 
 
 def _end(proc: subprocess.Popen) -> None:
-    """Kill a tier's whole process group and reap it."""
-    _kill_group(proc.pid)
+    """Kill a tier with everything it started and reap it."""
+    stop_tree(proc.pid)
     with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
         proc.communicate(timeout=5)
 

@@ -28,10 +28,8 @@ recorded groups and removes the directory.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
-import signal
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -43,6 +41,7 @@ from merlin.agent.nodes import cpu
 from merlin.agent.nodes.steps.grade import LAUNCH, Launch, Verdict
 from merlin.agent.nodes.tools import jobs
 from merlin.common import cpu_pool
+from merlin.infra.processes import stop_tree
 
 if TYPE_CHECKING:
     from merlin.agent.state import RoundRecord, RunState
@@ -162,15 +161,14 @@ class Grades:
             return cpu.name(grade.level) if grade is not None and grade.result is None else None
 
     def close(self) -> None:
-        """Kill every running tier with its process group, wait for the lanes, remove the scratch directory."""
+        """Kill every running tier with everything it started, wait for the lanes, remove the scratch directory."""
         with self._cond:
             self._closed = True
             groups = [pgid for g in self._grades.values() for pgid in g.groups]
             threads = list(self._threads)
             self._cond.notify_all()
         for pgid in groups:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pgid, signal.SIGKILL)
+            stop_tree(pgid)
         for thread in threads:
             thread.join(timeout=10)
         jobs.kill_groups(self.scratch)  # anything a tier group left behind that still names this session

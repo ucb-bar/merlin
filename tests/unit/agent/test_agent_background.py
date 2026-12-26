@@ -493,9 +493,9 @@ PARENT = textwrap.dedent(
             return super().run_turn(request)
 
     config = load_config(EXAMPLE, run_dir=Path({run!r}))
-    # A tier that starts a grandchild and sleeps: both must die with the run.
-    tier = GradeTier("slow", ("{{python}}", "-c", "import subprocess, time; subprocess.Popen(['sleep', '300']); "
-                     "time.sleep(300)"), EXAMPLE.parent / "grader", timeout_s=600)
+    # A tier that starts a grandchild in its own session, like a compile, and sleeps: both must die with the run.
+    tier = GradeTier("slow", ("{{python}}", "-c", "import subprocess, time; "
+                     "subprocess.Popen(['sleep', '300'], start_new_session=True); time.sleep(300)"), EXAMPLE.parent / "grader", timeout_s=600)
     config = dataclasses.replace(config, tiers=(tier,), grading=GradeSchedule(True))
     steps = [(WRONG, TurnStatus.COMPLETED, report())] * 3
     Architect(config, runners={{"author": Waits(config.workspace, steps)}}, sleep=lambda s: None).run()

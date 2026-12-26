@@ -1,5 +1,7 @@
 import sys
+import time
 from dataclasses import replace
+from pathlib import Path
 
 from merlin.agent.config import GradeTier
 from merlin.agent.nodes.steps.grade import CommandGrader, Ladder, parse_verdict
@@ -101,6 +103,26 @@ def test_a_complete_ladder_runs_every_tier_and_keeps_metrics_and_artifacts(tmp_p
 def test_grader_crash_is_an_error_not_a_fail(tmp_path):
     v = Ladder([_tier(tmp_path, "broken", "raise RuntimeError('oops')")]).grade(tmp_path, 0, tmp_path)
     assert not v.passed and "oops" in v.error
+
+
+def test_a_hanging_compiler_fails_the_tier_and_does_not_outlive_it(tmp_path):
+    body = """
+import os
+from pathlib import Path
+from merlin.oot.repository.driver import run_command
+
+compiler = "import os, pathlib, time; pathlib.Path('pid').write_text(str(os.getpid())); time.sleep(60)"
+for program, limit in (("matmul_0", 1), ("matmul_1", 60)):
+    run_command(("{python}", "-c", compiler), Path(os.environ["MERLIN_LOOP_WORKSPACE"]), {"input": program + ".mlir"}, limit)
+"""
+    verdict = Ladder([_tier(tmp_path, "products", body)]).grade(tmp_path, 0, tmp_path)
+    assert verdict.error is None and not verdict.passed
+    check, = verdict.failing()
+    assert check.name == "products/compile" and "matmul_0" in check.detail
+    compiler, deadline = Path("/proc") / (tmp_path / "pid").read_text(), time.monotonic() + 5
+    while compiler.exists():
+        assert time.monotonic() < deadline, "the compiler is still running"
+        time.sleep(0.05)
 
 
 def test_grader_sees_workspace_env(tmp_path):
