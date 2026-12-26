@@ -3,10 +3,9 @@
 import math
 
 import torch
-from m2m.contract_tile import tile
 from torch.nn.functional import pad
 
-from .scaled import _bound, _pack, tree_softmax
+from .scaled import _bound, _column, _pack, _reduce, tree_softmax
 
 
 def _panels(x, *, repeat=False):
@@ -18,11 +17,12 @@ def _panels(x, *, repeat=False):
 
 
 class PackedHead(torch.nn.Module):
-    """A single invocation takes live panels, a mask and two BF16 scale columns."""
+    """One or more queries sharing a key, a value and a mask. Each query keeps its own scale."""
 
-    def __init__(self, product, shape, scale):
+    def __init__(self, product, shape, scale, count=1):
         super().__init__()
         self.product, self.shape, self.scale = product, shape, scale
+        self.count = count
         self.rows, self.depth, self.keys, self.channels = ((n + 31) // 32 for n in shape)
 
     def pack(self, q, kt, v, keep):
@@ -30,7 +30,8 @@ class PackedHead(torch.nn.Module):
         product = self.product
         policy = product.source
         rows, width, keys, channels = self.shape
-        if (q.shape != (rows, width) or kt.shape != (width, keys) or v.shape != (keys, channels)
+        query_shape = (rows, width) if self.count == 1 else (self.count, rows, width)
+        if (q.shape != query_shape or kt.shape != (width, keys) or v.shape != (keys, channels)
                 or keep.shape != (rows, keys) or keep.dtype != torch.bool):
             raise ValueError("expected a complete attention head with its boolean mask")
         torch._assert_async(keep.any(-1).all(), "attention requires at least one visible key per row")
@@ -38,44 +39,43 @@ class PackedHead(torch.nn.Module):
         shifts = a + b, c + policy["probability"]
         for shift in shifts:
             _bound(shift, product.scale["sum"], "paired exponent outside the numerical contract")
-        factors = torch.exp2(shifts[0]) * self.scale, torch.exp2(shifts[1])
-        # Even cancellation at the finest product step must leave a normal BF16 or zero.
-        fp8 = torch.finfo(torch.float8_e4m3fn)
-        minimum = torch.finfo(torch.bfloat16).tiny / (fp8.tiny * fp8.eps) ** 2
-        for factor in factors:
-            _bound(factor, (minimum, 1.), "expected normal, non-increasing scale factors")
+        qk = torch.exp2(shifts[0]) * self.scale
+        columns = (_column(f, product.n) for f in qk.reshape(self.count))
+        queries = _pack(q, a).reshape(self.count, rows, width)
         masks = (torch.where(panel, torch.inf, -torch.inf).bfloat16() for panel in _panels(keep, repeat=True))
-        columns = (f.bfloat16().reshape(1).expand(32).contiguous() for f in factors)
-        return (*_panels(_pack(q, a), repeat=True), *_panels(_pack(kt.T, b)), *_panels(_pack(v.T, c)),
-                *masks, *columns)
+        return (*(p for query in queries for p in _panels(query, repeat=True)),
+                *_panels(_pack(kt.T, b)), *_panels(_pack(v.T, c)), *masks,
+                *columns, _column(torch.exp2(shifts[1]), product.n))
 
     def forward(self, *args):
-        panels = iter(args[:-2])
+        split = len(args) - self.count - 1
+        panels = iter(args[:split])
 
         def grid(rows, depth):
             return [[next(panels) for _ in range(depth)] for _ in range(rows)]
 
         def dot(lhs, rhs, factor):
-            result = None
-            for x, y in zip(lhs, rhs, strict=True):
-                result = tile(x, y, *self.product.identity, result)
+            result = _reduce(self.product.identity, zip(lhs, rhs, strict=True))
             return (result.float() * factor.float()).bfloat16()
 
-        query, key = grid(self.rows, self.depth), grid(self.keys, self.depth)
+        queries = [grid(self.rows, self.depth) for _ in range(self.count)]
+        key = grid(self.keys, self.depth)
         value, masks = grid(self.channels, self.keys), grid(self.rows, self.keys)
         outputs = []
-        for row, limits in zip(query, masks, strict=True):
-            logits = [torch.minimum(dot(row, col, args[-2]), limit)
-                      for col, limit in zip(key, limits, strict=True)]
-            probabilities = tree_softmax(torch.cat(logits, 1), -1)
-            packed = _pack(probabilities, self.product.source["probability"]).split(32, 1)
-            outputs.extend(dot(packed, col, args[-1]) for col in value)
+        for query, scale in zip(queries, args[split:-1], strict=True):
+            for row, limits in zip(query, masks, strict=True):
+                logits = [torch.minimum(dot(row, col, scale), limit)
+                          for col, limit in zip(key, limits, strict=True)]
+                probabilities = tree_softmax(torch.cat(logits, 1), -1)
+                packed = _pack(probabilities, self.product.source["probability"]).split(32, 1)
+                outputs.extend(dot(packed, col, args[-1]) for col in value)
         return tuple(outputs)
 
     def unpack(self, panels):
         rows, _, _, channels = self.shape
-        grid = torch.stack(panels).reshape(self.rows, self.channels, 32, 32)
-        return grid.transpose(1, 2).reshape(self.rows * 32, -1)[:rows, :channels].contiguous()
+        grid = torch.stack(panels).reshape(self.count, self.rows, self.channels, 32, 32)
+        result = grid.transpose(2, 3).reshape(self.count, self.rows * 32, -1)[:, :rows, :channels].contiguous()
+        return result[0] if self.count == 1 else result
 
 
 class _Heads(torch.nn.Module):
@@ -85,12 +85,44 @@ class _Heads(torch.nn.Module):
 
     def forward(self, q, kt, v, keep):
         keep = keep.expand(*q.shape[:-1], kt.shape[-1])
-        heads = (x.reshape(-1, *x.shape[-2:]) for x in (q, kt, v, keep))
-        results = [self.device.unpack(self.device(*self.device.pack(*args))) for args in zip(*heads, strict=True)]
+        count = self.device.count
+        queries = q.reshape(-1, *q.shape[-2:]) if count == 1 else q.reshape(-1, count, *q.shape[-2:])
+        shared = (x.reshape(-1, *x.shape[-2:])[::count] for x in (kt, v, keep))
+        results = [self.device.unpack(self.device(*self.device.pack(*args)))
+                   for args in zip(queries, *shared, strict=True)]
         return torch.stack(results).reshape(*q.shape[:-1], v.shape[-1]).to(q.dtype)
 
 
-def _match(model, pv, product):
+def _repeated_heads(node):
+    """Prove that an expand followed by a reshape repeats each head in adjacent positions."""
+    aten = torch.ops.aten
+    rank = node.meta["val"].ndim
+    axis = rank - 3
+    while axis >= 0:
+        if sum(u.target != aten._assert_tensor_metadata.default for u in node.users) != 1:
+            return 1
+        if node.target == aten.permute.default:
+            axis = node.args[1][axis] % rank
+        elif node.target == aten.transpose.int:
+            a, b = (dim % rank for dim in node.args[1:])
+            axis = {a: b, b: a}.get(axis, axis)
+        elif node.target in (aten.reshape.default, aten.view.default):
+            source = node.args[0]
+            if source.target != aten.expand.default:
+                return 1
+            shape = source.meta["val"].shape
+            if len(shape) != rank + 1 or source.meta["val"].stride(axis + 1) != 0:
+                return 1
+            count = shape[axis + 1]
+            merged = (*shape[:axis], shape[axis] * count, *shape[axis + 2:])
+            return count if merged == node.meta["val"].shape else 1
+        elif node.target != aten.to.dtype:
+            return 1
+        node = node.args[0]
+    return 1
+
+
+def _match(model, pv, product, group):
     """Follow only private score edges. A role annotation alone cannot place an op."""
     aten = torch.ops.aten
     interior = []
@@ -101,6 +133,7 @@ def _match(model, pv, product):
         site = node.meta.get("m2m_authored_annotation", {})
         return (site.get("role") == role and site.get("status") == "replaced"
                 and site.get("quantization") == product.source
+                and (role == "softmax" or node.kwargs.get("role") == role)
                 and getattr(model.get_submodule(node.target), "operation", None) == operation)
 
     def private(node):
@@ -117,7 +150,8 @@ def _match(model, pv, product):
     if not authored(pv, "pv", product.heads):
         return None
     softmax = private(pv.args[0])
-    if not authored(softmax, "softmax", tree_softmax):
+    if (not authored(softmax, "softmax", tree_softmax)
+            or softmax.args[1] not in (-1, softmax.meta["val"].ndim - 1)):
         return None
     where = private(softmax.args[0])
     if where is None or where.target != aten.where.ScalarOther:
@@ -142,13 +176,20 @@ def _match(model, pv, product):
     v = pv.args[1]
     if any(n.meta["val"].dtype != torch.float32 for n in (q, kt, v, softmax, scores)):
         return None
-    if q.meta["val"].shape[:-2] != v.meta["val"].shape[:-2]:
+    batch = q.meta["val"].shape[:-2]
+    if batch != v.meta["val"].shape[:-2] or batch != kt.meta["val"].shape[:-2]:
         return None
     shape = (*q.meta["val"].shape[-2:], *v.meta["val"].shape[-2:])
-    return PackedHead(product, shape, scale), (q, kt, v, keep), interior
+    mask = keep.meta["val"]
+    if mask.dtype != torch.bool or softmax.meta["val"].shape != qk.meta["val"].shape:
+        return None
+    count = 1
+    if group and batch and (mask.ndim < 3 or mask.shape[-3] == 1):
+        count = math.gcd(_repeated_heads(kt), _repeated_heads(v))
+    return PackedHead(product, shape, scale, count), (q, kt, v, keep), interior
 
 
-def outline_attention(model, product):
+def outline_attention(model, product, *, group=False):
     """Keep host producers and consumers in place. Return the per-head device modules."""
     if (product.source.get("softmax") != "bf16_tree32_q12" or type(product.source["probability"]) is not int
             or (product.m, product.n, product.k) != (32, 32, 32)):
@@ -156,7 +197,7 @@ def outline_attention(model, product):
     devices = []
     graph = model.graph
     for node in list(graph.nodes):
-        match = _match(model, node, product)
+        match = _match(model, node, product, group)
         if match is None:
             continue
         device, args, interior = match

@@ -134,7 +134,8 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
              complete=False, reuse_rows=False, reuse_columns=False, stored_weights=(), scale_budget=0):
     """Bind the observed PyTorch operands once per SSA edge. Restore only after the last K panel."""
     import torch
-    from m2m.contract_tile import tile
+
+    from merlin.compiler.quantization.scaled import PackedProducts
 
     scales = scaled_recipe(design, MAPPING, recipe=recipe)
     tile_recipe = reference_recipe(design, MAPPING)
@@ -221,19 +222,9 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
             resident.update(scale_base + slot for (index, _, _), slot in scale_groups.items() if stored_weights[index])
     expected = tuple(torch.from_numpy(scaled if restore else raw).view(torch.bfloat16) for raw, scaled in readouts)
 
-    class Products(torch.nn.Module):
-        def forward(self, *args):
-            outputs = []
-            for chain, group in zip(chains, scale_ids, strict=True):
-                partial = None
-                for a, w in chain:
-                    partial = tile(args[a], args[w], *identity, partial)
-                if restore:
-                    partial = (partial.float() * args[scale_base + group].float()).bfloat16()
-                outputs.append(partial)
-            return tuple(outputs)
-
-    tiles, retained = _place(design, directory, name, Products(), tuple(arguments), expected, len(chains), restore)
+    columns = [scale_base + group for group in scale_ids] if restore else []
+    device = PackedProducts(identity, chains, columns)
+    tiles, retained = _place(design, directory, name, device, tuple(arguments), expected, len(chains), restore)
     return {"program": name, "windows": windows, "tiles": tiles, "useful_macs": window_macs(windows),
             "retained": retained, "role": role, "restored": restore, "scale_bytes": scale_bytes if restore else 0,
             "resident_inputs": sorted(resident)}, restored

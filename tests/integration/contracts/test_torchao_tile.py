@@ -274,6 +274,44 @@ def test_native_attention_replaces_only_the_connected_softmax(scaled):
     assert torch.equal(graph(*args[:3])[1], Shared()(*args[:3])[1])
 
 
+def test_outline_live_linear_in_context(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.compiler.quantization.capture import export_tiles
+
+    quantizer = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))["quantizer"]
+    x = torch.ones(1, 33, 35)
+    live = x.clone()
+    live[:, -1] *= 4
+    model = torch.nn.Linear(35, 34).eval()
+    with torch.no_grad():
+        model.weight.fill_(.25)
+        model.weight[-1] *= 2
+        model.bias.fill_(.125)
+    source = torch.export.export(model, (x,))
+    for recipe in ("tensor", "tile_static", "tile_dynamic"):
+        rule = quantizer("mxu1_matmul", calibration_samples=[(x,)], recipe=recipe)
+        graph, _ = rewrite(source, rule)
+        expected = [graph(v) for v in (x, live)]
+        device, = rule.outline_linears(graph)
+        assert not rule.outline_linears(graph)
+        calls = []
+        hook = device.register_forward_pre_hook(lambda op, args, calls=calls: calls.append(args))
+        for v, output in zip((x, live), expected, strict=True):
+            assert torch.equal(graph(v), output)
+        hook.remove()
+        # Two row panels and two output panels, each spanning two K steps.
+        count = {"tensor": 1, "tile_static": 2, "tile_dynamic": 4}[recipe]
+        assert len(calls[0]) == 8 + count
+        assert torch.equal(calls[0][-1], calls[1][-1]) == (recipe != "tile_dynamic")
+        program, converted = export_tiles(device, calls[0])
+        assert "prov.softmax" not in converted.module.attributes
+        panels = program.module()(*calls[1])
+        assert len(panels) == 4
+        assert panels[-1][0, 1].float() + model.bias[-1] == expected[1][0, -1, -1]
+
+
 def test_outline_live_attention_in_context(tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
@@ -329,6 +367,53 @@ def test_outline_live_attention_in_context(tmp_path):
         before = graph.code
         assert not rule.outline_attention(graph)
         assert graph.code == before
+
+
+def test_grouping_requires_explicit_key_value_repetition_and_a_shared_mask(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.compiler.quantization.capture import export_tiles
+
+    quantizer = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))["quantizer"]
+    rule = quantizer("mxu1_matmul", calibration_samples=[], recipe="tile_vpu")
+
+    class Attention(torch.nn.Module):
+        def forward(self, q, k, v, mask):
+            def expand(x):
+                if x.shape[2] == 4:
+                    return x
+                return x.unsqueeze(3).expand(-1, -1, -1, 2, -1).reshape(1, 33, 4, 4)
+
+            keys = expand(k).to(q.dtype).transpose(1, 2).transpose(2, 3)
+            scores = (q @ keys) * .5
+            probs = torch.where(mask, scores, -torch.inf).softmax(-1)
+            return probs @ expand(v).permute(0, 2, 1, 3)
+
+    gen = torch.Generator().manual_seed(10)
+    q = torch.randn(1, 4, 2, 4, generator=gen)
+    q[:, 1] *= .125
+    k, v = (torch.randn(1, 33, 2, 4, generator=gen) for _ in range(2))
+    mask = torch.arange(33).expand(1, 1, 2, 33) < 32
+    inputs = q, k, v, mask
+    graph, _ = rewrite(torch.export.export(Attention(), inputs), rule)
+    changed = q * .5, k, v * 2, mask.roll(1, -1)
+    expected = [graph(*args) for args in (inputs, changed)]
+    device, = rule.outline_attention(graph, group=True)
+    calls = []
+    hook = device.register_forward_pre_hook(lambda op, args: calls.append(args))
+    for args, output in zip((inputs, changed), expected, strict=True):
+        assert torch.equal(graph(*args), output)
+    hook.remove()
+    assert device.count == 2 and len(calls) == 4
+    assert not torch.equal(calls[0][-3], calls[0][-2])  # Keep the two query exponents.
+    program, _ = export_tiles(device, calls[0])
+    assert torch.equal(device.unpack(program.module()(*calls[2])).float(), expected[1][0, :2])
+    # Identical values are insufficient. A copied V or a per-head mask must stay independent.
+    for args in ((q, k, v.repeat_interleave(2, dim=2), mask), (q, k, v, mask.expand(-1, 4, -1, -1).clone())):
+        graph, _ = rewrite(torch.export.export(Attention(), args), rule)
+        head, = rule.outline_attention(graph, group=True)
+        assert head.count == 1
 
 
 def test_scaled_attention_keeps_mask_and_per_head_domains(scaled):
