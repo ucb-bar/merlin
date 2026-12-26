@@ -144,6 +144,23 @@ def test_the_listed_operations_do_a_program(source, design, expected):
     assert _error(want, found) < (0.02 if expected else 1e-30)
 
 
+@pytest.mark.parametrize("compute", [
+    "%l = arith.constant 0.0 : bf16 %h = arith.constant 100.0 : bf16 %m = arith.maximumf %x0, %l : bf16 %r = arith.minimumf %m, %h : bf16",
+    "%h = arith.constant 80.0 : bf16 %m = arith.minimumf %x0, %h : bf16 %r = math.exp %m : bf16",
+    "%c = arith.constant 1.0e-10 : bf16 %o = arith.constant 1.0 : bf16 %p = math.exp %x0 : bf16 %s = arith.addf %p, %c : bf16 "
+    "%r = arith.divf %o, %s : bf16"])
+def test_a_large_limit_and_a_small_sum_stay(compute):
+    source = program("%x: tensor<6x40xbf16>", f"""
+      {loop("%out", [("%x", "tensor<6x40xbf16>")], ("%e", "tensor<6x40xbf16>"), [WHOLE] * 2, ("parallel",) * 2, compute)}
+      return %out : tensor<6x40xbf16>""", "tensor<6x40xbf16>")
+    x = np.linspace(-300, 300, 240).reshape(6, 40).astype(storage_dtype("bf16"))
+    for design in ("atlas", "mx_gemmini"):
+        module, placement = placed(source, DESIGNS[design])
+        (want,), (found,) = evaluate(source.module, [x]), evaluate(module, [x])
+        assert placement["operations"]
+        np.testing.assert_allclose(found.astype(float), want.astype(float), rtol=0.02, atol=2.0**-126)
+
+
 @pytest.mark.parametrize(("step", "takes"), [
     (Step("mul", ("mul",), (2.0, (0, 1)), 3, 40, ("bf16", "bf16")), [(3, 40)]),
     (Product((1, 5, 4, 7), True, ("f8E4M3FN", "bf16")), [(5, 7), (4, 7)]),

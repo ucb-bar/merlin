@@ -199,9 +199,12 @@ def _quantized(value):
 
 def _cone(value, stop=()):
     """The operations of an expression from the last to the first, its varying leaves and its constants."""
-    inside, leaves, constants, pending, first = [], [], [], [value], _source(value)
+    inside, leaves, constants, pending, first, seen = [], [], [], [value], _source(value), set()
     while pending:
         value = _source(pending.pop(0))
+        if value in seen:
+            continue
+        seen.add(value)
         if number(value) is not None:
             constants.append(number(value))
         elif value in stop or _leaf(value) or value is not first and _quantized(value):
@@ -298,8 +301,35 @@ def _entries(value, stop=()):
     return None if found is None else [*found[0]]
 
 
+@cache
+def _strict_points(place, kind, constants):
+    """Numbers around the constants of an expression, and small and large ones."""
+    around = np.outer((-2, -1.01, -1, -0.99, -0.5, 0.5, 0.99, 1, 1.01, 2), [1e-30, 1e-6, *GRID, 88.0, 100.0, 300.0, 1e6, 1e30, *constants])
+    grid = {"f": around[np.abs(around) <= np.finfo(np.float32).max], "b": np.array([False, True]),
+            "i": np.unique(np.round(around[np.abs(around) < 1 << 31])).astype(np.int64)}[kind]
+    rng = np.random.default_rng(place)
+    return rng.permutation(np.concatenate([np.unique(grid), rng.choice(grid, 4 * POINTS)]))[:4 * POINTS]
+
+
+def _holds(value, leaves, constants, name, arguments):
+    """Does an entry that fits for ordinary numbers also give the small and large results of an expression? An upper limit of 100
+    and a sum with 1e-10 only show there. An entry may be finite where the expression overflows on the way."""
+    constants = tuple(sorted({float(c) for c in constants if np.isfinite(c)}))
+    kinds = tuple(map(_type, leaves))
+    points = [_strict_points(i, kind, constants) for i, kind in enumerate(kinds)]
+    values = [points[argument[0]] if isinstance(argument, tuple) else argument for argument in arguments]
+    plain = len(COMPUTATIONS[name].operands)
+    with np.errstate(all="ignore"):
+        actual = np.broadcast_to(_evaluate(value, dict(zip(leaves, points))), points[0].shape)
+        expected = np.asarray(REFERENCES[name](*values[:plain], **dict(zip(COMPUTATIONS[name].attributes, values[plain:]))))
+        if actual.dtype == bool:
+            return np.array_equal(actual, expected)
+        return bool(np.all(~np.isfinite(actual) | (np.abs(actual - expected) <= 1e-3 * np.abs(actual))))
+
+
 def entries(value, stop=(), among=None):
-    """The same with the arguments of each entry, and the leaves that these count."""
+    """The same with the arguments of each entry, and the leaves that these count. The entries ``among`` some names replace the
+    expression in a program, so they have to agree everywhere."""
     inside, leaves, constants = _cone(value, stop)
     inside = [part for part in inside if not _resizes(part.owner)]
     if not inside or not 1 <= len(leaves) <= 3 or len(inside) == 1 and len(leaves) >= len(inside[0].owner.operands):
@@ -310,7 +340,9 @@ def entries(value, stop=(), among=None):
         return {}, leaves
     if any(_same(values, _points(i, kind, beyond)) for i, kind in enumerate(kinds)):
         return None
-    return _recognize(values, kinds, beyond, constants if len(inside) > 1 else (), among), leaves
+    found = _recognize(values, kinds, beyond, constants if len(inside) > 1 else (), among)
+    return {name: arguments for name, arguments in found.items()
+            if among is None or _holds(value, leaves, constants, name, arguments)}, leaves
 
 
 def _last(value):

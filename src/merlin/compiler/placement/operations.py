@@ -104,7 +104,7 @@ class _Selection:
         loops = [op for op in self.block.ops if op.name in ("linalg.generic", "linalg.reduce") and ANCHOR not in op.attributes]
         # A loop that rounds to a narrow format may contain the limits that a loop before it computes.
         for op in sorted(loops, key=lambda op: not _rounds(op)):
-            self.op, self.point, self.made, self.reduced = op, InsertPoint.before(op), {}, set()
+            self.op, self.point, self.made, self.reduced, self.terms = op, InsertPoint.before(op), {}, set(), {}
             try:
                 if read.is_elementwise(op):
                     self.elementwise()
@@ -146,6 +146,11 @@ class _Selection:
     def term(self, value, until=None):
         """What a scalar value is computed from: a number, an argument of a loop, a tuple for the device or :class:`Host`.
         ``until`` is a value before which nothing is given to the device."""
+        if (value, until) not in self.terms:        # a value can be read many times
+            self.terms[value, until] = self.term_of(value, until)
+        return self.terms[value, until]
+
+    def term_of(self, value, until):
         if (number := read.number(value)) is not None:
             return number
         if isinstance(value, BlockArgument):
