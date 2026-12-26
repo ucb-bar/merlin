@@ -220,8 +220,14 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
         "merlin": source_digest(ROOT / "src/merlin"),
         "model2mlir": source_digest(Path(m2m.__file__).resolve().parent),
     }
-    if any(settings["requires_mxq"] for settings in examples.values()):
-        from mx_gemmini_support import merlin_operands, mxquant_source
+    from merlin.contracts.providers import identity as provider_identity, provider, require
+
+    identity["reference_providers"] = {key: provider_identity(key, "references") for key in examples}
+    for key, settings in examples.items():
+        if not settings["requires_mxq"]:
+            continue
+        merlin_operands = require(key, "references", "operands")()
+        mxquant_source = require(key, "references", "upstream")()
 
         if mxq is None:
             raise ValueError("the selected cases require a pinned MXQuant source (--mxq)")
@@ -229,6 +235,8 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
         identity["mxq_revision"] = mxquant_source.REVISION
         identity["mx_backend"] = source_digest(Path(merlin_operands.__file__).parent)
     example_modules = {module for settings in examples.values() for module in settings["source_modules"]}
+    for key in examples:
+        example_modules.update(getattr(provider(key, "references"), "source_modules", ()))
     example_modules.update(settings["build_module"] for settings in examples.values() if settings["build_module"])
     identity["example_sources"] = {module: sha256_file(module_source_path(module)) for module in sorted(example_modules)}
     entry = cache.memo("tests", "testgen-workload-corpus", identity, lambda folder: _build(

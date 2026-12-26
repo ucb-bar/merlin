@@ -14,7 +14,7 @@ from merlin.oot import cli
 from merlin.oot.grading import offload
 from merlin.oot.grading.run import Param
 
-EXPERIMENT = Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini" / "experiments" / "compiler"
+EXPERIMENT = Path(__file__).resolve().parents[3] / "tests/fixtures/agent/gemmini/compiler"
 
 
 def _judge(stdout: str, code: int | None = 0, fraction: float = offload.HOST_FRACTION) -> offload.Result:
@@ -67,7 +67,7 @@ def test_the_cli_registers_offload(capsys):
 def test_every_arm_of_the_compiler_experiment_is_gated_on_offload():
     from merlin.agent.config import read_settings
 
-    for name in ("run.json", "run-fpga.json"):
+    for name in ("run.yaml", "run-fpga.yaml"):
         tiers = {t["name"]: t for t in read_settings(EXPERIMENT / name)["grader"]["tiers"]}
         gate, final = tiers["offload"], tiers["offload-final"]
         assert not gate.get("advisory") and not gate.get("final") and "--min-level" not in gate["argv"]
@@ -75,15 +75,14 @@ def test_every_arm_of_the_compiler_experiment_is_gated_on_offload():
 
 
 def test_the_oot_input_is_a_config_choice(tmp_path):
-    config = load_config(EXPERIMENT / "run.json")
+    config = load_config(EXPERIMENT / "run.yaml")
     assert config.oot.input == "merlin.placed"
     assert config.oot.accepts == ("dispatch", "dispatch_bias")
-    raw = json.loads((EXPERIMENT / "run.json").read_text())
+    from merlin.agent.config import read_settings
+    raw = read_settings(EXPERIMENT / "run.yaml")
     raw["oot"]["input"] = "merlin.prepared"
     del raw["oot"]["accepts"]
-    raw["task"]["paths"]["DESIGN"] = str((EXPERIMENT / "../../spec").resolve())
-    for key in ("prompt_file", "instructions_file"):
-        raw["task"][key] = str(EXPERIMENT / raw["task"][key])
+    raw["task"]["paths"]["DESIGN"] = str((EXPERIMENT / "../../../../../examples/designs/gemmini/spec").resolve())
     raw["task"]["tool_inputs"] = {}
     for tier in raw["grader"]["tiers"]:
         tier["cwd"] = str((EXPERIMENT / tier["cwd"]).resolve())
@@ -99,7 +98,7 @@ def test_doctor_requires_the_bundle_a_qualify_tier_grades(monkeypatch, tmp_path)
     from merlin.agent import doctor
     from merlin.agent.config import load_config
 
-    tiers = {t.name: t for t in load_config(EXPERIMENT / "run.json").tiers}
+    tiers = {t.name: t for t in load_config(EXPERIMENT / "run.yaml").tiers}
     assert doctor._qualify_bundle(tiers["format"]) is None
     assert doctor._qualify_bundle(tiers["public-phase"]) is None  # it names its bundle
     monkeypatch.setenv("MERLIN_QUALIFY_BUNDLE", str(tmp_path))

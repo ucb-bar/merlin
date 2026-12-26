@@ -15,7 +15,7 @@ from dataclasses import replace
 from itertools import groupby
 
 from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
-from merlin.compiler.schedule.commands.ir import Const, Loop, Sum, Var
+from merlin.compiler.schedule.commands.ir import Const, Loop
 from merlin.compiler.target.common.loops.scf_commands import fold_known_indices, map_schedules, materialize_scf_commands
 from merlin.compiler.target.systolic.dense.products import adapter, resolve
 
@@ -113,7 +113,7 @@ def overlap_loads(text: str, design, unchanged: dict | None = None) -> str:
     """
     from merlin.compiler.lower.checks import check_product, check_same_commands
     from merlin.compiler.schedule.commands.primitives import (
-        Cursor, PrimitiveError, _map_calls, _rebuild, _resolve, _subst_call, fuse,
+        Cursor, PrimitiveError, _map_calls, _rebuild, _resolve, fuse,
     )
 
     def loads_only(statement):
@@ -188,15 +188,17 @@ def overlap_loads(text: str, design, unchanged: dict | None = None) -> str:
                     out.append(replace(statement, body=earlier(inner, (*loops, var))))
                     continue
 
-                def turn(steps, at):
-                    return _map_calls(steps, lambda call: _subst_call(call, var, at))
+                from merlin.compiler.schedule.commands.iterations import prefetch
 
                 cut = next(at for at, name in enumerate(kinds) if name != "loads")
-                loads, rest = inner[:cut], inner[cut:]
-                out += turn(loads, Const(0))
-                out.append(Loop(var, statement.extent - 1, earlier(
-                    rest + turn(loads, Sum((Var(var), Const(1)))), (*loops, var))))
-                out += turn(rest, Const(statement.extent - 1))
+                shifted = prefetch(replace(statement, body=inner), prefix=cut)
+                try:
+                    steady = shifted[cut]
+                    previous = steady.body[cut:] + steady.body[:cut]
+                    compare(alone(schedule, previous, (*loops, var)), alone(schedule, steady.body, (*loops, var)))
+                    out.extend(shifted)
+                except ValueError:
+                    out.append(replace(statement, body=inner))
             return tuple(out)
 
         return replace(schedule, body=earlier(visit(schedule.body), ()))

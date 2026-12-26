@@ -31,6 +31,21 @@ RECEIPTS_ENV = "MERLIN_BASELINE_RECEIPTS"
 QUALIFIED_BASELINE = "merlin.oot.performance_baseline.v1"
 
 
+def _functional_costs(record, names, history):
+    """Use a complete set of measured service seconds, otherwise the generated work estimates."""
+    estimates = [record["full_cases"][name].get("cost", 1) for name in names]
+    estimates = [v if measurement.genuine_cycles(v) else 1 for v in estimates]
+    if history is None:
+        return estimates, "input"
+    try:
+        times = [measurement.read(history / sha256_text(name))["seconds"] for name in names]
+        if all(measurement.genuine_cycles(t) for t in times):
+            return times, "measured"
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return estimates, "input"
+
+
 def _publish_timing(primary, index, result):
     """A development hint. Only the complete tier verdict can admit a snapshot."""
     tier = os.getenv("MERLIN_PROGRESS_TIER")
@@ -265,19 +280,23 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
     else:
         calls = dispatch_trace.replay(outcome, scope, rows, tools, spec.name, design, timeout=timeout,
                                       expected=expected, ordered=True, choice=choice)
-    observed = []
+    observed, streams = [], []
     by_symbol = {row["symbol"]: row for row in rows}
     for occurrence, (symbol, arguments, events) in enumerate(calls):
         row = by_symbol[symbol]
+        events = tuple(events)
         try:
             summary = dispatch_commands.verify(spec, row, contracts[row["index"]], arguments, events)
         except ValueError as exc:
             raise ValueError(f"{symbol}: {exc}") from exc
         observed.append({"index": row["index"], "symbol": symbol, "occurrence": occurrence, **summary})
+        # Preserve order and operands for independent ELF lifting without a second simulator run.
+        streams.append({"symbol": symbol, "arguments": list(arguments),
+                        "ordered_pc_word_operands_sha256": canonical_sha256(events)})
     evidence = {"schema": "merlin.oot.dispatch_commands.v1", "elf_sha256": outcome.sha256,
                 "interface_sha256": sha256_file(interface),
                 "lowering_sha256": sha256_file(compiled / "dispatch-lowering.json"),
-                "calls": observed}
+                "calls": observed, "streams": streams}
     if schedule is not None:
         evidence["program_schedule_sha256"] = schedule["sha256"]
         evidence["observed_steps"] = [dispatches[row["index"]].get("path", dispatches[row["index"]]["operation"])
@@ -482,7 +501,10 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     except ManifestError as exc:
         return refusal(exc)
     target = chain.manifest.target
-    expected_target = "gemmini" if kind == "paper" else record["target"]
+    expected_target = record.get("target")
+    if kind == "paper":
+        from merlin.oot.grading.archive import ARCHIVE
+        expected_target = ARCHIVE["target"]
     if expected_target != target:
         raise ValueError(f"panel target {expected_target} differs from compiler target {target}")
     tools = run.Tools.find(repo=repo)
@@ -650,6 +672,20 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                             session.update(side, index, name, "failed")
                 return report
 
+        # Hints never enter a verdict or change case identifiers, random seeds or output paths.
+        history = None
+        costs = [fixed[name]["cycles"] for name, *_ in cases] if fixed else None
+        if kind == "functional" and candidate == repo:
+            if executions:
+                key = canonical_sha256([catalog_sha256, primary.engine_build, protocol, word_poison])
+                history = executions / "costs" / key
+            names_in_order = [name for name, *_ in cases]
+            costs, source = _functional_costs(record, names_in_order, history)
+            measurement.write(directory / "dispatch-order.json", {
+                "estimate": source,
+                "order": sorted(range(len(cases)), key=lambda i: -costs[i]),
+            })
+
         def one(index):
             name, program, load_io = cases[index]
             if session:
@@ -806,6 +842,12 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     result.profile["command_trace_error"] = str(exc)
             result.program = name
             if candidate == repo and kind == "functional":
+                if history and result.passed and not result.reused and measurement.genuine_cycles(result.seconds):
+                    # Private, run-scoped scheduling hints are independent of execution reuse.
+                    try:
+                        measurement.write(history / sha256_text(name), {"seconds": result.seconds})
+                    except OSError:
+                        pass
                 _publish_timing(primary, index, result)
                 if not result.passed:
                     from merlin.oot.grading.diagnostics import publish_failure
@@ -818,7 +860,6 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             return result
 
         # Launch expensive shapes first without changing the published roster or grading order.
-        costs = [fixed[name]["cycles"] for name, *_ in cases] if fixed else None
         report.results = run.ordered(one, range(len(cases)), run.jobs_for(len(cases), jobs),
                                      cost=costs.__getitem__ if costs else None)
         return report

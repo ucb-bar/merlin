@@ -163,6 +163,10 @@ def summarize(report: dict[str, Any], path: Path | None = None, *, model_path=No
                 profile["busy_cycles"] = {}
     if unresolved:
         profile["unresolved"] = unresolved[:8]
+        # Only expose a stable category to author feedback. Raw diagnostics
+        # may include grader paths. Full and partial writes share this epoch.
+        if "typed masked-write source epoch intersects unsupported external shared-cache service before full fence" in unresolved:
+            profile["timing_refusal"] = "write_epoch_shared_cache"
     return profile
 
 

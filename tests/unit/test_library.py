@@ -229,6 +229,86 @@ def test_every_catalog_entry_names_real_code_traits_and_a_test():
     assert not any(entry["call"].endswith(":hoist_config") for entry in entries.values())
 
 
+def test_an_author_is_offered_only_the_entries_a_test_runs_on_more_than_one_design():
+    import ast
+
+    root, designs = DESIGNS.parents[1], [path.parent.name for path in DESIGNS.glob("*/spec")]
+    offered = library.offered()
+    assert offered and len(offered) < len(library.catalog())
+    for entry in offered.values():
+        path, _, name = entry["transfer"].partition("::")
+        test, = (node for node in ast.parse((root / path).read_text()).body if getattr(node, "name", None) == name)
+        assert sum(repr(design) in ast.unparse(test) for design in designs) > 1, entry["id"]
+    sources = {path.relative_to(library.catalog_path().parent).as_posix() for path in library.offered_sources()}
+    assert {f"target/{entry['call'].partition(':')[0].split('.target.')[1].replace('.', '/')}.py"
+            for entry in offered.values()} <= sources
+    assert not any(name.startswith("target/systolic/") for name in sources)  # the planner and what runs on one design
+
+
+LEVEL_STUDIES = [
+    DESIGNS.parent / f"experiments/full/{name}.yaml"
+    for name in ("el1-native", "el2-framework", "el3-rtl-diagnosis", "el4-optimization-tools")
+]
+
+
+def test_each_level_preserves_the_common_grader_and_only_its_own_tools():
+    from merlin.agent.config import load_config, read_settings
+    from merlin.agent.experiments.recipes import preview
+
+    studies = [read_settings(path) for path in LEVEL_STUDIES]
+    runs = [study["run"] for study in studies]
+    assert len({load_config(path).task for path in LEVEL_STUDIES}) == 1
+    assert runs[0]["compiler_profile"] == "native" and "oot" not in runs[0]
+    assert runs[1]["oot"] == runs[2]["oot"] == runs[3]["oot"]
+    assert runs[1]["oot"]["author_lowering"] and "commands" not in runs[1]["oot"]["levels"]
+    for level, study in enumerate(studies, 1):
+        assert "runs" not in study and len(study["arms"]) == 1
+        assert study["arms"][0]["level"] == level
+        assert (study["repeats"], study["authoring_seconds"], study["cpu_budget"]) == (3, 14400, 15)
+        assert study["run"]["grader"] == runs[0]["grader"]
+        assert study["run"]["stages"] == runs[0]["stages"]
+        assert ("MERLIN_EXPERT_CATALOG" in study["preparation"]["files"]) == (level == 4)
+        assert ("cca" in study["run"]["task"].get("tool_inputs", {})) == (level == 4)
+        assert ("cca" in preview(study)["arms"][0]["tools"]) == (level == 4)
+
+
+@pytest.mark.parametrize("study", LEVEL_STUDIES)
+def test_only_a_final_tier_reads_the_network_that_the_ladder_keeps_unseen(study):
+    import json
+
+    from merlin.agent.config import read_settings
+    from merlin.agent.preflight import declared_inputs
+
+    unseen = "MERLIN_UNSEEN_BUNDLE"
+    run, roles = read_settings(study)["run"], declared_inputs(study)
+    assert unseen in roles["files"] and unseen not in (roles["development"], roles["qualification"])
+    tier, = (tier for tier in run["grader"]["tiers"] if unseen in tier["argv"])
+    assert tier["final"] and "--whole-phase" in tier["argv"] and unseen not in json.dumps(run["task"])
+
+
+#: Study files whose agents start from Merlin's generated ``commands`` compiler instead of an empty scaffold. Their
+#: numbers measure a change to that compiler, never what an agent builds. The list may only shrink.
+SEEDED = {f"examples/{name}" for name in (
+    "experiments/pilots/transformation-library.yaml", "experiments/pilots/scheduling-multi-shape.yaml",
+    "experiments/pilots/scheduling-single-shape.yaml")}
+
+
+def test_no_new_study_starts_an_agent_from_the_generated_compiler(monkeypatch):
+    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", "gemmini")
+    from merlin.agent.config import read_settings, run_variants
+
+    root, found = DESIGNS.parent.parent, set()
+    studies = (p for p in DESIGNS.parent.rglob("*") if p.suffix in (".yaml", ".json") and "experiments" in p.parts)
+    for path in sorted(studies):
+        raw = read_settings(path)
+        for run in [*run_variants(raw).values(), raw.get("run"), raw] if isinstance(raw, dict) else []:
+            oot = run.get("oot") if isinstance(run, dict) else None
+            if isinstance(oot, dict) and run.get("compiler_profile") and "commands" in oot.get("levels", ()) \
+                    and not oot.get("author_lowering"):
+                found.add(str(path.relative_to(root)))
+    assert found == SEEDED
+
+
 def test_every_reviewed_admission_entry_point_is_catalogued():
     from merlin.compiler import target
 

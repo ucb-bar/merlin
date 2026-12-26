@@ -54,6 +54,10 @@ def test_unavailable_slots_and_non_matching_loops_are_unchanged():
         design = deepcopy(GEMMINI)
         design.software["memories"]["scratchpad"]["banks"] = banks
         assert stage_weights(before, design) == before
+    for mapping in (None, "interleaved_rows"):
+        design = deepcopy(GEMMINI)
+        design.software["memories"]["scratchpad"]["bank_mapping"] = mapping
+        assert stage_weights(before, design) == before
     for other in (panel(16), panel(70, 17)):
         assert stage_weights(other, GEMMINI) == other
 
@@ -94,7 +98,7 @@ def test_probe_requires_equal_traffic_and_product_order():
         feedback.staging_delta(a, b | dict(request_multiset="b"))
 
 
-def test_public_focus_prefers_eligible_schedule_then_falls_back(tmp_path, monkeypatch):
+def test_public_focus_ranks_runtime_and_respects_the_review_budget(tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace
 
@@ -116,7 +120,7 @@ def test_public_focus_prefers_eligible_schedule_then_falls_back(tmp_path, monkey
     monkeypatch.setattr(advice, "load_design", lambda _: GEMMINI)
     monkeypatch.setattr(advice, "_executed", lambda folder, grade, case: programs[case])
     grade = {"metrics": {"profile_by_program": profiles}}
-    assert advice.focus(grade, None, None) == "long"
-    profiles.pop("long")
-    profiles.pop("short")
     assert advice.focus(grade, None, None) == "large"
+    assert advice.focus(grade, None, None, limit=100) == "long"
+    profiles.pop("large")
+    assert advice.focus(grade, None, None) == "long"

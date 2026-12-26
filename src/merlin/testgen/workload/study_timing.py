@@ -278,7 +278,7 @@ def emit_performance(design, report, destination, *, development=False):
         name = f"conv_{mapping}_{canonical_sha256(options)[:12]}{suffix}"
         # Alternate the two exits. Operands and scale keep typical sums inside the output range.
         spread, scale = sqrt(prod(options["weight"][1:])), None
-        if len(families["convolution"]) % 2:
+        if len(families.get("convolution", ())) % 2:
             low = max(1, round(sqrt(3 * 64 / spread)))
             operand_bounds = (-low, low)
         else:

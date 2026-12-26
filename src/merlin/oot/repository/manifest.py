@@ -65,7 +65,7 @@ from typing import Any
 from merlin.common.text import identifier
 
 SCHEMA = "merlin.oot"
-#: The command level every target shares: Merlin defines its operations and checks what they compute.
+#: The command level Merlin supplies: it defines the operations and checks what they compute.
 SHARED_COMMANDS = "merlin_commands"
 MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")

@@ -486,7 +486,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         function = ir.entry_function(module)
         text = ir.print_generic(module)
         lap("cleanup")
-        if keep_stages and applied:
+        if keep_stages and (applied or outlined):
             stages["transformed"] = text
         if keep_stages and plan["placement"].get("automatic") is not None:
             stages["placement-input"] = text
@@ -508,6 +508,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None)
+        if keep_stages and outlined:
+            stages["outlined"] = ir.print_generic(module)
         conditional = []
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined

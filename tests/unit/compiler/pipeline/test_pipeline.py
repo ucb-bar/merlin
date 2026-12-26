@@ -78,8 +78,9 @@ def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
     assert all(row["ok"] for row in result.record["check"]["transforms"]) and result.record["check"]["final"]["ok"]
     write([result], tmp_path, plan)
     assert list(result.stages) == [
-        "normalized", "transform-01-layout.propagate", "transform-02-layout.propagate", "transformed"
+        "normalized", "transform-01-layout.propagate", "transform-02-layout.propagate", "transformed", "outlined"
     ]
+    assert (tmp_path / result.name / "outlined.mlir").read_text() == result.stages["outlined"]
     for record in result.record["transforms"]:
         path = tmp_path / result.name / record["stage"]
         assert path.read_text() == result.stages[path.stem]

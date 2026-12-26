@@ -11,8 +11,8 @@ Rules (E: refuse, W: report):
     C03 E  no unregistered op, except admitted quant_ext ops before preparation
     C04 E  only builtin, func, linalg, tensor, arith, math, scf and cf.assert
     C05 E  every tensor type is static
-    C06 E  element types f32, f64, i1, i8, i32, i64 or index, explicit authored
-           extensions, and the element types declared by bound tiles
+    C06 E  element types f32, f64, i1, i8, i32, i64 or index, reduced floats in format policies,
+           explicit authored extensions, and the element types declared by bound tiles
     C07 E  the module verifies; printing is deterministic and round-trips
     C08 E  arguments and results match the bundle's bound tensors
     C09 E  every integer multiply-accumulate is a canonical i8 x i8 -> i32 contraction
@@ -73,7 +73,7 @@ class FrontendProgram:
 
     name: str
     entry: str
-    numerics: str  # "fp32" or "int8", from the bundle
+    numerics: str  # capture format from the bundle
     received_text: str
     received_sha256: str
     prepared_text: str
@@ -234,7 +234,7 @@ def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checke
     # integer_contractions counts emitted contractions (a batched matmul is one per batch);
     # bundles without it record one per rewritten node.
     expected = record.get("integer_contractions", record.get("integerized", 0)) if numerics == "int8" else 0
-    if numerics == "as_authored":
+    if numerics in ("as_authored", "policy"):
         expected = program.record.get("census", {}).get("integer_contractions")
     checker.check("C10", "E", [f"{len(contractions)} integer contractions, capture records {expected}"]
                   if len(contractions) != expected else [], "integer contraction count differs from the capture")
@@ -259,6 +259,8 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
                     dialects: tuple[Dialect, ...] = (), storage_type=None) -> FrontendProgram:
     if (elements or dialects or storage_type is not None) and numerics != "as_authored":
         raise ValueError("frontend extensions require an as-authored program")
+    if numerics == "policy":
+        elements = frozenset({"f16", "bf16", "f4E2M1FN", "f6E2M3FN", "f6E3M2FN", "f8E4M3FN", "f8E5M2", "f8E8M0FNU"})
     clock = time.perf_counter()
     received_bytes = program.mlir_path.read_bytes()
     received_text = received_bytes.decode()
@@ -326,8 +328,8 @@ def prepare(bundle: Bundle, *, elements: frozenset[str] = frozenset(),
             verify_tiles: Callable[[ModuleOp], frozenset[SSAValue]] | None = None,
             dialects: tuple[Dialect, ...] = (), storage_type=None) -> list[FrontendProgram]:
     """Prepare every program of an admitted bundle, in bundle order."""
-    if bundle.format not in ("fp32", "int8", "as_authored"):
-        raise ValueError(f"bundle format {bundle.format!r} is not fp32, int8 or as_authored")
+    if bundle.format not in ("fp32", "int8", "as_authored", "policy"):
+        raise ValueError(f"bundle format {bundle.format!r} is not fp32, int8, as_authored or policy")
     return [prepare_program(program, bundle.format, elements=elements, verify_tiles=verify_tiles,
                             dialects=dialects or bundle.dialects, storage_type=storage_type) for program in bundle.programs]
 

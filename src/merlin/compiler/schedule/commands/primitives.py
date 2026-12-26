@@ -363,15 +363,28 @@ def divide_loop(kernel: CommandSchedule, cursor: Cursor, factor: int, *, names: 
 
 
 @_obligation("by_construction")
-def unroll(kernel: CommandSchedule, cursor: Cursor) -> CommandSchedule:
+def unroll(kernel: CommandSchedule, cursor: Cursor, *, factor: int | None = None,
+           remainder: str = "peel") -> CommandSchedule:
     """Replace the loop the cursor names with its iterations, in order.
 
+    With a factor, retain a counted loop and peel the tail. Without a factor, fully expand.
     Correct by construction: the same instances, in the same order, with the loop variable folded into
     each operand. An extent this pass cannot enumerate refuses rather than guessing a bound.
     """
     target = _loop_at(kernel.body, cursor.loops)
     if target.extent <= 0:
         raise NotApplicable(f"loop {target.var!r} has extent {target.extent}")
+    if remainder != "peel":
+        raise NotApplicable("only a peeled unroll remainder is supported")
+    if factor is not None:
+        from merlin.compiler.schedule.commands.iterations import unroll as partial_unroll
+
+        if type(factor) is not int or not 1 <= factor <= 4096:
+            raise NotApplicable("unroll factor must be between 1 and 4096")
+        body = partial_unroll(target, factor=factor, remainder=remainder)
+        out = _replace(kernel, body=_splice(kernel.body, cursor.loops, body))
+        _require_well_formed(out, f"unrolling {target.var!r}")
+        return out
     if target.extent > 4096:
         raise NotApplicable(
             f"unrolling {target.var!r} would emit {target.extent} copies; a bound this large is a "

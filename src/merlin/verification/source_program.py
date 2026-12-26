@@ -7,6 +7,7 @@ the bits of a NaN or a conversion that does not fit, this takes what RISC-V give
 
 import numpy as np
 
+from merlin.common.placed_ir import PLACEMENT
 from merlin.verification.command_stream import Abstained
 from merlin.verification.terms import Term, binary32, signed
 
@@ -39,7 +40,15 @@ class Source:
     def __init__(self, module, graph, function="forward"):
         self.graph = graph
         self.defined = {}  # conversion to an integer -> whether the number fits. MLIR leaves the result open otherwise
-        self.function = next((op for op in module.walk() if op.name == "func.func" and op.sym_name.data == function), None)
+        self.functions = {}
+        for op in module.ops:
+            if op.name == "func.func":
+                name = op.sym_name.data
+                if name in self.functions:
+                    raise Abstained(f"ambiguous source function {name}")
+                self.functions[name] = op
+        self.function = self.functions.get(function)
+        self.in_dispatch = False
         if self.function is None:
             raise Abstained(f"the source has no function {function}")
 
@@ -88,6 +97,25 @@ class Source:
             else:
                 self.keep(env, op.results, step(op, given, env))
         return []
+
+    def func_call(self, op, x, env):
+        """Evaluate a placed region with fresh block bindings, as in reference.evaluate."""
+        name = op.callee.root_reference.data
+        target = self.functions.get(name)
+        if (self.in_dispatch or op.callee.nested_references or target is None
+                or PLACEMENT not in target.attributes or len(target.body.blocks) != 1):
+            raise Abstained(f"unsupported source call to {name}")
+        body = target.body.block
+        end = body.last_op
+        if (end is None or end.name != "func.return"
+                or tuple(arg.type for arg in body.args) != tuple(op.operand_types)
+                or tuple(end.operand_types) != tuple(op.result_types)):
+            raise Abstained(f"invalid dispatch signature for {name}")
+        self.in_dispatch = True
+        try:
+            return self.block(body, dict(zip(body.args, x, strict=True)))
+        finally:
+            self.in_dispatch = False
 
     # ---- tensors ----
 

@@ -115,6 +115,28 @@ ABI = ABIS[0]
 FLOATS = ("f32", "f64")
 
 
+def _interface_inputs(capture, program, interface, text, inputs):
+    """Reproduce normalization's weight binding for a saved placed interface."""
+    receipt = Path(interface).with_name("lowering.json")
+    if not receipt.is_file():
+        return inputs
+    lowering = json.loads(receipt.read_bytes())
+    if lowering["interface"]["sha256"] != sha256_text(text) or lowering["program"] != program:
+        raise ValueError("lowering does not bind this interface and program")
+    layouts = lowering["normalized"]["weight_layouts"]
+    if not layouts:
+        return inputs
+    from merlin.compiler.frontend.prepare import prepare_program
+    from merlin.compiler.normalize import normalize
+
+    prepared = prepare_program(capture.program(program), capture.format, dialects=capture.dialects)
+    normalized = normalize(prepared)
+    if (lowering["normalized"]["prepared_sha256"] != normalized.prepared_sha256
+            or layouts != normalized.record()["weight_layouts"]):
+        raise ValueError("weight layouts differ from the captured program")
+    return normalized.bind(inputs)
+
+
 def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, exact_float=False, timeout_s=300):
     """Compile and execute named interfaces on the same captured inputs and goldens."""
     repo, out = Path(repo), Path(out)
@@ -131,13 +153,21 @@ def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, e
     out.mkdir(parents=True, exist_ok=False)
     for name, interface in variants.items():
         text = Path(interface).read_text()
+        inputs = _interface_inputs(capture, program, interface, text, tensors.arguments)
         case = Program(program, text, {}, bundle=capture, interface=True, exact_float=exact_float)
         result = _one(repo, chain.manifest.compile, chain, case, 0, 0, out / name,
                       tools=tools, engine=choice.engine, target=target, timeout_s=timeout_s, jail=None,
-                      env=tools.compile_env(), isa=None, inputs=tensors.arguments, goldens=tensors.goldens)
+                      env=tools.compile_env(), isa=None, inputs=inputs, goldens=tensors.goldens)
         if not result.passed:
             raise ValueError(f"{target}/{name} on {engine}: {result.detail}")
-        arms[name] = asdict(result) | {"interface_sha256": sha256_text(text)}
+        compiled = out / name / "compile"
+        receipt = compiled / "compile.json"
+        stages = json.loads(receipt.read_bytes())["stages"]
+        arms[name] = asdict(result) | {
+            "interface_sha256": sha256_text(text), "exact_float": exact_float,
+            "compile_record_sha256": sha256_file(receipt),
+            "stage_digests": {row["level"]: sha256_file(compiled / row["ir"]) for row in stages},
+        }
     return choice, arms, sum(tensor.size for tensor in tensors.goldens)
 
 

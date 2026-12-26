@@ -242,7 +242,8 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
     policy = load(None, design)
     if policy is None or manifest.kind != "compiler":
         return []
-    rules = f"the {len(policy.rules)} instruction(s) the {policy.target} ISA forbids (compiler_use)"
+    fields = ", ".join(sorted({rule.field for rule in policy.rules.values()}))
+    rules = f"the {len(policy.rules)} restricted instruction(s) for {policy.target} ({fields})"
     if manifest.build:
         return [("warning", CODE, f"not checked against {rules}: the compiler has a build step; the probe builds it")]
     kinds = tuple(k for k in manifest.accepts if k in PROGRAMS or forms.is_form(k))

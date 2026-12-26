@@ -9,8 +9,9 @@ from collections import Counter
 from dataclasses import replace
 
 from merlin.compiler.schedule.commands.ir import (
-    Const, Loop, Ptr, Scaled, Select, Sum, Var, add, free_vars, mul, select,
+    Const, Loop, Scaled, Sum, Var, add, mul,
 )
+from merlin.compiler.schedule.commands.iterations import StripedRows, unroll
 from merlin.compiler.target.common.loops.scf_commands import map_schedules
 from merlin.compiler.target.systolic.dense.products import ScheduleRefused, resolve
 from merlin.compiler.target.systolic.panels.readouts import _affine_window_bounds
@@ -24,31 +25,6 @@ def _walk(body):
         yield op
         if isinstance(op, Loop):
             yield from _walk(op.body)
-
-
-def _index(value, k, pair, offset):
-    """Specialize K = 2 * pair + offset, including peeled iterations and edge predicates."""
-    def sub(v):
-        return _index(v, k, pair, offset)
-
-    if isinstance(value, Ptr):
-        return Ptr(value.tensor, sub(value.offset))
-    if value == Var(k):
-        return add(mul(2, pair), offset)
-    if isinstance(value, Sum):
-        return add(*(sub(v) for v in value.terms))
-    if isinstance(value, Scaled):
-        return mul(value.factor, sub(value.expr))
-    if isinstance(value, Select):
-        if value.var != k:
-            return select(value.var, value.equals, sub(value.then), sub(value.other))
-        group, odd = divmod(value.equals - offset, 2)
-        if odd or group < 0:
-            return sub(value.other)
-        if isinstance(pair, Const):
-            return sub(value.then if pair.value == group else value.other)
-        return select(pair, group, sub(value.then), sub(value.other))
-    return value
 
 
 def _linear(value):
@@ -101,6 +77,8 @@ def _rewrite(schedule, unit, depth):
     if any(first != starts.get(0) + tile * pitch for tile, first in starts.items()) or not 0 < (slots + 1) // 2 * pitch <= depth:
         return schedule
 
+    layout = StripedRows(slots, pitch, depth, banks=2)
+
     def placed(op):
         """The K tile of some weights, and where they begin in its rows."""
         slot, (factors, first) = _linear(op.arg("block0")), _linear(op.arg(ROWS[op.instr][1]))
@@ -115,13 +93,8 @@ def _rewrite(schedule, unit, depth):
     def staged(op):
         """The K tiles 0, 2, 4, ... follow each other in one bank, and 1, 3, 5, ... in the next."""
         pair, first, row = placed(op)
-        row = add(row, mul(pitch, add(*pair, first // 2)), first % 2 * depth)
+        row = layout.place(row, add(*pair), first)
         return replace(op, args=tuple((key, row if key == ROWS[op.instr][1] else value) for key, value in op.args))
-
-    def at(body, var, pair, offset):
-        for op in body:
-            yield (replace(op, body=tuple(at(op.body, var, pair, offset))) if isinstance(op, Loop) else
-                   replace(op, args=tuple((key, _index(value, var, pair, offset)) for key, value in op.args)))
 
     def visit(body):
         for op in body:
@@ -130,11 +103,14 @@ def _rewrite(schedule, unit, depth):
             elif op.var not in paired:
                 yield replace(op, body=tuple(visit(op.body)))
             else:  # two turns at once, so that each command knows its bank
-                pairs, odd = divmod(op.extent, 2)
-                if pairs:
-                    yield Loop(op.var, pairs, tuple(visit((*at(op.body, op.var, Var(op.var), 0), *at(op.body, op.var, Var(op.var), 1)))))
-                if odd:
-                    yield from visit(at(op.body, op.var, Const(pairs), 0))
+                yield from visit_unrolled(unroll(op, factor=layout.banks))
+
+    def visit_unrolled(body):
+        for op in body:
+            if isinstance(op, Loop) and op.var in paired:
+                yield replace(op, body=tuple(visit(op.body)))
+            else:
+                yield from visit((op,))
 
     return replace(schedule, body=tuple(visit(schedule.body)))
 
@@ -145,7 +121,10 @@ def geometry(design):
         unit = resolve(design)
     except ScheduleRefused:
         return None
-    banks = design.software["memories"][unit.operands].get("banks")
+    memory = design.software["memories"][unit.operands]
+    if memory.get("bank_mapping") != "contiguous_rows":
+        return None
+    banks = memory.get("banks")
     if type(banks) is not int or banks < 4 or banks % 2 or unit.operand_rows % banks:
         return None
     return unit, unit.operand_rows // banks
@@ -155,8 +134,3 @@ def stage_weights(text, design):
     """Propose a paired schedule only for disjoint, bank-aligned operand halves."""
     layout = geometry(design)
     return map_schedules(text, lambda s: _rewrite(s, *layout)) if layout else text
-
-
-def can_stage(schedule, layout):
-    """Cheap structural screen for choosing a public case. Independent replay still decides legality."""
-    return bool(layout and _rewrite(schedule, *layout) != schedule)

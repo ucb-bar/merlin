@@ -23,7 +23,7 @@ INDEX = "measurement.json"
 SCHEMA = "merlin.oot.measurement.v1"
 PENDING_METRIC = "measurement_incomplete"
 FIRST_PROTOCOL = "merlin.first_complete_measure_once.v1"
-WARM_PROTOCOL = "gemmini.warm_once_complete_measure_once.v1"
+WARM_PROTOCOL = "merlin.warm_once_complete_measure_once.v1"
 _IGNORE = shutil.ignore_patterns(".git", ".build", "build", "out", "__pycache__", ".pytest_cache")
 _ACTIVE = {"compiling", "queued", "simulating"}
 

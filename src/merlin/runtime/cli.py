@@ -70,6 +70,15 @@ def register(commands):
     parser = commands.add_parser("run-host", help="compile and run a linked RV64 session using host phases")
     _session_options(parser, design_required=True)
 
+    parser = commands.add_parser("run-flat", help="execute an RV64 program.bin on functional Spike")
+    parser.add_argument("directory", type=Path, help="published program directory including load-map.json")
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--design", type=Path)
+    parser.add_argument("--sha256", help="expected program.json SHA-256")
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.set_defaults(func=_flat)
+
     parser = commands.add_parser("run-elf", help="run a self-checking RV64 ELF on each selected simulator")
     parser.add_argument("elf", type=Path)
     parser.add_argument("--target", required=True)
@@ -136,6 +145,15 @@ def _link(args):
     if error := tools.link(inputs, output, link_inputs=host_link_inputs(tools.profile, include_device=True)):
         raise RuntimeError(f"native link: {error}")
     print(args.out)
+
+
+def _flat(args):
+    from merlin.runtime.flat import replay
+
+    report = replay(args.directory, args.target, args.out, design=args.design, tools=Tools.find(),
+                    timeout_s=args.timeout, sha256=args.sha256)
+    print(args.out / "flat-replay.json")
+    return 0 if report["passed"] else 1
 
 
 def _replay(args):

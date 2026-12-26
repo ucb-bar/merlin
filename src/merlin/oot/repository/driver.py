@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,14 +17,45 @@ from pathlib import Path
 from xdsl.utils.exceptions import ParseError, VerifyException
 
 from merlin.common import cpu_pool
+from merlin.common.paths import readable_roots
 from merlin.infra import phase_usage
 from merlin.common.digest import sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.infra.toolchains import ToolNotFound
+from merlin.oot.designs import constructing_compiler
 from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED_INPUTS, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
+
+
+def _followed(path: Path):
+    """Each link followed on the way to what ``path`` names, then what it names."""
+    while link := next((part for part in (*reversed(path.parents), path) if part.is_symlink()), None):
+        yield link
+        path = Path(os.path.normpath(link.parent / os.readlink(link) / path.relative_to(link)))
+    yield path
+
+
+def confined(read=(), write=(), deny=(), environment=None) -> dict[str, str]:
+    """The Codex filesystem table of a confined command: the system, the machine's tools and ``read``.
+
+    It writes its working folder and ``write``. Nothing else exists for it, so no list of what to hide has to be complete. A denied path stays
+    hidden inside a readable one and behind a link to it, and a writable path stays open inside a denied one.
+    """
+    # Codex's own: its sandbox helper, its program and the search tool it puts on a command's PATH.
+    program = shutil.which("codex")
+    package = [Path(program).resolve().parent, Path(program).resolve().parents[1] / "codex-path"] if program else []
+    helper = [Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "tmp", *package]
+    hidden = {form for path in map(Path, deny) for form in (path.absolute(), path.resolve())}
+    ways = (list(_followed(path.absolute())) for path in (*readable_roots(environment), *helper, *map(Path, read)) if path.exists())
+    roots = {form for way in ways if not any(hidden.intersection((form, *form.parents)) for form in way) for form in way}
+    table = {":minimal": "read", ":project_roots": "write"}
+    # A path inside a readable folder needs no entry of its own, and the sandbox cannot mount one over a link.
+    table.update((str(path), "read") for path in sorted(roots) if not roots.intersection(path.parents))
+    table.update((str(Path(path).resolve()), "write") for path in write)
+    table.update((str(path), "deny") for path in sorted(hidden))
+    return table
 
 
 @dataclass(frozen=True)
@@ -35,23 +67,37 @@ class CompileSandbox:
         """Expose only this case's generated source and outputs inside a masked temp root."""
         return replace(self, writable=(*self.writable, scratch.resolve()))
 
-    def argv(self) -> list[str]:
-        access = {p.resolve(): "write" for p in self.writable}
+    def argv(self, read=(), environment=None) -> list[str]:
         # A missing path has nothing to hide during one compile. Naming it would make each sandbox create and
         # remove a placeholder there, and concurrent sandboxes then fail on each other's.
-        access.update((path, "deny") for path in self.denied if path.exists())
-        entries = ", ".join(f'{json.dumps(str(path))}="{mode}"' for path, mode in access.items())
-        profile = f'{{extends=":workspace", filesystem={{{entries}}}, network={{enabled=false}}}}'
+        access = confined(read, self.writable, (path for path in self.denied if path.exists()), environment)
+        entries = ", ".join(f'{json.dumps(path)}="{mode}"' for path, mode in access.items())
+        profile = f'{{filesystem={{{entries}}}, network={{enabled=false}}}}'
         return ["codex", "sandbox", "-c", f"permissions.merlin-grade={profile}", "-c",
                 'default_permissions="merlin-grade"', "--"]
+
+
+@contextlib.contextmanager
+def _own_folders(jail: CompileSandbox | None, values: dict):
+    """The jail of one command: it writes its output folder, and its temporary files go to a folder of its own."""
+    with contextlib.ExitStack() as stack:
+        if jail is not None:
+            own = jail.writable or (Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="merlin-confined-"))),)
+            jail = replace(jail, writable=(*([Path(values["out"]).resolve()] if "out" in values else []), *own))
+        yield jail
 
 
 @contextlib.contextmanager
 def _compile_env(repo, values, env, *, temporary_parent=None):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
+    if temporary_parent is not None:  # confined: the launcher's temporary folder is not the candidate's to read
+        environment["TMPDIR"] = str(temporary_parent)
     for name in (phase_usage.LOG_ENV, "MERLIN_PROGRESS_TIER", "MERLIN_ROUND_DIR", "MERLIN_SNAPSHOT_DIGEST", "MERLIN_DEVELOPMENT_PROGRESS"):
         environment.pop(name, None)
+    descriptor = repo / "compiler-provider.json"
+    if constructing_compiler(environment) and descriptor.exists():
+        raise ValueError("this experiment requires the agent's target lowering in its own repository")
     if environment.get("MERLIN_COMPILER_PROFILE") == "native":
         environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
         environment.pop("PYTHONPATH", None)
@@ -59,10 +105,7 @@ def _compile_env(repo, values, env, *, temporary_parent=None):
         return
     design = environment.get("MERLIN_OOT_DESIGN")
     environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
-    descriptor = repo / "compiler-provider.json"
     if descriptor.is_file():
-        if environment.get("MERLIN_AGENT_AUTHORS_LOWERING") == "1":
-            raise ValueError("this experiment requires the agent's target lowering in its own repository")
         from merlin.oot.designs import backend_source
 
         provider = json.loads(descriptor.read_text())
@@ -129,13 +172,18 @@ def run_command(
 ) -> str:
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
-    temporary_parent = jail.writable[-1] if jail is not None and jail.writable else None
     try:
-        with (_compile_env(repo, values, env, temporary_parent=temporary_parent) as environment,
-              _context(argv, repo, values, environment, temporary_parent=temporary_parent) as supplied,
-              _command_design_context(repo, supplied, environment, temporary_parent) as invocation):
-            command = [*(jail.argv() if jail is not None else []),
-                       *(a.format(**invocation) if "{" in a else a for a in argv)]
+        with (_own_folders(jail, values) as jail,
+              _compile_env(repo, values, env, temporary_parent=jail and jail.writable[-1]) as environment,
+              _context(argv, repo, values, environment, temporary_parent=jail and jail.writable[-1]) as supplied,
+              _command_design_context(repo, supplied, environment, jail and jail.writable[-1]) as invocation):
+            handed = {path if path.is_dir() else path.parent for path in map(Path, invocation.values()) if path.is_absolute()}
+            command = [a.format(**invocation) if "{" in a else a for a in argv]
+            if jail is not None:
+                # Codex lists the placeholders it mounts over a folder's missing protected names in its temporary folder.
+                # Sandboxes that share a working folder must share that list, so only the command is told its own folder.
+                command = [*jail.argv(handed, environment), "env", f"TMPDIR={environment['TMPDIR']}", *command]
+                environment = {**environment, "TMPDIR": tempfile.gettempdir()}
             with phase_usage.launch("compile", command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, env=environment, start_new_session=True) as proc:
                 try:
@@ -297,9 +345,23 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                                     lambda: load_design(design_path(plan.manifest.target, design)))
 
     if through:
+        if through == "commands":
+            from merlin.compiler.lower.checks import check_schedules
+            from merlin.contracts import load_design
+            from merlin.oot.grading.input import design_path
+
+            try:
+                spec = load_design(design_path(plan.manifest.target, design))
+                report = check_schedules(None, final, spec)
+                if interface_text is None:
+                    return "command inspection requires the placed program"
+                command_level.verify_products(interface_text, None, None, final, spec, report=report,
+                                              dialects=interface_dialects)
+            except (KeyError, ValueError, ParseError, VerifyException) as error:
+                return f"invalid command schedule: {error}"
         passes = staged_pass_names(hooks, through)
         if record.get("passes") != passes or any(op.startswith("merlin_iface.") for op in operations):
-            return "the virtual tile receipt does not describe the declared tile conversion"
+            return f"the {through} receipt does not describe the declared {through} conversion"
         if problem := check_record(hooks, record, plan):
             return problem
         problem, verdicts = library_verdicts()

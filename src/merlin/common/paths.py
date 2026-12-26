@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import functools
 import os
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 
@@ -290,7 +292,7 @@ def _component(text: str, what: str) -> str:
 
 
 def experiment_dir(design: str, name: str) -> Path:
-    """``<out>/experiments/<design>/<name>``, mirroring ``examples/designs/<design>/experiments/<name>``."""
+    """``<out>/experiments/<design>/<name>``, using the selected design and study name."""
     return experiments_dir() / _component(design, "design") / _component(name, "experiment name")
 
 
@@ -391,6 +393,21 @@ def env(key: str, default: str | None = None) -> str | None:
     ``os.environ`` (the reason those capabilities looked unavailable unless the caller exported the vars
     by hand). Per-process and read-only: it NEVER mutates ``os.environ`` (safe on a shared host)."""
     return os.environ.get(key) or _dotenv().get(key) or default
+
+
+def readable_roots(environment: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """What a confined command may read besides the folders it is handed.
+
+    This checkout, the Python that runs it with its import path, and each path a machine setting names:
+    this checkout's ``.env`` and the environment's ``MERLIN_*`` and ``RISCV``. A setting that lists
+    several paths names none, so a search path grants nothing.
+    """
+    environment = os.environ if environment is None else environment
+    named = {**read_dotenv(repo_root() / ".env"),
+             **{key: value for key, value in environment.items() if key.startswith("MERLIN_") or key == "RISCV"}}
+    imports = (*sys.path, *environment.get("PYTHONPATH", "").split(os.pathsep))
+    paths = [repo_root(), sys.executable, sys.prefix, sys.base_prefix, *imports, *named.values()]
+    return tuple(dict.fromkeys(Path(path) for path in map(str, paths) if os.path.isabs(path) and os.path.exists(path)))
 
 
 def mlir_dir() -> Path | None:

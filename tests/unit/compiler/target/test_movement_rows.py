@@ -49,7 +49,7 @@ def program(row, trips=2):
 
 
 @pytest.mark.parametrize("name,row,commands", [
-    ("gemmini", 48, 4), ("gemmini", 112, 8), ("mx_gemmini", 112, 8), ("atlas", 4096, 4), ("atlas", 8160, 8)])
+    ("gemmini", 48, 4), pytest.param("gemmini", 112, 8, id="eight-row-transfers"), ("mx_gemmini", 112, 8), ("atlas", 4096, 4), ("atlas", 8160, 8)])
 def test_every_design_gets_the_fewest_legal_rows(name, row, commands):
     design = load_design(DESIGNS / name / "spec")
     report = check_rows(program(row), split_rows(program(row), design), design)

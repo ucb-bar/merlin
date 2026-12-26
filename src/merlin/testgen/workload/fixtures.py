@@ -284,22 +284,3 @@ def verify_expert(workload, result):
         "up_clipped_elements": int((up.abs() > clip).sum()),
         "checks": ["exact_expert_ids", "scalar_softmax", "scalar_clipped_swiglu", "fp64_weighted_sum"],
     }
-
-
-def atlas_application(workload):
-    """Resolve the declared Atlas program geometry and CPU argument types."""
-    if workload["id"] == "dot_relu_add_fanout":
-        phase, = workload["observed_phases"]
-        inputs = phase["inputs"]
-        if [row["name"] for row in inputs] != ["activation", "weight", "residual"]:
-            raise ValueError("the fan-out witness requires activation, weight and residual inputs")
-        if any(row["dtype"] != "bf16" for row in inputs):
-            raise ValueError("the fan-out witness requires BF16 operands")
-        shape = [row["shape"] for row in inputs]
-        model, seed = DotReluAdd(), 1
-    elif workload["id"] == "scaled_dot_product_attention":
-        return attention_application(workload)
-    else:
-        return None
-    generator = torch.Generator().manual_seed(seed)
-    return model, tuple(torch.randn(dims, generator=generator).bfloat16() for dims in shape)

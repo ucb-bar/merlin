@@ -3,6 +3,12 @@
   "entries": [
     {
       "id": "layout.propagate",
+      "contract": {
+        "precondition": "Consumers agree on the permutation and padding",
+        "storage": "tensor strides and packed tiles",
+        "expected_effect": "fewer materialized transposes",
+        "possible_cost": "strided access or repacking"
+      },
       "family": "global",
       "requires": [],
       "any": [],
@@ -16,6 +22,12 @@
     },
     {
       "id": "move.split_rows",
+      "contract": {
+        "precondition": "Every piece is legal and covers the original interval once",
+        "storage": "transfer rows and bank boundaries",
+        "expected_effect": "requests fit the mover limits",
+        "possible_cost": "more requests and setup"
+      },
       "family": "common",
       "requires": [],
       "any": ["explicit_dma"],
@@ -24,13 +36,20 @@
       "call": "merlin.compiler.target.common.movement.rows:split_rows",
       "checker": "merlin.compiler.target.common.movement.rows:check_rows",
       "proof": "checked",
-      "test": "tests/unit/compiler/target/test_movement_rows.py::test_every_design_gets_the_fewest_legal_rows[gemmini-112-8]",
+      "test": "tests/unit/compiler/target/test_movement_rows.py::test_every_design_gets_the_fewest_legal_rows[eight-row-transfers]",
+      "transfer": "tests/unit/compiler/target/test_movement_rows.py::test_every_design_gets_the_fewest_legal_rows",
       "relieves": [],
       "when": "Use it on MLIR with memref.dma_start and memref.dma_wait when a transfer may be longer than one command row of the data mover, or before raising a row length.",
       "effect": "Splits each transfer into the fewest rows that satisfy the mover's length, size, address and local-row rules in its direction, gives each row a completion tag and keeps no more in flight than the mover has channels. The checker replays both programs and requires the same bytes and the same order of accesses. A length that is not a whole number of size units is refused: pad it first."
     },
     {
       "id": "contract.accumulate",
+      "contract": {
+        "precondition": "The reduction and accumulator precision permit continuation",
+        "storage": "partial sums",
+        "expected_effect": "fewer partial-sum round trips",
+        "possible_cost": "longer accumulator occupancy"
+      },
       "family": "common",
       "requires": [],
       "any": ["accumulator", "register_file"],
@@ -39,13 +58,20 @@
       "call": "merlin.compiler.target.common.contraction.accumulate:accumulate",
       "checker": "merlin.compiler.target.common.contraction.accumulate:check_accumulation",
       "proof": "checked",
-      "test": "tests/unit/compiler/target/test_contraction_accumulate.py::test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact[atlas-mxu0_matmul-True-2]",
+      "test": "tests/unit/compiler/target/test_contraction_accumulate.py::test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact[transposed-two-live]",
+      "transfer": "tests/unit/compiler/target/test_contraction_accumulate.py::test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact",
       "relieves": ["movement"],
       "when": "Use it on static linalg.generic matrix products larger than the unit's tile, above all when K spans several tiles and partial sums would otherwise be read out and added again.",
       "effect": "Tiles the product, chains the K steps of each output tile through the unit's own partial sums and interleaves as many output tiles as it holds, so they share each weight tile. The body is copied, so any number format works. With several mappings, name the one a product uses in its merlin.mapping attribute."
     },
     {
       "id": "contract.rotate_slots",
+      "contract": {
+        "precondition": "Each prior reader completes before its slot is overwritten",
+        "storage": "weight slots and accumulators",
+        "expected_effect": "alternating owners with completed reuse",
+        "possible_cost": "more live slots and waits"
+      },
       "family": "common",
       "requires": ["register_file", "software_hazards"],
       "any": [],
@@ -62,6 +88,12 @@
     },
     {
       "id": "config.elide",
+      "contract": {
+        "precondition": "Every written field already has the requested value",
+        "storage": "configuration registers",
+        "expected_effect": "fewer setters",
+        "possible_cost": "additional control flow"
+      },
       "family": "common",
       "requires": [],
       "any": ["rocc", "mmio_csr"],
@@ -70,12 +102,19 @@
       "proof": "lean:proved",
       "lean": "target.common.loops.configuration",
       "test": "tests/unit/compiler/target/test_configuration_elision.py::test_redundant_setters_are_removed_and_the_rewrite_is_verified",
+      "transfer": "tests/unit/compiler/target/test_configuration_described.py::test_the_design_s_own_description_lets_the_passes_remove_its_repeated_settings",
       "relieves": ["issue"],
-      "when": "Use it on a straight-line kernel whose configuration commands rewrite persistent fields to values they already hold; supply a ConfigurationAdapter that decodes each call's reads, writes and clobbers from its actual operands.",
+      "when": "Use it on a straight-line kernel whose configuration commands rewrite persistent fields to values they already hold; supply a ConfigurationAdapter that decodes each call's reads, writes and clobbers from its actual operands. Where the hardware resolves hazards, described_configuration(design) in the same module builds that adapter from the design's own description of its commands.",
       "effect": "Drops a pure, ordered configuration write only when every field it writes already holds that value; unknown or unordered calls are barriers that forget all state. The checker rebuilds the omissions from the output alone, and the Lean proof covers every pair it accepts."
     },
     {
       "id": "config.hoist_loops",
+      "contract": {
+        "precondition": "The loop runs and its invariant setters commute with entry effects",
+        "storage": "configuration registers",
+        "expected_effect": "fewer executed setters",
+        "possible_cost": "longer configuration lifetime"
+      },
       "family": "common",
       "requires": [],
       "any": ["rocc", "mmio_csr"],
@@ -84,12 +123,19 @@
       "proof": "lean:proved",
       "lean": "target.common.loops.configuration_loops",
       "test": "tests/unit/compiler/target/test_configuration_loops.py::test_nested_loops_never_assume_unknown_initial_state",
+      "transfer": "tests/unit/compiler/target/test_configuration_described.py::test_the_design_s_own_description_lets_the_passes_remove_its_repeated_settings",
       "relieves": ["issue"],
       "when": "Use it when a counted loop re-issues the same configuration writes every iteration and nothing in the loop, nested loops included, writes those fields; supply the same ConfigurationAdapter as for config.elide.",
       "effect": "Moves an ordered prefix of pure configuration writes in front of a loop that runs at least once, and never a setter that mentions the loop variable. The checker rebuilds the moved prefix from the output alone and refuses a prefix longer than the body; the Lean proof covers every pair it accepts. Prefer it to the hoist_config primitive."
     },
     {
       "id": "config.counted_cleanup",
+      "contract": {
+        "precondition": "Every reaching iteration supplies the same state",
+        "storage": "configuration registers",
+        "expected_effect": "fewer setters on counted paths",
+        "possible_cost": "specialized prologue"
+      },
       "family": "common",
       "requires": [],
       "any": ["rocc", "mmio_csr"],
@@ -97,12 +143,19 @@
       "checker": "merlin.compiler.target.common.loops.configuration_loops:verify_counted_configuration_rewrite",
       "proof": "checked",
       "test": "tests/unit/compiler/target/test_counted_configuration_cleanup.py::test_intact_nested_loop_indices_and_complete_observations",
+      "transfer": "tests/unit/compiler/target/test_configuration_described.py::test_the_design_s_own_description_lets_the_passes_remove_its_repeated_settings",
       "relieves": ["issue"],
       "when": "Use it after config.hoist_loops, on loop nests whose later iterations re-write configuration that the previous iteration left in place.",
       "effect": "Drops a setter inside a counted loop only when every iteration that reaches it already holds the value; unknown or clobbering calls keep the setter. Its verifier checks every run; it has no Lean model yet."
     },
     {
       "id": "storage.temporaries",
+      "contract": {
+        "precondition": "Private copies agree and overlapping lifetimes have disjoint allocations",
+        "storage": "local allocations",
+        "expected_effect": "fewer copies or lower peak address",
+        "possible_cost": "bank contention"
+      },
       "family": "common",
       "requires": [],
       "any": ["scratchpad", "accumulator", "register_file"],
@@ -116,6 +169,12 @@
     },
     {
       "id": "completion.fuse_streams",
+      "contract": {
+        "precondition": "Each stream preserves order and observes its required drains",
+        "storage": "independent stream buffers",
+        "expected_effect": "interleaved streams with the same completion edges",
+        "possible_cost": "queue pressure"
+      },
       "family": "common",
       "requires": [],
       "any": ["queued_dependency", "explicit_dma"],
@@ -129,6 +188,16 @@
     },
     {
       "id": "dense.reuse_operands",
+      "contract": {
+        "precondition": "The retained operand is invariant and survives through its last consumer",
+        "storage": "scratchpad",
+        "expected_effect": "fewer input bytes with equal logical coverage",
+        "possible_cost": "more live rows",
+        "observation": {
+          "metric": "bytes",
+          "direction": "decrease"
+        }
+      },
       "cca": {"observations": ["operand_residency", "resident_operand"], "probe": "fewer_requested_input_bytes"},
       "family": "systolic",
       "requires": [],
@@ -146,6 +215,16 @@
     },
     {
       "id": "dense.reuse_array",
+      "contract": {
+        "precondition": "Following products use the same weight tile without clobber",
+        "storage": "array weights",
+        "expected_effect": "more products per fresh weight",
+        "possible_cost": "loop interchange and setup",
+        "observation": {
+          "metric": "fresh",
+          "direction": "decrease"
+        }
+      },
       "cca": {"observations": ["array_residency"], "probe": "more_products_per_weight_load"},
       "family": "systolic",
       "requires": ["weight_stationary"],
@@ -163,6 +242,19 @@
     },
     {
       "id": "dense.widen_loads",
+      "contract": {
+        "precondition": "Joined transfers cover adjacent tiles with compatible strides and limits",
+        "storage": "transfer windows",
+        "expected_effect": "fewer requests for equal bytes",
+        "possible_cost": "larger live bands",
+        "observation": {
+          "metric": "loads",
+          "direction": "decrease",
+          "preserve": [
+            "bytes"
+          ]
+        }
+      },
       "cca": {"observations": ["grouped_transfer", "transfer_width"], "probe": "fewer_requests_same_bytes"},
       "family": "systolic",
       "requires": ["explicit_dma"],
@@ -180,6 +272,21 @@
     },
     {
       "id": "dense.overlap_loads",
+      "contract": {
+        "precondition": "Moved loads dominate their uses without overwriting live rows",
+        "storage": "scratchpad windows",
+        "expected_effect": "smaller input prefix before compute",
+        "possible_cost": "more sites, setup or queue pressure",
+        "observation": {
+          "metric": "first_compute.known_bytes",
+          "direction": "decrease",
+          "costs": [
+            "loads",
+            "bytes"
+          ],
+          "tradeoff": "prefix_traffic_tradeoff"
+        }
+      },
       "cca": {"observations": ["load_issue_order"], "probe": "smaller_first_compute_prefix"},
       "family": "systolic",
       "requires": ["explicit_dma"],
@@ -197,6 +304,24 @@
     },
     {
       "id": "dense.stage_weights",
+      "contract": {
+        "precondition": "Independent K slots, one M tile, matching producers and readers, no explicit completion edges",
+        "storage": "two disjoint weight banks with capacity for all reduction slots",
+        "expected_effect": "more weight bank switches at equal requests, bytes and product order",
+        "possible_cost": "larger issue prefix, paired loop body and more live rows",
+        "observation": {
+          "metric": "weight_staging.band_sequence.changes",
+          "direction": "increase",
+          "preserve": [
+            "loads",
+            "bytes",
+            "product_order",
+            "weight_staging.rows_per_band",
+            "weight_staging.request_order",
+            "weight_staging.requests"
+          ]
+        }
+      },
       "cca": {"observations": ["operand_staging"], "probe": "interleaved_weight_banks"},
       "family": "systolic",
       "requires": ["explicit_dma"],
@@ -214,6 +339,12 @@
     },
     {
       "id": "dense.compact",
+      "contract": {
+        "precondition": "The chosen block fits all operand and output stores",
+        "storage": "scratchpad and accumulator",
+        "expected_effect": "bounded panel footprint",
+        "possible_cost": "more loop iterations"
+      },
       "cca": {"observations": ["tile_traversal"], "probe": "different_product_order"},
       "family": "systolic",
       "requires": [],
@@ -228,6 +359,12 @@
     },
     {
       "id": "dense.panel_pipeline",
+      "contract": {
+        "precondition": "Panel reuse respects read, write and completion hazards",
+        "storage": "two reduction windows",
+        "expected_effect": "overlapping issue intervals with valid reuse",
+        "possible_cost": "additional panel storage"
+      },
       "cca": {"observations": ["alternating_storage"], "probe": "interleaved_slot_lifetimes"},
       "family": "systolic",
       "requires": [],
@@ -242,6 +379,12 @@
     },
     {
       "id": "dense.m_panels",
+      "contract": {
+        "precondition": "Every row panel uses the same unmodified right operand",
+        "storage": "retained weights",
+        "expected_effect": "fewer repeated weight requests",
+        "possible_cost": "longer weight residency"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -255,6 +398,12 @@
     },
     {
       "id": "dense.panel_epochs",
+      "contract": {
+        "precondition": "All reductions retain their original dependencies across the merged epoch",
+        "storage": "partial sums and completion queues",
+        "expected_effect": "fewer drains",
+        "possible_cost": "queue backpressure"
+      },
       "cca": {"observations": ["fence_spacing"], "probe": "different_sync_count"},
       "family": "systolic",
       "requires": [],
@@ -269,6 +418,12 @@
     },
     {
       "id": "dense.readout_overlap",
+      "contract": {
+        "precondition": "The finalized output has compatible readout and no pending write",
+        "storage": "output accumulator",
+        "expected_effect": "readouts among later products",
+        "possible_cost": "writeback contention"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -282,6 +437,12 @@
     },
     {
       "id": "dense.ready_readout",
+      "contract": {
+        "precondition": "The tile is finalized and has a valid store destination",
+        "storage": "accumulator owners",
+        "expected_effect": "earlier readout of finished tiles",
+        "possible_cost": "issue fragmentation"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -295,6 +456,12 @@
     },
     {
       "id": "dense.pipeline",
+      "contract": {
+        "precondition": "The selected pipeline checks every product, consumer and completion",
+        "storage": "operand panels and output tiles",
+        "expected_effect": "smaller issue gaps",
+        "possible_cost": "extra buffers and setup"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -308,6 +475,12 @@
     },
     {
       "id": "dense.segmented_pipeline",
+      "contract": {
+        "precondition": "Each segment preserves the K chain and observable stores",
+        "storage": "retained operands and segments",
+        "expected_effect": "fewer repeated transfers",
+        "possible_cost": "segment boundaries"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -321,6 +494,12 @@
     },
     {
       "id": "dense.segmented_tile_loads",
+      "contract": {
+        "precondition": "Each wide segment projects to the same scalar tiles",
+        "storage": "transfer bands",
+        "expected_effect": "fewer segmented loads",
+        "possible_cost": "tail fragmentation"
+      },
       "family": "systolic",
       "requires": ["explicit_dma"],
       "any": [],
@@ -334,6 +513,12 @@
     },
     {
       "id": "dense.panel_tile_loads",
+      "contract": {
+        "precondition": "Wide panel accesses preserve all dependencies and drains",
+        "storage": "panel bands",
+        "expected_effect": "fewer panel loads",
+        "possible_cost": "additional live rows"
+      },
       "family": "systolic",
       "requires": ["explicit_dma"],
       "any": [],
@@ -347,6 +532,12 @@
     },
     {
       "id": "dense.row_join",
+      "contract": {
+        "precondition": "Rows share compatible reduction and readout contracts",
+        "storage": "row tile",
+        "expected_effect": "fewer repeated column loads",
+        "possible_cost": "larger output tile"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -360,6 +551,12 @@
     },
     {
       "id": "dense.shared_lhs_group",
+      "contract": {
+        "precondition": "Members use the same unmodified left operand",
+        "storage": "shared left panel",
+        "expected_effect": "fewer left requests",
+        "possible_cost": "group storage and longer lifetime"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -373,6 +570,12 @@
     },
     {
       "id": "dense.shared_rhs",
+      "contract": {
+        "precondition": "Members use the same unmodified right operand",
+        "storage": "shared right panel",
+        "expected_effect": "fewer weight requests",
+        "possible_cost": "group storage and longer lifetime"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -386,6 +589,12 @@
     },
     {
       "id": "dense.shared_rhs_panels",
+      "contract": {
+        "precondition": "Full and tail panels preserve each member's output",
+        "storage": "shared weight panels",
+        "expected_effect": "bounded static sites across panels",
+        "possible_cost": "tail code"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -399,6 +608,12 @@
     },
     {
       "id": "dense.array_retention",
+      "contract": {
+        "precondition": "The preloaded weights remain live across later row iterations",
+        "storage": "array weights",
+        "expected_effect": "fewer fresh preloads",
+        "possible_cost": "peeled iteration"
+      },
       "family": "systolic",
       "requires": ["weight_stationary"],
       "any": [],
@@ -412,6 +627,12 @@
     },
     {
       "id": "conv.rhs_residency",
+      "contract": {
+        "precondition": "Every window uses the same packed weights and readout policy",
+        "storage": "filter rows",
+        "expected_effect": "fewer filter loads",
+        "possible_cost": "less space for image rows"
+      },
       "family": "systolic",
       "requires": [],
       "any": [],
@@ -425,6 +646,12 @@
     },
     {
       "id": "spatial.grouped_rolling_window",
+      "contract": {
+        "precondition": "Adjacent windows share rows and every live row fits in the ring",
+        "storage": "image ring",
+        "expected_effect": "fewer transport fences",
+        "possible_cost": "more ring storage"
+      },
       "cca": {"observations": ["rolling_window"], "probe": "fewer_fences_larger_ring"},
       "family": "systolic",
       "requires": [],

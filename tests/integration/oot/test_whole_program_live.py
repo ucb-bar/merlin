@@ -1,6 +1,7 @@
 """The whole-program check with real tools: its RISC-V rules against Spike, and the compilers that it accepts or not."""
 
 import json
+import os
 import random
 import re
 import struct
@@ -499,3 +500,18 @@ def test_grading_reports_the_verdict_on_the_whole_program(tmp_path, capsys):
                      "--max-dim", "20", "--gate", "program_result", "--verdict", "--out", str(tmp_path / "out")]) == 0
     verdict = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert not verdict["passed"] and verdict["decided"]["program_result"] == {"passed": 0, "failed": 1, "undecided": 0}
+
+
+NO_WAITS = """def run(text):
+    return "\\n".join(line for line in text.split("\\n") if "fence" not in line.lower())
+"""
+
+
+@pytest.mark.skipif(not all(map(os.environ.get, ("MERLIN_PERFORMANCE_PANEL", "MERLIN_DENSE_PANEL_BUNDLE"))), reason="no prepared dense panel")
+@pytest.mark.parametrize("passes, prove, passed", [({"one": NO_WAITS}, False, True), ({"one": NO_WAITS}, True, False), ({"one": FENCES}, True, True)])
+def test_a_speed_counts_only_with_a_proof(tmp_path, capsys, passes, prove, passed):
+    """Without its waits the program is faster and gives the right numbers in the one run that measures it."""
+    assert cli.main(["grade-panel", str(compiler(tmp_path, passes)), "--kind", "dense", "--case", "matmul:16x16x16", "--fidelity", "functional",
+                     "--verdict", "--out", str(tmp_path / "out"), *(["--prove"] if prove else [])]) == 0
+    verdict = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert verdict["passed"] is passed and ("program_result: wrong" in json.dumps(verdict)) is not passed

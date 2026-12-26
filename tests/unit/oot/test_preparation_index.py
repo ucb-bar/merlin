@@ -87,3 +87,30 @@ def test_study_gate_indexes_source_and_requires_pinned_target(tmp_path):
     write_pretty_json(timing, measured | {"gate_sha256": "different"})
     with raises(ValueError, contains="performance gate digest"):
         publish_study_tests(repository, functional=functional, performance=timing)
+
+
+def test_cca_inventory_uses_recorded_inputs_instead_of_target_conventions(tmp_path):
+    from merlin.oot.repository.prepared_kernels import inventory, publish_kernels, record_fixtures
+
+    run = tmp_path / "capture"
+    folder = run / "nonstandard"
+    folder.mkdir(parents=True)
+    source, obj = run / "example.S", folder / "assembled.o"
+    source.write_text("ret")
+    obj.write_bytes(b"fixture")
+    write_pretty_json(folder / "lifted.json", {
+        "target": {"design": "array"}, "program": {"sha256": sha256_file(obj)},
+    })
+    index = record_fixtures(run, "array", source, {"checked": obj})
+    assert str(run) not in index.read_text()
+    publish_kernels(tmp_path / "oot", "array", run)
+    assert "checked/assembled.o" in inventory(tmp_path / "oot")
+    obj.write_bytes(b"changed")
+    with raises(ValueError, contains="differs from its recorded digest"):
+        publish_kernels(tmp_path / "changed", "array", run)
+    record = json.loads(index.read_text())
+    record["fixtures"][0]["input"] = "../outside"
+    (tmp_path / "outside").write_bytes(b"fixture")
+    write_pretty_json(index, record)
+    with raises(ValueError, contains="escapes the run"):
+        publish_kernels(tmp_path / "invalid", "array", run)

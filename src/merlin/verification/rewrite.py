@@ -32,6 +32,8 @@ def _steps(machine, commands):
         if is_setting(form) and name.partition(".")[0] not in machine.then:
             if first:
                 raise ReorderError(f"{name} comes between {first[-1][0]} and the command that completes it")
+            if isinstance(problem := machine.touch(name, fields).problem, Refuted):  # it is issued even if no command uses it
+                raise ReorderError(f"{name}: {problem}")
             settings[(kind, *([fields[form["bank"]]] if form["bank"] else []))] = command
             continue
         step = _Step((*first, *(settings[use] for use in uses.get(name, ()) if use in settings), command))

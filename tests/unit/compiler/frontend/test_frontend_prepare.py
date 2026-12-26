@@ -249,3 +249,40 @@ def test_lower_preserves_authored_dialect_and_storage(bundle_copy, from_path):
     assert '"memref.dealloc"' in lowered.text
     program = admitted.program("forward")
     assert seen == [*program.arguments, *program.results] * 2
+
+
+def test_format_policy_checks_recipe_sites_and_integer_census(bundle_copy):
+    import json
+
+    from merlin.compiler.frontend.bundle import BundleError
+    from merlin.infra.artifacts import file_sha256
+
+    root, _ = bundle_copy("int8")
+    path = root / "bundle.json"
+    manifest = json.loads(path.read_bytes())
+    formats = {"a": "byte", "b": "byte", "c": "sum"}
+    policy = {"schema": "format_policy", "choices": {"product": formats}, "default": "product",
+              "formats": {"byte": {"kind": "signed_integer", "bits": 8},
+                          "sum": {"kind": "signed_integer", "bits": 32}}}
+    recipe = root / "recipe.json"
+    recipe.write_text(json.dumps(policy))
+    manifest["format"] = "policy"
+    manifest["quantization"] = {"recipe": {"schema": "format_policy", "path": recipe.name,
+                                          "sha256": file_sha256(recipe)}}
+    program = manifest["programs"][0]
+    program["quantization"]["sites"] = [{"choice": "product", "formats": formats}]
+    path.write_text(json.dumps(manifest))
+    prepared, = prepare(open_bundle(root))
+    assert prepared.census["prepared"]["integer_contractions"] == 3
+
+    program["census"]["integer_contractions"] = 0
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(FrontendRefusal, match="C10"):
+        prepare(open_bundle(root))
+    formats["a"] = "sum"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(BundleError, match="site formats"):
+        open_bundle(root)
+    recipe.write_text("{}")
+    with pytest.raises(BundleError, match="recorded sha256"):
+        open_bundle(root)

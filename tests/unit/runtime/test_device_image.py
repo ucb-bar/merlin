@@ -213,3 +213,22 @@ def test_image_binder_requires_explicit_async_and_falls_back_for_unsupported_ima
     bind = image_binder("unused", design=design, async_queue=queue)
     with raises(ValueError, contains="different queue"):
         link_image_calls(linked, design=design, bind=bind)
+
+
+def test_program_artifact_preserves_image_and_abi(compiled, tmp_path):
+    from merlin.oot.artifacts import export
+
+    design, interface, receipt = compiled
+    record = json.loads(receipt.read_bytes())
+    record.update(stages=[], passes=[])
+    record["device_image"].update(format="raw-le32", word_count=1)
+    receipt.write_text(json.dumps(record))
+    out = tmp_path / "published"
+    export(out, build=receipt.parent, design=design, placed=interface)
+    emission = out / "11-emission"
+    assert json.loads((emission / "program.json").read_bytes())["execution"] == "device"
+    for name in ("program.bin", "abi.json"):
+        assert (emission / name).read_bytes() == (receipt.parent / name).read_bytes()
+    (receipt.parent / "program.bin").write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="differs"):
+        export(tmp_path / "wrong", build=receipt.parent, design=design)

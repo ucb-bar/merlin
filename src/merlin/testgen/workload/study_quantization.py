@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from merlin.contracts.providers import require
 from merlin.common.digest import canonical_sha256, write_pretty_json
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.numerics.recipes import floating_recipe
@@ -24,8 +25,12 @@ def _export_authored(model, arguments, quantizer, source):
     import torch
     from m2m.quantize.authored import rewrite
 
-    graph, annotations = rewrite(torch.export.export(model, arguments), quantizer)
+    prepared = torch.export.export(model, arguments)
     source.mkdir(parents=True)
+    torch.export.save(prepared, source / "source.pt2")
+    (source / "pytorch.fx.py").write_text(prepared.graph_module.code)
+    (source / "graph.txt").write_text(str(prepared.graph))
+    graph, annotations = rewrite(prepared, quantizer)
     exported = torch.export.export(graph, arguments)
     torch.export.save(exported, source / "program.pt2")
     write_pretty_json(source / "annotations.json", annotations)
@@ -174,7 +179,8 @@ def _seeded_tile_probes(design, mapping, signature, destination, repository):
     import numpy as np
     import torch
 
-    from atlas_mlir_native.mxu1_capture import CalibratedMatmul, instruction_inputs
+    calibrated = require(design.name, "references", "calibrated")()
+    CalibratedMatmul, instruction_inputs = calibrated.CalibratedMatmul, calibrated.instruction_inputs
 
     from merlin.testgen.workload.pytorch_corpus import package_cases
     from merlin.testgen.workload.tile_references import reference_source
@@ -182,7 +188,7 @@ def _seeded_tile_probes(design, mapping, signature, destination, repository):
     provider = QuantizationProvider(repository, design)
     recipe = provider.recipe(mapping)
     m, n, k = signature.mnk
-    reference = {"kind": "atlas_anchored_fp8_bf16", "unit": design.name}
+    reference = {"kind": require(design.name, "references", "seeded_kind"), "unit": design.name}
     cases = []
     authored = []
 
@@ -218,8 +224,9 @@ def capture_mx_formats(design, destination, mxq):
     from itertools import product
 
     import torch
-    from mx_gemmini_support.mxquant_source import MXQuantSource
-    from mx_gemmini_support.torchao_block import BlockScaledMatmul, ScaleBytes, element_types
+    MXQuantSource = require(design.name, "references", "upstream")().MXQuantSource
+    module = require(design.name, "references", "block")()
+    BlockScaledMatmul, ScaleBytes, element_types = module.BlockScaledMatmul, module.ScaleBytes, module.element_types
 
     from merlin.testgen.workload.pytorch_corpus import package_cases
 
@@ -229,7 +236,7 @@ def capture_mx_formats(design, destination, mxq):
     cases = []
     with MXQuantSource.read(mxq).activate(destination / "upstream"):
         from mxq import scale_factor
-        from mxq.block import mxgemmini
+        quantizer = require(design.name, "references", "quantizer")()
         from mxq.element_quant import float_em
         from mxq.element_quant.formats import get
 
@@ -244,9 +251,9 @@ def capture_mx_formats(design, destination, mxq):
                 codes = float_em.quantize(groups / factors, fmt.e, fmt.m, rounding_mode="rne", grid="ocp")
                 restored = (codes * factors).flatten(-2)[..., :rows.shape[-1]]
                 return restored.T if axis == 0 else restored
-            codes, factors = mxgemmini.quantize(value, name, axis=axis, block_size=block, rounding_mode="rne",
+            codes, factors = quantizer.quantize(value, name, axis=axis, block_size=block, rounding_mode="rne",
                                                 scale_floor=scale["minimum_absmax"])
-            return mxgemmini.dequantize(codes, factors, axis=axis, block_size=block)
+            return quantizer.dequantize(codes, factors, axis=axis, block_size=block)
 
         def make(activation, weight, logical, *, weight_scale="operand_scale"):
             key = f"{names[activation]}_{names[weight]}_{'x'.join(map(str, logical))}"
@@ -299,8 +306,11 @@ def capture_mx_formats(design, destination, mxq):
 def _packed_probes(design, mapping, signature, destination, *, mxq):
     import numpy as np
     import torch
-    from mx_gemmini_support.merlin_operands import encode_fp8, encode_packed
-    from mx_gemmini_support.mxquant_source import MXQuantSource, REVISION, copy_package, package_digest
+    operands = require(design.name, "references", "operands")()
+    encode_fp8, encode_packed = operands.encode_fp8, operands.encode_packed
+    source = require(design.name, "references", "upstream")()
+    MXQuantSource, REVISION = source.MXQuantSource, source.REVISION
+    copy_package, package_digest = source.copy_package, source.package_digest
 
     from merlin.compiler.interface.tiles import reference_recipe
     from merlin.compiler.quantization.torchao import FloatingTileQuantization

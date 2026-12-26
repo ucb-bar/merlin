@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from merlin.contracts.providers import require
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from merlin.testgen.workload.contraction_tiles import capture_contraction_case, 
 from merlin.testgen.workload.tile_references import reference_module, reference_source, register_tile
 
 
-def _atlas_quantize(design, mapping, directory, left, right):
+def _transposed_fp8_quantize(design, mapping, directory, left, right):
     import torch
 
     capture(design, mapping, directory, logical_inputs=(left, right))
@@ -41,13 +42,13 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
         raise ValueError(f"{design.name}.{mapping} does not expose an unseeded matrix tile")
     formats = signature.element, signature.result, signature.transposed
     integer = formats == ("i8", "i32", False) and not signature.lane_precision
-    atlas = formats == ("f8E4M3FN", "bf16", True) and not signature.lane_precision
+    transposed_fp8 = formats == ("f8E4M3FN", "bf16", True) and not signature.lane_precision
     mx = formats == ("i8", "bf16", False) and bool(signature.lane_precision)
-    if not (integer or atlas or mx):
+    if not (integer or transposed_fp8 or mx):
         raise ValueError(f"{design.name}.{mapping} has no CPU reference for application panels")
     if integer and batch_index is not None:
         raise ValueError("this batched witness requires an FP32 source")
-    reference_kind = "signed_i8_i32" if integer else "ordered_fp8_bf16" if atlas else "mxq_mxfp8"
+    reference_kind = "signed_i8_i32" if integer else "ordered_fp8_bf16" if transposed_fp8 else "mxq_mxfp8"
     m, n, k = signature.mnk
     contraction = captured_contraction(
         section_bundle, program, fqn=fqn, region=region, operation=operation, integer=integer, batch_index=batch_index
@@ -62,32 +63,32 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     cpu_reference = {"kind": reference_kind, "unit": design.name, "output_shape": [m, n]}
     runtime = nullcontext()
     if mx:
-        from mx_gemmini_support.mxquant_source import MXQuantSource, REVISION, package_digest
+        upstream_source = require(design.name, "references", "upstream")()
 
         if mxq is None:
             raise ValueError("MXFP8 requires a pinned MXQuant archive or checkout")
-        runtime = MXQuantSource.read(mxq).activate(bound / "upstream")
+        runtime = upstream_source.MXQuantSource.read(mxq).activate(bound / "upstream")
     with runtime as upstream:
         if mx:
             cpu_reference.update(lanes=signature.lane_precision,
-                                 upstream={"revision": REVISION, "mxq_tree_sha256": package_digest(upstream)})
+                                 upstream={"revision": upstream_source.REVISION, "mxq_tree_sha256": upstream_source.package_digest(upstream)})
         recipe = reference_recipe(design, mapping)
         identity = register_tile(recipe, cpu_reference)
         folders = {tile.rows: floating / f"row-tile-{index}" for index, tile in enumerate(tiles)}
         reference = reference_module(reference_kind)
         if integer:
             evaluate = reference.signed_i8_i32_tile
-        elif atlas:
+        elif transposed_fp8:
             evaluate = reference.ordered_fp8_tile
         else:
-            from mx_gemmini_support.merlin_operands import encode_fp8
+            encode_fp8 = require(design.name, "references", "operands")().encode_fp8
 
             evaluate = reference.mx_fp8_tile(signature.lane_precision)
             scale = design.numerics["policy"]["operand_scale"]
 
         def encode(tile):
-            if atlas:
-                return _atlas_quantize(design, mapping, folders[tile.rows], tile.lhs, tile.rhs)
+            if transposed_fp8:
+                return _transposed_fp8_quantize(design, mapping, folders[tile.rows], tile.lhs, tile.rhs)
             operands = torch.from_numpy(tile.lhs), torch.from_numpy(tile.rhs)
             return operands if integer else encode_fp8(signature, scale, *operands)
 
@@ -105,7 +106,7 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     for tile, (lhs, rhs), words in zip(tiles, encoded, expected, strict=True):
         folder = folders[tile.rows]
         tensors = folder / "tensors.npz"
-        if atlas:
+        if transposed_fp8:
             with np.load(tensors, allow_pickle=False) as arrays:
                 np.testing.assert_array_equal(arrays["result_bf16"], words, strict=True)
         else:
@@ -122,15 +123,15 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
             restored = torch.from_numpy(words).view(torch.bfloat16).float().numpy()
             precision = tile.compare_float(restored)
             panel["fp32_panel_comparison"] = {key: precision[key] for key in ("exact", "max_abs", "rel_l2", "cosine")}
-        if atlas:
+        if transposed_fp8:
             panel.update(pytorch_export_sha256=sha256_file(folder / "program.pt2"),
                          model2mlir_sha256=sha256_file(folder / "program.mlir"))
         panels.append(panel)
 
     labels = _panel_labels(len(tiles))
-    weight_source = np.ascontiguousarray(chosen_weight.T if atlas else chosen_weight)
+    weight_source = np.ascontiguousarray(chosen_weight.T if transposed_fp8 else chosen_weight)
     lhs_depth = "K+1" if mx else "K"
-    weight_order = "N,K" if atlas else f"{lhs_depth},N"
+    weight_order = "N,K" if transposed_fp8 else f"{lhs_depth},N"
     scope = (f"One exact K{k} contribution per output panel from the deployed i8 activation and weight."
              if integer else f"One explicitly quantized K{k} contribution per output panel. "
              "The FP32 source matmul, remaining K panels and whole-model quality require separate checks.")
@@ -170,7 +171,7 @@ def configure(parser):
     parser.add_argument("--region")
     parser.add_argument("--op-index", type=int)
     parser.add_argument("--batch-index", type=int, help="batch lane of an ordered FP32 batched matmul")
-    parser.add_argument("--mxq", type=Path, help="pinned MXQuant archive or checkout for MX-Gemmini")
+    parser.add_argument("--mxq", type=Path, help="pinned MXQuant archive or checkout for block-scaled operands")
     parser.set_defaults(func=_run)
 
 

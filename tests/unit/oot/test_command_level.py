@@ -246,11 +246,12 @@ def run_with_context(text, context):
 
 @pytest.mark.skipif(shutil.which("codex") is None, reason="sandboxed compiles need the codex CLI")
 def test_the_planner_profile_compiles_products_without_any_library_pass(repo, monkeypatch):
-    from merlin.agent.architect import LIBRARY_PACKAGES, merlin_source, planner_hidden
+    from merlin.agent.architect import LIBRARY_PACKAGES, library_hidden, merlin_source
     from merlin.common.paths import repo_root
 
+    library = repo_root() / "lib/transformations"
     hidden = (*(path for path in merlin_source().iterdir() if path.name not in LIBRARY_PACKAGES),
-              *planner_hidden(repo_root() / "lib/transformations"), GEMMINI)
+              *library_hidden(library, {library / name for name in scaffold.PLANNER_SOURCES}), GEMMINI)
     monkeypatch.setenv("MERLIN_COMPILER_PROFILE", "planner")
 
     def compiled(**entry):

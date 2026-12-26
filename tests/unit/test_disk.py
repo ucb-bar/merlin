@@ -77,6 +77,7 @@ def test_finish_run_compresses_large_logs_only(tmp_path):
 
 
 def test_the_guard_refuses_a_full_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk, "report_archive_candidates", lambda: [])
     monkeypatch.setenv(disk.MIN_FREE_ENV, "1000T")
     with raises(disk.DiskFull, contains="MERLIN_MIN_FREE"):
         disk.guard(tmp_path / "not-yet" / "run", what="test run")
@@ -110,3 +111,17 @@ def test_a_grading_run_on_a_full_disk_is_a_grader_error(tmp_path, monkeypatch, c
     monkeypatch.setenv(disk.MIN_FREE_ENV, "200G")
     assert cli.main(["run", str(tmp_path), "--verdict", "--out", str(tmp_path / "out")]) == 2
     assert "refusing to start merlin oot run" in capsys.readouterr().err
+
+
+def test_agent_launch_avoids_archive_scan_without_weakening_free_space_guard(tmp_path, monkeypatch):
+    reports = []
+    monkeypatch.setattr(disk, "report_archive_candidates", lambda: reports.append(1))
+    monkeypatch.setattr(disk, "keep_cache_in_budget", lambda: 0)
+    monkeypatch.setattr(disk, "min_free", lambda: 100)
+    monkeypatch.setattr(disk, "free_bytes", lambda path: 150)
+    assert disk.guard(tmp_path, suggest_archives=False) == 150
+    assert reports == []
+    monkeypatch.setattr(disk, "free_bytes", lambda path: 99)
+    with pytest.raises(disk.DiskFull):
+        disk.guard(tmp_path, suggest_archives=False)
+    assert reports == [1]

@@ -36,7 +36,11 @@ def test_release_bundle(entry, tmp_path):
         assert program["native"]["ok"], (name, program["native"])
         prepared = program["census"]["prepared"]
         assert prepared["func_calls"] == 0 and prepared["quantize_ops"] == 0
-        if summary["format"] == "int8" and program["capture"]["integer_contractions"]:
+        if summary["format"] == "policy":
+            assert prepared["integer_contractions"] == program["census"]["received"]["integer_contractions"]
+            if program["capture"]["int8_conversions"]:
+                assert program["verify"]["anchored"]["ok"] and program["native"]["anchored"]["ok"]
+        elif summary["format"] == "int8" and program["capture"]["integer_contractions"]:
             capture = program["capture"]
             assert prepared["integer_contractions"] == capture["integer_contractions"] > 0
             assert prepared["int8_conversions"] == capture["int8_conversions"] > 0

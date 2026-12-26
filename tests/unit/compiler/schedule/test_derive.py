@@ -33,7 +33,7 @@ def test_design_without_an_accumulator_store_is_refused_by_the_block_schedule():
     m = machine("atlas")
     assert m.hazard_resolution == "explicit"
     assert not m.syncs
-    assert {u.where for u in m.unknowns if u.quantity == "sync.completion"} == {"DELAY", "DMA_WAIT_ANY"}
+    assert {u.where for u in m.unknowns if u.quantity == "sync.completion"} == {"DMA_WAIT_ANY"}
     with raises(BlockScheduleError, contains="no addressable accumulator"):
         geometry_from_machine(m)
 

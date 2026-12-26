@@ -89,7 +89,12 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
     facts_path = Path(facts_path)
     facts_path = facts_path / "facts.json" if facts_path.is_dir() else facts_path
     facts = load_facts(facts_path)
-    configuration = json.loads(Path(rtl_config).read_text()) if rtl_config else {}
+    if isinstance(rtl_config, dict):
+        configuration = rtl_config
+        rtl_digest = canonical_sha256(configuration)
+    else:
+        configuration = json.loads(Path(rtl_config).read_text()) if rtl_config else {}
+        rtl_digest = sha256_file(rtl_config) if rtl_config else None
     if facts.design != configuration.get("name", design.name) or facts.top != configuration.get("top", facts.top):
         raise ValueError(f"RTL facts do not match the declared extraction identity for {design.name}")
     if not commands and facts.design != design.name:
@@ -252,7 +257,7 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
     return {
         "schema": "merlin.study_panel.v1", "target": design.name, "design_sha256": design.sha256,
         "facts_sha256": sha256_file(facts_path), "machine_sha256": machine.digest(),
-        "rtl_config_sha256": sha256_file(rtl_config) if rtl_config else None,
+        "rtl_config_sha256": rtl_digest,
         "machine": machine.to_dict(), "commands_sha256": sha256_file(commands) if commands else None,
         "captures": captures,
         "unprovided_applications": sorted(w["id"] for w in design.application["workloads"] if w["id"] not in supplied),
@@ -275,7 +280,7 @@ def configure(parser):
     parser.add_argument("spec", type=Path)
     parser.add_argument("--facts", type=Path, required=True)
     parser.add_argument("--commands", type=Path)
-    parser.add_argument("--rtl-config", type=Path, help="CIRCT extraction config (defaults to circt.json beside the spec)")
+    parser.add_argument("--rtl-config", type=Path, help="explicit JSON override for the CIRCT declaration in config.py")
     parser.add_argument("--bundle", type=Path, action="append", required=True)
     parser.add_argument("--element", action="append", default=[], help="additional admitted authored MLIR element type")
     parser.add_argument("--out", type=Path, required=True, help="JSON output for the derived case roster")
@@ -396,9 +401,13 @@ def run(args):
     if args.schedule_results and not (args.timing_engine and args.baseline_schedule and args.report_dir):
         raise ValueError("schedule results require --timing-engine, --baseline-schedule and --report-dir")
     design = load_design(args.spec)
-    rtl = args.rtl_config or args.spec.parent / "circt.json"
+    rtl = args.rtl_config
+    if rtl is None and (args.spec / "config.py").is_file():
+        from merlin.tools.circt.configuration import rtl_declaration
+
+        _, rtl = rtl_declaration(design.name, args.spec)
     report = plan(design, args.facts, args.bundle, commands=args.commands,
-                  rtl_config=rtl if args.rtl_config or rtl.is_file() else None, elements=frozenset(args.element))
+                  rtl_config=rtl, elements=frozenset(args.element))
     write_pretty_json(args.out, report, mkdir=True)
     print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
     if (args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses

@@ -7,6 +7,7 @@ import pytest
 from merlin.compiler.lower.checks import APART, issued
 from merlin.compiler.target.systolic.dense.products import plan
 from merlin.contracts import load_design
+from merlin.contracts.isa.operands import commands
 from merlin.verification.reorder import ReorderError
 from merlin.verification.rewrite import check_same_commands
 
@@ -64,6 +65,17 @@ def test_the_settings_a_command_uses_are_part_of_it():
         check([*COMMANDS[:store], other, *COMMANDS[store:]])
     with pytest.raises(ReorderError, match="comes between PRELOAD"):
         check([*COMMANDS[:(first := positions("PRELOAD")[0] + 1)], other, *COMMANDS[first:]])
+
+
+def test_a_setting_the_design_refuses_cannot_be_added():
+    """A setting that no command uses is still issued, so it must be one the design allows."""
+    name, fields = next(row for row in COMMANDS if row[0] == "CONFIG.load")
+    form = next(form for key, _, _, form in commands(DESIGN.isa) if key == name)
+    field = next(f for register in form["registers"] for f in register["fields"] if "maximum" in f)
+    beyond = name, {**fields, field["name"]: field["maximum"] + 1}
+    for at in (0, len(COMMANDS) // 2, len(COMMANDS)):
+        with pytest.raises(ReorderError, match="more than the"):
+            check([*COMMANDS[:at], beyond, *COMMANDS[at:]])
 
 
 def test_every_address_is_in_a_buffer():

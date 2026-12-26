@@ -139,6 +139,36 @@ def catalog() -> dict[str, dict]:
     return {entry["id"]: entry for entry in document["entries"]}
 
 
+def offered(entries: dict[str, dict] | None = None) -> dict[str, dict]:
+    """The entries a compiler author is given: each names a ``transfer`` test, which runs it unchanged on
+    more than one design. The others serve reference builds until they have such a test."""
+    return {key: row for key, row in (catalog() if entries is None else entries).items() if "transfer" in row}
+
+
+def offered_sources() -> set[Path]:
+    """The library files that the offered entries import, package files included."""
+    import ast
+
+    from merlin.compiler import target
+
+    root, depth = Path(target.__file__).resolve().parent, target.__name__.count(".") + 1
+    found, names = set(), [row["call"].partition(":")[0] for row in offered().values()]
+    while names:
+        name = names.pop()
+        path = root.joinpath(*name.split(".")[depth:])
+        file = next((f for f in (path.with_suffix(".py"), path / "__init__.py") if f.is_file()), None)
+        if not f"{name}.".startswith(f"{target.__name__}.") or file is None or file in found:
+            continue
+        found.add(file)
+        names.append(name.rpartition(".")[0])
+        for node in ast.walk(ast.parse(file.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                names += [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
+            elif isinstance(node, ast.Import):
+                names += [alias.name for alias in node.names]
+    return found
+
+
 def observation_routes(entries=None):
     """Index the maintained transformation catalog by observed optimization mechanism."""
     routes = {}
@@ -301,10 +331,11 @@ def diagnose(busy: dict[str, float], cycles: float, units: dict[str, list[str]])
     return next((work for work, names in units.items() if unit.startswith(tuple(names))), None), unit, share
 
 
-def suggest(design, work: str, *, used: frozenset[str] = frozenset()) -> dict:
+def suggest(design, work: str, *, used: frozenset[str] = frozenset(), entries: dict[str, dict] | None = None) -> dict:
     """Catalog entries that relieve ``work`` on ``design``: ``{applicable, unknown}``, strongest proof first.
 
     ``used`` entries are left out. ``unknown`` rows would apply if the design stated a missing fact.
+    ``entries`` narrows the catalog, to :func:`offered` for a compiler author.
     """
     from merlin.contracts.hardware import facts as hardware_facts
     from merlin.contracts.hardware.traits import derive
@@ -312,7 +343,8 @@ def suggest(design, work: str, *, used: frozenset[str] = frozenset()) -> dict:
 
     traits, facts = derive(design), hardware_facts.derive(design).facts
     refusals = {name: family_refusal(name, design, traits) for name in family_requirements()}
-    chosen = [row for row in catalog().values() if work in row["relieves"] and row["id"] not in used]
+    chosen = [row for row in (catalog() if entries is None else entries).values()
+              if work in row["relieves"] and row["id"] not in used]
     chosen.sort(key=lambda row: (PROOFS.index(row["proof"]), row.get("interface") != "mlir"))
     found = {"applicable": [], "unknown": []}
     for row in chosen:
@@ -542,5 +574,5 @@ def _normalize(args) -> int:
     return 0
 
 
-__all__ = ["Prompt", "catalog", "diagnose", "entry_sources", "judge", "load", "load_spec", "menu", "parse", "resolve", "select", "stage",
-           "suggest", "test_line", "transformations"]
+__all__ = ["Prompt", "catalog", "diagnose", "entry_sources", "judge", "load", "load_spec", "menu", "offered", "offered_sources", "parse",
+           "resolve", "select", "stage", "suggest", "test_line", "transformations"]

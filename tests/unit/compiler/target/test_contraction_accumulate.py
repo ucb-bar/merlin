@@ -67,7 +67,7 @@ def execute(text, seed=0):
 
 
 @pytest.mark.parametrize("name,mapping,transposed,live", [
-    ("gemmini", None, False, 7), ("atlas", "mxu0_matmul", True, 2), ("atlas", "mxu1_matmul", False, 2)])
+    ("gemmini", None, False, 7), pytest.param("atlas", "mxu0_matmul", True, 2, id="transposed-two-live"), ("atlas", "mxu1_matmul", False, 2)])
 def test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact(name, mapping, transposed, live):
     design = load_design(DESIGNS / name / "spec")
     text = product(100, 40, 70, mapping=mapping, transposed=transposed)

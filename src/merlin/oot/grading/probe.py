@@ -393,7 +393,7 @@ def _require_input_dependence(report: ProbeReport) -> None:
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
             bundle: Path | None = None, context: Path | None = None, through: str | None = None,
             design: Path | None = None, deny: tuple[Path, ...] = (),
-            scratch: Path | None = None) -> dict:
+            scratch: Path | None = None, resume_commands: str | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
@@ -405,13 +405,18 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     plan = resolve(repo)
     if plan.problems:
         raise RuntimeError("; ".join(plan.problems))
-    if through is not None and (through != "tile" or manifest.flavor != "xdsl" or plan.base is not None
+    if through == "commands":
+        from merlin.oot.repository.manifest import SHARED_COMMANDS
+
+        if manifest.flavor != "xdsl" or plan.base is not None or plan.dialects.get(through) != SHARED_COMMANDS:
+            raise RuntimeError("schedule inspection requires a non-composed shared command stage")
+    elif through is not None and (through != "tile" or manifest.flavor != "xdsl" or plan.base is not None
                                 or not manifest.tile_mappings or plan.levels[0] != through):
         raise RuntimeError("--through tile requires a non-composed xDSL compiler with a typed input-to-tile stage")
     out.mkdir(parents=True, exist_ok=True)
     (out / hooks.PASS_PROVENANCE).unlink(missing_ok=True)
     input_sha256 = sha256_file(source)
-    interface_text = source.read_text() if manifest.input in PLACED_INPUTS and not through else None
+    interface_text = source.read_text() if manifest.input in PLACED_INPUTS and through != "tile" else None
     lowering_path = source.with_name("lowering.json")
     lowering = None
     if manifest.input in PLACED_INPUTS and lowering_path.is_file():
@@ -426,6 +431,8 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     if bundle is not None:
         values["bundle"] = str(Path(bundle).resolve())
     command = (*manifest.compile, "--through", through) if through else manifest.compile
+    if resume_commands:
+        command = (*command, "--resume-commands", resume_commands)
     env = {"MERLIN_OOT_DESIGN": str(design.resolve())} if design else None
     writable = (scratch,) if scratch is not None else ()
     jail = _jail(deny, write=writable) if sandbox else None

@@ -437,7 +437,7 @@ def test_gemmini_experiment_starts_with_generated_isa_and_grades_connected_progr
     from merlin.contracts.machine_check import check
 
     root = Path(__file__).resolve().parents[3]
-    config = load_config(root / "examples/designs/gemmini/experiments/compiler/run.json", run_dir=tmp_path)
+    config = load_config(root / "tests/fixtures/agent/gemmini/compiler/run.yaml", run_dir=tmp_path)
     oot = config.oot
     assert oot is not None
     repo = tmp_path / "starter"

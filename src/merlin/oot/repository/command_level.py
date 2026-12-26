@@ -66,7 +66,7 @@ def check(out: Path, record: dict, names: dict[str, str], design, *, placed_text
 
 
 def verify_products(placed_text, host, bindings, commands, design, *, report=None, dialects=()):
-    """Tie scheduled products to the actual ordered host buffers and placed arithmetic."""
+    """Check placed arithmetic and, after host lowering, the actual ordered host buffers."""
     from merlin.compiler.target.common.loops.scf_commands import read_schedules
     from merlin.compiler.target.systolic.dense.products import plan_function
     from merlin.contracts.numerics.readout import GroupedScale, scale_bits
@@ -74,9 +74,15 @@ def verify_products(placed_text, host, bindings, commands, design, *, report=Non
 
     placed = PlacedProgram(placed_text, design, dialects=dialects)
     routines = read_schedules(commands)
+    if host is None and bindings is None:
+        from merlin.compiler.target.systolic.dense.products import routine
+
+        bindings = {str(i): routine(design, i) for i in range(len(placed.dispatches))}
+        if set(bindings.values()) != routines.keys():
+            raise ScheduleError("pre-emission inspection requires one command routine per placed dispatch")
     if not routines or not routines.keys() <= set(bindings.values()):
         raise ScheduleError("the command stage names a routine outside the placed bindings")
-    calls = host_calls(host, set(routines))
+    calls = host_calls(host, set(routines)) if host is not None else {}
     for index, dispatch in enumerate(placed.dispatches):
         symbol = bindings[str(index)]
         if symbol not in routines:
@@ -89,7 +95,7 @@ def verify_products(placed_text, host, bindings, commands, design, *, report=Non
         if planned.offset is not None and not planned.window and len({at for at, _ in called}) == 1 and sorted(called[0][0]) == sorted(shape):
             called = [(shape, dtype) for _, dtype in called]  # a sum is the same in any layout its buffers share
         same = (planned.window, planned.offset) == (routines[symbol].window, routines[symbol].offset)
-        if called != placed_abi or placed_abi != command_abi or not same:
+        if (host is not None and called != placed_abi) or placed_abi != command_abi or not same:
             raise ScheduleError(f"{symbol}: placed product, command schedule and host ABI disagree")
         if placed_abi[-1][1] == "i8" and planned.offset is None:
             if report is None:

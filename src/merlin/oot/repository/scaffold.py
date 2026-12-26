@@ -38,7 +38,7 @@ def _camel(*words: str) -> str:
 COMPILE = ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--context", "{context}"]
 
 
-#: Levels whose operations every target shares: Merlin defines and checks them.
+#: Levels that Merlin defines and checks itself. A design gets one when the planner admits it: today one of three does.
 SHARED_LEVELS = {"commands": SHARED_COMMANDS}
 
 
@@ -234,7 +234,7 @@ def create(
             generated.update(_command_lowering(spec, output_tile_only=output_tile_only))
     for dialect in raw["dialects"]:
         if dialect["level"] == "commands":
-            dialect["summary"] = "Counted loops over loads, products and stores, shared by every target."
+            dialect["summary"] = "Counted loops over loads, products and stores, defined and checked by Merlin."
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
             dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
         if dialect["level"] == "tile" and "dialect/tile/tile.py" in generated:
@@ -379,7 +379,7 @@ def convert_with_context(text: str, context: dict) -> str:
 
 from pathlib import Path
 
-from merlin.compiler.lower.device_commands import to_machine
+from merlin.compiler.lower.machine_level import to_machine
 from merlin.contracts import load_design
 
 {machine}
@@ -391,14 +391,14 @@ def convert_with_context(text: str, context: dict) -> str:
 ''',
         "conversion/isa_to_llvm/__init__.py": f'''"""Emit the encoded instructions, and connect the host program to the device routines."""
 
-from merlin.compiler.lower.device_commands import to_llvm
+from merlin.compiler.lower.machine_level import encode_issues, lower_scalar
 
 {machine}
 PASS = "convert-{spec.name}-isa-to-llvm"
 
 
 def convert(text: str) -> str:
-    return to_llvm(text, machine)
+    return lower_scalar(*encode_issues(text, machine))
 
 
 def device_symbols(context: dict) -> dict[str, str]:
@@ -759,10 +759,11 @@ def main() -> int:
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--context", type=Path, help="merlin.oot.context: knobs, quantization recipe")
-    parser.add_argument("--through", choices=("tile",), help="stop at verified virtual tile IR")
+    parser.add_argument("--through", choices=("tile", "commands"), help="stop before instruction lowering")
+    parser.add_argument("--resume-commands", help="continue from this checked command digest")
     args = parser.parse_args()
     manifest = json.loads((_repo.ROOT / "merlin-oot.json").read_text())
-    if args.through and (manifest.get("extends") or not manifest.get("tile_mappings")
+    if args.through == "tile" and (manifest.get("extends") or not manifest.get("tile_mappings")
                          or manifest["dialects"][0]["level"] != args.through):
         parser.error("--through tile requires a non-composed compiler with a typed input-to-tile stage")
     context = json.loads(args.context.read_text()) if args.context else {}
@@ -772,8 +773,27 @@ def main() -> int:
     (args.out / "ir").mkdir(parents=True, exist_ok=True)
     passes, stages, pass_ir, left_out, unchanged = [], [], {}, {}, {}
     shared = {row["level"] for row in manifest["dialects"] if row["name"] == "merlin_commands"}
+    if args.through == "commands" and (manifest.get("extends") or "commands" not in shared):
+        parser.error("--through commands requires a shared command stage")
     design = context.get("designs", {}).get(manifest["target"])
-    for index, (kind, package, entry) in enumerate(steps, start=1):
+    start = 0
+    if args.resume_commands:
+        import hashlib
+
+        saved = json.loads((args.out / "compile.json").read_text())
+        if args.through or saved.get("through") != "commands" or "commands" not in shared:
+            parser.error("expected a stopped command compilation")
+        stages, passes = saved["stages"], saved["passes"]
+        start = len(passes)
+        checkpoint = (args.out / stages[-1]["ir"]).resolve()
+        if not checkpoint.is_relative_to(args.out.resolve()) or not 0 < start < len(steps):
+            parser.error("invalid command checkpoint")
+        data = checkpoint.read_bytes()
+        if hashlib.sha256(data).hexdigest() != args.resume_commands:
+            parser.error("command checkpoint changed")
+        text = data.decode()
+        pass_ir, left_out, unchanged = (saved.get(key, {}) for key in ("pass_ir", "left_out", "unchanged"))
+    for index, (kind, package, entry) in enumerate(steps[start:], start=start + 1):
         if kind == "pass":
             before, refused = text, {}
             if "sequence_path" in entry:

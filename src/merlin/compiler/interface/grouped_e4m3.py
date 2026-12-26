@@ -24,13 +24,31 @@ class GroupedE4M3:
 MAX_OPERATIONS = 192
 
 
+def _literal(op):
+    return isinstance(op, arith.ConstantOp) and not op.attributes
+
+
 def _dependency_body(source, results):
-    """Order the slice by SSA dependencies. Intern shared top-level literals."""
+    """Order the slice by SSA dependencies, with each literal stated once before its first use."""
     graph = Block(arg_types=[source.type])
     values = {source: graph.args[0]}
     literals, operations = {}, []
     scope = results[0].owner.parent_block()
     budget = MAX_OPERATIONS
+
+    def add(clone):
+        # Where a literal is stated, and how many uses read one statement, is not arithmetic:
+        # a loop body may state its own or read one of the function. Only type and value remain.
+        for op in tuple(clone.walk()):
+            if op is not clone and _literal(op):
+                op.detach()
+            for index, operand in enumerate(op.operands):
+                if _literal(operand.owner):
+                    shared = literals.setdefault((operand.type, operand.owner.value), operand)
+                    if shared.owner.parent is None:
+                        graph.add_op(shared.owner)
+                    op.operands[index] = shared
+        graph.add_op(clone)
 
     def visit(value):
         nonlocal budget
@@ -47,31 +65,28 @@ def _dependency_body(source, results):
         for operand in owner.operands:
             visit(operand)
 
-        for op in nested:
-            if any(operand not in values and not owner.is_ancestor(operand.owner) for operand in op.operands):
-                raise InterfaceError("grouped E4M3 has an external scalar capture")
+        for operand in (operand for op in nested for operand in op.operands):
+            if operand not in values and not owner.is_ancestor(operand.owner):
+                if not isinstance(operand.owner, arith.ConstantOp):
+                    raise InterfaceError("grouped E4M3 has an external scalar capture")
+                visit(operand)
         clone = owner.clone(values)
         for op in clone.walk():
             op.attributes = {key: attr for key, attr in op.attributes.items() if not key.startswith("prov.")}
         operations.append(owner)
-        if isinstance(clone, arith.ConstantOp) and not clone.attributes:
-            key = clone.result.type, clone.value
-            literal = literals.setdefault(key, clone.result)
-            if literal is not clone.result:
-                values[value] = literal
-                return literal
-        graph.add_op(clone)
+        if not _literal(clone):
+            add(clone)
         return values[value]
 
-    graph.add_op(func.ReturnOp(*(visit(result) for result in results)))
+    add(func.ReturnOp(*(visit(result) for result in results)))
     return graph, tuple(operations)
 
 
 def match(codes: SSAValue, exponent: SSAValue, *, rules=("ref", "nc")) -> GroupedE4M3:
     """Prove both outputs have the authored arithmetic and share a single reduction.
 
-    The caller identifies the result ports by their meaning. Source ordering,
-    duplicate identical literals and provenance attributes do not affect the proof.
+    The caller identifies the result ports by their meaning. Source ordering, provenance
+    attributes, and where and how often a literal is stated do not affect the proof.
     """
     pack = codes.owner
     if not isinstance(pack, GenericOp) or len(pack.inputs) != 2 or pack.parent_block() is None:

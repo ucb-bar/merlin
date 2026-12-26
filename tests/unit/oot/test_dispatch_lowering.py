@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from tests.assertions import raises
 
+from merlin.common.digest import canonical_sha256
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError, verify as verify_interface
@@ -185,6 +186,8 @@ def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, mon
     evidence = panel._require_dispatch(outcome, tmp_path, rows, tools=None, spec=design, design=None,
                                        timeout=1, scope={})
     step, = (step for step in lowered.record()["steps"] if "callee" in step)
+    assert evidence["streams"] == [{"symbol": "device", "arguments": [],
+                                    "ordered_pc_word_operands_sha256": canonical_sha256([])}]
     assert evidence["program_schedule_sha256"] == lowered.sha256
     assert evidence["observed_steps"] == [step["operation"]]
 

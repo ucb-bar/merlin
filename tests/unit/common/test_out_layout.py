@@ -81,7 +81,7 @@ def test_reading_a_compressed_log_preserves_the_text_error_handler(tmp_path):
 
 
 def test_a_config_names_its_experiment_by_its_folder(tmp_path):
-    config = tmp_path / "examples/designs/atlas/experiments/mlp/run.json"
+    config = tmp_path / "examples/experiments/atlas/mlp/run.json"
     assert experiment.source_of(config) == ("atlas", "mlp")
     assert experiment.identify(config, "x") == ("atlas", "mlp")
     assert experiment.identify(tmp_path / "loop.json", "requantize") == ("misc", "requantize")

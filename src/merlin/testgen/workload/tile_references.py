@@ -6,10 +6,14 @@ from pathlib import Path
 
 
 def reference_module(kind):
-    if kind in ("mxq_mxfp8", "mxq_mxfp4", "mxq_mxfp6_lut"):
-        return import_module("mx_gemmini_support.tile_reference")
-    if kind in ("ordered_fp8_bf16", "atlas_anchored_fp8_bf16"):
-        return import_module("atlas_mlir_native.tile_reference")
+    from merlin.contracts.providers import designs, provider
+
+    matches = {tiles[kind] for name in designs()
+               if kind in (tiles := getattr(provider(name, "references"), "tiles", {}))}
+    if len(matches) > 1:
+        raise ValueError(f"ambiguous tile reference {kind!r}")
+    if matches:
+        return import_module(matches.pop())
     if kind == "signed_i8_i32":
         return import_module("merlin.testgen.workload.tile_references")
     return None

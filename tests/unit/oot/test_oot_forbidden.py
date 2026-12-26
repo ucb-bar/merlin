@@ -23,12 +23,16 @@ def policy():
 def test_the_policy_names_the_machine_ops_of_the_forbidden_instructions():
     p = policy()
     assert p.ops["loop_ws"] == "LOOP_WS" and p.ops["loop_conv_ws_config_6"] == "LOOP_CONV_WS_CONFIG_6"
+    assert len(p.rules) == 15
+    for row in p.modes:
+        expected = row["id"] if row["id"].startswith("LOOP_") else None
+        assert p.instruction(row["match"]) == expected
     assert "mvin" not in p.ops and forbidden.load(design=GEMMINI.parent / "atlas") is None
     assert forbidden.load(design=GEMMINI).rules == p.rules  # the design directory or its spec/
     assert forbidden.load(design=MX) is None  # MX-Gemmini allows its loops
 
 
-def test_binary_policy_follows_executable_boundaries(tmp_path):
+def test_binary_policy_follows_executable_boundaries(tmp_path, monkeypatch):
     from merlin.infra.toolchains import ToolNotFound
     from merlin.runtime.artifact import llvm_tool
 
@@ -43,6 +47,12 @@ def test_binary_policy_follows_executable_boundaries(tmp_path):
     subprocess.run(argv, input=assembly, text=True, check=True)
     assert "at 0x2 holds LOOP_WS" in forbidden.check_binary(obj, policy())
     assert forbidden.check_binary(obj, forbidden.load(design=MX)) == ""
+    with monkeypatch.context() as study:
+        study.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
+        restricted = forbidden.load(design=MX)
+        assert len(restricted.rules) == 21
+        assert "isa.LOOP_WS.hw_ctrl" in forbidden.check_binary(obj, restricted)
+    assert forbidden.load(design=MX) is None
     subprocess.run(argv, input=assembly.replace("  .word 0x1000307b\n", "")
                    + '.section .rodata\n  .word 0x1000307b\n', text=True, check=True)
     assert forbidden.check_binary(obj, policy()) == ""

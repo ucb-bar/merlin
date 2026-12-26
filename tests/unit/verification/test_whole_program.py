@@ -165,3 +165,37 @@ def test_a_stored_result_holds_for_the_whole_range_it_is_stored_for():
         out = g.shr(7, g.wrap(16, g.add(g.mul(128, leaf), 128)))
         found = functions.cut(g, [out], far=True)[1]
         assert bounds(g)[leaf.at][1] == most and [(f[1], f[2], f[3].least) for f in found] == [(-256, 255, -256)]
+
+
+def test_two_placed_calls_bind_arguments_and_multiple_results_locally():
+    from merlin.verification.command_stream import Abstained
+
+    text = """module {
+      func.func @forward(%a: tensor<2xi8>, %b: tensor<2xi8>) -> (tensor<2xi8>, tensor<2xi8>) {
+        %x, %y = func.call @swap(%a, %b) : (tensor<2xi8>, tensor<2xi8>) -> (tensor<2xi8>, tensor<2xi8>)
+        %u, %v = func.call @swap(%x, %y) : (tensor<2xi8>, tensor<2xi8>) -> (tensor<2xi8>, tensor<2xi8>)
+        func.return %u, %v : tensor<2xi8>, tensor<2xi8>
+      }
+      func.func private @swap(%a: tensor<2xi8>, %b: tensor<2xi8>) -> (tensor<2xi8>, tensor<2xi8>)
+          attributes {merlin.placement = {}} {
+        func.return %b, %a : tensor<2xi8>, tensor<2xi8>
+      }
+    }"""
+    module = reference.parse(text)
+    module.verify()
+    graph = Graph()
+    given, results = Source(module, graph).run()
+    inputs = draw(3)
+    expected = reference.evaluate(module, arguments(given, inputs))
+    for terms, want in zip(results, expected, strict=True):
+        assert graph.numbers(inputs, list(terms)) == want.tolist()
+    with pytest.raises(Abstained, match="unsupported source call"):
+        Source(reference.parse(text.replace("merlin.placement", "other")), Graph()).run()
+    bad_return = text.replace("func.return %b, %a : tensor<2xi8>, tensor<2xi8>", "func.return %b : tensor<2xi8>")
+    with pytest.raises(Abstained, match="invalid dispatch signature"):
+        Source(reference.parse(bad_return), Graph()).run()
+    recursive = text.replace("func.return %b, %a", """
+        %p, %q = func.call @swap(%a, %b) : (tensor<2xi8>, tensor<2xi8>) -> (tensor<2xi8>, tensor<2xi8>)
+        func.return %p, %q""")
+    with pytest.raises(Abstained, match="unsupported source call"):
+        Source(reference.parse(recursive), Graph()).run()

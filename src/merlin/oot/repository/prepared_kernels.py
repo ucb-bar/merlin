@@ -70,33 +70,62 @@ def _fixture(source, destination, expected=None):
 
 def batch_index(run, target):
     """The per-kernel results of a target's batch lift in one CCA run."""
+    if not target.isidentifier():
+        raise ValueError("invalid CCA target")
     return run / "batch" / target.replace("_", "-") / "index.json"
+
+
+def record_fixtures(run, target, source, objects):
+    """Index a family assembled from one source, relative to its CCA run."""
+    root = run.resolve(strict=True)
+    if not objects or not source.is_file():
+        raise ValueError("expected a source and at least one assembled object")
+    source = source.resolve(strict=True).relative_to(root)
+    rows = []
+    for name, obj in objects.items():
+        obj = obj.resolve(strict=True)
+        lift = obj.parent / "lifted.json"
+        if not name.isidentifier() or not obj.is_file() or not lift.is_file():
+            raise ValueError("expected a named object and its saved CCA lift")
+        rows.append({"name": name, "source": str(source), "input": str(obj.relative_to(root)),
+                     "lift": str(lift.relative_to(root)), "source_sha256": sha256_file(root / source),
+                     "lift_sha256": sha256_file(lift)})
+    index = batch_index(run, target)
+    index.parent.mkdir(parents=True, exist_ok=True)
+    write_pretty_json(index, {"target": target, "fixtures": rows})
+    return index
+
+
+def _fixture_rows(run, target):
+    from merlin.contracts.providers import require
+
+    index = batch_index(run, target)
+    record = json.loads(index.read_text())
+    if isinstance(record, list):
+        return require(target, "references", "fixtures")(run, index)
+    if record["target"] != target or not record["fixtures"]:
+        raise ValueError("expected a nonempty CCA index for the selected target")
+    root = run.resolve()
+    for row in record["fixtures"]:
+        for key in ("source", "input", "lift"):
+            path = Path(row[key])
+            if path.is_absolute() or not (root / path).resolve(strict=True).is_relative_to(root):
+                raise ValueError(f"CCA fixture {key} escapes the run")
+            row[key] = root / path
+        lift = json.loads(row["lift"].read_text())
+        if not row["name"].isidentifier() or not row.get("source_sha256") or not row.get("lift_sha256"):
+            raise ValueError("expected pinned CCA fixtures with valid names")
+        if lift["target"]["design"] != target:
+            raise ValueError("CCA lift does not match the target")
+        row["input_sha256"] = lift["program"]["sha256"]
+    return record["fixtures"]
 
 
 def publish_kernels(repository, target, run):
     """Store fixture source, machine input and lift together by kernel name."""
     directory = repository / "kernels"
     directory.mkdir(parents=True, exist_ok=True)
-    if target == "gemmini":
-        rows = [
-            {"name": name, "source": run / "two_products.S", "input": run / name / "two_products.o",
-             "lift": run / name / "lifted.json"}
-            for name in ("reload", "reuse")
-        ]
-    else:
-        index = batch_index(run, target)
-        suite, rows = index.parent, json.loads(index.read_text())
-        for row in rows:
-            binary = Path(row["input"])
-            if target == "atlas":
-                row["source"] = suite / "assembly" / binary.with_suffix(".S").name
-                row["input"] = suite / "words" / binary.name
-            else:
-                source = run / "mx-gemmini/npu-exploration/baremetal/mxgemmini"
-                row["source"] = source / "src" / f"{binary.name}.c"
-                row["data"] = source / "data" / f"mx_ladder_{binary.name}.h"
-                row["input"] = run / "mx-gemmini/build/mx_rocket" / binary.name
-            row["lift"] = suite / row["lift"]
+    rows = _fixture_rows(run, target)
 
     result = {}
     text = ["# Lifted kernel fixtures", "", KERNEL_FIXTURE_POLICY, "",
@@ -116,7 +145,7 @@ def publish_kernels(repository, target, run):
                 links.append("—")
                 continue
             path = folder / source.name
-            expected = row.get("input_sha256") if key == "input" else None
+            expected = row.get(f"{key}_sha256")
             pin = _fixture(source, path, expected)
             files[key] = {**pin, "path": f"{name}/{pin['path']}"}
             links.append(f"[{source.name}]({name}/{source.name})")

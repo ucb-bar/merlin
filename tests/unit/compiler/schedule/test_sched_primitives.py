@@ -533,3 +533,54 @@ def test_the_capacity_check_prices_the_copies():
     assert not report.ok
     assert any("x2 copies" in p and "runs past" in p for p in report.problems), report.problems
     assert check_placement(kernel, _Machine(rows=16)).ok
+
+
+@pytest.mark.parametrize("factor", [1, 2, 3, 5, 8])
+def test_partial_unroll_preserves_iteration_order_and_peeled_predicates(factor):
+    from merlin.compiler.schedule.commands.ir import select
+
+    kernel = CommandSchedule(
+        "tiles", ARG,
+        (loop("i", 7, call("load", src=Ptr("a", mul(Var("i"), 8)), n=select("i", 6, 3, 8))),),
+    )
+    changed = unroll(kernel, Cursor(("i",)), factor=factor, remainder="peel")
+    assert _instance_keys(changed) == _instance_keys(kernel)
+
+
+@pytest.mark.parametrize("distance", [1, 2, 4])
+def test_prefetch_distance_issues_ahead_and_drains(distance):
+    from merlin.compiler.schedule.commands.iterations import prefetch
+    from merlin.compiler.schedule.commands.ir import instances, concretize
+
+    k = loop("k", 5, call("load", index=Var("k")), call("use", index=Var("k")))
+    candidate = CommandSchedule("p", ARG, prefetch(k, prefix=1, distance=distance))
+    stream = [(c.instr, concretize(c, env)["index"]) for c, env in instances(candidate)]
+    assert [i for op, i in stream if op == "load"] == list(range(5))
+    assert [i for op, i in stream if op == "use"] == list(range(5))
+    for i in range(5 - distance):
+        assert stream.index(("load", i + distance)) < stream.index(("use", i))
+    with pytest.raises(PrimitiveError):
+        prefetch(k, prefix=1, distance=5)
+
+
+def test_uneven_striped_placement_and_capacity():
+    from merlin.compiler.schedule.commands.iterations import StripedRows
+    from merlin.compiler.schedule.commands.ir import evaluate
+
+    layout = StripedRows(slots=8, pitch=3, bank_rows=10, banks=3)
+    assert [evaluate(layout.place(0, Var("k"), i % 3), {"k": i // 3})
+            for i in range(8)] == [0, 10, 20, 3, 13, 23, 6, 16]
+    with pytest.raises(PrimitiveError, match="capacity"):
+        StripedRows(slots=8, pitch=3, bank_rows=8, banks=3)
+
+
+def test_unrolled_configuration_tracks_the_peeled_iteration():
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.iterations import unroll as expand
+
+    width = select("k", 4, 3, 8)
+    reduction = loop("k", 5, call("set", sets={"width": width}),
+                     call("use", assumes={"width": width}))
+    kernel = CommandSchedule("tiles", ARG, expand(reduction, factor=2))
+    assert [evaluate(v, env) for op, env in instances(kernel)
+            for _, v in (*op.sets, *op.assumes)] == [8] * 8 + [3, 3]

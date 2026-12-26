@@ -26,7 +26,7 @@ def atlas():
     facts = os.environ.get("MERLIN_ATLAS_FACTS")
     if not facts:
         pytest.skip("set MERLIN_ATLAS_FACTS to the extracted AtlasCore facts")
-    return load_design(DESIGN / "spec"), Path(facts), DESIGN / "cca.json"
+    return load_design(DESIGN / "spec"), Path(facts), DESIGN / "spec"
 
 
 def _calls():

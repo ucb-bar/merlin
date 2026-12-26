@@ -138,16 +138,112 @@ def _probe(args) -> int:
     return 0 if report.passed else 1
 
 
+def _artifacts(args) -> int:
+    from merlin.contracts import load_design
+    from merlin.oot.artifacts import export
+
+    try:
+        print(export(args.out, build=args.build, lower=args.lower, source=args.source, placed=args.placed,
+                     design=load_design(args.design) if args.design else None, cca=args.cca, elf=args.elf,
+                     lift=args.lift, numerical=args.numerical, timing=args.timing, reconciliation=args.reconciliation))
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError) as error:
+        print(f"artifacts: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _command_analysis(args, repo, options):
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    from merlin.common.digest import sha256_file
+    from merlin.compiler.target.common.loops.scf_commands import read_schedules
+    from merlin.tools.cca.declared import publish
+
+    record = probe.compile(repo, args.input, args.out, through="commands", **options)
+    commands = args.out / record["stages"][-1]["ir"]
+    schedules = read_schedules(commands.read_text())
+    whole = not args.cca_entry and (len(schedules) != 1 or any(s.window or s.offset is not None
+                                                             for s in schedules.values()))
+    if whole and args.cca_expert_catalog:
+        raise ValueError("choose one dense routine with --cca-entry for expert comparison")
+    # Keep expert material out of the candidate's working directory until it has exited.
+    with TemporaryDirectory() as temp:
+        if whole:
+            from merlin.contracts import load_design
+            from merlin.tools.cca import placed
+
+            analysis = placed.publish(temp, args.input, [load_design(args.design)], commands=commands,
+                                      target=args.design, facts=args.facts, probes=not args.no_probes)
+        else:
+            analysis = publish(temp, commands=commands, target=args.design, facts=args.facts,
+                               entry=args.cca_entry or next(iter(schedules)), expert_catalog=args.cca_expert_catalog,
+                               expert_id=args.cca_expert_id, probes=not args.no_probes)
+        if args.with_cca:
+            digest = analysis["commands_sha256"]
+            record = probe.compile(repo, args.input, args.out, resume_commands=digest, **options)
+            kept = [s for s in record["stages"] if s["level"] == "commands"]
+            if len(kept) != 1 or sha256_file(args.out / kept[0]["ir"]) != digest:
+                raise ValueError("resumed compilation changed the analyzed command schedule")
+        shutil.copytree(temp, args.out / "cca")
+    print(f"CCA          {args.out / 'cca/cca.mlir'}")
+    return record
+
+
 def _compile(args) -> int:
+    analyze = args.through == "cca" or args.with_cca
+    if args.with_cca and args.through:
+        print("error: choose a stop point or --with-cca", file=sys.stderr)
+        return 2
+    if analyze and not args.design:
+        print("error: CCA requires --design", file=sys.stderr)
+        return 2
+    if bool(args.cca_expert_catalog) != bool(args.cca_expert_id):
+        print("error: supply both --cca-expert-catalog and --cca-expert-id", file=sys.stderr)
+        return 2
+    if (args.cca_expert_catalog or args.cca_entry or args.no_probes) and not analyze:
+        print("error: CCA options require --through cca or --with-cca", file=sys.stderr)
+        return 2
     if args.validate and (args.through or not all((args.design, args.facts, args.commands, args.lean_project))):
         print("error: --validate requires a full compile plus --design, --facts, --commands and --lean-project",
               file=sys.stderr)
         return 2
     try:
         repo = _repo(args)
-        record = probe.compile(repo, args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
-                               bundle=args.bundle, context=args.context, through=args.through, design=args.design)
-    except (RuntimeError, ManifestError) as exc:
+        from merlin.contracts import load_design
+        from merlin.oot.repository.manifest import PLACED_INPUTS, SHARED_COMMANDS, load
+
+        manifest = load(repo)
+        placed = args.input if manifest.input in PLACED_INPUTS else None
+        options = dict(timeout_s=args.timeout, sandbox=args.sandbox, bundle=args.bundle, context=args.context,
+                       design=args.design)
+        if analyze and any(d.name == SHARED_COMMANDS for d in manifest.dialects):
+            if not args.facts:
+                raise ValueError("command CCA requires --facts")
+            record = _command_analysis(args, repo, options)
+        else:
+            if analyze:
+                from merlin.tools.cca.placed import publish
+
+                if not placed or args.cca_entry or args.cca_expert_catalog:
+                    raise ValueError("program CCA requires placed input and covers all dispatches without a catalog")
+                publish(args.out / "cca", placed, [load_design(args.design)], probes=not args.no_probes)
+                print(args.out / "cca/cca.mlir")
+                if args.through == "cca":
+                    if args.artifacts:
+                        from merlin.oot.artifacts import export
+
+                        print(export(args.artifacts, placed=placed, cca=args.out / "cca",
+                                     source=args.source, lower=args.lower))
+                    return 0
+            record = probe.compile(repo, args.input, args.out, through=args.through, **options)
+        if args.artifacts:
+            from merlin.oot.artifacts import export
+
+            print(export(args.artifacts, build=args.out, placed=placed, source=args.source, lower=args.lower,
+                         cca=args.out / "cca" if analyze else None,
+                         design=load_design(args.design) if "device_image" in record and args.design else None))
+    except (RuntimeError, ManifestError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     for stage in record["stages"]:
@@ -214,7 +310,9 @@ def _prove_raw_tile(args) -> int:
             facts /= "facts.json"
         commands = args.commands
         if commands is None:
-            commands = view.parent / "cca.json"
+            from merlin.contracts.isa.command_binding import binding_path
+
+            commands = binding_path(view)
         if args.out is None:
             root = execution.default_out("translation-proof", 0)
             root.mkdir(parents=True, exist_ok=True)
@@ -1010,7 +1108,8 @@ def _lower(args) -> int:
         print("error: give --design (repeatable) or set $MERLIN_OOT_DESIGN", file=sys.stderr)
         return 2
     try:
-        record = lower(_repo(args), args.bundle, [load_design(d) for d in designs], args.out, check_level=args.check)
+        record = lower(_repo(args), args.bundle, [load_design(d) for d in designs], args.out, check_level=args.check,
+                       keep_stages=args.keep_stages)
     except HookRefusal as exc:
         for problem in exc.problems:
             print(f"refused: {problem}", file=sys.stderr)
@@ -1084,6 +1183,7 @@ def register(commands) -> None:
     lo.add_argument("--design", type=Path, action="append",
                     help="a unit's design (repeatable; default $MERLIN_OOT_DESIGN)")
     lo.add_argument("--out", type=Path, required=True)
+    lo.add_argument("--keep-stages", action="store_true", help="retain normalized, global and dispatch MLIR")
     lo.add_argument("--check", choices=("final", "each", "none"), default="final",
                     help="the bit-exact check against the prepared program")
     lo.set_defaults(func=_lower)
@@ -1235,7 +1335,7 @@ def register(commands) -> None:
     historical.add_argument("--paper-reference-env", help="environment variable naming a historical timing receipt")
     fixed.add_argument("--verdict", action="store_true")
     fixed.set_defaults(func=_grade_panel)
-    figures = commands.add_parser("paper-figures", help="export Gemmini paper figure data with a frozen compiler")
+    figures = commands.add_parser("paper-figures", help="export paper figure data with a frozen compiler")
     figures.add_argument("--catalog", type=Path, required=True, help="the frozen paper cases.json")
     figures.add_argument("--figure-data", type=Path, required=True, help="the archived paper figure notes directory")
     figures.add_argument("--coverage", type=Path, help="paper-coverage.json from the frozen compiler")
@@ -1244,7 +1344,7 @@ def register(commands) -> None:
     figures.add_argument("--libraries", type=Path, help="pinned same-engine libraries.json from paper-libraries")
     figures.add_argument("--out", type=Path, required=True)
     figures.set_defaults(func=_paper_figures)
-    libraries = commands.add_parser("paper-libraries", help="replay the original Gemmini libraries on Annotated Spike")
+    libraries = commands.add_parser("paper-libraries", help="replay the original libraries on Annotated Spike")
     libraries.add_argument("--archive", type=Path, required=True, help="restored frozen kernel evaluation directory")
     libraries.add_argument("--panel", type=Path, required=True, help="frozen paper catalog and fixture directory")
     libraries.add_argument("--captures", type=Path, required=True, help="checked PyTorch replay directory")
@@ -1381,6 +1481,12 @@ def register(commands) -> None:
 
     sections.register(commands)
     certify.register(commands)
+    artifacts = commands.add_parser("artifacts", help="publish a portable compilation tree from retained stages")
+    artifacts.add_argument("--out", type=Path, required=True, help="fresh output directory")
+    for option in ("build", "lower", "source", "placed", "design", "cca", "elf", "lift",
+                   "numerical", "timing", "reconciliation"):
+        artifacts.add_argument(f"--{option}", type=Path)
+    artifacts.set_defaults(func=_artifacts)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")
@@ -1389,7 +1495,15 @@ def register(commands) -> None:
     comp.add_argument("--sandbox", action="store_true", help="run the repository's code under codex sandbox")
     comp.add_argument("--context", type=Path, help="context.json emitted for this program by oot lower")
     comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
-    comp.add_argument("--through", choices=("tile",), help="stop at the verified virtual tile stage")
+    comp.add_argument("--through", choices=("tile", "cca"), help="stop at virtual tiles or checked command CCA")
+    comp.add_argument("--source", type=Path, help="captured program directory for --artifacts")
+    comp.add_argument("--lower", type=Path, help="retained lowering directory for --artifacts")
+    comp.add_argument("--artifacts", type=Path, help="publish ordered snapshots in a fresh directory")
+    comp.add_argument("--with-cca", action="store_true", help="inspect checked commands and resume lowering")
+    comp.add_argument("--no-probes", action="store_true", help="skip trial transformations during --through cca")
+    comp.add_argument("--cca-entry", help="select a command routine when the program contains multiple dispatches")
+    comp.add_argument("--cca-expert-catalog", type=Path, help="pinned expert analyses for --through cca")
+    comp.add_argument("--cca-expert-id", help="matched workload in the expert catalog")
     comp.add_argument("--validate", action="store_true", help="validate the supported raw tile lowering and object")
     for option in ("design", "facts", "commands", "lean-project"):
         comp.add_argument(f"--{option}", type=Path)

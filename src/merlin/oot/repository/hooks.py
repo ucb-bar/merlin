@@ -971,7 +971,7 @@ def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | Non
 
 
 def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_level: str = "final",
-          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None) -> dict[str, Any]:
+          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None, keep_stages=False) -> dict[str, Any]:
     """Lower ``bundle`` the way this repository asked, and check that it can take the result.
 
     The recipe must be within ``schemes.json`` (else :class:`HookRefusal` before any work), the
@@ -996,7 +996,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     problems = admit_recipe(hooks.schemes, recipe)
     if problems:
         raise HookRefusal(problems)
-    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level,
+    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level, keep_stages=keep_stages,
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
                              tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,
                              structured=manifest.structured_dispatches,

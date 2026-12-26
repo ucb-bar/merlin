@@ -475,7 +475,7 @@ def test_print_parse_preserves_real_event_edges_and_full_stage_payload():
     from xdsl.context import Context
     from xdsl.parser import Parser
 
-    from merlin.xdsl_dialects import runtime
+    from merlin.compiler.dialects import runtime
 
     module = unroll_small_command_loops(materialize_scf_commands(async_kernel()))
     context = Context()

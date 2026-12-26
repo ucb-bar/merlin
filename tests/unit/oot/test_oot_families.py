@@ -147,7 +147,7 @@ def test_layers_cover_every_form_the_spec_allows_and_compute_it():
     forms_ = families.layer_forms(design)
     assert len(set(forms_)) == len(forms_) == 28 and len(families.layer_forms()) == 28
     assert (True, True, "clamp", False, 16) in forms_  # the paper's convolutions
-    study = read_settings(GEMMINI.parent / "experiments/compiler/paper-study.yaml")["run"]
+    study = read_settings(GEMMINI.parents[2] / "experiments/full/el2-framework.yaml")["run"]
     tier, = (row["argv"] for row in study["grader"]["tiers"] if row["name"] == "layer-forms")
     assert int(tier[tier.index("--count") + 1]) >= len(forms_)
     assert all("layer-forms" in stage["tiers"] for stage in study["stages"])

@@ -9,7 +9,7 @@ from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.common.paths import model2mlir_dir, repo_root
 from merlin.contracts import load_design
 from merlin.oot.designs import root as design_root
-from merlin.oot.repository.aten_witnesses import publish_aten, publish_source, registry_bundle
+from merlin.oot.repository.aten_witnesses import publish_aten, publish_source, registry_paths
 from merlin.oot.repository.dispatch_catalog import choices
 from merlin.oot.repository.manifest import MANIFEST, load
 from merlin.oot.repository.prepared_kernels import KERNEL_FIXTURE_POLICY, batch_index, publish_kernels
@@ -57,9 +57,9 @@ TEST_SCOPES = {
 }
 
 
-def _test_scope(root, target, bundle):
+def _test_scope(target, bundle):
     bundle = Path(bundle)
-    if root / bundle == registry_bundle(root, target)[1]:
+    if bundle in registry_paths(target):
         return "aten"
     if {"pytorch-sections", "linked-sections"} & set(bundle.parts):
         return "layer"
@@ -75,7 +75,7 @@ def _functional_cases(root, repository, rows, target, evidence):
     directory.mkdir(parents=True, exist_ok=True)
     groups = {scope: [] for scope in TEST_SCOPES}
     for row in rows:
-        groups[_test_scope(root, target, row["bundle"])].append(row)
+        groups[_test_scope(target, row["bundle"])].append(row)
     measurements = {scope: [] for scope in groups}
     measurements["kernel"].extend(evidence.get("native_checks", ()))
     catalogs = {row["sha256"]: row["path"] for row in evidence.get("catalogs", ())}
@@ -86,7 +86,7 @@ def _functional_cases(root, repository, rows, target, evidence):
         if catalog:
             source = root / catalog
             bundle = (source.parent / _read(source)["bundle"]).resolve() / "bundle.json"
-            scope = _test_scope(root, target, relpath(root / bundle, root))
+            scope = _test_scope(target, relpath(root / bundle, root))
         if scope != "aten":
             measurements[scope].append(item)
 
@@ -283,12 +283,14 @@ def candidates(program=None, *, kind=None):
 
 def _cca_page(repository, target, cca):
     design = design_root() / target
-    entries = [(name, design / name) for name in ("cca.json", "cca-sources.json") if (design / name).is_file()]
+    from merlin.contracts.isa.command_binding import binding_path
+
+    entries = [(p.name, p) for p in (binding_path(design), design / "spec/build-sources.json") if p.is_file()]
     if cca is not None:
         base = Path(cca).resolve(strict=True)
-        artifact = next((path for path in (batch_index(base, target), base / "reuse/lifted.json") if path.is_file()), None)
-        if artifact is None:
-            raise FileNotFoundError(batch_index(base, target))
+        artifact = batch_index(base, target)
+        if not artifact.is_file():
+            raise FileNotFoundError(artifact)
         entries.append(("Saved CCA results", artifact))
     _files_page(repository / "experiment/cca", "CCA kernel fixtures", entries,
                 introduction=KERNEL_FIXTURE_POLICY)

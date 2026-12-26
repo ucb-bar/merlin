@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
 
+from merlin.oot.designs import constructing_compiler
 from merlin.oot.repository.manifest import MANIFEST, SHARED_COMMANDS, Manifest, ManifestError, load
 
 REQUIRED = ("README.md", "dialect", "conversion", "global-opt", "tools", "tests")
@@ -146,7 +147,7 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
     """Layout, manifest, hooks and kernel-library signs. ``design`` (else ``$MERLIN_OOT_DESIGN``) is the
     design description the manifest's ``families`` are checked against."""
     report = Report()
-    if os.environ.get("MERLIN_AGENT_AUTHORS_LOWERING") == "1" and (repo / "compiler-provider.json").exists():
+    if constructing_compiler() and (repo / "compiler-provider.json").exists():
         report.error("compiler-provider", "the experiment requires target lowering inside the candidate repository")
     try:
         if load(repo).kind == "kernels":

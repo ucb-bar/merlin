@@ -9,6 +9,13 @@ from merlin.oot import designs
 
 def evaluator(design, *, candidate=None):
     """Resolve the maintained verifier independently of candidate manifests and imports."""
+    if designs.constructing_compiler():
+        from merlin.contracts.providers import require
+
+        verifier = require(design.name, "references", "translation")
+        if not callable(getattr(verifier, "validate", None)):
+            raise ValueError("the design's independent translation verifier must implement validate")
+        return verifier
     root = designs.backend_source(design.name).resolve()
     if candidate is not None:
         candidate = Path(candidate).resolve()

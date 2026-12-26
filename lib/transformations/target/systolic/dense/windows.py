@@ -315,8 +315,8 @@ class _Planner(Loops):
     def wide_stores(self, block):
         """How many filter tiles one store of this block writes.
 
-        They must hold the same positions a tile's rows apart. So 16 positions of every filter come before the next 16,
-        and a product must start at a multiple of 16, as it does when the block is one row of outputs.
+        They must hold the same positions a tile's rows apart. So a tile's rows of positions of every filter come before
+        the next, and a product must start at a multiple of that many, as it does when the block is one row of outputs.
         """
         _, across = self.axes(block)
         aligned = block.rows == self.kernel[1] == 1 and all(x.outputs(0)[0] == 0 for *_, x in across)
@@ -383,8 +383,8 @@ class _Planner(Loops):
         """The block whose plan takes least time."""
         rows, columns = self.window.output_spatial
         costs = {}
-        for filters, limit, turns, first in product(range(1, -(-self.filters // self.n) + 1), (rows, 16, 8, 4, 3, 2, 1),
-                                                    (1, 2), (False, True)):
+        for filters, limit, turns, first in product(range(1, -(-self.filters // self.n) + 1),
+                                                    (rows, self.m, 8, 4, 3, 2, 1), (1, 2), (False, True)):
             room = self.unit.sum_rows // turns // filters
             for wide in dict.fromkeys(-(-columns // parts) for parts in range(1, columns + 1)):
                 block = Block(min(rows, room // wide, limit), wide, filters, first, turns)

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from merlin.compiler.frontend import ir
 from merlin.contracts.numerics.arithmetic import signed_dot_derivation
 from xdsl.dialects import tensor
-from xdsl.dialects.builtin import NoneAttr, TensorType
+from xdsl.dialects.builtin import NoneAttr, TensorType, i32
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import SSAValue
 from xdsl.ir.affine import AffineExpr, AffineMap
@@ -68,16 +68,26 @@ def _conv(op):
         return None
     block = op.body.block
     body = list(block.ops)
+    # Sign extension may be hoisted before zero padding or fused into the reduction.
+    inline = [step.name for step in body[:2]] == ["arith.extsi", "arith.extsi"]
+    operands = block.args[:2]
+    if inline:
+        if (any(ir.element_type(value.type) != "i8" for value in op.inputs)
+                or {step.operands[0] for step in body[:2]} != set(operands)
+                or any(step.result.type != i32 for step in body[:2])):
+            return None
+        operands = [step.result for step in body[:2]]
+        body = body[2:]
     if (
         [op.name for op in body] != ["arith.muli", "arith.addi", "linalg.yield"]
         or any(op.overflow_flags.data for op in body[:2])
-        or set(body[0].operands) != set(block.args[:2])
+        or set(body[0].operands) != set(operands)
         or set(body[1].operands) != {block.args[2], body[0].result}
         or list(body[2].operands) != [body[1].result]
     ):
         return None
     pad = op.inputs[0].owner
-    w = _signed_extension(op.inputs[1])
+    w = op.inputs[1] if inline else _signed_extension(op.inputs[1])
     if (
         w is None
         or not isinstance(pad, tensor.InsertSliceOp)
@@ -85,7 +95,7 @@ def _conv(op):
         or any((pad.offsets, pad.sizes, pad.strides))
     ):
         return None
-    x = _signed_extension(pad.source)
+    x = pad.source if inline else _signed_extension(pad.source)
     if x is None:
         return None
     dims = [v.type.get_shape() for v in (x, w, pad.dest, op.outputs[0])]

@@ -287,15 +287,15 @@ def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_co
     from merlin.agent import stages
     from merlin.agent.config import load_config, read_settings
 
-    experiment = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/experiments/compiler"
-    base, fpga = (read_settings(experiment / name) for name in ("run.json", "run-fpga.json"))
+    experiment = Path(__file__).resolve().parents[3] / "tests/fixtures/agent/gemmini/compiler"
+    base, fpga = (read_settings(experiment / name) for name in ("run.yaml", "run-fpga.yaml"))
     tier = fpga["grader"]["tiers"].pop()
     assert fpga == base
     assert tier["final"] is True and tier["exclusive"] == "fpga" and "fpga-sim" in tier["argv"]
     assert "--whole-phase" in tier["argv"] and tier["argv"][tier["argv"].index("--max-cycles") + 1] == "none"
     assert all("fpga-sim" not in t["argv"] for t in base["grader"]["tiers"])  # opt-in: run.json never reaches the F2
-    config = load_config(experiment / "run-fpga.json", run_dir=tmp_path / "run")
-    plan = stages.load(experiment / "run-fpga.json", config)
+    config = load_config(experiment / "run-fpga.yaml", run_dir=tmp_path / "run")
+    plan = stages.load(experiment / "run-fpga.yaml", config)
     assert plan.tier(tier["name"]).final
     assert all(tier["name"] not in (*s.tiers, *s.confirm) for s in plan.stages)
 
