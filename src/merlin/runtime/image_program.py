@@ -19,6 +19,7 @@ from xdsl.rewriter import Rewriter
 
 from merlin.common.placed_ir import UNITS
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.movement import Move
 from merlin.compiler.placement import outlined
 
 from .device_calls import bind_group, replace_with_call
@@ -51,6 +52,27 @@ def _size(typ) -> int:
 def _reads(op):
     """The values that an operation takes from outside, those of its regions included."""
     return {value for inner in op.walk() for value in inner.operands if inner is op or not op.is_ancestor(value.owner)}
+
+
+def _outside(calls, moves):
+    """The movements that are not between two computations of the device, not even over other movements."""
+    def joined(near):
+        found = calls.keys() - moves
+        while more := {move for move in moves - found if near(move) & found}:
+            found |= more
+        return found
+
+    fed = joined(lambda move: {value.owner for value in move.operands})
+    read = joined(lambda move: {use.operation for value in move.results for use in value.uses})
+    return moves - (fed & read)
+
+
+def _to_host(call, function):
+    """Do on the host what a call does."""
+    body = function.body.block
+    values = dict(zip(body.args, call.operands, strict=True))
+    operations = [op.clone(value_mapper=values) for op in body.ops if op is not body.last_op]
+    Rewriter.replace_op(call, operations, [values[value] for value in body.last_op.operands])
 
 
 def _schedule(block, calls, limit):
@@ -99,13 +121,18 @@ def _interface(calls, functions, units):
 
 
 def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
-    """Replace the device calls of a placed program with external calls, and return one image for each of them."""
+    """Replace the device calls of a placed program with external calls, and return one image for each group of them. A movement
+    stays on the device only between two of its computations, because next to the host its data leaves the device anyway."""
     outlined.verify(module, [design])
     entry = ir.entry_function(module)
     block = entry.body.block
-    functions = {row.call: row.function for row in outlined.dispatches(module)}
+    rows = outlined.dispatches(module)
+    functions = {row.call: row.function for row in rows}
     if any(call.parent is not block for call in functions):
         raise ValueError("a device image takes calls of the entry block only")
+    moves = {row.call for row in rows if row.is_operation and isinstance(row.step(), Move)}
+    for call in _outside(functions, moves):
+        _to_host(call, functions[call])
     units = module.attributes.pop(UNITS)
     images = []
     for index, calls in enumerate(_schedule(block, functions, limit)):
