@@ -384,7 +384,7 @@ def _scaled_offers(design):
         whole = (a, b) == ([y[0], b[0]], [b[0], y[1]]) if kind == "matmul" else _axes(record) and (a[2], b[3]) == (b[2], y[2])
         bias = others[0] if "add" in extra else None
         zeros = others[len(extra) - 1:] if "max" in extra else []
-        if not whole or bias and operands[bias] != y[-1:] or record.get("constants", {}) != dict.fromkeys(zeros, 0):
+        if not whole or operands[scale] or bias and operands[bias] != y[-1:] or record.get("constants", {}) != dict.fromkeys(zeros, 0):
             continue
         used, _ = format_rows(record)[0]
         kinds = {key: formats[used[key]].element for key in used if used[key] in formats and not (

@@ -53,19 +53,21 @@ def launch(*blocks):
     }
 
 
-def operation(csrs, blocks, operands, *, steps, formats, unit, constants=None, limits=None, layout=None, storage=None, extra=(),
+def operation(csrs, blocks, operands, *, steps, formats, unit, constants=None, limits=None, layout=None, storage=None, texts=None,
               **more):
-    """A row that reads exactly the registers it sets. Its arguments are the known names in its expressions."""
+    """A row that reads exactly the registers it sets. Its arguments are the known names in its expressions, and ``texts`` says something
+    else about some of them."""
     words = " ".join(str(value) for part in (csrs, launch(*blocks)["fields"], limits or {}, steps, operands) for value in (
         part.values() if isinstance(part, dict) else part))
     row = {"unit": unit, "steps": steps, "operands": operands, "results": ["y"], **launch(*blocks), "csr_reads": list(csrs), "csrs": csrs,
-           "arguments": {name: text for name, text in ARGUMENTS.items() if name in words}, "formats": formats,
+           "arguments": {name: text for name, text in (ARGUMENTS | (texts or {})).items() if name in words}, "formats": formats,
            "storage": {name: ["host"] for name in operands if operands[name]} | (storage or {}), "layout": layout or {}, **more}
     return row | ({"constants": constants} if constants else {}) | ({"limits": limits} if limits else {})
 
 
 SCALE = {"cvt_scale": "16384 + scale % 16384", "cvt_shift": "63 - (scale >> 14)"}
 UNSCALED = {"cvt_scale": 1, "cvt_shift": 0}
+SCALED_BEFORE = {"cvt_scale": 1, "cvt_shift": 16}
 SCALED = ["mul", "quantize"]
 ONE_PIXEL = ("The surfaces of a cube with one line and one column have to follow each other: a pitch of 8 bytes, or 16 for int16. In the last "
              "group of y, the bytes of the channels that do not exist can have any value.")
@@ -79,13 +81,13 @@ def surface(prefix, address, line, pitch):
     return {f"{prefix}_base_addr_low": address, f"{prefix}_line_stride": line, f"{prefix}_surface_stride": pitch}
 
 
-def stage(name, *, alu=None, factor=None, relu=False, shift=0):
+def stage(name, *, alu=None, factor=None, relu=False, shift=0, right=0):
     """The settings of the stage BS or BN. ``alu`` is (algorithm, source), and a source is "memory" or an expression. It is shifted left
-    by ``shift`` bits first."""
+    by ``shift`` bits first. The product with ``factor`` is shifted right by ``right`` bits."""
     if alu is None and factor is None and not relu:
         return {f"{name}_bypass": 1}
     found = {"bypass": 0, "alu_bypass": int(alu is None), "mul_bypass": int(factor is None), "mul_prelu": 0,
-             "relu_bypass": int(not relu), "mul_shift_value": 0}
+             "relu_bypass": int(not relu), "mul_shift_value": right}
     if alu is not None:
         found |= {"alu_algo": {"max": 0, "min": 1, "add": 2}[alu[0]], "alu_src": int(alu[1] == "memory"),
                   "alu_shift_value": shift}
@@ -114,7 +116,7 @@ def reader(size, *, flying, bs=None, bn=None):
     for part, dma, operand in (("bs", "brdma", bs), ("bn", "nrdma", bn)):
         if operand is not None:
             use, width, mode, *place = operand
-            found |= {f"{dma}_data_use": {"mul": 0, "alu": 1}[use], f"{dma}_data_mode": {"channel": 0, "element": 1}[mode],
+            found |= {f"{dma}_data_use": {"mul": 0, "alu": 1, "both": 2}[use], f"{dma}_data_mode": {"channel": 0, "element": 1}[mode],
                       f"{dma}_ram_type": 1, **surface(part, *place)}
             found |= {} if width is None else {f"{dma}_data_size": width - 1}
     return settings("sdp_rdma", **found)
@@ -195,9 +197,25 @@ HALVES = (" A stage of SDP adds 16 bits, so the bias is in memory as two arrays 
           "it is at most 2**30 and has room for a low half. A bias above 2147450879 has no such halves.")
 
 
+PAIRS = {
+    "bias": "Address of the pairs (low, mantissa) of INT16, one for each kernel. BRDMA reads them for the BS stage.",
+    "scale": "Address of the pairs (high, power) of INT16, one for each kernel. NRDMA reads them for the BN stage.",
+}
+PER_CHANNEL = (" BS and BN each add an INT16 to a channel and multiply it by another one, so the bias and the scale of a kernel are in "
+               "memory as two pairs of INT16: (low, mantissa) at bias, and (high, power) at scale. Each array has the pairs in the order of "
+               "the kernels, is read in one piece and in whole groups of eight pairs. A layer that begins with the kernel i, a multiple of "
+               "8, reads from bias + 4 * i and scale + 4 * i. The host computes the four numbers, each rounded to the nearest integer: "
+               "power is the first of 1, 2, 4, ..., 2**14 for which mantissa = scale * 2**31 / power is at most 32767. Then high = bias * "
+               "mantissa / 2**30 and low = bias - high * 2**30 / mantissa, both limited to INT16. A scale has to be at least 0 and below "
+               "1/4. The layer computes first = (sum + low) * mantissa / 2**15 in BS, second = (first + high * 2**15) * power in BN, and "
+               "second / 2**16 in the output conversion. The first and the last of them are rounded, with halves away from zero. The result "
+               "is at most 1 away from int8(round((sum + bias) * scale)), for every bias if the kernels have up to 32768 weights each, and "
+               "else for one of up to 2**30 in size.")
+
+
 def with_bias_and_relu(name, kind, operands, base, limits, out, count, line, layout, note):
-    """The four rows of a product: SDP can add a bias to each channel and apply relu before it scales the sum. BS adds the low half of
-    the bias and BN the high one."""
+    """The rows of a product: SDP can add a bias to each channel and apply relu before it scales the sum. BS adds the low half of the bias
+    and BN the high one. In two more rows each channel also has a scale of its own."""
     halves = {stage: ("alu", 2, "channel", address, 16, 16) for stage, address in (("bs", "bias"), ("bn", "bias_high"))}
     for bias in (False, True):
         for relu in (False, True):
@@ -215,6 +233,19 @@ def with_bias_and_relu(name, kind, operands, base, limits, out, count, line, lay
                           **({"bias": "int32"} if bias else {}), **({"zero": "int32"} if relu else {})}],
                 constants={"zero": 0} if relu else None, layout=layout,
                 note=note + (HALVES if bias else ""))
+    pairs = {stage: ("both", 2, "channel", address, 32, 32) for stage, address in (("bs", "bias"), ("bn", "scale"))}
+    for relu in (False, True):
+        *factors, result = operands.items()
+        stages = {"bs": {"alu": ("add", "memory"), "factor": "memory", "right": 15},
+                  "bn": {"alu": ("add", "memory"), "factor": "memory", "shift": 15, "relu": relu}}
+        yield f"{name}_per_channel{'_relu' * relu}", operation(
+            {**output((*out, count), line, flying=True, scale=SCALED_BEFORE, **stages), **reader((*out, count), flying=True, **pairs), **base},
+            ("SDP", "SDP_RDMA", "CACC", "CMAC_B", "CMAC_A", "CSC", "CDMA"),
+            {**dict(factors), "bias": [count], **({"zero": []} if relu else {}), "scale": [count], **dict([result])},
+            steps=[kind, "add", *(["max"] if relu else []), *SCALED], unit="convolution", limits=limits, texts=PAIRS, tolerance="per_channel",
+            formats=[{**dict.fromkeys([key for key, _ in factors], "int8"), "y": "int8", "bias": "int32", "scale": "channel_scale",
+                      **({"zero": "int32"} if relu else {})}],
+            constants={"zero": 0} if relu else None, layout=layout, note=note + PER_CHANNEL)
 
 
 def products():

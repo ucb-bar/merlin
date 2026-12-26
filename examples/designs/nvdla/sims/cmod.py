@@ -1,6 +1,8 @@
-"""What programs for the C model of nv_small share: the trace that cmod_player.cpp plays, and the layout of the weights."""
+"""What programs for the C model of nv_small share: the trace that cmod_player.cpp plays, and the layouts of weights, biases and scales."""
 
 import struct
+
+import numpy as np
 
 ATOM = 8
 
@@ -10,6 +12,20 @@ def kernels(values):
     parts = [values[:, :, c:c + ATOM, first:first + ATOM].transpose(0, 1, 3, 2).tobytes()
              for first in range(0, values.shape[3], ATOM) for c in range(0, values.shape[2], ATOM)]
     return b"".join(parts).ljust(-(-values.size // ATOM) * ATOM, b"\0")
+
+
+def pairs(bias, scale):
+    """The bias and the scale of each kernel as the two arrays of INT16 that a layer with a scale for each kernel reads: (low, mantissa) and
+    (high, power). isa_operations.py says what they are."""
+    bias, scale = np.asarray(bias, np.int64), np.asarray(scale, float)
+    mantissas = np.rint(scale[:, None] * 2.0 ** (31 - np.arange(15)))
+    if not (np.all(scale >= 0) and np.all(mantissas[:, -1] <= 32767)):
+        raise ValueError(f"a scale for each kernel is from 0 to {32767 / 2**17}, but there are scales from {scale.min()} to {scale.max()}")
+    place = (mantissas <= 32767).argmax(1)
+    mantissa = mantissas[np.arange(len(scale)), place]
+    high = np.clip(np.rint(bias * mantissa / 2**30), -32768, 32767)
+    low = np.clip(np.rint(bias - high * 2**30 / np.maximum(mantissa, 1)), -32768, 32767)
+    return [np.stack(pair, 1).astype("<i2") for pair in ((low, mantissa), (high, 1 << place))]
 
 
 class Trace:
