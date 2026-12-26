@@ -11,6 +11,7 @@ from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.operation import ELEMENT, WHOLE, Step, check
 from merlin.compiler.interface.pooling import Pool
 from merlin.compiler.interface.scaled import Scaled
+from merlin.compiler.pipeline import _run
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa.operations import operations as rows
@@ -104,15 +105,15 @@ def rounded(step, number, lowest=-128, highest=127):
 
 
 def check_program(source, expected):
-    """Place a program on the design. With the rounding of the program it has to give equal numbers, and otherwise almost."""
+    """Place a program on the design. With the rounding of the program it has to give equal numbers, also where PyTorch recorded them,
+    and otherwise almost."""
     source, _, module = placed(source, DESIGN)
     steps = [one.step() for one in outlined.dispatches(module)]
     assert [step.operation for step in steps] == expected
     arguments = [np.random.default_rng(seed).integers(-128, 128, kind.get_shape(), np.int8)
                  for seed, kind in enumerate(ir.entry_function(source).function_type.inputs)]
     exact, found = (evaluate(one, arguments)[0].astype(int) for one in (source, module))
-    written, _ = outlined.as_written(module) or (module, 0)
-    assert np.array_equal(evaluate(written, arguments)[0], exact)
+    np.testing.assert_equal(_run((outlined.as_written(module) or (module, 0))[0], arguments), _run(source, arguments))
     assert np.max(np.abs(found - exact)) <= DESIGN.numerics["tolerances"]["rounding"]["absolute"]
     return module, steps
 
@@ -160,6 +161,7 @@ def test_the_mean_of_a_padded_image_is_one_operation_if_it_divides_by_the_size_o
       {loop("%s", [("%p", padded), ("%i", "tensor<3x3xf32>")], wide,
             [f"{window}{read})>" for read in ("n, c, h + i, w + j", "i, j", "n, c, h, w")],
             ["parallel"] * 4 + ["reduction"] * 2, "%r = arith.addf %y, %x0 : f32")}
-      {loop("%r", [("%s", wide)], IMAGE, [ALL] * 2, ["parallel"] * 4, rounded("divf", size).replace("%f,", "%x0,"))}
+      {loop("%r", [("%s", wide)], IMAGE, [ALL] * 2, ["parallel"] * 4, rounded("divf", size).replace("%f,", "%x0,"))
+          .replace("outs(%r_start : " + IMAGE + ")", "outs(%r_start : " + IMAGE + ") attrs = {prov.int8_conversion = 0 : i64}")}
       return %r : {IMAGE} }}""", expected)
     assert [step.pads for step in steps] == [(1, 1, 1, 1)] * len(expected)

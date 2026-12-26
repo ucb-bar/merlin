@@ -993,12 +993,8 @@ def pooled(op, maps):
 def padding(value, number):
     """(the operation, the numbers before and behind each axis) if one adds only this number around a tensor, or None."""
     op = value.owner
-    if not isinstance(op, Operation) or len(op.operands) != (1 if op.name == "tensor.pad" else 2):
-        return None
-    if op.name == "tensor.pad":
-        around, last = [op.static_low.get_values(), op.static_high.get_values()], op.regions[0].block.last_op.operands[0]
-        return (op, [*zip(*around, strict=True)]) if read.number(last) == number else None
-    if op.name != "tensor.insert_slice" or read.number(op.operands[1]) != number:
+    if not isinstance(op, Operation) or op.name != "tensor.insert_slice" or len(op.operands) != 2 or (
+            read.number(op.operands[1]) != number):
         return None
     first, sizes, steps = (op.properties[f"static_{name}"].get_values() for name in ("offsets", "sizes", "strides"))
     if {*steps} != {1} or tuple(sizes) != shape_of(op.operands[0]):
