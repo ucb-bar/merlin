@@ -14,7 +14,8 @@ product with the sizes ``m``, ``k`` and ``n``, and is tested with many shapes ar
 (:mod:`merlin.testgen.modules.sizes`). One such module is enough.
 
 Each module is one part of a block of a network: a matrix product and what the vector unit does with its result, or only the
-second. A module that a design cannot run without the host is not left out, but it may be worth splitting: with one step that the
+second. A module with ``needs`` is only for the designs that have this computation, since the others would leave all that it adds to the host.
+Any other module that a design cannot run without the host is not left out, but it may be worth splitting: with one step that the
 host computes, a smaller module still tests the others on the device. Products that read each other's results are in one module,
 since many designs need the host to convert the value in between. An operator that only has steps of these modules after lowering
 needs no module. Operators that no network joins are in :mod:`.mixes`. The modules use the forms that a kernel for an accelerator
@@ -41,19 +42,20 @@ class Example:
     module: type
     inputs: tuple       # a shape, or a function that draws the input from a random generator and the sizes
     sweep: bool         # is it tested with many shapes around a tile?
+    needs: str = ""     # a computation that a design has to have for it
 
 
 EXAMPLES: dict[str, Example] = {}
 
 
-def example(*inputs, sweep=False):
+def example(*inputs, sweep=False, needs=""):
     """Register a module with its inputs. A shape stands for normally distributed numbers."""
     def register(module):
         name = "".join(f"_{c.lower()}" if c.isupper() and i and not module.__name__[i - 1].isupper() else c.lower()
                        for i, c in enumerate(module.__name__))
         if name in EXAMPLES and EXAMPLES[name].module.__module__ != module.__module__:
             raise ValueError(f"there are two modules with the name {name}")
-        EXAMPLES[name] = Example(module, inputs, sweep)
+        EXAMPLES[name] = Example(module, inputs, sweep, needs)
         return module
     return register
 
@@ -234,6 +236,32 @@ class InvertedResidual(nn.Module):
 
     def forward(self, x):
         return x + self.down(torch.relu(self.each(torch.relu(self.up(x)))))
+
+
+@example((1, "width", 8, 8), needs="pooling_nhwc_mean")
+class ResidualHead(nn.Module):
+    """The end of ResNet: a block of two convolutions with its input added, the average of each channel, and the classes."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.first, self.second = (nn.Conv2d(width, width, 3, padding=1) for _ in range(2))
+        self.classes = nn.Linear(width, 10)
+
+    def forward(self, x):
+        x = torch.relu(x + self.second(torch.relu(self.first(x))))
+        return self.classes(F.adaptive_avg_pool2d(x, 1).flatten(1))
+
+
+@example((1, "width", 9, 9), needs="pooling_nhwc_mean")
+class AverageDown(nn.Module):
+    """The shortcut of ResNet-D and the pooling of Inception: averages of windows, without and with zeros around the image."""
+
+    def __init__(self, width, hidden):
+        super().__init__()
+        self.layer = nn.Conv2d(width, hidden, 1, bias=False)
+
+    def forward(self, x):
+        return self.layer(F.avg_pool2d(x, 2)), F.avg_pool2d(x, 3, stride=1, padding=1)
 
 
 @example((1, "width", 8))

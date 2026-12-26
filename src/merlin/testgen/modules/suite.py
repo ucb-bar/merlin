@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -37,7 +36,7 @@ from merlin.contracts.isa.realize import TOLERANCE
 
 from . import appended, known, moves, strain
 from .dependencies import dependencies, shares
-from .scope import MOVING, Emitted, emitted, hand_offs, on_host, scope, untested
+from .scope import MOVING, Emitted, computing, emitted, hand_offs, on_host, scope, untested
 from .sizes import tile_of, usual
 
 STORED = frozenset({"f8E4M3FN", "f8E5M2", "f16", "bf16"})       # element types that Merlin only admits if they are named
@@ -56,7 +55,7 @@ def write_workload(out, names, files, tile, formats, sweep, recipes):
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\nseed = 0\n\n[params]\n'
         f"names = {json.dumps(names)}\ntile = {tile}\nsweep = {json.dumps(sweep)}\n"
         f"files = {json.dumps([str(Path(file).resolve()) for file in files])}\n\n[params.formats]\n"
-        f"operand = {json.dumps(formats.operand)}\nvector = {json.dumps(formats.vector)}\n"
+        + "".join(f"{name} = {json.dumps(kind)}\n" for name, kind in formats.record().items())
         + "".join(f"\n[params.{kind}]\n" + "".join(f"{name} = {_toml(recipe)}\n" for name, recipe in made.items())
                   for kind, made in recipes.items()))
 
@@ -110,19 +109,19 @@ def measure(out, names, recipes, files, table, *, tile, formats, whole, sweep):
             for name, each in found.items()}
 
 
-def left_out(tile, formats):
-    """{name: why} for the modules of the library and the operators of the pool that a batch cannot have."""
-    from .library import EXAMPLES, build
+def left_out(modules, tile, formats):
+    """{name: why} for these modules of the library and the operators of the pool that a batch cannot have."""
+    from .library import build
     from .mixes import alone
     from .pool import OPERATORS
 
     found = {}
-    for name in EXAMPLES:
+    for name in modules:
         try:
-            program, = build({"names": [name], "tile": tile, "formats": asdict(formats), "sweep": False}, seed=0)
+            program, = build({"names": [name], "tile": tile, "formats": formats.record(), "sweep": False}, seed=0)
             why = known.run(program.module, *program.inputs)[1]
         except (RuntimeError, NotImplementedError, TypeError) as error:
-            why = f"PyTorch does not run it in {formats.vector}: {str(error).partition(chr(10))[0]}"
+            why = f"PyTorch does not run it in {formats.result}: {str(error).partition(chr(10))[0]}"
         found |= {name: why} if why else {}
     for name in OPERATORS:
         try:
@@ -163,14 +162,13 @@ def _measure_all(out, names, recipes, **options):
     return found, failed
 
 
-def measure_each(files, table, recipes, *, tile, formats, whole, processes, leave_out=()):
-    """What each module of the library emits, what each operator of the pool emits in a program of its own, and why some of these
+def measure_each(modules, files, table, recipes, *, tile, formats, whole, processes, leave_out=()):
+    """What each of these modules of the library emits, what each operator of the pool emits in a program of its own, and why some of these
     or of the ``recipes`` cannot be captured. Those in ``leave_out`` are not tried."""
-    from .library import EXAMPLES
     from .mixes import alone
     from .pool import OPERATORS
 
-    modules = [name for name in EXAMPLES if name not in leave_out]
+    modules = [name for name in modules if name not in leave_out]
     pool = {"only_" + re.sub(r"\W", "_", name): name for name in OPERATORS if name not in leave_out}
     jobs = [(modules, recipes)] + [
         ([], {"mixes": {program: alone(pool[program], usual(tile), formats) for program in list(pool)[i::processes]}})
@@ -184,18 +182,14 @@ def measure_each(files, table, recipes, *, tile, formats, whole, processes, leav
             {pool.get(name, name): why for name, why in failed.items()})
 
 
-def _computing(one):
-    return [step for step in one.steps if step["computation"] not in MOVING]
-
-
 def report(design, limits, found, chosen, mixes=(), reasons=None):
     """What the modules in ``chosen`` and the mixes test of a design, how much the modules repeat, and what is missing.
     ``reasons`` says why no program can call an operator."""
-    names = {name: found[name].computations for name in chosen}
     tests = {name: found[name] for name in (*chosen, *mixes)}
-    tested = frozenset().union(*(one.computations for one in tests.values()))
+    names = {name: limits.contained(one) for name, one in tests.items()}
+    tested = frozenset().union(*names.values())
     used = frozenset().union(*(one.operators for one in tests.values())) & limits.operators.keys()
-    steps = [step["computation"] for name in chosen for step in _computing(found[name])]
+    steps = [step["computation"] for name in chosen for step in computing(found[name].steps)]
     return {
         "design": design.name,
         "coverage": {"computations": {"tested": len(tested & limits.computations.keys()), "in scope": len(limits.computations)},
@@ -208,9 +202,9 @@ def report(design, limits, found, chosen, mixes=(), reasons=None):
             "computations": sorted(names[name] & limits.computations.keys()),
             "operators": sorted(found[name].operators & limits.operators.keys()),
             "moves": sorted({step["computation"] for step in found[name].steps} & MOVING - limits.computations.keys()),
-            "hand-offs": hand_offs(found[name].flow, limits.done, limits.whole),
+            "hand-offs": hand_offs(limits.flow(found[name]), limits.done, limits.whole),
             "on the host": on_host(found[name], limits)} for name in chosen},
-        "computations": {name: [test for test, one in tests.items() if name in one.computations]
+        "computations": {name: [test for test, contained in names.items() if name in contained]
                          for name in sorted(limits.computations)},
         "operators": {name: [test for test, one in tests.items() if name in one.operators] for name in sorted(used)},
         "missing": {"computations": {name: formats for name, formats in sorted(limits.computations.items()) if name not in tested},
@@ -262,8 +256,9 @@ def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4
         recipes = {kind: {name: recipe for name, recipe in made.items() if name in names} for kind, made in recipes.items()}
         names = [name for name in names if name in EXAMPLES]
     else:
-        bugs = left_out(tile, formats)
-        found, pool, failed = measure_each(files, table, {"moves": recipes["moves"]}, tile=tile, formats=formats, whole=whole,
+        modules = [name for name, one in EXAMPLES.items() if not one.needs or one.needs in limits.computations]
+        bugs = left_out(modules, tile, formats)
+        found, pool, failed = measure_each(modules, files, table, {"moves": recipes["moves"]}, tile=tile, formats=formats, whole=whole,
                                            processes=processes, leave_out=bugs)
         bugs |= failed
         bugs |= {name: f"it needs the host for {', '.join(host)}" for name, one in pool.items() if (host := on_host(one, limits))}
@@ -280,14 +275,14 @@ def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4
     reasons = {full_name(name): why for name, why in (LEFT_OUT | bugs).items()}
     made = [name for each in recipes.values() for name in each]
     result = {"tile": tile, "seed": seed, **report(design, limits, found | chosen, names, made, reasons),
-              "formats": asdict(formats), "left out": bugs}
+              "formats": formats.record(), "left out": bugs}
     if not formats.integer:
         result["tolerance"] = TOLERANCE
     result |= {kind: {name: {
         "recipe": recipe,
         "operators": sorted(chosen[name].operators),
         "on the host": on_host(chosen[name], limits),
-        "hand-offs": hand_offs(chosen[name].flow, limits.done, limits.whole),
+        "hand-offs": hand_offs(limits.flow(chosen[name]), limits.done, limits.whole),
         "lowered program equals PyTorch": checks[name]} for name, recipe in each.items()} for kind, each in recipes.items()}
     result["hand-offs"] = dict(sorted(sum((Counter(row["hand-offs"]) for part in ("modules", *recipes)
                                            for row in result[part].values()), Counter()).items()))
