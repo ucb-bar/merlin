@@ -226,7 +226,7 @@ def products_as_tiles(module, design):
             tiles.point = InsertPoint.before(call)
             a, b = call.operands
             if step.transposed != signature.transposed:
-                b = tiles.transposed(b, [0, 2, 1])
+                b = tiles.transposed(b, [0, 2, 1] if b.type.get_num_dims() == 3 else [1, 0])
             total = tiles.tiles(a, b, step.sizes, call)
             call.results[0].replace_all_uses_with(reshaped(tiles.add, total, shape_of(call.results[0])))
             Rewriter.erase_op(call)
