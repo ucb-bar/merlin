@@ -101,7 +101,8 @@ class Factors:
                     own = all(self.is_stored(operand) for operand in op.operands if isinstance(operand.type, TensorType))
                 elif op.name == "linalg.transpose":
                     own = self.is_stored(op.operands[0])
-                elif op.name == "linalg.generic" and read.is_elementwise(op) and len(op.results) == 1:
+                elif op.name == "linalg.generic" and read.is_elementwise(op) and len(op.results) == 1 and not (
+                        op.regions[0].block.args[-1].uses):
                     end = self.ending(op)
                     own = self.is_stored(op.operands[end.index]) if isinstance(end, BlockArgument) else end.type == self.element
             self.known[value] = own
@@ -230,13 +231,13 @@ class Factors:
 
     def with_next_loops(self, op, total, columns):
         """Let the loops that come after a product compute on ``total``, its result as a matrix, as long as each is the only one that
-        reads the one before. They stop at a narrow number. ``columns`` are the axes of the result that ``total`` has as its last one.
+        reads the one before, and none reads its output argument. They stop at a narrow number. ``columns`` are the axes of the result that ``total`` has as its last one.
         Returns the operations that ``total`` replaces now, and ``total``."""
         replaced = [op]
         while kind_of(value := op.results[0]) != self.element and value.uses.get_length() == 1:
             user = next(iter(value.uses)).operation
             if user.name != "linalg.generic" or not read.is_elementwise(user) or len(user.results) != 1 or any(
-                    inner.name == "linalg.index" for inner in user.regions[0].block.ops):
+                    inner.name == "linalg.index" for inner in user.regions[0].block.ops) or user.regions[0].block.args[-1].uses:
                 break
             *reads, whole = (amap.data for amap in user.indexing_maps)
             rank = len(shape_of(total))
@@ -249,7 +250,8 @@ class Factors:
                     kind = kind_of(operand)
                     one = self.add(arith.ConstantOp((FloatAttr if isinstance(kind, AnyFloat) else IntegerAttr)(number, kind)))
                     inputs.append(self.add(tensor.SplatOp(one, [], TensorType(kind, shape_of(total)))))
-                elif operand is not value and [getattr(entry, "position", None) for entry in amap.results] == columns:
+                elif operand is not value and isinstance(operand.type, TensorType) and (
+                        [getattr(entry, "position", None) for entry in amap.results] == columns):
                     inputs.append(reshaped(self.add, operand, shape_of(total)[-1:]))
                 else:
                     return replaced, total

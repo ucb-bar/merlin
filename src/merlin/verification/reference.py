@@ -346,7 +346,10 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         shift = np.left_shift if name == "arith.shli" else np.right_shift
         return shift(a.astype(dtype), s.astype(dtype))
     if name == "arith.cmpi":
-        return _CMPI[_predicate(op)](fl(args[0]), fl(args[1]))
+        a, b = fl(args[0]), fl(args[1])
+        if _predicate(op) > 5:
+            a, b = (_unsigned(one, str(op.operands[0].type)) for one in (a, b))
+        return _CMPI[_predicate(op)](a, b)
     if name == "arith.cmpf":
         return _cmpf(_predicate(op), args[0], args[1])
     if name == "arith.select":

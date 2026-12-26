@@ -100,6 +100,7 @@ def computation_in(op):
 
 
 def _apply(op, values):
+    """The result of an operation on numbers. It knows integers only as signed ones."""
     name = _operation(op)
     if name in RESIZING:
         return values[0]
@@ -107,6 +108,8 @@ def _apply(op, values):
         return np.asarray(values[0], np.float64)
     if name in ("arith.fptosi", "arith.fptoui"):
         return np.nan_to_num(np.trunc(values[0]), nan=0, posinf=2.0**31, neginf=-2.0**31).astype(np.int64)
+    if name in ("arith.maxui", "arith.minui", "arith.divui", "arith.remui") or name == "arith.cmpi" and op.predicate.value.data > 5:
+        raise Unknown(name)
     computation = computation_in(op)
     if computation == "isnan":
         found = np.isnan(values[0]) | np.isnan(values[-1])
@@ -173,6 +176,10 @@ def number(value):
             return values[0] if values and values.count(values[0]) == len(values) else None
         held = held.value.data if isinstance(held, (FloatAttr, IntegerAttr)) else None
         return bool(held) if held is not None and _type(value) == "b" else held
+    if name in ("arith.trunci", "arith.extui") and (held := number(op.operands[0])) is not None:
+        size = _element(value if name == "arith.trunci" else op.operands[0]).bitwidth
+        held = int(held) % (1 << size)
+        return bool(held) if _type(value) == "b" else held - (1 << size) * (name == "arith.trunci" and held >> size - 1)
     if name in RESIZING or name in ("tensor.splat", "linalg.fill", "tensor.expand_shape", "tensor.collapse_shape",
                                     "arith.sitofp") or name == "tensor.from_elements" and len(op.operands) == 1:
         return number(op.operands[0])

@@ -208,3 +208,49 @@ def test_a_sum_that_wraps_in_int8_is_not_a_sum_of_the_device():
       return %q : {kind} }}""")
     arguments = [np.random.default_rng(seed).integers(-128, 128, (1, 2, 3, 5), np.int8) for seed in (1, 2)]
     assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
+
+
+@pytest.mark.parametrize("compute", [
+    "%s = arith.addi %x1, %x0 : i32", "%k = arith.constant -56 : i8 %l = arith.extui %k : i8 to i32 %s = arith.addi %x0, %l : i32",
+    "%k = arith.constant 0 : i32 %l = arith.cmpi ugt, %x0, %k : i32 %s = arith.select %l, %x0, %k : i32",
+    "%k = arith.constant 3 : i8 %l = arith.extsi %k : i8 to i32 %s = arith.addi %l, %l : i32"],
+    ids=("bias first", "unsigned number", "unsigned limit", "two numbers"))
+def test_a_chain_of_integer_steps_gives_the_same_numbers(compute):
+    wide, narrow, rows = "tensor<2x3xi32>", "tensor<2x3xi8>", "affine_map<(a, b) -> (a, b)>"
+    source, _, module = placed(f"""func.func @forward(%x: {wide}, %v: tensor<3xi32>) -> {narrow} {{
+      {loop("%q", [("%x", wide), ("%v", "tensor<3xi32>")], narrow, [rows, "affine_map<(a, b) -> (b)>", rows], ["parallel"] * 2,
+            compute + ROUND.replace("%x0", "%s"))}
+      return %q : {narrow} }}""")
+    arguments = [np.array([[-9000, 700, -5], [40, 0, 90]], np.int32), np.array([1000, -2000, 3000], np.int32)]
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
+
+
+@pytest.mark.parametrize("into, inputs, maps", [
+    ("%p", "%v : i32", ["()"]), ("%v2", "%p : tensor<4xi32>", ["(a)"]), ("%e", "%p, %v : tensor<4xi32>, i32", ["(a)", "()"])],
+    ids=("into the product", "into another tensor", "a scalar operand"))
+def test_a_loop_behind_a_narrowed_product_keeps_its_operands(into, inputs, maps):
+    """A loop may add to the tensor that it writes to, or read a number that is no tensor."""
+    maps = ", ".join(f"affine_map<(a) -> {one}>" for one in (*maps, "(a)"))
+    numbers = [f"%n{place}" for place in range(inputs.count("%"))]
+    sums = numbers if into == "%e" else [*numbers, "%o"]
+    module = ir.parse(f"""func.func @forward(%x: tensor<4x5xi8>, %w: tensor<5xi8>, %v: i32, %v2: tensor<4xi32>) -> tensor<4xi32> {{
+      %z = arith.constant 0 : i32
+      %e = tensor.empty() : tensor<4xi32>
+      %f = linalg.fill ins(%z : i32) outs(%e : tensor<4xi32>) -> tensor<4xi32>
+      %p = linalg.generic {{indexing_maps = [affine_map<(m, k) -> (m, k)>, affine_map<(m, k) -> (k)>, affine_map<(m, k) -> (m)>],
+                           iterator_types = ["parallel", "reduction"]}} ins(%x, %w : tensor<4x5xi8>, tensor<5xi8>) outs(%f : tensor<4xi32>) {{
+      ^bb0(%a: i8, %b: i8, %y: i32):
+        %s = arith.extsi %a : i8 to i32 %t = arith.extsi %b : i8 to i32 %u = arith.muli %s, %t : i32 %r = arith.addi %y, %u : i32
+        linalg.yield %r : i32
+      }} -> tensor<4xi32>
+      %q = linalg.generic {{indexing_maps = [{maps}], iterator_types = ["parallel"]}} ins({inputs}) outs({into} : tensor<4xi32>) {{
+      ^bb0({", ".join(f"{one}: i32" for one in numbers)}, %o: i32):
+        %r = arith.addi {", ".join(sums)} : i32
+        linalg.yield %r : i32
+      }} -> tensor<4xi32>
+      return %q : tensor<4xi32> }}""")
+    rng = np.random.default_rng(1)
+    arguments = [rng.integers(-128, 128, (4, 5), np.int8), rng.integers(-128, 128, 5, np.int8), np.int32(70), np.arange(4, dtype=np.int32)]
+    before = evaluate(module, arguments)[0]
+    assert narrow_integer_products(module) == 1
+    assert np.array_equal(before, evaluate(module, arguments)[0])

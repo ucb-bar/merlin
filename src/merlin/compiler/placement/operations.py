@@ -259,6 +259,8 @@ class _Selection:
                 if None in parts or limit == 0 or not fixed():
                     return None
                 parts = [self.term(part) for part in parts]
+                if all(map(is_number, parts)):
+                    return None
                 # A placed function names a number in FP32, which does not hold every integer above this.
                 return None if any(is_number(part) and abs(part) > 1 << 24 for part in parts) else (*parts, *after)
             else:
@@ -489,7 +491,7 @@ class _Selection:
         tensors = [held for held in arguments if isinstance(held, Held)]
         loops = tuple(one for one in self.sizes if any(one in held.loops for held in tensors))
         if offers[0].kinds[0] in COMMUTATIVE and len(tensors) == 2 and arguments[0].loops != loops == arguments[1].loops:
-            arguments = arguments[::-1]
+            arguments = [arguments[1], arguments[0], *arguments[2:]]
 
         def role(held, at):
             return {loops: WHOLE, loops[:at]: GROUP, loops[at:]: ELEMENT}.get(held.loops) if held.loops != loops else WHOLE
