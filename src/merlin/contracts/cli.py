@@ -318,7 +318,11 @@ def _eqsat(args):
 
 
 def _aten(args):
+    """Uses PyTorch's plain CPU kernels, since the table must not depend on the vector instructions of this machine."""
+    import os
+
     from merlin.common.digest import write_pretty_json
+    os.environ["ATEN_CPU_CAPABILITY"] = "default"
     try:
         import torch
     except ModuleNotFoundError as error:

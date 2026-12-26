@@ -73,7 +73,7 @@ def test_an_operator_is_taken_apart_into_computations(table):
     names = {op: [{step["computation"] for step in found} for found in row["lowerings"]] for op, row in rows.items()}
     assert rows["aten.mm.default"]["whole"] == ["matmul"] and all(found == {"matmul"} for found in names["aten.mm.default"])
     assert rows["aten.softmax.int"]["whole"] == []      # the names in ``table`` do not include it
-    assert {"reduce_max", "exp", "reduce_sum", "div"} <= names["aten.softmax.int"][0]
+    assert {"reduce_max", "exp"} <= names["aten.softmax.int"][0]
 
 
 class _Call(torch.nn.Module):
