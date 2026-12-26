@@ -26,6 +26,6 @@ There are no example programs in files. The tool `oot_images` draws as many as y
 | --- | --- |
 | `format` | the repository layout |
 | `operations` | drawn operations, alone and together, with values that several calls share |
-| `large` | products and convolutions that need several layers |
+| `large` | large products and convolutions, most of which need several layers |
 
 Operands, sizes and combinations of the programs are new in each round. After the last round other programs run once.

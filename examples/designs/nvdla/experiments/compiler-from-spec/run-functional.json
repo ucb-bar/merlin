@@ -50,9 +50,9 @@
         "timeout_s": 3600,
         "gate_group": "programs",
         "argv": [
-          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "8", "--only",
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "16", "--only",
           "matmul,matmul_relu,matmul_bias,matmul_bias_relu,convolution,convolution_relu,convolution_bias,convolution_bias_relu",
-          "--max-dim", "2048", "--timeout", "900"
+          "--max-dim", "1024", "--timeout", "900"
         ]
       },
       {
@@ -66,9 +66,9 @@
         "timeout_s": 3600,
         "final": true,
         "argv": [
-          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "16", "--only",
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "32", "--only",
           "matmul,matmul_relu,matmul_bias,matmul_bias_relu,convolution,convolution_relu,convolution_bias,convolution_bias_relu",
-          "--max-dim", "2048", "--timeout", "900"
+          "--max-dim", "1024", "--timeout", "900"
         ]
       }
     ]

@@ -6,7 +6,7 @@ An author writes a compiler from placed MLIR to device images for NVDLA `nv_smal
 | --- | --- |
 | `format` | the repository layout |
 | `operations` | 60 drawn programs of the operations in `run-functional.json` |
-| `large` | 8 drawn products and convolutions, large in one direction |
+| `large` | 16 drawn products and convolutions, large in one direction |
 
 The tiers with `-final` in their names run once after the last round, with more programs and other seeds. There are no PyTorch modules yet: their scales are FP32 with halves to even, which NVDLA cannot compute exactly.
 
