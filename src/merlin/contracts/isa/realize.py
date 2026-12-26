@@ -256,10 +256,11 @@ def _window_offers(design):
 
 @dataclass(frozen=True)
 class MoveOffer:
-    """One operation that moves a matrix of any size, or a part of one, and changes no number."""
+    """One operation that moves a matrix of any size, or a part of one, and changes no number. A step with it is one of ``kinds``,
+    which are ``transpose``, or ``slice`` and ``insert_slice``."""
     operation: str
-    kinds: tuple[str, ...]      # what a step can do with it: transpose, or slice and insert_slice
-    element: str        # MLIR type of the numbers
+    kinds: tuple[str, ...]
+    element: str
 
 
 def _move_offers(design):
