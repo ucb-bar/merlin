@@ -141,13 +141,34 @@ Use `--performance --recipe tile_vpu` to add one scored attention head. It uses 
 
 The numerical recipe uses BF16, 32-lane row reductions, Q12 exponential interpolation and an FP8 probability scale of 2⁻⁸. The capsule requires a power-of-two attention scale, unmasked logits in [−32, 32] and at least one visible key per row. An independent reference checks packed operands, rounded products and output bits. The separate comparison with FP32 in `timing.json` describes quantization error and does not change the grading tolerance.
 
-To check what the backend receives, replay the development head with a frozen compiler. The quantizer must have replaced the score product, softmax and value product under the same policy. Only then does the isolated head carry `prov.softmax` through packing and placement. This checks a selected plan. It leaves automatic selection in a larger graph untested.
+The generated quantizer can isolate an eligible attention region in a larger graph. It keeps the surrounding operations, packs live inputs for each head and restores the original result shape. Only the exported device call carries `prov.softmax`. The score product, mask and probabilities must be private to the region. An extra reader or unsupported scale leaves the quantized computation intact. Invalid live inputs such as a fully masked row fail at packing.
+
+For a saved PyTorch export `source` and the OOT frontend's `quantizer`, inspect the calls with a PyTorch hook. Each invocation can be exported with `merlin.compiler.quantization.capture.export_tiles` and supplied to the same model2MLIR bundle writer as the experiment.
+
+```python
+from m2m.quantize.authored import rewrite
+from merlin.compiler.quantization.capture import export_tiles
+
+rule = quantizer("mxu1_matmul", calibration_samples=[], recipe="tile_vpu")
+graph, _ = rewrite(source, rule)
+calls = []
+handles = [head.register_forward_pre_hook(lambda op, args: calls.append((op, args)))
+           for head in rule.outline_attention(graph)]
+result = graph(*inputs)
+for handle in handles:
+    handle.remove()
+program, converted = export_tiles(*calls[0])
+```
+
+To check automatic placement, lower the development head with a frozen compiler, then replay the resulting choices. The OOT manifest must declare both `dispatch_tile` and `dispatch_ordered` for the numerical mapping.
 
 ```sh
 head="$kit/grader/development/performance/attention"
-merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" --bundle "$head/bundle" \
-  --selected-plan "$head/placed/selected-plan.json" --out "$TMPDIR/atlas-head"
+merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" --bundle "$head/bundle" --out "$TMPDIR/atlas-head"
 cmp "$head/placed/attention/interface.mlir" "$TMPDIR/atlas-head/attention/interface.mlir"
+merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" --bundle "$head/bundle" \
+  --selected-plan "$TMPDIR/atlas-head/selected-plan.json" --out "$TMPDIR/atlas-replay"
+cmp "$TMPDIR/atlas-replay/attention/interface.mlir" "$TMPDIR/atlas-head/attention/interface.mlir"
 ```
 
 Launch separately after the checks pass.

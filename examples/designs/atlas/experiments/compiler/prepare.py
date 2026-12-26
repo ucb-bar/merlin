@@ -119,13 +119,10 @@ def _continuation(design, bundle, model, quantizer, directory):
     import torch
 
     from merlin.common.digest import sha256_bytes
+    from merlin.compiler.quantization.capture import view_dtype
     from merlin.contracts.numerics.recipes import ordered_matrix_recipe
     from merlin.testgen.quantization.authored import capture_tiles
-    from merlin.testgen.quantization.floating import (
-        _model,
-        _quantized_bytes,
-        view_dtype,
-    )
+    from merlin.testgen.quantization.floating import _model, _quantized_bytes
     from merlin.verification.design_reference import bf16_bias, bf16_relu, ordered_fp8
     from merlin.verification.numerical import load_program
     from merlin.verification.tile import exact_words

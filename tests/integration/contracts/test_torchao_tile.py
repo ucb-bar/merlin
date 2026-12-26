@@ -274,6 +274,63 @@ def test_native_attention_replaces_only_the_connected_softmax(scaled):
     assert torch.equal(graph(*args[:3])[1], Shared()(*args[:3])[1])
 
 
+def test_outline_live_attention_in_context(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.compiler.quantization.capture import export_tiles
+
+    quantizer = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))["quantizer"]
+
+    class Attention(torch.nn.Module):
+        def __init__(self, scale=.125, share=False):
+            super().__init__()
+            self.scale, self.share = scale, share
+
+        def forward(self, q, k, v, mask):
+            scores = (q + .125) @ k
+            scores *= self.scale
+            masked = torch.where(mask, scores.to(q.dtype), torch.finfo(q.dtype).min)
+            result = masked.softmax(-1).to(v.dtype) @ v
+            return result + 1., scores if self.share else v.softmax(-1)
+
+    gen = torch.Generator().manual_seed(10)
+    q, k, v = (torch.randn(1, 2, *shape, generator=gen) for shape in ((3, 64), (64, 33), (33, 7)))
+    mask = torch.arange(33).expand(1, 1, 3, 33) < 30
+    inputs = q, k, v, mask
+
+    def prepare(model, recipe="tile_vpu"):
+        rule = quantizer("mxu1_matmul", calibration_samples=[], recipe=recipe)
+        graph, _ = rewrite(torch.export.export(model, inputs), rule)
+        return rule, graph
+
+    rule, graph = prepare(Attention())
+    changed = .5 * q, k, -2 * v, mask.roll(2, -1)
+    expected = [graph(*args) for args in (inputs, changed)]
+    head, = rule.outline_attention(graph)
+    calls = []
+    hook = head.register_forward_pre_hook(lambda module, args: calls.append(args))
+    for args, pair in zip((inputs, changed), expected, strict=True):
+        assert all(torch.equal(x, y) for x, y in zip(graph(*args), pair, strict=True))
+    hook.remove()
+    assert len(calls) == 4 and not torch.equal(calls[0][-1], calls[2][-1])
+    assert not torch.equal(expected[0][0], expected[1][0])
+    program, converted = export_tiles(head, calls[0])
+    assert converted.module.attributes["prov.softmax"].data == "bf16_tree32_q12"
+    assert torch.equal(head.unpack(program.module()(*calls[2])).float() + 1., expected[1][0][0, 0])
+    with pytest.raises(RuntimeError, match="one visible key"):
+        graph(q, k, v, torch.zeros_like(mask))
+    with pytest.raises(RuntimeError, match="scale factors"):
+        graph(q * 65536, k * 65536, v, mask)
+
+    for model, recipe in ((Attention(share=True), "tile_vpu"), (Attention(.2), "tile_vpu"),
+                          (Attention(), "tile_static")):
+        rule, graph = prepare(model, recipe)
+        before = graph.code
+        assert not rule.outline_attention(graph)
+        assert graph.code == before
+
+
 def test_scaled_attention_keeps_mask_and_per_head_domains(scaled):
     torch, apply = scaled
 

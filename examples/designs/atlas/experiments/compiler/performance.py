@@ -14,10 +14,14 @@ from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.common.paths import module_source_path
 from merlin.compiler.interface.tiles import reference_recipe
 from merlin.compiler.pipeline import lower, write
+from merlin.compiler.quantization.capture import (
+    export_tiles,
+    view_dtype,
+    write_capture,
+)
 from merlin.contracts import load_design
 from merlin.contracts.numerics.recipes import scaled_recipe
-from merlin.testgen.quantization.authored import capture_tiles, convert_tiles
-from merlin.testgen.quantization.floating import view_dtype, write_capture
+from merlin.testgen.quantization.authored import capture_tiles
 from merlin.testgen.workload.study_geometry import shape_probes
 from merlin.testgen.workload.study_panel import (
     live_products,
@@ -259,9 +263,8 @@ def source_mask(inputs, replay, shape, width):
 def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
     """Only packed Q, K, V, mask and two scale columns cross the input boundary."""
     import torch
-    from m2m.contract_tile import tile
+    from m2m.quantize.authored import rewrite
 
-    from merlin.compiler.quantization.scaled import _pack, tree_softmax
     from merlin.verification.numerical import FloatPolicy, compare
     from merlin.verification.tile import exact_words
 
@@ -284,9 +287,11 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
     rule = quantizer(MAPPING, calibration_samples=[], recipe=recipe["recipe"])
     tiles, actual, scales = _scaled_tiles(design, directory / "pytorch", Head(), inputs, rule, count=3,
                                           decompositions={"aten.view.dtype": view_dtype})
-    sites = json.loads((directory / "pytorch/annotations.json").read_text())
-    if [(s.get("role"), s.get("quantization")) for s in sites] != [(r, recipe) for r in ("qk", "softmax", "pv")]:
-        raise ValueError("authored attention differs from the selected numerical recipe")
+    graph, _ = rewrite(torch.export.load(directory / "pytorch/source.pt2"), rule)
+    device, = rule.outline_attention(graph)
+    if device.product.source != recipe or not exact_words(graph(*inputs).numpy(), actual):
+        raise ValueError("outlined attention differs from the selected numerical recipe")
+    arguments = device.pack(*inputs)
     observed = iter(tiles)
     multipliers = iter(scales)
 
@@ -316,50 +321,22 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
         raise ValueError("authored attention differs from the independent BF16 reference")
     accuracy = compare(expected, Head()(*inputs).numpy(), FloatPolicy())
     factors = qk * scale, pv
-    if not all(torch.finfo(torch.bfloat16).tiny <= f <= 1 for f in factors):
-        raise ValueError("attention requires normal, non-increasing scale factors")
 
-    # Repeat a real query for padded rows. Padded keys must never enter the denominator.
+    # Check the live device inputs even when a zero operand hides an incorrect scale.
     def blocks(x):
-        return x.reshape(len(x)//32, 32, -1, 32).transpose(0, 2, 1, 3).copy()
-
-    arguments = []
-
-    def bind(x, dtype):
-        grid = blocks(x)
-        start = len(arguments)
-        arguments.extend(torch.from_numpy(b).view(dtype) for b in grid.reshape(-1, 32, 32))
-        return np.arange(start, len(arguments)).reshape(grid.shape[:2]).tolist()
+        return x.reshape(len(x)//32, 32, -1, 32).transpose(0, 2, 1, 3).reshape(-1, 32, 32)
 
     a[rows:] = a[0]
-    query, key, value = (bind(x, torch.float8_e4m3fn) for x in (a, k, w))
     keep = torch.from_numpy(np.where(padded(mask, repeat=True), np.inf, -np.inf)).bfloat16()
-    masks = bind(keep.view(torch.uint16).numpy(), torch.bfloat16)
-    arguments.extend(torch.full((32,), f, dtype=torch.bfloat16) for f in factors)
-    identity = design.name, MAPPING, design.sha256, reference_recipe(design, MAPPING)["contract_sha256"]
-
-    class PackedHead(torch.nn.Module):
-        def forward(self, *args):
-            def dot(lhs, rhs, factor):
-                result = None
-                for x, y in zip(lhs, rhs, strict=True):
-                    result = tile(x, args[y], *identity, result)
-                return (result.float() * factor.float()).bfloat16()
-
-            outputs = []
-            for row, limits in zip(query, masks, strict=True):
-                lhs = [args[i] for i in row]
-                logits = [torch.minimum(dot(lhs, col, args[-2]), args[limit])
-                          for col, limit in zip(key, limits, strict=True)]
-                probabilities = tree_softmax(torch.cat(logits, 1), -1)
-                panels = _pack(probabilities, recipe["probability"]).split(32, 1)
-                outputs.extend(dot(panels, col, args[-1]) for col in value)
-            return tuple(outputs)
-
-    outputs = blocks(padded(expected, repeat=True)).reshape(-1, 32, 32)
-    goldens = tuple(torch.from_numpy(x).bfloat16() for x in outputs)
-    chains = len(query) * (len(key) + len(value))
-    count, retained = _place(design, directory, name, PackedHead(), tuple(arguments), goldens, chains, True, sites=sites)
+    panels = [*blocks(a), *blocks(k), *blocks(w), *blocks(keep.view(torch.uint16).numpy())]
+    for arg, panel in zip(arguments[:-2], panels, strict=True):
+        np.testing.assert_array_equal(arg.view(torch.uint8).numpy(), panel.view(np.uint8), strict=True)
+    for column, factor in zip(arguments[-2:], factors, strict=True):
+        if not torch.all(column == factor):
+            raise ValueError("packed attention scale differs from the independent scale")
+    goldens = tuple(torch.from_numpy(x).bfloat16() for x in blocks(padded(expected, repeat=True)))
+    chains = len(a) // 32 * ((len(k) + len(w)) // 32)
+    count, retained = _place(design, directory, name, device, arguments, goldens, chains, True)
     scale_bytes = len(factors) * 32 * 32 * 2
     size = sum(x.numel() * x.element_size() for x in (*arguments[:-2], *goldens))
     return {"program": name, "role": "attention", "shape": [rows, width, keys, channels],
@@ -369,13 +346,12 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
             "fp32_comparison": {k: accuracy[k] for k in ("cosine", "rel_l2", "max_abs")}}
 
 
-def _place(design, directory, name, model, args, expected, chains, restore, *, sites=()):
+def _place(design, directory, name, model, args, expected, chains, restore):
     """Place the checked packed program and select its in-order K continuations."""
     import torch
 
     tile_recipe = reference_recipe(design, MAPPING)
-    exported = torch.export.export(model, args)
-    converted = convert_tiles(exported, args, sites=sites, decompositions={"aten.view.dtype": view_dtype})
+    exported, converted = export_tiles(model, args)
     for actual, golden in zip(exported.module()(*args), expected, strict=True):
         if not torch.equal(actual.view(torch.uint16), golden.view(torch.uint16)):
             raise ValueError(f"{name} differs from the independent BF16 reference")

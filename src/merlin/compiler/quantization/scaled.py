@@ -347,6 +347,12 @@ class ModelQuantizer(AuthoredQuantizer):
         self.product = product
         self.samples = tuple(samples)
 
+    def outline_attention(self, model):
+        """Expose eligible device calls in the graph returned by the authored rewrite."""
+        from .attention import outline_attention
+
+        return outline_attention(model, self.product)
+
     def annotate(self, model):
         # Use the same math decomposition for fused and explicit attention.
         for row in spell_attention(model):
