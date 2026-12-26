@@ -1,0 +1,35 @@
+{
+  "extends": "run-functional.json",
+  "name": "atlas-compiler-performance",
+  "seed": {"from": "$MERLIN_SEED_COMPILER"},
+  "oot": {"author_lowering": false},
+  "experiment": {"feedback_level": "performance"},
+  "grader": {
+    "tiers": {
+      "speed": {
+        "timeout_s": 3600,
+        "measure": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--timeout", "300",
+          "--baseline-env", "MERLIN_IMAGE_BASELINE"
+        ]
+      },
+      "modules-final": {
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--timeout", "300",
+          "--panel-env", "MERLIN_IMAGE_QUALIFICATION_PANEL", "--baseline-env", "MERLIN_IMAGE_QUALIFICATION_BASELINE"
+        ]
+      }
+    }
+  },
+  "budget": {"max_rounds": 6},
+  "stages": [
+    {
+      "name": "performance",
+      "tiers": ["format", "operations", "products", "modules", "speed"],
+      "objective": {"tier": "speed", "metric": "speedup"},
+      "repair": false,
+      "goal": "Goal: fewer cycles, with every program still right. Your workspace holds a finished compiler. Read its `NOTES.md` first, then measure where the cycles go. The score is the geometric mean over the modules of the speedup against a simple compiler that you do not see, in Penguin cycles. A round with a wrong program has no score. No program should become slower."
+    }
+  ]
+}
