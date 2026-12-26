@@ -1594,7 +1594,8 @@ def test_k_extension_accepts_any_packing_that_can_hold_its_digits(tiles, cols, p
     commits = [(dict(acc_addr=32, cols=cols), None, None, [(None, dict(c_addr=32))] * tiles)]
     refusal = contextlib.nullcontext() if passes else pytest.raises(ValueError, match="extra K tiles")
     with refusal:
-        CA._k_extension(commits, dict(source_k=6, extension_k=3), dict(tile_k=3, address_flags=0))
+        warnings = CA._k_extension(commits, dict(source_k=6, extension_k=3), dict(tile_k=3, address_flags=0))
+        assert bool(warnings) == (tiles > 3), "only work beyond the minimum is slow"
 
 
 def test_k_extension_cannot_reuse_or_leave_unstored_compute_work():

@@ -757,11 +757,11 @@ def _bound_scaled_loads(loads, operands):
         raise ValueError("scaled loads do not cover every source operand element")
 
 
-def _k_extension(commits, parameters, hardware):
+def _k_extension(commits, parameters, hardware) -> list[str]:
     """Every stored tile receives at least the K tiles its source and extension rows can fill.
 
     How the extension digits are packed is the schedule's choice, and a dense one also multiplies
-    zero blocks, so more work is allowed; less cannot hold the declared rows.
+    zero blocks, so more work is allowed; less cannot hold the declared rows. Returns what more was done.
     """
     source, extension = parameters.get("source_k"), parameters.get("extension_k")
     if type(source) is not int or source <= 0 or type(extension) is not int or extension <= 0:
@@ -773,6 +773,7 @@ def _k_extension(commits, parameters, hardware):
         raise ValueError("k_extension lacks the declared extra K tiles per output")
     mask = hardware["address_flags"]
     pending = Counter()
+    done = least = 0
     for store, config, _, work in commits:
         # Blocked schedules compute several accumulator outputs before draining
         # them. Preserve each destination's work across intervening stores.
@@ -797,10 +798,13 @@ def _k_extension(commits, parameters, hardware):
         columns = min(tile, store.get("cols") or tile)
         needed = (source + -(-extension * columns // tile) + tile - 1) // tile
         for address in destinations:
-            if pending.pop(address, 0) < needed:
+            tiles = pending.pop(address, 0)
+            if tiles < needed:
                 raise ValueError("k_extension lacks the declared extra K tiles per output")
+            done, least = done + tiles, least + needed
     if pending:
         raise ValueError("K-extension compute work targets a different accumulator output")
+    return [f"k_extension: {done} array tiles computed where {least} suffice"] if done > least else []
 
 
 def _array_blocks(instructions, hardware, target):
@@ -924,10 +928,11 @@ def check_modes(instructions, modes, parameters, *, target, runtime_scale_loads=
             # A raw sibling beside a runtime readout carries explicit identity
             # state, so leaked scale/activation configuration is observable.
             raise ValueError("raw i32 exit requires identity scale and no activation")
-    if "k_extension" in needs:
-        _k_extension(_events(blocks, hardware)[0], parameters.get("k_extension", {}), hardware)
     if "shared_input" in needs:
         _shared_input(blocks, parameters.get("shared_input", {}))
+    if "k_extension" in needs:
+        return _k_extension(_events(blocks, hardware)[0], parameters.get("k_extension", {}), hardware)
+    return []
 
 
 def _dma_footprint(kind, decoded, config, hardware):
@@ -1074,6 +1079,7 @@ def check_composition(trace, expected, *, target):
         scoped = expected.get("stage_scoped_modes")
         if not isinstance(scoped, dict) or not scoped:
             raise ValueError("UNKNOWN: composition has no stage_scoped_modes")
+        slow = []
         for stage, modes in scoped.items():
             members = composition.get("stages", {}).get(stage)
             if not isinstance(members, list) or not members or not set(members) <= set(binding["source_op_indices"]):
@@ -1087,8 +1093,14 @@ def check_composition(trace, expected, *, target):
             parameters = expected.get("stage_scoped_mode_parameters", {}).get(
                 stage, expected.get("mode_parameters", {})
             )
-            check_modes(instructions, modes, parameters, target=target, runtime_scale_loads=scale_loads)
-        return {"status": "pass", "violations": [], "binding": binding, "emission_obligations": obligation_report}
+            slow += check_modes(instructions, modes, parameters, target=target, runtime_scale_loads=scale_loads)
+        return {
+            "status": "pass",
+            "violations": [],
+            "binding": binding,
+            "emission_obligations": obligation_report,
+            "speed_warnings": slow,
+        }
     except (KeyError, TypeError, ValueError, AttributeError, ImportError) as error:
         return {
             "status": "fail",

@@ -1885,6 +1885,12 @@ def grade(
         for r in _trace_rows
     )
     score["trace_requirement_summary"] = dict(sorted(_trace_requirements.items()))
+    # Work the emitted programs did not need, for the performance stage: no pass count reads this.
+    score["speed_warnings"] = [
+        f"{row['capsule']}: {finding}"
+        for row in _trace_rows
+        for finding in (row.get("trace_check") or {}).get("speed_warnings", [])
+    ]
     score["model_execution_all_pass"] = (
         None
         if not _model_rows

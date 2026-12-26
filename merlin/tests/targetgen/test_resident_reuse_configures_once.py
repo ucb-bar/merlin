@@ -5,7 +5,7 @@ activation that consumes it. A backend that re-materializes the pack per command
 right answer -- the repeated transfer writes the bytes that are already there -- so numerics, L0/L1/L2
 and the L3 RTL oracle all pass, and only the trace can show it. That is exactly how it was found:
 ``A6_resident_reuse`` passed every tier while re-loading its weight. The program is slower, not wrong,
-so both halves are reported beside the verdict (``residency_advisory``, ``execution_config_advisory``).
+so both halves are reported beside the verdict (``speed_warnings``, ``execution_config_advisory``).
 
 WHAT THIS FILE CORRECTS. The original rule tested a PROXY: ``n_cfg_ex != 1``, under a comment reading
 "weights loaded into the resident region once". A config count is not a statement about the resident
@@ -121,7 +121,7 @@ def _mode_violations(result: dict) -> list[str]:
 
 
 def _reloads(result: dict) -> list[str]:
-    return result.get("residency_advisory", {}).get("findings", [])
+    return result.get("speed_warnings", [])
 
 
 def test_a_re_materialized_weight_is_reported_but_is_not_a_wrong_program():

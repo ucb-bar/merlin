@@ -640,13 +640,16 @@ def check(
     modes = expected.get("modes", {}) or {}
     from .composition_audit import MODES, check_composition, check_modes
 
+    # Work a correct program did not need: reported beside the verdict and never in it.
+    speed_warnings = []
     composition_result = None
     if "composition" in expected or expected.get("stage_scoped_modes"):
         composition_result = check_composition(executed or trace, expected, target=target)
         violations.extend(composition_result["violations"])
+        speed_warnings += composition_result.get("speed_warnings", [])
     elif any(modes.get(mode) for mode in MODES):
         try:
-            check_modes(ins, modes, expected.get("mode_parameters", {}), target=target)
+            speed_warnings += check_modes(ins, modes, expected.get("mode_parameters", {}), target=target)
         except (ValueError, KeyError, TypeError, AttributeError, ImportError) as error:
             violations.append(f"mode audit: {error}")
     unresolved_modes = []
@@ -735,22 +738,20 @@ def check(
                 f"mode k_accumulate declared but no accumulate-onto {roles.label('preload')} / "
                 f"{'/'.join(sorted(accumulates))} found"
             )
-    # Keeping a value on chip instead of loading it again makes a program faster, not more correct, so
-    # these findings are reported beside the verdict and never in it.
-    residency = []
+    # Keeping a value on chip instead of loading it again makes a program faster, not more correct.
     if modes.get("resident_reuse"):
         if sum(classes.count(c) for c in stores) < 2:
             violations.append("mode resident_reuse declared but <2 output commits (no reuse visible)")
-        residency += _residency_findings(ins, loads)
+        speed_warnings += _residency_findings(ins, loads)
     if modes.get("load_state_resident"):
         from merlin.perf import load_state_residency as _LSR
 
         selector = _LSR.load_state_selector(str(target)) if target else None
-        residency += _LSR.residency_findings({"instructions": ins}, selector=selector)
+        speed_warnings += _LSR.residency_findings({"instructions": ins}, selector=selector)
     if modes.get("stationary_resident"):
         from merlin.perf import stationary_residency as _SR
 
-        residency += _SR.residency_findings({"instructions": ins}, target=target)
+        speed_warnings += _SR.residency_findings({"instructions": ins}, target=target)
     if modes.get("movement"):
         if binding is not None and not protocol_selected:
             loads, stores = set(bound_roles.get("memory", [])), set(bound_roles.get("acc_readout", []))
@@ -800,8 +801,8 @@ def check(
             "findings": _stale_mode_config_findings(ins),
             "scope": "identical execution configuration is redundant command work",
         }
-    if residency:
-        out["residency_advisory"] = {"required": False, "findings": residency}
+    if speed_warnings:
+        out["speed_warnings"] = speed_warnings
     if tile_advisory is not None:
         out["tile_schedule_advisory"] = tile_advisory
     if binding is not None:

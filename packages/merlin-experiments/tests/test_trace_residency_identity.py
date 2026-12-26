@@ -63,12 +63,11 @@ def test_redundant_configuration_and_reload_are_reported_without_failing_the_pro
     assert TC.requirements_complete(result)
     assert result["execution_config_advisory"]["required"] is False
     assert "re-issue" in result["execution_config_advisory"]["findings"][0]
-    assert "residency_advisory" not in result
+    assert "speed_warnings" not in result
     trace["instructions"].insert(-2, load(known()))
     result = TC.check(trace, {"modes": {"resident_reuse": True}}, target="fixture")
     assert TC.requirements_complete(result)
-    assert result["residency_advisory"]["required"] is False
-    assert "redundant load" in result["residency_advisory"]["findings"][0]
+    assert "redundant load" in result["speed_warnings"][0]
 
 
 def test_unresolved_loads_do_not_claim_a_reload(monkeypatch):
@@ -77,4 +76,4 @@ def test_unresolved_loads_do_not_claim_a_reload(monkeypatch):
     monkeypatch.setattr(TC, "_bound_trace_view", lambda *_: (trace, {}, [], True))
     result = TC.check(trace, {"modes": {"resident_reuse": True}}, target="fixture")
     assert TC.requirements_complete(result)
-    assert "residency_advisory" not in result
+    assert "speed_warnings" not in result

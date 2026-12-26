@@ -82,6 +82,7 @@ _UNION_KEYS = (
     "not_measured",
     "budget_exhausted",
     "cert_not_measured",
+    "speed_warnings",
 )
 _COUNTER_KEYS = ("tier_reached", "first_failure_planes", "trace_requirement_summary")
 
