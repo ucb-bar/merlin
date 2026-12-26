@@ -12,24 +12,37 @@ An author writes a compiler from placed MLIR to Atlas device images. It reads th
 
 The tiers with `-final` in their names run once after the last round, with other seeds and another panel.
 
-## Inputs
+## Setup
+
+1. Install Merlin in `.venv`, and [model2MLIR](https://github.com/ucb-bar/model2MLIR) with its `coverage` extra and PyTorch in an environment for captures.
+2. Build Penguin from [`2bfb6b41`](https://github.com/ucb-ee194-tapeout/penguin-perfmodel/tree/2bfb6b41e91940bfbea4ce596a665b2ccf669636) with `NPU_CONFIG=atlas cargo build --release --features rtl-numerics`.
+3. Install the Claude Code CLI that `run-functional.json` pins, and the Codex CLI, whose sandbox holds the graded compilers.
+4. Capture three sets of modules: for the examples, the graded tier and the final tier. `ATEN` is the table of `merlin design aten`.
+
+   ```sh
+   for seed in 0 1 2; do merlin design module-tests ../../spec --aten ATEN --seed $seed --out SETS/$seed; done
+   ```
+
+5. Make a panel from each set, with the manifest of any compiler that accepts the operations of the run. `--without` leaves out what the author should not see before the final grading, such as `"memory_strain_*"`.
+
+   ```sh
+   python evaluator/make_panel.py --design ../../spec --runner $MERLIN_IMAGE_RUNNER --compiler COMPILER --modules SETS/0/bundle --out PANEL
+   ```
+
+6. Set the variables:
 
 | Variable | Content |
 | --- | --- |
 | `MERLIN_IMAGE_INTERFACE` | a copy of `image.md` outside of this folder, which the author cannot read |
-| `MERLIN_ATLAS_EXAMPLES` | folder with `modules/panel.json` and `penguin/npu-model-rs` |
+| `MERLIN_ATLAS_EXAMPLES` | a folder with `modules/panel.json` and `penguin/npu-model-rs` with its libraries |
 | `MERLIN_IMAGE_CHECKER`, `MERLIN_IMAGE_RUNNER` | `evaluator/image_checker.py` and the Penguin binary |
-| `MERLIN_IMAGE_PANEL`, `MERLIN_IMAGE_QUALIFICATION_PANEL` | the graded and the final panel |
-| `MERLIN_IMAGE_BASELINE`, `MERLIN_IMAGE_QUALIFICATION_BASELINE` | the output of `merlin oot grade-images --panel` for the compiler to compare with, one for each panel |
+| `MERLIN_IMAGE_PANEL`, `MERLIN_IMAGE_QUALIFICATION_PANEL` | the `panel.json` of the graded and of the final panel |
+| `MERLIN_IMAGE_BASELINE`, `MERLIN_IMAGE_QUALIFICATION_BASELINE` | the output of `merlin oot grade-images --panel PANEL` for the compiler to compare with, one for each panel |
+| `MERLIN_REFERENCE_COMPILER` | that compiler, which stays hidden from the author |
 | `MERLIN_SEED_COMPILER` | the run or the compiler that the performance stage starts from |
+| `MERLIN_AGENT_DENY` | what else the author must not read, separated by `:`, such as other compilers, their runs and the RTL |
 
-A panel comes from the bundle of `merlin design module-tests`:
-
-```sh
-python evaluator/make_panel.py --design ../../spec --runner $MERLIN_IMAGE_RUNNER --compiler COMPILER --modules BUNDLE --out FOLDER
-```
-
-It belongs to one design description and one Penguin binary. After a change of either, or of placement, make the panels again.
+A panel belongs to one design description and one Penguin binary. After a change of either, or of placement, make the panels and the baselines again.
 
 ## Run
 

@@ -17,7 +17,7 @@ Write the compiler for the Atlas accelerator in your workspace, in the `merlin.o
 - A tensor that is no multiple of 32 leaves a rest in its last tiles, which takes part in every instruction. For a reduction it must hold numbers that do not change the result. The host can fill the rest of an input, but not of a value that the device computed.
 - A value can have several readers, near and far. The result of a transpose can go into a product or a conversion, and the other way round.
 - The matrix units and the vector unit do not all take the numbers of a register pair in the same order.
-- Every BF16 addition rounds. The tolerance also holds for a sum over thousands of numbers.
+- Every BF16 addition loses bits, and the lanes of the vector unit cut them off instead of rounding. The tolerance also holds for a sum over thousands of numbers.
 
 **What is graded.** Products and transposes are compared number by number, operations of the vector unit within the tolerance of the design, modules within a tolerance on each output. Penguin must not report a schedule error.
 
@@ -26,7 +26,7 @@ Write the compiler for the Atlas accelerator in your workspace, in the `merlin.o
 | `format` | the repository layout |
 | `operations` | drawn operations, alone and together, with movements and shared values, a few of them long |
 | `products` | large matrix products |
-| `modules` | modules like the examples, and some at the limits of the memories |
+| `modules` | modules like the examples, and one that fills the memories |
 | `speed` | the cycles of the modules, only in the performance stage |
 
-Operands, sizes and combinations of the drawn programs are new in each round. After the last round other programs run once.
+Operands, sizes and combinations of the drawn programs are new in each round. After the last round other programs run once, more of them with tensors that do not fit into the memories.
