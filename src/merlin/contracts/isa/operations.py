@@ -20,7 +20,7 @@ only make sense together, such as the commands that carry a loop's arguments and
   operand (``a.scales``, ``a.scales.pitch``, ``a.codebook``). ``arguments`` describes any other one.
 * ``fields`` gives the instruction fields, as ``INSTRUCTION.field``. A value is an integer, or an expression over the
   arguments such as ``"n / 16"``, where ``/`` must come out even. ``csrs`` takes the same. A field that is in neither
-  is an option, 0 unless a use sets it. ``sizes`` gives the indices that have one fixed size.
+  is an option, 0 unless a use sets it. ``sizes`` gives the indices that have one fixed size, or the size of another index.
 * ``limits`` says how much a use takes of a size that the hardware is built with: rows of a memory, bytes of one
   transfer. The key is a constant of ``config.py``, which holds the number, and each amount is an expression over the
   arguments and options. An operand at an address counts up to its last row, as in ``"a + m"``. A use that takes more
@@ -269,6 +269,9 @@ def validate_operations(design):
                 refuse("a domain is the smallest and the largest number of an operand with the indices of a result")
         if not set(operation.get("sizes", {})) <= set(indices(operation)):
             refuse("a size belongs to an index of its operands")
+        if not {size for size in operation.get("sizes", {}).values() if isinstance(size, str)} <= (
+                set(indices(operation)) - set(operation.get("sizes", {}))):
+            refuse("an index can only have the size of another one that is free")
         axes = operation.get("axes", {})
         if any(name not in operands or not set(bound.values()) <= set(operands[name]) for name, bound in axes.items()):
             refuse("axes bind the axes of a format to indices of an operand")
@@ -365,6 +368,10 @@ def _given(use, operation):
     """The arguments of a use, with the sizes that are fixed."""
     given = {name: value for name, value in use.arguments.items() if name in argument_names(operation)}
     for index, size in operation.get("sizes", {}).items():
+        if isinstance(size, str):
+            if size not in given:
+                continue
+            size = given[size]
         if given.setdefault(index, size) != size:
             raise ValueError(f"{use.operation}: {index} is always {size}")
     return given

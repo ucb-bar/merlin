@@ -15,23 +15,29 @@ operation for each part. Each part rounds its result to the format of the vector
 from the exact one than the parts are is no rule: ``exp2(x * 1.4427)`` is not ``exp(x)``, since the exponent loses its last bits,
 and ``tanh`` made of ``exp`` is wrong around zero.
 
-Only elementwise computations, reductions and conversions of floating point tensors are answered here. An integer device adds,
-limits and scales what it has just multiplied, and the compiler finds those steps together with the product. Block-scaled
-formats are left out too, since their conversion also computes scales.
+The rules are for floating point. An integer device has to give equal numbers, so nothing is made of other computations, and
+its operations are only used as they are, such as the scale and the rounding to int8 that a store does. Two operations also
+count as one, named ``first_then_second``, if the second reads the result of the first where it is on the device: a sum in the
+accumulator, and the store that scales it. The compiler looks for the longest of these ``chains`` in a program.
+
+These answers are about elementwise computations, reductions and conversions. ``windows`` lists the operations that pool an image.
+Block-scaled formats are left out, since their conversion also computes scales.
 """
 
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 import numpy as np
 
 from ..numerics.computations import REFERENCES
 from ..numerics.data_format import DataFormat, FloatType
-from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, REDUCTION
-from .operations import format_rows, operations, steps
+from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, POOLING, REDUCTION
+from .effect_expression import Expr
+from .operations import argument_names, format_rows, operations, steps
+from .policy import forbidden
 
 RULES = {
     "negf(x)": "mul(x, -1)",
@@ -123,6 +129,11 @@ class Offer:
     in_place: bool          # are its operands and results in the same memory, so that one step can follow another?
 
     @property
+    def exact(self):
+        """Does it compute with integers, so that a result has to be equal?"""
+        return self.elements[0].startswith("i")
+
+    @property
     def leading(self):
         """Does a reduction leave one number for each index on the inside, such as for each column?"""
         return self.results[-1][1] == self.operands[0][1][1:]
@@ -139,25 +150,104 @@ def float_elements(design):
 
 
 def _offers(design):
-    formats = _formats(design)
+    formats, banned = _formats(design), forbidden(design)
     for name, record in operations(design.isa).items():
         groups = {COMPUTATIONS[kind].group for kind in steps(record)}
-        if not groups <= {ELEMENTWISE, REDUCTION, CONVERSION} or "init" in record:
+        if not groups <= {ELEMENTWISE, REDUCTION, CONVERSION} or "init" in record or banned.keys() & {*record["instructions"]}:
             continue
         for used, _ in format_rows(record):
             kinds = [formats.get(used[key]) for key in used if record["operands"][key]]
-            if any(kind is None or kind.scales or kind.codebook or not isinstance(kind.element, FloatType) for kind in kinds):
+            if any(kind is None or kind.scales or kind.codebook for kind in kinds):
                 continue
             read = [key for key in record["operands"] if key not in record["results"]]
             fixed = record.get("constants", {})
-            yield Offer(name, tuple(steps(record)), tuple((key, tuple(record["operands"][key])) for key in read),
-                        tuple((read.index(key), float(value)) for key, value in fixed.items()),
-                        tuple((key, tuple(record["operands"][key])) for key in record["results"]),
-                        (formats[used[read[0]]].element.mlir, formats[used[record["results"][0]]].element.mlir),
-                        tuple(used.items()), record.get("tolerance"),
-                        tuple(_limits(record, read, formats[used[record["results"][0]]].element)),
-                        len({tuple(where) for key, where in record.get("storage", {}).items() if record["operands"][key]}) <= 1)
+            after = formats[used[record["results"][0]]].element
+            found = Offer(name, tuple(steps(record)), tuple((key, tuple(record["operands"][key])) for key in read),
+                          tuple((read.index(key), float(value)) for key, value in fixed.items()),
+                          tuple((key, tuple(record["operands"][key])) for key in record["results"]),
+                          (formats[used[read[0]]].element.mlir, after.mlir), tuple(used.items()), record.get("tolerance"),
+                          tuple(_limits(record, read, after)) if isinstance(after, FloatType) else (),
+                          len({tuple(where) for key, where in record.get("storage", {}).items() if record["operands"][key]}) <= 1)
+            if all(isinstance(kind.element, FloatType) for kind in kinds):
+                yield found
+            elif not any(isinstance(kind.element, FloatType) for kind in kinds):
+                yield from (replace(found, elements=(kind, after.mlir)) for kind in _loaded(design, formats, name, used))
             break
+
+
+def _loaded(design, formats, name, used):
+    """The integer types that every tensor which an operation reads can have in the memory of the host. Another format row, or the
+    copy that brings an operand to its place on the device, may widen it."""
+    record, found = operations(design.isa)[name], []
+    for key, index in record["operands"].items():
+        if not index or key in record["results"]:
+            continue
+        rows = [row for row, _ in format_rows(record)]
+        if record["storage"][key] != ["host"]:
+            rows = [{key: row[x], **{other: used[other] for other in used if other != key}}
+                    for copy in operations(design.isa).values() if copy.get("kind") == "copy"
+                    for x, y in [(next(iter(copy["operands"])), copy["results"][0])]
+                    if copy["storage"][x] == ["host"] and copy["storage"][y] == record["storage"][key]
+                    for row, _ in format_rows(copy) if row[y] == used[key]]
+        found.append({formats[row[key]].element.mlir for row in rows if row[key] in formats and all(
+            row[other] == used[other] for other in used if other != key)})
+    return sorted(set.intersection(*found), key=lambda kind: int(kind[1:]))
+
+
+@dataclass(frozen=True)
+class WindowOffer:
+    """One operation that pools the numbers in the windows of an image (rows, columns, channels), without padding."""
+    operation: str
+    kind: str
+    element: str        # MLIR type of the image and of the result
+    record: dict = field(compare=False, repr=False)
+    sizes: tuple[tuple[str, int], ...]      # the sizes in config.py that limit it
+
+    def fits(self, window, strides):
+        """Does it take a window of these sizes that moves by these steps?"""
+        record, names = self.record, argument_names(self.record)
+        axes = [Expr(index, names) for index in next(iter(record["operands"].values()))[:2]]      # such as row * stride + window_row
+        places = record["operands"][record["results"][0]][:2]
+        zeros = dict.fromkeys(names, 0)
+        inside = [next(name for name in sorted(axis.names) if axis(zeros | {name: 1}) == 1) for axis in axes]
+        size = dict(zip(inside, window))
+        if any(size[index] != size[other] for index, other in record.get("sizes", {}).items() if other in size):
+            return False
+        step = axes[0].names & axes[1].names        # the argument that moves the window in both directions
+        given = zeros | dict.fromkeys(step, strides[0])
+        moves = [axis(given | {place: 1}) for axis, place in zip(axes, places)]
+        amounts = [(Expr(text, names), most) for name, most in self.sizes for text in record["limits"][name]]
+        return moves == [*strides] and all(
+            amount(given | size) <= most for amount, most in amounts if amount.names <= {*inside, *step})
+
+
+def _window_offers(design):
+    formats, banned = _formats(design), forbidden(design)
+    for name, record in operations(design.isa).items():
+        kinds = steps(record)
+        if len(kinds) != 1 or COMPUTATIONS[kinds[0]].group != POOLING or banned.keys() & {*record["instructions"]}:
+            continue
+        for used, _ in format_rows(record):
+            elements = {formats[kind].element.mlir if kind in formats else None for kind in used.values()}
+            if len(elements) == 1 and None not in elements and not any(formats[kind].scales or formats[kind].codebook for kind in used.values()):
+                yield WindowOffer(name, kinds[0], *elements, record, tuple(
+                    (size, design.configuration["constants"][size]) for size in record.get("limits", {})))
+
+
+def _joined(design, offers):
+    """Pairs of operations on integers of which the second reads the result of the first on the device."""
+    records = operations(design.isa)
+    for first in offers:
+        for second in offers:
+            made, taken = (records[one.operation]["storage"][key] for one, key in (
+                (first, first.results[0][0]), (second, second.operands[0][0])))
+            if made == taken != ["host"] and dict(first.formats)[first.results[0][0]] == dict(second.formats)[second.operands[0][0]] and (
+                    second.elements[0] == first.elements[1]):
+                yield replace(
+                    first, operation=f"{first.operation}_then_{second.operation}", kinds=first.kinds + second.kinds,
+                    operands=first.operands + second.operands[1:], results=second.results,
+                    constants=first.constants + tuple((place + len(first.operands) - 1, number) for place, number in second.constants),
+                    elements=(first.elements[0], second.elements[1]), formats=first.formats + second.formats)
 
 
 def _limits(record, read, element):
@@ -178,21 +268,32 @@ class Device:
 
     def __init__(self, design, admitted=None):
         self.design = design
-        self.offers = sorted((offer for offer in _offers(design) if admitted is None or admitted(offer.operation)),
+        single = [*_offers(design)]
+        found = single + [*_joined(design, [offer for offer in single if offer.exact])]
+        self.offers = sorted((offer for offer in found if admitted is None or admitted(offer.operation)),
                              key=lambda offer: not offer.in_place)
+        self.floating = [offer for offer in self.offers if not offer.exact]
+        self.chains = sorted((offer for offer in self.offers if offer.exact), key=lambda offer: -len(offer.kinds))
+        self.windows = [offer for offer in _window_offers(design) if admitted is None or admitted(offer.operation)]
         self._found = {}
+
+    def keep(self, integers):
+        """Leave out the operations on floats or, without ``integers``, those on integers."""
+        self.floating, self.chains = ([], self.chains) if integers else (self.floating, [])
+        self.offers = self.chains or self.floating
+        self.windows = [offer for offer in self.windows if offer.element.startswith("i") == integers]
 
     @cached_property
     def element(self):
-        """The MLIR type that the elementwise operations compute in, or None if there are none."""
-        kinds = {offer.elements for offer in self.offers if {COMPUTATIONS[kind].group for kind in offer.kinds} != {CONVERSION}}
+        """The MLIR type that the elementwise operations on floats compute in, or None if there are none."""
+        kinds = {offer.elements for offer in self.floating if {COMPUTATIONS[kind].group for kind in offer.kinds} != {CONVERSION}}
         if len(kinds) > 1 or any(before != after for before, after in kinds):
             raise ValueError(f"{self.design.name}: the vector operations compute in several formats: {sorted(kinds)}")
         return next(iter(kinds))[0] if kinds else None
 
     def operation(self, name, *arguments):
-        """The operations that do this one computation. One with a fixed number needs this number."""
-        return [offer for offer in self.offers if offer.kinds == (name,) and len(arguments) <= len(offer.operands) and all(
+        """The operations that do this one computation on floats. One with a fixed number needs this number."""
+        return [offer for offer in self.floating if offer.kinds == (name,) and len(arguments) <= len(offer.operands) and all(
             place < len(arguments) and is_number(arguments[place]) and arguments[place] == value
             for place, value in offer.constants)]
 

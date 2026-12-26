@@ -171,8 +171,9 @@ def extents(target, operation, row):
     record = target.operations[operation]
     if missing := [name for name in unbound(record, row) if name not in previous(record, row)]:
         raise Unsupported(f"no argument gives {', '.join(missing)}")
-    fixed = record.get("sizes", {})
-    free = [name for name in indices(record) if name not in fixed]
+    same = {name: size for name, size in record.get("sizes", {}).items() if isinstance(size, str)}
+    fixed = {name: size for name, size in record.get("sizes", {}).items() if name not in same}
+    free = [name for name in indices(record) if name not in fixed and name not in same]
     result = {name: Extent(size, size, size) for name, size in fixed.items()}
     base = next((sizes for scale in (1, 2, 4) if lowers(
         target, operation, row, sizes := dict.fromkeys(free, scale * target.tile))), None)
@@ -186,7 +187,7 @@ def extents(target, operation, row):
         step = next(size for size in range(1, tile + 1) if not tile % size and (
             size == tile or legal(tile + size) or legal(tile - size)))
         result[name] = Extent(step, tile, _largest(legal, step, tile))
-    return result
+    return result | {name: result[size] for name, size in same.items()}
 
 
 def _largest(legal, step, start):

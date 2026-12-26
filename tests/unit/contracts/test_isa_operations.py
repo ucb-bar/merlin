@@ -144,7 +144,7 @@ def test_a_smaller_memory_in_config_py_gives_smaller_loops():
 @pytest.mark.parametrize("name, use, message", (
     ("gemmini", Use("load_accumulator", {"x": "int32", "y": "int32"}, {"row": 16, "column": 32}), "DMA_MAX_BYTES"),
     ("gemmini", Use("load_accumulator", {"x": "int8", "y": "int32"}, {"row": 16, "column": 32}), None),
-    ("gemmini", Use("loop_residual_add", {"a": "int8", "b": "int8", "y": "int8"}, {"row": 528, "column": 16}),
+    ("gemmini", Use("loop_residual_add", {"a": "int8", "b": "int8", "scale": "fp32", "y": "int8"}, {"row": 528, "column": 16}),
      "LOOP_ACCUMULATOR_ROWS"),
     ("atlas", Use("transfer_in", {"x": "bytes", "y": "bytes"}, {"byte": 4128}), "DMA_MAX_BYTES"),
     ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 65288}), "VMEM_LINES_PER_BANK"),
@@ -292,9 +292,9 @@ def test_every_instruction_has_a_place(name, other):
 def test_every_size_and_address_comes_from_an_argument():
     gaps = {name: {operation for operation, record in operations(load_design(DESIGNS / name / "spec").isa).items()
                    if any(unbound(record, row) for row in record["formats"])} for name in ("atlas", "gemmini", "mx_gemmini")}
-    # Not described yet: the convolution loops, that the pooling window is square, and that b is y when a load accumulates.
+    # Not described yet: the convolution loops, and that b is y when a load accumulates.
     assert gaps == {"atlas": set(), "mx_gemmini": set(), "gemmini": {
-        "loop_convolution", "loop_depthwise_convolution", "store_max_pool", "accumulate", "accumulate_2", "accumulate_3"}}
+        "loop_convolution", "loop_depthwise_convolution", "accumulate", "accumulate_2", "accumulate_3"}}
 
 
 def test_one_instruction_can_do_several_steps():

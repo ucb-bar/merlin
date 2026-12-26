@@ -202,6 +202,7 @@ def stores(dim):
             "operands": {"x": ["row * stride + window_row - upper_padding",
                                "column * stride + window_column - left_padding", "channel"],
                          "y": ["row", "column", "channel"]},
+            "sizes": {"window_column": "window_row"},
             "arguments": {"x_rows": "Rows of the input image.", "x_columns": "Columns of the input image.",
                           "y_columns": "Pixels from one result row to the next in host memory."},
             "fields": {"MVOUT.host_address": "y", **local("MVOUT.source", "x", None, "channel")},
@@ -210,8 +211,8 @@ def stores(dim):
             "limits": {"MESH_DIM": ["channel"], "MAX_POOL_WINDOW": ["window_row", "stride"],
                        "SCRATCHPAD_ROWS": ["x + x_rows * x_columns"]},
             "formats": [{"x": "int8", "y": "int8"}],
-            "note": "One local row holds the channels of one pixel, and y.pitch is the step between pixels. The window "
-                    "is square, and a stride above 0 turns pooling on."},
+            "note": "One local row holds the channels of one pixel, and y.pitch is the step between pixels. A stride above "
+                    "0 turns pooling on. Padding counts as 0 and not as the smallest number."},
     }
 
 
@@ -263,21 +264,22 @@ def loops(dim):
                                     "LOOP_WS_CONFIG_STRIDES_DC.c_stride": f"c.pitch / {width[result]}"}}
                         for bias in ("int32", "int8") for result in ("int8", "int32")]},
         "loop_residual_add": {
-            "kind": "add", "unit": "load", "instructions": addresses,
+            "steps": ["add", "mul", "quantize"], "unit": "load", "instructions": addresses,
             "fields": {"LOOP_WS.residual_add": 1, "LOOP_WS.full_c": 0, "LOOP_WS.low_d": 0, **straight,
                        **bounds("row", "column", None),
                        "LOOP_WS_CONFIG_ADDRS_AB.a_address": "a", "LOOP_WS_CONFIG_ADDRS_AB.b_address": "b",
                        "LOOP_WS_CONFIG_ADDRS_DC.c_address": "y", "LOOP_WS_CONFIG_ADDRS_DC.d_address": 0,
                        "LOOP_WS_CONFIG_STRIDES_AB.a_stride": "a.pitch", "LOOP_WS_CONFIG_STRIDES_AB.b_stride": "b.pitch",
                        "LOOP_WS_CONFIG_STRIDES_DC.c_stride": "y.pitch", "LOOP_WS_CONFIG_STRIDES_DC.d_stride": 0},
-            "operands": {"a": TILE, "b": TILE, "y": TILE}, "results": ["y"],
+            "operands": {"a": TILE, "b": TILE, "scale": [], "y": TILE}, "results": ["y"],
             "limits": {"LOOP_ACCUMULATOR_ROWS": [rows("row", "column")]},
-            "storage": {name: ["host"] for name in "aby"}, "csr_reads": [*MESH_READS, *streams[:2], "store_settings"],
-            "csrs": {**WEIGHT_STATIONARY, "store_settings.host_stride_bytes": "y.pitch",
+            "storage": {**{name: ["host"] for name in "aby"}, "scale": [f"store_settings.{SCALE}"]}, "csr_reads": [*MESH_READS, *streams[:2], "store_settings"],
+            "csrs": {**WEIGHT_STATIONARY, "store_settings.host_stride_bytes": "y.pitch", f"store_settings.{SCALE}": "scale",
                      **{f"load_settings[{i}].{name}": value for i, operand in enumerate("ab") for name, value in (
-                         ("shrink", 1), ("block_stride", dim), ("host_stride_bytes", f"{operand}.pitch"))}},
-            "formats": [{"a": "int8", "b": "int8", "y": "int8"}],
-            "note": "Each input has the scale of its own load stream, and the sum the scale of the store."},
+                         ("shrink", 1), ("block_stride", dim), ("host_stride_bytes", f"{operand}.pitch"),
+                         ("scale_bits", IDENTITY_SCALE))}},
+            "formats": [{"a": "int8", "b": "int8", "scale": "fp32", "y": "int8"}],
+            "note": "The load streams can also scale each input, which then rounds before the sum."},
         "loop_convolution": {
             "kind": "conv_2d_nhwc_hwcf", **convolution, "init": "bias", "fields": {"LOOP_CONV_WS.depthwise": 0},
             "operands": {"x": [*image, "in"], "w": ["kernel_row", "kernel_column", "in", "out"], **result}},
