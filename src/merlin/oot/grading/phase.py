@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -212,9 +213,15 @@ ORACLE = ("stored outputs per captured phase: integers byte for byte, floats und
 PLACED_ORACLE = f"the arithmetic of the placed functions on the stored inputs: integers exact, floats within {TOLERANCE}"
 
 
-def _default_out(bundle: Path, engine, fidelity) -> Path:
+def _default_out(bundle: Path, engine, fidelity, *, paired: bool = False) -> Path:
+    """A folder named after the bundle, with a number when a round is graded again and the first one is in use.
+    A paired measurement goes on in its folder."""
     digest = hashlib.sha256((load_bundle(bundle).path / "bundle.json").read_bytes()).hexdigest()
-    return execution.default_out(f"phase-{engine or fidelity or 'cycle-accurate'}", int(digest[:8], 16))
+    first = execution.default_out(f"phase-{engine or fidelity or 'cycle-accurate'}", int(digest[:8], 16))
+    if paired:
+        return first
+    names = itertools.chain([first], (first.with_name(f"{first.name}-again{n}") for n in itertools.count(1)))
+    return next(out for out in names if not out.is_dir() or not any(out.iterdir()))
 
 
 def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
@@ -250,7 +257,7 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
         if baseline_receipt:
             baseline_receipt = Path(baseline_receipt).resolve(strict=True)
             check_qualified_baseline(bundle, baseline_receipt, design=design)
-    out = Path(out or _default_out(Path(bundle), engine, fallback)).resolve()
+    out = Path(out or _default_out(Path(bundle), engine, fallback, paired=paired)).resolve()
     specs = [str(repo)] if baseline is None else [str(baseline), str(repo)]
     if paired:
         specs = [f"baseline={baseline}", f"candidate={repo}"]
@@ -317,7 +324,7 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
     """
     if engine is None and fidelity is None:
         fidelity = "cycle-approx" if paired else "cycle-accurate"
-    out = Path(out or _default_out(Path(bundle), engine, fidelity)).resolve()
+    out = Path(out or _default_out(Path(bundle), engine, fidelity, paired=paired)).resolve()
     if not paired and out.is_dir() and any(out.iterdir()):
         raise FileExistsError(f"whole-phase output must be empty: {out}")
     options = dict(program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, timeout_s=timeout_s, isa=isa,
@@ -404,7 +411,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         elements = float_elements(load_design(design_path(choice.engine.option.target, design)))
     wanted = [p.name for p in admitted.programs] if program is None else program.split(",")
     if missing := set(wanted) - {p.name for p in admitted.programs}:
-        raise ValueError(f"no captured phase matching {', '.join(sorted(missing))}")
+        raise ValueError(f"no captured phase matching {', '.join(sorted(missing))}; the bundle has "
+                         f"{', '.join(sorted(p.name for p in admitted.programs))}")
     phases = [prepare_program(p, admitted.format, elements=elements, dialects=admitted.dialects)
               for p in admitted.programs if p.name in wanted]
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()

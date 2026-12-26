@@ -1,5 +1,7 @@
 """Whole-phase grading stores each captured byte once and keeps little after grading."""
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from merlin.common import cache
@@ -41,3 +43,15 @@ def test_tidy_drops_the_capture_and_a_passing_phases_elf(tmp_path, monkeypatch):
     assert phase.tidy(kept, True, keep=True) is False and (kept / "capture.bin").exists()
     monkeypatch.setenv("MERLIN_FINAL", "1")
     assert phase.tidy(kept, True) is False and (kept / "forward.elf").exists()
+
+
+def test_a_round_that_is_graded_again_gets_its_own_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("MERLIN_LOOP_ROUND", "0")
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    (tmp_path / "bundle.json").write_text("{}")
+    monkeypatch.setattr(phase, "load_bundle", lambda path: SimpleNamespace(path=tmp_path))
+    first = phase._default_out(tmp_path, "spike", None)
+    (first / "phase-0").mkdir(parents=True)
+    assert phase._default_out(tmp_path, "spike", None).name == f"{first.name}-again1"
+    assert phase._default_out(tmp_path, "spike", None, paired=True) == first
