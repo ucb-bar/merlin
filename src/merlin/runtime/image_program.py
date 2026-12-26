@@ -21,6 +21,7 @@ from merlin.common.placed_ir import UNITS
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.movement import Move
 from merlin.compiler.placement import outlined
+from merlin.contracts.isa.operations import operations
 
 from .device_calls import bind_group, replace_with_call
 from .host_calls import compile_host_graph
@@ -43,6 +44,23 @@ class Image:
 
 def has_host_operations(module, design) -> bool:
     return outlined.verify(module, [design])["host_ops"] > 0
+
+
+def _inexact(rows, design):
+    """The calls with integer results that may be off by the ``tolerance`` of their operation. The numbers of an image are compared one by
+    one, so no later call of the same image may read them and make the difference larger."""
+    records = operations(design.isa) if any(row.is_operation for row in rows) else {}
+    return {row.call for row in rows if row.is_operation and "tolerance" in records.get(row.mapping, {})
+            and all(isinstance(value.type.element_type, builtin.IntegerType) for value in row.call.results)}
+
+
+def is_one_image(module, design) -> bool:
+    """Is the program one image, without a part for the host?"""
+    if has_host_operations(module, design):
+        return False
+    rows = outlined.dispatches(module)
+    calls = {row.call for row in rows}
+    return not any(use.operation in calls for call in _inexact(rows, design) for value in call.results for use in value.uses)
 
 
 def _size(typ) -> int:
@@ -76,8 +94,9 @@ def _to_host(call, function):
     Rewriter.replace_op(call, operations, [values[value] for value in body.last_op.operands])
 
 
-def _schedule(block, calls, limit):
-    """Order the operations so that every device call waits for the host as late as possible, and return the groups."""
+def _schedule(block, calls, limit, inexact=frozenset()):
+    """Order the operations so that every device call waits for the host as late as possible, and return the groups. A call that reads
+    the result of an ``inexact`` one comes into a later group."""
     ready, pending, groups = set(block.args), list(block.ops)[:-1], []
     reads = {op: _reads(op) for op in pending}
     order = []
@@ -93,9 +112,10 @@ def _schedule(block, calls, limit):
         for op in waiting:
             if op in calls and len(group) < limit and reads[op] <= ready:
                 group.append(op)
-                ready.update(op.results)
+                ready.update(op.results if op not in inexact else ())
             else:
                 pending.append(op)
+        ready.update(value for op in group for value in op.results)
         if group:
             order.extend(group)
             groups.append(group)
@@ -123,12 +143,13 @@ def _interface(calls, functions, units):
 
 def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
     """Replace the device calls of a placed program with external calls, and return one image for each group of them. A movement
-    goes to the host if the device would load or store its data only for that."""
+    goes to the host if the device would load or store its data only for that. What reads an integer result that may be off starts a
+    new image."""
     outlined.verify(module, [design])
     entry = ir.entry_function(module)
     block = entry.body.block
     rows = outlined.dispatches(module)
-    functions = {row.call: row.function for row in rows}
+    functions, inexact = {row.call: row.function for row in rows}, _inexact(rows, design)
     if any(call.parent is not block for call in functions):
         raise ValueError("a device image takes calls of the entry block only")
     moves = {row.call for row in rows if row.is_operation and isinstance(row.step(), Move)}
@@ -136,7 +157,7 @@ def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
         _to_host(call, functions[call])
     units = module.attributes.pop(UNITS)
     images = []
-    for index, calls in enumerate(_schedule(block, functions, limit)):
+    for index, calls in enumerate(_schedule(block, functions, limit, inexact)):
         interface, arguments = _interface(calls, functions, units)
         outlined.verify(interface, [design])
         images.append(Image(f"merlin_image_{index}", ir.print_generic(interface), arguments))

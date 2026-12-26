@@ -263,7 +263,7 @@ class Evaluator:
             context = hooks.context(self.controls, recipe=recipe, designs={self.design.name: str(self.design_path)})
             if self.manifest.outlined_dispatches:
                 placed = outlined.adapt_tile_panel(ir.parse(source), self.design)
-                if image_program.has_host_operations(placed, self.design):
+                if not image_program.is_one_image(placed, self.design):
                     return self._program(placed, context, arguments, goldens, destination)
                 source = ir.print_generic(placed)
                 if goldens is not None and (written := self._as_written(placed)):
