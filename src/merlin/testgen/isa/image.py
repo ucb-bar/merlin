@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from merlin.contracts.isa.effect_expression import Expr
-from merlin.contracts.isa.encoding import decode, encode
+from merlin.contracts.isa.encoding import decode, encode, word_bits
 from merlin.contracts.isa.operations import argument_names, format_rows, layouts, lower, steps as steps_of
 from merlin.contracts.numerics.data_format import BYTES
 
@@ -250,7 +250,7 @@ class Image(Program):
         """The instruction words, a list of them to read, and the host memory before the run, which lies at ``base``."""
         image, program = Path(directory) / f"{name}.image", self._instructions(base)
         words = [encode(self.target.isa["instructions"], *instruction) for instruction in program]
-        np.array(words, "<u4").tofile(image)
+        np.array(words, f"<u{word_bits(self.target.isa['instructions']) // 8}").tofile(image)
         image.with_suffix(".txt").write_text("".join(
             f"{number:5} {word:08x} {name} {', '.join(f'{key}={value}' for key, value in fields.items())}\n"
             for number, (word, (name, fields)) in enumerate(zip(words, program))))

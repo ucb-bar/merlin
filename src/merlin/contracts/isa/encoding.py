@@ -62,6 +62,11 @@ def validate_modes(modes):
                     raise ValueError("invalid payload selector")
 
 
+def word_bits(modes):
+    """The bits that one instruction takes in an image: the smallest power of two from 8 on that holds every instruction."""
+    return max(8, 1 << (max(mode["width"] for mode in modes) - 1).bit_length())
+
+
 def _pack(fields, values):
     if set(values) != {field["name"] for field in fields}:
         raise ValueError("supply exactly the operands in the declared layout")

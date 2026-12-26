@@ -3,7 +3,6 @@
 import json
 import math
 import shutil
-import struct
 import subprocess
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
@@ -19,6 +18,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
+from merlin.contracts.isa.encoding import word_bits
 from merlin.contracts.isa.policy import forbidden
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
@@ -111,6 +111,16 @@ def check_split(development, qualification, *, schema=IMAGE_PANEL):
         raise ValueError("development and qualification image panels share input bytes")
 
 
+def _checker(path):
+    """The evaluator's image checker. Its ``TIMING_SCOPE`` says what the ``cycles`` of its results count, if not those of the device."""
+    source = spec_from_file_location("merlin_evaluator_image_checker", path)
+    if source is None or source.loader is None:
+        raise ValueError("expected a Python image checker")
+    module = module_from_spec(source)
+    source.loader.exec_module(module)
+    return module
+
+
 def check_study_panels(environment):
     development, qualification = (Path(environment[key]) for key in
                                   ("MERLIN_IMAGE_PANEL", "MERLIN_IMAGE_QUALIFICATION_PANEL"))
@@ -185,6 +195,8 @@ def difference(found, wanted, kind, tolerance=None):
     def clipped(values):
         import ml_dtypes
 
+        if dtype.kind in "iu":
+            return values.astype(float)
         largest = float(ml_dtypes.finfo(dtype).max)
         return np.clip(values.astype(float), -largest, largest)
 
@@ -227,11 +239,7 @@ class Evaluator:
         if self.adapter.is_relative_to(self.repo) or self.runner.is_relative_to(self.repo):
             raise ValueError("the checker and runner must belong to the evaluator")
         self.runner_sha256 = sha256_file(self.runner)
-        specification = spec_from_file_location("merlin_evaluator_image_checker", self.adapter)
-        if specification is None or specification.loader is None:
-            raise ValueError("expected a Python image checker")
-        self.checker = module_from_spec(specification)
-        specification.loader.exec_module(self.checker)
+        self.checker = _checker(self.adapter)
         self.controls = hooks.load(self.repo, self.manifest)
         self.prohibited = forbidden(self.design)
         self.interlocked, self.timeout, self.sandbox = interlocked, timeout, sandbox
@@ -277,10 +285,15 @@ class Evaluator:
         pinned.write_text(source)
         signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=self.design)
         image = load_image(receipt, self.design)
-        if len(image.code) % 4:
-            raise ValueError("a device image must contain complete 32-bit words")
-        for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
-            instruction, _ = decode(self.design.isa["instructions"], word)
+        bits = word_bits(self.design.isa["instructions"])
+        if len(image.code) % (bits // 8):
+            raise ValueError(f"a device image must contain complete {bits}-bit words")
+        for index in range(len(image.code) * 8 // bits):
+            word = int.from_bytes(image.code[index * bits // 8:(index + 1) * bits // 8], "little")
+            try:
+                instruction, _ = decode(self.design.isa["instructions"], word)
+            except ValueError as error:
+                raise ValueError(f"word {index} ({word:#x}): {error}") from None
             if instruction in self.prohibited:
                 raise ValueError(f"word {index}: {self.prohibited[instruction].why()}")
         results = signature.outputs.data
@@ -472,7 +485,7 @@ def result_record(panel, adapter, runner_sha256, results, *, interlocked):
     passed = sum(row["passed"] for row in checks)
     return {"passed": bool(checks) and passed == len(checks),
             "summary": f"{passed}/{len(checks)} programs of device images right and timed",
-            "checks": checks, "metrics": {"cycles_by_program": timing, "timing_scope": "device",
+            "checks": checks, "metrics": {"cycles_by_program": timing, "timing_scope": getattr(_checker(adapter), "TIMING_SCOPE", "device"),
                                          "interlocked": interlocked,
                                          "engine_build": {"pinned": True, "binary_sha256": runner_sha256}},
             "cases": results, "panel_sha256": panel and sha256_file(panel), "checker_sha256": sha256_file(adapter),

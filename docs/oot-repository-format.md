@@ -152,7 +152,8 @@ placed input, or set `oot.output` to `device_image` in an xDSL experiment. The
 last conversion implements `emit_image(machine, context)` and returns bytes,
 the ABI object, and metadata containing the encoding format and either one
 declared `mapping` or an ordered list of distinct `mappings`. For
-`raw-le32`, include the word count. The driver publishes the files
+`raw-le32`, include the word count. A design with instructions of more than 32 bits
+uses `raw-le64`: one little-endian word for each instruction, with zeros above it. The driver publishes the files
 and builds the receipt with `tools/_image.py`, which needs only the standard
 library. The compile context carries the digests of the design and the ISA in
 `design_digests`. The backend supplies the encoder and runtime adapter.

@@ -13,7 +13,8 @@ def publish(directory, source, digests, *, code, abi, metadata):
 
     ``source`` is the program as the compiler read it. ``digests`` is the target's entry in ``design_digests`` of the
     compile context. ``metadata`` names the ``mapping`` or the ``mappings`` of the program, the ``format`` of the code
-    and, for ``raw-le32``, its ``word_count``.
+    and, for ``raw-le32`` or ``raw-le64``, its ``word_count``. The number is the smallest power of two that holds every instruction of
+    the design. The bits of a word above its instruction are 0.
     """
     if not isinstance(code, bytes) or not code or not isinstance(abi, dict):
         raise ValueError("a device image needs nonempty bytes and an ABI object")

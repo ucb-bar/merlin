@@ -6,7 +6,9 @@ import os
 import signal
 from pathlib import Path
 
+import numpy as np
 import pytest
+from xdsl.dialects.builtin import TensorType, i8
 
 from merlin.agent.nodes.tools import oot
 from merlin.compiler.interface.product import Product
@@ -96,6 +98,12 @@ def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatc
         grade("other", seed=2, only=("matmul",), baseline=baseline)
     with pytest.raises(ValueError, match="does not list sub"):
         grade("missing", seed=1, only=("sub",))
+
+
+def test_integers_may_be_as_far_off_as_the_design_says():
+    tolerance = {"relative": 0.0, "absolute": 1.0}
+    assert image_panel.difference(bytes([128, 2]), np.array([-128.6, 2.9]), TensorType(i8, [2]), tolerance) is None
+    assert "at [1]: 2 (02) instead of 3.1" in image_panel.difference(bytes([128, 2]), np.array([-128.6, 3.1]), TensorType(i8, [2]), tolerance)
 
 
 def test_a_dead_process_ends_the_grading(monkeypatch):

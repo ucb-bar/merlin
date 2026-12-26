@@ -168,6 +168,21 @@ def test_raw_word_format_checks_instruction_count(compiled):
         load_image(receipt, design)
 
 
+def test_instructions_of_more_than_32_bits_take_words_of_64(compiled):
+    _, _, receipt = compiled
+    design, code = load_design(ROOT / "examples/designs/nvdla/spec"), bytes(8)
+    record = json.loads(receipt.read_text())
+    (receipt.parent / "program.bin").write_bytes(code)
+    record["design_sha256"] = design.sha256
+    record["device_image"].update(format="raw-le64", word_count=1, sha256=sha256_bytes(code), isa_sha256=isa_digest(design))
+    receipt.write_text(json.dumps(record))
+    assert load_image(receipt, design).code == code
+    record["device_image"]["word_count"] = 2
+    receipt.write_text(json.dumps(record))
+    with raises(ValueError, contains="word count differs"):
+        load_image(receipt, design)
+
+
 def test_rejects_an_image_path_that_disagrees_with_the_receipt(compiled, tmp_path):
     design, interface, receipt = compiled
     linked = tmp_path / "linked.mlir"

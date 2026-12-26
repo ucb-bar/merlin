@@ -12,6 +12,7 @@ from xdsl.ir import Region
 from merlin.common.digest import sha256_bytes
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import verify
+from merlin.contracts.isa.encoding import word_bits
 from merlin.contracts.isa.realize import Device
 from merlin.contracts.machine import isa_digest
 
@@ -92,8 +93,9 @@ def load_image(receipt, design, *, binary=None, digest=None):
     abi = _file(receipt.parent, image["abi"]).read_bytes()
     if not code or sha256_bytes(code) != image["sha256"] or sha256_bytes(abi) != image["abi_sha256"]:
         raise ValueError("the device image or ABI differs from the compile receipt")
-    if image.get("format") == "raw-le32" and (
-        type(image.get("word_count")) is not int or image["word_count"] * 4 != len(code)
+    bits = word_bits(design.isa["instructions"])
+    if image.get("format") == f"raw-le{bits}" and (
+        type(image.get("word_count")) is not int or image["word_count"] * bits != len(code) * 8
     ):
         raise ValueError("the declared instruction word count differs from the image")
     abi = json.loads(abi)
