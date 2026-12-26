@@ -201,7 +201,8 @@ def _cone(value, stop=()):
     """The operations of an expression from the last to the first, its varying leaves and its constants."""
     inside, leaves, constants, pending, first, seen = [], [], [], [value], _source(value), set()
     while pending:
-        value = _source(pending.pop(0))
+        value = pending.pop(0)
+        value = value if value in stop else _source(value)
         if value in seen:
             continue
         seen.add(value)
@@ -215,8 +216,27 @@ def _cone(value, stop=()):
     return [list(dict.fromkeys(found)) for found in (inside, leaves, constants)]
 
 
+def widened(value):
+    """The computed numbers of a narrower format that an expression widens, such as the BF16 numbers that an operator converts to
+    FP32 for its own arithmetic. What comes before is rounded away, so an expression can start there."""
+    before = {part.owner.operands[0] for part in _cone(value)[0] if _operation(part.owner) == "arith.extf"}
+    return {part for part in before if not _leaf(_source(part)) and number(part) is None}
+
+
+def computations(value, stop=()):
+    """The names of the computations in an expression, without conversions."""
+    return {computation_in(part.owner) for part in _cone(value, stop)[0]
+            if _operation(part.owner) not in RESIZING and conversion_in(part.owner) is None}
+
+
+def compares_before(value, stop=()):
+    """Does an expression use truth values that a loop before it computes?"""
+    return any(_type(part) == "b" and part.owner.parent is not value.owner.parent and part in part.owner.parent.last_op.operands
+               for part in _cone(value, stop)[0])
+
+
 def _evaluate(value, known):
-    value = _source(value)
+    value = value if value in known else _source(value)
     if value not in known:
         if (constant := number(value)) is not None:
             return np.asarray(constant)
@@ -313,7 +333,8 @@ def _strict_points(place, kind, constants):
 
 def _holds(value, leaves, constants, name, arguments):
     """Does an entry that fits for ordinary numbers also give the small and large results of an expression? An upper limit of 100
-    and a sum with 1e-10 only show there. An entry may be finite where the expression overflows on the way."""
+    and a sum with 1e-10 only show there. An entry may be finite where the expression overflows on the way, and what is left of
+    much larger numbers depends on the order of the operations."""
     constants = tuple(sorted({float(c) for c in constants if np.isfinite(c)}))
     kinds = tuple(map(_type, leaves))
     points = [_strict_points(i, kind, constants) for i, kind in enumerate(kinds)]
@@ -324,7 +345,8 @@ def _holds(value, leaves, constants, name, arguments):
         expected = np.asarray(REFERENCES[name](*values[:plain], **dict(zip(COMPUTATIONS[name].attributes, values[plain:]))))
         if actual.dtype == bool:
             return np.array_equal(actual, expected)
-        return bool(np.all(~np.isfinite(actual) | (np.abs(actual - expected) <= 1e-3 * np.abs(actual))))
+        left = 1e-12 * np.max([np.abs(row, dtype=float) for row in points], axis=0)
+        return bool(np.all(~np.isfinite(actual) | (np.abs(actual - expected) <= 1e-3 * np.abs(actual) + left)))
 
 
 def entries(value, stop=(), among=None):
@@ -371,6 +393,9 @@ def _expression(value, done):
     stored = [leaf for leaf in _cone(value)[1] if _quantized(leaf)]
     before = [step for leaf in stored for step in _expression(leaf, done)]
     names = _entries(value)
+    if names == [] and (start := widened(value)) and (names := _entries(value, start)):
+        return before + [step for part in _cone(value, start)[1] for step in _expression(part, done)] + _group(
+            names, _finest(value, start))
     return before + ([] if names is None else _group(names, _parts(value, set(stored) if names else done)))
 
 

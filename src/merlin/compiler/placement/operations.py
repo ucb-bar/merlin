@@ -102,8 +102,9 @@ class _Selection:
 
     def run(self):
         loops = [op for op in self.block.ops if op.name in ("linalg.generic", "linalg.reduce") and ANCHOR not in op.attributes]
-        # A loop that rounds to a narrow format may contain the limits that a loop before it computes.
-        for op in sorted(loops, key=lambda op: not _rounds(op)):
+        # A loop that rounds to a narrow format may contain the limits that a loop before it computes. One that completes a larger
+        # computation comes before the loop with its comparison, which would go to the host.
+        for op in sorted(loops, key=lambda op: (not _rounds(op), not self.completes(op))):
             self.op, self.point, self.made, self.reduced, self.terms = op, InsertPoint.before(op), {}, set(), {}
             try:
                 if read.is_elementwise(op):
@@ -121,6 +122,19 @@ class _Selection:
         return self.define()
 
     # region Reading a loop
+
+    def completes(self, op):
+        """Does it complete a computation of the device, such as lerp, with a comparison from another loop?"""
+        if not self.names or not read.is_elementwise(op):
+            return False
+        return any(read.compares_before(value, stop) and (read.entries(value, stop, among=self.names) or [()])[0]
+                   for inner in op.regions[0].block.ops if inner.name.startswith(("arith.", "math."))
+                   for value in inner.results for stop in ((), self.start(value)))
+
+    def start(self, value):
+        """Where an expression can also start, if it has a part from there on that the device cannot do on its own."""
+        start = read.widened(value) if self.names else ()
+        return start if start and read.computations(value, start) - self.names else ()
 
     def maps(self, op):
         """Which loops each operand of ``op`` reads, as index maps."""
@@ -172,7 +186,7 @@ class _Selection:
         if read.conversion_in(op) == "quantize" and isinstance(kind_of(op.operands[0]), AnyFloat):
             return self.quantize(op, value)
         if self.names and kind_of(value) in kinds:
-            for stop in filter(None, ((None,), self.compared(op))):
+            for stop in filter(None, ((None,), self.compared(op), self.start(value))):
                 found, leaves = read.entries(value, stop, among=self.names) or ({}, ())
                 if any(kind_of(leaf) not in kinds or not isinstance(leaf, BlockArgument) and leaf not in stop for leaf in leaves):
                     continue

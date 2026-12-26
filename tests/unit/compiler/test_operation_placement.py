@@ -161,6 +161,37 @@ def test_a_large_limit_and_a_small_sum_stay(compute):
         np.testing.assert_allclose(found.astype(float), want.astype(float), rtol=0.02, atol=2.0**-126)
 
 
+def test_a_lerp_is_placed_as_a_whole_after_other_loops():
+    """PyTorch writes it with a comparison, in FP32 and in several loops. No design compares numbers."""
+    kind, wide = "tensor<6x40xbf16>", "tensor<6x40xf32>"
+
+    def one(name, inputs, compute, result=wide):
+        return loop(name, inputs, ("%e" if result == kind else "%m" if "i1" in result else "%w", result), [WHOLE] * (len(inputs) + 1),
+                    ("parallel",) * 2, compute).replace("%y: bf16", f"%y: {result[12:-1]}").replace(
+                        "yield %r : bf16", f"yield %r : {result[12:-1]}")
+
+    def widened(name):
+        return one(f"%{name}f", [(f"%{name}", kind)], "%r = arith.extf %x0 : bf16 to f32")
+
+    source = program(f"%x: {kind}, %b: {kind}, %t: {kind}", f"""
+      %w = tensor.empty() : {wide} %m = tensor.empty() : tensor<6x40xi1>
+      {one("%a", [("%x", kind)], "%r = math.exp %x0 : bf16", kind)}
+      {widened("a")} {widened("b")} {widened("t")}
+      {one("%far", [("%tf", wide)], "%h = arith.constant 0.5 : f32 %p = math.absf %x0 : f32 %r = arith.cmpf oge, %p, %h : f32",
+           "tensor<6x40xi1>")}
+      {one("%out", [("%far", "tensor<6x40xi1>"), ("%tf", wide), ("%af", wide), ("%bf", wide)],
+           "%o = arith.constant 1.0 : f32 %d = arith.subf %x3, %x2 : f32 %l = arith.subf %x1, %o : f32 "
+           "%p = arith.select %x0, %l, %x1 : f32 %s = arith.select %x0, %x3, %x2 : f32 %q = arith.mulf %p, %d : f32 "
+           "%z = arith.addf %q, %s : f32 %r = arith.truncf %z : f32 to bf16", kind)}
+      return %out : {kind}""", kind)
+    module, placement = placed(source, DESIGNS["atlas"])
+    assert sorted(row["operation"] for row in placement["operations"]) == ["add", "exp", "maximum", "mul", "sub"]
+    assert "arith.select" not in ir.print_generic(module)
+    x = np.random.default_rng(1).normal(size=(3, 6, 40)).astype(storage_dtype("bf16"))
+    (want,), (found,) = evaluate(source.module, [*x]), evaluate(module, [*x])
+    assert _error(want, found) < 0.02
+
+
 @pytest.mark.parametrize(("step", "takes"), [
     (Step("mul", ("mul",), (2.0, (0, 1)), 3, 40, ("bf16", "bf16")), [(3, 40)]),
     (Product((1, 5, 4, 7), True, ("f8E4M3FN", "bf16")), [(5, 7), (4, 7)]),
