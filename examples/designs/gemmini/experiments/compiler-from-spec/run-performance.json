@@ -14,6 +14,11 @@
     "feedback_level": "performance"
   },
   "grader": {
+    "private_inputs": [
+      "$MERLIN_MODULES",
+      "$MERLIN_MODULES_FINAL",
+      "$MERLIN_REFERENCE_COMPILER"
+    ],
     "tiers": {
       "speed": {
         "timeout_s": 1800,
