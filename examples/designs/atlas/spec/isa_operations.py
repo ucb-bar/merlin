@@ -68,7 +68,7 @@ def matmuls():
                                          {"source": "x", "weight_slot": "y"}),
             f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push, note=HALVES,
                                  layout={"x": HALF_BY_HALF}),
-            f"{name}_seed_fp8": move("VMATPUSH_AFP8", ["mreg"], accumulator, "fp8", "bf16", push),
+            f"{name}_seed_fp8": move("VMATPUSH_AFP8", ["mreg"], accumulator, "fp8", "bf16", push, tolerance="fp8"),
             f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop, note=HALVES,
                                  layout={"y": HALF_BY_HALF}),
             f"{name}_read_fp8": operation(
