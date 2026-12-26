@@ -504,6 +504,13 @@ def _grade_images(args) -> int:
         return Path(value)
 
     try:
+        if args.operations:
+            out = args.out or execution.default_out("device-images-operations", 0) / "programs"
+            result = image_panel.grade_operations(
+                _repo(args), args.design, evaluator_path("checker"), evaluator_path("runner"), out, count=args.operations,
+                seed=args.seed, interlocked=args.interlocked, timeout=args.timeout, sandbox=not args.no_sandbox)
+            print(json.dumps(result, indent=None if args.verdict else 2))
+            return 0 if args.verdict or result["passed"] else 1
         baseline = args.baseline or (paths.env(args.baseline_env) if args.baseline_env else None)
         if args.baseline_env and not baseline:
             raise ValueError(f"set {args.baseline_env} to a checked baseline receipt")
@@ -525,7 +532,7 @@ def _prepare_image_panel(args) -> int:
     from merlin.oot.grading.image_panel import create_panel
 
     try:
-        create_panel(args.design, args.runner, args.case, args.out)
+        create_panel(args.design, args.runner, args.case, args.out, placed_arithmetic=args.placed_arithmetic)
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1247,6 +1254,9 @@ def register(commands) -> None:
         images.add_argument(f"--{name}", type=Path)
         default = f"MERLIN_IMAGE_{name.upper()}" if name != "baseline" else None
         images.add_argument(f"--{name}-env", default=default)
+    images.add_argument("--operations", type=int, metavar="COUNT", help="draw this many programs of the compiler's ISA "
+                        "operations instead of a panel")
+    images.add_argument("--seed", type=int, help="which programs of --operations")
     images.add_argument("--out", type=Path)
     images.add_argument("--interlocked", action="store_true", help="use the model's interlocked execution mode")
     images.add_argument("--no-sandbox", action="store_true", help="run a trusted compiler without the Codex sandbox")
@@ -1259,6 +1269,8 @@ def register(commands) -> None:
     image_panel.add_argument("--case", nargs=4, metavar=("NAME", "INTERFACE", "BUNDLE", "PROGRAM"),
                              action="append", required=True)
     image_panel.add_argument("--out", type=Path, required=True)
+    image_panel.add_argument("--placed-arithmetic", action="store_true", help="expect what the placed functions compute, "
+                             "for programs that PyTorch computes in more bits")
     image_panel.set_defaults(func=_prepare_image_panel)
     rv64_panel = commands.add_parser("grade-rv64-panel", help="check captured programs on their pinned RV64 profiles")
     rv64_panel.add_argument("repo", type=Path, nargs="?")

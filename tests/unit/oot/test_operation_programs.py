@@ -1,0 +1,58 @@
+"""Programs of single ISA operations: their expected results, and what the graders accept."""
+
+from pathlib import Path
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from merlin.contracts import load_design
+from merlin.oot.grading import image_panel, probe, run
+from merlin.runtime.abi import signature
+from merlin.verification import reference
+
+DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
+OPERATIONS = {"mx_gemmini": ("vpu_muls", "vpu_expsum_broadcast", "vpu_rsum"), "atlas": ("exp", "pack", "column_max")}
+
+
+def programs(target, count):
+    manifest = SimpleNamespace(tile_mappings=(), outlined_dispatches=True, isa_operations=OPERATIONS[target])
+    return probe.draw(count, 5, kinds=("dispatch_operation",), unit=target, manifest=manifest, design=DESIGNS / target / "spec")
+
+
+@pytest.mark.parametrize("target", OPERATIONS)
+def test_the_placed_arithmetic_gives_the_expected_results(target):
+    for program in programs(target, 8):
+        results = reference.evaluate(reference.parse(program.text), program.arguments)
+        types = [SimpleNamespace(element_type=p.element, get_shape=lambda p=p: p.shape) for p in signature(program.text) if p.output]
+        for found, wanted, kind in zip(results, program.expected, types, strict=True):
+            assert np.mean(~np.isnan(np.asarray(wanted, float))) >= 0.5
+            assert image_panel.difference(np.asarray(found).tobytes(), wanted, kind, program.tolerance) is None
+            wrong = np.asarray(found).copy()
+            wrong[...] = 3.5
+            assert "elements differ" in image_panel.difference(wrong.tobytes(), wanted, kind, program.tolerance)
+
+
+@pytest.mark.parametrize(("tolerance", "wanted", "change", "accepted"), [
+    ({"relative": 0.02, "absolute": 0.0}, [100.0, np.nan, 3.0], 1.01, True),
+    ({"relative": 0.02, "absolute": 0.0}, [100.0, np.nan, 3.0], 1.04, False),
+    ({"l2": 0.0625}, None, 1.04, True), ({"l2": 0.0625}, None, 1.1, False), (None, None, 1.01, False)])
+@pytest.mark.parametrize("element", ("bf16", "f8E4M3FN"))
+def test_the_harness_accepts_what_the_tolerance_allows(tmp_path, tolerance, wanted, change, accepted, element):
+    compiler = shutil.which("gcc") or pytest.skip("needs a C compiler")
+    if element == "f8E4M3FN":           # its neighbours are 1/8 to 1/16 apart
+        change = 1 if accepted else 1.2
+    dtype = reference.storage_dtype(element)
+    exact = np.array([100.0, -7.0, 3.0], np.float32).astype(dtype)
+    wanted = exact if wanted is None else np.where(np.isnan(wanted), np.nan, exact.astype(float))
+    found = (exact.astype(float) * change).astype(dtype)
+    params = signature(f"func.func @forward() -> tensor<3x{element}> {{ %e = tensor.empty() : tensor<3x{element}> return %e : tensor<3x{element}> }}")
+    source = run.harness("small", params, [], [wanted], tolerance).replace('__asm__ volatile("rdcycle %0" : "=r"(value));', "value = 0;").replace(
+        '__asm__ volatile("fence" ::: "memory");', "")
+    name, = [p.name for p in params]
+    body = run._array(params[0].ctype, "made", found) + f"{run.prototype(params)} {{ for (int i = 0; i < 3; i++) {name}[i] = made[i]; }}\n"
+    (tmp_path / "check.c").write_text(source + body)
+    subprocess.run([compiler, "-w", "-o", tmp_path / "check", tmp_path / "check.c"], check=True)
+    assert (subprocess.run([tmp_path / "check"], capture_output=True).returncode == 0) == accepted

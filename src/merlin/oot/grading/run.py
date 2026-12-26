@@ -163,11 +163,15 @@ def program_inputs(program: Program, params: list[Param], target: str, env, seed
                    index: int) -> list[np.ndarray]:
     """The seeded inputs of one drawn program, the same in every tier that runs it. ``params`` is its signature.
 
+    A program that was drawn together with its arguments has them already.
+
     A ``dispatch_tile`` program whose design tile has a bounded reference domain (a block-scaled floating tile:
     finite codes, scale codes in range, partial sums that fit their lanes) gets operands inside that domain,
     because outside it the reference is undefined and the device need not agree with anything. Every other
     program gets :func:`inputs_for`.
     """
+    if program.arguments is not None:
+        return list(program.arguments)
     if program.mapping is not None:
         from merlin.contracts import load_design
         from merlin.contracts.dialects.virtual import sample_virtual_tile
@@ -221,6 +225,18 @@ FLOAT_CHECK = """  {{
 """
 
 
+NEAR_CHECK = """  for (size_t i = 0; i < {size}; ++i) {{
+    double got = {got}, want = {name}_expected[i], limit = {limit!r};
+    if (want != want) continue;  /* not judged */
+    got = got > limit ? limit : got < -limit ? -limit : got;
+    want = want > limit ? limit : want < -limit ? -limit : want;
+    double off = got > want ? got - want : want - got;
+    if (!(off <= {relative!r} * (want < 0 ? -want : want) + {absolute!r}) && bad++ == 0)
+      printf("{marker} first mismatch: {name}[%lu] is not close enough (bits %#lx)\\n", (unsigned long)i, (unsigned long){name}[i]);
+  }}
+"""
+
+
 def _float_literal(value: float, ctype: str) -> str:
     suffix = "f" if ctype == "float" else ""
     if math.isnan(value):
@@ -243,31 +259,45 @@ def _array(ctype: str, name: str, values: np.ndarray, *, const: bool = True) -> 
     return f"{qualifier}{ctype} {name}[{len(numbers)}] __attribute__((aligned(64))) = {{\n  {rows}\n}};\n"
 
 
-def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: list[np.ndarray]) -> str:
+def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: list[np.ndarray],
+            tolerance: dict | None = None) -> str:
     """The C source that calls ``forward`` on ``inputs`` and compares its outputs with ``expected``.
 
     Integer outputs must match element for element; floating outputs as whole-phase grading compares
     them (:func:`merlin.oot.grading.phase.float_check`: exact, or within ``merlin.verification``'s float
-    policy), since a compiler that follows the IR may still sum or fuse in another order.
+    policy), since a compiler that follows the IR may still sum or fuse in another order. Short floats have
+    to be equal too, unless ``tolerance`` (:class:`merlin.oot.grading.probe.Program`) allows more.
     """
-    from merlin.oot.grading.phase import float_check
+    import ml_dtypes
+
+    from merlin.oot.grading.phase import NUMBERS, SHORT_FLOATS, float_check
     from merlin.verification.numerical import FloatPolicy
 
+    policy, each = FloatPolicy(), None
+    if tolerance and "l2" in tolerance:
+        policy = FloatPolicy(min_cosine=1 - tolerance["l2"]**2 / 2, max_rel_l2=tolerance["l2"])
+    elif tolerance:
+        each = tolerance
     arrays = [_array(p.ctype, p.name, x) for p, x in zip([p for p in params if not p.output], inputs, strict=True)]
     checks = []
     for p, want in zip([p for p in params if p.output], expected, strict=True):
-        arrays.append(_array(p.ctype, f"{p.name}_expected", want))
+        near = each and p.element in NUMBERS       # the expected numbers are doubles then, NaN where anything is right
+        arrays.append(_array("double" if near else p.ctype, f"{p.name}_expected", want))
         # A sentinel, not zeros, so a forward() that writes nothing cannot pass on an all-zero result.
         fill = f"{{[0 ... {p.size - 1}] = ({p.ctype})0x5a5a5a5a}}"
         arrays.append(f"{p.ctype} {p.name}[{p.size}] __attribute__((aligned(64))) = {fill};\n")
-        if p.element in FLOATS:
-            check = float_check(p.name, np.asarray(want, reference.storage_dtype(p.element)), FloatPolicy())
+        dtype = reference.storage_dtype(p.element)
+        if near:
+            checks.append(NEAR_CHECK.format(size=p.size, name=p.name, marker=MARKER, got=NUMBERS[p.element].format(p.name),
+                                            limit=float(ml_dtypes.finfo(dtype).max), **each))
+        elif p.element in FLOATS or tolerance and p.element in NUMBERS:
+            check = float_check(p.name, np.asarray(want, dtype), policy)
             checks.append(FLOAT_CHECK.format(check=check, name=p.name, marker=MARKER))
         else:
             checks.append(CHECK.format(size=p.size, name=p.name, marker=MARKER))
     return HARNESS.format(
-        name=name, prototype=prototype(params), arrays="\n".join(arrays), call=", ".join(p.name for p in params),
-        checks="".join(checks), marker=MARKER,
+        name=name, prototype=prototype(params), arrays=(SHORT_FLOATS if tolerance else "") + "\n".join(arrays),
+        call=", ".join(p.name for p in params), checks="".join(checks), marker=MARKER,
     )  # fmt: skip
 
 
@@ -732,6 +762,8 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     if inputs is None:
         inputs = program_inputs(program, original_params, target, env, seed, index)
     if goldens is None and expected is None:
+        expected = program.expected
+    if goldens is None and expected is None:
         expected = reference.evaluate(reference.parse(program.text), inputs)
     if interface.is_file():
         lowering = json.loads((dest / "compile" / "input.lowering.json").read_text())
@@ -740,7 +772,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
                    for row in lowering["normalized"]["weight_layouts"]]
         inputs = bind_layouts(layouts, inputs)
     if goldens is None:
-        (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
+        (dest / "harness.c").write_text(harness(program.name, params, inputs, expected, program.tolerance))
         sources = [dest / "harness.c"]
     else:
         from merlin.oot.grading.phase import harness as phase_harness

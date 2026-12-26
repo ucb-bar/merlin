@@ -4,7 +4,7 @@ The broker serves these actions through :func:`register`: ``check`` is ``merlin 
 own subcommand; ``probe``, ``offload`` and ``run`` are bounded for the agent. All compile under
 ``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
-executes at most :data:`MAX_COUNT` small programs, at any fidelity level the design declares below
+executes at most :data:`MAX_COUNT` small programs (:data:`MAX_RTL_COUNT` on the RTL), at any fidelity level the design declares below
 ``fpga-sim`` (``cycle-approx`` gives estimated cycles mid-turn; graded cycles come from
 ``cycle-accurate``), or on one declared engine by name; ``fpga-sim`` is refused, since the
 machine's one FPGA serves final tiers only. Only the design's own declarations are used: the
@@ -32,7 +32,8 @@ from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
 
-MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
+MAX_COUNT, MAX_DIM, TIMEOUT_S = 40, 32, 120.0
+MAX_RTL_COUNT = 4
 RTL_TIMEOUT_S = 900.0  # the RTL needs minutes for a program that Spike finishes in a second
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
@@ -100,7 +101,8 @@ TOOLS = (
                     Param("fidelity", "str", "functional, cycle-approx or cycle-accurate (default functional)"),
                     Param("engine", "str", "one declared engine instead of a level (spike, spike-timing, verilator, "
                           "gsim)"),
-                    Param("count", "int", f"number of programs, at most {MAX_COUNT} (default 2)"),
+                    Param("count", "int", f"number of programs, at most {MAX_COUNT}, or {MAX_RTL_COUNT} on the RTL "
+                          "(default 2)"),
                     Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
                     Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16)"),
@@ -131,9 +133,10 @@ TOOLS = (
             Action(
                 "oot_images",
                 "For a compiler that emits device images: compile programs, run their images on the simulator that the "
-                "grader uses and compare every output bit. Give a panel of example programs, all of it or some names, or "
+                "grader uses and compare the outputs. Give a panel of example programs, all of it or some names, or "
                 "a placed MLIR program of your own, whose inputs are drawn from the seed and whose expected outputs come "
-                "from the arithmetic in its placed functions. Returns the result of each program: the first problem and "
+                "from the arithmetic in its placed functions, or a number of operations: then programs of the ISA operations "
+                "in the manifest are drawn from the seed, first one for each. Returns the result of each program: the first problem and "
                 "the cycles. The out directory keeps the input, the compiler's output and the files of the run "
                 "(verification.json with the simulator's command line, reports, memories, traces).",
                 ("images",),
@@ -142,7 +145,8 @@ TOOLS = (
                     Param("panel", "path", "panel.json of the example programs"),
                     Param("names", "str", "programs of the panel, comma-separated (default: all)"),
                     Param("program", "path", "a placed MLIR program instead of a panel"),
-                    Param("seed", "int", f"inputs of your own program (default {PUBLIC_SEED})"),
+                    Param("operations", "int", f"draw this many programs of ISA operations instead, at most {MAX_COUNT}"),
+                    Param("seed", "int", f"inputs of your own program, or which operations (default {PUBLIC_SEED})"),
                     Param("interlocked", "bool", "let the simulator wait at hazards that otherwise are errors; an image "
                           "that needs this is not correct"),
                     Param("out", "out", "new workspace directory for the files, such as .tmp/images"),
@@ -191,6 +195,7 @@ def register(commands) -> None:
     source = images.add_mutually_exclusive_group(required=True)
     source.add_argument("--panel", type=Path)
     source.add_argument("--program", type=Path)
+    source.add_argument("--operations", type=int)
     images.add_argument("--names")
     images.add_argument("--seed", type=int, default=PUBLIC_SEED)
     images.add_argument("--interlocked", action="store_true")
@@ -254,7 +259,12 @@ def _images(args) -> int:
         options = {"interlocked": args.interlocked, "timeout": TIMEOUT_S}
         evaluator = design, args.checker, args.runner, out / "runs"
         with _without(HIDDEN_ENV):
-            if args.program:
+            if args.operations:
+                if not 1 <= args.operations <= MAX_COUNT:
+                    raise ValueError(f"operations must be 1..{MAX_COUNT}")
+                results = image_panel.grade_operations(_repo(args), *evaluator, count=args.operations, seed=args.seed,
+                                                       **options)["cases"]
+            elif args.program:
                 results = {"program": image_panel.try_program(_repo(args), args.program.read_text(), *evaluator,
                                                               seed=args.seed, **options)}
             else:
@@ -295,7 +305,7 @@ def _tiles(args) -> int:
                                             priority=priority, **options)
         return report, tile_programs.verdict(report, least)
 
-    return _execute(args, "tiles", MAX_COUNT, work)
+    return _execute(args, "tiles", MAX_RTL_COUNT, work)
 
 
 def _execute(args, label, count, work) -> int:
@@ -307,6 +317,9 @@ def _execute(args, label, count, work) -> int:
     level = _level(args, _repo(args))
     if level == "fpga-sim":
         print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
+        return 2
+    if level == "cycle-accurate" and count > MAX_RTL_COUNT:
+        print(f"error: count must be 1..{MAX_RTL_COUNT} on the RTL")
         return 2
     try:
         out = _output(args.out, label)

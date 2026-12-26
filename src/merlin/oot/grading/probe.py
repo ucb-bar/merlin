@@ -89,6 +89,11 @@ class Program:
     warmup: bool = False
     # The design tile a ``dispatch_tile`` program calls: its operands are drawn inside that tile's domain.
     mapping: str | None = None
+    # Operands and expected results that were drawn together with the program.
+    arguments: list | None = field(default=None, compare=False)
+    expected: list | None = field(default=None, compare=False)
+    # How far a floating point result may be off: {"relative", "absolute"} for each number, or {"l2"} for a whole tensor.
+    tolerance: dict | None = field(default=None, compare=False)
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
@@ -212,6 +217,8 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         selected = load_design(path)
         if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
             raise ValueError("tile probe targets a mapping outside the selected design")
+    if "dispatch_operation" in kinds and not (outlined and manifest.isa_operations):
+        raise ValueError("probes of ISA operations need an outlined target compiler with isa_operations")
     elementwise = []
     if "dispatch_elementwise" in kinds:
         if selected is None:
@@ -239,6 +246,14 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             shape = {"rows": rows, "columns": row["columns"]}
             programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
                                     shape, kind, design=design, interface=True))
+            continue
+        if kind == "dispatch_operation":
+            from merlin.oot.grading import operation_programs
+
+            label, text, shape, arguments, expected, tolerance = operation_programs.draw(
+                selected, manifest.isa_operations, i // len(kinds), seed)
+            programs.append(Program(f"{kind}_{label}_{i}", text, shape, kind, design=design, interface=True,
+                                    arguments=arguments, expected=expected, tolerance=tolerance))
             continue
         if kind == "dispatch_tile":
             from merlin.compiler.interface.tiles import tile_program

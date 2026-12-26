@@ -122,9 +122,13 @@ def check_study_panels(environment):
             _speedup(json.loads(Path(baseline).read_text()), verdict)
 
 
-def create_panel(design_path, runner, cases, destination):
-    """Write a device image panel for checked interfaces and their original captures."""
-    write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, {}) for name, ir, bundle, program in cases],
+def create_panel(design_path, runner, cases, destination, *, placed_arithmetic=False):
+    """Write a device image panel for checked interfaces and their original captures.
+
+    The expected results are those of the capture. With ``placed_arithmetic`` they come from the placed functions, for programs
+    that PyTorch computes in more bits than the device has. Then only the inputs of a capture count."""
+    options = {"expected": "placed"} if placed_arithmetic else {}
+    write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, options) for name, ir, bundle, program in cases],
                 destination, runner_sha256=sha256_file(runner))
 
 
@@ -153,6 +157,38 @@ def write_panel(schema, design_path, cases, destination, **metadata):
     destination.parent.mkdir(parents=True, exist_ok=True)
     write_pretty_json(destination, {**metadata, "schema": schema, "cases": entries,
                                     "design_sha256": load_design(design_path).sha256})
+
+
+def difference(found, wanted, kind, tolerance=None):
+    """What is wrong with an output of this tensor type, or None. ``found`` holds its bytes, row by row.
+
+    ``wanted`` holds the exact bytes, or the numbers for a ``tolerance`` of each element, where NaN accepts anything. The
+    tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`)."""
+    import numpy as np
+
+    from merlin.verification.reference import storage_dtype
+
+    dtype, shape = storage_dtype(str(kind.element_type)), kind.get_shape()
+    got, exact = np.frombuffer(found, dtype), isinstance(wanted, bytes)
+    want = np.frombuffer(wanted, dtype) if exact else np.asarray(wanted).ravel()
+    if exact:
+        wrong = np.frombuffer(found, f"V{got.itemsize}") != np.frombuffer(wanted, f"V{got.itemsize}")
+    if exact and tolerance and got.dtype.kind in "fV":
+        x, y = got.astype(float), want.astype(float)
+        off, size = np.linalg.norm(np.where(wrong, x - y, 0)), np.linalg.norm(y)
+        return None if off <= tolerance["l2"] * size or not wrong.any() else (
+            f"{off / size if size else np.inf:.1%} away from the expected tensor, {tolerance['l2']:.1%} are allowed")
+    if not exact:
+        import ml_dtypes
+
+        largest = float(ml_dtypes.finfo(dtype).max)
+        x, y = (np.clip(value.astype(float), -largest, largest) for value in (got, want))
+        wrong = ~(np.abs(x - y) <= tolerance["relative"] * np.abs(y) + tolerance["absolute"]) & ~np.isnan(y)
+    if not (places := np.flatnonzero(wrong)).size:
+        return None
+    first, where = places[0], [int(index) for index in np.unravel_index(places[0], shape)] if shape else []
+    return (f"{places.size} of {got.size} elements differ, the first at {where}: {got[first]} "
+            f"({found[first * got.itemsize:][:got.itemsize][::-1].hex()}) instead of {want[first]}")
 
 
 class Evaluator:
@@ -184,8 +220,11 @@ class Evaluator:
         self.out.mkdir(parents=True, exist_ok=False)
         self.protected = (self.out, self.adapter.parent, self.runner.parent, *protected)
 
-    def run(self, name, source, recipe, arguments, goldens):
-        """Run a placed program and compare its outputs with ``goldens``. A failure is a result, not an exception."""
+    def run(self, name, source, recipe, arguments, goldens=None, tolerance=None):
+        """Run a placed program and compare its outputs with ``goldens``. A failure is a result, not an exception.
+
+        Without ``goldens`` they come from the arithmetic in the placed functions, and a program with vector operations may be
+        a little off (:data:`merlin.contracts.isa.realize.TOLERANCE`), as these operations are."""
         destination = self.out / name
         destination.mkdir()
         try:
@@ -195,11 +234,14 @@ class Evaluator:
                 if image_program.has_host_operations(placed, self.design):
                     return self._program(placed, context, arguments, goldens, destination)
                 source = ir.print_generic(placed)
-            return self._image(source, context, arguments, goldens, destination)
+            if goldens is None:
+                goldens, tolerance = self.expected(ir.parse(source), destination / "reference")
+                goldens = goldens(arguments)
+            return self._image(source, context, arguments, goldens, destination, tolerance)
         except FAILURES as error:
             return {"passed": False, "summary": str(error), "cycles": None}
 
-    def _image(self, source, context, arguments, goldens, destination):
+    def _image(self, source, context, arguments, goldens, destination, tolerance=None):
         with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
             work = Path(scratch)
             candidate = work / "input.mlir"
@@ -223,8 +265,14 @@ class Evaluator:
             instruction, _ = decode(self.design.isa["instructions"], word)
             if instruction in self.prohibited:
                 raise ValueError(f"word {index}: {self.prohibited[instruction].why()}")
+        results = signature.outputs.data
+
+        def judge(index, found):
+            problem = difference(found, goldens[index], results[index], tolerance)
+            return problem and f"output {index}: {problem}"
+
         with cpu_pool.slot(label=f"simulate {destination.name} image"):
-            return self.checker.check(image, arguments, goldens, destination / "execution", runner=self.runner,
+            return self.checker.check(image, arguments, goldens, destination / "execution", judge=judge, runner=self.runner,
                                       runner_sha256=self.runner_sha256, interlocked=self.interlocked,
                                       timeout=self.timeout, design=self.design, signature=signature)
 
@@ -232,33 +280,41 @@ class Evaluator:
         """Run the host part of a program on this machine and every group of its device calls as one image.
 
         The expected outputs of an image come from the arithmetic in its placed functions. The program goes on with them,
-        so one wrong image does not hide the next one.
+        so one wrong image does not hide the next one. The outputs of the program are compared if it has ``goldens``.
         """
         images = image_program.split(module, self.design)
         with cpu_pool.slot(label=f"compile {destination.name} host program"):
             host = image_program.link(module, images, destination / "host")
-            references = [self.reference(ir.parse(image.interface), destination / image.symbol / "reference")
+            references = [self.expected(ir.parse(image.interface), destination / image.symbol / "reference")
                           for image in images]
         runs = {}
 
         def device(index, values):
-            expected, image = references[index](values), images[index]
+            image, (reference, tolerance) = images[index], references[index]
+            expected = reference(values)
             try:
-                run = self._image(image.interface, context, values, expected, destination / image.symbol)
+                run = self._image(image.interface, context, values, expected, destination / image.symbol, tolerance)
             except FAILURES as error:
                 run = {"passed": False, "summary": str(error), "cycles": None}
             runs[image.symbol] = run
             return expected
 
-        exact = host(arguments, device) == goldens
+        exact = host(arguments, device) == goldens or goldens is None
         failed = [f"{symbol}: {run['summary']}" for symbol, run in runs.items() if not run["passed"]]
         if not exact:
             failed.append("the program differs from the capture with exact images")
-        return {"passed": not failed, "summary": "; ".join(failed) or f"exact with {len(runs)} device images",
+        return {"passed": not failed, "summary": "; ".join(failed) or f"right with {len(runs)} device images",
                 "cycles": None if failed else sum(run["cycles"] for run in runs.values()), "images": runs}
 
     def reference(self, module, directory):
         return image_program.link(image_program.on_host(module, self.design), (), directory)
+
+    def expected(self, module, directory):
+        """A function for the results of a placed program without host operations, and how far off they may be."""
+        from merlin.contracts.isa.realize import TOLERANCE
+
+        approximate = any(row.is_operation for row in outlined.dispatches(module))
+        return self.reference(module, directory), {"l2": TOLERANCE} if approximate else None
 
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
@@ -284,12 +340,40 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
         data = load_program(bundle, program, io_only=True)
         results[name] = evaluator.run(name, interface.read_text(), hooks.recipe_of(bundle),
                                       [value.tobytes() for value in data.arguments],
+                                      None if record["cases"][name].get("expected") == "placed" else
                                       [value.tobytes() for value in data.goldens])
     verdict = result_record(panel, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
         verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict)
     write_pretty_json(evaluator.out / "verification.json", verdict)
     return verdict
+
+
+def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=None, interlocked=False, timeout=120, sandbox=True):
+    """Compile and run fresh programs of the ISA operations that the compiler declares
+    (:mod:`merlin.oot.grading.operation_programs`)."""
+    evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout, sandbox=sandbox)
+    programs = probe.draw(count, probe.eval_seed(seed), kinds=("dispatch_operation",), unit=evaluator.design.name,
+                          manifest=evaluator.manifest, design=evaluator.design_path)
+    recipe, results = _placed_recipe(evaluator.design), {}
+    for program in programs:
+        expected = [value if value.dtype == float else value.tobytes() for value in program.expected]
+        results[program.name] = evaluator.run(program.name, program.text, recipe, [x.tobytes() for x in program.arguments],
+                                              expected, program.tolerance)
+    verdict = result_record(None, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked)
+    write_pretty_json(evaluator.out / "verification.json", verdict)
+    return verdict
+
+
+def _placed_recipe(design):
+    """The numerical recipe of a program without a capture."""
+    from merlin.common.digest import canonical_sha256
+    from merlin.compiler.interface.tiles import RECIPE_SET, reference_recipe
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+
+    body = {"schema": RECIPE_SET,
+            "contracts": [reference_recipe(design, mapping) for mapping in virtual_tile_signatures(design)]}
+    return {"path": "", "sha256": canonical_sha256(body), "recipe": body}
 
 
 def draw_arguments(types, seed):
@@ -320,19 +404,11 @@ def try_program(repo, source, design_path, adapter, runner, out, *, seed=0, inte
 
     Its inputs come from :func:`draw_arguments`, its expected outputs from the arithmetic in its placed functions.
     """
-    from merlin.common.digest import canonical_sha256
-    from merlin.compiler.interface.tiles import RECIPE_SET, reference_recipe
-    from merlin.contracts.dialects.virtual import virtual_tile_signatures
-
     evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout)
     design, module = evaluator.design, ir.parse(source)
     outlined.verify(module, [design])
-    body = {"schema": RECIPE_SET,
-            "contracts": [reference_recipe(design, mapping) for mapping in virtual_tile_signatures(design)]}
     arguments = draw_arguments(ir.entry_function(module).function_type.inputs.data, seed)
-    goldens = evaluator.reference(module, evaluator.out / "reference")(arguments)
-    recipe = {"path": "", "sha256": canonical_sha256(body), "recipe": body}
-    return evaluator.run("program", source, recipe, arguments, goldens)
+    return evaluator.run("program", source, _placed_recipe(design), arguments)
 
 
 def result_record(panel, adapter, runner_sha256, results, *, interlocked):
@@ -340,9 +416,9 @@ def result_record(panel, adapter, runner_sha256, results, *, interlocked):
     timing = {name: row["cycles"] for name, row in results.items()}
     passed = sum(row["passed"] for row in checks)
     return {"passed": bool(checks) and passed == len(checks),
-            "summary": f"{passed}/{len(checks)} device images exact and timed",
+            "summary": f"{passed}/{len(checks)} programs of device images right and timed",
             "checks": checks, "metrics": {"cycles_by_program": timing, "timing_scope": "device",
                                          "interlocked": interlocked,
                                          "engine_build": {"pinned": True, "binary_sha256": runner_sha256}},
-            "cases": results, "panel_sha256": sha256_file(panel), "checker_sha256": sha256_file(adapter),
+            "cases": results, "panel_sha256": panel and sha256_file(panel), "checker_sha256": sha256_file(adapter),
                "runner_sha256": runner_sha256}

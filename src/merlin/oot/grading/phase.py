@@ -131,6 +131,22 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
 
 
 FLOAT_CTYPES = {np.dtype(np.float32): "float", np.dtype(np.float64): "double"}
+#: How C reads element ``i`` of a float tensor as a number, by MLIR type. C has no type for the short ones.
+NUMBERS = {"f32": "((const float *){})[i]", "f64": "((const double *){})[i]", "bf16": "merlin_bf16({}, i)",
+           "f8E4M3FN": "merlin_fp8({}, i)"}
+SHORT_FLOATS = """static inline double merlin_bf16(const void *data, size_t i) {
+  union { uint32_t bits; float number; } x = {(uint32_t)((const uint16_t *)data)[i] << 16};
+  return x.number;
+}
+static inline double merlin_fp8(const void *data, size_t i) {
+  unsigned x = ((const uint8_t *)data)[i], exponent = x >> 3 & 15, mantissa = x & 7;
+  if ((x & 127) == 127) return __builtin_nan("");
+  double number = exponent ? 8 + mantissa : mantissa;
+  for (unsigned e = exponent ? exponent : 1; e < 10; ++e) number /= 2;
+  for (unsigned e = 10; e < exponent; ++e) number *= 2;
+  return x >> 7 ? -number : number;
+}
+"""
 
 
 def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
@@ -143,14 +159,15 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
     exactly can still differ from them in the last bits (summation order, ``exp``), which
     ``merlin.verification`` accepts under the same policy.
     """
-    ctype, c2, r2 = FLOAT_CTYPES[value.dtype], policy.min_cosine**2, policy.max_rel_l2**2
+    c2, r2 = policy.min_cosine**2, policy.max_rel_l2**2
+    element = next(kind for kind in NUMBERS if reference.storage_dtype(kind) == value.dtype)
+    got, want = (NUMBERS[element].format(data) for data in (name, f"{name}_expected"))
     return (
-        f"  {{\n    const {ctype} *a = (const {ctype} *){name}, *e = (const {ctype} *){name}_expected;\n"
+        f"  {{\n    const unsigned char *a = (const unsigned char *){name}, *e = (const unsigned char *){name}_expected;\n"
         f"    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
+        f"    for (size_t i = 0; i < {value.nbytes}; ++i) if (a[i] != e[i]) exact = 0;\n"
         f"    for (size_t i = 0; i < {value.size}; ++i) {{\n"
-        f"      for (size_t j = 0; j < sizeof({ctype}); ++j)\n"
-        f"        if (((const unsigned char *)(a + i))[j] != ((const unsigned char *)(e + i))[j]) exact = 0;\n"
-        f"      double x = a[i], y = e[i];\n"
+        f"      double x = {got}, y = {want};\n"
         f"      int fx = x - x == 0, fy = y - y == 0;  /* finite: inf - inf and NaN are NaN */\n"
         f"      if (!fx || !fy) {{\n"
         f"        int same = (x != x && y != y) || x == y;\n"
