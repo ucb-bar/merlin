@@ -22,7 +22,7 @@ Follow [fusion and dispatch discovery, numerical recipe selection, and OOT captu
 Run a small case from the repository root with Merlin installed. The command derives the arithmetic from the four design views and writes the expected integer outputs to `test.json`.
 
 ```sh
-merlin design generate examples/designs/gemmini/spec --case three_panels --out "$TMPDIR/merlin-matrix-case"
+merlin design generate examples/designs/gemmini/spec --case three_panels --out out/scratch/merlin-matrix-case
 ```
 
 The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.

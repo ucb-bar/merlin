@@ -8,7 +8,7 @@ From the Merlin root:
 
 ```sh
 SPEC=examples/designs/gemmini/spec
-OOT=out/scratch/gemmini-compiler
+OOT=out/scratch/gemmini-split
 
 merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
   --design "$SPEC" --input merlin.placed --author-lowering --split-pipeline

@@ -14,7 +14,7 @@ Merlin uses five authored views. `config.py` selects the build, `isa.py` supplie
 
 ```sh
 SPEC=examples/designs/gemmini/spec
-OOT=out/scratch/gemmini-compiler
+OOT=out/scratch/gemmini-derived
 
 merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
   --design "$SPEC" --input merlin.placed

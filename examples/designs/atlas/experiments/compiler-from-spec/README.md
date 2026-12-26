@@ -23,7 +23,7 @@ All commands run from the root of the checkout.
    uv pip install --python .venv/bin/python -e '.[float-reference]' -e 'third_party/model2MLIR[coverage]'
    ```
 
-2. Install the Claude Code CLI in the version that `run-functional.json` pins and log in. Its sandbox needs `bwrap` and `socat`. The graded compiler runs in the sandbox of the Codex CLI, so `codex` has to be installed, too.
+2. Install the Claude Code CLI in the version that `run-functional.json` pins and log in. Its sandbox needs `bwrap` and `socat`. The graded compiler runs in the sandbox of the Codex CLI, so `codex` has to be installed and logged in, too.
 
 3. Set `MERLIN_MLIR_INSTALL` in `.env` to LLVM/MLIR, see [build-llvm.sh](../../../../../tools/build-llvm.sh).
 
@@ -48,7 +48,7 @@ All commands run from the root of the checkout.
    done
    ```
 
-6. Make a panel from each set. An empty repository tells which operations to place. `--without` leaves out modules that the author should not see before the end.
+6. Make a panel from each set. An empty repository tells which operations to place. `--without` leaves out modules that the author should not see before the end. A set takes about three minutes.
 
    ```sh
    merlin oot new --target atlas --flavor xdsl --levels auto --design examples/designs/atlas/spec --input merlin.placed --output device_image out/panels/empty
@@ -64,16 +64,17 @@ All commands run from the root of the checkout.
 
    ```sh
    export MERLIN_IMAGE_INTERFACE=$A/image.md MERLIN_ATLAS_EXAMPLES=$A/examples
+   export MERLIN_IMAGE_CHECKER=$PWD/$E/evaluator/image_checker.py
    export MERLIN_IMAGE_PANEL=$PWD/out/panels/atlas-graded/panel.json
    export MERLIN_IMAGE_QUALIFICATION_PANEL=$PWD/out/panels/atlas-final/panel.json
    export MERLIN_AGENT_DENY=$PWD/.git:$PWD/tests:$PWD/third_party:$PWD/$E:$PWD/out/modules:$PWD/out/panels:PENGUIN
    ```
 
-8. Check the machine, and grade a finished compiler if you have one. A tier that cannot grade then shows up before an author has worked for a round.
+8. Check the machine. `doctor` also starts two short sessions of the author's CLI. Then grade a finished compiler, or the empty repository if you have none: its programs fail, but a tier that cannot grade says what is missing, before an author has worked for a round.
 
    ```sh
    merlin agent doctor $E/run-functional.json
-   merlin agent grade $E/run-functional.json COMPILER --out out/scratch/grade
+   merlin agent grade $E/run-functional.json out/panels/empty --out out/scratch/grade
    ```
 
 ## Run
@@ -82,9 +83,10 @@ All commands run from the root of the checkout.
 merlin agent run $E/run-functional.json --run-dir FUNCTIONAL
 ```
 
-The performance stage starts from the best compiler of `FUNCTIONAL` and measures its speed against another one. Without another compiler, take a copy of the functional result. First time it on both panels:
+The performance stage starts from the best compiler of `FUNCTIONAL` and measures its speed against another finished compiler, `COMPILER`. The clone below is the best version of the functional stage. A run tags it in its `oot.git` when it ends, as `version-2` if it was continued once, and so on. First time `COMPILER` on both panels:
 
 ```sh
+git clone -b version-1 FUNCTIONAL/oot.git COMPILER
 for panel in graded final; do
   merlin oot grade-images COMPILER --design examples/designs/atlas/spec --checker $E/evaluator/image_checker.py \
     --runner $MERLIN_IMAGE_RUNNER --panel out/panels/atlas-$panel/panel.json --timeout 600 --verdict > out/panels/atlas-$panel.json
