@@ -97,10 +97,10 @@ def test_compiler_broker_resolves_simulator_locations_from_the_design(tmp_path, 
     assert "EXAMPLE_UNUSED" not in server.env
 
 
-def _broker(tmp_path, *names, log="broker.jsonl"):
+def _broker(tmp_path, *names, log="broker.jsonl", bindings=None):
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
-    return Broker([TOOLS[n] for n in names], ws, [tmp_path / "hidden"], tmp_path / log)
+    return Broker([TOOLS[n] for n in names], ws, [tmp_path / "hidden"], tmp_path / log, bindings)
 
 
 def test_broker_creates_its_log_directory(tmp_path):
@@ -245,6 +245,26 @@ def test_oot_tiles_reports_the_utilization_and_keeps_out_of_the_graders_results(
     monkeypatch.setenv("MERLIN_AGENT_SCRATCH", str(tmp_path))
     text, error = _broker(tmp_path, "oot").call("oot_tiles", {"fidelity": "cycle-accurate", "seed": 3, "mappings": "a,b"})
     assert not error and json.loads(text)["metrics"]["utilization"] == 0.4, text
+
+
+def test_oot_modules_grades_the_named_programs_of_the_experiments_bundle(tmp_path, monkeypatch):
+    from merlin.oot.grading import phase
+
+    bundle = REPO / "tests/fixtures/frontend/int8"
+
+    def fake_grade(repo, given, *, program, placed_arithmetic, out, sandbox, **_):
+        assert (given, program, placed_arithmetic, sandbox) == (bundle, "a,b", False, True)
+        (out / "phase-1" / "compile").mkdir(parents=True)
+        checks = [{"name": name, "passed": name == "a", "detail": name * 3} for name in "ab"]
+        return {"passed": False, "checks": checks, "engine": "sim", "metrics": {"fidelity": "functional", "cycles_by_program": {"a": 5}}}
+
+    monkeypatch.setattr(phase, "qualify_phase", fake_grade)
+    monkeypatch.setenv("MERLIN_AGENT_SCRATCH", str(tmp_path))
+    broker = _broker(tmp_path, "oot", bindings={"oot": {"bundle": bundle}})
+    text, error = broker.call("oot_modules", {"programs": "a,b"})
+    first, second = json.loads(text)["programs"]
+    assert error and first["cycles"] == 5 and second["detail"] == "bbb" and second["compile"].endswith("phase-1/compile")
+    assert "oot_modules" not in _broker(tmp_path, "oot").actions        # an experiment without modules does not have it
 
 
 def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):

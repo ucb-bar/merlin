@@ -26,6 +26,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
@@ -131,6 +132,24 @@ TOOLS = (
                 background=True,
             ),
             Action(
+                "oot_modules",
+                "Compile whole captured programs, such as a normalization or a small transformer layer, run them on a "
+                "simulator and compare every output. The host computes what is not placed. Without programs all of the "
+                "bundle run, at about ten seconds each, so name the ones that you work on, or pass wait=false. The directory of "
+                "a program has compile/input.interface.mlir, the input that the compiler got.",
+                ("modules",),
+                (
+                    Param("repo", "path", "repository root (default: the workspace)", positional=True),
+                    Param("programs", "str", "names, comma-separated (default: all)"),
+                    Param("fidelity", "str", "functional, cycle-approx or cycle-accurate (default functional)"),
+                    Param("engine", "str", "one declared engine instead of a level"),
+                    Param("out", "out", "new workspace directory for compile artifacts and logs, such as .tmp/modules"),
+                    Param("bundle", "path", "the captured programs", required=True),
+                ),
+                background=True,
+                requires_bound=("bundle",),
+            ),
+            Action(
                 "oot_images",
                 "For a compiler that emits device images: compile programs, run their images on the simulator that the "
                 "grader uses and compare the outputs. Give a panel of example programs, all of it or some names, or "
@@ -190,6 +209,13 @@ def register(commands) -> None:
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
     commands.choices["tiles"].set_defaults(func=_tiles, seed=PUBLIC_SEED)
     commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
+    modules = commands.add_parser("modules")
+    modules.add_argument("repo", type=Path, nargs="?")
+    modules.add_argument("--programs")
+    cli._simulator_options(modules, "functional")
+    modules.add_argument("--out", type=Path)
+    modules.add_argument("--bundle", type=Path, required=True)
+    modules.set_defaults(func=_modules, seed=PUBLIC_SEED)
     images = commands.add_parser("images")
     images.add_argument("repo", type=Path, nargs="?")
     source = images.add_mutually_exclusive_group(required=True)
@@ -308,6 +334,26 @@ def _tiles(args) -> int:
     return _execute(args, "tiles", MAX_RTL_COUNT, work)
 
 
+def _modules(args) -> int:
+    """Whole programs of the bundle that the experiment names. A capture in the formats of the device is compared with the
+    arithmetic of its placed functions, as the grader does."""
+    from merlin.api import load_bundle
+    from merlin.oot.grading import phase
+
+    bundle = load_bundle(args.bundle)
+    names = [name.strip() for name in args.programs.split(",")] if args.programs else [p.name for p in bundle.programs]
+
+    def work(repo, *, priority, seed, **options):
+        result = phase.qualify_phase(repo, args.bundle, program=",".join(names), priority=priority,
+                                     placed_arithmetic=bundle.format == "as_authored", **options)
+        ran = [SimpleNamespace(program=row["name"], family="module", shape={}, passed=row["passed"], detail=row["detail"],
+                               cycles=(result["metrics"].get("cycles_by_program") or {}).get(row["name"]), folder=f"phase-{index}")
+               for index, row in enumerate(result["checks"])]
+        return SimpleNamespace(results=ran, engine=result["engine"], build_error=None), result
+
+    return _execute(args, "modules", len(names), work)
+
+
 def _execute(args, label, count, work) -> int:
     """Run programs on a simulator and print each one's result. ``work`` returns the report and its verdict."""
     from merlin.oot.cli import _repo, _simulator
@@ -338,7 +384,7 @@ def _execute(args, label, count, work) -> int:
             return 2
     programs = []
     for r in report.results:
-        dest = out / r.program
+        dest = out / getattr(r, "folder", r.program)
         files = {"harness": dest / "harness.c", "log": dest / f"{report.engine}.log", "compile": dest / "compile"}
         programs.append(
             {"program": r.program, "family": r.family, "shape": r.shape, "passed": r.passed, "detail": r.detail,
