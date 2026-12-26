@@ -93,3 +93,12 @@ def test_repeated_element_names_match_each_type_and_give_the_same_words(monkeypa
     printed, = reference.evaluate(module, [values])
     assert repeated.dtype == printed.dtype and repeated.tobytes() == printed.tobytes()
     assert len(set(repeated.tolist())) > 1
+
+
+def test_an_unsigned_comparison_reads_negative_numbers_as_large_ones():
+    module = reference.parse("""func.func @forward(%x: tensor<3xi32>) -> tensor<3xi1> {
+      %zero = arith.constant dense<0> : tensor<3xi32>
+      %r = arith.cmpi ugt, %x, %zero : tensor<3xi32>
+      return %r : tensor<3xi1> }""")
+    result, = reference.evaluate(module, [np.array([-5, 0, 5], np.int32)])
+    assert result.tolist() == [True, False, True]
