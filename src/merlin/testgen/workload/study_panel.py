@@ -76,28 +76,33 @@ def _cover(candidates, obligations):
 
 
 def window_indices(size, step, *, complete=False, reuse=False):
-    """Keep full rows for a connected product, otherwise isolate alignment, reuse or a tail."""
+    """Keep the tail when sampling a pair of adjacent output tiles."""
     count = (size + step - 1) // step
     if complete:
         return range(count)
-    if reuse:
-        return range(min(2, count))
-    last = count - 1 if size % step else 0
-    return range(last, last + 1)
+    width = min(count, 2 if reuse else 1)
+    start = count - width if size % step else 0
+    return range(start, start + width)
 
 
-def _window_cost(shapes, tile, *, complete, reuse):
+def _window_cost(shapes, tile, *, complete, reuse_rows=False, reuse_columns=False):
     """Count the actual tile work and storage, charging shared inputs only once."""
     tm, tk, tn = tile
     cost, footprints = 0, []
     for i, (m, k, n) in enumerate(shapes):
-        rows = len(window_indices(m, tm, complete=complete, reuse=reuse))
-        cols = len(window_indices(n, tn, complete=complete))
+        rows = len(window_indices(m, tm, complete=complete, reuse=reuse_rows))
+        cols = len(window_indices(n, tn, complete=complete, reuse=reuse_columns))
         depth = (k + tk - 1) // tk
         cost += rows * cols * depth
         lhs = rows * tm * depth * tk if complete or i == 0 else 0
         footprints.append(lhs + cols * tn * depth * tk + 2 * rows * cols * tm * tn)
     return cost, max(footprints) if complete else sum(footprints)
+
+
+def window_macs(windows):
+    """Count unpadded multiply-accumulates, once per distinct output window."""
+    return sum((row["rows"][1] - row["rows"][0]) * (row["columns"][1] - row["columns"][0]) * row["logical_k"]
+               for row in windows)
 
 
 def _candidates(programs, tile, capacity):
@@ -123,14 +128,28 @@ def _candidates(programs, tile, capacity):
                 selection.append(row["shared_lhs"][0])
             shapes = [products[i]["shape_mkn"] for i in selection]
             tails = [a for a, x, t in zip("mkn", shape, tile, strict=True) if x % t]
-            reuse = not tails and len(selection) == 1
-            cost, peak = _window_cost(shapes, tile, complete="parent" in row, reuse=reuse)
+            # Sibling products already share their left operand. For a single dense
+            # product, expose the same reuse across columns if both outputs fit.
+            reuse_rows = not tails and len(selection) == 1 and m > tile[0]
+            reuse_columns = not batched and len(selection) == 1 and n > tile[2]
+            cost, peak = _window_cost(shapes, tile, complete="parent" in row,
+                                      reuse_rows=reuse_rows, reuse_columns=reuse_columns)
+            # Leave room for a BF16 scale per output. Extra columns must not
+            # force a host readout that the original sample could avoid.
+            scale_bytes = 2 * tile[0] * tile[2]
+            outputs = (2 if reuse_rows else 1) * (2 if reuse_columns else 1)
+            if reuse_columns and peak + outputs * scale_bytes > capacity:
+                reuse_columns = False
+                cost, peak = _window_cost(shapes, tile, complete=False, reuse_rows=reuse_rows)
+            if reuse_rows and not reuse_columns and peak + 2 * scale_bytes > capacity:
+                reuse_rows = False
+                cost, peak = _window_cost(shapes, tile, complete=False)
             candidates[key] = {
                 "phase": phase, "program": program.name, "shape_mkn": shape, "batch": batch, "batched": batched,
                 "application_sites": sites, "application_occurrences": len(sites) * repeats,
                 "source_operations": selection, "shared_lhs": "shared_lhs" in row,
                 "host_boundary": "parent" in row,
-                "source_shapes_mkn": shapes, "tails": tails, "reuse_rows": reuse,
+                "source_shapes_mkn": shapes, "tails": tails, "reuse_rows": reuse_rows, "reuse_columns": reuse_columns,
                 "window_bytes": peak, "window_fits": peak <= capacity,
                 "padded_storage_bytes": footprint, "fits": footprint <= capacity,
                 "macs": prod(shape) * len(sites) * batch * repeats,
@@ -210,7 +229,7 @@ def synthetic_cases(geometry, shapes, *, distinct_grids=True):
         if distinct_grids and grid in grids:
             raise ValueError(f"{name} repeats a padded tile grid")
         grids.add(grid)
-        cost, size = _window_cost([shape], tile, complete=True, reuse=False)
+        cost, size = _window_cost([shape], tile, complete=True)
         if size > geometry["storage_bytes"]:
             raise ValueError(f"{name} exceeds the verified storage capacity")
         cases[name] = {"shape_mkn": shape, "grid_mkn": grid, "cost": cost, "padded_storage_bytes": size}
@@ -236,6 +255,7 @@ def plan(design, facts_path, bundle, mapping, *, commands=None):
     panel = {
         **geometry,
         "application": app["id"], "workload": bundle.manifest["workload"],
+        "source_product_macs": sum(row["macs"] for row in candidates.values()),
         "bundle_sha256": sha256_file(bundle.path / "bundle.json"),
         "performance_obligations": requirements, "performance_cover": cover, "performance_candidates": candidates,
     }
@@ -429,7 +449,7 @@ def _source_samples(program, phase, source, data, live):
                 origins[index] = node.name
                 roles[index] = role
                 if live(a, b, role=role, input_peak=peaks.get(index),
-                        complete=row["host_boundary"], reuse=row["reuse_rows"]):
+                        complete=row["host_boundary"], reuse_rows=row["reuse_rows"], reuse_columns=row["reuse_columns"]):
                     pending[index] = (a.copy(), b.copy())
                 else:
                     choices[:] = [group for group in choices if index not in group]

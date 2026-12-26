@@ -55,10 +55,31 @@ def check_source(program, data, *, observe=None):
             raise ValueError(f"{program.name}: saved PyTorch phase differs from its capture")
 
 
+def convert_tiles(program, arguments, *, sites=(), **options):
+    """Preserve the quantizer's numerical contract across capture and packing."""
+    from m2m.api import convert
+    from xdsl.dialects.builtin import StringAttr
+
+    converted = convert(program, arguments, **options)
+    # Module provenance is only unambiguous for one isolated, fully rewritten head.
+    # Never label unrelated softmaxes in a larger program or an FP32 host cut.
+    if [site.get("role") for site in sites] == ["qk", "softmax", "pv"]:
+        policy = sites[1].get("quantization", {})
+        if (not policy.get("softmax")
+                or any(s.get("status") != "replaced" or s.get("quantization") != policy for s in sites)
+                or any(str(node.target) in ("aten.softmax.int", "aten._softmax.default") for node in program.graph.nodes)):
+            raise ValueError("attention requires one consistent quantized softmax policy")
+        converted.module.attributes["prov.softmax"] = StringAttr(policy["softmax"])
+        converted.mlir_text = ir.print_generic(converted.module)
+    converted.module.verify()
+    if converted.opaque_calls:
+        raise ValueError(f"opaque calls in authored capture: {converted.opaque_calls}")
+    return converted
+
+
 def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, count, observe=None, **options):
     """Return the actual tile operands and results observed in the converted program."""
     import torch
-    from m2m.api import convert
     from m2m.quantize.authored import rewrite
 
     def array(value):
@@ -82,10 +103,7 @@ def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, co
     torch.export.save(torch.export.export(graph, arguments), directory / "program.pt2")
     program = torch.export.load(directory / "program.pt2")
     outputs = _replay(program, arguments, observe)
-    converted = convert(program, arguments, **options)
-    converted.module.verify()
-    if converted.opaque_calls:
-        raise ValueError(f"opaque calls in authored capture: {converted.opaque_calls}")
+    converted = convert_tiles(program, arguments, sites=sites, **options)
     verified_tile_values(converted.module, [design], reference_recipe(design, mapping))
     (directory / "program.mlir").write_text(converted.mlir_text)
 

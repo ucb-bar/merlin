@@ -141,6 +141,15 @@ Use `--performance --recipe tile_vpu` to add one scored attention head. It uses 
 
 The numerical recipe uses BF16, 32-lane row reductions, Q12 exponential interpolation and an FP8 probability scale of 2⁻⁸. The capsule requires a power-of-two attention scale, unmasked logits in [−32, 32] and at least one visible key per row. An independent reference checks packed operands, rounded products and output bits. The separate comparison with FP32 in `timing.json` describes quantization error and does not change the grading tolerance.
 
+To check what the backend receives, replay the development head with a frozen compiler. The quantizer must have replaced the score product, softmax and value product under the same policy. Only then does the isolated head carry `prov.softmax` through packing and placement. This checks a selected plan. It leaves automatic selection in a larger graph untested.
+
+```sh
+head="$kit/grader/development/performance/attention"
+merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" --bundle "$head/bundle" \
+  --selected-plan "$head/placed/selected-plan.json" --out "$TMPDIR/atlas-head"
+cmp "$head/placed/attention/interface.mlir" "$TMPDIR/atlas-head/attention/interface.mlir"
+```
+
 Launch separately after the checks pass.
 
 ```sh
@@ -154,9 +163,11 @@ python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$ru
 
 ## Host and device timing for placed programs
 
-Add `--soc` to `prepare.py --performance` with the pinned EE290 simulator and RISC-V toolchain. This selects paired Shuttle and Atlas RTL speedups for fused bias and ReLU, the scaled MXU1 grid and, with `tile_vpu`, the attention head. Both the Penguin and SoC confirmation tiers require at least 1.02× geometric mean speedup with no scored regression.
+Add `--soc` to `prepare.py --performance` with the pinned EE290 simulator and RISC-V toolchain. This selects paired Shuttle and Atlas RTL speedups for fused bias and ReLU, the shared activation across columns, the scaled MXU1 grid and, with `tile_vpu`, the attention head. Both the Penguin and SoC confirmation tiers require at least 1.02× geometric mean speedup with no scored regression.
 
 With `MERLIN_LOOP_WORKSPACE` set to the compiler and `MERLIN_BASELINE` to the frozen reference, run `python "$kit/grader/placed.py" --speed --soc --out "$TMPDIR/atlas-pair"`. The driver initializes one guarded DRAM frame and keeps stored weights and static calibration factors there. It checks two calls on the same operands and reports setup and the first call separately. The second call includes refreshing live inputs, uploading instructions, launching and polling, and copying outputs. The poll already covers Atlas DMA and computation. The profile reports issued DMA loads, stores and waits separately from bytes transferred.
+
+Read `metrics.profile_by_program` in the grading result. The `work` counters distinguish selected tile and ordered dispatch operations from physical image launches. `useful_macs` counts unpadded products. `issued_macs` counts executed first and continuation products at the hardware tile size. The `bytes` counters distinguish live inputs staged by the CPU from resident operands and device DMA traffic. The warm total is `stage + upload + launch_wait + readback`. If an RTL monitor supplies `active_cycles`, that interval falls inside `launch_wait` and includes device stalls. Without a trace, activity is unknown.
 
 On a kit with workload captures, `--workload --soc` checks individual packed calls. It includes device normalization for connected attention and excludes host operations between images. Use a linked host driver for end-to-end timing.
 
@@ -181,6 +192,8 @@ python "$src/prepare.py" --out "$TMPDIR/atlas-transfer" --facts out/tools/circt/
 ```
 
 Set `M2` to the model2MLIR checkout. Selection uses the captured dataflow and tile geometry. Static scales use the full parent operand or output-channel panel. Dynamic scales use complete row groups, whole im2col activations or whole attention heads. Every selected window keeps all K panels. With multiple captures, the studies live under `grader/workload/performance/w0/`, `w1/` and so on in argument order. The sweep and workloads are final checks only.
+
+When a dense product has no sibling sharing its input, the sampler can include a neighboring output column tile in the same call. It keeps the tail and reserves space for the BF16 scales. Compare `sampled_product_macs` with `source_product_macs` in `study.json` to see how much of the captured matrix work the samples represent. The source count includes repeated sites and phase repetitions. Neither number measures time spent on the device.
 
 For each workload window, preparation reads the multiplier from the quantized PyTorch graph and checks it against the independently computed exponents. A normal BF16 scale at most one can run on the VPU after the final MXU readout. Each distinct scale group needs one broadcast tile. If the factors exceed the numerical or storage limits, the image returns raw BF16 and the host restores the scale. See `restored` and `scale_bytes` in `timing.json`. Host operations between images remain outside the packed-call timings.
 
