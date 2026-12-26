@@ -160,7 +160,8 @@ def test_integer_operations_come_alone_and_then_in_chains_through_whole_operands
         assert number >= len(names) or [step.operation for step in steps] == [names[number]]
         for step, call in zip(steps, calls, strict=True):
             read = [place for place, value in enumerate(call.operands) if value.owner in calls]
-            assert {step.operands[place] for place in read} <= {"whole", WHOLE} and (read in ([], [0]) or isinstance(step, Step))
+            tensors = [form for form in step.operands if not isinstance(form, float)]
+            assert {tensors[place] for place in read} <= {"whole", WHOLE} and (read in ([], [0]) or isinstance(step, Step))
             chained += bool(read)
         averages += tolerance is not None and len(steps) > 1
         assert [step.operation for step in steps].count("average_pool") == (tolerance is not None)
