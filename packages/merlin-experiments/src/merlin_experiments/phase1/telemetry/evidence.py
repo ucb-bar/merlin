@@ -556,8 +556,10 @@ def claude_stream_reconciliation(run_dir: Path) -> dict:
         stem = raw_path.name.removesuffix(".stream.raw.jsonl")
         row = {"round": stem, "failures": []}
         try:
-            raw = [json.loads(line) for line in raw_path.read_bytes().splitlines()]
-            stamped = [json.loads(line) for line in raw_path.with_name(f"{stem}.transcript.jsonl").read_bytes().splitlines()]
+            stamped_path = raw_path.with_name(f"{stem}.transcript.jsonl")
+            raw, stamped = (
+                [json.loads(line) for line in path.read_bytes().splitlines()] for path in (raw_path, stamped_path)
+            )
             row.update(raw_events=len(raw), stamped_events=len(stamped))
             if not raw or not all(event.pop("arrived_at", None) for event in stamped) or stamped != raw:
                 row["failures"].append("raw_and_stamped_events_differ")
