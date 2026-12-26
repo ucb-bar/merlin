@@ -44,13 +44,13 @@
         "spike": {
           "env": "MERLIN_EXT_CHIPYARD",
           "path": ".conda-env/riscv-tools/bin/spike",
-          "sha256": "ae856b37869da0b9d0804f26ddeca8b0b8ae4f0e108e802df66e1902bc7ba5a7"
+          "sha256": "437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff"
         },
         "extension": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "libgemmini.so",
           "optional": true,
-          "sha256": "cb6aa0f2d9fe0686f0ea977b781d34d51c064a06d12c36bc90dde4296f30aa21"
+          "sha256": "b2e4fb5a3ebe42e6f2bddd4fed2e7c880be052c4c86f94d72fb8bb6a98c8316e"
         }
       },
       "run": {

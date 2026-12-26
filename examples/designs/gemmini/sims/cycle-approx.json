@@ -42,22 +42,22 @@
         "spike": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "spike",
-          "sha256": "37d87ecbde3ecb4ca31f59e9562e84ea9d19ee6092312d117c4535063adeaea6"
+          "sha256": "3a7d74ae4cf4946dae96d3c4ed4cc5a754d9f97f8d30825b8e819a5c68ab4ca9"
         },
         "extension": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "libgemmini.so",
-          "sha256": "cb6aa0f2d9fe0686f0ea977b781d34d51c064a06d12c36bc90dde4296f30aa21"
+          "sha256": "b2e4fb5a3ebe42e6f2bddd4fed2e7c880be052c4c86f94d72fb8bb6a98c8316e"
         },
         "provider": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "libtiming_provider.so",
-          "sha256": "6030c5b0623e2e90fb5e062f5026fdc4dcbe359296f60f2baeeb5be7e98696ac"
+          "sha256": "c97a5c2e6695048e985a4bf5201267346c675fb45efd2d878e168cb2cf7034ff"
         },
         "model": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "model.json",
-          "sha256": "f3f079b86196248584eee492b47c51e7f0bda7aac56ed385ae87e5a7829abf4e"
+          "sha256": "8ee1d8d392f4a713022781c3494d33376da11205a03ae49d3c1574db9b198306"
         }
       },
       "run": {
