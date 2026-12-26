@@ -61,9 +61,10 @@ def run_suite(design, out, *, only=None, tools=None, engine=None, processes=4, t
     programs, refused, stopped = device_programs(target, cases)
     failed |= stopped
     problems += [f"{title}: {reason}" for title, reason in failed.items()]
-    for name, program in programs.items():
-        (out / name).mkdir(parents=True, exist_ok=True)
-        program.write(out / name / f"{name}.c")
+    if engine is None:
+        for name, program in programs.items():
+            (out / name).mkdir(parents=True, exist_ok=True)
+            program.write(out / name, name)
     write_pretty_json(out / "cases.json", [
         {"group": case.group, "operation": case.operation, "formats": case.formats(target), "case": case.detail,
          "sizes": case.sizes, **({"options": case.options} if case.options else {})} for case in cases],

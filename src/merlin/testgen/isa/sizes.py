@@ -52,6 +52,8 @@ class Description:
                         if row["kind"] != "floating" or "exponent_bits" in row}
         self.formats[BYTES] = DataFormat(BYTES, IntegerType(8, signed=False))
         self.tile = next(iter(design.software["memories"].values()))["row_elements"]
+        # A command without a payload is not sent by a host.
+        self.fetched = not any(mode.get("payloads") for mode in self.modes.values())
 
     def format(self, operation, operand, name):
         """A format with its block axes named after the indices of an operand."""

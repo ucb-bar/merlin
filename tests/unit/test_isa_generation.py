@@ -5,7 +5,9 @@ from copy import deepcopy
 from dataclasses import replace
 from functools import cache
 import importlib.util
+import json
 from pathlib import Path
+import re
 import sys
 
 import numpy as np
@@ -17,9 +19,10 @@ from merlin.contracts.isa.operations import format_rows
 from merlin.contracts.numerics import anchored, mx_block
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E2M1, E3M2, E4M3, F16, F32, INT8, INT32
-from merlin.testgen.isa import cases as generator
 from merlin.testgen.isa.cases import Case, check_case, device_programs, example, generate
+from merlin.testgen.isa import cases as generator
 from merlin.testgen.isa.expected import meaning, unknown
+from merlin.testgen.isa.image import Image
 from merlin.testgen.isa.program import DATA, FILL, Program, _take, pack
 from merlin.testgen.isa.samples import PRODUCT_PROFILES, SCALES
 from merlin.testgen.isa.sizes import Description, extents
@@ -204,15 +207,6 @@ def test_a_wrong_result_is_noticed():
         assert "outside" in program.compare(wrong)[number]["problems"][0]
 
 
-@pytest.mark.parametrize("kind", ["reverse", "sort", "gather", "tril", "bitcast", "shrui", "ctlz", "ctpop", "leaky_relu", "argmax"])
-def test_a_kind_without_a_computed_result_is_refused(kind):
-    target = design("atlas")
-    isa = deepcopy(target.isa)
-    isa["operations"]["move"]["kind"] = kind
-    changed = Description(replace(target.design, isa=isa))
-    assert kind in unknown(changed, "move", changed.operations["move"]["formats"][0])
-
-
 @pytest.mark.parametrize("name, operation", [("atlas", "mxu0_matmul_accumulate"), ("atlas", "mxu1_matmul_accumulate")])
 def test_an_accumulating_product_goes_on_with_what_its_result_held(name, operation):
     target, sizes = design(name), {"m": 32, "n": 32, "k": 32}
@@ -220,6 +214,50 @@ def test_an_accumulating_product_goes_on_with_what_its_result_held(name, operati
     a, b, start = (decode(one.drawn[key]["elements"], kind) for key, kind in (("a", E4M3), ("b", E4M3), ("c", BF16)))
     result = decode(one.results["c"].planes["elements"], BF16)
     assert np.abs(result - (start + a @ b)).max() <= 2.0**-5 * np.abs(a @ b).max() < np.abs(start).max()
+
+
+def image(target, operation, **sizes):
+    """The commands of an image with one use, and the words of the whole image."""
+    record = target.operations[operation]
+    case = Case("shape", operation, record["formats"][0], "", {**record["sizes"], **sizes})
+    program = Image(target)
+    program.add(example(target, case, np.random.default_rng(0), show=True))
+    return program._instructions(1 << 31)
+
+
+def renamed(target):
+    """The same device with other names for its instructions, their fields, its memories and its registers."""
+    words = {word for mode in target.isa["instructions"] for word in (
+        mode["id"], *(row["name"] for row in mode["operands"]), *(row["register_file"] for row in mode.get("register_operands", ())))}
+    words = (words | {*target.isa["csrs"], *target.design.software["memories"]}) - {"csr"}
+    pattern = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(sorted(words, key=len, reverse=True)) + r")(?![A-Za-z0-9_])")
+    isa, software = (json.loads(pattern.sub(r"other_\1", json.dumps(view))) for view in (target.isa, target.design.software))
+    return Description(replace(target.design, isa=isa, software=software))
+
+
+def test_an_image_carries_operands_over_every_memory_and_knows_no_names():
+    target = design("atlas")
+    waits = {*target.design.software["programming"]["wait_instructions"], "LUI", "ADDI"}
+    for operation, sizes, expected in (
+            ("transpose", {}, "DMA_CONFIG_ANY DMA_LOAD_ANY VLOAD VTRPOSE_XLU VSTORE DMA_STORE_ANY ECALL"),
+            ("transfer_in", {"byte": 64}, "DMA_CONFIG_ANY DMA_LOAD_ANY DMA_STORE_ANY ECALL"),
+            # What is in a weight slot shows in a product.
+            ("mxu1_load_weights", {}, "DMA_CONFIG_ANY DMA_LOAD_ANY VLOAD DMA_LOAD_ANY VLOAD VMATPUSH_W_MXU1 VMATMUL_MXU1 "
+                                      "VMATPOP_BF16_MXU1 VSTORE VSTORE DMA_STORE_ANY ECALL")):
+        program = image(target, operation, **sizes)
+        assert [name for name, _ in program if name not in waits] == expected.split()
+        other = image(renamed(target), operation, **sizes)
+        assert [name.removeprefix("other_") for name, _ in other] == [name for name, _ in program]
+        assert [list(fields.values()) for _, fields in other] == [list(fields.values()) for _, fields in program]
+
+
+@pytest.mark.parametrize("kind", ["reverse", "sort", "gather", "tril", "bitcast", "shrui", "ctlz", "ctpop", "leaky_relu", "argmax"])
+def test_a_kind_without_a_computed_result_is_refused(kind):
+    target = design("atlas")
+    isa = deepcopy(target.isa)
+    isa["operations"]["move"]["kind"] = kind
+    changed = Description(replace(target.design, isa=isa))
+    assert kind in unknown(changed, "move", changed.operations["move"]["formats"][0])
 
 
 def test_an_error_in_one_row_leaves_the_others(tmp_path, monkeypatch):
