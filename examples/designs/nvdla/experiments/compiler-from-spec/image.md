@@ -110,6 +110,7 @@ The programs are files in the generic form of MLIR, and the functions below are 
 - `mapping` is the name of a row in `$DESIGN/isa_operations.py`, and `computation` lists its steps. The padding of a pooling is not in this list.
 - `operands` has one entry for each operand of the row in order, without the result: a form such as `"whole"`, or a number. A number is known at compile time and is no argument of the function.
 - `ties = "away"` says that a scaled result is rounded with halves away from zero.
+- `program` is there if the operation comes from a PyTorch program that scales or rounds a little differently. Ignore it: the body and the other attributes say what to compute.
 
 The body of the function says the same in linalg. The tensors are INT8, except for the bias, which is INT16. They can be far larger than one layer allows. The operations `add_per_channel` and `multiply_per_channel` never come by themselves, but a compiler may use them, like every other row.
 

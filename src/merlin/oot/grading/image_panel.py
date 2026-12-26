@@ -34,6 +34,7 @@ IMAGE_PANEL = "merlin.oot.image_panel.v1"
 RV64_PANEL = "merlin.oot.rv64_panel.v1"
 # What a wrong compiler or image can cause. It fails its program and the grading goes on.
 FAILURES = (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.TimeoutExpired)
+DIFFERS = "the program differs from the capture with exact images"
 
 
 def required_inputs(argv, cwd, *, defaults=INPUTS, subpaths=None):
@@ -251,9 +252,13 @@ class Evaluator:
         """Run a placed program and compare its outputs with ``goldens``. A failure is a result, not an exception.
 
         Without ``goldens`` they come from the arithmetic in the placed functions, and a program with vector operations may be
-        a little off (:data:`merlin.contracts.isa.realize.TOLERANCE`), as these operations are."""
+        a little off (:data:`merlin.contracts.isa.realize.TOLERANCE`), as these operations are.
+
+        If placed functions round in a way of the design (:mod:`merlin.compiler.interface.rounding`), the images are compared with
+        that. ``goldens`` have to be the results of the program with the rounding of its source, bit for bit."""
         destination = self.out / name
         destination.mkdir()
+        captured = None
         try:
             context = hooks.context(self.controls, recipe=recipe, designs={self.design.name: str(self.design_path)})
             if self.manifest.outlined_dispatches:
@@ -261,10 +266,16 @@ class Evaluator:
                 if image_program.has_host_operations(placed, self.design):
                     return self._program(placed, context, arguments, goldens, destination)
                 source = ir.print_generic(placed)
+                if goldens is not None and (written := self._as_written(placed)):
+                    if written(arguments) != goldens:
+                        raise ValueError(DIFFERS)
+                    captured, goldens = goldens, None
             if goldens is None:
                 goldens, tolerance = self.expected(ir.parse(source))
                 goldens = goldens(arguments)
-            return self._image(source, context, arguments, goldens, destination, tolerance)
+            result = self._image(source, context, arguments, goldens, destination, tolerance)
+            return result if captured is None else result | {
+                "summary": result["summary"] + self._distance(placed, captured, goldens)}
         except FAILURES as error:
             return {"passed": False, "summary": str(error), "cycles": None}
 
@@ -312,12 +323,14 @@ class Evaluator:
         """Run the host part of a program on this machine and every group of its device calls as one image.
 
         The expected outputs of an image come from the arithmetic in its placed functions. The program goes on with them,
-        so one wrong image does not hide the next one. The outputs of the program are compared if it has ``goldens``.
+        so one wrong image does not hide the next one. The outputs of the program are compared if it has ``goldens``. If images round
+        in a way of the design, the program runs once more for that, with the rounding of its source.
         """
         images = image_program.split(module, self.design)
         with cpu_pool.slot(label=f"compile {destination.name} host program"):
             host = image_program.link(module, images, destination / "host")
-        references, runs = [self.expected(ir.parse(image.interface)) for image in images], {}
+        placed, runs = [ir.parse(image.interface) for image in images], {}
+        references, written = [self.expected(one) for one in placed], [self._as_written(one) for one in placed]
 
         def device(index, values):
             image, (reference, tolerance) = images[index], references[index]
@@ -329,11 +342,14 @@ class Evaluator:
             runs[image.symbol] = run
             return expected
 
-        exact = host(arguments, device) == goldens or goldens is None
+        outputs, note = host(arguments, device), ""
+        if goldens is not None and any(written):
+            note = self._distance(module, goldens, outputs)
+            outputs = host(arguments, lambda index, values: (written[index] or references[index][0])(values))
         failed = [f"{symbol}: {run['summary']}" for symbol, run in runs.items() if not run["passed"]]
-        if not exact:
-            failed.append("the program differs from the capture with exact images")
-        return {"passed": not failed, "summary": "; ".join(failed) or f"right with {len(runs)} device images",
+        if goldens is not None and outputs != goldens:
+            failed.append(DIFFERS)
+        return {"passed": not failed, "summary": ("; ".join(failed) or f"right with {len(runs)} device images") + note,
                 "cycles": None if failed else sum(run["cycles"] for run in runs.values()), "images": runs}
 
     def expected(self, module):
@@ -351,6 +367,23 @@ class Evaluator:
             return [value.tobytes() for value in evaluate(module, values, evaluate_bound=on_arrays)]
 
         return results, self._tolerance(module)
+
+    def _as_written(self, module):
+        """A function for the results of a placed program with the rounding of its source, or None if it has no other one."""
+        written = outlined.as_written(module)
+        return written and self.expected(written[0])[0]
+
+    def _distance(self, module, goldens, outputs):
+        """How far the outputs of a program are from the capture, as a part of a summary."""
+        import numpy as np
+
+        from merlin.verification.numerical import largest_difference
+        from merlin.verification.reference import storage_dtype
+
+        kinds = [storage_dtype(str(kind.element_type)) for kind in ir.entry_function(module).function_type.outputs]
+        most = max(largest_difference(*(np.frombuffer(value, kind) for value in pair)) for *pair, kind in zip(
+            goldens, outputs, kinds, strict=True))
+        return f"; the outputs are up to {most:g} away from the capture, since the design rounds in its own way" if most else ""
 
     def _tolerance(self, module):
         """How far the results of a placed program may be off. Integers are exact, unless the design has a tolerance for an operation."""
@@ -387,7 +420,8 @@ def _inherited(name):
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
           sandbox=True, names=None):
-    """Compile the programs of a panel and compare the results with the captures, byte by byte.
+    """Compile the programs of a panel and compare the results with the captures, byte by byte. If operations round in a way of the
+    design, the images are compared with that, and the captures with the program as it is written (:meth:`Evaluator.run`).
 
     The images of a panel with ``placed_arithmetic`` and those of a program with a host part have a tolerance if they contain
     operations of the ISA. It also holds for matrix products there. :func:`grade_operations` checks those exactly."""

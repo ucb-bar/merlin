@@ -54,5 +54,6 @@ Placement, test generation and grading have no code for one design. Facts about 
 - **A concatenation** reaches the compiler as several inserts, and each one copies the whole matrix.
 - **Repeated configuration writes** are not removed by Merlin. The compiler has to avoid them.
 - **Networks are compared within one tolerance for each whole output** (a relative error of 1/16 for MX-Gemmini), so one wrong row in a long result can pass. Drawn programs are compared element by element.
+- **Networks of integers are compared exactly, also if the design rounds differently from PyTorch** (NVDLA rounds halves away from zero, and its scales have 15 bits). The images are compared with the arithmetic of the device. The program around them is compared with PyTorch, with the rounding of PyTorch in place of each image. So a wrong image or a wrong placement fails. How far the outputs of the device are from PyTorch is part of the summary and has no limit, so look at it.
 - **The seed of `module-tests`** changes only the random mixes. The other networks are the same in every set.
 - **Speed on Gemmini:** Spike's timing model gives no estimate for a program that stores from the scratchpad.

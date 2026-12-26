@@ -5,22 +5,31 @@ import json
 import os
 import signal
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from xdsl.dialects import arith, tensor
 from xdsl.dialects.builtin import TensorType, i8
+from xdsl.dialects.linalg.attrs import IteratorType
+from xdsl.ir.affine import AffineMap
 
 from merlin.agent.nodes.tools import oot
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.operation import WHOLE, Step, loop
 from merlin.compiler.interface.product import Product
+from merlin.compiler.interface.rounding import accepted
+from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile
+from merlin.contracts.isa.realize import Device
 from merlin.infra.toolchains import ToolNotFound
 from merlin.oot.grading import image_panel, operation_programs
 from merlin.oot.repository.image_receipt import publish
 from merlin.oot.repository.manifest import PLACED
 from merlin.oot.repository.scaffold import create
 from merlin.runtime.artifact import llvm_tool
+from merlin.verification.reference import evaluate
 
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
 MAPPING = "mxu1_matmul"
@@ -114,6 +123,53 @@ def test_an_own_program_has_the_tolerance_of_its_operations(operation, tolerance
     evaluator.design = load_design(SPEC.parents[1] / "nvdla/spec")
     _, text, *_ = operation_programs.draw(evaluator.design, (operation,), 0, 1)
     assert evaluator.expected(ir.parse(text))[1] == tolerance
+
+
+@pytest.mark.parametrize("on_host", (False, True))
+def test_images_round_like_the_design_and_the_capture_like_its_program(tmp_path, monkeypatch, on_host):
+    """A sum and a scaling, on request with a loop of the host in between."""
+    if on_host:
+        try:
+            llvm_tool("mlir-opt")
+        except ToolNotFound as error:
+            pytest.skip(str(error))
+    design = load_design(SPEC.parents[1] / "nvdla/spec")
+    offers, steps = {offer.operation: offer for offer in Device(design).chains}, []
+    for name, operands, scale in (("add", (WHOLE, WHOLE), 0.5), ("scale", (WHOLE,), float(np.float32(2.3)))):
+        number, rounding = accepted(offers[name], "even", scale)
+        steps.append(Step(name, offers[name].kinds, (*operands, number), 16, 64, ("i8", "i8"), **rounding))
+    module = ir.parse(operation_programs.program(design, steps, [[0, 1], [(0, 0)]]))
+    if on_host:
+        block = ir.entry_function(module).body.block
+        first, second, _ = block.ops
+        value, made = first.results[0], []
+
+        def negated(inside, arguments):
+            inside.add_ops([zero := arith.ConstantOp.from_int_and_width(0, 8), result := arith.SubiOp(zero, arguments[0])])
+            return result.result
+
+        made.append(tensor.EmptyOp([], value.type))
+        loop(lambda op: made.append(op) or op.results[0], [value], [AffineMap.identity(2)] * 2, made[0].tensor,
+             [IteratorType.PARALLEL] * 2, negated)
+        block.insert_ops_before(made, second)
+        second.operands[0] = made[1].results[0]
+    arrays = [np.random.default_rng(seed).integers(-100, 100, (16, 64), np.int8) for seed in range(2)]
+    captured, on_device = ([value.tobytes() for value in evaluate(one, arrays)] for one in (outlined.as_written(module)[0], module))
+
+    evaluator, wanted = image_panel.Evaluator.__new__(image_panel.Evaluator), []
+    evaluator.design, evaluator.design_path, evaluator.out, evaluator.controls = design, "", tmp_path, None
+    evaluator.manifest = SimpleNamespace(outlined_dispatches=True)
+    monkeypatch.setattr(image_panel.hooks, "context", lambda *_, **options: {})
+    monkeypatch.setattr(evaluator, "_image", lambda source, context, arguments, goldens, *_: (
+        wanted.append(goldens), {"passed": True, "summary": "right", "cycles": 1})[1])
+
+    def run(name, goldens):
+        return evaluator.run(name, ir.print_generic(module), None, [value.tobytes() for value in arrays], goldens)
+
+    found = run("right", captured)
+    assert found["passed"] and "up to 3 away from the capture" in found["summary"] and wanted[-1] == on_device
+    found = run("wrong", on_device)
+    assert not found["passed"] and image_panel.DIFFERS in found["summary"]
 
 
 def test_a_dead_process_ends_the_grading(monkeypatch):
