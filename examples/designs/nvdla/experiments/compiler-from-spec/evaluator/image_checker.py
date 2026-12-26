@@ -192,8 +192,8 @@ def trace_of(words, requests, base, before):
     number of its word goes to reached.bin."""
     trace = cmod.Trace()
     trace.load(base, before)
-    for word, (request, (name, fields)) in enumerate(zip(words, requests)):
-        if "_READ_" in name and any(fields.values()):
+    for word, request in enumerate(words):
+        if is_wait(requests[word]):
             mark = struct.pack("<I", word)
             trace.load(0, mark)
             trace.dump(0, len(mark), "reached.bin", mark)
@@ -202,18 +202,25 @@ def trace_of(words, requests, base, before):
     return trace.end()
 
 
-def stopped(log, reached, requests, running):
-    """Why the C model did not finish."""
-    word = struct.unpack("<I", reached.read_bytes())[0] if reached.is_file() else None
-    busy = ", ".join(map(str, running(word or 0).busy.values())) or "none"
+def is_wait(request):
+    name, fields = request
+    return "_READ_" in name and any(fields.values())
+
+
+def stopped(log, reached, requests, busy, late):
+    """Why the C model did not finish. ``busy(word)`` lists the blocks that are at work at a request, and ``late`` is the time limit
+    if it ran out."""
+    word = struct.unpack("<I", reached.read_bytes())[0] if reached.is_file() else 0
     if fatal := re.search(r"^Fatal: (.*)$|^(.*Assertion .* failed.*)$", log, re.MULTILINE):
-        where = "before the first wait" if word is None else f"after it reached word {word}"
-        return f"the C model stops {where}: {fatal[1] or fatal[2]}. Launched and not waited for: {busy}"
-    if word is None:
-        return f"the C model did not finish: {log[-200:]}"
+        until = next((later for later in range(word + 1, len(requests)) if is_wait(requests[later])), len(requests))
+        return (f"the C model stops between word {word} and word {until}: {(fatal[1] or fatal[2]).strip(' .')}. "
+                f"Launched and not waited for: {busy(until)}")
+    if not is_wait(requests[word]):
+        return f"the C model did not finish: {log[-200:].strip()}"
     name, fields = requests[word]
     bits = ", ".join(bit for bit, value in fields.items() if value)
-    return f"word {word} waits forever: {name} never returns {bits}. Launched and not waited for: {busy}"
+    return (f"word {word} {f'still waits after {late} s' if late else 'waits forever'}: {name} {'has not returned' if late else 'never returns'} "
+            f"{bits}. Launched and not waited for: {busy(word)}")
 
 
 def place_of(address, declared):
@@ -261,13 +268,15 @@ def check(image, arguments, goldens, destination, *, judge, runner, runner_sha25
     destination.mkdir(parents=True)
     paths = {name: destination / name for name in ("trace.bin", "before.bin", "final.bin", "reached.bin", "cmod.log")}
     paths["trace.bin"].write_bytes(trace_of(words, requests, base, before.tobytes()))
-    argv, late = [str(runner), str(paths["trace.bin"])], False
+    argv, late = [str(runner), str(paths["trace.bin"])], None
     with paths["cmod.log"].open("w") as log:
         try:
             subprocess.run(argv, cwd=destination, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
                            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
         except subprocess.TimeoutExpired:
-            late = True
+            late = timeout
+    for empty in destination.glob("*_cmod.dat"):
+        empty.unlink()
     final = np.fromfile(paths["final.bin"], np.uint8) if paths["final.bin"].is_file() else np.zeros(0, np.uint8)
     found = {}
     if final.shape == before.shape:
@@ -277,9 +286,9 @@ def check(image, arguments, goldens, destination, *, judge, runner, runner_sha25
             problems.append(f"the image changed {changed.size} bytes outside of its outputs and its scratch memory, the first at "
                             f"{place_of(base + int(changed[0]), declared)}")
     else:
-        problems.append((f"after {timeout} s: " if late else "") + stopped(
+        problems.append(stopped(
             paths["cmod.log"].read_text(errors="replace"), paths["reached.bin"], requests,
-            lambda word: follow(design, writable, requests[:word])))
+            lambda word: ", ".join(map(str, follow(design, writable, requests[:word]).busy.values())) or "nothing", late))
     problems = [problem for problem in problems if problem]
     if problems:
         paths["before.bin"].write_bytes(before.tobytes())
