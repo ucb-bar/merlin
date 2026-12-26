@@ -126,8 +126,10 @@ class Design:
                 raise ValueError(f"product {name}: unknown format {record['total']}")
         for name, record in self.numerics.get("conversions", {}).items():
             if name not in self.numerics["formats"] or not record or not set(record) <= {
-                    "rounded_first_to", "negative_zero", "ties"} or record.get("ties", "even") not in ("even", "away"):
+                    "rounded_first_to", "negative_zero", "ties", "tolerance"} or record.get("ties", "even") not in ("even", "away"):
                 raise ValueError(f"conversion to {name}: unknown format or fields")
+            if "tolerance" in record and record["tolerance"] not in self.numerics.get("tolerances", {}):
+                raise ValueError(f"conversion to {name}: unknown tolerance {record['tolerance']}")
         memories = self.software["memories"]
         for name, address in self.software["address_spaces"].items():
             if set(address) != {"unit", "bytes_per_unit"} or not isinstance(address["unit"], str) or not address["unit"]:

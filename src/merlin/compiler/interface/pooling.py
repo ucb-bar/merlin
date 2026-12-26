@@ -26,6 +26,8 @@ from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.ir import Block
 from xdsl.ir.affine import AffineExpr, AffineMap
 
+from merlin.compiler.interface.rounding import Rounding, rounding_attributes, rounding_of
+
 COMBINE = {"max": arith.MaxSIOp, "min": arith.MinSIOp}
 
 
@@ -39,6 +41,7 @@ class Pool:
     element: str        # MLIR type of the numbers
     pads: tuple[int, int, int, int] = (0, 0, 0, 0)
     ties: str = "even"
+    program: Rounding | None = None
 
     operands = ("whole",)
     reduces = keeps = False
@@ -64,12 +67,10 @@ class Pool:
                 **({"pads": list(self.pads)} if any(self.pads) else {})}
 
     def attributes(self):
-        from .operation import ties_attribute
-
         return {"mapping": StringAttr(self.operation), "computation": ArrayAttr([StringAttr(name) for name in self.computation]),
                 "operands": ArrayAttr([StringAttr(name) for name in self.operands]),
                 "window": DenseArrayBase.from_list(i64, self.window), "strides": DenseArrayBase.from_list(i64, self.strides),
-                **({"pads": DenseArrayBase.from_list(i64, self.pads)} if any(self.pads) else {}), **ties_attribute(self)}
+                **({"pads": DenseArrayBase.from_list(i64, self.pads)} if any(self.pads) else {}), **rounding_attributes(self)}
 
     def body(self):
         from .operation import SCALES_IN, cast, loop, scalar, to_int8
@@ -126,11 +127,9 @@ def start_of(name, kind):
 
 def pool_of(block, placed):
     """The step that the attributes of a placed function describe."""
-    from .operation import ties_of
-
     return Pool(placed["mapping"].data, tuple(name.data for name in placed["computation"]), tuple(block.args[0].type.get_shape()),
                 tuple(placed["window"].get_values()), tuple(placed["strides"].get_values()), str(block.args[0].type.element_type),
-                tuple(placed["pads"].get_values()) if "pads" in placed else (0, 0, 0, 0), ties_of(placed))
+                tuple(placed["pads"].get_values()) if "pads" in placed else (0, 0, 0, 0), **rounding_of(placed))
 
 
 __all__ = ["COMBINE", "Pool", "padded", "pool_of", "start_of"]

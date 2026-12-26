@@ -67,7 +67,7 @@ A mapping in `sw.py` says how a compiler uses the array for one tile of a matrix
 
 - the `layout` of an operand: the order of its elements in memory, outermost first. Two rows of four-bit elements in one byte are `["m / 2", "k", "m % 2"]`. An operand without a layout has the order of its indices.
 - `products` in `nums.py`: `sums` has the type of the partial sum after each product, as `[exponent bits, fraction bits]` or as a number of integer bits. `overflow` says what a sum beyond its type becomes (`infinity`, `saturate` or `wrap`), and `total` names the format in which the sum ends.
-- `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one. For an integer format, `ties: "away"` rounds halves away from zero. The default is `"even"`.
+- `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one. For an integer format, `ties: "away"` rounds halves away from zero. The default is `"even"`. `tolerance` names the entry of `tolerances` that a program may be off by if it rounds in another way, or if its scale is not a number that the scale format of the design has. Merlin then gives its integer operations to the device with the nearest scale. Without this entry it only does so if the results are equal.
 
 The tests are the same for every design. Only the way a command reaches the device differs, and the description decides it:
 

@@ -123,6 +123,13 @@ def holds(kind, scale):
     return is_number(scale) and scale > 0 and kind.decode(kind.encode(scale)) == scale
 
 
+def nearest(kind, scale):
+    """The number of this type for a scale, or None if the scale is outside of its range."""
+    if not is_number(scale) or not kind.min_positive <= scale <= kind.max:
+        return None
+    return kind.decode(kind.encode(scale))
+
+
 def nodes(term):
     """Every computation inside of a term, each one once."""
     if not isinstance(term, tuple):
@@ -133,7 +140,8 @@ def nodes(term):
 @dataclass(frozen=True)
 class Offer:
     """One operation that computes on tensors of numbers without block scales. ``scale`` is the place and the type of the operand that
-    only is a scale, if not every FP32 number is one. ``ties`` says where halves go if it rounds to integers: "even" or "away"."""
+    only is a scale, if not every FP32 number is one. ``ties`` says where halves go if it rounds to integers: "even" or "away".
+    ``rounding`` is the entry of ``tolerances`` in nums.py that a program may be off by if it rounds in another way."""
     operation: str
     kinds: tuple[str, ...]
     operands: tuple[tuple[str, tuple[str, ...]], ...]       # what it reads, in order: name and indices
@@ -146,6 +154,12 @@ class Offer:
     in_place: bool          # are its operands and results in the same memory, so that one step can follow another?
     scale: tuple[int, FloatType] | None = None
     ties: str = "even"
+    rounding: str | None = None
+
+    @property
+    def scales_in(self):
+        """The type of the scale, or None if every FP32 number is one."""
+        return self.scale and self.scale[1]
 
     def holds(self, scale):
         """Is this number one that the operation can scale by?"""
@@ -183,8 +197,10 @@ def float_elements(design):
     return frozenset(kind.element.mlir for kind in formats_of(design).values() if isinstance(kind.element, FloatType))
 
 
-def _ties(design, name):
-    return design.numerics.get("conversions", {}).get(name, {}).get("ties", "even")
+def _rounds(design, name):
+    """How a design rounds to an integer format, as fields of an offer."""
+    record = design.numerics.get("conversions", {}).get(name, {})
+    return {"ties": record.get("ties", "even"), "rounding": record.get("tolerance")}
 
 
 def _offers(design):
@@ -214,7 +230,7 @@ def _offers(design):
                 yield found
             elif not any(isinstance(kind.element, FloatType) for kind in kinds):
                 if "quantize" in found.kinds:
-                    found = replace(found, ties=_ties(design, used[record["results"][0]]), scale=next(
+                    found = replace(found, **_rounds(design, used[record["results"][0]]), scale=next(
                         ((place, formats[used[key]].element) for place, key in enumerate(read)
                          if isinstance(formats[used[key]].element, FloatType) and formats[used[key]].element != F32), None))
                 yield from (replace(found, elements=(kind, after.mlir)) for kind in _loaded(design, formats, name, used))
@@ -260,7 +276,9 @@ class WindowOffer:
     design: object = field(compare=False, repr=False)
     pads: tuple = (0, 0, 0, 0)
     ties: str = "even"
+    rounding: str | None = None
     tolerance: str | None = None
+    scales_in = None
 
     @property
     def kinds(self):
@@ -293,7 +311,7 @@ def _window_offers(design):
             if len(elements) == 1 and None not in elements and not any(formats[kind].scales or formats[kind].codebook for kind in used.values()):
                 element, = elements
                 yield WindowOffer(name, *pools, element.mlir, tuple(used.items()), design, _pads(record, pools[0], element),
-                                  _ties(design, used[record["results"][0]]) if averages else "even", record.get("tolerance"))
+                                  **_rounds(design, used[record["results"][0]]) if averages else {}, tolerance=record.get("tolerance"))
 
 
 def _pads(record, kind, element):
@@ -322,6 +340,11 @@ class ScaledOffer:
     formats: tuple[tuple[str, str], ...]
     design: object = field(compare=False, repr=False)
     ties: str = "even"
+    rounding: str | None = None
+
+    @property
+    def scales_in(self):
+        return self.scale
 
     def holds(self, scale):
         return holds(self.scale, scale)
@@ -369,7 +392,7 @@ def _scaled_offers(design):
         if kinds.keys() == used.keys() and kinds[first] == kinds[second] and isinstance(kinds[scale], FloatType) and not any(
                 isinstance(kinds[key], FloatType) for key in used if key != scale):
             yield ScaledOffer(name, (kind, *rest), (kinds[first].mlir, kinds[result].mlir), bias and kinds[bias].mlir, kinds[scale],
-                              tuple(used.items()), design, _ties(design, used[result]))
+                              tuple(used.items()), design, **_rounds(design, used[result]))
 
 
 @dataclass(frozen=True)
@@ -454,8 +477,8 @@ def _joined(design, offers):
                     first, operation=f"{first.operation}_then_{second.operation}", kinds=first.kinds + second.kinds,
                     operands=first.operands + second.operands[1:], results=second.results,
                     constants=first.constants + tuple((place + len(first.operands) - 1, number) for place, number in second.constants),
-                    elements=(first.elements[0], second.elements[1]), formats=first.formats + second.formats, ties=second.ties,
-                    scale=second.scale and (second.scale[0] + len(first.operands) - 1, second.scale[1]))
+                    elements=(first.elements[0], second.elements[1]), formats=first.formats + second.formats,
+                    ties=second.ties, rounding=second.rounding, scale=second.scale and (second.scale[0] + len(first.operands) - 1, second.scale[1]))
 
 
 def _limits(record, read, element):

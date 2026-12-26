@@ -20,7 +20,8 @@ the result to the range of the narrow format and rounds it, and ``dequantize`` m
 An operation on integers computes in int32, and its results have to be equal. If it scales a number and rounds it to int8, it does
 that in FP32: ``fptosi(min(max(roundeven(sitofp(x) * scale), -128), 127))``. The scale is the last ``mul`` before ``quantize``. A design
 whose ``conversions`` in nums.py say ``ties: "away"`` has the attribute ``ties = "away"``. Then the product is exact, so it is in FP64, and
-``math.round`` rounds halves away from zero. The scale has to be a number that the operation holds.
+``math.round`` rounds halves away from zero. The scale has to be a number that the operation holds. What the program had instead, if the
+design accepts the difference, is in the attribute ``program`` (:mod:`merlin.compiler.interface.rounding`).
 
 An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`), move a matrix or a part of one
 (:mod:`merlin.compiler.interface.movement`), multiply two matrices of small floats (:mod:`merlin.compiler.interface.product`), or
@@ -29,7 +30,7 @@ multiply matrices of integers or convolve an image, and scale the sums (:mod:`me
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from math import frexp, inf, isfinite
 
@@ -45,6 +46,7 @@ from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.movement import INSERT, SLICE, TRANSPOSE, Move, move_of
 from merlin.compiler.interface.pooling import Pool, pool_of
 from merlin.compiler.interface.product import Product, product_of
+from merlin.compiler.interface.rounding import Rounding, accepted, rounding_attributes, rounding_of
 from merlin.compiler.interface.scaled import Scaled, scaled_of
 from merlin.contracts.isa.computations import COMPUTATIONS, REDUCTION, computation_of
 from merlin.contracts.isa.realize import WHOLE_PRODUCTS, definition, is_number
@@ -79,6 +81,7 @@ class Step:
     leading: bool = False           # a reduction over the groups, which leaves one number for each element
     keeps: bool = False             # it also returns what it reduces
     ties: str = "even"
+    program: Rounding | None = None        # how the program scales and rounds, if the operation does not do it like that
 
     @property
     def reduces(self):
@@ -272,13 +275,19 @@ def written(offer):
     return True
 
 
-def ties_attribute(step):
-    """The attribute of a step that does not round halves to the even integer."""
-    return {} if step.ties == "even" else {"ties": StringAttr(step.ties)}
+def as_written(step):
+    """The step with the scale and the rounding of its program."""
+    program = getattr(step, "program", None)
+    if program is None:
+        return step
+    scaled = {} if program.scale is None else {"scale": program.scale} if isinstance(step, Scaled) else {
+        "operands": (*step.operands[:-1], program.scale)}
+    return replace(step, ties=program.ties, program=None, **scaled)
 
 
-def ties_of(placed):
-    return placed["ties"].data if "ties" in placed else "even"
+def scale_of(step):
+    """The scale of a step that rounds integers, or None."""
+    return step.scale if isinstance(step, Scaled) else step.operands[-1] if is_number(step.operands[-1]) else None
 
 
 def attributes(step):
@@ -287,7 +296,7 @@ def attributes(step):
     operands = [FloatAttr(operand, f32) if is_number(operand) else StringAttr(NAMES[operand]) for operand in step.operands]
     return {"kind": StringAttr(KIND), "mapping": StringAttr(step.operation),
             "computation": ArrayAttr([StringAttr(name) for name in step.computation]), "operands": ArrayAttr(operands),
-            **({"reduces": StringAttr(NAMES[GROUP if step.leading else ELEMENT])} if step.reduces else {}), **ties_attribute(step)}
+            **({"reduces": StringAttr(NAMES[GROUP if step.leading else ELEMENT])} if step.reduces else {}), **rounding_attributes(step)}
 
 
 def step_of(block, placed):
@@ -317,11 +326,15 @@ def _step_of(block, placed):
     sizes = dict(pair for own, kind in shapes for pair in zip(own, kind.get_shape(), strict=True))
     return Step(placed["mapping"].data, names, operands, sizes[0], sizes[1],
                 (str(block.args[0].type.element_type), str(results[0].element_type)), leading, reduces and len(results) == 2,
-                ties_of(placed))
+                **rounding_of(placed))
 
 
 def check(step, device):
     """Does an operation of this device (:class:`merlin.contracts.isa.realize.Device`) do this step?"""
+    if getattr(step, "program", None) is not None and (scale_of(step), {"ties": step.ties, "program": step.program}) not in [
+            accepted(offer, step.program.ties, step.program.scale) for offer in (*device.chains, *device.windows, *device.scaled)
+            if offer.operation == step.operation]:
+        raise InterfaceError(f"the design does not accept how {step.operation} rounds the numbers of this program")
     if isinstance(step, Pool):
         if not any((offer.operation, offer.kinds, offer.element, offer.ties) == (step.operation, step.computation, step.element, step.ties)
                    and offer.fits(step.window, step.strides, step.pads) for offer in device.windows):

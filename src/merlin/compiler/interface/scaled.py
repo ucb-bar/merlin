@@ -28,6 +28,7 @@ from xdsl.ir import Block
 from xdsl.ir.affine import AffineExpr, AffineMap
 
 from merlin.compiler.interface.pooling import padded
+from merlin.compiler.interface.rounding import Rounding, rounding_attributes, rounding_of
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ class Scaled:
     dilations: tuple[int, int] = (1, 1)
     pads: tuple[int, int, int, int] = (0, 0, 0, 0)
     ties: str = "even"
+    program: Rounding | None = None
 
     reduces = keeps = False
 
@@ -90,12 +92,10 @@ class Scaled:
                 **{name: list(values) for name, values in self._window().items()}}
 
     def attributes(self):
-        from .operation import ties_attribute
-
         operands = [StringAttr(operand) if isinstance(operand, str) else FloatAttr(operand, f32) for operand in self.operands]
         return {"mapping": StringAttr(self.operation), "computation": ArrayAttr([StringAttr(name) for name in self.computation]),
                 "operands": ArrayAttr(operands), **{name: DenseArrayBase.from_list(i64, values) for name, values in self._window().items()},
-                **ties_attribute(self)}
+                **rounding_attributes(self)}
 
     def body(self):
         from .operation import cast, chained, loop, scalar, to_int8
@@ -136,14 +136,12 @@ class Scaled:
 
 def scaled_of(block, placed):
     """The step that the attributes of a placed function describe."""
-    from .operation import ties_of
-
     first, second, *bias = (value.type for value in block.args)
     names = tuple(name.data for name in placed["computation"])
     window = {name: tuple(placed[name].get_values()) for name in ("strides", "dilations", "pads") if name in placed}
     step = Scaled(placed["mapping"].data, names, tuple(first.get_shape()), tuple(second.get_shape()),
                   placed["operands"].data[-1].value.data, (str(first.element_type), str(block.last_op.operands[0].type.element_type)),
-                  next((str(kind.element_type) for kind in bias), None), ties=ties_of(placed), **window)
+                  next((str(kind.element_type) for kind in bias), None), **rounding_of(placed), **window)
     if step.attributes()["operands"] != placed["operands"]:
         raise ValueError(f"{' '.join(names)} has other operands")
     return step
