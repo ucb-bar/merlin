@@ -8,6 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from merlin.compiler.frontend import ir
+from merlin.compiler.placement.outlined import dispatches
+from merlin.contracts.numerics.arrays import decode, encode
+from merlin.contracts.numerics.data_format import BF16, E4M3
 from merlin.oot.grading import image_panel, probe, run
 from merlin.runtime.abi import signature
 from merlin.verification import reference
@@ -16,8 +20,8 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 OPERATIONS = {"mx_gemmini": ("vpu_muls", "vpu_expsum_broadcast", "vpu_rsum"), "atlas": ("exp", "pack", "column_max")}
 
 
-def programs(target, count):
-    manifest = SimpleNamespace(tile_mappings=(), outlined_dispatches=True, isa_operations=OPERATIONS[target])
+def programs(target, count, operations=None):
+    manifest = SimpleNamespace(tile_mappings=(), outlined_dispatches=True, isa_operations=operations or OPERATIONS[target])
     return probe.draw(count, 5, kinds=("dispatch_operation",), unit=target, manifest=manifest, design=DESIGNS / target / "spec")
 
 
@@ -32,6 +36,21 @@ def test_the_placed_arithmetic_gives_the_expected_results(target):
             wrong = np.asarray(found).copy()
             wrong[...] = 3.5
             assert "elements differ" in image_panel.difference(wrong.tobytes(), wanted, kind, program.tolerance)
+
+
+def test_conversions_come_with_every_scale_that_the_device_holds():
+    """VFP8PACK divides by its scale and the others multiply. A subnormal number counts as 0."""
+    kinds, scales = {"bf16": BF16, "f8E4M3FN": E4M3}, {}
+    for program in programs("atlas", 60, ("pack", "unpack", "mxu0_read_fp8")):
+        steps = [row.step() for row in dispatches(ir.parse(program.text))]
+        for step, x, wanted in zip(steps, program.arguments, program.expected, strict=True):
+            scale, (before, after) = (*step.operands, 1.0)[1], (kinds[kind] for kind in step.elements)
+            scales.setdefault(step.operation, set()).add(scale)
+            x = np.where(np.abs(np.asarray(x, float)) < before.min_normal, 0, np.asarray(x, float))
+            found, known = decode(encode(x / scale if step.operation == "pack" else x * scale, after), after), ~np.isnan(wanted)
+            assert np.all(np.abs(found - wanted)[known] <= program.tolerance["absolute"])
+            assert program.tolerance["absolute"] <= max(after.min_normal, 2.0**-6 * scale)
+    assert len(scales) == 3 and all({2.0**-127, 1.0, 2.0**127} < found for found in scales.values())
 
 
 @pytest.mark.parametrize(("tolerance", "wanted", "change", "accepted"), [

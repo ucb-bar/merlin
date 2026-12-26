@@ -229,6 +229,12 @@ def _halve(fmt, planes, cells, axes):
     return len(cells)
 
 
+def scale(kind, rng, turn=0):
+    """The code of a power of two in a type that only has these: 1, the smallest, the largest, or one near 1."""
+    one = kind.encode(1.0)
+    return np.asarray([one, 0, kind._finite_codes - 1, one + rng.integers(-8, 8, endpoint=True)][turn % 4])
+
+
 def elementwise(kind, shape, rng, profile, *, turn=0, side=0):
     """The codes of one operand of an operation on single elements. ``side`` counts the operands."""
     codes = np.arange(1 << kind.bits) if kind.bits <= 16 else None

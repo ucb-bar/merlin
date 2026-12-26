@@ -6,7 +6,7 @@ rest. Where the ISA takes a whole tensor, a program may give one row, one number
 does, for either operand (:mod:`merlin.compiler.interface.operation`).
 
 Operands and results are those of the ISA tests (:mod:`merlin.testgen.isa.expected`): special numbers, numbers of similar size,
-and any codes. The device may be as far off as the design says. Some results cannot be judged, such as the small difference of two
+and any codes. So are the scales of conversions, with the smallest and the largest one that the device holds. The device may be as far off as the design says. Some results cannot be judged, such as the small difference of two
 large numbers. They are NaN in the expected results, and a grader accepts anything there.
 
 Integers have one right result, which the body of the placed operation gives. Their operands are drawn here, and so are images for
@@ -69,19 +69,17 @@ def _operation(target, offer, rng, plain):
     profiles = [*expected.profiles(target, name, row, sizes), "positive"]
     if "reduce_sum" in offer.kinds:         # the order of a long sum decides whether extreme numbers leave the format on the way
         profiles = [profile for profile in profiles if profile not in ("pairs", "random")]
-    best = None
+    best, scale = None, offer.scale and offer.operands[offer.scale[0]][0]
     for profile in rng.permutation(profiles):
         drawn = expected.draw(target, name, row, sizes, rng, "close" if profile == "positive" else str(profile),
-                              int(rng.integers(1 << 16)))
+                              0 if plain and scale else int(rng.integers(1 << 16)))      # a plain conversion has the scale 1
         for (key, index), loops in zip(offer.operands, forms, strict=True):
             if key not in drawn:
                 continue
             codes = drawn[key]["elements"]
             if profile == "positive":
                 codes = encode(np.abs(decode(codes, kinds[key])), kinds[key])
-            if key == "scale":
-                codes = np.asarray(kinds[key].encode(1.0))
-            elif tuple(index) == whole and loops != WHOLE:       # one part of the tensor, repeated
+            if tuple(index) == whole and loops != WHOLE:       # one part of the tensor, repeated
                 part = codes[tuple(slice(None) if loop in (loops or ()) else slice(1) for loop in WHOLE)]
                 codes = np.broadcast_to(part, codes.shape)
             drawn[key] = {"elements": codes}
@@ -95,10 +93,10 @@ def _operation(target, offer, rng, plain):
 
     operands, arguments = [], []
     for place, ((key, index), loops) in enumerate(zip(offer.operands, forms, strict=True)):
-        if key == "scale":
-            continue                    # a program scales in a step of its own
         if loops is None:
-            operands.append(constants[place] if place in constants else float(decode(drawn[key]["elements"].flat[0], kinds[key])))
+            number = constants[place] if place in constants else float(decode(drawn[key]["elements"].flat[0], kinds[key]))
+            if key != scale or number != 1 or len(offer.kinds) > 1:     # a conversion without a scale has none in the program
+                operands.append(number)
             continue
         codes = drawn[key]["elements"]
         if tuple(index) == whole and loops != WHOLE:
@@ -233,6 +231,7 @@ def draw(design, operations, number, seed):
         return _label(chosen), text, _shape(rows), arguments, evaluate(parse(text), arguments), None
     rows = [(*_matrices(target, offer, rng), None) if isinstance(offer, ProductOffer) else _operation(target, offer, rng, alone)
             for offer in chosen]
+    chosen, rows = zip(*((offer, row) for offer, row in zip(chosen, rows) if row[3] == rows[0][3]))      # a scale changes it
     return (_label(chosen), program(design, [row[0] for row in rows]), _shape(rows), [value for row in rows for value in row[1]],
             [value for row in rows for value in row[2]], rows[0][3])
 

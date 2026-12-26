@@ -4,9 +4,11 @@
 * A block-scaled result that the device converts follows its ``scale_rule`` and the entry of ``conversions``.
 * Everything else is the meaning of its steps in :mod:`merlin.contracts.numerics.computations`, computed in float64 and
   rounded once to the format of the result. With a ``tolerance`` the device may be that far off.
+* A conversion can have a scale, a power of two. The tests draw the smallest and the largest one too, and operands that give
+  numbers of ordinary size. The absolute part of the tolerance is about the narrow format, so the scale changes it with them.
 
 Some results cannot be judged, and they are marked instead of guessed: a partial sum that left its type, a number that is not
-defined, one from an operand outside of the ``domain`` of the operation, a number the result format does not have when no step says how to round it, one beyond 32 bits that becomes an
+defined, one outside of the ``domain`` of the operation, a number the result format does not have when no step says how to round it, one beyond 32 bits that becomes an
 integer, and a number that a rounding error inside the operation already moves by half the tolerance.
 """
 
@@ -24,7 +26,7 @@ from merlin.contracts.isa.computations import (
 from merlin.contracts.isa.operations import steps
 from merlin.contracts.numerics.arrays import convert, decode, encode, value
 from merlin.contracts.numerics.computations import REFERENCES
-from merlin.contracts.numerics.data_format import IntegerType
+from merlin.contracts.numerics.data_format import IntegerType, only_scales
 from merlin.contracts.numerics.product import multiply
 
 from . import samples
@@ -113,12 +115,28 @@ def draw(target, operation, row, sizes, rng, profile="random", turn=0):
         if fmt.scales or fmt.codebook:
             drawn[name] = samples.draw(fmt, record["operands"][name], shapes[name], rng, codes=np.flatnonzero(
                 np.isfinite(decode(np.arange(1 << fmt.element.bits), fmt.element))))
+        elif name == scale_of(record, fmts):
+            drawn[name] = {"elements": samples.scale(fmt.element, rng, turn)}
         else:
             codes = samples.elementwise(fmt.element, shapes[name], rng, profile, turn=turn, side=side)
             if name == "scale":      # a scale is positive
                 codes = encode(np.abs(decode(codes, fmt.element)), fmt.element)
             drawn[name] = {"elements": codes}
+    if (scale := scale_of(record, fmts)) and "quantize" in steps(record):       # the result has the size of the drawn number
+        name, kind = next(iter(fmts)), next(iter(fmts.values())).element
+        factor = _factor(record, float(decode(drawn[scale]["elements"], fmts[scale].element)))
+        drawn[name] = {"elements": encode(decode(drawn[name]["elements"], kind) / factor, kind)}
     return drawn
+
+
+def scale_of(record, fmts):
+    """The operand that is the scale of a conversion, or None. Its type only has powers of two. ``fmts`` has the formats."""
+    return next((name for name, fmt in fmts.items() if not record["operands"][name] and only_scales(fmt.element)), None)
+
+
+def _factor(record, scale):
+    """What an operation multiplies its first operand by."""
+    return 1 / scale if steps(record) == ["quantize"] else scale
 
 
 def _product_axes(record):
@@ -151,11 +169,20 @@ def results(target, operation, row, sizes, drawn, codebook=None):
         element = None if last.scales else last.element      # block-scaled numbers are rounded further down
         exact, known = meaning(record, values, sizes, element), {}
     tolerance = numerics["tolerances"][record["tolerance"]] if "tolerance" in record else None
+    counts = dict.fromkeys(values, tolerance["absolute"]) if tolerance else {}      # the smallest numbers that count
+    if tolerance and (scale := scale_of(record, fmts := {name: target.formats[row[name]] for name in values})):
+        name, factor = next(iter(values)), _factor(record, float(values[scale]))
+        counts[scale] = 0
+        if "quantize" in steps(record):
+            counts[name] = max(counts[name] / factor, fmts[name].element.min_normal)
+        else:
+            tolerance = {**tolerance, "absolute": max(tolerance["absolute"] * factor, element.min_normal)}
     found = {}
     for name, number in exact.items():
         fmt, sure = target.format(operation, name, row[name]), np.isfinite(number) | np.isinf(number)
         for operand, (low, high) in record.get("domain", {}).items():
-            sure &= (values[operand] >= (-np.inf if low is None else low)) & (values[operand] <= (np.inf if high is None else high))
+            inside = values[operand] if operand in values else meaning(record, values, sizes)[operand]
+            sure &= (inside >= (-np.inf if low is None else low)) & (inside <= (np.inf if high is None else high))
         number = np.where(sure, number, 0)
         rule = numerics["scale_rules"][record["scale_rule"]] if fmt.scales else None
         planes = convert(fmt, number, record["operands"][name], rule, numerics.get("conversions", {}).get(row[name]),
@@ -163,7 +190,7 @@ def results(target, operation, row, sizes, drawn, codebook=None):
         if name in known:
             sure &= known[name]
         elif tolerance:
-            sure &= _steady(record, values, sizes, element, name, number, tolerance)
+            sure &= _steady(record, values, sizes, element, name, number, tolerance, counts)
         elif "quantize" not in steps(record) and not fmt.scales:
             sure &= decode(planes["elements"], fmt.element) == number
         elif isinstance(fmt.element, IntegerType):       # C leaves this conversion open, and the functional models are C
@@ -232,14 +259,16 @@ def _result(x, axes, loops, sizes):
     return np.transpose(x.reshape([sizes[index] for index in kept]), [kept.index(index) for index in axes])
 
 
-def _steady(record, values, sizes, element, name, exact, tolerance):
+def _steady(record, values, sizes, element, name, exact, tolerance, counts):
     """Which results stay within half the tolerance when the operands change a little.
 
-    The absolute part of a tolerance is the smallest number that counts, so an operand below it may be taken for zero. An
+    ``counts`` has the smallest number that counts of each operand. One below it may be taken for zero. An
     operation of several steps, or a sum, rounds in between. The error of that is like a change of its operands by half a
-    step, in the directions that add up. ``exp(a - b)`` with large ``a`` and ``b`` is not judged for this reason."""
-    changed = [{key: np.where(np.abs(x) < tolerance["absolute"], 0, x) for key, x in values.items()}]
-    if len(steps(record)) > 1 or COMPUTATIONS[steps(record)[0]].group == REDUCTION:
+    step, in the directions that add up. ``exp(a - b)`` with large ``a`` and ``b`` is not judged for this reason. A power of two
+    in front of a conversion rounds nothing."""
+    changed = [{key: np.where(np.abs(x) < counts[key], 0, x) for key, x in values.items()}]
+    groups = [COMPUTATIONS[kind].group for kind in steps(record)]
+    if len(groups) - (CONVERSION in groups) > 1 or groups[0] == REDUCTION:
         half = 2.0 ** -(element.mantissa_bits + 1)
         changed += [{key: x + sign * (-1) ** place * half * np.abs(x) for place, (key, x) in enumerate(values.items())}
                     for sign in (1, -1)]
