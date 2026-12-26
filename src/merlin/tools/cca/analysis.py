@@ -343,15 +343,15 @@ def analyze(lifted, *, schedule_only=False):
         compiler_sites = {row["event"]: {"isa_op": row["isa_op"], "compiler_tensors": row["tensors"],
                                          **({"physical_op": row["physical_op"]} if "physical_op" in row else {})}
                           for row in compiler["events"]}
-    if target.get("design") == "atlas":
-        from .atlas import register_dependencies
+    from . import block_scaled, registers
 
-        result["register_dependencies"] = register_dependencies(lifted)
-    if (target.get("spec") or {}).get("dataflow", {}).get("profile") == "mx.e4m3_spad.v1":
-        from .mx import analyze_mx
-
-        if mx := analyze_mx(lifted):
-            result["mx"] = mx
+    spec = target.get("spec") or {}
+    if compiler and spec.get("publication_sha256"):
+        result["publication_sha256"] = spec["publication_sha256"]
+    if "register_storage" in spec:
+        result["register_dependencies"] = registers.register_dependencies(lifted)
+    if graph := block_scaled.analyze(lifted):
+        result["block_scaled"] = graph
     if not any("effects" in event for event in events):
         result["schedule"] = schedule.project(lifted, sites, result, [])
         result["reason"] = "lift has no declared command effects"
@@ -596,6 +596,10 @@ def compare_observations(a, b):
             expert_copies[relation, key].append(observed)
     same_target = bool(a["target"]["spec_sha256"] and a["target"].get("facts_sha256")
                        and a["target"].get("binding_sha256") and a["target"] == b["target"])
+    different_readers = (a.get("compiler") and b.get("compiler")
+                         and a.get("publication_sha256") != b.get("publication_sha256"))
+    if different_readers:
+        same_target = False
     spatial_patterns = [row for row in b["observations"] if row["kind"] == "spatial_staging"]
     for proposed in a["observations"]:
         relation = {"repeated_copy": "retained_copy", "adjacent_transfers": "multi_block_transfer"}.get(proposed["kind"])
@@ -679,37 +683,18 @@ def compare_observations(a, b):
         checked = all(side.get("compiler", {}).get("contract") for side in (a, b))
         comparison = "matching_checked_schedules" if checked else "matching_declared_workloads"
     specific = {}
-    if same_target and comparison == "matching_checked_schedules":
-        if contracts[0]["operation"] == "conv2d":
-            from .gemmini import rolling_delta
+    if same_target:
+        from . import block_scaled, registers
 
-            if delta := rolling_delta(a, b):
-                specific["rolling_delta"] = delta
-                if (delta["same_non_fence_counts"] and delta["fences_removed"] > 0
-                        and delta["expert"]["rows_per_group"] > delta["candidate"]["rows_per_group"]):
-                    hints.append({"family": "rolling_window", "relation": "checked_grouping",
-                                  "candidate_loads": delta["candidate"]["image_loads"],
-                                  "expert_loads": delta["expert"]["image_loads"], "evidence": delta,
-                                  "requires": delta["requires"]})
-        if contracts[0]["operation"] == "native_graph":
-            from .atlas import compare_schedules
+        if comparison == "matching_checked_schedules" and contracts[0]["operation"] == "conv2d":
+            from .mixed import compare_windows
 
-            if delta := compare_schedules(a, b):
-                specific["atlas_schedule"] = delta
+            compare_windows(a, b, specific, hints)
+        if comparison == "matching_checked_schedules" and contracts[0]["operation"] == "native_graph":
+            if delta := registers.compare_schedules(a, b):
+                specific["dma_schedule"] = delta
                 hints.append(delta)
-    if same_target and a.get("mx") and b.get("mx"):
-        for reload in a["mx"].get("witnesses", ()):
-            if reload["kind"] != "requant_scale_reload":
-                continue
-            retained = next((w for w in b["mx"].get("witnesses", ()) if w["kind"] == "resident_requantization"
-                             and w["shape"] == reload["shape"] and w["scale_bytes"] == reload["scale_bytes"]), None)
-            if retained:
-                hints.append({"family": "resident_requantization", "relation": "scale_reload",
-                              "candidate": reload, "expert": retained, "candidate_loads": [reload["reload"]],
-                              "expert_loads": [], "status": "hypothesis",
-                              "requires": ["check shape, scale layout, half ownership and code lifetimes",
-                                           "verify the full fence, observable outputs and matched execution"]})
-                break
+        block_scaled.compare(a, b, hints)
     if same_target and comparison.startswith("matching") and contracts[0]["operation"] == "matmul" and all(
             side["path"]["complete"] and side["path"].get("basis") == "scalar_interpretation"
             and not side.get("effect_profile", {}).get("host_footprints", {}).get("read", {}).get(
@@ -723,6 +708,8 @@ def compare_observations(a, b):
         hints.extend(schedule.mechanisms(a,b,contracts[0]))
     identity_gaps = [name for name in ("spec_sha256", "facts_sha256", "binding_sha256")
                      if not a["target"].get(name) or a["target"].get(name) != b["target"].get(name)]
+    if different_readers:
+        identity_gaps.append("publication_sha256")
     return {"schema": "merlin.cca_analysis", "candidate": a, "expert": b, "contract_comparison": comparison,
             **specific, "contract_differences": differences, "schedule_comparison": schedule.compare(a, b),
             "target_identity_gaps": identity_gaps,

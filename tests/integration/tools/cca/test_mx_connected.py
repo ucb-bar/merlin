@@ -28,7 +28,7 @@ def test_connected_elf_projection(tmp_path, case, count, end):
     directory = tmp_path / case
     shutil.copytree(publication / case, directory, ignore=shutil.ignore_patterns("cca-*"))
     shutil.copytree(publication / "profiles", tmp_path / "profiles")
-    target = MX / "cca.json"
+    target = MX / "spec"
     out = tmp_path / "output"
     lifted = api.lift(target=target, facts=facts, elf=directory / "declared-layout.elf", compile_dir=directory,
                       entry="main", out=out, html=False)
@@ -47,7 +47,7 @@ def test_connected_elf_projection(tmp_path, case, count, end):
     assert [p["observed_readout"] for p in products] == ["BF16","tiled E4M3"]
     vector, = candidate["schedule"]["vectors"]
     assert (vector["operation"],vector["logical_elements_per_command"])==("muls",4096)
-    witness, = candidate["mx"]["witnesses"]
+    witness, = candidate["block_scaled"]["witnesses"]
     assert (witness["producer"], witness["consumer"], witness["scale_bytes"]) == (82, end, 128)
     ports = candidate["compiler"]["rtl_port_projection"]
     assert ports["distinct_write_cycles"] == 264
@@ -62,6 +62,13 @@ def test_connected_elf_projection(tmp_path, case, count, end):
     trace = directory / "commit.log.gz"
     receipt = directory / "checked-commands.json"
     original, data = trace.read_bytes(), receipt.read_bytes()
+    model = lifted["compiler"]["functional_model"]
+    for key in ("spike_sha256", "extension_sha256", "params_sha256"):
+        assert model[key] == json.loads(data)[key]
+        receipt.write_text(json.dumps(json.loads(data) | {key: "0" * 64}))
+        with pytest.raises(ValueError, match="functional receipt"):
+            compiler.bind(lifted, binding, directory, max_events=5000)
+    receipt.write_bytes(data)
     raw = bytearray(gzip.decompress(original))
     token = f"mem {buffers['c1_scales']['address']:#018x} 0x".encode()
     offset = raw.index(token) + len(token)

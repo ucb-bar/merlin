@@ -520,6 +520,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     implications = []
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
+    lost_controller_state = False
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
     banks = {n: [{"values": dict(hl.resets), "relative": set(), "pcs": {}} for _ in range(hl.slots)]
              for n, hl in target.hardware_loops.items()}
@@ -583,6 +584,16 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 env = {**target.constants, **latest, **{r: v[0] for r, v in values.items()}, **fields}
                 relative |= latest_relative
                 hl = target.hardware_loops.get(name)
+                # An opaque controller can overwrite persistent configuration,
+                # including the selector of a bank of launch parameters.
+                opaque = target.roles.get(name) == "unsupported"
+                if opaque:
+                    lost_controller_state = True
+                    latest.clear()
+                    latest_relative.clear()
+                if hl is not None and lost_controller_state:
+                    stop = {"pc": pc, "reason": "controller slot is unknown after an unsupported command"}
+                    break
                 if hl is not None:
                     in_slot = launches[name] % hl.slots
                     bank = banks[name][in_slot]
@@ -651,8 +662,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     bank["relative"] = {k for k in bank["relative"] if not k.startswith(name + ".")}
                     bank["relative"] |= {f"{name}.{k}" for k in fields if k in relative}
                     bank["pcs"][name] = pc
-                _remember(target, latest, latest_relative, name,
-                          {r: value[0] for r, value in values.items()} | fields, relative)
+                if not opaque:
+                    _remember(target, latest, latest_relative, name,
+                              {r: value[0] for r, value in values.items()} | fields, relative)
                 for low, width, enable in target.layouts[name].writes:
                     if enable is None or (word >> enable) & 1:
                         state.set_reg(field_of(word, low, width), None, state.new_write(pc, (), None, "accelerator response"))

@@ -1,12 +1,10 @@
-"""Data dependencies of directly configured E4M3 scratchpad loops.
+"""Issue-order dependencies for banked block-scaled products.
 
-The binding supplies decoded operands, the current loop bank, DMA views and
-checked memories. The controller protocol here is the one named by the
-binding's profile and effect_sources. One node is one host-visible command.
-A fence witnesses program order only. No issue or completion cycle is inferred.
+The ISA binding maps decoded fields onto transfers, packed accumulator groups
+and scale banks. No trace, model cycle counts or target identifiers are inputs.
 """
 
-from merlin.tools.cca.comparison import _complete
+from .comparison import _complete
 
 
 class _Unresolved(Exception):
@@ -32,6 +30,7 @@ def _disjoint(a, b):
 class _Graph:
     def __init__(self, lifted, profile):
         spec = lifted["target"]["spec"]
+        self.protocol = profile["protocol"]
         cfg = profile["configuration"]
         native = cfg["native_projection"]
         self.dim = cfg["mesh_dim"]
@@ -42,12 +41,17 @@ class _Graph:
         self.depth = scratch["rows"]
         self.acc_rows = acc["rows"]
         fmt = profile["formats"]
-        _require((self.dim, self.block, scratch["row_bytes"], acc["row_bytes"]) == (16, 32, 16, 128)
-                 and fmt["operand"]["name"] == "fp8.e4m3.raw" and fmt["operand"]["bits"] == 8
+        self.pack = self.protocol["accumulator_group"]
+        self.word = self.protocol["dma_alignment"]
+        self.operand_format = fmt["operand"]["name"]
+        _require(self.dim > 0 and self.block > 0 and self.pack > 0 and self.word > 0
+                 and self.block % self.dim == 0 and self.dim == scratch["row_bytes"]
+                 and acc["row_bytes"] * 8 == self.dim * self.protocol["accumulator_bits"]
+                 and self.operand_format == self.protocol["format"] and fmt["operand"]["bits"] == 8
                  and fmt["scale_byte"]["bits"] == 8 and fmt["bf16"]["bits"] == 16
-                 and scales["bytes"] == 4 * self.half and scales["banks"] == 8
-                 and scales["row_bytes"] == self.dim and "storage_resources.scale_memory.bytes" in profile["storage_sources"]
-                 and native["scale_layouts"] == {"a": "[K/32][M]", "b": "[K/32][N]"},
+                 and scales["bytes"] == 4 * self.half and scales["row_bytes"] == self.dim
+                 and "storage_resources.scale_memory.bytes" in profile["storage_sources"]
+                 and native["scale_layouts"] == {"a": f"[K/{self.block}][M]", "b": f"[K/{self.block}][N]"},
                  "unsupported geometry, scale layout or numerical format")
         limits = profile["model_limits"]
         conflicts = [key for key, model in limits.items() if model["accumulator_rows"] != self.acc_rows]
@@ -126,9 +130,9 @@ class _Graph:
         _require(not views.get("relative_to") and len(views.get("regions", ())) == 1,
                  views.get("unbounded", "unresolved DMA source"))
         view, = views["regions"]
-        if event["name"] == "MX_LOAD_SCALES":
+        if self.action == "scales":
             _require(not fields["gated"] and fields["destination"] % self.half == 0
-                     and fields["row_bytes"] == view["row_bytes"], "gated, partial or offset scale DMA")
+                     and fields["width"] == view["row_bytes"], "gated, partial or offset scale DMA")
             producer = None
             if self.host_scales is not None:
                 seq, region = self.host_scales
@@ -144,17 +148,17 @@ class _Graph:
                      and "copy" in event["effects"], "expected a complete unscaled code tile")
             config = event["effects"]["copy"]["configuration"]
             _require(config["shrunk"] == config["scale"] == 0, "transformed code DMA")
-            self.publish(self.spad(fields["destination_row"], self.dim), "code_dma", host=view)
+            self.publish(self.spad(fields["base"], self.dim), "code_dma", host=view)
 
     def requant(self, event, span, m, n, resident_half):
         size = m * n // self.block
         host = event["memory"]
-        _require(size % 32 == 0 and not host.get("relative_to") and len(host.get("ranges", ())) == 1,
+        _require(size % self.word == 0 and not host.get("relative_to") and len(host.get("ranges", ())) == 1,
                  "incomplete scale DMA words")
         (start, end), = host["ranges"]
-        _require(start % 32 == 0 and end - start == size, "scale DMA footprint disagrees with group layout")
+        _require(start % self.word == 0 and end - start == size, "scale DMA footprint disagrees with group layout")
         self.host_scales = self.seq, [start, end]
-        details = {"shape": [m, n], "layout": "tile_major", "scale_layout": "[N/32][M]",
+        details = {"shape": [m, n], "layout": "tile_major", "scale_layout": f"[N/{self.block}][M]",
                    "scale_host_bytes": [start, end], "scale_half": resident_half}
         self.publish(span, "requantized_codes", **details)
         if resident_half is not None:
@@ -187,36 +191,33 @@ class _Graph:
     def launch(self, event, fields):
         loop = self.operations[self.seq]
         cfg, ex = self.scale_cfg, self.execute
-        _require(loop["command"] == "LOOP_WS" and loop["flags"] == fields and loop["pc"] == self.pc
-                 and loop["unrolls_to"]["PRELOAD_CMD"] and loop["reads"].get("ranges") == []
-                 and fields["skip_stages"] == 7 and fields["spad_only"] == 1
-                 and all(fields[key] == 0 for key in ("transpose_a", "transpose_b", "activation", "full_c", "resadd"))
-                 and all(loop["addresses"][key] == 0 for key in ("A_lut", "B_lut", "A_scale", "B_scale")),
+        _require(loop["command"] == event["name"] and loop["flags"] == event["fields"]
+                 and loop["pc"] == self.pc and loop["unrolls_to"][self.protocol["product_stage"]]
+                 and loop["reads"].get("ranges") == []
+                 and all(loop["addresses"][key] == 0 for key in self.protocol["unused_addresses"]),
                  "expected a directly configured scratchpad product with no internal operand DMA")
-        _require(ex.get("execute.ws") == 1
-                 and all(ex["execute." + key] == 0 for key in ("lut", "alt_format", "weight_alt_xor", "a_format",
-                                                               "b_format", "transpose_a", "transpose_b", "activation"))
-                 and ex["execute.a_stride"] == ex["execute.c_stride"] == 1
-                 and ex["execute.out_format"] in (0, 3), "expected direct E4M3 operands and a supported readout")
+        _require(ex and str(ex["output"]) in self.protocol["outputs"], "unsupported configured readout")
         shape = loop["shape"]
         i, j, k = (shape[key] for key in "IJK")
-        _require(all(shape["pad_" + key] == 0 for key in "IJK") and i % 2 == j % 2 == k % 2 == 0
-                 and [i, j, k] == [cfg.get(key) for key in "ijk"] and not cfg["managed"] and not cfg["act_in_place"],
+        _require(all(shape["pad_" + key] == 0 for key in "IJK") and i % self.pack == j % self.pack == 0
+                 and k * self.dim % self.block == 0
+                 and [i, j, k] == [cfg.get(key) for key in "ijk"],
                  "scale configuration must match unpadded complete groups")
         d = self.dim
         m, n, k = i * d, j * d, k * d
-        a = self.spad(loop["addresses"]["A_spad"], m * k // d)
+        a = self.spad(loop["addresses"][self.protocol["left_base"]], m * k // d)
         b_size = k * n // d
-        b = self.spad(loop["addresses"]["B_spad_end"] - b_size, b_size)
-        bf16 = ex["execute.out_format"] == 3
-        c = self.spad(fields["c_spad_row"], (2 if bf16 else 1) * m * n // d)
+        b = self.spad(loop["addresses"][self.protocol["right_end"]] - b_size, b_size)
+        output = self.protocol["outputs"][str(ex["output"])]
+        _require(output in ("BF16", "tiled " + self.protocol["encoding"]), "unsupported output encoding")
+        bf16 = output == "BF16"
+        c = self.spad(fields["destination"], (2 if bf16 else 1) * m * n // d)
         _require(_disjoint(a, b) and _disjoint(c, a) and _disjoint(c, b), "overlapping A, B or C scratchpad rows")
-        # Four 16x16 quadrants occupy each 16-row shared group (LoopMatmul.c_addr_shared).
-        acc = _span(self.acc_base, i // 2 * (j // 2) * d, self.acc_rows, d, "accumulator rows")
-        if fields["inc_acc_address"]:
+        acc = _span(self.acc_base, i // self.pack * (j // self.pack) * d, self.acc_rows, d, "accumulator rows")
+        if fields["advance"]:
             _require(acc[1] - acc[0] <= self.acc_rows // 2, "alternating accumulator spans exceed one half")
-        self.operand("A", a, m, k, cfg["act_half"])
-        self.operand("B", b, n, k, cfg["weight_half"])
+        self.operand("A", a, m, k, cfg["left"])
+        self.operand("B", b, n, k, cfg["right"])
         if fields["accumulate"]:
             _require(self.acc and self.acc["rows"] == acc and self.acc["shape"] == [m, n],
                      "accumulate needs a live accumulator of the same shape and placement")
@@ -228,19 +229,19 @@ class _Graph:
             })
         if self.acc is not None:
             self.acc["first_overwrite"] = self.seq
-        self.acc = self.write("accumulator", {"rows": acc}, "shared_quadrants", shape=[m, n])
-        if fields["inc_acc_address"]:
+        self.acc = self.write("accumulator", {"rows": acc}, "packed_tiles", shape=[m, n])
+        if fields["advance"]:
             self.acc_base = (self.acc_base + self.acc_rows // 2) % self.acc_rows
         if bf16:
             self.publish(c, "bf16", shape=[m, n])
         else:
-            _require(fields["reuse_tiled"] == 1, "expected tiled requantized output")
-            self.requant(event, c, m, n, 1 - cfg["act_half"] if cfg["resident"] else None)
+            _require(fields["tiled"] == 1, "expected tiled requantized output")
+            self.requant(event, c, m, n, 1 - cfg["left"] if cfg["resident"] else None)
         self.result["launches"].append({
             "event": self.seq, "pc": self.pc, "slot": loop["slot"], "m": m, "n": n, "k": k,
-            "encoding": "E4M3", "output": "BF16" if bf16 else "tiled E4M3", "scale": "E8M0",
+            "encoding": self.protocol["encoding"], "output": output, "scale": self.protocol["scale_encoding"],
             "scratchpad_rows": {"A": a, "B": b, "C": c}, "accumulator_rows": acc,
-            "scale_halves": {"A": cfg["act_half"], "B": cfg["weight_half"]},
+            "scale_halves": {"A": cfg["left"], "B": cfg["right"]},
         })
 
     def process(self, event):
@@ -259,54 +260,58 @@ class _Graph:
             self.pending = None
             return
         _require(self.pending is None, f"missing full fence after event {self.pending}")
-        if name == "CONFIG_CMD":
-            if event["form"] == "execute":
-                _require(f["execute.strides_only"] == 0, "partial execute configuration")
-                self.execute = f
-            else:
-                _require(event["form"] in ("load", "store"), "unsupported configuration")
-        elif name == "CONFIG_SCALE_MEM":
+        rule = self.protocol["commands"].get(name)
+        _require(rule is not None, f"unsupported command {name}")
+        if "forms" in rule:
+            rule = rule["forms"][event["form"]]
+        self.action = rule["action"]
+        _require(all(f[key] in allowed for key, allowed in rule.get("requires", {}).items()),
+                 f"unsupported {name} configuration")
+        f = {key: f[field] for key, field in rule.get("fields", {}).items()}
+        if self.action == "configure":
+            self.execute = f
+        elif self.action == "select":
             self.scale_cfg = f
-        elif name in ("LOOP_WS_CONFIG_SPAD_AB", "LOOP_WS_CONFIG_BOUNDS") or (name == "FLUSH_CMD" and self.seq == 0):
-            pass  # the lifter associates each configuring instruction with its actual launch bank
-        elif name in ("LOAD_CMD", "MX_LOAD_SCALES"):
+        elif self.action == "configuration" or (self.action == "reset" and self.seq == 0):
+            pass
+        elif self.action in ("codes", "scales"):
             self.load(event, f)
-        elif name == "STORE_CMD":
-            _require("unknown" not in event["effects"] and f["source_columns"] == self.dim
+        elif self.action == "readout":
+            _require("unknown" not in event["effects"] and f["width"] == self.dim
                      and event["memory"].get("ranges"), "incomplete scratchpad readout")
-            self.consume(self.spad(f["source_row"], f["source_rows"]), "host_readout")
-        elif name == "LOOP_WS":
+            self.consume(self.spad(f["base"], f["rows"]), "host_readout")
+        elif self.action == "product":
             self.launch(event, f)
             self.pending = self.seq
-        elif name in ("VPU_EXEC", "SPAD_REQUANT"):
+        elif self.action in ("pointwise", "requantize"):
             effects = event["effects"]
             _require("unknown" not in effects, effects.get("unknown"))
             src, dst = (effects[key][0]["rows"] for key in ("local_reads", "local_writes"))
             for first, end in (src, dst):
                 self.spad(first, end - first)
-            if name == "VPU_EXEC":
-                _require(f["op"] in (3, 4) and src == dst and not f["broadcast"], "unsupported VPU operation")
+            if self.action == "pointwise":
+                _require(src == dst, "unsupported VPU operation")
                 # The in-place read and write are one command. Check earlier
                 # users before this read becomes the old value's last use.
                 self.replace(self.owners.get(src[0]))
             records = self.consume(src, "bf16", kind="bf16")
             shape = records[0]["shape"]
-            if name == "VPU_EXEC":
+            if self.action == "pointwise":
                 self.publish(dst, "bf16", shape=shape, op=f["op"], immediate=f["immediate"])
             else:
                 _require(f["tiled"] and shape == [f["m"], f["n"]] and _disjoint(src, dst),
-                         "expected tiled E4M3 with matching BF16 input and disjoint output")
+                         "expected tiled codes with matching BF16 input and disjoint output")
                 self.requant(event, dst, *shape, 0 if f["resident"] else None)
             self.pending = self.seq
         else:
             raise _Unresolved(f"unsupported command {name}")
 
 
-def analyze_mx(lifted):
+def analyze(lifted):
     """Return bounded accelerator dependencies only for the selected controller protocol."""
     spec = lifted["target"].get("spec") or {}
     profile = spec.get("dataflow", {})
-    if profile.get("profile") != "mx.e4m3_spad.v1":
+    if not profile.get("protocol"):
         return None
     event = {}
     graph = None
@@ -326,3 +331,38 @@ def analyze_mx(lifted):
         result["coverage"] = "prefix_only"
         return result
     return graph.result | {"coverage": "declared_path"}
+
+
+def formats(spec, result):
+    """Resolve the operand family only after the direct launch graph checked its config."""
+    sem = spec.get("semantics", {})
+    df = spec.get("dataflow", {})
+    graph = result.get("block_scaled", {})
+    if not df.get("protocol") or graph.get("coverage") != "declared_path":
+        return {}
+    forms = [
+        f
+        for f in sem.get("projection_formats", ())
+        if f["config_code"] == df["protocol"]["config_code"]
+        and df["configuration"]["mesh_dim"] in f["decoder_meshes"]
+        and not f["codebook_entries"]
+    ]
+    if len(forms) != 1 or forms[0]["operand"]["name"] != df["protocol"]["format"]:
+        return {}
+    return {r["event"]: (forms[0]["name"], r["output"], forms[0]["operand"]["name"]) for r in graph["launches"] if r["encoding"] == df["protocol"]["encoding"]}
+
+
+def compare(a, b, hints):
+    if a.get("block_scaled") and b.get("block_scaled"):
+        for reload in a["block_scaled"].get("witnesses", ()):
+            if reload["kind"] != "requant_scale_reload":
+                continue
+            retained = next((w for w in b["block_scaled"].get("witnesses", ()) if w["kind"] == "resident_requantization"
+                             and w["shape"] == reload["shape"] and w["scale_bytes"] == reload["scale_bytes"]), None)
+            if retained:
+                hints.append({"family": "resident_requantization", "relation": "scale_reload",
+                              "candidate": reload, "expert": retained, "candidate_loads": [reload["reload"]],
+                              "expert_loads": [], "status": "hypothesis",
+                              "requires": ["check shape, scale layout, half ownership and code lifetimes",
+                                           "verify the full fence, observable outputs and matched execution"]})
+                break

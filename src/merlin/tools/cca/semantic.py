@@ -2,6 +2,19 @@
 
 from collections import Counter
 
+from merlin.contracts.isa.operands import ELEMENTWISE, references, satisfy
+
+
+def _observed_case(cases, fields):
+    """Require a unique case without inferring absent fields or prior configuration."""
+    matches = []
+    for case in cases:
+        if any(ref[0] != "this" or type(fields.get(ref[1])) is not int for ref in references(case["when"])):
+            return None
+        if satisfy(case, {(): dict(fields)}):
+            matches.append(case)
+    return matches[0] if len(matches) == 1 else None
+
 
 def decode(spec, event):
     name = spec.get("names", {}).get(event["name"], event["name"])
@@ -13,6 +26,11 @@ def decode(spec, event):
         ),
         {},
     )
+    if form.get("cases") is not None:
+        case = _observed_case(form["cases"], event.get("fields", {}))
+        if case is None:
+            return name, form, None
+        return name, form | case, case["op"]
     op = form.get("op")
     if isinstance(op, dict):
         field = op.get("field", [])
@@ -29,39 +47,22 @@ def _matches(fields, controls):
     )
 
 
-def _mx(spec, result):
-    """Resolve the operand family only after the direct launch graph checked its config."""
-    sem = spec.get("semantics", {})
-    df = spec.get("dataflow", {})
-    graph = result.get("mx", {})
-    if df.get("profile") != "mx.e4m3_spad.v1" or graph.get("coverage") != "declared_path":
-        return {}
-    forms = [
-        f
-        for f in sem.get("projection_formats", ())
-        if f["config_code"] == 0
-        and df["configuration"]["mesh_dim"] in f["decoder_meshes"]
-        and not f["codebook_entries"]
-    ]
-    if len(forms) != 1 or forms[0]["operand"]["name"] != "fp8.e4m3.raw":
-        return {}
-    return {r["event"]: (forms[0]["name"], r["output"]) for r in graph["launches"] if r["encoding"] == "E4M3"}
-
-
 def selections(spec, result, events, sites):
     sem = spec.get("semantics", {})
-    launches = _mx(spec, result)
+    from .block_scaled import formats
+
+    launches = formats(spec, result)
     keys = {}
     for e in events:
         if sites[e["pc"]].get("role") != "compute":
             continue
         name, form, op = decode(spec, e)
-        fmt, output = launches.get(e["seq"], (None, None))
+        fmt, output, operand_format = launches.get(e["seq"], (None, None, None))
         selected = []
         for key, m in sem.get("mappings", {}).items():
             reduction = m.get("reduction")
             policy = sem["reductions"].get(reduction, {})
-            if fmt and sem["formats"].get(policy.get("operand"), {}).get("name") != "fp8.e4m3.raw":
+            if fmt and sem["formats"].get(policy.get("operand"), {}).get("name") != operand_format:
                 continue
             roles = tuple(
                 s["role"]
@@ -131,10 +132,12 @@ def vectors(spec, events):
     examples = {}
     for event in events:
         name, form, op = decode(spec, event)
-        if op not in ("add", "sub", "maximum", "minimum", "mul", "adds", "muls", "relu", "pack_fp8"):
+        if op not in ELEMENTWISE and op != "pack_fp8":
             continue
         fields = event.get("fields", {})
-        if not any(all(fields.get(k) in values for k, values in c.items()) for c in form.get("covers") or ()):
+        if form.get("cases") is None and not any(
+            all(fields.get(k) in values for k, values in c.items()) for c in form.get("covers") or ()
+        ):
             continue
         domains = []
         for side in ("reads", "writes"):
@@ -143,7 +146,9 @@ def vectors(spec, events):
                     continue
                 memory = access["memory"]
                 bits = formats.get(access["format"], {}).get("bits")
-                if not bits or access.get("when") is not True or (access.get("at") or [None])[0] != "this":
+                if not bits or (access.get("at") or [None])[0] != "this":
+                    continue
+                if form.get("cases") is None and access.get("when") is not True:
                     continue
                 field = access["at"][1]
                 base = fields.get(field)
@@ -171,7 +176,7 @@ def vectors(spec, events):
                     row_bits = view.get("row_bytes", 0) * 8
                     registers = None
                     rows = fields.get("rows") if access.get("rows") == ["this", "rows"] else None
-                    if not rows or base + rows > view.get("rows", 0):
+                    if type(rows) is not int or rows <= 0 or base < 0 or base + rows > view.get("rows", 0):
                         continue
                 if row_bits and row_bits % bits == 0:
                     domains.append(

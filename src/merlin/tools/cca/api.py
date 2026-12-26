@@ -48,9 +48,9 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
          budget: int = 1_000_000_000, max_events: int = 5_000, assume_branches: dict | None = None,
          assume_jumps: dict | None = None, path: ExecutedPath | None = None, place: dict[str, int] | None = None,
          buffers: dict | None = None, compile_dir: Path | None = None, compile_input: Path | None = None,
-         image: Path | None = None, atlas_emit: Path | None = None, atlas_run: Path | None = None,
+         image: Path | None = None, image_emitter: Path | None = None, image_run: Path | None = None,
          compile_timing: Path | None = None, compile_inputs: Path | None = None,
-         html: bool = True) -> dict:
+         html: bool = True, shared_only: bool = False) -> dict:
     """Write ``lifted.json`` to ``out``, with ``report.html`` when ``html`` is enabled.
 
     ``elf`` is a linked RISC-V executable, or a relocatable object whose sections ``place`` puts at
@@ -66,34 +66,37 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
     counted commands and generated ISA MLIR. Bind the routine's tensor arguments with ``buffers``.
     ``compile_input`` supplies the placed input if it was saved outside the compile directory.
     """
-    if any(option is not None for option in (compile_input, compile_timing, compile_inputs, atlas_emit)) and compile_dir is None:
+    if any(option is not None for option in (compile_input, compile_timing, compile_inputs, image_emitter)) and compile_dir is None:
         raise ValueError("compile input requires a checked compile directory")
-    tgt = load_target(Path(target), Path(facts))
-    if atlas_run is not None and (image is None or not atlas_emit):
-        raise ValueError("a Penguin run requires an emitter-verified image")
+    tgt = load_target(Path(target), Path(facts), shared_only=shared_only)
+    if image_run is not None and (image is None or not image_emitter):
+        raise ValueError("a native run requires an emitter-verified image")
     if image is not None:
-        from .atlas import load_image
+        from .images import load_image
+        from .ports import hooks
 
-        if elf or words or source or place or compile_timing or compile_inputs or tgt.design != "atlas":
-            raise ValueError("an Atlas image requires the Atlas target and no ELF, source or mixed replay options")
-        if compile_dir and not atlas_emit:
-            raise ValueError("binding an Atlas image requires a trusted --atlas-emit executable")
+        service = hooks(tgt.spec) if image_emitter else None
+
+        if (elf or words or source or place or compile_timing or compile_inputs
+                or (tgt.spec or {}).get("image_format") != "raw-le32"):
+            raise ValueError("an image requires a native image decoder and no ELF, source or mixed replay options")
+        if compile_dir and not image_emitter:
+            raise ValueError("binding an image requires a trusted --image-emitter executable")
         program, objdump, tool = load_image(Path(image)), {}, None
     else:
-        if atlas_emit:
-            raise ValueError("--atlas-emit requires --image")
+        if image_emitter:
+            raise ValueError("--image-emitter requires --image")
         program, objdump, tool = _program(elf, words, source, place, tgt.object_base)
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
                           max_events=max_events, assume_branches=assume_branches, assume_jumps=assume_jumps,
                           path=path, buffers=buffers)
     lifted["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
-    if atlas_emit:
-        from .atlas import bind
-
-        lifted["compiler"] = bind(lifted, tgt, compile_dir, emitter=atlas_emit, compile_input=compile_input)
-        if atlas_run is not None:
-            from .timeline import atlas_timing
-            lifted["compiler"]["timeline"] = atlas_timing(lifted, atlas_run)
+    if image_emitter:
+        if not service.bind_image or image_run is not None and not service.timing:
+            raise ValueError("missing publication reader")
+        lifted["compiler"] = service.bind_image(lifted, tgt, compile_dir, emitter=image_emitter, compile_input=compile_input)
+        if image_run is not None:
+            lifted["compiler"]["timeline"] = service.timing(lifted, image_run)
     elif compile_dir is not None:
         from .compiler import bind
 
@@ -376,7 +379,7 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
     from . import phase
 
     phase.write(out, raw, left["schedule"], "analysis.json", opportunities=index,
-                declared=left.get("declared_contract"))
+                declared=left.get("declared_contract"), lift_sha256=inputs["candidate_lift_sha256"])
     return result, issued
 
 
@@ -474,13 +477,13 @@ def query(*, expert_catalog, expert_id, facet="schedule", offset=0, limit=5):
         rows = [{"buffer": name, "memory": memory, **window}
                 for name, memories in schedule.get(facet, {}).items() for memory, window in memories.items()]
     elif facet == "dependencies":
-        rows = schedule.get("local_dependencies", {}).get("examples", []) + record.get("mx", {}).get("dependencies", [])
+        rows = schedule.get("local_dependencies", {}).get("examples", []) + record.get("block_scaled", {}).get("dependencies", [])
         rows += [row for examples in record.get("register_dependencies", {}).get("examples", {}).values()
                  for row in examples]
     elif facet == "observations":
         rows = record["observations"]
     elif facet == "barriers":
-        rows = record["barriers"] + record.get("mx", {}).get("barriers", [])
+        rows = record["barriers"] + record.get("block_scaled", {}).get("barriers", [])
     elif facet in ("encoding", "compute", "communication", "transfer_shapes", "replicated_bodies", "alternating_buffers", "storage", "layouts", "loops", "vectors", "pipelines"):
         rows = schedule.get(facet, [])
     else:

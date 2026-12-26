@@ -128,7 +128,7 @@ def test_an_object_placed_where_the_linker_put_it_lifts_as_the_executable_does(t
     assert {"R_RISCV_CALL_PLT", "R_RISCV_BRANCH", "R_RISCV_RVC_JUMP", pair} <= set(applied)
     assert set(program.relocations["skipped"]) == {"R_RISCV_RELAX"}
 
-    target = load_target(DESIGNS / "gemmini" / "cca.json", facts)
+    target = load_target(DESIGNS / "gemmini" / "spec", facts)
     run = dict(entry="forward", registers={"a2": 6}, buffers=BUFFERS)
     from_object, from_elf = lift(program, target, **run), lift(load_elf(elf), target, **run)
     assert _commands(from_object) == _commands(from_elf)
@@ -136,16 +136,21 @@ def test_an_object_placed_where_the_linker_put_it_lifts_as_the_executable_does(t
     names = [e["name"] for e in from_object["events"]]
     assert names == ["CONFIG_CMD"] * 2 + ["LOAD_CMD", "STORE_CMD"] * 6 + ["LOOP_WS", "FLUSH_CMD"]
     assert all(o["value"] is not None for e in from_object["events"] for o in e["operands"].values())
+    unsupported = from_object["events"][-2]
+    assert target.roles[unsupported["name"]] == "unsupported"
+    assert "unknown" in unsupported["effects"]
+    assert "unbounded" in unsupported["memory"]
+    assert not from_object["hardware_loops"]
     mvin = from_object["events"][2]
     assert mvin["operands"]["rs1"]["value"] == 0x9000_0000 and mvin["fields"]["destination_rows"] == 16
     assert from_object["program"]["buffers"]["in"] == {"register": "a0", "address": 0x9000_0000, "bytes": 4096}
 
     # merlin cca check takes the object too: LOOP_WS is reported at its placed address
-    argv = ["cca", "check", "--elf", str(obj), "--entry", "forward", "--target", str(DESIGNS / "gemmini" / "cca.json"),
+    argv = ["cca", "check", "--elf", str(obj), "--entry", "forward", "--target", str(DESIGNS / "gemmini" / "spec"),
             "--facts", str(facts), "--set", "a2=6", "--buffer", "a0=in:4096", "--buffer", "a1=out:4096"]
     argv += [a for name, (address, _) in linked.items() for a in ("--place", f"{name}=0x{address:x}")]
     assert main(argv) == 1
-    found = api.check(target=DESIGNS / "gemmini" / "cca.json", facts=facts, elf=obj, entry="forward",
+    found = api.check(target=DESIGNS / "gemmini" / "spec", facts=facts, elf=obj, entry="forward",
                       registers={"a2": 6}, buffers=BUFFERS, place={n: a for n, (a, _) in linked.items()})
     (loop_ws,) = [f for f in found["findings"] if f["class"] == "LOOP_WS"]
     assert loop_ws["executed"] == 1 and linked[".text.forward"][0] <= loop_ws["pc"] < linked[".rodata"][0]
@@ -156,7 +161,7 @@ def test_calls_the_object_does_not_define_are_summarised_or_stop_the_lift(toolch
     obj = _compile(gcc, tmp_path, EXTERNAL, "-mcmodel=medany", "-fno-builtin")
     program = load_elf(obj)
     assert sorted(program.externals.values()) == ["memcpy", "memset", "notify"]
-    target = load_target(DESIGNS / "gemmini" / "cca.json", facts)
+    target = load_target(DESIGNS / "gemmini" / "spec", facts)
     scratch = {"a0": ("scratch", 64, None)}
     lifted = lift(program, target, entry="forward", registers={"a1": 2}, buffers=scratch)
     st = lifted["status"]
@@ -187,7 +192,7 @@ def test_a_common_symbol_gets_zeroed_storage_of_its_own(toolchain, tmp_path):
                    "-fcommon", "-mcmodel=medany")
     program = load_elf(obj)
     assert program.placement["COMMON counter"] == program.symbols["counter"] > program.placement[".text.forward"]
-    lifted = lift(program, load_target(DESIGNS / "gemmini" / "cca.json", facts), entry="forward")
+    lifted = lift(program, load_target(DESIGNS / "gemmini" / "spec", facts), entry="forward")
     assert [(e["name"], e["operands"]["rs1"]["value"]) for e in lifted["events"]] == [("FLUSH_CMD", 7)]
 
 
@@ -195,7 +200,9 @@ def test_a_common_symbol_gets_zeroed_storage_of_its_own(toolchain, tmp_path):
 def test_platform_origin_controls_lift_and_policy_pcs(toolchain, tmp_path, origin):
     gcc, facts = toolchain
     obj = _compile(gcc, tmp_path, ROCC + "void forward(void) { ROCC(8, 0, 0); }\n")
-    platform = json.loads((DESIGNS / "gemmini/cca.json").read_text())
+    from merlin.contracts.isa.command_binding import binding_document
+
+    platform = binding_document(DESIGNS / "gemmini/spec")
     platform["spec"]["path"] = str(DESIGNS / "gemmini/spec")
     if origin is None:
         del platform["machine"]["object_base"]

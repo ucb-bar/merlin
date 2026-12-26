@@ -15,7 +15,7 @@ def experiment():
     facts = os.getenv("MERLIN_GEMMINI_FACTS")
     if not root or not facts:
         pytest.skip("set MERLIN_CCA_ADVICE_ROOT and MERLIN_GEMMINI_FACTS for retained dense grades")
-    target = Path(__file__).resolve().parents[4] / "examples/designs/gemmini/cca.json"
+    target = Path(__file__).resolve().parents[4] / "examples/designs/gemmini/spec"
     return Path(root), dict(target=target, facts=Path(facts), expert_catalog=Path(root) / "bank/catalog.json",
                             expert_id="paper")
 
@@ -33,11 +33,11 @@ def test_development_seed_refusal_and_checked_alternative(experiment, tmp_path):
     overlap, = (x for x in seed["probes"] if x["id"] == "dense.overlap_loads")
     assert overlap["status"] == "checked" and overlap["effect"] == "observed"
     assert overlap["benefit"] == "unmeasured"
-    assert overlap["after"]["first_compute"]["loads"] == 34
+    assert overlap["after"]["first_compute"]["loads"] == 36
     assert overlap["after"]["bytes"] == seed["plan"]["bytes"] == 98304
     candidate = json.loads((root / "reproduction/cca2/development/verdict.json").read_bytes())
     emitted = advice.diagnose(grade=candidate, case=case, out=tmp_path / "candidate", admission=False, **inputs)
-    assert emitted["plan"]["first_compute"]["loads"] == 33
+    assert emitted["plan"]["first_compute"]["loads"] == 34
     assert emitted["plan"]["bytes"] == seed["plan"]["bytes"]
     assert "probes" not in emitted and "Checked proposal" not in advice.render(emitted)
     brief = tmp_path / "brief.md"
@@ -50,7 +50,13 @@ def test_development_seed_refusal_and_checked_alternative(experiment, tmp_path):
         followup.reconcile(**compare)
     brief.write_text(advice.render(seed))
     result = followup.reconcile(**compare)
-    assert result["modeled_cycle_delta"] == -1926 and "rtl" not in result
+
+    def cycles(receipt):
+        folder = Path(receipt["metrics"]["profile_by_program"][case]["report"]).parent
+        return json.loads((folder / "spike-timing.json").read_bytes())["estimated_cycles"]
+
+    assert result["modeled_cycle_delta"] == cycles(candidate) - cycles(grade) < 0
+    assert "rtl" not in result
     probe, = (r for r in result["probes"] if r["id"] == "dense.overlap_loads")
     assert probe["proposal_effect"] == probe["emitted_effect"] == "observed"
     assert not probe["same_command_ir_as_proposal"]

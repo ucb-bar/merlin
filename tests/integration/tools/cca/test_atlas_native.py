@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from merlin.tools.cca import analysis, api, atlas
+from merlin.tools.cca import analysis, api
+from merlin.tools.cca.registers import compare_schedules
+from examples.designs.atlas.spec.publication import image as atlas
 
 
 @pytest.mark.parametrize("width", [64, 288])
@@ -20,15 +22,15 @@ def test_atlas_native_graph_pair(tmp_path, width):
     if not all(os.environ.get(k) for k in keys):
         pytest.skip("set " + ", ".join(keys))
     root, facts, emit = (Path(os.environ[k]) for k in keys)
-    target = Path(__file__).resolve().parents[4] / "examples/designs/atlas/cca.json"
+    target = Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec"
     saved = json.loads((root / "results.json").read_text())
     lifts = []
     for pipeline in ("mandatory", "optimized"):
         compiled = root / f"width-{width}-{pipeline}" / "compiled"
         kwargs = {"target": target, "facts": facts, "image": compiled / "program.bin",
-                      "compile_dir": compiled, "atlas_emit": emit, "html": False}
-        lift = api.lift(**kwargs, atlas_run=compiled.parent/"run-0", out=tmp_path / pipeline)
-        from merlin.tools.cca.timeline import _connected_memory, atlas_timing
+                      "compile_dir": compiled, "image_emitter": emit, "html": False}
+        lift = api.lift(**kwargs, image_run=compiled.parent/"run-0", out=tmp_path / pipeline)
+        from examples.designs.atlas.spec.publication.timeline import _connected_memory, atlas_timing
         run = lift["compiler"]["timeline"]
         assert run["checked_bytes"] == (18432 if width == 64 else 57344)
         if width == 64 and pipeline == "mandatory":
@@ -63,16 +65,16 @@ def test_atlas_native_graph_pair(tmp_path, width):
         assert side["register_dependencies"]["resolved_reads"]["mxu0_weights"] == width // 16
         assert "unresolved_register_reads" not in side["register_dependencies"]["limitations"]
         assert not side["effect_profile"]["host_footprints"]["read"]["unattributed_bytes"]
-    delta = report["atlas_schedule"]
+    delta = report["dma_schedule"]
     right["compiler"]["timeline"]["dram_sha256"] = "0" * 64
-    assert not atlas.compare_schedules(left, right)["paired_timing"]["matched"]
+    assert not compare_schedules(left, right)["paired_timing"]["matched"]
     assert delta["paired_timing"]["expert_minus_candidate_cycles"] == (-199 if width==64 else -548)
     assert delta in report["compiler_hints"]
     assert delta["relation"] == "reordered_dma_requests"
     assert delta["same_logical_dma_multiset"] and delta["candidate_delay_cycles"] > delta["expert_delay_cycles"]
     assert [(r["tensor"], r["wait"]) for r in delta["candidate_prefix"]] == [("a", 7), ("w", 3)]
     assert [(r["tensor"], r["wait"]) for r in delta["expert_prefix"]] == [("w", 3), ("a", 7)]
-    assert atlas.compare_schedules(left, left) is None
+    assert compare_schedules(left, left) is None
     assert left["effect_profile"]["host_footprints"]["read"]["modeled_requests"] == width * 5 // 32
     assert right["effect_profile"]["host_footprints"]["read"]["modeled_requests"] == width * 5 // 32
     with pytest.raises(ValueError, match="complete unassumed"):
@@ -120,8 +122,8 @@ def test_atlas_oot_image_and_abi_match_the_native_tile(tmp_path):
     record.update(schema="merlin.oot.compile", stages=[{"level": "isa", "ir": "machine.mlir"}],
                   passes=["lower-atlas-tile-to-virtual", "atlas-compile"])
     (tmp_path / "compile.json").write_text(json.dumps(record))
-    options = {"target": root / "cca.json", "facts": facts, "image": tmp_path / "program.bin",
-                   "compile_dir": tmp_path, "atlas_emit": emit, "html": False}
+    options = {"target": root / "spec", "facts": facts, "image": tmp_path / "program.bin",
+                   "compile_dir": tmp_path, "image_emitter": emit, "html": False}
     lift = api.lift(**options, out=tmp_path / "run")
     assert lift["compiler"]["dispatch"] == {"function": "forward", "mapping": "mxu1_matmul"}
     assert {name for row in lift["compiler"]["events"] for name in row["tensors"]} == {

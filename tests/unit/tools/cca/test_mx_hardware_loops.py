@@ -20,6 +20,7 @@ from tests.assertions import raises
 
 from merlin.contracts.io import load_design
 from merlin.tools.cca.command_effects import command_effects
+from merlin.contracts.isa.command_binding import binding_document
 from merlin.tools.cca.effects import LocalMemory, constants, footprints
 from merlin.tools.cca.lifting import _bank_names, _hardware_loops, _loop_env, _spec_layout
 
@@ -35,7 +36,7 @@ def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(m
     _, writes, _, declared = mx
     design = load_design(MX / "spec")
     payload = next(row for row in design.isa["instructions"] if row["id"] == "SPAD_REQUANT")
-    effects = json.loads((MX / "cca.json").read_text())["command_effects"]
+    effects = binding_document(MX / "spec")["command_effects"]
     scratch = LocalMemory("vpu_scratchpad", 16384, 4, 4096, 16, 8, "scratchpad")
     commands = command_effects({"SPAD_REQUANT": effects["SPAD_REQUANT"]}, None,
                                {"SPAD_REQUANT": _spec_layout(payload, "host_gpr")}, set(declared), {}, writes,
@@ -60,7 +61,7 @@ def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(m
 
 @pytest.fixture(scope="module")
 def mx():
-    doc = json.loads((MX / "cca.json").read_text())
+    doc = binding_document(MX / "spec")
     design = load_design(MX / "spec")
     layouts = {RTL_NAMES.get(i["match"] >> 25, i["id"]): _spec_layout(i, "host_gpr") for i in design.isa["instructions"]}
     names = set(layouts)
@@ -585,7 +586,7 @@ def test_local_rows_decode_the_way_localaddr_lays_them_out():
     from merlin.tools.circt.facts import Fact, FactSet
 
     design = load_design(MX / "spec")
-    doc = json.loads((MX / "cca.json").read_text())["local_addresses"]
+    doc = binding_document(MX / "spec")["local_addresses"]
     facts = FactSet("gemmini-mx", "Gemmini", {}, [
         Fact("storage.ScratchpadBank.mem", "storage", "", storage(4, 4096, 128)),
         Fact("storage.AsymmetricTwoPortSyncMem.banks", "storage", "", storage(2, 256, 1024, slices=2))])

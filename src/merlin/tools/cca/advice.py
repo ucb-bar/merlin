@@ -12,7 +12,7 @@ from merlin import library
 from merlin.common.digest import canonical_sha256, sha256_file, sha256_text
 from merlin.compiler.target.common.loops.scf_commands import read_schedules
 from merlin.compiler.target.common.library_sources import capture_admissions
-from merlin.compiler.target.systolic.dense.weight_staging import can_stage, geometry
+from merlin.tools.cca.ranking import Candidate, rank
 from merlin.contracts import load_design
 from merlin.tools.cca import analysis, api, compiler, counted
 from merlin.compiler.target.systolic.dense.products import resolve
@@ -29,6 +29,7 @@ def _summary(plan):
     reads = {k: v for k, v in plan["by_tensor"].items() if v["access"] == "read"}
     names = plan["commands"]
     return {
+        **({"rows_touched": plan["rows_touched"]} if "rows_touched" in plan else {}),
         **({"weight_staging": plan["weight_staging"]} if "weight_staging" in plan else {}),
         "loads": sum(r["requests"] for r in reads.values()),
         "bytes": sum(r["footprint_bytes"] for r in reads.values()),
@@ -44,39 +45,17 @@ def _effect(probe, before, after):
     if (before["ranges"] != after["ranges"]
             or before["fresh"] + before["resident"] != after["fresh"] + after["resident"]):
         return "coverage_changed"
-    if probe == "interleaved_weight_banks":
-        a, b = before.get("weight_staging"), after.get("weight_staging")
-        if not a or not b:
-            return "unestablished"
-        if (any(before[key] != after[key] for key in ("loads", "bytes", "product_order"))
-                or any(a[k] != b[k] for k in ("rows_per_band", "request_order", "requests"))):
-            return "coverage_changed"
-        if b["band_sequence"]["changes"] > a["band_sequence"]["changes"]:
-            return "observed"
-    elif probe == "smaller_first_compute_prefix":
-        if after["first_compute"]["known_bytes"] < before["first_compute"]["known_bytes"]:
-            if after["loads"] > before["loads"] or after["bytes"] > before["bytes"]:
-                return "prefix_traffic_tradeoff"
-            return "observed"
-    elif probe == "fewer_requested_input_bytes":
-        if after["bytes"] < before["bytes"]:
-            return "observed"
-    elif probe == "more_products_per_weight_load":
-        if after["fresh"] < before["fresh"]:
-            return "observed"
-    elif probe == "fewer_requests_same_bytes":
-        if after["bytes"] == before["bytes"] and after["loads"] < before["loads"]:
-            return "observed"
-    else:
-        return "unmodeled"
-    return "not_observed"
+    from .contracts import observation
+
+    rule = observation(probe)
+    return rule.compare(before, after) if rule else "unmodeled"
 
 
 def _summary_for(text, entry, machine, limit, *, bank_rows=None):
     return _summary(counted._project(read_schedules(text)[entry], machine, limit, bank_rows=bank_rows))
 
 
-def _probes(text, entry, design, before, limit):
+def _probes(text, entry, design, before, limit, *, binding=None):
     menu = library.transformations(design)["catalog"]
     eligible = {row["id"] for row in menu["applicable"]}
     machine = resolve(design)
@@ -96,8 +75,16 @@ def _probes(text, entry, design, before, limit):
                 library.judge(key, text, proposed, design)
                 depth = before.get("weight_staging", {}).get("rows_per_band")
                 after = _summary_for(proposed, entry, machine, limit, bank_rows=depth)
+                if binding is not None:
+                    from .profitability import issue_costs
+
+                    after["costs"] = issue_costs(read_schedules(proposed)[entry], design, binding) | after["rows_touched"]
                 row.update(status="checked", output_sha256=sha256_text(proposed), after=after,
                            effect=_effect(probe, before, after), checker_source=library.entry_sources(item)[1])
+                if probe == "interleaved_weight_banks" and row["effect"] == "observed":
+                    from .profitability import screen
+
+                    row["profitability"] = screen(before, after)
             except (ValueError, KeyError, NotImplementedError) as exc:
                 row.update(status="refused", reason=type(exc).__name__)
         yield row
@@ -143,7 +130,8 @@ def _expert(checked, expert, row, digest):
     schedule = expert.get("schedule", {})
     coverage = schedule.get("coverage", {})
     if (not path["complete"] or path.get("assumptions") or path.get("basis") != "scalar_interpretation"
-            or coverage.get("unknown_operands") != 0 or not schedule.get("first_compute")):
+            or coverage.get("unknown_operands") != 0 or coverage.get("unsupported_commands", 0)
+            or not schedule.get("first_compute")):
         return info | {"scope": "insufficient_evidence"}
     if expert["target"] != checked["target"]:
         return info | {"scope": "different_target"}
@@ -219,9 +207,9 @@ def diagnose(*, grade, case, target, facts, expert_catalog, expert_id, out, admi
     proof = _executed(folder, grade, case)
     directory = folder / "compile"
     if "executed_command_schedule" not in profile:
-        from . import convolution
+        from .direct import diagnose as diagnose_window
 
-        return convolution.diagnose(case=case, folder=folder, proof=proof, target=target, facts=facts,
+        return diagnose_window(case=case, folder=folder, proof=proof, target=target, facts=facts,
                                     out=Path(out), expert_catalog=Path(expert_catalog), expert_id=expert_id,
                                     admission=admission, limit=limit)
     issued, = proof["invocations"]
@@ -270,34 +258,58 @@ def diagnose(*, grade, case, target, facts, expert_catalog, expert_id, out, admi
 
 
 def focus(grade, target, facts, *, limit=100_000):
-    """Prefer an actionable weight schedule, then the issue prefix, then direct convolution."""
+    """Return the highest exposure public case that fits a bounded review."""
+    case = next(review_cases(grade, target, facts, limit=limit), None)
+    if case is None:
+        raise ValueError("no executed matrix schedules or direct convolutions within the review budget")
+    return case
+
+
+def review_cases(grade, target, facts, *, limit=100_000, exclude=()):
+    """Validate candidates lazily so a useful first result costs a single review."""
+    from merlin.compiler.schedule.commands.ir import Loop
+
+    def issues(body):
+        return sum(op.extent * issues(op.body) if isinstance(op, Loop) else 1 for op in body)
+
     binding = api.load_target(target, facts)
-    design = load_design(Path(binding.spec["path"]))
-    machine, layout = resolve(design), geometry(design)
-    ranked, convolutions, staging = [], [], []
-    for case, profile in grade["metrics"]["profile_by_program"].items():
-        if "executed_command_schedule" not in profile:
-            if len(profile.get("dispatch_commands", {}).get("calls", [])) == 1:
-                folder = Path(profile["report"]).parent
-                _executed(folder, grade, case)
-                rows = json.loads(compiler._read(folder / "compile", "dispatch-lowering.json"))
-                if len(rows) == 1 and rows[0]["schedule"] == "direct_convolution":
-                    convolutions.append((profile["estimated_cycles"], case))
+    profiles = grade["metrics"]["profile_by_program"]
+    candidates = []
+    for case, profile in profiles.items():
+        if case in exclude:
             continue
+        cycles = profile.get("estimated_cycles")
+        matrix = "executed_command_schedule" in profile
+        direct = len(profile.get("dispatch_commands", {}).get("calls", [])) == 1
+        if not matrix and not (direct and binding.machine.xlen == 64 and binding.spec):
+            continue
+        candidates.append(Candidate(case, cycles, applicable=True, witnessed=type(cycles) is int and cycles > 0))
+    for candidate in rank(candidates):
+        case = candidate.key
+        profile = profiles[case]
         folder = Path(profile["report"]).parent
         proof = _executed(folder, grade, case)
         directory = folder / "compile"
+        if "executed_command_schedule" not in profile:
+            rows = json.loads(compiler._read(directory, "dispatch-lowering.json"))
+            if len(rows) == 1 and rows[0]["schedule"] == "direct_convolution":
+                yield case
+            continue
         receipt = json.loads(compiler._read(directory, "command-schedules.json"))
         text = compiler._read(directory, receipt["commands"])
         _require(sha256_text(text) == proof["commands_sha256"], "unbound command stage")
         schedule = read_schedules(text)[proof["invocations"][0]["symbol"]]
-        plan = _summary(counted._project(schedule, machine, limit))
-        if can_stage(schedule, layout):
-            staging.append((profile["estimated_cycles"], case))
-        ranked.append((plan["first_compute"]["known_bytes"], case))
-    ranked = staging or ranked or convolutions
-    _require(ranked, "no executed matrix schedules or direct convolutions")
-    return max(ranked)[1]
+        if issues(schedule.body) <= limit:
+            yield case
+
+
+def review_evidence(record, folder):
+    """Record what the checker found independently of the wording of the brief."""
+    return {"case": record.get("case"), "directory": folder.name,
+            "citation": record.get("citation"), "elf": record.get("elf"),
+            "expert_scope": record.get("expert", {}).get("scope"),
+            "probes": [{k: p[k] for k in ("id", "status", "effect", "output_sha256") if k in p}
+                       for p in record.get("probes", ())]}
 
 
 def render(report):
@@ -359,12 +371,12 @@ def render(report):
                 lines.append(f"{name} compiler-reported decision {json.dumps(reason)}, selected commands {change}.")
         for row in report["probes"]:
             if row.get("effect") in ("observed", "prefix_traffic_tradeoff"):
+                if risk := row.get("profitability"):
+                    lines.append(f"{row['id']} {risk['decision']}. {risk['reason']}. "
+                                 f"Static command growth {risk['static_command_growth']}, possible same-bank "
+                                 f"issues removed {risk['same_band_preloads_removed']}. No measured speedup.")
+                    continue
                 a = row["after"]
-                if row["probe"] == "interleaved_weight_banks":
-                    old, new = [view["weight_staging"]["band_sequence"] for view in (plan, a)]
-                    lines.append(f"Checked {row['id']} changes weight band switches from {old['changes']} to "
-                                 f"{new['changes']} at equal requests and product order. Verify the emitted rows "
-                                 "and measure the same call. Extra live rows and loop code can cost cycles.")
                 lines.append(f"Checked proposal {row['id']} via {row['checker']}. "
                              f"Loads {a['loads']}, input bytes {a['bytes']}, "
                              f"before compute {a['first_compute']['loads']} loads and "

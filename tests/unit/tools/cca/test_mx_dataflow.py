@@ -10,8 +10,8 @@ from merlin.common.digest import sha256_bytes
 from merlin.contracts import load_design
 from merlin.tools.cca import analysis
 from merlin.tools.cca.lifting import Program, lift, load_target
-from merlin.tools.cca.mx import analyze_mx
-from merlin.tools.cca.mx_compiler import _ports, _project
+from merlin.tools.cca.block_scaled import analyze as analyze_mx
+from examples.designs.mx_gemmini.spec.publication.connected import _ports, _project
 from merlin.tools.circt.facts import Fact, FactSet
 from tests.unit.tools.cca.test_mx_hardware_loops import RTL_NAMES, storage
 
@@ -34,7 +34,7 @@ def _facts(scale_depth=128):
 
 @pytest.fixture(scope="module")
 def target():
-    return load_target(MX / "cca.json", _facts())
+    return load_target(MX / "spec", _facts())
 
 
 def _pair(target, *, reload=False, fence=True, dst=128, half=0, seed=False, b_end=256, max_events=200):
@@ -84,7 +84,7 @@ def _pair(target, *, reload=False, fence=True, dst=128, half=0, seed=False, b_en
 
 
 def test_mx_resident_edge_and_exact_reload_control(target):
-    reports = [analysis.analyze(_pair(target, reload=reload))["mx"] for reload in (False, True)]
+    reports = [analysis.analyze(_pair(target, reload=reload))["block_scaled"] for reload in (False, True)]
     for report in reports:
         assert report["coverage"] == "declared_path", report["barriers"]
         assert report["capacity"]["accumulator_rows"] == 512
@@ -120,11 +120,12 @@ def test_no_witness_after_incomplete_or_inconsistent_evidence(target, change, re
 
 def test_reject_rtl_scale_depth_drift_and_check_model_pin(target):
     with pytest.raises(ValueError, match="scale_memory"):
-        load_target(MX / "cca.json", _facts(64))
+        load_target(MX / "spec", _facts(64))
     model = target.spec["dataflow"]["model_limits"]["spike-mx"]
     for mode in ("functional", "cycle-approx"):
         option, = json.loads((MX / f"sims/{mode}.json").read_text())["options"]
         binaries = option["binaries"]
+        assert model["spike_sha256"] == binaries["spike"]["sha256"]
         assert model["extension_sha256"] == binaries["extension"]["sha256"]
         assert model["params_sha256"] == binaries["gemmini-params"]["sha256"]
     # libgemmini 0b6b8300, spike/gemmini.cc:159. MX entries occupy eight bytes.
@@ -179,7 +180,7 @@ def test_physical_projection_checks_words_and_shifted_operands(target):
 
 
 def test_dma_trace_checks_directions_addresses_and_data():
-    from merlin.tools.cca.mx_compiler import _transfers
+    from examples.designs.mx_gemmini.spec.publication.connected import _transfers
 
     event = {"seq": 1, "reads": {"ranges": [[0, 1]]}, "memory": {"ranges": [[4, 6]]}}
     writes = {}
@@ -191,3 +192,35 @@ def test_dma_trace_checks_directions_addresses_and_data():
     for effects in (fields[:-3], ["mem", "0x1", *fields[2:]], fields[:-1], [*fields[:-1], "0xf123"]):
         with pytest.raises(ValueError):
             _transfers(event, effects, {})
+
+
+def test_block_graph_follows_the_protocol_under_arbitrary_instruction_names(target):
+    from copy import deepcopy
+
+    lifted = deepcopy(_pair(target))
+    expected = analyze_mx(lifted)["witnesses"]
+    spec = lifted["target"]["spec"]
+    spec["target"] = "independent_device"
+    spec["dataflow"]["profile"] = "other_protocol"
+    protocol = spec["dataflow"]["protocol"]
+    names = {name: f"operation_{index}" for index, name in enumerate(protocol["commands"])}
+    protocol["commands"] = {names[key]: value for key, value in protocol["commands"].items()}
+    for event in lifted["events"]:
+        if event["name"] != "fence":
+            event["name"] = names[event["name"]]
+    for loop in lifted["hardware_loops"]:
+        loop["command"] = names[loop["command"]]
+    assert expected and analyze_mx(lifted)["witnesses"] == expected
+    del protocol["commands"][lifted["hardware_loops"][0]["command"]]
+    assert not analyze_mx(lifted)["witnesses"]
+
+
+def test_unknown_output_format_cannot_inherit_a_tiled_footprint(target):
+    from copy import deepcopy
+
+    lifted = deepcopy(_pair(target))
+    protocol = lifted["target"]["spec"]["dataflow"]["protocol"]
+    protocol["outputs"] = {key: "opaque" for key in protocol["outputs"]}
+    result = analyze_mx(lifted)
+    assert result["coverage"] == "prefix_only" and not result["witnesses"]
+    assert result["barriers"][0]["reason"] == "unsupported output encoding"

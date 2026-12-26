@@ -1,7 +1,7 @@
-"""Join an RV64 lift to Gemmini's checked mixed host and device schedules.
+"""Join an RV64 lift to the checked mixed program ABI and its schedule receipts.
 
-The rolling physical projection lives in gemmini-mlir. Only the verifier on
-the operator's Python path runs here. Compile directories supply data only.
+The rolling verifier binds the source projection to the declared row ABI.
+Compile directories supply data only.
 """
 
 import json
@@ -27,7 +27,7 @@ from merlin.oot.grading.dispatch_trace import check_matrix_commands
 from merlin.oot.grading.measurement import counter_scope
 from merlin.oot.repository.command_level import verify_products
 from merlin.oot.repository.dispatch_checks import verify_program
-from merlin.oot.repository.rolling import check_schedule, placed_dispatch, stage_file
+from merlin.oot.repository.rolling import check_schedule, placed_dispatch, require_rolling_readout, stage_file
 from merlin.runtime.cli import trace_arguments
 from merlin.runtime.elf import placed_call_sequence
 from merlin.runtime.rolling import check_rolling_elf, checked_outcome
@@ -38,16 +38,36 @@ from merlin.tools.cca.workloads import check_contract
 from merlin.compiler.lower.checks import check_schedules
 
 
+def _pointers(spec):
+    """Find whole-register host addresses from the ISA snapshot for the RV64 trace ABI."""
+    result = {}
+    for instruction, forms in spec["semantics"]["forms"].items():
+        for form in forms:
+            host = [port["at"] for case in form.get("cases") or ()
+                    for port in (*case["reads"], *case["writes"])
+                    if isinstance(port, dict) and port.get("memory") == "host"]
+            fields = [(r["register"], f["name"]) for r in form.get("registers") or () for f in r["fields"]
+                      if f["offset"] == 0 and f["width"] == 64 and f.get("step", 1) == 1
+                      and ["this", f["name"]] in host]
+            if len(fields) == 1 and all(at == ["this", fields[0][1]] for at in host):
+                register, field = fields[0]
+                result[instruction, form["name"]] = register, field if len(forms) == 1 else f"{form['name']}.{field}"
+    return result
+
+
 def _physical(lifted, names, arguments):
     """Rebase only declared host pointers. Keep PCs, words and all other register bits exact."""
     buffers = lifted["program"]["buffers"]
     bases = [(name, buffers[name]["address"], buffers[name]["bytes"], base)
              for name, base in zip(names, arguments, strict=True)]
-    words = {site["pc"]: int(site["word"], 16) for site in lifted["sites"]}
+    spec = lifted["target"]["spec"]
+    pointers = _pointers(spec)
+    sites_by_pc = {site["pc"]: site for site in lifted["sites"]}
     stream, sites = [], []
     for event in lifted["events"]:
         pc, tensors = event["pc"], []
-        word = words[pc]
+        site = sites_by_pc[pc]
+        word = int(site["word"], 16)
         if event["name"] == "fence":
             if word != 0x0ff0000f or event["operands"]:
                 raise ValueError(f"expected a full fence at {pc:#x}")
@@ -56,14 +76,24 @@ def _physical(lifted, names, arguments):
             rs1, rs2 = (event["operands"][key]["value"] for key in ("rs1", "rs2"))
             if rs1 is None or rs2 is None:
                 raise ValueError(f"unresolved operand at {pc:#x}")
-            # A null image load represents explicit padding.
-            if "host_address" in event["fields"] and rs1:
-                matches = [(name, actual + rs1 - start) for name, start, size, actual in bases
-                           if start <= rs1 < start + size]
-                if len(matches) != 1 or event["fields"]["host_address"] != rs1:
+            instruction = spec["names"].get(event["name"], event["name"])
+            pointer = pointers.get((instruction, event.get("form")))
+            if not pointer and site["role"] in ("load", "store"):
+                raise ValueError(f"missing host pointer binding at {pc:#x}")
+            if pointer:
+                register, field = pointer
+                address = event["fields"].get(field)
+                operands = {"rs1": rs1, "rs2": rs2}
+                if address is None or address != operands.get(register):
                     raise ValueError(f"unbound host address at {pc:#x}")
-                (tensor, rs1), = matches
-                tensors.append(tensor)
+                if address:
+                    matches = [(name, actual + address - start) for name, start, size, actual in bases
+                               if start <= address < start + size]
+                    if len(matches) != 1:
+                        raise ValueError(f"unbound host address at {pc:#x}")
+                    (tensor, operands[register]), = matches
+                    tensors.append(tensor)
+                    rs1, rs2 = operands["rs1"], operands["rs2"]
             stream.append((pc, word, rs1, rs2))
         sites.append({"event": event["seq"], "pc": pc, "isa_op": None, "physical_op": event["seq"],
                       "tensors": tensors})
@@ -84,26 +114,30 @@ def _match_call(lifted, contract, arguments, actual):
 
 def window_contract(dispatch, row, design):
     """Recover the source window and epilogue. This checks no physical command order."""
-    if dispatch.schedule != "direct_convolution" or dispatch.mapping != "matmul":
+    mapping = design.software["mappings"].get(dispatch.mapping, {})
+    if dispatch.schedule != "direct_convolution" or mapping.get("operation") != "matmul":
         raise ValueError("window route requires a convolution")
     conv, readout = dispatch.window(), dispatch.window_readout()
     window = conv.window
     batch, _, _, channels = window.input_shape
     biased = len(dispatch.call.operands) == 3
-    dim = design.software["mappings"][dispatch.mapping]["tile"][0]
+    dim = mapping["tile"][0]
     route = "oot_dispatch" if row is None else row["path"]
     rolling = route in ("rolling", "rolling_grouped")
-    if (not conv.fits_index_width(32) or biased != (readout.scale is not None)
+    scaled = readout.scale is not None
+    if (not conv.fits_index_width(32)
             or row is not None and (rolling != ("rolling_window" in row)
                                      or not rolling and route not in ("direct", "direct_overlap"))):
         raise ValueError("inconsistent convolution route, index width or readout")
-    if rolling and (readout.relu or biased and readout.scale != 1.0):
-        raise ValueError("rolling convolution requires unit scale without ReLU")
+    if rolling:
+        require_rolling_readout(dispatch)
     m, k, f = batch * prod(window.output_spatial), prod(window.kernel) * channels, conv.filters
     expected = {"shape_mkn": [f, k, m] if conv.transpose_output else [m, k, f]}
     policy = "full"
     if biased:
-        expected.update(bias_argument=2, scale=asdict(readout)["scale"])
+        expected["bias_argument"] = 2
+    if scaled:
+        expected["scale"] = asdict(readout)["scale"]
         if readout.relu:
             expected["relu"] = True
         if isinstance(readout.scale, GroupedScale):
@@ -132,7 +166,7 @@ def window_contract(dispatch, row, design):
              tensor("weights", (*window.kernel, channels, conv.filters), "i8")]
     if biased:
         ports.append(tensor("bias", (conv.filters,), "i32"))
-    ports.append(tensor("output", (batch, *window.output_spatial, conv.filters), "i8" if biased else "i32"))
+    ports.append(tensor("output", (batch, *window.output_spatial, conv.filters), "i8" if scaled else "i32"))
     contract = {"operation": "conv2d", "tensors": ports,
                 "window": {key: list(getattr(window, key)) for key in ("stride", "padding", "dilation")},
                 "seed": "bias" if biased else "zero", "readout": policy}
@@ -140,12 +174,18 @@ def window_contract(dispatch, row, design):
     return contract
 
 
-def _rolling(lifted, design, spec, root, source, placed, record, index, timing):
-    try:
-        from verification import rolling_commands
-    except ImportError as error:
-        raise ValueError("put gemmini-mlir on PYTHONPATH for its independent rolling verifier") from error
+def _rolling_checker(design):
+    from merlin.verification import rolling
 
+    fields = getattr(design, "software", {}).get("programming", {}).get("row_transfer")
+    if not fields:
+        raise ValueError("rolling replay requires programming.row_transfer in the software contract")
+    return rolling, {"callable": "merlin.verification.rolling:compare_rolling_commands",
+                     "sha256": sha256_file(Path(rolling.__file__)), "binding_sha256": canonical_sha256(fields)}
+
+
+def _rolling(lifted, design, spec, root, source, placed, record, index, timing):
+    rolling_commands, checker = _rolling_checker(design)
     dispatch, row = placed_dispatch(placed, record, index, design=design)
     receipt = row["rolling_window"]
     text = stage_file(root, receipt["artifact"]).read_text()
@@ -167,7 +207,7 @@ def _rolling(lifted, design, spec, root, source, placed, record, index, timing):
         names.append(name)
         bases.append(buffers[name]["address"])
     stream, sites = _physical(lifted, names, bases)
-    checked = rolling_commands.compare_rolling_commands(design, spec.parent, dispatch, plan, receipt,
+    checked = rolling_commands.compare_rolling_commands(design, dispatch, plan, receipt,
                                                        bases, stream, effects)
     first_fence = next(e["seq"] for e in lifted["events"] if e["name"] == "fence")
     image_loads = [r["event"] for r in sites if r["event"] < first_fence and r["tensors"] == ["image"]]
@@ -180,13 +220,12 @@ def _rolling(lifted, design, spec, root, source, placed, record, index, timing):
                                   "transpose_output": conv.transpose_output},
               "storage": {"slots": plan.slots, "row_stride_bytes": plan.row_stride_bytes,
                           "cache_bytes": plan.required_bytes, "panel_tiles": receipt["panel_tiles"]}}
-    result["physical_checker"] = {"callable": "verification.rolling_commands:compare_rolling_commands",
-                                  "sha256": sha256_file(rolling_commands.__file__)}
+    result["physical_checker"] = checker
     if timing is not None:
         matches = []
 
         def match(specification, directory, operation, window, saved, arguments, events, abstract):
-            verdict = rolling_commands.compare_rolling_commands(specification, directory, operation, window, saved,
+            verdict = rolling_commands.compare_rolling_commands(specification, operation, window, saved,
                                                                arguments, events, abstract)
             matches.append(_match_call(lifted, contract, arguments, events))
             return verdict
@@ -227,7 +266,7 @@ def _matrix_replay(lifted, contract, design, spec, timing, inputs, placed, sourc
     outcome, runner = checked_outcome(elf, timing, design.name, spec.parent, tools, role="mixed")
     result = check_matrix_commands(outcome, commands, design, tools, spec.parent, timeout=300,
                                    expected=expected, on_invocation=match)
-    return {"schema": "gemmini.executed_command_schedules.v1", **result, **evidence,
+    return {"schema": f"{design.name}.executed_command_schedules.v1", **result, **evidence,
             "timing_sha256": sha256_file(timing), "timing_engine": runner.engine.name,
             "timing_engine_sha256": runner.engine_build["sha256"], "cycles": outcome.cycles,
             "design_sha256": design.sha256, "commands_sha256": sha256_text(commands),
@@ -259,8 +298,8 @@ def _matrix(lifted, target, design, spec, root, source, graph, record, bindings,
 
 def bind_mixed(lifted, target, design, root, *, source, timing, inputs, max_events):
     """Verify a selected device symbol. Optionally replay its complete measured invocation."""
-    if design.name != "gemmini" or source is None:
-        raise ValueError("Gemmini mixed binding requires the original placed MLIR via compile_input")
+    if source is None:
+        raise ValueError("Mixed binding requires the original placed MLIR via compile_input")
     if inputs is not None and timing is None:
         raise ValueError("mixed command inputs require a timing report")
     program = lifted["program"]
@@ -339,7 +378,7 @@ def rolling_delta(a, b):
 def _host_binding(root, placed, design):
     text = stage_file(root, "mixed.json").read_text()
     record = json.loads(text)
-    if (record["schema"] != "gemmini.mixed_native.v1" or record["abi"] != "merlin.c"
+    if (record["schema"] != f"{design.name}.mixed_native.v1" or record["abi"] != "merlin.c"
             or record["design_sha256"] != design.sha256 or record["input_sha256"] != sha256_text(placed)
             or record["artifact_sha256"] != sha256_file(stage_file(root, record["artifact"]))):
         raise ValueError("mixed compile differs from the placed MLIR, target or native artifact")
@@ -361,7 +400,7 @@ def _checked_products(root, record, design, source, graph, bindings):
     receipt = json.loads(text)
     directory = path.parent
     initial = stage_file(directory, "input.mlir").read_text()
-    if (receipt["schema"] != "gemmini.command_pipeline.v1" or receipt["design_sha256"] != design.sha256
+    if (receipt["schema"] != f"{design.name}.command_pipeline.v1" or receipt["design_sha256"] != design.sha256
             or receipt["input_sha256"] != sha256_text(initial)
             or receipt["object_sha256"] != sha256_file(stage_file(directory, "products.o"))):
         raise ValueError("mixed commands do not bind the checked input, design and product object")
@@ -374,3 +413,14 @@ def _checked_products(root, record, design, source, graph, bindings):
         raise ValueError("mixed command receipt differs from the selected routines or their final schedules")
     placed = verify_products(source, graph, bindings, commands, design, report=checked)
     return text, directory, initial, passes, commands, selected, checked, placed
+
+
+def compare_windows(a, b, specific, hints):
+    if delta := rolling_delta(a, b):
+        specific["rolling_delta"] = delta
+        if (delta["same_non_fence_counts"] and delta["fences_removed"] > 0
+                and delta["expert"]["rows_per_group"] > delta["candidate"]["rows_per_group"]):
+            hints.append({"family": "rolling_window", "relation": "checked_grouping",
+                          "candidate_loads": delta["candidate"]["image_loads"],
+                          "expert_loads": delta["expert"]["image_loads"], "evidence": delta,
+                          "requires": delta["requires"]})

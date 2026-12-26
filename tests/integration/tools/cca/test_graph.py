@@ -27,7 +27,7 @@ def test_checked_scope(case, source, build, expected, tmp_path):
     lexical = graph_coverage(directory / source)
     assert lexical["coverage"] == {"placed_only": sum(expected.values())}
     facts = os.getenv("MERLIN_GEMMINI_FACTS")
-    result = graph_coverage(directory / source, directory / build, facts=facts, probe_steps=1024)
+    result = graph_coverage(directory / source, directory / build, design="gemmini", facts=facts, probe_steps=1024)
     assert lexical["graph"]["sha256"] == result["graph"]["sha256"]
     if case.startswith("tinyllama"):
         (shared,) = result["connections"]["shared_inputs"]

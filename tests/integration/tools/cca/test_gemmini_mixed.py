@@ -15,7 +15,8 @@ from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts import load_design
 from merlin.oot.grading.families import conv_program
 from merlin.oot.repository import forms, hooks, scaffold
-from merlin.tools.cca import analysis, api, compiler, gemmini
+from merlin.tools.cca import analysis, api, compiler
+from merlin.tools.cca import mixed as gemmini
 from merlin.tools.cca.lifting import load_target
 
 SPEC = Path(__file__).resolve().parents[4] / "examples/designs/gemmini/spec"
@@ -26,7 +27,7 @@ def mixed():
     if not (facts := os.getenv("MERLIN_GEMMINI_FACTS")):
         pytest.skip("set MERLIN_GEMMINI_FACTS")
     backend = pytest.importorskip("conversion.input_to_matrix.mixed")
-    return backend.compile_mixed, {"target": SPEC.parent / "cca.json", "facts": Path(facts), "html": False}
+    return backend.compile_mixed, {"target": SPEC, "facts": Path(facts), "html": False}
 
 
 def _window(mixed, tmp_path, route):
@@ -130,7 +131,7 @@ def test_replay_selected_calls_from_retained_harnesses(mixed, tmp_path):
                              "a2": ("bias", 76, None), "a3": ("output", 2584, None)})
     from merlin.tools.cca.graph import attach_replay, graph_coverage
 
-    graph=graph_coverage(run.parent/"interface.mlir",run)
+    graph=graph_coverage(run.parent/"interface.mlir",run,design="gemmini")
     attach_replay(graph,tmp_path/"conv")
     assert graph["selected_replay"]["commands"]==1440
     match, = conv["compiler"]["replay"]["matched_calls"]
@@ -141,7 +142,7 @@ def test_replay_selected_calls_from_retained_harnesses(mixed, tmp_path):
                    compile_timing=matrix / "trips-7/replay/spike-timing/spike-timing.json",
                    buffers={"a0": ("lhs", 256, None), "a1": ("rhs", 256, None), "a2": ("output", 1024, None)})
     lift = api.lift(**options, out=tmp_path / "matrix", compile_inputs=matrix / "trips-7/inputs.npz")
-    matrix_graph=graph_coverage(matrix/"placed.mlir",matrix/"compile")
+    matrix_graph=graph_coverage(matrix/"placed.mlir",matrix/"compile",design="gemmini")
     with pytest.raises(ValueError,match="does not belong"):
         attach_replay(matrix_graph,tmp_path/"conv")
     attach_replay(matrix_graph,tmp_path/"matrix")

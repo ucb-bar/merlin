@@ -50,13 +50,15 @@ def _profile(schedule, limit):
 def bind(lifted, target, directory, *, compile_input=None, compile_timing=None, compile_inputs=None, max_events):
     """Check one bounded device call through placed input, schedule, generated ISA and binary."""
     root = Path(directory).resolve(strict=True)
-    if ((target.spec or {}).get("dataflow", {}).get("profile") == "mx.e4m3_spad.v1"
-            and (root / "object/compile_manifest.json").is_file() and (root / "connected.mlir").is_file()):
-        from .mx_compiler import bind_connected
+    from .ports import hooks
 
-        if compile_input or compile_timing or compile_inputs:
-            raise ValueError("the MX connected publication supplies its own input and execution records")
-        return bind_connected(lifted, target, root, max_events=max_events)
+    service = hooks(target.spec)
+    if service.bind_connected:
+        connected = service.bind_connected(lifted, target, root, max_events=max_events,
+                                           compile_input=compile_input, compile_timing=compile_timing,
+                                           compile_inputs=compile_inputs)
+        if connected is not None:
+            return connected
     program, status = lifted["program"], lifted["status"]
     symbol = program["entry"]
     if (status["reason"] != "returned from the entry" or status["truncated"] or status["assumptions"]
@@ -72,7 +74,7 @@ def bind(lifted, target, directory, *, compile_input=None, compile_timing=None, 
         from subprocess import SubprocessError
 
         from merlin.oot.engines import ToolsMissing
-        from merlin.tools.cca.gemmini import bind_mixed
+        from .mixed import bind_mixed
 
         try:
             return bind_mixed(lifted, target, design, root, source=compile_input, timing=compile_timing,
@@ -105,7 +107,7 @@ def bind(lifted, target, directory, *, compile_input=None, compile_timing=None, 
     (dispatch_index,) = (int(index) for index, name in bindings.items() if name == symbol)
     dispatch = placed.dispatches[dispatch_index]
     schedule = read_schedules(command_text)[symbol]
-    product = bind_product(lifted, target, design, schedule, isa_text, checked[symbol])
+    product = bind_product(lifted, target, design, schedule, isa_text, checked[symbol], dispatch=dispatch)
 
     provenance_path = root / "pass-provenance.json"
     provenance_text = _read(root, provenance_path.name) if provenance_path.exists() else None
@@ -149,7 +151,7 @@ def bind(lifted, target, directory, *, compile_input=None, compile_timing=None, 
     }
 
 
-def bind_product(lifted, target, design, schedule, isa_text, checked):
+def bind_product(lifted, target, design, schedule, isa_text, checked, *, dispatch=None):
     """Match the selected product's dynamic command sequence and generated machine IR."""
     program, status = lifted["program"], lifted["status"]
     symbol = program["entry"]
@@ -188,6 +190,19 @@ def bind_product(lifted, target, design, schedule, isa_text, checked):
 
     tensors = [{"name": a.name, "shape": list(a.shape), "dtype": a.dtype, "access": a.access}
                for a in schedule.args]
+    if schedule.window or getattr(dispatch, "schedule", None) == "direct_convolution":
+        from .mixed import window_contract
+
+        if dispatch is None:
+            raise ValueError("a window schedule requires a verified convolution dispatch")
+        contract = window_contract(dispatch, None, design)
+        if contract["readout"] != checked.get("readout", "full"):
+            raise ValueError("compiled window readout differs from the placed convolution")
+        aliases = {arg.name: port["name"] for arg, port in zip(schedule.args, contract["tensors"], strict=True)}
+        for row in sites:
+            row["tensors"] = [aliases[name] for name in row["tensors"]]
+        return {"contract": contract, "events": sites, "physical_tensors": tensors, "tensor_roles": aliases,
+                "selected": _profile(selected, status["commands"])}
     return {"contract": {"operation": "matmul", "tensors": tensors, "readout": checked.get("readout", "full")},
             "events": sites}
 

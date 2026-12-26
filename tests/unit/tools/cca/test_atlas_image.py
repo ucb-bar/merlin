@@ -6,12 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from merlin.tools.cca.images import load_image
+from merlin.tools.cca.registers import register_dependencies
 from merlin.contracts import isa, load_design
 from merlin.contracts.isa.command_binding import _spec_layout
 from merlin.contracts.isa.command_effects import command_effects
 from merlin.contracts.isa.effect_memory import EffectError, LocalMemory
 from merlin.contracts.isa.host import HostMachine
-from merlin.tools.cca import atlas
+from examples.designs.atlas.spec.publication import image as atlas
 
 
 DESIGN = Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec"
@@ -22,9 +24,9 @@ def test_raw_image_is_little_endian_and_requires_complete_words(tmp_path):
     for data in (b"", b"\x73\0\0"):
         path.write_bytes(data)
         with pytest.raises(ValueError, match="whole instruction"):
-            atlas.load_image(path)
+            load_image(path)
     path.write_bytes(b"\x73\0\0\0")
-    assert atlas.load_image(path).words == [0x73]
+    assert load_image(path).words == [0x73]
 
 
 def test_branch_slot_and_stalls_are_checked_against_words():
@@ -92,7 +94,7 @@ def test_raw_register_edges_do_not_prove_completion_or_cross_a_clobber():
     events = [event(0, write=[first]), event(1, read=[other]), event(2, read=[first], write=[tile]),
               event(3, read=[tile]), event(4, write=[dict(tile, wait_for_readers=False, operand_fact="rtl")]),
               {"seq": 5, "effects": {"unknown": "opaque"}}, event(6, read=[first])]
-    result = atlas.register_dependencies({"events": events})
+    result = register_dependencies({"events": events})
     assert result["resolved_reads"] == {"mxu0_weights": 1, "mreg": 1}
     assert result["timing"] == "unverified" and result["limitations"]["unresolved_register_reads"] == 2
     hazard, = result["reader_bypasses"]

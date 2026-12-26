@@ -222,35 +222,19 @@ def _window_changes(left, right, name, x, y):
                                 "measure matched binaries to test a latency or bank-contention hypothesis"]}
 
 
-def project(lifted, sites, result, copies):
-    """Bound the examples shown to agents while accounting for the entire retained path."""
-    forms, geometry, traffic = Counter(), Counter(), Counter()
-    edges, examples, unknown = Counter(), [], 0
+def storage_history(events):
+    """Resolve storage lifetimes on an issue stream, with or without host PCs."""
+    from .semantic import Lifetimes
+
+    edges, examples, traffic = Counter(), [], Counter()
     owners, pending = {}, defaultdict(set)
     unresolved_reads = 0
-    first = None
-    before = Counter()
-    compiler = lifted.get("compiler", {})
-    from .semantic import Lifetimes, selections, vectors
-
     communication = Counter()
     live = Lifetimes()
-    spec = lifted["target"].get("spec") or {}
     outstanding = defaultdict(list)
     completion_edges, interrupted, completed, empty_waits = [], 0, 0, 0
-    semantics = (lifted["target"].get("spec") or {}).get("semantics", {})
-    for event in lifted["events"]:
-        seq, pc = event["seq"], event["pc"]
-        role = sites[pc].get("role") or "unbound"
-        forms[role, event["name"], event.get("form")] += 1
-        unknown += sum(v.get("value") is None for v in event["operands"].values())
-        if role == "compute" and first is None:
-            first = {"event": seq, "pc": pc, **before}
-        for region in event.get("reads", {}).get("regions", []):
-            geometry[region.get("rows"), region.get("row_stride"), region.get("row_bytes")] += 1
-        if first is None and role == "load":
-            before["loads"] += 1
-            before["known_bytes"] += sum(b - a for a, b in event.get("reads", {}).get("ranges", []))
+    for seq, event in enumerate(events):
+        seq = event.get("seq", seq)
         effects = event.get("effects", {})
         if (
             not effects
@@ -319,6 +303,50 @@ def project(lifted, sites, result, copies):
                                 "producers_for_read": len(sources),
                             }
                         )
+    return {
+        "lifetimes": live.report(),
+        "protocol": {
+            "completed_issues": completed,
+            "unmatched_waits": empty_waits,
+            "unresolved_before_barrier": interrupted,
+            "outstanding": sum(map(len, outstanding.values())),
+            "examples": completion_edges,
+        },
+        "communication": [
+            {"action": action, "channel": channel, "count": count}
+            for (action, channel), count in communication.items()
+        ],
+        "storage": [{"memory": m, "effect": side, "rows": count} for (m, side), count in traffic.items()],
+        "local_dependencies": {
+            "producer_read_pairs": dict(edges),
+            "unresolved_reads": unresolved_reads,
+            "examples": examples,
+        },
+    }
+
+
+def project(lifted, sites, result, copies):
+    """Bound the examples shown to agents while accounting for the entire retained path."""
+    forms, geometry, unknown = Counter(), Counter(), 0
+    first = None
+    before = Counter()
+    compiler = lifted.get("compiler", {})
+    from .semantic import selections, vectors
+
+    spec = lifted["target"].get("spec") or {}
+    semantics = (lifted["target"].get("spec") or {}).get("semantics", {})
+    for event in lifted["events"]:
+        seq, pc = event["seq"], event["pc"]
+        role = sites[pc].get("role") or "unbound"
+        forms[role, event["name"], event.get("form")] += 1
+        unknown += sum(v.get("value") is None for v in event["operands"].values())
+        if role == "compute" and first is None:
+            first = {"event": seq, "pc": pc, **before}
+        for region in event.get("reads", {}).get("regions", []):
+            geometry[region.get("rows"), region.get("row_stride"), region.get("row_bytes")] += 1
+        if first is None and role == "load":
+            before["loads"] += 1
+            before["known_bytes"] += sum(b - a for a, b in event.get("reads", {}).get("ranges", []))
     complete = result["path"]["complete"]
     # Each kind records the total and a bounded sample. The lift retains the exact instruction bits.
     encodings = [
@@ -335,6 +363,8 @@ def project(lifted, sites, result, copies):
         {"rows": rows, "stride": step, "row_bytes": width, "count": count}
         for (rows, step, width), count in geometry.most_common(16)
     ]
+    history = storage_history(lifted["events"])
+    unresolved_reads = history["local_dependencies"]["unresolved_reads"]
     alternating = (
         list(_alternation(copies, lifted["program"].get("buffers", {}), result["barriers"]))[:16]
         if complete
@@ -343,18 +373,11 @@ def project(lifted, sites, result, copies):
     timeline = compiler.get("timeline", {})
     return {
         "scope": "command_issue_order",
+        **history,
         "dispatch": compiler.get("dispatch"),
         "compute": list(selections(spec, result, lifted["events"], sites)),
         "vectors": list(vectors(spec, lifted["events"])),
-        "lifetimes": live.report(),
         "timeline": timeline,
-        "protocol": {
-            "completed_issues": completed,
-            "unmatched_waits": empty_waits,
-            "unresolved_before_barrier": interrupted,
-            "outstanding": sum(map(len, outstanding.values())),
-            "examples": completion_edges,
-        },
         "loops": lifted.get("loops", [])[:64],
         "source_hashes": semantics.get("source_hashes", {}),
         "numerics": {
@@ -362,10 +385,6 @@ def project(lifted, sites, result, copies):
             "available_reductions": semantics.get("reductions", {}),
             "observed_numerical_outputs": "requires_independent_execution",
         },
-        "communication": [
-            {"action": action, "channel": channel, "count": count}
-            for (action, channel), count in communication.items()
-        ],
         "encoding": encodings,
         "host_loops": len(lifted.get("loops", [])),
         "replicated_bodies": list(_replication(lifted, sites))[:16] if complete else [],
@@ -374,12 +393,6 @@ def project(lifted, sites, result, copies):
         and not result["barriers"] and not unresolved_reads and not unknown else {},
         "alternating_buffers": alternating,
         "pipelines": [_pipeline(w) for w in alternating],
-        "storage": [{"memory": m, "effect": side, "rows": count} for (m, side), count in traffic.items()],
-        "local_dependencies": {
-            "producer_read_pairs": dict(edges),
-            "unresolved_reads": unresolved_reads,
-            "examples": examples,
-        },
         "first_compute": first,
         "transfer_shapes": layouts,
         "distinct_transfer_shapes": len(geometry),
@@ -389,6 +402,7 @@ def project(lifted, sites, result, copies):
             "commands_kept": len(lifted["events"]),
             "commands_issued": lifted["status"]["commands"],
             "hardware_launches": len(result["hardware_loop_launches"]),
+            "unsupported_commands": sum(s["count"] for s in sites.values() if s.get("role") == "unsupported"),
             "physical_overlap": "simulator_stage_intersections"
             if timeline.get("dma_channel_intersections")
             else "unestablished",

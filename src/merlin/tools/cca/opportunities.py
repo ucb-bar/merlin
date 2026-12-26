@@ -36,6 +36,8 @@ def index(report, receipts, digest):
     """Project already-issued observations. Never upgrade a comparison to verified admission."""
     from .contracts import catalog
 
+    from .ranking import Candidate, rank
+
     library = catalog()
     refs = {record["hint_sha256"]: key for key, record in receipts["citations"].items()}
     sides = {k: _scope(report[k]) for k in ("candidate", "expert") if k in report}
@@ -68,7 +70,7 @@ def index(report, receipts, digest):
                 delta = report["rolling_delta"]
                 evidence.update({k: delta[k] for k in ("fences_removed", "extra_cache_bytes")})
             if hint["family"] == "resident_requantization":
-                evidence["capacity"] = {k: report[k].get("mx", {}).get("capacity") for k in sides}
+                evidence["capacity"] = {k: report[k].get("block_scaled", {}).get("capacity") for k in sides}
             paired = hint.get("paired_timing") or {}
             rows.append({
                 "citation": refs[canonical_sha256(hint)], "pointer": f"/{collection}/{i}",
@@ -78,7 +80,12 @@ def index(report, receipts, digest):
                 "reference_timing": paired if scope == "paired_observation" and paired.get("matched") else None,
                 "candidate_rewrite": {"emission": "unchecked", "numerics": "unchecked", "timing": "unmeasured"},
             })
+    review = rank(Candidate(row["citation"], None, bool(row["routes"] or row["target_checker"]),
+                            row["scope"] == "paired_observation",
+                            row["witness"].get("extra_cache_bytes", 0) > 0)
+                  for row in rows)
     return {
+        "review_order": [item.key for item in review],
         "schema": "merlin.cca_opportunities.v1", "analysis_sha256": digest, "paths": sides,
         "contract_comparison": report.get("contract_comparison"), "target_identity_gaps": gaps,
         "contract_differences": report.get("contract_differences", []), "observations": rows,

@@ -9,10 +9,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, sha256_bytes
-from merlin.compiler.schedule.commands.ir import concretize, instances
+from merlin.compiler.schedule.commands.ir import Loop, concretize, instances
 from merlin.compiler.target.common.loops.scf_commands import read_schedules
 from merlin.contracts import load_design
 from merlin.tools.cca.effects import _merge
+from merlin.tools.cca.products import Products, compare
 from merlin.tools.cca.lifting import load_target
 from merlin.compiler.lower.checks import check_schedules
 from merlin.compiler.target.systolic.dense.products import resolve
@@ -22,12 +23,18 @@ def _project(schedule, machine, limit, *, bank_rows=None):
     from .schedule import band_sequence
     from .inverse import traversal
 
+    trace = Products()
     owners, sums = {}, {}
     positions, points = {}, []
     edges, names = Counter(), Counter()
     views, examples = defaultdict(set), []
     bands, weight_requests = [], []
     transfers = defaultdict(Counter)
+    same_band = partial = 0
+
+    def static(body):
+        return sum(static(op.body) if isinstance(op, Loop) else 1 for op in body)
+
     weight = result = None
     first = None
 
@@ -56,8 +63,11 @@ def _project(schedule, machine, limit, *, bank_rows=None):
                 lo = pointer.offset + i * stride
                 views[tensor.name].add((lo, lo + width))
         if name in ("lhs_load", "weight_load"):
+            trace.load(index)
             lanes = machine.tile[1 if name == "lhs_load" else 2]
             if name == "weight_load" and bank_rows:
+                partial += int(op["rows"] != machine.tile[1] or op["cols"] % lanes != 0)
+                latest_weight = index
                 weight_requests.append((pointer.tensor, pointer.offset, op["rows"], op["cols"], op["step"]))
                 bands.append(tuple(sorted({band for offset in range(0, op["cols"], lanes)
                                            for band in range((op["row"] + offset) // bank_rows,
@@ -72,7 +82,12 @@ def _project(schedule, machine, limit, *, bank_rows=None):
             result = op
             if name == "preload":
                 weight = index
-                rhs = positions[op["weight_row"]]
+                weight_row = op["weight_row"]
+                producer = owners[weight_row]
+                # Count a possible conflict only if a different load has intervened.
+                if bank_rows and producer != latest_weight and weight_row // bank_rows in bands[-1]:
+                    same_band += 1
+                rhs = positions[weight_row]
                 connect("rhs", owners, index, op["weight_row"], op["weight_rows"])
         elif name in ("compute", "compute_resident"):
             if first is None:
@@ -91,6 +106,10 @@ def _project(schedule, machine, limit, *, bank_rows=None):
             if len(examples) < 16:
                 examples.append({"storage": "array_weights", "producers": [weight], "consumer": index})
             row = result["accumulator_row"]
+            trace.product(points[-1], (op["rows"], op["cols"], result["cols"]),
+                          owners[op["input_row"]], producer, resident=name == "compute_resident",
+                          accumulate=result["accumulate"],
+                          storage=[machine.operands, op["input_row"], weight_row, machine.sums, row])
             if result["accumulate"]:
                 connect("partial_sum", sums, index, row, op["rows"])
             sums.update(dict.fromkeys(range(row, row + op["rows"]), index))
@@ -105,10 +124,14 @@ def _project(schedule, machine, limit, *, bank_rows=None):
         transfers[tensor]["unique_bytes"] = sum(hi - lo for lo, hi in union)
     return {
         **({"weight_staging": {"rows_per_band": bank_rows, "requests": len(bands),
+                                "same_band_preloads": same_band, "partial_transfers": partial,
+                                "static_commands": static(schedule.body),
                                 "request_order": canonical_sha256(weight_requests),
                                 "band_sequence": band_sequence(bands)}} if bands else {}),
+        "rows_touched": {"operand_rows": len(owners), "accumulator_rows": len(sums)},
         "ordered_ir_sha256": canonical_sha256(schedule.text()),
         "commands": dict(names),
+        "products": trace.summary(),
         "product_order": traversal(points, ["m", "k", "n"]),
         "by_tensor": dict(transfers),
         "first_compute": first,
@@ -187,7 +210,11 @@ def inspect(
             raise ValueError(f"emitted product order unresolved: {spatial}")
         if spatial["order"]["order_sha256"] != plan["product_order"]["order_sha256"]:
             raise ValueError("emitted product order differs from checked command schedule")
+        agreement = compare(plan["products"], spatial.get("products"))
+        if agreement["status"] != "matched":
+            raise ValueError(f"emitted product dependencies or placement differ from schedule: {agreement}")
         result["emitted"] = {
+            "agreement": agreement,
             "binary_sha256": compiler["binary_sha256"],
             "same_product_order": True,
             "spatial": spatial,
@@ -198,6 +225,8 @@ def inspect(
             expert["target"] != identity
             or not expert["path"]["complete"]
             or expert["path"].get("assumptions")
+            or expert.get("schedule", {}).get("coverage", {}).get("unknown_operands") != 0
+            or expert["schedule"]["coverage"].get("unsupported_commands", 0)
             or expert["path"].get("basis") != "scalar_interpretation"
             or contract != (expert.get("compiler", {}).get("contract") or expert.get("catalog_contract"))
         ):
@@ -217,6 +246,7 @@ def inspect(
         order = spatial.get("order", {})
         result["expert"] = {
             "id": expert_id,
+            "agreement": compare(plan["products"], spatial.get("products")),
             "same_product_order": (
                 order["order_sha256"] == plan["product_order"]["order_sha256"] if "order_sha256" in order else None
             ),

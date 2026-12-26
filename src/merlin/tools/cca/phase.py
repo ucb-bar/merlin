@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from merlin.common.digest import sha256_file
-from merlin.tools.cca import contracts
+from merlin.tools.cca import contracts, stages
 
 
 def costs(lift, schedule):
@@ -42,7 +42,7 @@ def describe(cost):
             f"Peak rows over resolved issue intervals were {rows}. Physical occupancy requires timing evidence.")
 
 
-def write(folder, lift, schedule, source, *, opportunities=None, advice=None, declared=None):
+def write(folder, lift, schedule, source, *, opportunities=None, advice=None, declared=None, lift_sha256=None):
     """Publish a compact, path-local view, never accepting HTML from a compiler."""
     folder = Path(folder)
     library = contracts.catalog()
@@ -57,6 +57,9 @@ def write(folder, lift, schedule, source, *, opportunities=None, advice=None, de
         return {"count": len(items), "examples": items[:6]}
 
     data = {
+        "mlir": stages.publish(folder, lift, schedule),
+        "lift_sha256": lift_sha256 or (advice or {}).get("lift_sha256"),
+        "publication_sha256": (lift["target"].get("spec") or {}).get("publication_sha256"),
         "schema": "merlin.cca_phase.v1", "source": source, "source_sha256": sha256_file(folder / source),
         "program_sha256": lift["program"]["sha256"], "command_ir_sha256": compiler.get("commands_sha256"),
         "target": lift["target"].get("effect_identity"), "contract": (advice or compiler).get("contract") or declared,
@@ -102,6 +105,6 @@ pre{{font-size:.88rem;max-height:30rem;overflow:auto;background:#f3f6f7;padding:
 details{{border-top:1px solid #bacbd2;padding:1em 0}}code{{overflow-wrap:anywhere}}</style>
 <main><b>MERLIN · COMPILER ANALYSIS</b><h1>Common compute abstraction</h1>
 <code>{escape(data['program_sha256'])}</code><p>{summary}</p>
-<p><a href="phase.json">Phase record</a> · {index}<a href="{data['source']}">Full evidence</a></p>
+<p><a href="cca.mlir">CCA MLIR</a> · <a href="phase.json">Phase record</a> · {index}<a href="{data['source']}">Full evidence</a></p>
 <p>Library eligibility, checked proposals, emitted changes and measured benefit require separate evidence.</p>
 {''.join(sections)}</main></html>"""

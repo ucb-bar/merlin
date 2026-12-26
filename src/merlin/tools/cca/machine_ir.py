@@ -3,6 +3,7 @@
 from xdsl.dialects import arith, builtin, func, llvm, scf
 from xdsl.interpreter import Interpreter, InterpreterFunctions, impl, register_impls
 from xdsl.interpreters.arith import ArithFunctions
+from xdsl.interpreters.builtin import scalar_attr
 from xdsl.interpreters.func import FuncFunctions
 from xdsl.interpreters.scf import ScfFunctions
 from xdsl.rewriter import Rewriter
@@ -21,24 +22,25 @@ class _CommandFunctions(InterpreterFunctions):
 
     @impl(llvm.PtrToIntOp)
     def ptr_to_int(self, interpreter, op, args):
-        return args
+        return (scalar_attr(args[0], op.output.type, interpreter.index_bitwidth),)
 
     @impl(func.CallOp)
     def command(self, interpreter, op, args):
         site = int(op.callee.root_reference.data)
-        self.record(site, self.commands[site], args)
+        self.record(site, self.commands[site], tuple(arg.value.data for arg in args))
         return ()
 
     @impl(scf.ForOp)
     def counted_loop(self, interpreter, op, args):
-        first, end, step = args
+        first, end, step = (arg.value.data for arg in args)
         if step <= 0:
             raise ValueError("machine IR loop must advance")
         for i in range(first, end, step):
             self.budget -= 1
             if self.budget < 0:
                 raise ValueError("machine IR exceeds the lift's scalar step bound")
-            interpreter.run_ssacfg_region(op.body, (i,))
+            induction = scalar_attr(i, op.lb.type, interpreter.index_bitwidth)
+            interpreter.run_ssacfg_region(op.body, (induction,))
         return ()
 
 

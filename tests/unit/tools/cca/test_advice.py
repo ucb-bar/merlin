@@ -248,3 +248,160 @@ def test_brief_binds_only_fully_accounted_staging_evidence():
     assert "longest run 2 loads" in render() and "2.5 commands" in render()
     window["requests"] = 3
     assert "longest run" not in render()
+
+
+def test_admission_seeks_evidence_once_and_accounts_for_each_case(tmp_path, monkeypatch):
+    import json
+
+    catalog = tmp_path / "catalog"
+    catalog.write_text("bound")
+    config = SimpleNamespace(objective=SimpleNamespace(tier="speed"),
+                             tiers=[SimpleNamespace(name="speed", measure=True, final=False)],
+                             experiment=SimpleNamespace(feedback=["cca-brief", "cca-admission"]),
+                             bound=lambda _: dict(target="target", facts="facts", expert_catalog=catalog))
+
+    def verdict(n):
+        profiles = {case: {"executed_command_schedule": {"elf_sha256": f"{case}-{n}"}}
+                    for case in ("slow", "next", "last")}
+        grade = dict(passed=True, metrics={"profile_by_program": profiles})
+        return dict(passed=True, measured={"speed": grade})
+
+    state = SimpleNamespace(seed={"verdict": verdict(0)}, rounds=[])
+    ctx = SimpleNamespace(config=config, state=state, run_dir=tmp_path)
+    calls = []
+
+    def diagnose(case, **_):
+        calls.append(case)
+        effect = "not_observed" if case == "slow" else "observed"
+        return dict(case=case, admission=True, contract={"operation": "matmul"}, citation=case,
+                    probes=[dict(id="test", status="checked", effect=effect)])
+
+    monkeypatch.setattr(api, "expert_ids", lambda _: ["one"])
+    monkeypatch.setattr(advice, "review_cases", lambda *_, exclude=(), **kw:
+                        (c for c in ("slow", "next", "last") if c not in exclude))
+    monkeypatch.setattr(advice, "diagnose", diagnose)
+    monkeypatch.setattr(advice, "render", lambda record: "selected " + record["case"])
+    assert "selected next" in cca.automatic(ctx)
+    assert "selected next" in cca.automatic(ctx)
+    path, = (tmp_path / "broker/cca-advice").glob("*.json")
+    entry, = json.loads(path.read_bytes())["reviews"]
+    assert [r["case"] for r in entry["attempts"]] == ["slow", "next"]
+    assert entry["probes"][0]["effect"] == "observed"
+    assert (path.parent / entry["directory"] / "brief.md").read_text() == entry["text"]
+    for n in (1, 2):
+        state.rounds.append(SimpleNamespace(pending=False, verdict=verdict(n), audit={"clean": True}, index=n))
+        assert bool(cca.automatic(ctx)) == (n == 1)
+    assert calls == ["slow", "next", "next"]
+
+
+def test_qualification_requires_a_delivered_checked_and_implemented_proposal(tmp_path, monkeypatch):
+    import json
+
+    from merlin.tools.cca import followup
+
+    session = tmp_path / "session.json"
+    folder = tmp_path / ("a" * 64)
+    folder.mkdir()
+    (folder / "brief.md").write_text("brief")
+    probe = dict(id="change", status="checked", effect="observed")
+    record = dict(case="a", admission=True, expert={"scope": "matched_workload"}, probes=[probe],
+                  citation="citation", elf="before")
+    review = dict(round=2, text="brief", status="delivered", **advice.review_evidence(record, folder))
+    session.write_text(json.dumps({"reviews": [review]}))
+    args = dict(session=session, round_index=2, proposal="change", out=tmp_path)
+    with pytest.raises(ValueError, match="one successful"):
+        followup.qualify_review(**(args | {"round_index": 3}))
+    monkeypatch.setattr(followup, "_verify", lambda *_: record)
+    with pytest.raises(ValueError, match="no checked command"):
+        followup.qualify_review(**(args | {"proposal": "another"}))
+    change = dict(id="change", same_command_ir_as_proposal=False, emitted_effect="observed",
+                  profitability="reject_regression",
+                  proposal_effect="observed")
+    result = dict(probes=[change], before={"elf_sha256": "before"}, after={"elf_sha256": "after"},
+                  citation="citation", case="a", modeled_cycle_delta=12)
+    monkeypatch.setattr(followup, "reconcile", lambda **_: result)
+    with pytest.raises(ValueError, match="new binary"):
+        followup.qualify_review(**args)
+    assert not (tmp_path / "qualification.json").exists()
+    change["same_command_ir_as_proposal"] = True
+    (tmp_path / "reconciliation.json").write_text(json.dumps(result))
+    receipt = followup.qualify_review(**args)
+    assert receipt["profitability"] == "reject_regression"
+    assert receipt["modeled_cycle_delta"] == 12 and receipt["rtl_cycle_delta"] is None
+    with pytest.raises(ValueError, match="fresh qualification"):
+        followup.qualify_review(**args)
+
+
+def test_convolution_prioritizes_attributed_excess_bytes_over_an_unrelated_proposal():
+    from merlin.tools.cca.convolution import compare_reads, render
+
+    def traffic(image, weights):
+        return {"read": {"unresolved_requests": 0, "unattributed_bytes": 0, "by_buffer": {
+            name: dict(requests=n, footprint_bytes=n * 16, unique_bytes=16, unique_ranges_sha256=name)
+            for name, n in (("image", image), ("weights", weights))}}}
+
+    current, reference = traffic(3, 13), traffic(1, 1)
+    report = dict(citation="verified", elf="abc", contract={"tensors": []}, traffic=current,
+                  plan=dict(loads=16, computes=1, stores=1, fences=1),
+                  expert=dict(scope="matched_workload", reads=compare_reads(current, reference)))
+    text = render(report)
+    assert text.index("on weights") < text.index("on image")
+    assert "candidate 13.00×, reference 1.00×" in text and "Test weight reuse" in text
+    reference["read"]["by_buffer"]["weights"]["unique_ranges_sha256"] = "other"
+    report["expert"]["reads"] = compare_reads(current, reference)
+    assert "Test weight reuse" not in render(report)
+    current["read"]["unresolved_requests"] = 1
+    assert compare_reads(current, reference) == {}
+
+
+def test_automatic_convolution_requires_verified_direct_route_and_public_tier(tmp_path):
+    catalog = tmp_path / "catalog"
+    catalog.write_text('{"experts":{"reference":{}}}')
+    tier = SimpleNamespace(name="speed", measure=True, final=False, advisory=False,
+                           argv=("grade-panel", "--kind", "performance", "--family", "convolution",
+                                 "--keep-artifacts", "--require-dispatch", "direct_convolution"))
+    cfg = SimpleNamespace(objective=SimpleNamespace(tier="speed"), tiers=[tier],
+                          experiment=SimpleNamespace(level=3, feedback_level="checks", drop=[], add=["transformations"]),
+                          bound=lambda _: dict(target="target", facts="facts", expert_catalog=catalog))
+    assert cca.qualified_feedback(cfg) == ("cca-brief", "cca-admission")
+    tier.advisory = True
+    assert not cca.qualified_feedback(cfg)
+    tier.advisory = False
+    tier.argv = tier.argv[:-2]
+    assert not cca.qualified_feedback(cfg)
+
+
+@pytest.mark.parametrize("same_domain,cycles,expected", [(True, 102, 2), (True, 95, 3), (False, 102, 3)])
+def test_automatic_pause_follows_schedule_and_matched_measurements(tmp_path, monkeypatch, same_domain, cycles, expected):
+    catalog = tmp_path / "catalog"
+    catalog.write_text("bound")
+    cfg = SimpleNamespace(objective=SimpleNamespace(tier="speed"),
+                          tiers=[SimpleNamespace(name="speed", measure=True, final=False)],
+                          experiment=SimpleNamespace(feedback=["cca-brief", "cca-admission"]),
+                          bound=lambda _: dict(target="target", facts="facts", expert_catalog=catalog))
+
+    def grade(elf, commands):
+        proof = {"elf_sha256": elf, "commands_sha256": commands}
+        metrics = {"profile_by_program": {"p": {"executed_command_schedule": proof}}}
+        return dict(passed=True, measured={"speed": dict(passed=True, metrics=metrics)})
+
+    ctx = SimpleNamespace(config=cfg, run_dir=tmp_path, index=0,
+                          state=SimpleNamespace(seed={"verdict": grade("first", "a")}, rounds=[]))
+    record = dict(admission=True, contract={"operation": "matmul"},
+                  probes=[{"status": "checked", "effect": "not_observed"}])
+    calls = []
+    monkeypatch.setattr(api, "expert_ids", lambda _: ["one"])
+    monkeypatch.setattr(advice, "focus", lambda *_: "p")
+    monkeypatch.setattr(advice, "diagnose", lambda **kw: calls.append(kw) or record)
+    monkeypatch.setattr(advice, "render", lambda _: "evidence")
+    monkeypatch.setattr(cca, "_timing", lambda *_: {"domain": "a" if same_domain or len(calls) == 1 else "b",
+                                                     "cycles": 100 if len(calls) == 1 else cycles})
+    assert cca.automatic(ctx)
+    for i, commands in enumerate(("a", "b", "c"), 1):
+        ctx.index = i
+        ctx.state.rounds.append(SimpleNamespace(index=i, pending=False, audit={"clean": True},
+                                                verdict=grade(str(i), commands)))
+        text = cca.automatic(ctx)
+        if i == 1:
+            assert text is None
+    assert len(calls) == expected
