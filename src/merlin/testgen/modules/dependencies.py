@@ -28,7 +28,7 @@ class Node:
 
 
 def graph(main):
-    """The operations of a lowered function that do something."""
+    """The operations of a lowered function that do something, and at the end one without steps that reads the results."""
     from xdsl.dialects.builtin import TensorType
     from xdsl.ir import BlockArgument
 
@@ -53,7 +53,8 @@ def graph(main):
             found.append(Node(tuple(own), places, tuple(prod(value.type.get_shape()) for value in read),
                               prod(kind.get_shape()) if tensor else 1, (kind.element_type if tensor else kind).bitwidth))
             origin |= dict.fromkeys(op.results, frozenset({len(found) - 1}))
-    return tuple(found)
+    results = main.body.block.last_op.operands
+    return *found, Node((), tuple(frozenset(origin.get(value, ())) for value in results), (), 0, 0)
 
 
 DEPENDENCIES = ("read after write", "read before and after its copy", "write after read", "moved twice", "moved in two ways")
@@ -106,6 +107,19 @@ def dependencies(nodes, have, whole=()):
     return {name: [kind for kind in DEPENDENCIES if kind in kinds] for name, kinds in sorted(found.items())}
 
 
+def behind(nodes):
+    """{group of computations: the fewest other compute steps between one of them and the first result of a program}"""
+    found, far = {}, dict.fromkeys(nodes[-1].reads[0], 0)
+    for i in reversed(range(len(nodes))):
+        if i in far:
+            names = {step["computation"] for step in nodes[i].steps} - MOVING
+            for source in frozenset().union(*nodes[i].reads):
+                far[source] = min(far.get(source, len(nodes)), far[i] + bool(names))
+            for group in {COMPUTATIONS[name].group for name in names}:
+                found[group] = min(found.get(group, len(nodes)), far[i])
+    return found
+
+
 def shares(nodes, places, capacity, operand, vector):
     """{memory: (the largest share of it that the operands of one product take, the same for all computed values that are read
     again later)}. ``places`` are the memories of the factors and the result, ``operand`` and ``vector`` the bits of a number."""
@@ -118,7 +132,7 @@ def shares(nodes, places, capacity, operand, vector):
             for memory in memories:
                 taken[memory] += size * bits // 8
         product = {memory: max(product[memory], taken[memory]) for memory in capacity}
-    last = {source: i for i, node in enumerate(nodes) for places in node.reads for source in places}
+    last = {source: i for i, node in enumerate(nodes) if node.steps for places in node.reads for source in places}
     alive = max((sum(node.size * min(node.bits, vector) // 8 for i, node in enumerate(nodes) if i <= now <= last.get(i, -1))
                  for now in range(len(nodes))), default=0)
     return {memory: (product[memory] / size, alive / size) for memory, size in capacity.items()}

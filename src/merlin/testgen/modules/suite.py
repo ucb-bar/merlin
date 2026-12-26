@@ -6,7 +6,8 @@
    and the tests should not change with them. The report says what each module leaves to the host. If that is too much, split the
    module in the library.
 3. Mix the operators that the device can run at random (:mod:`.mixes`), each one once. Put each movement of the design between
-   compute steps (:mod:`.moves`), and make matrix products that its memories cannot hold (:mod:`.strain`).
+   compute steps (:mod:`.moves`) and at the end of a few modules (:mod:`.appended`), and make matrix products that its memories
+   cannot hold (:mod:`.strain`).
 4. Write these as an m2m workload, with a bundle: PyTorch's inputs and results, and the lowered programs.
 5. Check each lowered program against PyTorch's results with Merlin's own evaluator.
 
@@ -34,7 +35,7 @@ from merlin.common.digest import write_pretty_json
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, CONVOLUTION
 from merlin.contracts.isa.realize import TOLERANCE
 
-from . import known, moves, strain
+from . import appended, known, moves, strain
 from .dependencies import dependencies, shares
 from .scope import MOVING, Emitted, emitted, hand_offs, on_host, scope, untested
 from .sizes import tile_of, usual
@@ -252,7 +253,8 @@ def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4
     add_files(files)
     limits, tile, found, bugs = scope(design, table), tile_of(design), {}, {}
     formats = limits.formats
-    recipes = {"mixes": {}, "moves": moves.recipes(design, limits, tile), "memory_strain": strain.recipes(design, limits, tile)}
+    recipes = {"mixes": {}, "moves": moves.recipes(design, limits, tile), "appended": {},
+               "memory_strain": strain.recipes(design, limits, tile)}
     if unknown := set(names or ()) - EXAMPLES.keys() - {name for made in recipes.values() for name in made}:
         raise ValueError(f"there is no module {', '.join(sorted(unknown))}")
     whole = any(COMPUTATIONS[name].group == CONVOLUTION for name in limits.computations)
@@ -271,6 +273,7 @@ def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4
         recipes["mixes"] = deal([name for name in pool if name not in bugs], usual(tile), formats, seed,
                                 () if limits.requantizes else products)
         recipes["moves"] = {name: recipe for name, recipe in recipes["moves"].items() if name not in bugs}
+        recipes["appended"] = appended.recipes(design, limits, tile, found)
         names = list(found)
     chosen = measure(out, names, recipes, files, table, tile=tile, formats=formats, whole=whole, sweep=True)
     checks = verify(out / "bundle", formats)

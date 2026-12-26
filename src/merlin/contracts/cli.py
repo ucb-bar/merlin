@@ -389,7 +389,7 @@ def _module_tests(args):
         print(f"{memory}: " + ", ".join(f"{one['share']:.1%} for the {kind} ({one['test']})" for kind, one in needs.items()))
     print("data goes from " + ", ".join(f"{name.replace(' > ', ' to ')} {count}x" for name, count in result["hand-offs"].items()))
     computations, operators, steps = (result["coverage"][name] for name in ("computations", "operators", "steps"))
-    print(f"{len(result['modules'])} modules, {len(result['mixes'])} mixes, {len(result['moves'])} "
+    print(f"{len(result['modules'])} modules, {len(result['mixes'])} mixes, {len(result['moves']) + len(result['appended'])} "
           f"programs that move data and {len(result['memory_strain'])} that strain the memories, with a tile of {result['tile']}, test "
           f"{computations['tested']} of {computations['in scope']} computations and call {operators['called']} of "
           f"{operators['in scope']} ATen operators in scope. The modules have {steps['in all modules']} steps, "
@@ -402,7 +402,7 @@ def _module_tests(args):
             name.removeprefix("aten.").removesuffix(".default") for name, row in missing.items() if row["because"] == reason))
     wrong = [program for row in result["modules"].values() for program, one in row["programs"].items()
              if not one["lowered program equals PyTorch"]]
-    wrong += [name for kind in ("mixes", "moves", "memory_strain") for name, row in result[kind].items()
+    wrong += [name for kind in ("mixes", "moves", "appended", "memory_strain") for name, row in result[kind].items()
               if not row["lowered program equals PyTorch"]]
     print(f"{args.out / 'report.json'}: {len(wrong)} programs differ from PyTorch after lowering{': ' * bool(wrong)}{', '.join(wrong)}")
     return 1 if wrong else 0
