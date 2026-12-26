@@ -79,20 +79,44 @@ def test_a_convolution_with_its_bias_limit_and_scale_is_one_product_and_pooling_
     assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
 
 
-@pytest.mark.parametrize("image, kernel, output, step", [
-    ((2, 3, 9, 8), (3, 2), (2, 4, 4, 4), 2), ((1, 1, 5, 4), (3, 3), (1, 4, 3, 2), 1), ((1, 3, 5, 3), (3, 3), (1, 1, 3, 1), 1)])
-def test_a_whole_convolution_keeps_its_window(image, kernel, output, step):
-    shapes = image, (output[1], image[1], *kernel), output
+@pytest.mark.parametrize("image, kernel, output, step, stored", [
+    ((2, 3, 9, 8), (3, 2), (2, 4, 4, 4), 2, False), ((1, 1, 5, 4), (3, 3), (1, 4, 3, 2), 1, False),
+    ((1, 3, 5, 3), (3, 3), (1, 1, 3, 1), 1, False), ((1, 3, 9, 8), (3, 2), (1, 4, 4, 4), 2, True),
+    ((1, 1, 4, 7), (3, 3), (1, 2, 1, 3), 2, False)])
+def test_a_whole_convolution_keeps_its_window(image, kernel, output, step, stored):
+    """Weights that a model stores arrive with the filters last. The last program does not read the end of its image."""
+    weights = (image[1], *kernel, output[1]) if stored else (output[1], image[1], *kernel)
+    shapes = image, weights, output
     kinds = [f"tensor<{'x'.join(map(str, shape))}x{kind}>" for shape, kind in zip(shapes, ("i8", "i8", "i32"), strict=True)]
     source, _, module = placed(f"""func.func @forward(%x: {kinds[0]}, %w: {kinds[1]}) -> {kinds[2]} {{
       {convolution("%c", ("%x", kinds[0]), ("%w", kinds[1]), kinds[2], [
           f"affine_map<(n, f, h, w, c, y, x) -> (n, c, h * {step} + y, w * {step} + x)>",
-          "affine_map<(n, f, h, w, c, y, x) -> (f, c, y, x)>", "affine_map<(n, f, h, w, c, y, x) -> (n, f, h, w)>"], 3)}
+          f"affine_map<(n, f, h, w, c, y, x) -> {'(c, y, x, f)' if stored else '(f, c, y, x)'}>",
+          "affine_map<(n, f, h, w, c, y, x) -> (n, f, h, w)>"], 3)}
       return %c : {kinds[2]} }}""")
     product, = outlined.dispatches(module)
     window = product.window().window
-    assert (window.kernel, window.stride) == (kernel, (step, step))
+    assert (window.kernel, window.output_spatial) == (kernel, output[2:])
     arguments = [np.random.default_rng(1).integers(-128, 128, shape, np.int8) for shape in shapes[:2]]
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
+
+
+def test_a_product_that_is_reshaped_before_its_limit():
+    lhs, rhs, wide, narrow = "tensor<4x3xi8>", "tensor<3x5xi8>", "tensor<2x2x5xi32>", "tensor<2x2x5xi8>"
+    rows, cube = "affine_map<(a, b) -> (a, b)>", "affine_map<(a, b, c) -> (a, b, c)>"
+    widen = "%r = arith.extsi %x0 : i8 to i32"
+    source, _, module = placed(f"""func.func @forward(%x: {lhs}, %w: {rhs}) -> {narrow} {{
+      {loop("%a", [("%x", lhs)], "tensor<4x3xi32>", [rows] * 2, ["parallel"] * 2, widen)}
+      {loop("%b", [("%w", rhs)], "tensor<3x5xi32>", [rows] * 2, ["parallel"] * 2, widen)}
+      %z = arith.constant 0 : i32
+      %e = tensor.empty() : tensor<4x5xi32>
+      %f = linalg.fill ins(%z : i32) outs(%e : tensor<4x5xi32>) -> tensor<4x5xi32>
+      %p = linalg.matmul ins(%a, %b : tensor<4x3xi32>, tensor<3x5xi32>) outs(%f : tensor<4x5xi32>) -> tensor<4x5xi32>
+      %s = tensor.expand_shape %p [[0, 1], [2]] output_shape [2, 2, 5] : tensor<4x5xi32> into {wide}
+      {loop("%n", [("%s", wide)], narrow, [cube] * 2, ["parallel"] * 3, """%t0 = arith.constant -128 : i32 %t1 = arith.constant 127 : i32
+        %t2 = arith.maxsi %x0, %t0 : i32 %t3 = arith.minsi %t2, %t1 : i32 %r = arith.trunci %t3 : i32 to i8""")}
+      return %n : {narrow} }}""")
+    arguments = [np.random.default_rng(1).integers(-128, 128, shape, np.int8) for shape in ((4, 3), (3, 5))]
     assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
 
 

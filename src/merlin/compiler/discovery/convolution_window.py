@@ -231,7 +231,7 @@ def _row_windows(lhs, rhs, shape):
     batch, one, oh, ow = (prod(sizes[loop] for loop in loops) for loops in pixel)
     only, channels, kh, kw = (prod(sizes[loop] for loop in loops) for loops in tap)
     n, c, height, width = _shape(image)
-    weight = _oihw(rhs, (filters, channels, kh, kw))
+    weight, order = _weights(rhs, filters, (channels, kh, kw))
     if None in steps or steps[:2] != [(1, 1)] * 2 or (one, only) != (1, 1) or (n, c) != (batch, channels) or weight is None:
         return None
     try:
@@ -240,19 +240,20 @@ def _row_windows(lhs, rhs, shape):
         return None
     if window.output_spatial != (oh, ow):
         return None
-    return Convolution(window, image, weight, (0, 2, 3, 1), (2, 3, 1, 0), filters, False)
+    return Convolution(window, image, weight, (0, 2, 3, 1), order, filters, False)
 
 
-def _oihw(value, shape):
-    """The weights with this shape behind a matrix with a column for each filter, or None."""
-    if shape[0] == 1:
-        return reshape_source(value, shape)
+def _weights(value, filters, tap):
+    """The weights behind a matrix with a column for each filter, and the permutation to HWIO. ``tap`` has channels, height and width.
+    Weights that the program stores are already turned."""
+    if (stored := reshape_source(value, (*tap, filters))) is not None and not isinstance(stored.owner, TransposeOp):
+        return stored, (1, 2, 0, 3)
     for turned in (value, _flattened_source(value)):
-        if turned is not None and isinstance(turned.owner, TransposeOp):
-            source = transpose_source(turned, (*range(1, len(_shape(turned))), 0))
-            if source is not None:
-                return source if _shape(source) == shape else reshape_source(source, shape)
-    return None
+        if filters > 1 and turned is not None and isinstance(turned.owner, TransposeOp) and _shape(turned)[-1] == filters:
+            if (source := transpose_source(turned, (*range(1, len(_shape(turned))), 0))) is not None:
+                source = source if _shape(source) == (filters, *tap) else reshape_source(source, (filters, *tap))
+                return source, (2, 3, 1, 0)
+    return (reshape_source(value, (1, *tap)) if filters == 1 else None), (2, 3, 1, 0)
 
 
 def _remove_padding(value):

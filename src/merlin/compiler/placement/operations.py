@@ -261,7 +261,9 @@ class _Selection:
                 return None if any(is_number(part) and abs(part) > 1 << 24 for part in parts) else (*parts, *after)
             else:
                 before = {read.source(part) for part in value.owner.operands if kind_of(part) == kind_of(value)}
-                found, leaves = read.entries(value, before, among=(name,))
+                if (entries := read.entries(value, before, among=(name,))) is None:
+                    return None
+                found, leaves = entries
                 numbers = [part for part in found.get(name, ()) if not isinstance(part, tuple)]
                 if len(leaves) != 1 or len(numbers) != 1:
                     return None

@@ -158,7 +158,11 @@ class Factors:
         return self.add(linalg.FillOp([zero], [self.empty(element, shape)], [TensorType(element, shape)]))
 
     def arranged(self, value, amap, order):
-        """A factor with one axis for each of these loops."""
+        """A factor with one axis for each of these loops. The loops may leave out the end of an axis, such as the last rows of an image."""
+        read = [self.size[entry.position] if isinstance(entry, AffineDimExpr) else size
+                for entry, size in zip(amap.results, shape_of(value), strict=True)]
+        if read != list(shape_of(value)):
+            value = self.add(tensor.ExtractSliceOp.from_static_parameters(value, [0] * len(read), read))
         if any(not isinstance(entry, AffineDimExpr) for entry in amap.results):
             if any(not isinstance(entry, AffineDimExpr) and size > 1 for entry, size in zip(amap.results, shape_of(value), strict=True)):
                 return self.gathered(value, amap, order)
