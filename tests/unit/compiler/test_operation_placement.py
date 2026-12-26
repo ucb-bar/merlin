@@ -9,12 +9,15 @@ import pytest
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError
+from merlin.compiler.interface.operation import Step
+from merlin.compiler.interface.product import Product
 from merlin.compiler.pipeline import _error, lower_prepared
 from merlin.compiler.placement import outlined
-from merlin.compiler.placement.products import exact_products
+from merlin.compiler.placement.products import exact_products, products_as_tiles
 from merlin.contracts import load_design
 from merlin.contracts.isa.realize import _RULES, TOLERANCE, Device
 from merlin.contracts.numerics.computations import REFERENCES
+from merlin.oot.grading.operation_programs import program as operation_program
 from merlin.oot.repository import forms
 from merlin.verification.reference import evaluate, storage_dtype
 
@@ -67,8 +70,8 @@ SILU = program("%x: tensor<6x40xbf16>", f"""
       return %out : tensor<6x40xbf16>""", "tensor<6x40xbf16>")
 
 
-def product(m, k, n):
-    """The program that PyTorch gives for a product of two FP8 matrices."""
+def product(m, k, n, computed=False):
+    """The program that PyTorch gives for a product of two FP8 matrices. The second one can be the sum of two matrices."""
     def widened(name, rows, columns):
         kind = f"tensor<{rows}x{columns}x"
         return f"""%{name}e = tensor.empty() : {kind}f32>
@@ -79,7 +82,22 @@ def product(m, k, n):
           linalg.yield %r : f32
         }} -> {kind}f32>"""
 
-    return program(f"%a: tensor<{m}x{k}xf8E4M3FN>, %b: tensor<{k}x{n}xf8E4M3FN>", f"""
+    given, second = f"%b: tensor<{k}x{n}xf8E4M3FN>", ""
+    if computed:
+        shape = f"tensor<{k}x{n}x"
+        given = f"%f: {shape}bf16>, %g: {shape}bf16>"
+        second = f"""%se = tensor.empty() : {shape}bf16>
+      {loop("%s", [("%f", f"{shape}bf16>"), ("%g", f"{shape}bf16>")], ("%se", f"{shape}bf16>"), [WHOLE] * 3, ("parallel",) * 2,
+            "%r = arith.addf %x0, %x1 : bf16")}
+      %qe = tensor.empty() : {shape}f8E4M3FN>
+      %b = linalg.generic {{indexing_maps = [{WHOLE}, {WHOLE}], iterator_types = ["parallel", "parallel"]}}
+          ins(%s : {shape}bf16>) outs(%qe : {shape}f8E4M3FN>) {{
+        ^bb0(%u: bf16, %v: f8E4M3FN):
+          %r = arith.truncf %u : bf16 to f8E4M3FN
+          linalg.yield %r : f8E4M3FN
+        }} -> {shape}f8E4M3FN>"""
+    return program(f"%a: tensor<{m}x{k}xf8E4M3FN>, {given}", f"""
+      {second}
       {widened("a", m, k)}
       {widened("b", k, n)}
       %pe = tensor.empty() : tensor<{m}x{n}xf32>
@@ -126,10 +144,66 @@ def test_the_listed_operations_do_a_program(source, design, expected):
     assert _error(want, found) < (0.02 if expected else 1e-30)
 
 
-@pytest.mark.parametrize("design", ["atlas", "mx_gemmini"])
-def test_a_product_of_any_size_becomes_tiles_with_the_arithmetic_of_the_array(design):
-    source = product(33, 65, 5)
+@pytest.mark.parametrize(("step", "takes"), [
+    (Step("mul", ("mul",), (2.0, (0, 1)), 3, 40, ("bf16", "bf16")), [(3, 40)]),
+    (Product((1, 5, 4, 7), True, ("f8E4M3FN", "bf16")), [(5, 7), (4, 7)]),
+    (Product((3, 5, 4, 7), False, ("f8E4M3FN", "bf16")), [(3, 5, 7), (3, 7, 4)])])
+def test_a_placed_function_says_what_it_computes(step, takes):
+    row, = outlined.dispatches(ir.parse(operation_program(DESIGNS["atlas"], [step])))
+    assert row.step() == step
+    assert [kind.get_shape() for kind in row.function.function_type.inputs] == takes
+
+
+@pytest.mark.parametrize(("design", "computed", "transposed"), [
+    ("atlas", False, True),         # the array reads the second factor row by row as columns, and a weight can lie like that
+    ("atlas", True, False),         # the device turns a factor that the program computes
+    ("mx_gemmini", False, False)])
+def test_a_product_of_any_size_is_one_call(design, computed, transposed):
+    source, rng = product(33, 65, 5, computed), np.random.default_rng(2)
     module, placement = placed(source, DESIGNS[design])
+    row, = [row for row in placement["operations"] if row["operation"] == "matmul"]
+    assert [row[key] for key in ("products", "m", "n", "k", "transposed")] == [1, 33, 5, 65, transposed]
+    arguments = [rng.normal(size=(33, 65)).astype(storage_dtype("f8E4M3FN"))] + [
+        rng.normal(size=(65, 5)).astype(storage_dtype("bf16" if computed else "f8E4M3FN")) for _ in range(1 + computed)]
+    want, = evaluate(source.module, arguments)
+    assert _error(want, evaluate(module, arguments)[0]) < 0.005          # rounded once, to BF16
+    assert _error(want, evaluate(products_as_tiles(module, DESIGNS[design]), arguments)[0]) < TOLERANCE
+
+
+def test_products_of_a_batch_are_one_call():
+    kinds = [f"tensor<3x{shape}x" for shape in ("5x7", "7x4", "5x4")]
+    wide = "".join(f"""%{name}e = tensor.empty() : {kind}f32>
+      %{name}w = linalg.generic {{indexing_maps = [affine_map<(p, r, c) -> (p, r, c)>, affine_map<(p, r, c) -> (p, r, c)>],
+          iterator_types = ["parallel", "parallel", "parallel"]}} ins(%{name} : {kind}f8E4M3FN>) outs(%{name}e : {kind}f32>) {{
+        ^bb0(%u: f8E4M3FN, %v: f32):
+          %r = arith.extf %u : f8E4M3FN to f32
+          linalg.yield %r : f32
+        }} -> {kind}f32>
+      """ for name, kind in zip("ab", kinds))
+    source = program(f"%a: {kinds[0]}f8E4M3FN>, %b: {kinds[1]}f8E4M3FN>", f"""{wide}
+      %pe = tensor.empty() : {kinds[2]}f32>
+      %none = linalg.fill ins(%zero : f32) outs(%pe : {kinds[2]}f32>) -> {kinds[2]}f32>
+      %p = linalg.generic {{indexing_maps = [affine_map<(p, r, c, k) -> (p, r, k)>, affine_map<(p, r, c, k) -> (p, k, c)>,
+          affine_map<(p, r, c, k) -> (p, r, c)>], iterator_types = ["parallel", "parallel", "parallel", "reduction"]}}
+          ins(%aw, %bw : {kinds[0]}f32>, {kinds[1]}f32>) outs(%none : {kinds[2]}f32>) {{
+        ^bb0(%u: f32, %v: f32, %w: f32):
+          %m = arith.mulf %u, %v : f32
+          %r = arith.addf %w, %m : f32
+          linalg.yield %r : f32
+        }} -> {kinds[2]}f32>
+      return %p : {kinds[2]}f32>""", f"{kinds[2]}f32>", "f32")
+    module, placement = placed(source, DESIGNS["atlas"])
+    assert [(row["products"], row["m"], row["n"], row["k"]) for row in placement["operations"]] == [(3, 5, 4, 7)]
+    arguments = [np.random.default_rng(3).normal(size=(3, *shape)).astype(storage_dtype("f8E4M3FN")) for shape in ((5, 7), (7, 4))]
+    want, = evaluate(source.module, arguments)
+    assert _error(want, evaluate(module, arguments)[0]) < 0.005
+    assert _error(want, evaluate(products_as_tiles(module, DESIGNS["atlas"]), arguments)[0]) < TOLERANCE
+
+
+@pytest.mark.parametrize("design", ["atlas", "mx_gemmini"])
+def test_a_compiler_without_whole_products_gets_tiles(design):
+    source = product(33, 65, 5)
+    module, placement = placed(source, DESIGNS[design], supports_region=lambda region: region["mapping"] != "matmul")
     assert len(placement["bound_tiles"]) == 2 * 3 * 1
     # Tiles without a seed are the same function. With one, the first tile of a sum takes no seed and the others do.
     assert len({row.function for row in outlined.dispatches(module) if row.is_tile}) == (2 if design == "atlas" else 1)

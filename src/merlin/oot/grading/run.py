@@ -281,6 +281,8 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
     arrays = [_array(p.ctype, p.name, x) for p, x in zip([p for p in params if not p.output], inputs, strict=True)]
     checks = []
     for p, want in zip([p for p in params if p.output], expected, strict=True):
+        if isinstance(want, tuple):
+            raise ValueError(f"{name}: the harness compares with one right result, and {p.name} has {len(want)}")
         near = each and p.element in NUMBERS       # the expected numbers are doubles then, NaN where anything is right
         arrays.append(_array("double" if near else p.ctype, f"{p.name}_expected", want))
         # A sentinel, not zeros, so a forward() that writes nothing cannot pass on an all-zero result.
