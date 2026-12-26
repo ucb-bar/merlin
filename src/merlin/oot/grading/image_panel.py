@@ -15,6 +15,7 @@ from merlin.api import load_bundle
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.frontend import ir
+from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
@@ -140,13 +141,18 @@ def check_study_panels(environment):
             _speedup(json.loads(Path(baseline).read_text()), verdict)
 
 
-def create_panel(design_path, runner, cases, destination, *, placed_arithmetic=False):
+def create_panel(design_path, runner, cases, destination, *, placed_arithmetic=False, weight_layouts=None):
     """Write a device image panel for checked interfaces and their original captures.
 
     The expected results are those of the capture. With ``placed_arithmetic`` they come from the placed functions, for programs
-    that PyTorch computes in more bits than the device has. Then only the inputs of a capture count."""
+    that PyTorch computes in more bits than the device has. Then only the inputs of a capture count.
+
+    ``weight_layouts`` has the records of the weights that lowering transposed, by the name of the case
+    (:class:`merlin.compiler.normalize.weights.WeightLayout`). The grader transposes the weights of the capture in the same way."""
     options = {"expected": "placed"} if placed_arithmetic else {}
-    write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, options) for name, ir, bundle, program in cases],
+    layouts = {name: {"weight_layouts": rows} for name, rows in (weight_layouts or {}).items() if rows}
+    write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, options | layouts.get(name, {}))
+                                           for name, ir, bundle, program in cases],
                 destination, runner_sha256=sha256_file(runner))
 
 
@@ -444,9 +450,10 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
     def run(name):
         interface, bundle, program = cases[name]
         captures[bundle].program(program)
-        data = load_program(bundle, program, io_only=True)
-        return evaluator.run(name, interface.read_text(), hooks.recipe_of(bundle), [value.tobytes() for value in data.arguments],
-                             None if record["cases"][name].get("expected") == "placed" else
+        data, row = load_program(bundle, program, io_only=True), record["cases"][name]
+        arguments = bind_layouts([WeightLayout.from_record(one) for one in row.get("weight_layouts", ())], data.arguments)
+        return evaluator.run(name, interface.read_text(), hooks.recipe_of(bundle), [value.tobytes() for value in arguments],
+                             None if row.get("expected") == "placed" else
                              [value.tobytes() for value in data.goldens])
 
     results = _each(run, cases)
