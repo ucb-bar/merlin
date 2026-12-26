@@ -46,6 +46,8 @@ def load_panel(path, *, schema=IMAGE_PANEL):
     for name, row in record["cases"].items():
         if "score_group" in row and (not isinstance(row["score_group"], str) or not row["score_group"]):
             raise ValueError("a workload score group needs a nonempty name")
+        if "useful_macs" in row and (type(row["useful_macs"]) is not int or row["useful_macs"] <= 0):
+            raise ValueError("expected a positive count of useful MACs")
         if not name or name in {".", ".."} or Path(name).name != name:
             raise ValueError(f"invalid image panel case name {name!r}")
         manifest = _file(path.parent, row["bundle"])
@@ -142,8 +144,8 @@ def check_split(development, qualification, *, schema=IMAGE_PANEL):
             edges = module.attributes.pop(REUSE, ())
             selection = [{k: v for k, v in edge.data.items() if k != "id"} for edge in edges]
             recipe = hooks.recipe_of(bundle) or {}
-            keys[name] = (program, row.get("graph", False), row.get("score_group"), "plan" in row,
-                          ir.print_generic(module), selection, recipe.get("sha256"))
+            keys[name] = (program, row.get("graph", False), row.get("score_group"), row.get("useful_macs"),
+                          "plan" in row, ir.print_generic(module), selection, recipe.get("sha256"))
         return keys
 
     if roster(public, dev) != roster(private, held):
@@ -319,9 +321,11 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
                                              interface=interface)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, StopIteration, subprocess.TimeoutExpired) as exc:
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
-    for row in results.values():
+    for name, row in results.items():
         if row["passed"] and (type(row.get("cycles")) is not int or row["cycles"] <= 0):
             row.update(passed=False, summary="missing positive device cycle count", cycles=None)
+        if row["passed"] and "useful_macs" in record["cases"][name]:
+            row.setdefault("profile", {})["useful_macs"] = record["cases"][name]["useful_macs"]
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
         verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict, cases, record["cases"])

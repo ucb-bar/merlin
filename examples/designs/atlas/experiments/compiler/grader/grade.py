@@ -208,6 +208,19 @@ def transfers(design, events, start, end, *, track_reads=False, outputs=()):
     return totals
 
 
+def feedback(profile):
+    """Keep related counters together in the agent's bounded per-program profile."""
+    def fields(*names):
+        return {name: profile[name] for name in names if name in profile}
+
+    return {
+        "work": fields("logical_dispatches", "launches", "useful_macs", "issued_macs", "instructions"),
+        "bytes": fields("dma_read_bytes", "dma_reread_bytes", "dma_write_bytes"),
+        "commands": fields("dma_loads", "dma_stores", "dma_waits"),
+        "cycles": fields("programmed_delay_cycles", "dma_wait_cycles", "rtl_cycles"),
+    }
+
+
 def grade_image(design, encoded, *, scratch=None, public_only=False):
     """Choose the challenge only after freezing the image. Neither run invokes candidate code."""
     with TemporaryDirectory(dir=scratch) as work:

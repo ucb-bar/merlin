@@ -209,13 +209,15 @@ def test_timing_windows_keep_depth_and_shared_sources():
     from merlin.testgen.workload.study_panel import _cover, _window_cost, window_indices
 
     assert list(window_indices(50, 32)) == [1]
+    assert list(window_indices(65, 32, reuse=True)) == [1, 2]
     assert list(window_indices(96, 32, reuse=True)) == [0, 1]
     assert list(window_indices(65, 32, complete=True)) == [0, 1, 2]
     # Two K tiles, a shared activation, two weights and two BF16 outputs.
-    assert _window_cost([(7, 33, 61)] * 2, (32, 32, 32), complete=False, reuse=False) == (4, 10 * 1024)
+    assert _window_cost([(7, 33, 61)] * 2, (32, 32, 32), complete=False) == (4, 10 * 1024)
+    assert _window_cost([(7, 33, 61)], (32, 32, 32), complete=False, reuse_columns=True) == (4, 10 * 1024)
     # The two sides of a host boundary can reuse the same storage.
     assert _window_cost([(7, 32, 33), (7, 33, 32)], (32, 32, 32),
-                        complete=True, reuse=False) == (4, 7 * 1024)
+                        complete=True) == (4, 7 * 1024)
     rows = {"single": {"covers": ["depth"], "cost": 4}, "pair": {"covers": ["depth", "shared"], "cost": 5}}
     assert _cover(rows, ["shared", "depth", "absent"]) == {"selected": ["pair"], "uncovered": ["absent"]}
 
@@ -438,6 +440,7 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer,
                          stored_weights=(True, True), scale_budget=2048)
     assert record["tiles"] == 4 and record["retained"] == 2
+    assert record["useful_macs"] == 2 * 7 * 33 * 29
     assert record["resident_inputs"] == [2, 3, 4, 5] and not record["restored"]
     source = torch.export.load(tmp_path / "pytorch/0/source.pt2")
     assert any(node.target == torch.ops.aten.matmul.default for node in source.graph.nodes)
@@ -457,6 +460,14 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
         np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**power), ((0, 25), (0, 3))))
     grouped, _ = _capture(load_design(spec), tmp_path / "group", "probe", [(a, w)], quantizer, recipe="tile_static")
     assert grouped["windows"][0]["exponents"] == [-8, -8]
+    # Adjacent columns share one live activation, including across the partial tile.
+    pair, _ = _capture(load_design(spec), tmp_path / "columns", "probe", [(a, w)], quantizer, recipe="tile_static",
+                       reuse_columns=True, stored_weights=(True,), scale_budget=4096)
+    assert pair["useful_macs"] == 7 * 33 * 61
+    assert [r["columns"] for r in pair["windows"]] == [[0, 32], [32, 61]]
+    assert [r["exponents"] for r in pair["windows"]] == [[-8, -6], [-8, -8]]
+    assert pair["resident_inputs"] == [2, 3, 4, 5, 6, 7]
+    assert "prov.softmax" not in (tmp_path / "columns/placed/probe/interface.mlir").read_text()
     # Convolution reverses the operand roles. A skipped pixel still sets the
     # static input range, while the live scale observes just the used columns.
     for recipe, value in (("tile_static", 6), ("tile_dynamic", -8)):
@@ -555,6 +566,8 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
     from merlin.compiler.frontend import ir
     from merlin.contracts import load_design
     from merlin.contracts.numerics.recipes import scaled_recipe
+    from merlin.oot.repository import hooks
+    from merlin.testgen.quantization.authored import convert_tiles
     from merlin.verification.numerical import load_program
 
     quantizer = _timing_quantizer(tmp_path)
@@ -570,12 +583,33 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
         capture_head(design, tmp_path, "head", quantizer, recipe, q, kt, v, np.zeros_like(mask))
     record = capture_head(design, tmp_path, "head", quantizer, recipe, q, kt, v, mask)
     assert record["tiles"] == 6 and record["retained"] == 3
+    assert record["useful_macs"] == 7 * 33 * (64 + 32)
     assert record["payload_bytes"] == 18 * 1024
     assert 0 < record["fp32_comparison"]["rel_l2"] < .1
     data = load_program(tmp_path / "bundle", "head", io_only=True)
     # Q (2), K (4), V (2), two mask panels and two scale columns. No probabilities.
     assert len(data.arguments) == 12 and len(data.goldens) == 1
     module = ir.parse((tmp_path / "placed/head/interface.mlir").read_text())
+    authored = ir.parse((tmp_path / "pytorch/program.mlir").read_text())
+    assert authored.attributes["prov.softmax"] == module.attributes["prov.softmax"]
+    assert module.attributes["prov.softmax"].data == recipe["softmax"]
+    # A source softmax cannot acquire numerical provenance from metadata alone.
+    torch = pytest.importorskip("torch")
+    original = torch.export.load(tmp_path / "pytorch/source.pt2")
+    sites = json.loads((tmp_path / "pytorch/annotations.json").read_text())
+    with pytest.raises(ValueError, match="consistent quantized softmax"):
+        convert_tiles(original, original.example_inputs[0], sites=sites)
+    # Replay the same plan through `merlin oot lower`, without the test generator.
+    repo = tmp_path / "starter"
+    manifest = repo / "merlin-oot.json"
+    raw = json.loads(manifest.read_text())
+    raw["accepts"].append("dispatch_ordered")
+    manifest.write_text(json.dumps(raw))
+    replay = tmp_path / "replay"
+    report = hooks.lower(repo, tmp_path / "bundle", [design], replay,
+                         selected_plan=tmp_path / "placed/selected-plan.json")
+    assert report["ok"]
+    assert (replay / "head/interface.mlir").read_bytes() == (tmp_path / "placed/head/interface.mlir").read_bytes()
     chain = [
         {"name": "VMATPUSH_W_MXU1", "fields": {"weight_slot": 0}},
         {"name": "VMATMUL_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
@@ -600,7 +634,7 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
         check_chains(module, design, [e for e in events if e["name"] != "VFP8PACK"])
 
 
-def _sample_products(tmp_path, model, args, tile):
+def _sample_products(tmp_path, model, args, tile, *, capacity=65536):
     from types import SimpleNamespace
 
     import pytest
@@ -620,7 +654,7 @@ def _sample_products(tmp_path, model, args, tile):
                               record={"files": {"source.pt2": {}}}, arguments=[SimpleNamespace(kind="input")] * len(args))
     data = SimpleNamespace(arguments=[a.numpy() for a in args],
                            goldens=[x.numpy() for x in torch.utils._pytree.tree_leaves(model(*args))])
-    cases = _candidates([("phase", program, 2)], tile, 65536)
+    cases = _candidates([("phase", program, 2)], tile, capacity)
     _, cover = _select(cases)
     rows = [cases[key] for key in cover["selected"]]
 
@@ -669,6 +703,16 @@ def test_workload_samples_torch_before_rounding_and_rejects_an_encoded_zero_tail
     (row,), samples = _sample_products(tmp_path, Product(), args, (32, 32, 32))
     assert row["pytorch_sites"] == ["matmul"]
     np.testing.assert_array_equal(next(iter(samples.values()))[0], x.tanh().numpy(), strict=True)
+    # A second column tile is useful only if it is live and fits the same image.
+    w = torch.ones((32, 34))
+    (wide,), _ = _sample_products(tmp_path, Product(), (x, w), (32, 32, 32))
+    # With only 8 KiB the pair fits alone, but would push the scales onto the host.
+    (narrow,), _ = _sample_products(tmp_path, Product(), (x, w), (32, 32, 32), capacity=8192)
+    assert wide["reuse_columns"] and wide["window_bytes"] == 7168
+    assert not narrow["reuse_columns"] and narrow["window_bytes"] == 4096
+    w[:, 32:] = -0.
+    with pytest.raises(ValueError, match="no live PyTorch input window"):
+        _sample_products(tmp_path, Product(), (x, w), (32, 32, 32))
     x[-1] = 1e-12
     with pytest.raises(ValueError, match="no live PyTorch input window"):
         _sample_products(tmp_path, Product(), args, (32, 32, 32))

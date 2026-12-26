@@ -877,6 +877,16 @@ def test_shared_weight_bundle_comparison_and_replay(tmp_path):
     with pytest.raises(ValueError, match="share a capture"):
         check_split(panels[0], panels[0])
     changed = bundle / "changed.json"
+    record, _ = load_panel(panels[1])
+    record["cases"]["test"]["useful_macs"] = 32 ** 3
+    write_pretty_json(changed, record)
+    with pytest.raises(ValueError, match="differ in required cases"):
+        check_split(panels[0], changed)
+    record["cases"]["test"]["useful_macs"] = True
+    write_pretty_json(changed, record)
+    with pytest.raises(ValueError, match="useful MACs"):
+        load_panel(changed)
+    changed.unlink()
     with pytest.raises(ValueError, match="differs from the selected placement"):
         write_panel(IMAGE_PANEL, spec, [("test", interface, bundle, result.name, {"plan": choice})], changed)
     write_pretty_json(choice, plan)

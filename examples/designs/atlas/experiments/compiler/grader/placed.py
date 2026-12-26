@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 from collections import Counter
 from itertools import count
@@ -325,7 +326,13 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
         if not replay.passed or not replay.cycles:
             raise ValueError(f"AtlasCore replay failed: {replay.detail}")
         profile["rtl_cycles"] = replay.cycles
-    profile.update(instructions=model["instructions"], launches=1,
+    # Count dynamic products, excluding weight pushes, conversions and readouts.
+    binding = design.software["mappings"][mapping]
+    products = {s["instruction"] for s in binding["stages"] if s["role"] in ("first_product", "next_product")}
+    issued = sum(event["name"] in products for event in events)
+    profile.update(logical_dispatches=sum(ir.op_name(op) in (TILE, DISPATCH) for op in block.ops),
+                   issued_macs=issued * math.prod(binding["tile"]),
+                   instructions=model["instructions"], launches=1,
                    dma_wait_cycles=dma_wait_cycles(destination / "trace.log"))
     result = {**evidence, "profile": profile, "utilization": model["utilization"],
               "passed": True, "summary": outcome.detail, "cycles": outcome.cycles,
@@ -607,6 +614,10 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     metrics.update(engine="penguin-functional", fidelity="functional", panel_sha256=result["panel_sha256"])
     # The stage runner saves metrics and discards the grader's temporary directory.
     metrics["launches_by_case"] = {name: row["launches"] for name, row in result["cases"].items() if row["passed"]}
+    if "scored_programs" in metrics:
+        for group in metrics["profile_by_program"].values():
+            for name, profile in group.items():
+                group[name] = grade.feedback(profile)
     rtl = {name: row["profile"]["rtl_cycles"] for name, row in result["cases"].items()
            if "rtl_cycles" in row.get("profile", {})}
     if rtl:

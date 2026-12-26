@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import secrets
 import shutil
 import subprocess
@@ -103,7 +104,8 @@ def shared_capture(design, root, public, seed, source, quantizer, *, score=False
     for name, result, selection in (("separate", baseline, plan), ("retained", retained, replay)):
         write([result], root / name, selection)
         interface = root / name / result.name / "interface.mlir"
-        options = {"plan": root / name / "selected-plan.json"}
+        options = {"plan": root / name / "selected-plan.json",
+                   "useful_macs": 2 * math.prod(design.software["mappings"][MAPPING]["tile"])}
         if score and result is retained:
             options["score_group"] = "retained_weight"
         cases.append((name, interface, bundle, result.name, options))
@@ -189,7 +191,8 @@ def ordered_capture(design, root, public, seed, quantizer, *, epilogue="bias_rel
                     if path.exists() and path.read_text() != part:
                         path = public / f"{prefix}-{sites}.mlir"
                     path.write_text(part)
-        options = {"plan": cover / "selected-plan.json", "graph": True}
+        options = {"plan": cover / "selected-plan.json", "graph": True,
+                   "useful_macs": m * n * k * (2 if chain else 1)}
         if chain:
             options["continuation"] = _continuation(design, root / "ordered", form, quantizer,
                                                      root / "pytorch")
@@ -454,7 +457,8 @@ SOC_TASK = """
 ## Shuttle and Atlas timing
 
 The performance objective is the geometric mean of paired SoC RTL speedups for
-the fused MXU0 bias and ReLU, the scaled MXU1 grid and any connected attention head.
+the fused MXU0 bias and ReLU, the shared-input projection, the scaled MXU1 grid
+and any connected attention head.
 Penguin probes still have their own confirmation. Both tiers require a 2% gain
 on independent operands with no regression on any scored program.
 
@@ -518,6 +522,8 @@ and issue order. Never choose a schedule from tensor values or hard-code grid si
 The DRAM slot stride is not the required VMEM footprint. Reductions can outlive
 a bank's worth of operands. Recycle staging space after the last use and DMA
 completion, including when a later consumer needs the same input again.
+Use the work and DMA profiles to distinguish logical dispatches from device
+launches and repeated reads. Padded MACs do not increase the useful work.
 """
 
 

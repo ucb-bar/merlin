@@ -16,7 +16,7 @@ from merlin.compiler.interface.tiles import reference_recipe
 from merlin.compiler.pipeline import lower, selected_plan, write
 from merlin.contracts import load_design
 from merlin.contracts.numerics.recipes import scaled_recipe
-from merlin.testgen.quantization.authored import capture_tiles
+from merlin.testgen.quantization.authored import capture_tiles, convert_tiles
 from merlin.testgen.quantization.floating import view_dtype, write_capture
 from merlin.testgen.workload.study_geometry import shape_probes
 from merlin.testgen.workload.study_panel import (
@@ -25,6 +25,7 @@ from merlin.testgen.workload.study_panel import (
     synthetic_cases,
     timing_geometry,
     window_indices,
+    window_macs,
 )
 from merlin.verification.design_reference import (
     bf16_tree32_q12,
@@ -113,17 +114,20 @@ def _windows(design, directory, quantizer, lhs, rhs, rows, columns, source, role
     return tiles, result, factors
 
 
-def _live_window(a, w, m, n, *, complete=False, reuse=False):
+def _live_window(a, w, m, n, *, complete=False, reuse_rows=False, reuse_columns=False):
     """Check the actual packed rows and columns, ignoring the sign bit of zero."""
-    rows = window_indices(len(a), m, complete=complete, reuse=reuse)
-    cols = window_indices(len(w), n, complete=complete)
-    left = (a[rows.start*m:rows.stop*m] & 0x7f).any(axis=0)
-    right = (w[cols.start*n:cols.stop*n] & 0x7f).any(axis=0)
-    return bool((left & right).any())
+    if complete:
+        return bool(((a & 0x7f).any(axis=0) & (w & 0x7f).any(axis=0)).any())
+    rows = window_indices(len(a), m, reuse=reuse_rows)
+    cols = window_indices(len(w), n, reuse=reuse_columns)
+    # A live neighbor must not hide a completely zero tail.
+    left = [(a[i*m:(i+1)*m] & 0x7f).any(axis=0) for i in rows]
+    right = [(w[j*n:(j+1)*n] & 0x7f).any(axis=0) for j in cols]
+    return all((x & y).any() for x in left for y in right)
 
 
 def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=None, input_peaks=None,
-             complete=False, reuse=False, stored_weights=(), scale_budget=0):
+             complete=False, reuse_rows=False, reuse_columns=False, stored_weights=(), scale_budget=0):
     """Bind the observed PyTorch operands once per SSA edge. Restore only after the last K panel."""
     import torch
     from m2m.contract_tile import tile
@@ -150,12 +154,12 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
         return np.pad(panel, ((0, step - len(panel)), (0, -panel.shape[1] % k)))
 
     left = pairs[0][0]
-    row_ids = window_indices(left.shape[0], m, complete=complete, reuse=reuse)
+    row_ids = window_indices(left.shape[0], m, complete=complete, reuse=reuse_rows)
     restored = np.empty((left.shape[0], pairs[0][1].shape[1]), np.float32) if complete else None
     for index, (lhs, rhs) in enumerate(pairs):
         if not np.array_equal(left, lhs):
             raise ValueError("the source does not have identical shared activations")
-        col_ids = window_indices(rhs.shape[1], n, complete=complete)
+        col_ids = window_indices(rhs.shape[1], n, complete=complete, reuse=reuse_columns)
         # An im2col activation uses one live exponent over all spatial positions.
         full = role == "conv" and scales["activation_rows"]
         exported = window_indices(rhs.shape[1], n, complete=True) if full else col_ids
@@ -166,7 +170,7 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
         if len(tiles) != depth * len(row_ids) * len(exported):
             raise ValueError("authored product changed the logical tile grid")
         (a, sa), (w, sw) = _encode(design, scales, lhs, rhs, role, peak)
-        if not _live_window(a, w, m, n, complete=complete, reuse=reuse):
+        if not _live_window(a, w, m, n, complete=complete, reuse_rows=reuse_rows, reuse_columns=reuse_columns):
             raise ValueError(f"{name}: sampled FP8 inputs have no common nonzero reduction lane")
         for i, j in itertools.product(row_ids, col_ids):
             ai, wi = i if len(sa) > 1 else 0, j if len(sw) > 1 else 0
@@ -226,7 +230,7 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
             return tuple(outputs)
 
     tiles, retained = _place(design, directory, name, Products(), tuple(arguments), expected, len(chains), restore)
-    return {"program": name, "windows": windows, "tiles": tiles,
+    return {"program": name, "windows": windows, "tiles": tiles, "useful_macs": window_macs(windows),
             "retained": retained, "role": role, "restored": restore, "scale_bytes": scale_bytes if restore else 0,
             "resident_inputs": sorted(resident)}, restored
 
@@ -280,6 +284,9 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
     rule = quantizer(MAPPING, calibration_samples=[], recipe=recipe["recipe"])
     tiles, actual, scales = _scaled_tiles(design, directory / "pytorch", Head(), inputs, rule, count=3,
                                           decompositions={"aten.view.dtype": view_dtype})
+    sites = json.loads((directory / "pytorch/annotations.json").read_text())
+    if [(s.get("role"), s.get("quantization")) for s in sites] != [(r, recipe) for r in ("qk", "softmax", "pv")]:
+        raise ValueError("authored attention differs from the selected numerical recipe")
     observed = iter(tiles)
     multipliers = iter(scales)
 
@@ -352,33 +359,23 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
     outputs = blocks(padded(expected, repeat=True)).reshape(-1, 32, 32)
     goldens = tuple(torch.from_numpy(x).bfloat16() for x in outputs)
     chains = len(query) * (len(key) + len(value))
-    count, retained = _place(design, directory, name, PackedHead(), tuple(arguments), goldens, chains, True,
-                             softmax=recipe["softmax"])
+    count, retained = _place(design, directory, name, PackedHead(), tuple(arguments), goldens, chains, True, sites=sites)
     scale_bytes = len(factors) * 32 * 32 * 2
     size = sum(x.numel() * x.element_size() for x in (*arguments[:-2], *goldens))
     return {"program": name, "role": "attention", "shape": [rows, width, keys, channels],
+            "useful_macs": rows * keys * (width + channels),
             "tiles": count, "retained": retained, "restored": True, "scale_bytes": scale_bytes,
             "payload_bytes": size + scale_bytes, "resident_inputs": [],
             "fp32_comparison": {k: accuracy[k] for k in ("cosine", "rel_l2", "max_abs")}}
 
 
-def _place(design, directory, name, model, args, expected, chains, restore, *, softmax=None):
+def _place(design, directory, name, model, args, expected, chains, restore, *, sites=()):
     """Place the checked packed program and select its in-order K continuations."""
     import torch
-    from m2m.api import convert
-    from xdsl.dialects.builtin import StringAttr
-
-    from merlin.compiler.frontend import ir
 
     tile_recipe = reference_recipe(design, MAPPING)
     exported = torch.export.export(model, args)
-    converted = convert(exported, args, decompositions={"aten.view.dtype": view_dtype})
-    if softmax:
-        converted.module.attributes["prov.softmax"] = StringAttr(softmax)
-        converted.mlir_text = ir.print_generic(converted.module)
-    converted.module.verify()
-    if converted.opaque_calls:
-        raise ValueError("timing capture contains opaque calls")
+    converted = convert_tiles(exported, args, sites=sites, decompositions={"aten.view.dtype": view_dtype})
     for actual, golden in zip(exported.module()(*args), expected, strict=True):
         if not torch.equal(actual.view(torch.uint16), golden.view(torch.uint16)):
             raise ValueError(f"{name} differs from the independent BF16 reference")
@@ -453,6 +450,10 @@ def _operands(shape, tile_k, rng):
 
 
 def _write_study(destination, panel, programs, checks):
+    if any(not 0 < p["useful_macs"] <= p["tiles"] * math.prod(panel["tile_mkn"]) for p in programs):
+        raise ValueError("sampled MACs exceed the selected dense tile grid")
+    if "source_product_macs" in panel:
+        panel["sampled_product_macs"] = sum(p["useful_macs"] for p in programs)
     write_pretty_json(destination / "study.json", panel)
     write_pretty_json(destination / "timing.json", {
         "schema": "merlin.tile_timing.v1", "source_checks": checks, "programs": programs,
@@ -465,13 +466,8 @@ def _write_study(destination, panel, programs, checks):
         name = row["program"]
         root = destination / name
         placed = root / "placed"
-        options = {"plan": placed / "selected-plan.json"}
-        if row.get("score_group"):
-            options["score_group"] = row["score_group"]
-        if "resident_inputs" in row:
-            options["resident_inputs"] = row["resident_inputs"]
-        if row.get("soc_probe"):
-            options["soc_probe"] = True
+        options = {k: row[k] for k in ("score_group", "resident_inputs", "soc_probe", "useful_macs") if k in row}
+        options["plan"] = placed / "selected-plan.json"
         cases.append((name, placed / name / "interface.mlir", root / "bundle", name, options))
     return cases
 
@@ -514,7 +510,7 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
             raise ValueError("placed tile count differs from the synthetic grid")
         if role and not record["restored"]:
             raise ValueError("the synthetic scale probe needs a legal BF16 exit")
-        if name == "scaled":
+        if name in ("scaled", "shared_lhs"):
             record["soc_probe"] = True
         if name in scored.values() and not role and name not in ("bank_capacity", "partial"):
             record["score_group"] = name
@@ -550,7 +546,7 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
             raise ValueError("partial comparison requires one two-panel reduction")
         write([separate], root / "reload", baseline)
         probes.append(("reload", root / "reload/partial/interface.mlir", root / "bundle", "partial",
-                       {"plan": root / "reload/selected-plan.json"}))
+                       {"plan": root / "reload/selected-plan.json", "useful_macs": math.prod(cases["partial"]["shape_mkn"])}))
     return probes
 
 
@@ -601,7 +597,8 @@ def emit_workload(design, facts, bundle, destination, quantizer, *, prefix="", r
             if len(set(roles)) != 1:
                 raise ValueError("shared inputs require compatible quantization roles")
             probe, _ = _capture(design, destination / name, name, pairs, quantizer, recipe=recipe, role=roles[0],
-                                input_peaks=row.get("input_peaks"), reuse=row["reuse_rows"],
+                                input_peaks=row.get("input_peaks"), reuse_rows=row["reuse_rows"],
+                                reuse_columns=row["reuse_columns"],
                                 stored_weights=row["stored_weights"], scale_budget=budget)
             rows = [probe]
         if rows[0]["role"] == "attention":

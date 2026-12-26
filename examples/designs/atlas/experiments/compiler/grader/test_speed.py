@@ -93,6 +93,14 @@ def test_repeated_call_refreshes_only_live_spans_and_counts_the_wait_once(tmp_pa
     assert speed.phases(both, 49, repeated=True) == {
         "setup": 90, "first_call": 59, "stage": 10, "upload": 5, "launch_wait": 30, "readback": 4}
     assert speed.phases(first, 30, repeated=False)["first_call"] == 59
+    cold = "atlas-observe begin=7 end=27 cycles=20 retired=9 reason=2\n"
+    warm = "atlas-observe begin=67 end=84 cycles=17 retired=8 reason=2\n"
+    observed = speed.phases(both + cold + warm, 49, repeated=True)
+    assert observed["active_cycles"] == 17 < observed["launch_wait"]
+    for bad in ("", warm + warm, cold, warm.replace("84", "85"), warm.replace("retired=8", "retired=0"),
+                warm.replace("reason=2", "reason=1"), warm.replace("84 cycles=17", "98 cycles=31")):
+        with pytest.raises(ValueError, match="activity trace"):
+            speed.phases(both + cold + bad, 49, repeated=True)
     for log, cycles in ((first, 49), (both, 79), (both, 198)):
         with pytest.raises(ValueError, match="inconsistent"):
             speed.phases(log, cycles, repeated=True)
@@ -117,8 +125,11 @@ def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(
         return row
 
     def checked(a, b):
+        profile = {"dma_loads": 3, "dma_stores": 2, "dma_waits": 5, "dma_read_bytes": 8192,
+                   "vloads": 6, "vstores": 2,
+                   "launches": 1, "logical_dispatches": 3, "useful_macs": 28000, "issued_macs": 32768}
         return {"panel_sha256": "panel", "passed": True, "checks": [], "summary": "", "metrics": {},
-                "cases": {k: {"cycles": t, "launches": 1, "profile": {"dma_loads": 3, "dma_stores": 2, "dma_waits": 5}}
+                "cases": {k: {"cycles": t, "launches": 1, "profile": profile}
                           for k, t in zip(cases, (a, b, 1), strict=True)}}
 
     monkeypatch.setattr(speed, "measure_placed", measure)
@@ -131,6 +142,9 @@ def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(
     assert metrics["speedup"] == pytest.approx((2 * 100 / 101)**.5)
     assert metrics["cycles_by_program"] == {"fused": 50, "scaled": 101}
     assert metrics["profile_by_program"]["fused"]["bytes"]["resident_bytes"] == 8
+    assert metrics["profile_by_program"]["fused"]["bytes"]["dma_read_bytes"] == 8192
+    assert metrics["profile_by_program"]["fused"]["work"] == {
+        "launches": 1, "logical_dispatches": 3, "useful_macs": 28000, "issued_macs": 32768}
     assert metrics["profile_by_program"]["fused"]["commands"] == {"dma_loads": 3, "dma_stores": 2, "dma_waits": 5}
     confirm_gain(candidate, baseline)
     assert not candidate["passed"]  # One program regressed.

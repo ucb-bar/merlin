@@ -81,7 +81,22 @@ def phases(log, cycles, *, repeated):
     if (not int(setup) or len(timing) != 1 + repeated or any(min(row.values()) <= 0 for row in timing)
             or cycles != (sum(timing[-1].values()) if repeated else timing[0]["launch_wait"])):
         raise ValueError("incomplete or inconsistent Atlas host timing")
-    return {"setup": int(setup), "first_call": sum(timing[0].values()), **timing[-1]}
+    profile = {"setup": int(setup), "first_call": sum(timing[0].values()), **timing[-1]}
+    # An optional passive RTL monitor samples execRun at launch and halt.
+    # Its interval is inside the poll. It never contributes an extra score term.
+    if "atlas-observe" in log:
+        samples = re.findall(r"atlas-observe begin=(\d+) end=(\d+) cycles=(\d+) retired=(\d+) reason=(\d+)", log)
+        if len(samples) != len(timing) or log.count("atlas-observe") != len(samples):
+            raise ValueError("incomplete Atlas activity trace")
+        previous = 0
+        for row, sample in zip(timing, samples, strict=True):
+            begin, end, active, retired, reason = map(int, sample)
+            if (not previous <= begin < end or end - begin != active or active > row["launch_wait"]
+                    or not retired or reason not in (2, 3)):
+                raise ValueError("inconsistent Atlas activity trace")
+            previous = end
+            profile["active_cycles"] = active
+    return profile
 
 
 def execute(directory, choice, tools, outcome, *, repeated, timeout):
@@ -174,14 +189,13 @@ def placed_panel(design, cases, output, result, *, seed, baseline=None, workload
                    harness_source_sha256=sha256_file(HOST),
                    launches_by_case={name: result["cases"][name]["launches"] for name in names})
     # Pair the measured phases with traffic from the same qualified image.
-    metrics["profile_by_program"] = {
-        row.program: {
-            "cycles": row.profile["host"],
-            "bytes": {key: row.profile[key] for key in ("live_bytes", "resident_bytes", "readback_bytes", "image_bytes")},
-            "commands": {key: result["cases"][row.program]["profile"][key]
-                         for key in ("dma_loads", "dma_stores", "dma_waits")},
-        } for row in current.results
-    }
+    profiles = metrics["profile_by_program"] = {}
+    for row in current.results:
+        profile = grade.feedback(result["cases"][row.program]["profile"])
+        profile["cycles"] = row.profile["host"]
+        for key in ("live_bytes", "resident_bytes", "readback_bytes", "image_bytes"):
+            profile["bytes"][key] = row.profile[key]
+        profiles[row.program] = profile
     if previous and measured["passed"]:
         gains = {row.program: base.cycles / row.cycles
                  for row, base in zip(current.results, previous.results, strict=True)}
