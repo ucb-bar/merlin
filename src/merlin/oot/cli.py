@@ -373,14 +373,14 @@ def _run(args) -> int:
         baseline = None
         if base:
             baseline = execution.run(base, out=out / "baseline", deny=private + ((candidate,) if opposed else ()),
-                                     **options)
+                                     drawn_for=candidate, **options)
         if args.escalate:  # programs the engine read no result for are judged on another fidelity
             again = {k: options[k] for k in ("count", "families", "max_dim", "sandbox", "timeout_s", "isa", "unpinned",
                                              "sims", "design", "jobs")}  # fmt: skip
             for repo, other, one in ((candidate, base, report), (base, candidate, baseline)):
                 if one is not None:
                     execution.escalate(repo, one, fidelity=args.escalate,
-                                       deny=private + ((other,) if opposed else ()), **again)
+                                       deny=private + ((other,) if opposed else ()), drawn_for=candidate, **again)
     except ManifestError as exc:
         if base is not None and base != candidate and report is not None:
             print(f"error: baseline {exc}", file=sys.stderr)
