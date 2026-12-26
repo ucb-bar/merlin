@@ -81,7 +81,10 @@
   "objective": {
     "tier": "speed",
     "metric": "speedup",
-    "min_gain": 0.02
+    "min_gain": 0.02,
+    "minimums": {
+      "speed": 0
+    }
   },
   "budget": {
     "max_rounds": 8,

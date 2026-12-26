@@ -89,7 +89,7 @@
       }
     ]
   },
-  "budget": {"max_rounds": 8, "round_timeout_s": 7200, "plateau_rounds": 3},
+  "budget": {"max_rounds": 8, "accept_author_stop": false, "round_timeout_s": 7200, "plateau_rounds": 3},
   "stages": [
     {
       "name": "functional",

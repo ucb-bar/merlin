@@ -206,6 +206,44 @@
         ]
       },
       {
+        "name": "commands-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "rtl-checks",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "24",
+          "--gate",
+          "funct_legal,local_address_bounds,move_shape,config_before_use,fence_before_return",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "offload-final",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "offload",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "24",
+          "--timeout",
+          "240",
+          "--sandbox",
+          "--verdict"
+        ],
+        "final": true
+      },
+      {
         "name": "operations-final",
         "timeout_s": 1800,
         "final": true,
