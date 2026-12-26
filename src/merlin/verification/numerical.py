@@ -50,21 +50,21 @@ class FloatPolicy:
 
 
 def read_safetensors(path: Path) -> dict[str, np.ndarray]:
-    """Every tensor of a safetensors file, memory-mapped read-only."""
+    """Share one read-only mapping across all tensors, even for thousands of tile arguments."""
     with path.open("rb") as stream:
         size = struct.unpack("<Q", stream.read(8))[0]
         header = json.loads(stream.read(size))
+        data = np.memmap(stream, dtype=np.uint8, mode="r")
     header.pop("__metadata__", None)
     tensors = {}
     for key, entry in header.items():
         start, end = entry["data_offsets"]
         element = {"F8_E4M3": "f8E4M3FN", "BF16": "bf16"}.get(entry["dtype"])
         dtype = reference.storage_dtype(element) if element else _SAFETENSORS[entry["dtype"]]
-        if end == start:
-            tensors[key] = np.zeros(entry["shape"], dtype)
-            continue
-        tensors[key] = np.memmap(path, dtype=dtype, mode="r", offset=8 + size + start,
-                                 shape=tuple(entry["shape"]))
+        value = np.ndarray(tuple(entry["shape"]), dtype=dtype, buffer=data, offset=8 + size + start)
+        if start < 0 or value.nbytes != end - start:
+            raise ValueError(f"{key}: tensor byte range differs from shape and dtype")
+        tensors[key] = value
     return tensors
 
 
@@ -337,6 +337,6 @@ def verify_program(bundle_dir: str | Path, program: str, received_text: str, pre
     return report
 
 
-__all__ = ["FloatPolicy", "ProgramData", "TIE_DISTANCE", "anchored_check", "binding_consistency", "compare",
+__all__ = ["TIE_DISTANCE", "FloatPolicy", "ProgramData", "anchored_check", "binding_consistency", "compare",
            "conversion_index", "is_quantize", "load_program", "read_npz", "read_safetensors", "rewrite_equivalence",
            "rounded_operand", "verify_program"]

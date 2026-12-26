@@ -1,18 +1,49 @@
-"""Anchoring at every recorded int8 conversion: quantizes and static per-head attention planes."""
+"""Read captured tensors and anchor quantizes and static per-head attention planes."""
 
 import json
 import shutil
+import struct
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from merlin.api import load_bundle, prepare
 from merlin.infra.artifacts import file_sha256
 from merlin.verification import reference
-from merlin.verification.numerical import anchored_check, conversion_index, is_quantize, load_program, verify_program
+from merlin.verification.numerical import (
+    anchored_check,
+    conversion_index,
+    is_quantize,
+    load_program,
+    read_safetensors,
+    verify_program,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "frontend"
 ATTENTION = FIXTURES / "attention-int8"
+
+
+def test_tiled_arguments_share_one_read_only_mapping(tmp_path):
+    path = tmp_path / "inputs.safetensors"
+    records = {"x": {"dtype": "I8", "shape": [2], "data_offsets": [0, 2]},
+               "y": {"dtype": "I16", "shape": [], "data_offsets": [2, 4]},
+               "empty": {"dtype": "F32", "shape": [0, 3], "data_offsets": [4, 4]}}
+
+    def read():
+        header = json.dumps(records).encode()
+        path.write_bytes(struct.pack("<Q", len(header)) + header + struct.pack("<bbh", 7, -3, 257))
+        return read_safetensors(path)
+
+    values = read()
+    assert values["x"].base is values["y"].base
+    assert all(not value.flags.writeable for value in values.values())
+    assert values["x"].tolist() == [7, -3]
+    assert values["y"].shape == () and values["y"].item() == 257
+    assert values["empty"].shape == (0, 3)
+    records["x"]["data_offsets"][1] = 3
+    with pytest.raises(ValueError, match="tensor byte range"):
+        read()
 
 
 def test_attention_program_anchors_quantizes_and_planes():
