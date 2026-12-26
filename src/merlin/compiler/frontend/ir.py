@@ -85,7 +85,10 @@ def parse_stage(text: str, *, timeout: float = 120) -> ModuleOp:
     from merlin.compiler.ir.xdsl_io import DenseFloatParser
 
     def read(source):
-        return parse_module(context(dialects=(LLVM,)), source, parser=DenseFloatParser)
+        try:
+            return parse_module(context(dialects=(LLVM,)), source, parser=DenseFloatParser)
+        except (OverflowError, MemoryError) as exc:
+            raise ValueError(f"a constant has more elements than memory can hold: {exc}") from exc
 
     try:
         return read(text)
