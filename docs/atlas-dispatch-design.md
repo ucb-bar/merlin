@@ -2,6 +2,67 @@
 
 The [SmolVLA generation and performance report](atlas-smolvla-performance.md) covers the subsequent MXU1 workload, AtlasCore checks and measured comparison with handwritten Atlas.
 
+## Automatic placement and host timing
+
+**Goal.** Start from a PyTorch graph, select a legal placement without a supplied plan, and reduce elapsed Shuttle and Atlas cycles for the same outputs. Keep the generated compiler (`8253346457d2`) unchanged throughout this experiment. Use a separate run to test what a newly generated compiler learns.
+
+The [matched RTL measurements](atlas-test-coverage.md#matched-shuttle-and-atlas-calls) give us a hypothesis. Grouping three pairs of projections by hand cut seven launches to four with the same 630 logical dispatches. Staging live inputs once saved 746,906 of the 827,198 cycles. Staging still took 62% of the grouped time. Those samples cover just 0.0124% of captured SmolVLA product MACs. The first question is whether Merlin can find the same reuse in a real graph. The second is how much time it saves including the work between calls.
+
+### 1. Reproduce the first refusal
+
+Use the [synthetic performance kit](../examples/designs/atlas/experiments/compiler/README.md#synthetic-performance-checks) with `--recipe tile_vpu`. Set `kit` to the prepared directory and `MERLIN_LOOP_WORKSPACE` to the frozen compiler. Keep the existing kit for diagnosis. Prepare a fresh kit after changing the spec, CCA description, frontend or placement code. Check that a second preparation reuses the inputs and that the public compiler command can import xDSL inside the grading sandbox. Recompile and grade on every trial.
+
+```sh
+head="$kit/grader/development/performance/attention"
+trial=$(mktemp -d "$TMPDIR/atlas-placement.XXXXXXXX")
+merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" --bundle "$head/bundle" \
+  --selected-plan "$head/placed/selected-plan.json" --out "$trial/replay"
+cmp "$head/placed/attention/interface.mlir" "$trial/replay/attention/interface.mlir"
+merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" --bundle "$head/bundle" \
+  --out "$trial/automatic"
+```
+
+On the frozen baseline the replay passes with eight matrix tiles and four scale dispatches. The last command fails at Merlin intake with `C06`. Compare the same inputs at each boundary before changing the compiler.
+
+| Input | Plan | Observation on the 50 × 163 head |
+| --- | --- | --- |
+| Logical or packed | Repository default | Mixed FP8 and BF16 rejected before placement |
+| Logical quantized graph | Ordered | 48 tiles, no placed scales. The generated softmax matcher rejects the graph. |
+| Packed graph | Ordered | 48 tiles and 16 placed scales compile. No partial reuse requested. |
+| Packed graph | Saved selection | Same 64 dispatches, 32 retained partials, one verified image |
+
+### 2. Make the quantized graph sufficient
+
+1. Start in the [OOT hooks](../src/merlin/oot/repository/hooks.py) and [pipeline](../src/merlin/compiler/pipeline/__init__.py). Derive ordered intake from the admitted recipe and the compiler's declared `dispatch_ordered` mappings. Respect explicit selections. Keep unsupported types and targets closed. Test the packed input first to isolate this change.
+2. Trace `source.pt2` through the generated TorchAO hook, `pytorch/program.pt2`, model2MLIR, and the selected SSA. Compare with [`capture_head` and `_place`](../examples/designs/atlas/experiments/compiler/performance.py). Move only the necessary packing and scale handling into the normal conversion path. The experiment should consume that path. Preserve the full reduction, rounding points, masks, padding, scale restoration and live outputs.
+3. Match an eligible QK → softmax → PV region using [dataflow](../src/merlin/compiler/quantization/dataflow.py) and its [numerical recipe](../examples/designs/atlas/spec/nums.py). Scope provenance to that region. A module tag alone cannot authorize VPU softmax. Test an unrelated softmax, an extra consumer, a fully masked row and an unsupported scale. Keep a legal host boundary or report a refusal. Leave FP32 softmax recipes unchanged.
+
+**Pass when** the public head and a head surrounded by other operations lower without a hand-built capsule or a pinned selection. Replaying the automatic selection must reproduce its interface. Check independent BF16 words, guard bytes, issued MXU and VPU work, and absence of an intermediate host round trip. Measure drift from FP32 separately.
+
+### 3. Choose launch boundaries independently of fusion
+
+Follow [tutorial 04](../examples/tutorials/04-fusion-and-dispatches.ipynb). Keep the existing [cover search](dispatch-egraph-plan.md) for logical fusion. First hold that cover and the arithmetic fixed. Use the public `shared_lhs` case to compare two calls with a single image reading the same live activation. Use product, bias and ReLU with `--single-image` to check that changing cuts alone can leave the machine code unchanged.
+
+- Review upstream [group discovery](https://github.com/ucb-bar/merlin/blob/40d974445fc58a4268729a68b64911760206c431/src/merlin/compiler/schedule/program.py) and [binding](https://github.com/ucb-bar/merlin/blob/40d974445fc58a4268729a68b64911760206c431/src/merlin/oot/placement.py). They use outlined calls. Discovery requires producer-consumer connectivity and binding rejects bound tiles. Reuse the ordering, lifetime and port checks for this branch's `merlin_iface`. Add only the missing case of neighboring pure computations sharing an identical live SSA operand.
+- Try the largest legal group first and retain a split fallback. Preserve external results, tails, aliases and residency requests. Reject a host barrier, conflicting layout, changed scale domain or overlapping writes. Compile the whole candidate to check ports, storage, registers, instruction memory and timing. Record refusals. The OOT owns physical allocation, DMA and static scheduling.
+- Use [`compare_choices`](../src/merlin/compiler/placement/experiment.py) for paired trials and fresh confirmation on the composed result. Verify the selected interface, actual launches and transferred bytes. Avoid summing isolated region costs when a shared image can eliminate traffic. Keep the incumbent on ties, failed verification or regression.
+
+**Pass when** the same input produces both legal alternatives automatically, the winning choice replays, and a case that cannot share an image still executes correctly. Also test an already resident operand. Grouping may save device reads without saving a single host copy.
+
+### 4. Measure a live block before a full model
+
+Use [tutorial 08](../examples/tutorials/08-host-device-ensamble.ipynb), the [graph runtime](../src/merlin/runtime/graph.py), [image receipts](../src/merlin/runtime/device_image.py) and [static driver](../src/merlin/runtime/static.py). Link a projection, attention and a real consumer in one RV64 invocation. Feed each actual output to the next operation. Change the live inputs on the next call to catch stale reuse. Count host work from the linked execution and accelerator work from issued commands. Generic operations in the interface can be absorbed by the backend.
+
+| Comparison | Hold fixed | Measure |
+| --- | --- | --- |
+| Placement | Frozen compiler, live graph, recipe, residency and memory model | Split, automatic and explicitly grouped control |
+| Backend | Identical placements, input and output bytes, host driver and simulator | Generated compiler and handwritten Atlas wherever both accept the contract |
+| Transfer | Frozen winner, unseen inputs | SmolVLA block first, then a full phase. Check TinyLlama and ResNet-50 separately. |
+
+Use the [SoC timing contract](../examples/designs/atlas/experiments/compiler/README.md#host-and-device-timing-for-placed-programs). Report setup plus first call and warm time separately. Count packing, intervening host operations, staging, upload, launch through completion, readback and unpacking once. Atlas execution, including DMA stalls, overlaps host polling. Report activity as a diagnostic. Rank by elapsed cycles for equal useful work.
+
+For paper results resolve the [EE290 simulator pin](../examples/designs/atlas/sims/cycle-accurate.json) first. Local build `9c915f250915` is diagnostic. Keep workload timings out of the author loop as in the [Gemmini study](https://github.com/ucb-bar/merlin/blob/40d974445fc58a4268729a68b64911760206c431/examples/designs/gemmini/experiments/compiler/paper-comparison.md). Require independent exact graded outputs and the existing performance promotion gates for a new compiler. Report model quality, coverage and end-to-end latency only at the scope actually evaluated.
+
 ## Original MXU0 pilot on `feat/atlas-target`
 
 [Prepare, generate and replay](../examples/designs/atlas/experiments/compiler/README.md#generate-a-compiler-for-selected-atlas-dispatches) with the placed Atlas experiment. It uses the branch's `encoded_isa` path, the existing bundle pipeline and Gemmini's `compare_choices`. The original proposal below refers to migration-only CLI commands and an LLVM stage. Neither is required for this pilot. The selected changes from `refactor/incremental-migration` at `c85824473` cover typed tile recipes, reuse decisions, measurement and replay, the bound-tile interpreter, image linking, grading and sandbox path handling. The Atlas experiment adds register-pair, weight slot, guarded memory and static issue checks.
