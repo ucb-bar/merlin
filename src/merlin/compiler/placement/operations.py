@@ -326,7 +326,7 @@ class _Selection:
         parts = [read.scaling(part) for part in value.owner.operands]
         if value.owner.name == "arith.subf":
             parts[1][1].append(("mul", -1.0))
-        tensors, steps = [self.leaf(part, element, True) for part, _ in parts], [tuple(part) for _, part in parts]
+        tensors, steps = [self.leaf(part, element, True, before) for part, before in parts], [tuple(part) for _, part in parts]
         if None in tensors or any(map(is_number, tensors)) or not any(steps):
             return None
         ways = [(tensors[one], tensors[1 - one], (steps[one], steps[1 - one], *([tuple(both)] if both else []))) for one in (0, 1)]
@@ -368,8 +368,9 @@ class _Selection:
         rounds = None if value is None else accepted(offer, "even", (tuple(steps),) if free else steps)
         return None if rounds is None else (value, *rounds)
 
-    def leaf(self, value, element, free=False):
-        """The term for an integer of the type ``element`` that this value is, or None if it is a wider one."""
+    def leaf(self, value, element, free=False, steps=None):
+        """The term for an integer of the type ``element`` that this value is, or None if it is a wider one. If it is scaled in a loop of
+        its own before it is repeated, that goes in front of ``steps``, or gives None without them."""
         if is_number(value):
             most = 1 << element.width.data - 1
             return float(value) if -most <= value < most and value == int(value) else None
@@ -377,7 +378,7 @@ class _Selection:
         while kind_of(value) != element:
             if isinstance(value, BlockArgument) and free:
                 loop = value.block.parent_op()
-                source = self.integers(loop, value.index, element)
+                source = self.integers(loop, value.index, element, steps)
                 return None if source is None else Read(source, self.maps(loop)[value.index])
             if isinstance(value, BlockArgument) or value.owner.name not in ("arith.extsi", *(["arith.sitofp"] if free else [])):
                 return None
@@ -387,8 +388,8 @@ class _Selection:
             return Read(loop.results[0], AffineMap.identity(len(shape_of(loop.results[0]))))
         return self.term(value)
 
-    def integers(self, op, place, element):
-        """A tensor with the integers of this type that an operand of ``op`` has in a wider type, or None."""
+    def integers(self, op, place, element, steps=None):
+        """A tensor with the integers of this type that an operand of ``op`` has in a wider type, or None. ``steps`` is as in ``leaf``."""
         if isinstance(owner := op.operands[place].owner, Operation):
             self.visit(owner)
         value = op.operands[place]
@@ -396,7 +397,7 @@ class _Selection:
         if kind_of(value) == element or not isinstance(owner, Operation):
             return value if kind_of(value) == element else None
         if owner.name in RESHAPES and len(owner.operands) == 1 or isinstance(owner, linalg.TransposeOp):
-            if (source := self.integers(owner, 0, element)) is None:
+            if (source := self.integers(owner, 0, element, steps)) is None:
                 return None
             if owner.name in RESHAPES:
                 return self.reshape(source, shape_of(value))
@@ -404,10 +405,12 @@ class _Selection:
                 return self.turned(source, owner.permutation.get_values())
         if read.is_elementwise(owner) and _plain(self.maps(owner)[-1]) and len(owner.results) == 1:
             inner = owner.regions[0].block.last_op.operands[0]
+            if steps is not None:
+                inner, steps[:0] = read.scaling(inner)
             while not isinstance(inner, BlockArgument) and inner.owner.name in ("arith.extsi", "arith.sitofp"):
                 inner = inner.owner.operands[0]
             if isinstance(inner, BlockArgument) and _plain(self.maps(owner)[inner.index]):
-                return self.integers(owner, inner.index, element)
+                return self.integers(owner, inner.index, element, steps)
         return None
 
     # endregion

@@ -151,14 +151,18 @@ def test_a_step_on_int8_numbers_is_placed_however_the_program_writes_and_rounds_
       return %r : {IMAGE} }}""", expected)
 
 
-def test_an_operand_that_is_widened_before_it_is_repeated_is_not_repeated_for_the_device():
-    small, wide, last = "tensor<6xi8>", "tensor<6xi32>", "affine_map<(n, c, h, w) -> (w)>"
+@pytest.mark.parametrize("wide, before, compute, expected, forms", [
+    ("i32", "%r = arith.extsi %x0 : i8 to i32",
+     f"%a = arith.extsi %x1 : i8 to i32 %s = arith.addi %x0, %a : i32 {TO_FLOAT} {rounded('mulf', 0.3)}", "add", [WHOLE, ELEMENT]),
+    ("f32", "%f = arith.sitofp %x0 : i8 to f32 %s = arith.constant 0.9 : f32 %r = arith.mulf %f, %s : f32",
+     f"%a = arith.sitofp %x1 : i8 to f32 %f = arith.addf %x0, %a : f32 {rounded('mulf', 0.3)}", "scaled_add", [ELEMENT, WHOLE])])
+def test_an_operand_that_is_widened_before_it_is_repeated_is_not_repeated_for_the_device(wide, before, compute, expected, forms):
+    small, wide, last = "tensor<6xi8>", f"tensor<6x{wide}>", "affine_map<(n, c, h, w) -> (w)>"
     _, (step,) = check_program(f"""func.func @forward(%x: {IMAGE}, %z: {small}) -> {IMAGE} {{
-      {loop("%w", [("%z", small)], wide, ["affine_map<(c) -> (c)>"] * 2, ["parallel"], "%r = arith.extsi %x0 : i8 to i32")}
-      {loop("%r", [("%w", wide), ("%x", IMAGE)], IMAGE, [last, ALL, ALL], ["parallel"] * 4,
-            f"%a = arith.extsi %x1 : i8 to i32 %s = arith.addi %x0, %a : i32 {TO_FLOAT} {rounded('mulf', 0.3)}")}
-      return %r : {IMAGE} }}""", ["add"])
-    assert step.operands[:2] == (WHOLE, ELEMENT)
+      {loop("%w", [("%z", small)], wide, ["affine_map<(c) -> (c)>"] * 2, ["parallel"], before)}
+      {loop("%r", [("%w", wide), ("%x", IMAGE)], IMAGE, [last, ALL, ALL], ["parallel"] * 4, compute)}
+      return %r : {IMAGE} }}""", [expected])
+    assert [form for form in step.operands if form in (WHOLE, ELEMENT)] == forms
 
 
 @pytest.mark.parametrize("size, expected", [(9.0, ["average_pool"]), (8.0, [])])
