@@ -20,8 +20,8 @@ the result to the range of the narrow format and rounds it, and ``dequantize`` m
 An operation on integers computes in int32, and its results have to be equal. If it scales a number and rounds it to int8, it does
 that in FP32: ``fptosi(min(max(roundeven(sitofp(x) * scale), -128), 127))``.
 
-An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`) or multiply two matrices of small floats
-(:mod:`merlin.compiler.interface.product`).
+An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`), move a matrix or a part of one
+(:mod:`merlin.compiler.interface.movement`), or multiply two matrices of small floats (:mod:`merlin.compiler.interface.product`).
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from xdsl.ir.affine import AffineMap
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
+from merlin.compiler.interface.movement import INSERT, SLICE, TRANSPOSE, Move, move_of
 from merlin.compiler.interface.pooling import Pool, pool_of
 from merlin.compiler.interface.product import Product, product_of
 from merlin.contracts.isa.computations import COMPUTATIONS, REDUCTION, computation_of
@@ -172,7 +173,7 @@ def _map(loops):
 
 def body(step):
     """The body of the function of a step."""
-    if isinstance(step, (Pool, Product)):
+    if isinstance(step, (Move, Pool, Product)):
         return step.body()
     takes, gives = step.types()
     block = Block(arg_types=takes)
@@ -236,7 +237,7 @@ def body(step):
 
 
 def attributes(step):
-    if isinstance(step, (Pool, Product)):
+    if isinstance(step, (Move, Pool, Product)):
         return {"kind": StringAttr(KIND), **step.attributes()}
     operands = [FloatAttr(operand, f32) if is_number(operand) else StringAttr(NAMES[operand]) for operand in step.operands]
     return {"kind": StringAttr(KIND), "mapping": StringAttr(step.operation),
@@ -247,7 +248,8 @@ def attributes(step):
 def step_of(block, placed):
     """The step of a placed function. Its attributes describe the step, and its body has to compute exactly that."""
     try:
-        read = pool_of if "window" in placed else product_of if "transposed" in placed else _step_of
+        moves = placed["computation"].data[0].data in (TRANSPOSE, SLICE, INSERT)
+        read = move_of if moves else pool_of if "window" in placed else product_of if "transposed" in placed else _step_of
         step = read(block, placed)
         same = ir.same_typed_graph(body(step), _plain(block))
     except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
@@ -277,6 +279,10 @@ def check(step, device):
         if not any((offer.operation, offer.kind, offer.element) == (step.operation, *step.computation, step.element)
                    and offer.fits(step.window, step.strides) for offer in device.windows):
             raise InterfaceError(f"the design has no operation {step.operation} that pools with this window")
+        return
+    if isinstance(step, Move):
+        if not any((offer.operation, offer.element) == (step.operation, step.element) and step.kind in offer.kinds for offer in device.moves):
+            raise InterfaceError(f"the design has no operation {step.operation} that does this movement of {step.element}")
         return
     if isinstance(step, Product):
         if not any((offer.operation, offer.element, offer.result) == (step.operation, *step.elements)
