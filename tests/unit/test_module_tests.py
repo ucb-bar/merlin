@@ -8,7 +8,7 @@ import pytest
 from merlin.contracts import load_design
 from merlin.contracts.isa.computations import COMPUTATIONS
 from merlin.testgen.modules.formats import formats_of
-from merlin.testgen.modules.scope import Emitted, _folded, hand_offs, on_host, outside, scope, untested
+from merlin.testgen.modules.scope import Emitted, _folded, hand_offs, on_host, scope, untested
 from merlin.testgen.modules.sizes import around, tile_of
 from merlin.testgen.modules.suite import report
 from merlin.testgen.workload.study_geometry import shape_probes
@@ -52,7 +52,7 @@ def test_an_operator_is_in_scope_if_the_design_computes_it_or_all_of_its_steps(t
     gemmini, mx = limits("gemmini", table), limits("mx_gemmini", table)
     assert {name.split(".")[1] for name in gemmini.operators} == {"add", "mm"}
     assert {name.split(".")[1] for name in mx.operators.keys() - gemmini.operators.keys()} == {
-        "sub", "mul", "multiply", "neg", "exp", "addcmul"}      # softmax has a div
+        "sub", "mul", "multiply", "neg", "exp", "addcmul", "div", "softmax"}        # it divides with a reciprocal
     assert "negf" in mx.done and "negf" not in mx.computations
 
 
@@ -117,9 +117,9 @@ def test_the_report_says_what_only_one_module_tests_and_what_is_left_to_the_host
     mx = limits("mx_gemmini", table)
     found = {"swept": module("mm.default add.Tensor", "matmul transpose add"),
              "activation": module("exp.default sub.Tensor", "exp sub"),
-             "split": module("mul.Tensor div.Tensor", "mul div")}
+             "split": module("mul.Tensor elu.default", "mul elu")}
     result = report(load_design(DESIGNS / "mx_gemmini/spec"), mx, found, list(found))
-    assert result["modules"]["split"]["on the host"] == ["div"]
+    assert result["modules"]["split"]["on the host"] == ["elu"]
     assert result["coverage"]["modules"] == {"on the device alone": 2, "in all": 3}
     assert result["modules"]["activation"]["only here"] == ["exp", "sub"]
     assert result["coverage"]["steps"] == {"in all modules": 6, "different": 6}

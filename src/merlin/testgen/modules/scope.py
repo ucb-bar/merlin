@@ -12,7 +12,9 @@ model2MLIR saw after PyTorch split them. Its computations come from the lowered 
 
 An operation of a design may do several steps in one go, and none of them alone: Gemmini scales a sum and rounds it to int8 when
 it stores it, but it cannot multiply two matrices element by element. So a step only counts by itself if an operation does just
-that. Otherwise the program needs all steps of the operation, in its order (``whole``).
+that. Otherwise the program needs all steps of the operation, in its order (``whole``). A computation that takes several operations,
+such as a division on a device with a reciprocal, counts too. The rules for this are the ones that the compiler places by
+(:mod:`merlin.contracts.isa.realize`).
 
 Every program starts in the formats of the design (:mod:`.formats`). One that takes or returns anything else needs the host, as
 does one that computes block scales. This decides which operators the mixes use. The modules are tested in any case, and the
@@ -32,6 +34,7 @@ from dataclasses import dataclass
 
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMENTWISE, MOVEMENT
 from merlin.contracts.isa.operations import format_rows, steps as steps_of
+from merlin.contracts.isa.realize import Device
 from merlin.contracts.numerics.data_format import DataFormat
 
 from .formats import formats_of
@@ -46,7 +49,7 @@ FORMATS = {"cast", "bitcast"}
 @dataclass(frozen=True)
 class Scope:
     computations: dict      # computation -> the formats of the results that the design computes with it
-    done: frozenset         # those that an operation does alone, and what it does with a fixed operand, as negf is a mul by -1
+    done: frozenset         # those that it does by themselves: with one operation, with several, or with a fixed operand
     whole: frozenset        # the steps of each operation that does several, in order
     operators: dict         # ATen operator -> the ways to lower it, each a list of steps
     formats: object         # what programs start in and compute in
@@ -139,6 +142,12 @@ def _with_constants(plain, have):
         "when" not in entry and call(entry) in fixed for entry in entries)}
 
 
+def _made(design):
+    """The elementwise computations that the device does with one or more of its operations."""
+    device = Device(design)
+    return {name for name, row in COMPUTATIONS.items() if row.group == ELEMENTWISE and device.realize(name, *row.operands) is not None}
+
+
 def _special(row, plain, steps):
     """Was the operator lowered with an argument that turns it into another one? An ELU with a slope of 0 is a ReLU."""
     return (len(steps) == 1 and {COMPUTATIONS[name].group for name in row["whole"]} == {ELEMENTWISE}
@@ -178,7 +187,7 @@ def scope(design, table):
     for name, entries in plain.items():
         for entry in entries:
             meaning.setdefault(entry["op"], set()).add(name)
-    done = _with_constants(plain, alone)
+    done = _with_constants(plain, alone) | _made(design)
     operators = {name: ways for name, row in table["operators"].items() if (ways := _ways(row, meaning.get(name, set()), done))}
     return Scope({name: sorted(results) for name, results in computations.items()}, done, frozenset(whole), operators,
                  formats_of(design))
