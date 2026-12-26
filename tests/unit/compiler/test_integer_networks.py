@@ -27,7 +27,7 @@ def loop(result, inputs, output, maps, kinds, compute):
 
     numbers = ", ".join(f"%x{i}: {element(kind)}" for i, (_, kind) in enumerate(inputs))
     return f"""{result}_e = tensor.empty() : {output}
-      %{result[1:]}_0 = arith.constant {-128 if "maxsi %y" in compute else 0} : {element(output)}
+      %{result[1:]}_0 = arith.constant {-128 if "maxsi %y" in compute else "0.0" if "f" in element(output) else 0} : {element(output)}
       {result}_start = linalg.fill ins(%{result[1:]}_0 : {element(output)}) outs({result}_e : {output}) -> {output}
       {result} = linalg.generic {{indexing_maps = [{", ".join(maps)}], iterator_types = [{", ".join(f'"{kind}"' for kind in kinds)}]}}
         ins({", ".join(name for name, _ in inputs)} : {", ".join(kind for _, kind in inputs)}) outs({result}_start : {output}) {{
@@ -46,11 +46,11 @@ def convolution(result, image, weight, output, maps, more):
         ["parallel"] * 4 + ["reduction"] * more, "%t0 = arith.muli %x0, %x1 : i32 %r = arith.addi %y, %t0 : i32")))
 
 
-def placed(source):
+def placed(source, design=GEMMINI):
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     module = ir.parse(ir.print_generic(prepared.module))
     found = narrow_integer_products(module)
-    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", ir.print_generic(module)), [GEMMINI],
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", ir.print_generic(module)), [design],
                              {"schema": "merlin.plan", "placement": {"operations": True}})
     return prepared.module, found, ir.parse(lowered.text)
 
