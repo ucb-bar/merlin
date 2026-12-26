@@ -192,6 +192,17 @@ def test_a_product_with_its_bias_relu_and_scale_is_one_operation_that_keeps_the_
     assert [str(op.results[0].type) for op in module.walk() if "prov.int8_conversion" in op.attributes] == ["tensor<5x6xi8>"]
 
 
+def test_one_scale_does_what_several_factors_of_a_program_do():
+    whole = ["affine_map<(r, c) -> (r, c)>"] * 2
+    factors = ROUND.replace("%t2 = arith.mulf %t0, %t1 : f32", """%n0 = arith.mulf %t0, %t1 : f32 %n1 = arith.constant 0.3 : f32
+        %t2 = arith.mulf %n0, %n1 : f32""")
+    (step,), _ = scales_itself(f"""func.func @forward(%x: tensor<5x7xi8>, %w: tensor<6x7xi8>) -> tensor<5x6xi8> {{
+      {PRODUCT}
+      {loop("%q", [("%c", "tensor<5x6xi32>")], "tensor<5x6xi8>", whole, ["parallel"] * 2, factors)}
+      return %q : tensor<5x6xi8> }}""", (5, 7), (6, 7))
+    assert step.operation == "matmul" and step.program.scale == pytest.approx(0.0078125 * 0.3)
+
+
 def test_a_product_with_a_scale_for_each_column_stays_on_the_host_and_says_why():
     whole = "affine_map<(r, c) -> (r, c)>"
     rounded = loop("%q", [("%c", "tensor<5x6xi32>"), ("%s", "tensor<6xf32>")], "tensor<5x6xi8>", [
