@@ -797,11 +797,11 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
                    for row in lowering["normalized"]["weight_layouts"]]
         inputs = bind_layouts(layouts, inputs)
     if goldens is None and expected is None:
-        from merlin.compiler.placement.products import products_as_tiles
+        from merlin.compiler.interface.product import evaluator
         from merlin.contracts import load_design
 
-        module = products_as_tiles(reference.parse(interface.read_text()), load_design(design_path(target, program.design, env)))
-        expected = reference.evaluate(module, inputs)
+        module = reference.parse(interface.read_text())
+        expected = reference.evaluate(module, inputs, evaluate_bound=evaluator(module, load_design(design_path(target, program.design, env))))
     if goldens is None:
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected, program.tolerance))
         sources = [dest / "harness.c"]

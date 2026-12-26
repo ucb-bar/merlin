@@ -11,8 +11,8 @@ from xdsl.dialects.builtin import TensorType, bf16, f32
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.movement import Move
+from merlin.compiler.interface.product import evaluator
 from merlin.compiler.placement.outlined import dispatches
-from merlin.compiler.placement.products import products_as_tiles
 from merlin.contracts import load_design
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E4M3
@@ -125,7 +125,8 @@ def test_a_drawn_product_accepts_what_an_array_gives(largest, monkeypatch):
     design = load_design(DESIGNS / "atlas/spec")
     for number in range(1 if largest else 3):
         _, text, _, arguments, (expected,), _ = operation_programs.draw(design, ["matmul"], number, 6, largest)
-        found, = reference.evaluate(products_as_tiles(ir.parse(text), design), arguments)
+        module = ir.parse(text)
+        found, = reference.evaluate(module, arguments, evaluate_bound=evaluator(module, design))
         assert (max(arguments[0].shape + arguments[1].shape) > 96) == bool(largest)
         assert image_panel.difference(np.asarray(found).tobytes(), tuple(one.tobytes() for one in expected),
                                       TensorType(bf16, found.shape)) is None
