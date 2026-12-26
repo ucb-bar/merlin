@@ -109,3 +109,18 @@ def test_a_number_joins_a_sum_if_fp32_holds_it(number, operands):
     assert [tuple(one.step().record()["operands"]) for one in outlined.dispatches(module)] == operands
     given = [np.random.default_rng(1).integers(-20000, 20000, (4, 6), np.int32) - (number if number > 77 else 0)]
     assert np.array_equal(evaluate(source, given)[0], evaluate(module, given)[0])
+
+
+@pytest.mark.parametrize("lowest, expected", [(0, [("add", "max", "mul", "quantize")]), (5, [("add",), ("mul", "quantize")])])
+def test_a_sum_takes_the_limit_of_relu_and_no_other(lowest, expected):
+    narrow, wide, maps = "tensor<4x6xi8>", "tensor<4x6xi32>", ["affine_map<(r, c) -> (r, c)>"] * 3
+    source, _, module = placed(f"""func.func @forward(%x: {narrow}, %z: {narrow}) -> {narrow} {{
+      {loop("%s", [("%x", narrow), ("%z", narrow)], wide, maps, ["parallel"] * 2,
+            "%t0 = arith.extsi %x0 : i8 to i32 %t1 = arith.extsi %x1 : i8 to i32 %r = arith.addi %t0, %t1 : i32")}
+      {loop("%l", [("%s", wide)], wide, maps[:2], ["parallel"] * 2,
+            f"%t0 = arith.constant {lowest} : i32 %t1 = arith.cmpi sgt, %x0, %t0 : i32 %r = arith.select %t1, %x0, %t0 : i32")}
+      {loop("%q", [("%l", wide)], narrow, maps[:2], ["parallel"] * 2, ROUND.replace("0.0078125", "0.5"))}
+      return %q : {narrow} }}""")
+    assert [one.step().computation for one in outlined.dispatches(module)] == expected
+    given = [np.random.default_rng(seed).integers(-128, 128, (4, 6), np.int8) for seed in (1, 2)]
+    assert np.array_equal(evaluate(source, given)[0], evaluate(module, given)[0])

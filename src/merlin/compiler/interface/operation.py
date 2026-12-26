@@ -27,8 +27,7 @@ An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`) o
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import inf
-import struct
+from math import frexp, inf, isfinite
 
 from xdsl.dialects import arith, func, linalg, math, tensor
 from xdsl.dialects.builtin import (AffineMapAttr, ArrayAttr, BFloat16Type, Float8E4M3FNType, Float8E5M2Type, Float16Type,
@@ -43,11 +42,13 @@ from merlin.compiler.interface.pooling import Pool, pool_of
 from merlin.compiler.interface.product import Product, product_of
 from merlin.contracts.isa.computations import COMPUTATIONS, REDUCTION, computation_of
 from merlin.contracts.isa.realize import definition, is_number
+from merlin.contracts.numerics.data_format import BF16, F16, F32
 
 KIND = "operation"
 WHOLE, GROUP, ELEMENT = (0, 1), (0,), (1,)      # the loops that an operand depends on
 NAMES = {WHOLE: "whole", GROUP: "group", ELEMENT: "element"}
 ELEMENTS = {str(kind): kind for kind in (BFloat16Type(), Float16Type(), Float8E4M3FNType(), Float8E5M2Type(), f32, i8, i32)}
+FLOATS = {kind.mlir: kind for kind in (BF16, F16, F32)}
 LARGEST = {"f8E4M3FN": 448.0, "f8E5M2": 57344.0}
 INTEGERS = {"add": arith.AddiOp, "sub": arith.SubiOp, "mul": arith.MuliOp, "max": arith.MaxSIOp, "min": arith.MinSIOp}
 SCALED = {"quantize": "div", "dequantize": "mul"}        # what a conversion does with its scale
@@ -101,11 +102,15 @@ class Step:
 
 
 def rounded(number, element):
-    """A number of the program in the format of the operation."""
-    if element != "bf16" or number in (inf, -inf) or number != number:
-        return number
-    bits, = struct.unpack("<I", struct.pack("<f", number))
-    return struct.unpack("<f", struct.pack("<I", (bits + 0x7FFF + (bits >> 16 & 1)) >> 16 << 16))[0]
+    """A number of the program in the format of the operation. A finite one stays finite: the lowest number of FP32, which hides a
+    place from attention, would become -inf in BF16, and 0 times that is NaN."""
+    kind = FLOATS.get(element)
+    return kind.decode(kind.encode(number)) if kind and isfinite(number) else number
+
+
+def in_range(number, element):
+    """Is ``rounded`` close to this number? It is not for one that is far beyond the format, such as 1 / 1e-39."""
+    return element not in FLOATS or not isfinite(number) or abs(number) < 2.0 ** frexp(FLOATS[element].max)[1]
 
 
 def scalar(block, name, arguments):

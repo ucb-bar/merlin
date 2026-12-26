@@ -12,7 +12,7 @@ from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.operation import Step
 from merlin.compiler.interface.product import Product
 from merlin.compiler.pipeline import _error, lower_prepared
-from merlin.compiler.placement import outlined
+from merlin.compiler.placement import operations, outlined
 from merlin.compiler.placement.products import exact_products, products_as_tiles
 from merlin.contracts import load_design
 from merlin.contracts.isa.realize import _RULES, TOLERANCE, Device
@@ -288,6 +288,79 @@ def test_a_conversion_does_the_multiplication_next_to_it(before, after, expected
     x = (np.random.default_rng(1).normal(size=(6, 40)) * 2.0 ** np.arange(-20, 20)).astype(storage_dtype("bf16"))
     (want,), (found,) = evaluate(source.module, [x]), evaluate(module, [x])
     np.testing.assert_array_equal(want, found)
+
+
+def rounded_to_fp8(result, value):
+    """A loop that rounds a 6x40 to FP8, without limits. ``%small`` is an empty one."""
+    made = loop(result, [(value, "tensor<6x40xbf16>")], ("%small", "tensor<6x40xf8E4M3FN>"), [WHOLE] * 2, ("parallel",) * 2,
+                "%r = arith.truncf %x0 : bf16 to f8E4M3FN")
+    return made.replace("%y: bf16", "%y: f8E4M3FN").replace("%r : bf16", "%r : f8E4M3FN")
+
+
+def test_the_whole_program_is_not_cleaned_up_for_each_scale(monkeypatch):
+    """That takes quadratic time."""
+    kind, small, cleaned = "tensor<6x40xbf16>", "tensor<6x40xf8E4M3FN>", []
+    clean = operations._Selection.remove_unused
+    monkeypatch.setattr(operations._Selection, "remove_unused", lambda self: (cleaned.append(self), clean(self)))
+    pairs = "\n".join(
+        loop(f"%a{i}", [("%x", kind)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2,
+             f"%c = arith.constant {0.5 ** i} : bf16 %r = arith.mulf %x0, %c : bf16") + "\n" + rounded_to_fp8(f"%q{i}", f"%a{i}")
+        for i in range(1, 6))
+    types = ", ".join([small] * 5)
+    source = program(f"%x: {kind}", f"""%small = tensor.empty() : {small}
+      {pairs}
+      return %q1, %q2, %q3, %q4, %q5 : {types}""", f"({types})")
+    rows = operations.select(ir.parse(source.prepared_text), [DESIGNS["atlas"]])
+    assert [row["operands"] for row in rows] == [["whole", 2.0 ** i] for i in range(1, 6)]
+    assert len(cleaned) < 5
+
+
+def test_a_rounding_to_fp8_stays_when_the_design_has_no_operation_for_it():
+    kind, small = "tensor<6x40xbf16>", "tensor<6x40xf8E4M3FN>"
+    source = program(f"%x: {kind}", f"""%small = tensor.empty() : {small}
+      {rounded_to_fp8("%q", "%x")}
+      {loop("%out", [("%q", small)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2, "%r = arith.extf %x0 : f8E4M3FN to bf16")}
+      return %q, %out : {small}, {kind}""", f"({small}, {kind})")
+    module, _ = placed(source, DESIGNS["mx_gemmini"])
+    x = np.random.default_rng(1).normal(size=(6, 40)).astype(storage_dtype("bf16"))
+    for want, found in zip(evaluate(source.module, [x]), evaluate(module, [x]), strict=True):
+        np.testing.assert_array_equal(want, found)
+
+
+@pytest.mark.parametrize("design", ["atlas", "mx_gemmini"])
+def test_a_tensor_without_axes_is_an_operand(design):
+    """Such as a temperature that a model has learned."""
+    kind = "tensor<6x40xbf16>"
+    source = program(f"%x: {kind}, %t: tensor<bf16>", f"""
+      %out = linalg.generic {{
+          indexing_maps = [{WHOLE}, affine_map<(r, c) -> ()>, {WHOLE}], iterator_types = ["parallel", "parallel"]}}
+          ins(%x, %t : {kind}, tensor<bf16>) outs(%e : {kind}) {{
+        ^bb0(%u: bf16, %v: bf16, %y: bf16):
+          %r = arith.mulf %u, %v : bf16
+          linalg.yield %r : bf16
+        }} -> {kind}
+      return %out : {kind}""", kind)
+    module, placement = placed(source, DESIGNS[design])
+    assert [row["computation"] for row in placement["operations"]] == [["mul"]]
+    arguments = [np.random.default_rng(1).normal(size=shape).astype(storage_dtype("bf16")) for shape in ((6, 40), ())]
+    (want,), (found,) = evaluate(source.module, arguments), evaluate(module, arguments)
+    np.testing.assert_array_equal(want, found)
+
+
+@pytest.mark.parametrize(("compute", "expected"), [
+    ("%c = arith.constant -3.40282347e+38 : f32 %p = arith.mulf %w, %c : f32", ["mul"]),       # what hides a place from attention
+    ("%c = arith.constant 1.0e-39 : f32 %p = arith.divf %w, %c : f32", [])])        # 1 / c is beyond FP32
+def test_a_number_beyond_the_format_of_the_device(compute, expected):
+    kind = "tensor<6x40xbf16>"
+    source = program(f"%x: {kind}", f"""
+      {loop("%out", [("%x", kind)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2,
+            f"%w = arith.extf %x0 : bf16 to f32 {compute} %r = arith.truncf %p : f32 to bf16")}
+      return %out : {kind}""", kind)
+    module, placement = placed(source, DESIGNS["atlas"])
+    assert [row["operation"] for row in placement.get("operations", [])] == expected
+    x = np.resize([0.0, 0.5, 0.125], (6, 40)).astype(storage_dtype("bf16"))
+    (want,), (found,) = evaluate(source.module, [x]), evaluate(module, [x])
+    np.testing.assert_allclose(found.astype(np.float64), want.astype(np.float64), rtol=0.01)
 
 
 def test_a_compiler_only_gets_the_operations_that_it_lists():

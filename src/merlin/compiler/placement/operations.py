@@ -217,6 +217,11 @@ class _Selection:
     def follow(self, offer, value):
         """The arguments of an operation on integers if it computes this value."""
         after, element, limit = [], placed.ELEMENTS[offer.elements[0]], None
+
+        def fixed():
+            """Are the numbers right that the operation cannot choose, such as the 0 of relu? ``after`` has its last operands."""
+            return all(after[place - len(offer.operands)] == number for place, number in offer.constants)
+
         for name in reversed(offer.kinds):
             value = read.source(value)
             if name == "quantize":
@@ -235,7 +240,7 @@ class _Selection:
                 return None
             elif name == "add" and value.owner.name == "arith.addi":
                 parts = [self.widened(part, element) for part in value.owner.operands]
-                if None in parts or limit == 0:
+                if None in parts or limit == 0 or not fixed():
                     return None
                 parts = [self.term(part) for part in parts]
                 # A placed function names a number in FP32, which does not hold every integer above this.
@@ -248,9 +253,8 @@ class _Selection:
                     return None
                 after.insert(0, float(numbers[0]))
                 value = leaves[0]
-        fixed = {place: number for place, number in offer.constants}
         value = self.widened(value, element)
-        if value is None or limit == 0 or any(after[place - 1] != number for place, number in fixed.items()):
+        if value is None or limit == 0 or not fixed():
             return None
         return self.term(value), *after
 
@@ -299,6 +303,8 @@ class _Selection:
                 self.allowed(part)
         elif isinstance(term, tuple):
             for part in term[1:]:
+                if is_number(part) and not placed.in_range(part, str(self.element)):
+                    raise Refused("a number beyond the format of the device")
                 self.allowed(part, True)
 
     def rounded(self, value):
@@ -541,12 +547,14 @@ class _Selection:
         self.replace(terms)
 
     def pass_on(self, op):
-        """Remove a loop that rounds numbers which another loop has just widened, also if they got another shape in between."""
+        """Remove a loop that rounds numbers which another loop has just widened, also if they got another shape in between. The
+        other way round, the first loop has rounded them, and the program needs that."""
         source = _widened(op)
         while source is not None and isinstance(source.owner, Operation) and source.owner.name in RESHAPES:
             source = source.owner.operands[0]
         before = _widened(source.owner) if source is not None and isinstance(source.owner, Operation) else None
-        if before is not None and kind_of(before) == kind_of(op.results[0]):
+        if before is not None and kind_of(before) == kind_of(op.results[0]) and (
+                kind_of(before).bitwidth < kind_of(source).bitwidth):
             op.results[0].replace_all_uses_with(self.reshape(before, shape_of(op.results[0])))
 
     def reduction(self):
@@ -654,7 +662,7 @@ class _Selection:
                 Rewriter.insert_op(call, InsertPoint.before(second))
                 second.results[0].replace_all_uses_with(call.results[0])
                 self.calls[call] = scaled, site
-                self.remove_unused()
+                self.remove(second)
 
     def merge(self):
         """Two steps in a row as one operation, if there is one for both."""
@@ -689,9 +697,23 @@ class _Selection:
                 self.calls[call] = merged, site
                 break
 
+    def unused(self, op):
+        return op.results and not any(result.uses for result in op.results) and (op in self.calls or pure(op))
+
     def remove_unused(self):
         for op in reversed(tuple(self.block.ops)):
-            if op.results and not any(result.uses for result in op.results) and (op in self.calls or pure(op)):
+            if self.unused(op):
+                self.calls.pop(op, None)
+                Rewriter.erase_op(op)
+
+    def remove(self, op):
+        """Remove an operation that nothing reads any more, and those that only it has read. To go through the whole program for
+        each one would take too long for a large model."""
+        pending = [op]
+        while pending:
+            op = pending.pop()
+            if isinstance(op, Operation) and op.parent is self.block and self.unused(op):
+                pending += [value.owner for value in op.operands]
                 self.calls.pop(op, None)
                 Rewriter.erase_op(op)
 
