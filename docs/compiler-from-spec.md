@@ -54,4 +54,9 @@ Placement, test generation and grading have no code for one design. Facts about 
 - **Repeated configuration writes** are not removed by Merlin. The compiler has to avoid them.
 - **Networks are compared within one tolerance for each output and each of its tiles** (a relative error of 1/16 for designs with short floats). A missing tile fails. A missing row or column can pass if its numbers are less than about half as large as the others, and so can one wrong number. Drawn programs are compared element by element.
 - **The seed of `module-tests`** changes only the random mixes. The other networks are the same in every set.
+- **Long sums in BF16.** The pinned model2MLIR adds up `mean` and `sum` of BF16 numbers in BF16. That is wrong from a few hundred numbers on, for example in the norms of a real model. The compiler runs do not need the fix. It is published on the model2MLIR branch [`feat/compiler-from-spec`](https://github.com/ucb-bar/model2MLIR/tree/feat/compiler-from-spec):
+  ```sh
+  git -C third_party/model2MLIR fetch origin feat/compiler-from-spec
+  git -C third_party/model2MLIR checkout FETCH_HEAD
+  ```
 - **Speed on Gemmini:** Spike's timing model gives no estimate for a program that stores from the scratchpad.
