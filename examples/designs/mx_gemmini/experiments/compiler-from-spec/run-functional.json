@@ -51,7 +51,6 @@
     "author_lowering": true,
     "host_compilation": "merlin",
     "levels": [
-      "tile",
       "isa"
     ]
   },
@@ -74,8 +73,7 @@
     "snapshot": true,
     "private_inputs": [
       "$MERLIN_MODULES",
-      "$MERLIN_MODULES_FINAL",
-      "$MERLIN_REFERENCE_COMPILER"
+      "$MERLIN_MODULES_FINAL"
     ],
     "tiers": [
       {

@@ -213,9 +213,9 @@ class AtlasISA(InstructionCatalog):
         self.vector_operations = {}
         encoding = AtlasEncoding.VPU
         binary = self.vector_family(encoding.binary, suffix="_BF16")
-        binary("add", "Lane sum.", funct7=0x00)
-        binary("sub", "Lane difference.", funct7=0x02)
-        binary("mul", "Lane product.", funct7=0x03)
+        binary("add", "Lane sum in FP32, truncated to BF16.", funct7=0x00)
+        binary("sub", "Lane difference in FP32, truncated to BF16.", funct7=0x02)
+        binary("mul", "Lane product, rounded to the nearest BF16 number, ties to even.", funct7=0x03)
         binary("minimum", "Lane minimum.", funct7=0x04, mnemonic="VMIN_BF16")
         binary("maximum", "Lane maximum.", funct7=0x06, mnemonic="VMAX_BF16")
 

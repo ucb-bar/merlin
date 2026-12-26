@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from merlin.contracts import load_design
-from merlin.contracts.isa.computations import COMPUTATIONS
+from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTION, ELEMENTWISE, REDUCTION
 from merlin.testgen.modules import moves, strain
-from merlin.testgen.modules.dependencies import DEPENDENCIES, Node, dependencies, shares
+from merlin.testgen.modules.dependencies import DEPENDENCIES, Node, behind, dependencies, shares
 from merlin.testgen.modules.formats import formats_of
 from merlin.testgen.modules.scope import Emitted, _folded, hand_offs, on_host, scope, untested
 from merlin.testgen.modules.sizes import around, tile_of, usable
@@ -171,6 +171,12 @@ def test_each_kind_of_dependency_over_a_movement_is_found():
     assert dependencies(twice, have) == {name: [DEPENDENCIES[0], DEPENDENCIES[3]] for name in ("slice", "transpose")}
     joined = nodes(chain[0], ("transpose", [{0}], 4), ("concat", [{0}, set()], 4), ("add", [{1}, {2}], 4))
     assert dependencies(joined, have) == {name: [DEPENDENCIES[0], DEPENDENCIES[4]] for name in ("concat", "fill", "transpose")}
+
+
+def test_the_compute_steps_after_each_kind_of_computation_are_counted_up_to_the_first_result():
+    program = nodes(("matmul", [{-1}, set()], 4), ("reduce_sum", [{0}], 4), ("slice", [{0}], 4), ("exp", [{2}], 4), ("", [{3}, {1}], 0))
+    assert behind(program) == {CONTRACTION: 1, ELEMENTWISE: 0}
+    assert behind((*program[:-1], *nodes(("", [{1}], 0)))) == {CONTRACTION: 1, REDUCTION: 0}
 
 
 def test_the_share_of_a_memory_counts_operands_and_results_that_are_read_later():

@@ -37,11 +37,13 @@ def test_a_design_gets_every_module_in_its_own_formats(name, tmp_path):
                    for kind in result["modules"][name]["on the host"])
     programs = {name: one for row in result["modules"].values() for name, one in row["programs"].items()}
     assert all(one["lowered program equals PyTorch"] for one in programs.values())
-    assert all(row["lowered program equals PyTorch"] for kind in ("mixes", "moves", "memory_strain") for row in result[kind].values())
-    assert not result["moves"]["moves"]["on the host"]
+    assert all(row["lowered program equals PyTorch"] for kind in ("mixes", "moves", "appended", "memory_strain") for row in result[kind].values())
+    assert not any(row["on the host"] for kind in ("moves", "appended") for row in result[kind].values())
     movements = result["moves"]["moves"]["recipe"]["movements"]
     assert all({kind for kind, tests in result["movement between compute steps"][name].items() if "moves" in tests} == {*DEPENDENCIES}
                for name in movements)
+    assert result["appended"] and all({*result["appended"]} <= {*result["movement between compute steps"][name]["read after write"]}
+                                      for name in movements)
     assert all(max(one["share"] for one in needs.values()) > 1 for needs in result["share of the memories"].values())
     assert [name for name, row in result["modules"].items() if len(row["programs"]) > 1] == ["matmul_edges"]
     # Each entry of the pool calls the operator that it is named after.

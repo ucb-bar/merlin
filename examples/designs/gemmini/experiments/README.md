@@ -3,6 +3,7 @@
 | Example | Purpose |
 | --- | --- |
 | [Raw matmul](raw-matmul/) | A small integer matrix task for exercising the agent and grading loop |
+| [Compiler from the description](compiler-from-spec/) | Write a compiler for whole products, operations and movements from an empty scaffold, then make it fast |
 | [Compiler study](compiler/) | Build an OOT compiler, check correctness and offload, and tune performance on workload families and captured phases |
 | [Replay tools](replay/) | Reproduce selected numerical and compiler checks |
 

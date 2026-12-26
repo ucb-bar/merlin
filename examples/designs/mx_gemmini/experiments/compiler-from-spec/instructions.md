@@ -16,7 +16,7 @@ func.func private @__merlin_dispatch_0(%a: tensor<87x40xf8E4M3FN>, %b: tensor<40
 
 - The operands are `m` x `k` and `k` x `n`, the result is `m` x `n`. With several products each tensor has one more axis in front, of the same length, and the products do not depend on each other. `transposed` is always false on this device.
 - All sizes are free, from 1 up, and need not be multiples of the mesh or of a scale block. Nothing is cut before it reaches you: an operand or a result can be many times larger than the scratchpad and the accumulator, and one sum can be longer than anything the device holds at once. Graded products have up to 4096 rows, columns or terms, at most 2^27 multiplications each. So the code of a routine needs loops of its own instead of a copy of the commands for every block.
-- Every element has to be bit for bit the number that the mesh computes when it adds the terms of that sum in the order of `k`, tile after tile. `$DESIGN/nums.py` describes how the mesh multiplies, adds and rounds. How a product is cut must not change a number.
+- Every element has to be bit for bit the number that the mesh computes when it adds the terms of that sum in ascending order of `k`, where each command continues from the BF16 sum that the one before it left in the accumulator. Partial sums that start from zero and are added afterwards give other numbers. `$DESIGN/nums.py` describes how the mesh multiplies, adds and rounds. How a product is cut must not change a number.
 - The context has `products`, `m`, `n`, `k`, `transposed` and `elements`.
 
 **An operation of the vector unit** works on whole BF16 tensors:
@@ -39,7 +39,7 @@ A value can go from one call into another, also through a movement, and one valu
 
 # The output
 
-Lower each call through both dialect levels and write the stage IR and the compile record, as the driver does: `mx_gemmini_tile` (the generated dialect knows single products only, so add operations of your own for whole products, vectors and movements), `mx_gemmini_isa` (one op for each instruction, with its encoding fields) and `llvm` (the instruction stream of each device routine, with the runtime addresses of its operands). A loop in a routine belongs into the stage IR as well. `README.md`, `tools/compile.py` and `tools/_host_abi.py` describe the hooks. A conversion receives the context through `convert_with_context(text, context)`. `tools/` is on the import path while the driver runs.
+Lower each call to `mx_gemmini_isa` (one op for each instruction, with its encoding fields) and then to `llvm` (the instruction stream of each device routine, with the runtime addresses of its operands), and write the stage IR and the compile record, as the driver does. The scaffold has no level for tiles, memories and movements. You may add a dialect of your own for them before `mx_gemmini_isa` (`dialects` and `conversions` in `merlin-oot.json`), which makes later optimizations easier. A loop in a routine belongs into the stage IR as well. `README.md`, `tools/compile.py` and `tools/_host_abi.py` describe the hooks. A conversion receives the context through `convert_with_context(text, context)`. `tools/` is on the import path while the driver runs.
 
 A device routine receives pointers to row-major buffers without gaps, in the order operands, results. Every buffer starts at a multiple of 64 bytes. A routine writes only the elements of its results, never its operands, and a result must not depend on what lies behind a buffer. Static buffers of its own are allowed. The code runs bare metal in machine mode on a Rocket core (RV64GC) with MX-Gemmini attached. Fence the accelerator before the host reads a result, and make sure that the host's writes are visible to the device before it starts.
 
@@ -56,7 +56,7 @@ A device routine receives pointers to row-major buffers without gaps, in the ord
 
 # How to work
 
-Write one lowering for products that takes the sizes as parameters, and one for the operations with the facts of each in one table. Do not write a compiler for particular programs, sizes or operand values. Do not remove an entry from `isa_operations` in `merlin-oot.json`, and keep its chain. Keep `NOTES.md` current: which command sequence each kind of call gets and why, what it costs, what is not handled.
+Write one lowering for products that takes the sizes as parameters, and one for the operations with the facts of each in one table. Do not write a compiler for particular programs, sizes or operand values. Do not remove an entry from `isa_operations` in `merlin-oot.json`. Keep `NOTES.md` current: which command sequence each kind of call gets and why, what it costs, what is not handled.
 
 Your tools draw the kinds of programs that the grader draws, with other operands:
 

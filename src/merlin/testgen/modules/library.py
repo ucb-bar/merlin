@@ -320,25 +320,36 @@ def cases(name, tile, sweep=True):
 def build(params, *, seed):
     """The programs of an m2m workload: ``params`` has the ``names`` of the modules, the ``tile`` and the ``formats`` of the
     design, whether to ``sweep`` the shapes around the tile, the ``files`` with more modules, and the recipes of the ``mixes``, of the
-    ``moves`` and of the ``memory_strain``."""
+    ``moves``, of the modules that are ``appended`` and of the ``memory_strain``."""
     from m2m.workload import Program
 
     from . import moves, strain
+    from .appended import Appended
     from .mixes import program as mixed
 
     add_files(params.get("files", ()))
-    programs, formats = [], Formats(**params["formats"])
-    for name in params["names"]:
-        one = EXAMPLES[name]
+    formats = Formats(**params["formats"])
+
+    def module(name, sizes):
+        one, rng = EXAMPLES[name], torch.Generator().manual_seed(seed)
         takes = inspect.signature(one.module).parameters
-        for program, sizes in cases(name, params["tile"], params["sweep"]).items():
-            rng = torch.Generator().manual_seed(seed)
-            with torch.random.fork_rng():       # a module keeps its weights and inputs, whichever others are chosen
-                torch.manual_seed(seed)
-                module = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
-            inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng)
-                           for draw in one.inputs)
-            programs.append(Program(program, *native(module, inputs, formats)))
-    make = {"mixes": lambda recipe: mixed(recipe, usual(params["tile"]), formats), "moves": lambda recipe: moves.program(recipe, formats),
-            "memory_strain": lambda recipe: strain.program(recipe, formats)}
-    return programs + [Program(name, *make[kind](recipe)) for kind in make for name, recipe in params.get(kind, {}).items()]
+        with torch.random.fork_rng():       # a module keeps its weights and inputs, whichever others are chosen
+            torch.manual_seed(seed)
+            made = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
+        inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng) for draw in one.inputs)
+        return native(made, inputs, formats)
+
+    def append(recipe):
+        made, inputs = module(recipe["module"], *cases(recipe["module"], params["tile"], sweep=False).values())
+        return Appended(made, inputs, recipe, formats), inputs
+
+    def make(kind, recipe):
+        with torch.random.fork_rng():
+            torch.manual_seed(seed)
+            return kinds[kind](recipe)
+
+    kinds = {"mixes": lambda recipe: mixed(recipe, usual(params["tile"]), formats), "moves": lambda recipe: moves.program(recipe, formats),
+             "appended": append, "memory_strain": lambda recipe: strain.program(recipe, formats)}
+    return [Program(program, *module(name, sizes)) for name in params["names"]
+            for program, sizes in cases(name, params["tile"], params["sweep"]).items()] + [
+        Program(name, *make(kind, recipe)) for kind in kinds for name, recipe in params.get(kind, {}).items()]

@@ -85,12 +85,12 @@ def record_toolset(ctx: RoundContext, session: Session, thread_id: str, outcome:
     if path.exists():
         return
     reported = next((e.extra for e in (outcome.events if outcome else ())
-                     if e.kind is EventKind.THREAD_STARTED and "tools" in e.extra), None)  # fmt: skip
+                     if e.kind is EventKind.THREAD_STARTED and "tools" in e.extra), None)
     if reported is not None:
         servers = [s.get("name") for s in reported.get("mcp_servers") or [] if isinstance(s, dict)]
         write_json(path, {"thread_id": thread_id, "role": session.subagent.role, "tools": reported["tools"],
                           "skills": [], "unexpected": [], "mcp_servers": reported.get("mcp_servers") or [],
-                          "mcp_connected": servers, "model": reported.get("model")})  # fmt: skip
+                          "mcp_connected": servers, "model": reported.get("model")})
         failed = [s for s in reported.get("mcp_servers") or [] if isinstance(s, dict) and s.get("status") != "connected"]
         if failed:
             log.warning("thread %s: MCP servers not connected: %s", thread_id, failed)

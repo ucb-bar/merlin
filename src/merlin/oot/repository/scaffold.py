@@ -122,10 +122,9 @@ def create(
     explicit levels, any level without generated definitions is a starter stub.
     Pass ``author_lowering=True`` to leave all conversion entry points unimplemented.
     Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
-    Pass ``tile_mappings`` to admit only a backend-supported subset of the design's
-    legal tile mappings. The dialect still describes the design's full vocabulary.
-    Pass ``isa_operations`` for the operations of the ISA that ``dispatch_operation`` in ``accepts`` stands for. Then
-    the compiler takes no tiles unless ``tile_mappings`` names some.
+    A design with block-scaled products gets a tile level for them. Pass ``tile_mappings`` to admit
+    only a backend-supported subset. The dialect still describes the design's full vocabulary.
+    Pass ``isa_operations`` for the operations of the ISA that ``dispatch_operation`` in ``accepts`` stands for.
     Select ``output="device_image"`` to end the chain at the target ISA and
     provide a device encoder instead of a conversion to LLVM.
 
@@ -190,7 +189,7 @@ def create(
         raw["dispatch_schedules"] = list(dispatch_schedules)
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
-    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated and (tile_mappings is not None or not isa_operations):
+    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
         from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 
         mappings = sorted(device_tiles(spec))
@@ -317,14 +316,8 @@ def _host_abi():
 
 def _tile_import(spec, mappings):
     from merlin.compiler.interface.tiles import contract_digest
-    from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
     contracts = {name: contract_digest(spec, name) for name in mappings}
-    signatures = virtual_tile_signatures(spec)
-    seeded_mappings = [name for name, signature in signatures.items() if signature.seeded]
-    raw_dispatch = tuple(name for name in mappings
-                         if signatures[name].element == "i8" and signatures[name].result == "i32"
-                         and not signatures[name].transposed)
     resident_weights = []
     for name in mappings:
         row = spec.software["mappings"][name]
@@ -341,14 +334,11 @@ from .importer import import_tiles
 
 CONTRACTS = {contracts!r}
 RESIDENT_WEIGHTS = {tuple(resident_weights)!r}
-SEEDED_MAPPINGS = {tuple(seeded_mappings)!r}
-RAW_DISPATCH_MAPPINGS = {raw_dispatch!r}
 
 
 def convert(text: str) -> str:
     return import_tiles(text, tile=Tile, target={spec.name!r}, design_sha256={spec.sha256!r},
-                        contracts=CONTRACTS, resident_weights=RESIDENT_WEIGHTS, seeded_mappings=SEEDED_MAPPINGS,
-                        raw_dispatch_mappings=RAW_DISPATCH_MAPPINGS)
+                        contracts=CONTRACTS, resident_weights=RESIDENT_WEIGHTS)
 ''',
     }
 
@@ -636,7 +626,7 @@ populate ``record["dispatch_lowerings"]``. Map each specialized dispatch's zero-
 index in the input function's dispatch sequence to its device symbol. Include
 ordinary and bound dispatches in the indexing. Use one ``func.call`` per specialized
 dispatch with its input and output buffers in interface order.
-Use ``--through tile`` to produce only the checked virtual tile stage.
+In a repository with tile mappings, ``--through tile`` stops at the checked tile stage.
 """
 
 import argparse
@@ -681,9 +671,6 @@ def main() -> int:
     parser.add_argument("--through", choices=("tile",), help="stop at verified virtual tile IR")
     args = parser.parse_args()
     manifest = json.loads((_repo.ROOT / "merlin-oot.json").read_text())
-    if args.through and (manifest.get("extends") or not manifest.get("tile_mappings")
-                         or manifest["dialects"][0]["level"] != args.through):
-        parser.error("--through tile requires a non-composed compiler with a typed input-to-tile stage")
     context = json.loads(args.context.read_text()) if args.context else {}
     steps = plan(_repo.ROOT)
     source = args.input.read_bytes()

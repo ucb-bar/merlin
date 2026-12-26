@@ -118,12 +118,11 @@ TOOLS = (
             ),
             Action(
                 "oot_tiles",
-                "For a compiler whose manifest lists tile mappings: compile programs of one to six device tiles, run them on "
-                "a simulator and compare every bit. For each mapping one more program multiplies matrices of several tiles, "
-                "which the host cuts and puts together. These are the kinds of programs that `merlin oot tiles` grades, with "
-                "operands from your own seed. With timing (cycle-approx, cycle-accurate) metrics.utilization_by_program is "
-                "the share of the cycles that the multiplications need at least. Pass wait=false for cycle-accurate, as in "
-                "oot_run.",
+                "For a compiler whose manifest lists tile mappings, which are for block-scaled formats: compile programs of one "
+                "to six tiles, run them on a simulator and compare every bit. These are the kinds of programs that `merlin oot "
+                "tiles` grades, with operands from your own seed. With timing (cycle-approx, cycle-accurate) "
+                "metrics.utilization_by_program is the share of the cycles that the multiplications need at least. Pass "
+                "wait=false for cycle-accurate, as in oot_run.",
                 ("tiles",),
                 (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),

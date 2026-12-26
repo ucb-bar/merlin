@@ -261,6 +261,16 @@ def test_elfs_go_to_the_run_directory(tmp_path, monkeypatch):
     assert execution.default_out("verilator", 9) == tmp_path / "oot-run" / "final-verilator-seed9"
 
 
+def test_a_long_list_of_operations_still_gives_a_folder_name():
+    from types import SimpleNamespace
+
+    from merlin.oot import cli
+
+    several = [cli._part(SimpleNamespace(only=",".join(f"{kind}_{n}" for n in range(40)), max_dim=256)) for kind in ("add", "store")]
+    assert several[0] != several[1] and max(map(len, several)) < 100
+    assert cli._part(SimpleNamespace(only="matmul", max_dim=96)) == "matmul-96"
+
+
 def test_the_report_renders_the_final_evaluation():
     rec = {"created_at": "now", "run": {"name": "r"}}
     assert "Final evaluation" not in provenance.report_markdown(rec, [], {})

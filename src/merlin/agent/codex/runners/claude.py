@@ -1,29 +1,13 @@
-"""Run a turn with the Claude Code CLI: ``claude -p --output-format stream-json``.
+"""Run a turn with the Claude Code CLI (``claude -p --output-format stream-json``), selected with ``codex.runner = "claude"``.
 
-The third front end beside ``exec`` and ``sdk``, selected with ``codex.runner = "claude"``. It reads
-the same run-config section as the Codex runners, so a run names its model, effort, hidden paths and
-tools once; ``codex.command`` is the ``claude`` binary. Its stream is reduced to the same
-:class:`AgentEvent` model, so the loop, grading and accounting above it do not change.
+It reads the same run-config section as the Codex runners and reduces its stream to the same :class:`AgentEvent` model.
 
-Confinement, in place of a Codex permission profile:
+Bash runs in Claude Code's sandbox, which is required: hidden paths and Claude's and Codex's private files cannot be read, only the
+workspace can be written, and there is no network unless ``codex.network`` is true. ``Read``/``Edit`` rules deny the same paths to the
+built-in file tools, which are outside the sandbox. Nothing is approved interactively, and no user or project settings are loaded.
 
-- Bash runs in Claude Code's sandbox (bubblewrap and socat; ``failIfUnavailable`` makes a missing
-  sandbox an error, never a silent fallback). Its filesystem denies reads of every hidden path and
-  of Claude's and Codex's private files, allows writes only in the workspace, and blocks the network
-  unless ``codex.network`` is true.
-- The built-in file tools are outside that sandbox, so the same paths are denied to them by
-  ``Read``/``Edit`` permission rules, and writes outside the workspace are refused.
-- Nothing is approved interactively: a call that would need approval is denied. Only the listed
-  tools are allowed; scheduling, messaging, remote and web tools are removed.
-- No user, project or local settings, CLAUDE.md files, auto memory, hooks, slash commands or bundled
-  skills are loaded, and the process gets a minimal environment.
-
-The sandbox leaves zero-byte mount points for protected file names (``.env``, ``.gitmodules``,
-``package.json`` ...) in the workspace; the runner removes the ones a turn created.
-
-Accounting: ``modelUsage`` covers the lead and its subagents and, on a resumed session, the restored
-spend, so it is the thread's running total; the turn's own usage is the difference, as for
-``codex exec resume``. Cache reads and writes count as input, cache reads as cached input.
+``modelUsage`` is the running total of the thread with its subagents, so the usage of a turn is the difference. Cache reads and writes
+count as input, cache reads as cached input.
 """
 
 from __future__ import annotations
@@ -45,24 +29,18 @@ from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.codex.transcript import TurnRecorder, clip
 from merlin.agent.codex.turn import TurnOutcome, TurnRequest, TurnStatus, classify
 
-# Built-in tools the agent may use without approval. Task is the subagent tool (Codex's helpers).
 ALLOWED_TOOLS = ("Bash", "Read", "Edit", "Write", "NotebookEdit", "TodoWrite", "ToolSearch", "Task", "TaskStop")
-# Tools removed from the model's list: nobody answers, schedules or watches in a loop, and the
-# network is the sandbox's to grant.
 DISALLOWED_TOOLS = (
     "CronCreate", "CronDelete", "CronList", "DesignSync", "ListAgents", "McpTaskCheck", "Monitor",
     "PushNotification", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SendMessage", "Workflow",
     "WebFetch", "WebSearch", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree",
-)  # fmt: skip
-# Zero-byte mount points the sandbox creates for protected names that do not exist yet.
+)
 SANDBOX_STUBS = (
     ".env", ".env.local", ".env.development", ".env.development.local", ".env.production",
     ".env.production.local", ".env.test", ".env.test.local", ".gitmodules", ".npmrc", ".yarnrc",
     ".yarnrc.yml", "bunfig.toml", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
-)  # fmt: skip
+)
 SANDBOX_STUB_DIRS = ("node_modules", ".claude")
-# Variables passed to the claude process; everything else stays with the launcher.
-# CLAUDE_ENV_FILE is sourced before each Bash command: ~/.bashrc can put another Python before the experiment's one.
 PASSED_ENV = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TZ", "CLAUDE_ENV_FILE", "AUTHOR_VENV")
 QUIET_ENV = {
     "TERM": "dumb",
@@ -188,7 +166,6 @@ class ClaudeRunner:
         self.cli_version = cli_version
         self.home = Path(os.environ.get("HOME") or Path.home())
 
-    # ---- argv and environment ---------------------------------------------------------------
 
     def build_argv(self, request: TurnRequest, files: Mapping[str, Path]) -> list[str]:
         s = self.settings
@@ -217,7 +194,6 @@ class ClaudeRunner:
         startup_s = max((m.startup_timeout_s for m in self.settings.tools.mcp), default=30.0)
         env["MCP_TOOL_TIMEOUT"] = str(int(timeout_s * 1000))
         env["MCP_TIMEOUT"] = str(int(startup_s * 1000))
-        # Git stops at the workspace: no repository above it (a checkout holding Merlin) is discovered.
         env["GIT_CEILING_DIRECTORIES"] = str(self.workspace.resolve().parent)
         return env
 
@@ -232,7 +208,6 @@ class ClaudeRunner:
             files["mcp"].write_text(json.dumps(mcp, indent=2))
         return files
 
-    # ---- run ----------------------------------------------------------------------------------
 
     def run_turn(self, request: TurnRequest) -> TurnOutcome:
         turn_dir = request.turn_dir
@@ -293,8 +268,6 @@ class ClaudeRunner:
                 timed_out = True
                 _terminate(proc)
             except BaseException:
-                # Interrupted (SIGTERM raises SystemExit, Ctrl-C): claude runs in its own process
-                # group, so stop it rather than leave it working in the workspace.
                 _terminate(proc)
                 remove_sandbox_stubs(self.workspace, before)
                 raise
@@ -314,15 +287,12 @@ class ClaudeRunner:
         completed = stream.result is not None and not stream.result.get("is_error") and (
             stream.result.get("subtype") == "success"
         )
-        # A completed turn keeps its errors for the record (a retried API error, say) but is graded.
         judged = None if completed else error
         status, context = classify(events, completed=completed, timed_out=timed_out, error=judged,
-                                   error_code=error_code(judged))  # fmt: skip
+                                   error_code=error_code(judged))
         thread_usage = stream.thread_usage()
         complete = True
         if thread_usage is None and stream.result is None and stream.streamed_usage() is not None:
-            # Cut off (timeout, kill) before the result message: count the requests the stream showed,
-            # as a lower bound, and carry the thread total forward so the next turn's difference holds.
             complete = False
             usage = stream.streamed_usage()
             thread_usage = (request.thread_usage + usage) if request.thread_usage is not None else (
@@ -334,7 +304,7 @@ class ClaudeRunner:
         elif request.thread_usage is not None:
             usage = thread_usage - request.thread_usage
         else:
-            usage = None  # resumed without a known baseline: unknown, not the whole thread
+            usage = None
         if stream.result is not None:
             (turn_dir / "claude-result.json").write_text(json.dumps(stream.result, indent=2))
         return TurnOutcome(
@@ -378,8 +348,6 @@ class ClaudeStream:
         self._pending: dict[str, dict[str, Any]] = {}
         self._counts: dict[str, int] = {}
         self._messages: list[str] = []
-        # Per-request usage from assistant messages, by message id (one request may stream several
-        # messages carrying the same usage): the fallback when a turn ends without a result message.
         self._requests: dict[str, Usage] = {}
 
     def feed(self, raw: Mapping[str, Any]) -> list[AgentEvent]:
@@ -388,13 +356,13 @@ class ClaudeStream:
         if kind == "system" and subtype == "init":
             self.session_id = raw.get("session_id") or self.session_id
             extra = {k: raw[k] for k in ("tools", "mcp_servers", "model", "permissionMode", "claude_code_version")
-                     if k in raw}  # fmt: skip
+                     if k in raw}
             self.events.append(AgentEvent(EventKind.THREAD_STARTED, thread_id=self.session_id, extra=extra))
             self.events.append(AgentEvent(EventKind.TURN_STARTED))
         elif kind == "system" and subtype == "permission_denied":
             self.events.append(AgentEvent(EventKind.ITEM_COMPLETED, item=Item(
                 id=str(raw.get("tool_use_id") or ""), kind=ItemKind.OTHER, raw_type="permission_denied",
-                text=str(raw.get("tool_name") or ""), output=str(raw.get("decision_reason") or ""))))  # fmt: skip
+                text=str(raw.get("tool_name") or ""), output=str(raw.get("decision_reason") or ""))))
         elif kind == "assistant":
             self._assistant(raw)
         elif kind == "user":
@@ -420,7 +388,7 @@ class ClaudeStream:
             read = int(usage.get("cache_read_input_tokens") or 0)
             fresh = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
             self._requests[str(message["id"])] = Usage(input_tokens=fresh + read, cached_input_tokens=read,
-                                                       output_tokens=int(usage.get("output_tokens") or 0))  # fmt: skip
+                                                       output_tokens=int(usage.get("output_tokens") or 0))
         if raw.get("error"):
             content = message.get("content") or []
             text = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
@@ -432,13 +400,13 @@ class ClaudeStream:
             btype = block.get("type")
             if btype == "text" and block.get("text"):
                 self.events.append(AgentEvent(EventKind.ITEM_COMPLETED, item=Item(
-                    id=str(message.get("id") or ""), kind=ItemKind.MESSAGE, raw_type="text", text=block["text"])))  # fmt: skip
+                    id=str(message.get("id") or ""), kind=ItemKind.MESSAGE, raw_type="text", text=block["text"])))
                 if not helper:
                     self._messages.append(block["text"])
             elif btype == "thinking" and block.get("thinking"):
                 self.events.append(AgentEvent(EventKind.ITEM_COMPLETED, item=Item(
                     id=str(message.get("id") or ""), kind=ItemKind.REASONING, raw_type="thinking",
-                    text=block["thinking"])))  # fmt: skip
+                    text=block["thinking"])))
             elif btype == "tool_use":
                 name = str(block.get("name") or "")
                 self._pending[str(block.get("id"))] = {"name": name, "input": block.get("input") or {}}
@@ -447,7 +415,7 @@ class ClaudeStream:
                 if name in ("Task", "Agent") and not helper:
                     self.helpers += 1
                 self.events.append(AgentEvent(EventKind.ITEM_STARTED, item=_item(str(block.get("id")), name,
-                                                                                block.get("input") or {}, None)))  # fmt: skip
+                                                                                block.get("input") or {}, None)))
 
     def _user(self, raw: Mapping[str, Any]) -> None:
         content = (raw.get("message") or {}).get("content")
@@ -473,7 +441,7 @@ class ClaudeStream:
             fresh = int(data.get("inputTokens") or 0) + int(data.get("cacheCreationInputTokens") or 0)
             total = total + Usage(input_tokens=fresh + read, cached_input_tokens=read,
                                   output_tokens=int(data.get("outputTokens") or 0),
-                                  reasoning_output_tokens=int(data.get("thinkingTokens") or 0))  # fmt: skip
+                                  reasoning_output_tokens=int(data.get("thinkingTokens") or 0))
         return total
 
     def streamed_usage(self) -> Usage | None:
@@ -530,7 +498,7 @@ def _item(use_id: str, name: str, args: Mapping[str, Any], result: Mapping[str, 
         text = ".".join(name.split("__")[1:])
         command = f"{text} {json.dumps(args, sort_keys=True, default=str)}"
         return Item(use_id, ItemKind.TOOL_CALL, name, text=text, command=command, output=output,
-                    exit_code=(1 if failed else 0) if result is not None else None)  # fmt: skip
+                    exit_code=(1 if failed else 0) if result is not None else None)
     kind = _TOOL_KINDS.get(name, ItemKind.OTHER)
     command = str(args.get("command") or "") if kind is ItemKind.COMMAND else ""
     paths = tuple(str(args[k]) for k in ("file_path", "notebook_path") if args.get(k))
@@ -538,7 +506,7 @@ def _item(use_id: str, name: str, args: Mapping[str, Any], result: Mapping[str, 
     if kind is ItemKind.OTHER and paths:
         command = f"{name} {paths[0]}"
     return Item(use_id, kind, name, text=text, command=command, output=output, paths=paths,
-                exit_code=(1 if failed else 0) if result is not None else None)  # fmt: skip
+                exit_code=(1 if failed else 0) if result is not None else None)
 
 
 def _top_level(workspace: Path) -> set[str]:

@@ -486,7 +486,6 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
 
 
 def test_hidden_paths_drop_paths_inside_another_hidden_path(tmp_path, monkeypatch):
-    # codex sandbox (graders, broker) cannot mount a hidden path inside another hidden one.
     from merlin.agent.architect import hidden_paths
 
     outer = tmp_path / "prep"
