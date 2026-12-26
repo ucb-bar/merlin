@@ -185,13 +185,10 @@ def create(
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
     if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
-        from merlin.contracts.dialects.virtual import virtual_tile_signatures
-        from merlin.contracts.isa.policy import forbidden, instruction_uses
+        from merlin.contracts.dialects.virtual import device_tiles
         from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 
-        prohibited = forbidden(spec)
-        mappings = sorted(name for name in virtual_tile_signatures(spec)
-                          if not prohibited.keys() & instruction_uses(spec, name).keys())
+        mappings = sorted(device_tiles(spec))
         if tile_mappings is not None:
             if (not tile_mappings or len(set(tile_mappings)) != len(tile_mappings)
                     or not set(tile_mappings) <= set(mappings)):

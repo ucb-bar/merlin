@@ -14,6 +14,7 @@ import pytest
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import Command, CsrFile, encode_command
 from merlin.contracts.isa.computations import COMPUTATIONS
+from merlin.contracts.isa.realize import Device
 from merlin.contracts.isa.operations import (TooLarge, Use, commands, dependencies, largest, lower, operation_of,
                                              operations, refusal, select, steps, unbound, unplaced_instructions)
 from merlin.contracts.numerics.computations import REFERENCES
@@ -52,7 +53,10 @@ def test_a_command_writes_the_registers_it_declares():
 
 def test_a_register_operand_leaves_its_contents_unknown():
     atlas = load_design(DESIGNS / "atlas/spec").isa
-    assert CsrFile(atlas).writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma_settings.host_base": None}
+    file = CsrFile(atlas)
+    assert file.writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma_settings.host_base": None}
+    (command,), live = file.configure({}, {"dma_settings.host_base": 3})
+    assert command.contents == {"host_base_register": 3} and live == {"dma_settings.host_base": 3}
 
 
 def test_arguments_become_the_fields_and_registers_of_an_operation():
@@ -147,7 +151,7 @@ def test_a_smaller_memory_in_config_py_gives_smaller_loops():
     ("gemmini", Use("loop_residual_add", {"a": "int8", "b": "int8", "scale": "fp32", "y": "int8"}, {"row": 528, "column": 16}),
      "LOOP_ACCUMULATOR_ROWS"),
     ("atlas", Use("transfer_in", {"x": "bytes", "y": "bytes"}, {"byte": 4128}), "DMA_MAX_BYTES"),
-    ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 65288}), "VMEM_LINES_PER_BANK"),
+    ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 393216}), "VMEM_LINES"),
 ))
 def test_every_target_states_its_limits(name, use, message):
     reason = refusal(load_design(DESIGNS / name / "spec"), use)
@@ -302,6 +306,20 @@ def test_one_instruction_can_do_several_steps():
     assert steps(table["vpu_expsum"]) == ["sub", "exp", "reduce_sum"] and steps(table["vpu_rcp"]) == ["reciprocal"]
 
 
+EXPSUM = ("operations", "vpu_expsum")
+
+
+def test_a_compiler_is_only_offered_steps_that_follow_each_other():
+    def offers(*rows):
+        isa = deepcopy(MX.isa)
+        _edit((*EXPSUM, "steps"), list(rows))(isa)
+        return [offer for offer in Device(replace(MX, isa=isa)).offers if offer.operation == "vpu_expsum"]
+
+    rest = [{"kind": "exp", "inputs": ["d"]}, "reduce_sum"]
+    assert offers({"kind": "sub", "inputs": ["a", "b"], "result": "d"}, *rest) == offers("sub", "exp", "reduce_sum") != []
+    assert offers({"kind": "sub", "inputs": ["b", "a"], "result": "d"}, *rest) == []
+
+
 def _edit(path, value):
     def edit(isa):
         for key in path[:-1]:
@@ -324,6 +342,14 @@ LOOP = ("operations", "loop_matmul")
     (_edit((*LOOP, "fields", "LOOP_WS.accumulate"), "depth"), "not a field, operand or constant"),
     (_edit((*LOOP, "storage", "a"), ["dram"]), "unknown storage"),
     (_edit((*LOOP, "layout"), {"a": ["m"]}), "must place each of its indices"),
+    (_edit((*EXPSUM, "steps", 1), {"kind": "exp", "inputs": ["c"]}), "no operand and no result of an earlier step"),
+    (_edit((*EXPSUM, "steps", 1), {"kind": "exp", "input": ["a"]}), "a step has no"),
+    (_edit((*EXPSUM, "steps", 1), {"kind": "exp", "attributes": {"slope": 1}}), "exp has no slope"),
+    (_edit((*EXPSUM, "steps", 1), "leaky_relu"), "needs its slope"),
+    (_edit((*EXPSUM, "steps", 1), "logical_not"), "cannot take"),
+    (_edit((*EXPSUM, "steps", 2), {"kind": "reduce_sum", "attributes": {"axes": ["k"]}}), "k is no index"),
+    (_edit((*EXPSUM, "steps", 2), {"kind": "reduce_sum", "result": "total"}), "no step gives"),
+    (_edit((*EXPSUM, "steps", 0), "exp"), "no step takes"),
     (_edit(("csrs", "status"), {"meaning": "Nothing writes it.", "fields": {"busy": 1}}), "no instruction writes"),
     (_edit(("csrs", "load_settings", "reset"), {"shrunk": 2}), "invalid reset"),
 ))

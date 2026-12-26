@@ -10,6 +10,7 @@ import pytest
 from xdsl.dialects.builtin import TensorType, bf16, f32
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.movement import Move
 from merlin.compiler.placement.outlined import dispatches
 from merlin.compiler.placement.products import products_as_tiles
 from merlin.contracts import load_design
@@ -21,6 +22,10 @@ from merlin.verification import reference
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 OPERATIONS = {"mx_gemmini": ("vpu_muls", "vpu_expsum_broadcast", "vpu_rsum"), "atlas": ("exp", "pack", "column_max")}
+
+
+MOVES = {"gemmini": ("accumulate_3_then_store_scaled", "move_in_then_move_out"), "mx_gemmini": ("vpu_add", "move_in_then_move_out"),
+         "atlas": ("add", "mxu0_read_fp8", "unpack", "matmul", "transpose")}
 
 
 def programs(target, count, operations=None, scales=False):
@@ -40,6 +45,41 @@ def test_the_placed_arithmetic_gives_the_expected_results(target):
             wrong = np.asarray(found).copy()
             wrong[...] = 3.5
             assert "elements differ" in image_panel.difference(wrong.tobytes(), wanted, kind, program.tolerance)
+
+
+@pytest.mark.parametrize("target", MOVES)
+def test_movements_come_alone_and_between_computations(target):
+    alone, shared = (program for program in programs(target, len(MOVES[target]) + 1, MOVES[target]) if MOVES[target][-1] in program.name)
+    for program in alone, shared:
+        kinds = [TensorType(parameter.element, parameter.shape) for parameter in signature(program.text) if parameter.output]
+        for found, wanted, kind in zip(reference.evaluate(reference.parse(program.text), program.arguments), program.expected, kinds, strict=True):
+            assert image_panel.difference(found.tobytes(), wanted if program.tolerance else wanted.tobytes(), kind, program.tolerance) is None
+
+    steps = [row.step() for row in dispatches(ir.parse(alone.text))]
+    whole = {(step.kind, *(taken == size for taken, size in zip(step.part, step.shape))) for step in steps}
+    assert target == "atlas" or whole >= {(kind, *axes) for kind in ("slice", "insert_slice") for axes in ((True, False), (False, True))}
+
+    module = ir.parse(shared.text)
+    moving = {row.function.sym_name.data for row in dispatches(module) if isinstance(row.step(), Move)}
+    calls = [op for op in module.walk() if op.name == "func.call"]
+    moves = [call for call in calls if call.callee.string_value() in moving]
+    computations = [call for call in calls if call not in moves]
+    computed, moved = ({value for call in some for value in call.results} for some in (computations, moves))
+    assert any(value in computed for call in moves for value in call.operands)
+    assert any(value in moved for call in computations for value in call.operands)
+    assert {value for call in moves for value in call.operands} & {value for call in computations for value in call.operands}
+
+
+def test_a_few_programs_are_long_and_the_others_stay_as_they_are(monkeypatch):
+    """A long direction and a movement come on top. The other programs are those that a compiler without movements gets."""
+    listed = *OPERATIONS["mx_gemmini"], "matmul", "move_in_then_move_out"
+    drawn = programs("mx_gemmini", 60, listed)
+    long = [program for program in drawn if "_long_" in program.name]
+    sizes = [max(size for one in program.arguments for size in one.shape) for program in drawn]
+    assert len(long) == 3 and all((size >= 64) == (program in long) for size, program in zip(sizes, drawn) if "matmul" not in program.name)
+    rest = [program for program in drawn if program not in long and "move_in" not in program.name]
+    monkeypatch.setattr(operation_programs, "LONG", 1000)
+    assert [program.text for program in rest] == [program.text for program in programs("mx_gemmini", 55, listed[:-1])]
 
 
 def test_conversions_come_with_every_scale_that_the_device_holds():

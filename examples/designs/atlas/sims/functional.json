@@ -2,8 +2,54 @@
   "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "functional",
-  "about": "Atlas's instruction semantics only: correctness, no timing. Declared, not runnable yet: no driver turns a compiled Atlas program into the functional assembly npu_model reads.",
+  "about": "Atlas's instruction semantics: correctness, no timing.",
   "options": [
+    {
+      "name": "penguin",
+      "driver": "device-image",
+      "about": "Penguin (penguin-perfmodel) with the arithmetic of the RTL, on images of Atlas's own instruction words. It stops at an instruction that is issued too early for the core, which has no interlocks. The test programs of `merlin design isa-tests` wait long after every instruction, so their cycles are no measurement.",
+      "sources": [
+        {
+          "name": "penguin-perfmodel",
+          "repo": "git@github.com:ucb-ee194-tapeout/penguin-perfmodel.git",
+          "commit": "2bfb6b41e91940bfbea4ce596a665b2ccf669636",
+          "env": "MERLIN_EXT_PENGUIN"
+        }
+      ],
+      "build": {
+        "command": "cargo build --release --features rtl-numerics"
+      },
+      "binaries": {
+        "runner": {
+          "env": "MERLIN_EXT_PENGUIN",
+          "path": "target/release/npu-model-rs",
+          "sha256": "1620bf74b3cc4b3398d4576ecc64dcd016eb693d744e0730cff9bcd7e6be3a15"
+        }
+      },
+      "run": {
+        "memory": "0x90000000",
+        "args": [
+          "{image}",
+          "--seed",
+          "1",
+          "--max-cycles",
+          "50000000",
+          "--dram",
+          "{memory}@{base}",
+          "--dump-dram",
+          "{after}@{base}:{bytes}",
+          "--json",
+          "{report}"
+        ],
+        "expect": {
+          "hardware": "atlas",
+          "numerics": "rtl",
+          "stop": "halt",
+          "halt": "ecall"
+        }
+      },
+      "remote": null
+    },
     {
       "name": "npu-model-functional",
       "driver": null,

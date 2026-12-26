@@ -14,7 +14,8 @@ transform       exact library passes from ``TRANSFORMS``                        
 cleanup         unread values and duplicate work the transforms left            Merlin
 operations      products of small floats, then every step that the ISA lists    Merlin, the plan (on or off)
 place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
-materialize     each placed region becomes a dispatch; residency intent         Merlin
+materialize     each placed region becomes a dispatch; residency intent;        Merlin
+                movements that are left on the host
 emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
 check           independent interpreter: bit-exact with the prepared program    Merlin
 ==============  ==============================================================  ===============
@@ -446,6 +447,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
     from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
     from merlin.compiler.normalize.cse import eliminate_common
     from merlin.compiler.placement import PlacementError, place
+    from merlin.compiler.placement.movement import select_moves
 
     auto = plan["placement"].get("automatic") or {}
     reuse_selection = dict(auto.get("tile_reuse", {})) if isinstance(auto.get("tile_reuse", {}), dict) else {}
@@ -546,7 +548,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             from merlin.compiler.placement.operations import select
 
             operations += select(module, isa_designs, _admitted("operation", supports_region), integers=True)
-        conditional = []
+        conditional, moves = [], []
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
 
@@ -561,6 +563,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 conditional, inside = place_branches(module, designs, plan["placement"], kinds, supports_region=supports_region,
                                                      place_steps=place_steps if isa_designs else None)
                 operations += inside
+            if supports_region is not None:
+                moves = select_moves(module, isa_designs, _admitted("operation", supports_region))
         else:
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):
                 raise PlanError("structured placement requires standard outlined MLIR")
@@ -570,9 +574,9 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if conditional:
             placed["conditional_dispatches"] = conditional
             placed["dispatches"] += len(conditional)
-        placed["dispatches"] += len(products) + len(operations)
-        if operations:
-            placed["operations"] = operations
+        placed["dispatches"] += len(products) + len(operations) + len(moves)
+        if operations or moves:
+            placed["operations"] = operations + moves
         if tiles:
             from merlin.common.digest import sha256_text
             from merlin.compiler.placement.experiment import compare_residency

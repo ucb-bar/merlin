@@ -179,9 +179,11 @@ def stores(dim):
             "storage": {"x": ["accumulator"], "scale": [scale], "y": ["host"]},
             "csr_reads": [*flat["csr_reads"], "store_settings.activation", scale], "limits": accumulator,
             "formats": [{"x": "int32", "scale": "fp32", "y": "int8", **row_bytes(1)}]}
-    pooling = {"pool_stride": "stride", "pool_size": "window_row", "pool_out_rows": "row", "pool_out_columns": "column",
-               "pool_out_dim": "y_columns", "out_rows": "x_rows", "out_columns": "x_columns",
-               "upper_padding": "upper_padding", "left_padding": "left_padding", "host_stride_bytes": "y.pitch"}
+    pooling = {"pool_stride": "stride", "pool_size": "window", "pool_out_rows": "row", "pool_out_columns": "column",
+               "pool_out_dim": "y.pitch / pixel_bytes", "out_rows": "x_row", "out_columns": "x_column",
+               "upper_padding": "upper_padding", "left_padding": "left_padding", "host_stride_bytes": "pixel_bytes"}
+    amounts = {f"x_{index}": [padding, f"({index} - 1) * stride + window - {padding} - x_{index}"]
+               for index, padding in (("row", "upper_padding"), ("column", "left_padding"))}
     return {
         "move_out": {"kind": "copy", **base, **flat, "operands": {"x": TILE, "y": TILE},
                      "fields": fields(), "limits": scratchpad, "storage": {"x": ["scratchpad"], "y": ["host"]},
@@ -198,21 +200,22 @@ def stores(dim):
                               "note": "The RTL applies relu before the scale and Spike after it, so they differ for a "
                                       "negative scale."},
         "store_max_pool": {
-            "kind": "pooling_nhwc_max", **base, "layout": {}, "storage": {"x": ["scratchpad"], "y": ["host"]},
-            "operands": {"x": ["row * stride + window_row - upper_padding",
-                               "column * stride + window_column - left_padding", "channel"],
-                         "y": ["row", "column", "channel"]},
-            "sizes": {"window_column": "window_row"},
-            "arguments": {"x_rows": "Rows of the input image.", "x_columns": "Columns of the input image.",
-                          "y_columns": "Pixels from one result row to the next in host memory."},
+            "steps": [{"kind": "pad", "attributes": {"amounts": amounts, "value": 0}},
+                      {"kind": "pooling_nhwc_max", "attributes": {"window": ["window"] * 2, "strides": ["stride"] * 2}}],
+            **base, "storage": {"x": ["scratchpad"], "y": ["host"]},
+            "operands": {"x": ["x_row", "x_column", "channel"], "y": ["row", "column", "channel"]},
+            "layout": {"x": ["x_row", "x_column", f"channel % {dim}"], "y": ["row", "column", "channel % pixel_bytes"]},
+            "arguments": {"window": "Rows and columns of a window.", "stride": "Pixels from one window to the next.",
+                          "upper_padding": "Rows of zeros above the image.", "left_padding": "Columns of zeros left of it.",
+                          "pixel_bytes": "Bytes from one pixel to the next in host memory."},
             "fields": {"MVOUT.host_address": "y", **local("MVOUT.source", "x", None, "channel")},
             "csr_reads": [f"store_settings.{name}" for name in pooling],
             "csrs": {f"store_settings.{name}": value for name, value in pooling.items()},
-            "limits": {"MESH_DIM": ["channel"], "MAX_POOL_WINDOW": ["window_row", "stride"],
-                       "SCRATCHPAD_ROWS": ["x + x_rows * x_columns"]},
+            "limits": {"MESH_DIM": ["channel"], "MAX_POOL_WINDOW": ["window", "stride"],
+                       "SCRATCHPAD_ROWS": ["x + x_row * x_column"]},
             "formats": [{"x": "int8", "y": "int8"}],
-            "note": "One local row holds the channels of one pixel, and y.pitch is the step between pixels. A stride above "
-                    "0 turns pooling on. Padding counts as 0 and not as the smallest number."},
+            "note": "One local row holds the channels of one pixel. A stride above 0 turns pooling on. Padding counts as 0 and "
+                    "not as the smallest number."},
     }
 
 

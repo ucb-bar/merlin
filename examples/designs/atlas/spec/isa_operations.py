@@ -29,6 +29,7 @@ SPREAD = {"row": "Every column of a row gets its number.",
 # Where the numbers of a BF16 tile are in its pair of registers. Most vector operations do not depend on it.
 HALVES = "The first register of the pair has columns 0 to 15 of the tile, the second one columns 16 to 31."
 ROW_BY_ROW = "The pair has the tile row by row: rows 2r and 2r + 1 of its 64 rows are row r of the tile."
+HALF_BY_HALF = [f"column / {LANES}", "row", f"column % {LANES}"]
 # A result that rounds to 480 becomes NaN when an array gives FP8, and 448 in VFP8PACK. 464 is the last one that rounds to 448.
 READ_FP8 = {"y": [-464.0, 464.0]}
 
@@ -41,7 +42,8 @@ def operation(unit, mnemonics, operands, results, formats, named, **more):
 
 
 def matmuls():
-    """One tile product and its accumulator exits. Weights are resident, one column pushed at a time."""
+    """One tile product and its accumulator exits. Weights are resident, one column pushed at a time: row n of a weight slot has
+    the weights of column n of the result."""
     rows = {}
     for engine in ("MXU0", "MXU1"):
         name = engine.lower()
@@ -52,20 +54,23 @@ def matmuls():
         inputs = {"activation": "a", "weight_slot": "b", "accumulator": "c"}
         push, pop = {"source": "x", "accumulator": "y"}, {"destination": "y", "accumulator": "x"}
 
+        matmul = {"kind": "matmul", "product": name, "storage": where, "layout": {"b": ["n", "k"]}}
+
         def move(mnemonic, source, target, before, after, named, **more):
             return operation(name, [f"{mnemonic}_{engine}"], tile, ["y"], [{"x": before, "y": after}], named, kind="copy",
                              storage={"x": source, "y": target}, **more)
 
         rows |= {
-            f"{name}_matmul": operation(name, [f"VMATMUL_{engine}"], product, ["c"], formats, inputs, kind="matmul",
-                                        product=name, storage=where),
-            f"{name}_matmul_accumulate": operation(name, [f"VMATMUL_ACC_{engine}"], product, ["c"], formats, inputs,
-                                                   kind="matmul", init="c", product=name, storage=where),
+            f"{name}_matmul": operation(name, [f"VMATMUL_{engine}"], product, ["c"], formats, inputs, **matmul),
+            f"{name}_matmul_accumulate": operation(name, [f"VMATMUL_ACC_{engine}"], product, ["c"], formats, inputs, init="c",
+                                                   **matmul),
             f"{name}_load_weights": move("VMATPUSH_W", ["mreg"], ["mxu_weight_slot"], "fp8", "fp8",
                                          {"source": "x", "weight_slot": "y"}),
-            f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push, note=HALVES),
-            f"{name}_seed_fp8": move("VMATPUSH_AFP8", ["mreg"], accumulator, "fp8", "bf16", push),
-            f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop, note=HALVES),
+            f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push, note=HALVES,
+                                 layout={"x": HALF_BY_HALF}),
+            f"{name}_seed_fp8": move("VMATPUSH_AFP8", ["mreg"], accumulator, "fp8", "bf16", push, tolerance="fp8"),
+            f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop, note=HALVES,
+                                 layout={"y": HALF_BY_HALF}),
             f"{name}_read_fp8": operation(
                 name, [f"VMATPOP_FP8_{engine}"], {"x": TILE, "factor": [], "y": TILE}, ["y"],
                 [{"x": "bf16", "factor": "e8m0", "y": "fp8"}], {**pop, "scale_register": "factor"}, steps=["mul", "quantize"],
@@ -90,8 +95,9 @@ def vector_operations(named):
         elif axis in ("row", "column"):
             kind = f"reduce_{reduction}"
             operands, more = {"x": TILE, "y": [axis]}, {"note": SPREAD[axis] if axis == "column" else f"{HALVES} {SPREAD[axis]}"}
+            more["layout"] = {"x": HALF_BY_HALF, "y": [2, "row", LANES]}
             if axis == "column":
-                more["sizes"] = {"row": 2 * SIZE, "column": LANES}
+                more |= {"sizes": {"row": 2 * SIZE, "column": LANES}, "layout": {"y": [2 * SIZE, "column"]}}
         else:
             continue
         files = {key: ["mreg"] for key, index in operands.items() if index}
@@ -107,7 +113,7 @@ def vector_operations(named):
     unary = {"source": "x", "destination": "y"}
     return rows | {
         "move": operation("vpu", ["VMOV"], **pair, formats=[{"x": "bytes", "y": "bytes"}], named=unary, kind="copy",
-                          storage=files),
+                          storage=files, sizes={"row": 2 * SIZE, "column": SIZE}),
         "pack": operation("vpu", ["VFP8PACK"], scaled, ["y"], [{"x": "bf16", "scale": "e8m0", "y": "fp8"}],
                           {**unary, "scale_register": "scale"}, kind="quantize", storage=where, tolerance="fp8",
                           note=ROW_BY_ROW),
@@ -116,16 +122,21 @@ def vector_operations(named):
                             note=ROW_BY_ROW),
         "transpose": operation("vpu", ["VTRPOSE_XLU"], {"x": TILE, "y": TILE[::-1]}, ["y"],
                                [{"x": "fp8", "y": "fp8"}], unary, kind="transpose", storage=files),
-        **{name: operation("vpu", [mnemonic], {"x": [], "y": index}, ["y"], [{"x": "bf16", "y": "bf16"}],
-                           {"immediate": "x", "destination": "y"}, kind="fill", storage={"y": ["mreg"]})
-           for name, mnemonic, index in (("fill", "VLI_ALL", TILE), ("fill_row", "VLI_ROW", ["column"]),
-                                         ("fill_column", "VLI_COL", ["row"]), ("fill_one", "VLI_ONE", []))},
+        **{name: operation("vpu", [mnemonic], {"x": [], "y": TILE}, ["y"], [{"x": "bf16", "y": "bf16"}],
+                           {"immediate": "x", "destination": "y"}, kind="fill", storage={"y": ["mreg"]},
+                           sizes={"row": rows, "column": columns}, layout={"y": layout},
+                           **({} if name == "fill" else {"note": "The other numbers of its registers become 0."}))
+           for name, mnemonic, rows, columns, layout in (
+               ("fill", "VLI_ALL", SIZE, SIZE, HALF_BY_HALF),
+               ("fill_row", "VLI_ROW", 1, SIZE, [f"column / {LANES}", f"row % {SIZE}", f"column % {LANES}"]),
+               ("fill_column", "VLI_COL", SIZE, 1, ["row", f"column % {LANES}"]),
+               ("fill_one", "VLI_ONE", 1, 1, [f"row % {SIZE}", f"column % {LANES}"]))},
     }
 
 
 def moves(bank_lines):
     """Transfers. The addresses and the byte count are in scalar registers. An address in VMEM counts words of four
-    bytes."""
+    bytes, but SELD takes it in bytes."""
     def copy(unit, mnemonic, source, target, named, **more):
         return operation(unit, [mnemonic], {"x": ["byte"], "y": ["byte"]}, ["y"], [{"x": "bytes", "y": "bytes"}],
                          named, kind="copy", storage={"x": [source], "y": [target]}, **more)
@@ -133,17 +144,17 @@ def moves(bank_lines):
     scalar = {"operands": {"x": [], "y": []}, "results": ["y"], "formats": [{"x": "e8m0", "y": "e8m0"}]}
 
     def lines(mnemonic, address):
-        """A vector move takes the lines of one register, all in one bank. Its immediate counts registers."""
+        """A vector move takes the lines of one register, from a multiple of its size on. Its immediate counts 32 words."""
         words = f"({address} + {SIZE} * sext({mnemonic}.immediate, 12))"
         return {"sizes": {"byte": SIZE * SIZE}, "registers": {f"{address}_register": address}, "limits": {
-            "VMEM_LINES": [f"{words} / {SIZE // 4} + {SIZE}"],
+            "VMEM_LINES": [f"{SIZE} * ({words} / {SIZE * SIZE // 4}) + {SIZE}"],
             "VMEM_LINES_PER_BANK": [f"{words} // {SIZE // 4} % {bank_lines} + {SIZE}"]}}
 
-    def transfer(local):
-        """A transfer takes whole lines, at most DMA_MAX_BYTES of them."""
-        return {"sizes": {}, "csr_reads": ["dma_settings"], "limits": {
-            "DMA_MAX_BYTES": [f"{SIZE} * (byte / {SIZE})"], "VMEM_BYTES": [f"4 * {local} + byte"]},
-            "registers": {"x_register": "x", "y_register": "y", "size_register": "byte"}}
+    def transfer(host, local):
+        """A transfer takes whole lines, at most DMA_MAX_BYTES of them. ``dma_settings`` has the upper half of the host address."""
+        return {"sizes": {}, "csr_reads": ["dma_settings"], "csrs": {"dma_settings.host_base": f"bits({host}, 32, 32)"},
+                "limits": {"DMA_MAX_BYTES": [f"{SIZE} * (byte / {SIZE})"], "VMEM_BYTES": [f"4 * {local} + byte"]},
+                "registers": {f"{host}_register": f"bits({host}, 0, 32)", f"{local}_register": local, "size_register": "byte"}}
 
     return {
         "load": copy("vector_memory", "VLOAD", "vmem", "mreg", {"rs1": "x_register", "destination": "y"},
@@ -152,12 +163,12 @@ def moves(bank_lines):
                       **lines("VSTORE", "y")),
         "transfer_in": copy("dma", "DMA_LOAD_ANY", "host", "vmem", {
             "size_register": "size_register", "host_address_register": "x_register",
-            "local_address_register": "y_register"}, **transfer("y")),
+            "local_address_register": "y_register"}, **transfer("x", "y")),
         "transfer_out": copy("dma", "DMA_STORE_ANY", "vmem", "host", {
             "size_register": "size_register", "local_address_register": "x_register",
-            "host_address_register": "y_register"}, **transfer("x")),
+            "host_address_register": "y_register"}, **transfer("y", "x")),
         "load_scale": operation("scalar", ["SELD"], **scalar, named={"rs1": "x_register", "scale_register": "y"},
-                                kind="copy", registers={"x_register": "x"},
+                                kind="copy", registers={"x_register": "4 * x"},
                                 storage={"x": ["vmem"], "y": ["e8m0_scale_register"]}),
         "set_scale": operation("scalar", ["SELI"], **scalar, named={"scale_bits": "x", "scale_register": "y"},
                                kind="fill", storage={"y": ["e8m0_scale_register"]}),

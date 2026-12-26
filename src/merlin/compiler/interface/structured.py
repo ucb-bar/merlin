@@ -273,6 +273,7 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
 
 def check_mapping(dispatch, products, design, *, attributes=None):
     from merlin.compiler.interface import InterfaceError
+    from merlin.contracts.isa.mappings import readouts
     from merlin.contracts.numerics.arithmetic import bounded_signed_dot
     from merlin.contracts.numerics.readout import SCALED
 
@@ -280,7 +281,7 @@ def check_mapping(dispatch, products, design, *, attributes=None):
     mapping = attrs["mapping"].data
     if design is None or mapping not in design.software["mappings"]:
         raise InterfaceError("structured projection requires a declared mapping")
-    bindings = design.software["readout_bindings"].get(mapping, {})
+    bindings = readouts(design, mapping)
     lengths = set()
     for product in products:
         lhs, rhs = (dispatch.operands[i].type.get_shape() for i in product.operands)

@@ -8,6 +8,7 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.operations import format_rows, steps
+from merlin.contracts.isa.steps import options
 from merlin.contracts.numerics.arrays import decode
 from merlin.contracts.numerics.data_format import IntegerType
 from merlin.oot.engines import PinMismatch, ToolsMissing, select
@@ -16,7 +17,7 @@ from merlin.testgen.isa import run_suite
 from merlin.testgen.isa.cases import generate, known_examples
 from merlin.testgen.isa.expected import meaning, within
 from merlin.testgen.isa.samples import elementwise
-from merlin.testgen.isa.sizes import Description, Unsupported, terms
+from merlin.testgen.isa.sizes import Description, Unsupported, completed, terms
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
@@ -38,7 +39,7 @@ def test_the_simulator_computes_what_the_description_says(name, only, tmp_path):
 
 # The PyTorch operators that the bundled designs need, and a few more forms of some of them.
 OPERATORS = """_to_copy.default abs.default add.Tensor addmm.default amax.default amin.default clamp.default clone.default
-    conv2d.default cos.default div.Tensor exp.default expand.default full.default log2.default max_pool2d.default
+    constant_pad_nd.default conv2d.default cos.default div.Tensor exp.default expand.default full.default log2.default max_pool2d.default
     maximum.default minimum.default mm.default mul.Tensor permute.default pow.Scalar pow.Tensor_Scalar reciprocal.default
     relu.default round.default rsqrt.default select.int sin.default sqrt.default sub.Tensor sum.dim_IntList tanh.default unsqueeze.default
     convolution.default matmul.default linear.default square.default""".split()
@@ -57,7 +58,7 @@ def use(target, operation, row):
     maps, parts = record["operands"], [terms(index) for axes in record["operands"].values() for index in axes]
     sizes = {name: 2 + place % 4 for place, name in enumerate(dict.fromkeys(name for added, _ in parts for name in added))}
     sizes |= {name: 2 if "stride" in name else 1 for added, _ in parts for name in added.values() if name}
-    sizes |= {name: 0 for _, subtracted in parts for name in subtracted}
+    sizes = completed(record, sizes | {name: min(tried) for name, tried in options(record).items()})
     values, rng = {}, np.random.default_rng(0)
     for side, (name, axes) in enumerate(maps.items()):
         if name not in record.get("constants", {}) and (name not in record["results"] or name == record.get("init")):
@@ -85,10 +86,10 @@ def test_every_pytorch_program_computes_its_operation(name, without, table):
                 missing.add(operation)
                 continue
             sizes, values = use(target, operation, row)
-            last = target.formats[row[record["results"][-1]]]
+            kinds = {result: target.formats[row[result]] for result in record["results"]}
             for program in programs:
                 given = {key: np.zeros_like(x) if key in program.when else x for key, x in values.items()}
-                wanted = meaning(record, given, sizes, None if last.scales else last.element)
+                wanted = meaning(record, given, sizes, {result: None if kind.scales else kind.element for result, kind in kinds.items()})
                 for result, found in run(program, sizes, given).items():
                     kind = target.formats[row[result]].element
                     near = {"relative": 0.05, "absolute": 1 if isinstance(kind, IntegerType) else 0.01}

@@ -14,6 +14,9 @@ an operation that pools (:mod:`merlin.compiler.interface.pooling`).
 
 A matrix product of small floats (:mod:`merlin.compiler.interface.product`) has the exact result of each array of the design. If
 they differ, the expected result is a tuple of them, and each number has to be equal to that of one array.
+
+One program in ``LONG`` has a single operation with one long direction of ``FAR`` tiles, and ``FEW`` numbers in the others. An operation that moves numbers has programs of its own
+(:mod:`merlin.oot.grading.movement_programs`), behind those with each other operation alone.
 """
 
 from __future__ import annotations
@@ -26,13 +29,15 @@ import numpy as np
 from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step, body
 from merlin.compiler.interface.pooling import Pool
 from merlin.compiler.interface.product import Product, results as product_results
-from merlin.contracts.isa.realize import Device, ProductOffer, WindowOffer, formats_of
+from merlin.contracts.isa.realize import Device, MoveOffer, ProductOffer, WindowOffer, formats_of
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import DataFormat, FloatType
 from merlin.contracts.numerics.product import operand_codes
 from merlin.verification.reference import evaluate, parse
 
 SEVERAL = 4      # operations in a program with more than one
+LONG = 20
+FAR, FEW = (4, 32), (4, 8)
 EXACT, PRODUCT = "exact", "product"
 MULTIPLICATIONS = 1 << 27        # at most, in a large product, so that a simulator needs about a minute
 JUDGED = 0.5     # the share of results that a draw needs
@@ -69,12 +74,12 @@ def _forms(offer, rng, plain):
     return forms
 
 
-def _operation(target, offer, rng, plain):
-    """A step with this operation, its arguments, and its expected results."""
+def _operation(target, offer, rng, plain, sizes=None, even=None):
+    """A step with this operation, its arguments, and its expected results. All numbers along the direction ``even`` are equal."""
     from merlin.testgen.isa import expected
 
     name, row, whole = offer.operation, dict(offer.formats), offer.operands[0][1]
-    sizes = dict(zip(whole, (_size(rng, target.tile), _size(rng, target.tile)), strict=True))
+    sizes = dict(zip(whole, sizes or (_size(rng, target.tile), _size(rng, target.tile)), strict=True))
     forms, constants = _forms(offer, rng, plain), dict(offer.constants)
     kinds = {key: target.formats[value].element for key, value in row.items()}
     profiles = [*expected.profiles(target, name, row, sizes), "positive"]
@@ -95,6 +100,8 @@ def _operation(target, offer, rng, plain):
             if tuple(index) == whole and loops != WHOLE:       # one part of the tensor, repeated
                 part = codes[tuple(slice(None) if loop in (loops or ()) else slice(1) for loop in WHOLE)]
                 codes = np.broadcast_to(part, codes.shape)
+            if tuple(index) == whole and even is not None:
+                codes = np.broadcast_to(codes.take([0], even), codes.shape)
             drawn[key] = {"elements": codes}
         found = expected.results(target, name, row, sizes, drawn)
         share = min(result.known.mean() for result in found.values())
@@ -129,11 +136,11 @@ def _operation(target, offer, rng, plain):
     return step, arguments, results, next(iter(found.values())).tolerance
 
 
-def _whole_numbers(target, offer, rng, plain):
+def _whole_numbers(target, offer, rng, plain, sizes=None):
     """A step on integers and its arguments. A number is a constant of the ISA, a scale that mostly brings the results close to int8,
     or an integer in place of a tensor. FP32 has to hold it, and it may be larger than the numbers of the tensors."""
     forms, constants = _forms(offer, rng, plain), dict(offer.constants)
-    sizes = _size(rng, target.tile), _size(rng, target.tile)
+    sizes = sizes or (_size(rng, target.tile), _size(rng, target.tile))
     wide = offer.elements[0] == "i32"
     largest = SUMS[rng.integers(len(SUMS))] if wide else 127
     operands, arguments = [], []
@@ -161,7 +168,7 @@ def _image(target, offer, rng):
     return step, [rng.integers(limits.min, limits.max, step.image, limits.dtype, endpoint=True)]
 
 
-def _matrices(target, offer, rng, largest):
+def _matrices(target, offer, rng, largest, sizes=None):
     """A step that multiplies matrices, its operands, and its expected results. Above three tiles, ``largest`` asks for one large
     product."""
     from merlin.testgen.isa import samples
@@ -171,8 +178,8 @@ def _matrices(target, offer, rng, largest):
     total = formats_of(design)[rules[0]["total"]].element
     allowed = set.intersection(*(set(operand_codes(rule, kind).tolist()) for rule in rules))
     large = largest > 3 * target.tile
-    if large:
-        many, (m, n, k) = 1, _large(rng, target.tile, largest)
+    if sizes or large:
+        many, (m, n, k) = 1, sizes or _large(rng, target.tile, largest)
     else:
         many, (m, n, k) = int(rng.choice([1, 1, 1, rng.integers(2, 5)])), (_size(rng, target.tile) for _ in range(3))
     transposed, plain = bool(rng.choice(offer.layouts)), DataFormat("plain", kind)
@@ -202,8 +209,31 @@ def _stored(codes, kind):
     return np.ascontiguousarray(codes).astype(f"<u{kind.bits // 8}").view(storage_dtype(kind.mlir))
 
 
-def program(design, steps):
-    """``forward`` calls each step with arguments of its own and returns all results."""
+def _long(target, offers, rng):
+    """One operation with one long direction, and its row of a program. Mostly a sum goes along it, since each part of a sum may round.
+    Its numbers are equal, so that each part rounds the same way."""
+    from merlin.oot.grading import movement_programs
+
+    ways = [(offer, side) for offer in offers if not isinstance(offer, WindowOffer) for side in range(3 if isinstance(offer, ProductOffer) else 2)]
+    along = [(offer, side) for offer, side in ways if (side == 2 if isinstance(offer, ProductOffer) else
+                                                       "reduce_sum" in offer.kinds and side != offer.leading)]
+    ways = along if along and rng.integers(4) else ways
+    offer, side = ways[rng.integers(len(ways))]
+    sizes = [int(rng.integers(*FEW, endpoint=True)) for _ in range(2 + isinstance(offer, ProductOffer))]
+    sizes[side] = int(rng.integers(FAR[0] * target.tile, FAR[1] * target.tile, endpoint=True))
+    if isinstance(offer, MoveOffer):
+        step = movement_programs.movement(target, offer, rng, sizes)
+        return offer, (step, *movement_programs.moved(step, rng), None)
+    if isinstance(offer, ProductOffer):
+        return offer, (*_matrices(target, offer, rng, 0, sizes), None)
+    if offer.exact:
+        return offer, (*_whole_numbers(target, offer, rng, False, sizes), None, None)
+    return offer, _operation(target, offer, rng, False, sizes, side if (offer, side) in along else None)
+
+
+def program(design, steps, uses=None):
+    """``forward`` calls each step and returns the results that no step reads. ``uses`` has the values that each step reads: the number
+    of an argument of ``forward``, or (step, result). Without it every step has arguments of its own."""
     from xdsl.dialects import builtin, func
     from xdsl.ir import Block, Region
 
@@ -211,17 +241,22 @@ def program(design, steps):
     from merlin.compiler.interface.operation import attributes
     from merlin.compiler.placement.outlined import UNITS, insert, verify
 
-    types = [step.types() for step in steps]
-    takes, gives = ([kind for pair in types for kind in pair[side]] for side in (0, 1))
-    block = Block(arg_types=takes)
-    module = builtin.ModuleOp([func.FuncOp("forward", (takes, gives), Region(block))])
+    types, numbers = [step.types() for step in steps], itertools.count()
+    uses = uses or [[next(numbers) for _ in own] for own, _ in types]
+    takes = {value: kind for used, (own, _) in zip(uses, types, strict=True) for value, kind in zip(used, own, strict=True) if isinstance(value, int)}
+    block = Block(arg_types=[takes[place] for place in range(len(takes))])
+    made = {(place, result): kind for place, (_, results) in enumerate(types) for result, kind in enumerate(results)}
+    last = [value for value in made if not any(value in used for used in uses)]
+    module = builtin.ModuleOp([func.FuncOp("forward", (block.arg_types, [made[value] for value in last]), Region(block))])
     module.attributes[UNITS] = builtin.DictionaryAttr({design.name: builtin.StringAttr(design.sha256)})
-    calls, arguments, none = [], iter(block.args), builtin.DenseArrayBase.from_list(builtin.i64, [])
-    for step, (own, results) in zip(steps, types, strict=True):
-        calls.append(insert(module, [next(arguments) for _ in own], results, lambda step=step: Region(body(step)), {
+    values, none = dict(enumerate(block.args)), builtin.DenseArrayBase.from_list(builtin.i64, [])
+    for place, (step, used, (_, results)) in enumerate(zip(steps, uses, types, strict=True)):
+        call = insert(module, [values[value] for value in used], results, lambda step=step: Region(body(step)), {
             "unit": builtin.StringAttr(design.name), "sites": builtin.ArrayAttr([]), "resident": none, "resident_results": none,
-            **attributes(step)}))
-    block.add_ops((*calls, func.ReturnOp(*(value for call in calls for value in call.results))))
+            **attributes(step)})
+        block.add_op(call)
+        values |= {(place, result): value for result, value in enumerate(call.results)}
+    block.add_op(func.ReturnOp(*(values[value] for value in last)))
     module.verify()
     verify(module, [design])
     return ir.print_generic(module)
@@ -230,31 +265,49 @@ def program(design, steps):
 def draw(design, operations, number, seed, largest=0, scales=True):
     """Program ``number`` of a sequence: first each of the operations alone, then alone in other forms or several of them.
     Matrix products have up to three tiles in each direction, or one of them up to ``largest`` rows, columns and depth.
-    Without ``scales`` every conversion has the scale 1.
+    Without ``scales`` every conversion has the scale 1. The programs with a long direction and those that move numbers are in between, and
+    the other programs do not depend on them.
 
     Returns its name, text, shape, arguments, expected results and tolerance. One tolerance holds for the whole program, so only
     operations that share it come together."""
+    from merlin.oot.grading import movement_programs
     from merlin.testgen.isa.sizes import Description
 
     rng, target, device = np.random.default_rng([seed, number]), Description(design), Device(
         design, lambda name, scale=False: scales or not scale)
     offers = {}
-    for offer in (*device.offers, *device.windows, *device.products):       # one name can stand for several formats
+    for offer in (*device.offers, *device.windows, *device.products, *device.moves):
         offers.setdefault(offer.operation, []).append(offer)
     if missing := set(operations) - offers.keys():
         raise ValueError(f"{design.name} has no single operation on tensors named {', '.join(sorted(missing))}")
+    if number % LONG == LONG - 1:
+        offer, row = _long(target, [offer for name in operations for offer in offers[name]], rng)
+        text, results = program(design, [row[0]]), row[2]
+        return f"long_{offer.operation}", text, _shape([row]), row[1], evaluate(parse(text), row[1]) if results is None else results, row[3]
+    number -= number // LONG
+    moves = [name for name in operations if isinstance(offers[name][0], MoveOffer)]
+    operations = [name for name in operations if name not in moves]
+    if moves and (not operations or 0 <= number - len(operations) < 2 * len(moves)):
+        place = number - len(operations) if operations else number
+        name = moves[place // 2 % len(moves)]
+        kind, made = ("shared", movement_programs.shared) if place % 2 else ("alone", movement_programs.alone)
+        steps, uses, arguments, expected, tolerance = made(target, offers[name], [offer for name in operations for offer in offers[name]], rng)
+        return f"{name}_{kind}", program(design, steps, uses), _shape([(step,) for step in steps]), arguments, expected, tolerance
+    if number >= len(operations):
+        number -= 2 * len(moves)
+    rng = np.random.default_rng([seed, number])
     first = operations[number % len(operations)]
     chosen = [first]
-    alone = number < len(operations)
-    if not alone and rng.integers(2):
+    first_round = number < len(operations)
+    if not first_round and rng.integers(2):
         others = [name for name in operations if name != first and _tolerance(offers[name][0]) == _tolerance(offers[first][0])]
         chosen += [others[place] for place in rng.permutation(len(others))[:SEVERAL - 1]]
     chosen = [offers[name][rng.integers(len(offers[name]))] for name in chosen]
     if _tolerance(chosen[0]) == EXACT:
-        rows = [_image(target, offer, rng) if isinstance(offer, WindowOffer) else _whole_numbers(target, offer, rng, alone) for offer in chosen]
+        rows = [_image(target, offer, rng) if isinstance(offer, WindowOffer) else _whole_numbers(target, offer, rng, first_round) for offer in chosen]
         text, arguments = program(design, [step for step, _ in rows]), [value for _, own in rows for value in own]
         return _label(chosen), text, _shape(rows), arguments, evaluate(parse(text), arguments), None
-    rows = [(*_matrices(target, offer, rng, largest), None) if isinstance(offer, ProductOffer) else _operation(target, offer, rng, alone)
+    rows = [(*_matrices(target, offer, rng, largest), None) if isinstance(offer, ProductOffer) else _operation(target, offer, rng, first_round)
             for offer in chosen]
     chosen, rows = zip(*((offer, row) for offer, row in zip(chosen, rows) if row[3] == rows[0][3]))      # a scale changes it
     return (_label(chosen), program(design, [row[0] for row in rows]), _shape(rows), [value for row in rows for value in row[1]],
