@@ -47,6 +47,7 @@ class Scaled:
     pads: tuple[int, int, int, int] = (0, 0, 0, 0)
     ties: str = "even"
     program: Rounding | None = None
+    written: tuple = ()
 
     reduces = keeps = False
 
@@ -126,7 +127,8 @@ class Scaled:
         def scaled(inside, arguments):
             numbers = [operand for operand in self.operands if not isinstance(operand, str)]
             values = [cast(inside, value, i32) for value in arguments[:-1]]
-            return to_int8(inside, chained(inside, self.computation[1:], [*values, *numbers], self.ties), self.ties)
+            return to_int8(inside, chained(
+                inside, self.computation[1:], [*values, *numbers], self.ties, self.written), self.ties)
 
         value = loop(add, [sums, *bias], [whole, *(AffineMap(rank, 0, whole.results[-1:]) for _ in bias), whole],
                      add(tensor.EmptyOp([], result)), [IteratorType.PARALLEL] * rank, scaled)

@@ -72,7 +72,7 @@ def test_what_reads_a_result_that_may_be_off_starts_a_new_image():
     images = [[row.mapping for row in dispatches(ir.parse(image.interface))] for image in split(apart, nvdla)]
     assert images == [["average_pool", "max_pool"], ["max_pool"]]
 
-    rounding["program"] = Rounding("even", 0.5)
+    rounding["program"] = Rounding("even", ((("mul", 0.5),),))
     scale = Step("scale", ("mul", "quantize"), (WHOLE, 0.5), 8, 8, ("i8", "i8"), **rounding)
     together = ir.parse(operation_program(nvdla, [average, scale, scale], [[0], [1], [(1, 0)]]))
     assert is_one_image(together, nvdla) and len(split(together, nvdla)) == 1
