@@ -278,7 +278,8 @@ def check(step, device):
                    and step.transposed in offer.layouts for offer in device.products):
             raise InterfaceError(f"the design has no array that multiplies these matrices of {step.elements[0]}")
         return
-    offer = next((offer for offer in device.offers if (offer.operation, offer.kinds, offer.elements) == (
+    offers = (*device.offers, *(offer.unscaled() for offer in device.offers if offer.scale))
+    offer = next((offer for offer in offers if (offer.operation, offer.kinds, offer.elements) == (
         step.operation, step.computation, step.elements)), None)
     if offer is None or len(offer.results) != 1 + step.keeps:
         raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)}")

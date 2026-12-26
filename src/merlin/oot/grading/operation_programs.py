@@ -81,9 +81,11 @@ def _operation(target, offer, rng, plain):
     if "reduce_sum" in offer.kinds:         # the order of a long sum decides whether extreme numbers leave the format on the way
         profiles = [profile for profile in profiles if profile not in ("pairs", "random")]
     best, scale = None, offer.scale and offer.operands[offer.scale[0]][0]
+    converts = not {"quantize", "dequantize"}.isdisjoint(offer.kinds)
     for profile in rng.permutation(profiles):
-        drawn = expected.draw(target, name, row, sizes, rng, "close" if profile == "positive" else str(profile),
-                              0 if plain and scale else int(rng.integers(1 << 16)))      # a plain conversion has the scale 1
+        # A conversion that is plain or takes no scale has the scale 1, which is number 0.
+        number = 0 if converts and (plain or not scale) else int(rng.integers(1 << 16))
+        drawn = expected.draw(target, name, row, sizes, rng, "close" if profile == "positive" else str(profile), number)
         for (key, index), loops in zip(offer.operands, forms, strict=True):
             if key not in drawn:
                 continue
@@ -225,15 +227,17 @@ def program(design, steps):
     return ir.print_generic(module)
 
 
-def draw(design, operations, number, seed, largest=0):
+def draw(design, operations, number, seed, largest=0, scales=True):
     """Program ``number`` of a sequence: first each of the operations alone, then alone in other forms or several of them.
     Matrix products have up to three tiles in each direction, or one of them up to ``largest`` rows, columns and depth.
+    Without ``scales`` every conversion has the scale 1.
 
     Returns its name, text, shape, arguments, expected results and tolerance. One tolerance holds for the whole program, so only
     operations that share it come together."""
     from merlin.testgen.isa.sizes import Description
 
-    rng, target, device = np.random.default_rng([seed, number]), Description(design), Device(design)
+    rng, target, device = np.random.default_rng([seed, number]), Description(design), Device(
+        design, lambda name, scale=False: scales or not scale)
     offers = {}
     for offer in (*device.offers, *device.windows, *device.products):       # one name can stand for several formats
         offers.setdefault(offer.operation, []).append(offer)

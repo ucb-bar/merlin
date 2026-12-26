@@ -284,8 +284,8 @@ def _error(expected, value):
 
 
 def _admitted(kind, supports_region):
-    return lambda design, name: supports_region is None or supports_region(
-        {"kind": kind, "unit": design.name, "mapping": name, "parameters": {}})
+    return lambda design, name, **parameters: supports_region is None or supports_region(
+        {"kind": kind, "unit": design.name, "mapping": name, "parameters": parameters})
 
 
 def _place_operations(module, designs, supports_region):
@@ -294,7 +294,7 @@ def _place_operations(module, designs, supports_region):
     from merlin.compiler.placement.operations import select
     from merlin.compiler.placement.products import place_products
 
-    tiles, products = place_products(module, designs, lambda kind, design, name: _admitted(kind, supports_region)(design, name))
+    tiles, products = place_products(module, designs, lambda kind, design, name, **more: _admitted(kind, supports_region)(design, name, **more))
     return tiles, products + select(module, designs, _admitted("operation", supports_region))
 
 

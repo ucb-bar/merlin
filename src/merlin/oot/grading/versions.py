@@ -463,7 +463,8 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
     for version, manifest in zip(versions, manifests, strict=True):
         kinds = tuple(families or manifest.accepts)
         key = (kinds, getattr(manifest, "tile_mappings", ()), manifest.target if "dispatch_tile" in kinds else None,
-               getattr(manifest, "isa_operations", ()) if "dispatch_operation" in kinds else None)
+               (getattr(manifest, "isa_operations", ()), getattr(manifest, "conversion_scales", False))
+               if "dispatch_operation" in kinds else None)
         if key not in drawn:
             drawn[key] = draw(count, seed, kinds=kinds, max_dim=max_dim, unit=manifest.target,
                                 manifest=manifest, design=design, only=only)

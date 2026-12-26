@@ -140,6 +140,11 @@ class Offer:
         kind = self.scale[1]
         return is_number(scale) and scale > 0 and kind.decode(kind.encode(scale)) == scale
 
+    def unscaled(self):
+        """The same operation with the scale 1, which no program can change. A step that only multiplies by it goes away."""
+        place = self.scale[0]
+        return replace(self, kinds=self.kinds[self.kinds[0] == "mul":], operands=self.operands[:place] + self.operands[place + 1:], scale=None)
+
     @property
     def exact(self):
         """Does it compute with integers, so that a result has to be equal?"""
@@ -315,11 +320,13 @@ def _limits(record, read, element):
 
 
 class Device:
-    """What a design computes with single operations on tensors. ``admitted`` leaves out operations by their name."""
+    """What a design computes with single operations on tensors. ``admitted`` leaves out operations by their name, and with
+    ``scale=True`` it says whether a conversion may come with a scale."""
 
     def __init__(self, design, admitted=None):
         self.design = design
-        single = [*_offers(design)]
+        single = [offer if offer.scale is None or admitted is None or admitted(offer.operation, scale=True) else offer.unscaled()
+                  for offer in _offers(design)]
         found = single + [*_joined(design, [offer for offer in single if offer.exact])]
         self.offers = sorted((offer for offer in found if admitted is None or admitted(offer.operation)),
                              key=lambda offer: not offer.in_place)

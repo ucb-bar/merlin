@@ -197,7 +197,7 @@ def place_products(module, designs, admitted):
     whole product."""
     tiles, products = [], []
     for design in designs:
-        offers = Device(design, lambda name, design=design: admitted("operation", design, name)).products
+        offers = Device(design, lambda name, design=design, **more: admitted("operation", design, name, **more)).products
         found = _tile_of(design, lambda name, design=design: admitted("bound_tile", design, name))
         try:
             if offers:

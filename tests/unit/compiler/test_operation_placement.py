@@ -291,9 +291,12 @@ def test_a_conversion_does_the_multiplication_next_to_it(before, after, expected
 
 
 def test_a_compiler_only_gets_the_operations_that_it_lists():
-    manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",), tile_mappings=())
+    manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",))
     _, placement = placed(SOFTMAX, DESIGNS["mx_gemmini"], supports_region=lambda region: forms.supports_region(manifest, region))
     assert [row["operation"] for row in placement["operations"]] == ["vpu_rmax"]
+    manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("mul", "pack", "unpack"), conversion_scales=False)
+    _, placement = placed(converted(0.125, 16.0), DESIGNS["atlas"], supports_region=lambda region: forms.supports_region(manifest, region))
+    assert [row["operation"] for row in placement["operations"]] == ["mul", "pack", "unpack", "mul"]
 
 
 def test_the_body_of_an_operation_has_to_compute_what_its_attributes_say():

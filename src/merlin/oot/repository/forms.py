@@ -23,6 +23,8 @@ alternatives from the repository's plan (``global-opt/plan.json``). The semantic
 ``dispatch_operation`` is one operation of the ISA on whole tensors (:mod:`merlin.compiler.interface.operation`). The
 repository lists the operations that it lowers under ``isa_operations``. The name ``matmul`` there stands for whole products of
 small floats (:mod:`merlin.compiler.interface.product`). Without it, Merlin cuts these products into tiles.
+``"conversion_scales": true`` says that the conversions among these operations also take a scale. Without it they only get the
+scale 1, and a multiplication or division next to one is an operation of its own.
 """
 
 from __future__ import annotations
@@ -77,7 +79,8 @@ def supports_region(manifest, region):
     if region.get("kind") == "bound_tile":
         return "dispatch_tile" in manifest.accepts and region["mapping"] in manifest.tile_mappings
     if region.get("kind") == "operation":
-        return "dispatch_operation" in manifest.accepts and region["mapping"] in manifest.isa_operations
+        return "dispatch_operation" in manifest.accepts and region["mapping"] in manifest.isa_operations and (
+            not region["parameters"].get("scale") or manifest.conversion_scales)
     params = region["parameters"]
     return region_form(region) in manifest.accepts and (
         DIRECT_CONVOLUTION not in params or DIRECT_CONVOLUTION in manifest.dispatch_schedules

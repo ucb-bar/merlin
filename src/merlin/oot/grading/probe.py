@@ -237,7 +237,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             from merlin.oot.grading import operation_programs
 
             label, text, shape, arguments, expected, tolerance = operation_programs.draw(
-                selected, operations, i // len(kinds), seed, max_dim)
+                selected, operations, i // len(kinds), seed, max_dim, scales=getattr(manifest, "conversion_scales", False))
             programs.append(Program(f"{kind}_{label}_{i}", text, shape, kind, design=design, interface=True,
                                     arguments=arguments, expected=expected, tolerance=tolerance))
             continue

@@ -73,7 +73,8 @@ PREPARED, IFACE, PLACED = "merlin.prepared", "merlin_iface", "merlin.placed"
 PLACED_INPUTS = (IFACE, PLACED)
 INPUTS = (PREPARED, *PLACED_INPUTS)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "isa_operations", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
+        "families", "tile_mappings", "isa_operations", "conversion_scales", "dispatch_schedules", "structured_dispatches",
+        "outlined_dispatches",
         "extends", "units", "operations", "kernels", "summary",
         "target_pipeline", "host_compilation", "output"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
@@ -158,6 +159,7 @@ class Manifest:
     kernels: tuple[Kernel, ...] = ()
     tile_mappings: tuple[str, ...] = ()
     isa_operations: tuple[str, ...] = ()        # the operations of the ISA that the compiler lowers as dispatch_operation
+    conversion_scales: bool = False             # do its conversions between two float formats take a scale?
     dispatch_schedules: tuple[str, ...] = ()
     host_compilation: str = "backend"
     structured_dispatches: bool = False
@@ -308,6 +310,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         families=_families(raw.get("families", ())),
         tile_mappings=tuple(tile_mappings),
         isa_operations=tuple(isa_operations),
+        conversion_scales=raw.get("conversion_scales", False) is True,
         dispatch_schedules=tuple(schedules),
         host_compilation=host_compilation,
         structured_dispatches=structured,

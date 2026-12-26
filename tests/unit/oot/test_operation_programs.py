@@ -23,8 +23,9 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 OPERATIONS = {"mx_gemmini": ("vpu_muls", "vpu_expsum_broadcast", "vpu_rsum"), "atlas": ("exp", "pack", "column_max")}
 
 
-def programs(target, count, operations=None):
-    manifest = SimpleNamespace(tile_mappings=(), outlined_dispatches=True, isa_operations=operations or OPERATIONS[target])
+def programs(target, count, operations=None, scales=False):
+    manifest = SimpleNamespace(tile_mappings=(), outlined_dispatches=True, isa_operations=operations or OPERATIONS[target],
+                               conversion_scales=scales)
     return probe.draw(count, 5, kinds=("dispatch_operation",), unit=target, manifest=manifest, design=DESIGNS / target / "spec")
 
 
@@ -44,7 +45,8 @@ def test_the_placed_arithmetic_gives_the_expected_results(target):
 def test_conversions_come_with_every_scale_that_the_device_holds():
     """VFP8PACK divides by its scale and the others multiply. A subnormal number counts as 0."""
     kinds, scales = {"bf16": BF16, "f8E4M3FN": E4M3}, {}
-    for program in programs("atlas", 60, ("pack", "unpack", "mxu0_read_fp8")):
+    conversions = "pack", "unpack", "mxu0_read_fp8"
+    for program in programs("atlas", 60, conversions, scales=True):
         steps = [row.step() for row in dispatches(ir.parse(program.text))]
         for step, x, wanted in zip(steps, program.arguments, program.expected, strict=True):
             scale, (before, after) = (*step.operands, 1.0)[1], (kinds[kind] for kind in step.elements)
@@ -54,6 +56,8 @@ def test_conversions_come_with_every_scale_that_the_device_holds():
             assert np.all(np.abs(found - wanted)[known] <= program.tolerance["absolute"])
             assert program.tolerance["absolute"] <= max(after.min_normal, 2.0**-6 * scale)
     assert len(scales) == 3 and all({2.0**-127, 1.0, 2.0**127} < found for found in scales.values())
+    assert all(len(row.step().operands) == 1 for program in programs("atlas", 20, conversions)      # not in the manifest
+               for row in dispatches(ir.parse(program.text)))
 
 
 def test_a_number_may_be_that_of_either_array():

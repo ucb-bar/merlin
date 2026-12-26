@@ -793,7 +793,7 @@ def select(module, designs, admitted=None, *, integers=False, block=None):
     a branch, to go through instead of the whole program. Returns a description of each call."""
     rows = []
     for design in designs:
-        device = Device(design, lambda name, design=design: admitted is None or admitted(design, name))
+        device = Device(design, lambda name, design=design, **more: admitted is None or admitted(design, name, **more))
         device.keep(integers)
         if device.offers or device.windows:
             try:
