@@ -241,7 +241,6 @@ def test_an_image_carries_operands_over_every_memory_and_knows_no_names():
     for operation, sizes, expected in (
             ("transpose", {}, "DMA_CONFIG_ANY DMA_LOAD_ANY VLOAD VTRPOSE_XLU VSTORE DMA_STORE_ANY ECALL"),
             ("transfer_in", {"byte": 64}, "DMA_CONFIG_ANY DMA_LOAD_ANY DMA_STORE_ANY ECALL"),
-            # What is in a weight slot shows in a product.
             ("mxu1_load_weights", {}, "DMA_CONFIG_ANY DMA_LOAD_ANY VLOAD DMA_LOAD_ANY VLOAD VMATPUSH_W_MXU1 VMATMUL_MXU1 "
                                       "VMATPOP_BF16_MXU1 VSTORE VSTORE DMA_STORE_ANY ECALL")):
         program = image(target, operation, **sizes)
