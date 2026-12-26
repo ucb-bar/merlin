@@ -26,6 +26,34 @@
           "--families",
           "dispatch_operation",
           "--count",
+          "8",
+          "--only",
+          "matmul",
+          "--max-dim",
+          "512",
+          "--fidelity",
+          "cycle-approx",
+          "--baseline-env",
+          "MERLIN_REFERENCE_COMPILER",
+          "--seed",
+          "11",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      "speed-operations": {
+        "timeout_s": 1800,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
           "48",
           "--fidelity",
           "cycle-approx",
@@ -40,6 +68,34 @@
         ]
       },
       "speed-final": {
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "8",
+          "--only",
+          "matmul",
+          "--max-dim",
+          "512",
+          "--fidelity",
+          "cycle-approx",
+          "--baseline-env",
+          "MERLIN_REFERENCE_COMPILER",
+          "--seed",
+          "12",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      "speed-operations-final": {
         "timeout_s": 1800,
         "final": true,
         "argv": [
@@ -68,7 +124,10 @@
   "objective": {
     "tier": "speed",
     "metric": "speedup",
-    "min_gain": 0.02
+    "min_gain": 0.02,
+    "minimums": {
+      "speed-operations": 0.9
+    }
   },
   "budget": {
     "max_rounds": 8,

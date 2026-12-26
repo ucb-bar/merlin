@@ -323,12 +323,12 @@ def _run(args) -> int:
     from merlin.oot.cli import _families, _only
     from merlin.oot.grading import run as execution
 
-    largest = MAX_LAYER if _families(args) == ("dispatch_operation",) else MAX_FORM
-    if not (1 <= args.count <= MAX_COUNT and 1 <= args.max_dim <= MAX_DIM
-            or 1 <= args.count <= MAX_LAYERS and MAX_DIM < args.max_dim <= largest):
-        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}, or for large products 1..{MAX_LAYERS} and "
-              f"{MAX_DIM + 1}..{largest}")
-        return 2
+    if not (1 <= args.count <= MAX_COUNT and 1 <= args.max_dim <= MAX_DIM):
+        largest = MAX_LAYER if _families(args) == ("dispatch_operation",) else MAX_FORM
+        if not (1 <= args.count <= MAX_LAYERS and MAX_DIM < args.max_dim <= largest):
+            print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}, or for large products 1..{MAX_LAYERS} and "
+                  f"{MAX_DIM + 1}..{largest}")
+            return 2
 
     def work(repo, *, priority, **options):
         report = execution.run(repo, count=args.count, families=_families(args), max_dim=args.max_dim, only=_only(args), isa=args.isa,

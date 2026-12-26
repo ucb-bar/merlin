@@ -172,6 +172,24 @@
         ]
       },
       {
+        "name": "commands",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "rtl-checks",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "24",
+          "--gate",
+          "funct_legal,local_address_bounds,move_shape,config_before_use,fence_before_return",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
         "name": "offload",
         "timeout_s": 1800,
         "argv": [
