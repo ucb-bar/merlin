@@ -5,6 +5,7 @@ import json
 import math
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,6 +17,7 @@ from test_oot_qualify import BUNDLE
 
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
+from merlin.compiler.frontend import prepare
 from merlin.oot import cli, engines
 from merlin.oot.engines import base
 from merlin.oot.grading import measurement, panel, paper, paper_figures, phase, qualify, versions
@@ -387,9 +389,11 @@ def test_a_site_the_baseline_fails_is_reported_and_never_fails_the_candidate(tmp
 @pytest.fixture
 def phases(monkeypatch):
     """The fixture bundle's phase, three times under three names (one captured phase stands in for each)."""
-    (real,) = phase.prepare(phase.load_bundle(BUNDLE))
+    bundle = phase.load_bundle(BUNDLE)
+    (real,) = prepare(bundle)
     copies = [real, *(SimpleNamespace(**{**vars(real), "name": f"forward_{c}"}) for c in "bc")]
-    monkeypatch.setattr(phase, "prepare", lambda admitted: list(copies))
+    monkeypatch.setattr(phase, "load_bundle", lambda path: replace(bundle, programs=tuple(copies)))
+    monkeypatch.setattr(phase, "prepare_program", lambda program, *_, **__: program)
     load = phase.load_program
 
     def load_program(path, name, *, io_only=False):  # each phase's capture is told apart by its first input's length

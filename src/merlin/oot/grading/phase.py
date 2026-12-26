@@ -17,10 +17,12 @@ from pathlib import Path
 
 import numpy as np
 
-from merlin.api import load_bundle, prepare
+from merlin.api import load_bundle
 from merlin.common import cache
 from merlin.compiler.frontend import ir
-from merlin.contracts.isa.realize import TOLERANCE
+from merlin.compiler.frontend.prepare import prepare_program
+from merlin.contracts import load_design
+from merlin.contracts.isa.realize import TOLERANCE, float_elements
 from merlin.oot.grading import forbidden, measurement, versions
 from merlin.oot.grading.input import design_path
 from merlin.oot.grading import run as execution
@@ -397,9 +399,14 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     if places is not None and len(places) != len(found_versions):
         raise ValueError(f"{len(places)} output directories for {len(found_versions)} versions")
     admitted = load_bundle(bundle)
-    phases = [p for p in prepare(admitted) if program is None or p.name == program]
-    if not phases:
-        raise ValueError(f"no captured phase matching {program!r}")
+    elements = frozenset()
+    if admitted.format == "as_authored":            # its tensors can have the formats of the device
+        elements = float_elements(load_design(design_path(choice.engine.option.target, design)))
+    wanted = [p.name for p in admitted.programs] if program is None else program.split(",")
+    if missing := set(wanted) - {p.name for p in admitted.programs}:
+        raise ValueError(f"no captured phase matching {', '.join(sorted(missing))}")
+    phases = [prepare_program(p, admitted.format, elements=elements, dialects=admitted.dialects)
+              for p in admitted.programs if p.name in wanted]
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
                      warmup=paired or warm, tolerance={"l2": TOLERANCE} if placed_arithmetic else None)

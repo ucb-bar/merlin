@@ -128,8 +128,18 @@ class Offer:
         return self.results[-1][1] == self.operands[0][1][1:]
 
 
+def _formats(design):
+    return {name: DataFormat.from_record(name, row) for name, row in design.numerics["formats"].items()
+            if name != "bytes" and (row["kind"] != "floating" or "exponent_bits" in row)}
+
+
+def float_elements(design):
+    """The MLIR types of the floats in the formats of a design, such as bf16 and f8E4M3FN."""
+    return frozenset(kind.element.mlir for kind in _formats(design).values() if isinstance(kind.element, FloatType))
+
+
 def _offers(design):
-    formats = {name: DataFormat.from_record(name, row) for name, row in design.numerics["formats"].items() if name != "bytes"}
+    formats = _formats(design)
     for name, record in operations(design.isa).items():
         groups = {COMPUTATIONS[kind].group for kind in steps(record)}
         if not groups <= {ELEMENTWISE, REDUCTION, CONVERSION} or "init" in record:

@@ -1300,7 +1300,7 @@ def register(commands) -> None:
                     help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE, environment or .env)")
     qu.add_argument("--bundle-env", metavar="NAME", help=f"without --bundle, the variable naming the bundle (environment "
                     f"or .env; default {QUALIFY_BUNDLE}), so tiers can grade several models")  # fmt: skip
-    qu.add_argument("--program", help="one program of the bundle (default: all)")
+    qu.add_argument("--program", help="programs of the bundle, NAME[,NAME] with --whole-phase, else one (default: all)")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--compile-only", action="store_true", help="with --whole-phase: compile and link every phase, "
                     "execute none (the whole model compiles; forbidden instructions still fail)")  # fmt: skip
