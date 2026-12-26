@@ -72,6 +72,38 @@ def check_pushes(module, design, events):
     return {"logical_tiles": len(tiles), "weight_pushes": len(pushes), "consumed_pushes": consumed}
 
 
+def _attention(block, depths, events):
+    """Check the live score-to-probability edge, without prescribing a schedule."""
+    from xdsl.ir import BlockArgument
+
+    from merlin.compiler.frontend.residuals import dependency_slice
+
+    scores = depths.keys() - set(block.last_op.operands)
+    panels = {op.operands[0] for op in block.ops
+              if ir.op_name(op) == TILE and not isinstance(op.operands[0], BlockArgument)}
+    position = {id(op): i for i, op in enumerate(block.ops)}
+    sources = {position[id(x.owner)] for x in scores}
+    rows = Counter(frozenset(sources.intersection(dependency_slice(p.owner, 0, position))) for p in panels)
+    if (not scores or any(ir.op_name(x.owner) != DISPATCH for x in depths)
+            or any(len(group) != count for group, count in rows.items())
+            or len(panels) != len(scores) or set().union(*rows) != sources):
+        raise ValueError("expected scaled QK readouts and live PV inputs")
+    issued = Counter(event["name"] for event in events)
+    for name in ("VMIN_BF16", "VSUB_BF16", "VEXP", "VREDSUM_ROW_BF16"):
+        if issued[name] < len(scores):
+            raise ValueError(f"missing device softmax work: {name}")
+    # A pointwise maximum can combine key panels before the row reduction.
+    if (issued["VREDMAX_ROW_BF16"] < len(rows) or issued["VRECIP_BF16"] < len(rows)
+            or issued["VMAX_BF16"] + issued["VREDMAX_ROW_BF16"] < len(panels)
+            or issued["VADD_BF16"] < len(panels) - len(rows)):
+        raise ValueError("missing row maximum, sum or reciprocal")
+    if issued["VMATPUSH_ABF16_MXU0"] != issued["VMATPOP_FP8_MXU0"]:
+        raise ValueError("unpaired MXU0 FP8 conversion")
+    if issued["VFP8PACK"] + issued["VMATPOP_FP8_MXU0"] < len(panels):
+        raise ValueError("expected reciprocal normalization and device FP8 conversion before PV")
+    return scores
+
+
 def check_chains(module, design, events):
     """Match rounded SSA edges to dynamic accumulator lifetimes, allowing independent interleaving."""
     verify(module, [design])
@@ -104,7 +136,14 @@ def check_chains(module, design, events):
     # The two-tile control has exactly one unselected handoff. It has to
     # traverse the BF16 register pair before the accumulating instruction.
     reload = len(tiles) == 2 and len(depths) == 1 and not edges
-    if (not depths or len(block.last_op.operands) != len(depths) or set(block.last_op.operands) != set(depths)
+    softmax = module.attributes.get("prov.softmax")
+    scores = set()
+    if softmax is not None:
+        if softmax.data != "bf16_tree32_q12":
+            raise ValueError("unknown attention contract")
+        scores = _attention(block, depths, events)
+    if (not depths or len(block.last_op.operands) != len(depths) - len(scores)
+            or set(block.last_op.operands) != depths.keys() - scores
             or len(edges) + int(reload) != len(tiles) - len(depths)
             or any(edge.data["kind"].data != "retain_rounded_partial" for edge in edges)):
         raise ValueError("unexpected rounded partial selection")
@@ -114,8 +153,10 @@ def check_chains(module, design, events):
     pair = None
     for event in events:
         name = event["name"]
+        if scores and name in ("VSUB_BF16", "VADD_BF16", "VMATPUSH_ABF16_MXU0", "VMATPOP_FP8_MXU0"):
+            continue
         if name in instructions:
-            if scaled >= len(scales) or name != vectors["scale"]["instruction"] or scaled >= len(completed):
+            if name != vectors["scale"]["instruction"] or not completed or scaled >= len(completed) + len(scores):
                 raise ValueError("expected a selected scale after a completed readout")
             scaled += 1
             continue
@@ -143,10 +184,10 @@ def check_chains(module, design, events):
             raise ValueError(f"unexpected {name} or missing weight/accumulator")
     if reload or live or sorted(completed) != sorted(depths.values()):
         raise ValueError("issued K chains differ from selected rounded continuations")
-    if scaled != len(scales):
+    if scaled != len(scales) + len(scores):
         raise ValueError("missing a selected scale after the final K panel")
     return {"logical_tiles": len(tiles), "chains": completed, "retained_partials": len(edges),
-            "scaled_readouts": scaled}
+            "scaled_readouts": len(scales), **({"softmax_panels": len(scores)} if scores else {})}
 
 
 def dma_wait_cycles(trace):

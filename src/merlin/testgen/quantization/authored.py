@@ -77,7 +77,7 @@ def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, co
         raise ValueError("saved PyTorch source differs from eager execution")
     graph, sites = rewrite(source, quantizer)
     if [site["status"] for site in sites] != ["replaced"] * count:
-        raise ValueError(f"expected {count} quantized matmuls, got {sites}")
+        raise ValueError(f"expected {count} quantized operations, got {sites}")
     write_pretty_json(directory / "annotations.json", sites)
     torch.export.save(torch.export.export(graph, arguments), directory / "program.pt2")
     program = torch.export.load(directory / "program.pt2")

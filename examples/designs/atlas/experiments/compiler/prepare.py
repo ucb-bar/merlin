@@ -423,6 +423,8 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         functional["name"] = "atlas-performance"
         gate["timeout_s"] = 1200
         task += PERFORMANCE_TASK
+        if "softmax" in inputs["quantization"]:
+            task += ATTENTION_TASK.format(**inputs["quantization"])
     if soc:
         task += SOC_TASK
     tiers.append({**gate, "name": "qualification", "final": True, "argv": [*gate["argv"], "--qualification"]})
@@ -431,11 +433,28 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
     write_pretty_json(out / "staged.json", placed_stages(functional, evaluation=evaluation, soc=soc))
 
 
+ATTENTION_TASK = """
+## Connected attention
+
+For prov.softmax = "{softmax}" the entire function is one required image.
+Follow the SSA from the scaled MXU1 score tiles, through the row operations,
+to the FP8 operands of the second MXU1 products. The first scale already includes
+the attention factor. BF16 matrix inputs are live +infinity/-infinity masks in
+column halves. Take the minimum, reduce the maximum across all key panels of
+each row, subtract, exponentiate, and reduce each panel's row sum. Add sums in
+key order, multiply by the reciprocal, then pack at exponent {probability}. Use the native
+BF16 row reductions, VPU arithmetic and device conversion. The expanded math
+specifies the rounding. Never pass BF16 column halves directly as row-major FP8.
+Only the final scaled PV results may leave Atlas. This connected kernel is an
+additional timing group. Derive all panel counts and dependencies from the IR.
+"""
+
+
 SOC_TASK = """
 ## Shuttle and Atlas timing
 
 The performance objective is the geometric mean of paired SoC RTL speedups for
-the fused MXU0 bias and ReLU and the scaled MXU1 grid. The five
+the fused MXU0 bias and ReLU, the scaled MXU1 grid and any connected attention head.
 Penguin probes still have their own confirmation. Both tiers require a 2% gain
 on independent operands with no regression on any scored program.
 
@@ -490,7 +509,7 @@ results. If a tile feeds a scale dispatch, apply the shared column once after
 the final K panel, in the same image. Leave other readouts unscaled. Only final
 results may be written to DRAM. A host operation between programs is a hard boundary.
 
-Every check must pass. Five kernels contribute equally to the geometric mean of strict
+Every check must pass. Five base kernels contribute equally to the geometric mean of strict
 Penguin device speedups. They are the retained MXU0 pair, fully fused bias and ReLU,
 a long MXU1 reduction, shared activations and shared weights. The other placements,
 DMA wrap and bank capacity are correctness checks. Optimize movement, operand residency

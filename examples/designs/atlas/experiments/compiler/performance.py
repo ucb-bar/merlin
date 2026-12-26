@@ -3,6 +3,7 @@
 import argparse
 import itertools
 import json
+import math
 import os
 import runpy
 from pathlib import Path
@@ -15,7 +16,8 @@ from merlin.compiler.interface.tiles import reference_recipe
 from merlin.compiler.pipeline import lower, selected_plan, write
 from merlin.contracts import load_design
 from merlin.contracts.numerics.recipes import scaled_recipe
-from merlin.testgen.quantization.floating import write_capture
+from merlin.testgen.quantization.authored import capture_tiles
+from merlin.testgen.quantization.floating import view_dtype, write_capture
 from merlin.testgen.workload.study_geometry import shape_probes
 from merlin.testgen.workload.study_panel import (
     live_products,
@@ -24,7 +26,11 @@ from merlin.testgen.workload.study_panel import (
     timing_geometry,
     window_indices,
 )
-from merlin.verification.design_reference import check_scaled_tile, scaled_fp8
+from merlin.verification.design_reference import (
+    bf16_tree32_q12,
+    check_scaled_tile,
+    scaled_fp8,
+)
 
 ATLAS = Path(__file__).resolve().parents[2]
 MAPPING = "mxu1_matmul"
@@ -61,11 +67,28 @@ def _encode(design, source, lhs, rhs, role, input_peak=None):
             scaled_fp8(rhs.T, limit, rows=source["weight_rows"], rule=source["weight_rule"]))
 
 
+def _scaled_tiles(design, directory, model, args, rule, *, count, **options):
+    import torch
+
+    factors = []
+
+    def observe(node, operands, _kwargs):
+        # Capture the authored scale, whether a calibrated constant or computed at runtime.
+        if node.target != torch.ops.aten.mul.Tensor:
+            return
+        value = node.args[0]
+        if (isinstance(value, torch.fx.Node) and value.target == torch.ops.aten.to.dtype
+                and value.args[0].target == torch.ops.merlin_contract.tile.default):
+            factors.append(float(operands[1]))
+
+    tiles, (result,) = capture_tiles(design, MAPPING, directory, model, args, rule, count=count,
+                                     observe=observe, **options)
+    return tiles, result, factors
+
+
 def _windows(design, directory, quantizer, lhs, rhs, rows, columns, source, role, input_peak):
     """Retain whole-parent statistics and full K even for a tail window."""
     import torch
-
-    from merlin.testgen.quantization.authored import capture_tiles
 
     m, n, _ = source["tile_mnk"]
     a, b = (torch.from_numpy(v.copy()) for v in (lhs, rhs))
@@ -84,18 +107,7 @@ def _windows(design, directory, quantizer, lhs, rhs, rows, columns, source, role
         def forward(self, x, w):
             return x @ w
 
-    factors = []
-
-    def observe(node, operands, _kwargs):
-        # Capture the authored scale, whether a calibrated constant or computed at runtime.
-        if node.target != torch.ops.aten.mul.Tensor:
-            return
-        value = node.args[0]
-        if (isinstance(value, torch.fx.Node) and value.target == torch.ops.aten.to.dtype
-                and value.args[0].target == torch.ops.merlin_contract.tile.default):
-            factors.append(float(operands[1]))
-
-    tiles, (result,) = capture_tiles(design, MAPPING, directory, Product(), args, rule, count=1, observe=observe)
+    tiles, result, factors = _scaled_tiles(design, directory, Product(), args, rule, count=1)
     if len(factors) != len(rows) * len(columns):
         raise ValueError("expected one authored scale per final tile")
     return tiles, result, factors
@@ -114,7 +126,6 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
              complete=False, reuse=False, stored_weights=(), scale_budget=0):
     """Bind the observed PyTorch operands once per SSA edge. Restore only after the last K panel."""
     import torch
-    from m2m.api import convert
     from m2m.contract_tile import tile
 
     scales = scaled_recipe(design, MAPPING, recipe=recipe)
@@ -214,9 +225,157 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
                 outputs.append(partial)
             return tuple(outputs)
 
-    args = tuple(arguments)
-    exported = torch.export.export(Products(), args)
-    converted = convert(exported, args)
+    tiles, retained = _place(design, directory, name, Products(), tuple(arguments), expected, len(chains), restore)
+    return {"program": name, "windows": windows, "tiles": tiles,
+            "retained": retained, "role": role, "restored": restore, "scale_bytes": scale_bytes if restore else 0,
+            "resident_inputs": sorted(resident)}, restored
+
+
+def source_mask(inputs, replay, shape, width):
+    """Admit a live boolean or additive attention mask. Preserve the source scale."""
+    import torch
+
+    if len(inputs) != 1:
+        raise ValueError("expected one live attention mask")
+    mask, = inputs
+    mask = mask[(0,) * (mask.ndim - 2)]
+    if mask.dtype != np.bool_:
+        if mask.dtype != np.float32 or not np.all((mask == 0) | (mask <= np.finfo(np.float32).min)):
+            raise ValueError("expected a boolean or zero/negative-infinity attention mask")
+        mask = mask == 0
+    mask = np.broadcast_to(mask, shape)
+    # A nonconstant probe distinguishes a missing scale even on zero-valued source scores.
+    probe = np.random.default_rng(0).standard_normal(shape, dtype=np.float32)
+    logits = np.where(mask, probe * (1 / math.sqrt(width)), -np.inf)
+    expected = torch.from_numpy(logits).softmax(-1).numpy()
+    np.testing.assert_allclose(replay(probe), expected, rtol=1e-5, atol=1e-7, equal_nan=False)
+    return mask
+
+
+def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
+    """Only packed Q, K, V, mask and two scale columns cross the input boundary."""
+    import torch
+    from m2m.contract_tile import tile
+
+    from merlin.compiler.quantization.scaled import _pack, tree_softmax
+    from merlin.verification.numerical import FloatPolicy, compare
+    from merlin.verification.tile import exact_words
+
+    rows, width = q.shape
+    keys, channels = v.shape
+    scale = 1 / math.sqrt(width)
+    if type(recipe["probability"]) is not int:
+        raise ValueError("connected attention requires a fixed probability exponent")
+    if (recipe.get("softmax") != "bf16_tree32_q12" or recipe["tile_mnk"] != [32, 32, 32]
+            or kt.shape != (width, keys) or mask.shape != (rows, keys) or mask.dtype != np.bool_
+            or not mask.any(axis=1).all() or not math.log2(scale).is_integer()):
+        raise ValueError("expected tree32 attention with a power-of-two scale and at least one key per row")
+
+    class Head(torch.nn.Module):
+        def forward(self, query, key_t, value, keep):
+            scores = torch.where(keep, (query @ key_t) * scale, torch.finfo(query.dtype).min)
+            return scores.softmax(-1) @ value
+
+    inputs = tuple(torch.from_numpy(x.copy()) for x in (q, kt, v, mask))
+    rule = quantizer(MAPPING, calibration_samples=[], recipe=recipe["recipe"])
+    tiles, actual, scales = _scaled_tiles(design, directory / "pytorch", Head(), inputs, rule, count=3,
+                                          decompositions={"aten.view.dtype": view_dtype})
+    observed = iter(tiles)
+    multipliers = iter(scales)
+
+    def padded(x, *, repeat=False):
+        full = np.pad(x, ((0, -len(x) % 32), (0, -x.shape[1] % 32)))
+        if repeat:
+            full[len(x):] = full[0]
+        return full
+
+    def product(lhs, rhs, role):
+        (a, (sa,)), (w, (sw,)) = _encode(design, recipe, lhs, rhs, role)
+        a, w = padded(a), padded(w)
+        out = np.empty((len(a), len(w)), np.float32)
+        for i in range(0, len(a), 32):
+            for j in range(0, len(w), 32):
+                if next(multipliers, None) != 2. ** (sa + sw):
+                    raise ValueError("authored attention scale differs from the independent scale")
+                chain = [next(observed) for _ in range(a.shape[1] // 32)]
+                _, _, result = check_scaled_tile(chain, a[i:i+32], w[j:j+32], 32, sa + sw)
+                out[i:i+32, j:j+32] = result
+        return a, w, 2. ** (sa + sw), out[:len(lhs), :rhs.shape[1]]
+
+    a, k, qk, scores = product(q, kt, "qk")
+    probs = bf16_tree32_q12(scores * scale, mask)
+    _, w, pv, expected = product(probs, v, "pv")
+    if next(observed, None) is not None or next(multipliers, None) is not None or not exact_words(actual, expected):
+        raise ValueError("authored attention differs from the independent BF16 reference")
+    accuracy = compare(expected, Head()(*inputs).numpy(), FloatPolicy())
+    factors = qk * scale, pv
+    if not all(torch.finfo(torch.bfloat16).tiny <= f <= 1 for f in factors):
+        raise ValueError("attention requires normal, non-increasing scale factors")
+
+    # Repeat a real query for padded rows. Padded keys must never enter the denominator.
+    def blocks(x):
+        return x.reshape(len(x)//32, 32, -1, 32).transpose(0, 2, 1, 3).copy()
+
+    arguments = []
+
+    def bind(x, dtype):
+        grid = blocks(x)
+        start = len(arguments)
+        arguments.extend(torch.from_numpy(b).view(dtype) for b in grid.reshape(-1, 32, 32))
+        return np.arange(start, len(arguments)).reshape(grid.shape[:2]).tolist()
+
+    a[rows:] = a[0]
+    query, key, value = (bind(x, torch.float8_e4m3fn) for x in (a, k, w))
+    keep = torch.from_numpy(np.where(padded(mask, repeat=True), np.inf, -np.inf)).bfloat16()
+    masks = bind(keep.view(torch.uint16).numpy(), torch.bfloat16)
+    arguments.extend(torch.full((32,), f, dtype=torch.bfloat16) for f in factors)
+    identity = design.name, MAPPING, design.sha256, reference_recipe(design, MAPPING)["contract_sha256"]
+
+    class PackedHead(torch.nn.Module):
+        def forward(self, *args):
+            def dot(lhs, rhs, factor):
+                result = None
+                for x, y in zip(lhs, rhs, strict=True):
+                    result = tile(x, args[y], *identity, result)
+                return (result.float() * factor.float()).bfloat16()
+
+            outputs = []
+            for row, limits in zip(query, masks, strict=True):
+                lhs = [args[i] for i in row]
+                logits = [torch.minimum(dot(lhs, col, args[-2]), args[limit])
+                          for col, limit in zip(key, limits, strict=True)]
+                probabilities = tree_softmax(torch.cat(logits, 1), -1)
+                panels = _pack(probabilities, recipe["probability"]).split(32, 1)
+                outputs.extend(dot(panels, col, args[-1]) for col in value)
+            return tuple(outputs)
+
+    outputs = blocks(padded(expected, repeat=True)).reshape(-1, 32, 32)
+    goldens = tuple(torch.from_numpy(x).bfloat16() for x in outputs)
+    chains = len(query) * (len(key) + len(value))
+    count, retained = _place(design, directory, name, PackedHead(), tuple(arguments), goldens, chains, True,
+                             softmax=recipe["softmax"])
+    scale_bytes = len(factors) * 32 * 32 * 2
+    size = sum(x.numel() * x.element_size() for x in (*arguments[:-2], *goldens))
+    return {"program": name, "role": "attention", "shape": [rows, width, keys, channels],
+            "tiles": count, "retained": retained, "restored": True, "scale_bytes": scale_bytes,
+            "payload_bytes": size + scale_bytes, "resident_inputs": [],
+            "fp32_comparison": {k: accuracy[k] for k in ("cosine", "rel_l2", "max_abs")}}
+
+
+def _place(design, directory, name, model, args, expected, chains, restore, *, softmax=None):
+    """Place the checked packed program and select its in-order K continuations."""
+    import torch
+    from m2m.api import convert
+    from xdsl.dialects.builtin import StringAttr
+
+    from merlin.compiler.frontend import ir
+
+    tile_recipe = reference_recipe(design, MAPPING)
+    exported = torch.export.export(model, args)
+    converted = convert(exported, args, decompositions={"aten.view.dtype": view_dtype})
+    if softmax:
+        converted.module.attributes["prov.softmax"] = StringAttr(softmax)
+        converted.mlir_text = ir.print_generic(converted.module)
     converted.module.verify()
     if converted.opaque_calls:
         raise ValueError("timing capture contains opaque calls")
@@ -233,19 +392,17 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
     source, = lower(bundle, [design], placement, tile_recipe=tile_recipe, ordered_mappings=ordered)
     search = source.dispatch_search
     edges = [e["id"] for e in search["tile_reuse_candidates"] if e["kind"] == "retain_rounded_partial"]
-    if len(edges) != sum(len(chain) - 1 for chain in chains):
+    if len(edges) != search["bound_tile_count"] - chains:
         raise ValueError("missing a legal rounded continuation")
     # A fixed residency request, never a claim of measured optimality.
     selected = selected_plan(placement, [search])
     if edges:
         selected["placement"]["automatic"]["tile_reuse"][search["program_key"]] = edges
         source, = lower(bundle, [design], selected, tile_recipe=tile_recipe, ordered_mappings=ordered)
-    if restore and source.placement["dispatches"] != search["bound_tile_count"] + len(chains):
+    if restore and source.placement["dispatches"] != search["bound_tile_count"] + chains:
         raise ValueError("scale restoration was not placed after every K chain")
     write([source], directory / "placed", selected)
-    return {"program": name, "windows": windows, "tiles": search["bound_tile_count"],
-            "retained": len(edges), "role": role, "restored": restore, "scale_bytes": scale_bytes if restore else 0,
-            "resident_inputs": sorted(resident)}, restored
+    return search["bound_tile_count"], len(edges)
 
 
 def _shapes(design, geometry):
@@ -364,6 +521,24 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
         programs.append(record)
     panel = {**geometry, "source": "synthetic", "seed": seed, "performance_candidates": cases, "kind": panel}
     panel["quantization"] = scaled_recipe(design, MAPPING, recipe=recipe)
+    if "softmax" in panel["quantization"] and panel["kind"] != "sweep":
+        # Force both a cross-panel reduction and a masked tail. Change the grid after selection.
+        rows, keys = (m + 1, 3 * n + 1) if panel["kind"] == "heldout" else (m, 2 * n - 1)
+        width = 2 * geometry["tile_mkn"][1]
+        q, kt, v = (rng.standard_normal(shape, dtype=np.float32)
+                    for shape in ((rows, width), (width, keys), (keys, width)))
+        mask = rng.random((rows, keys)) > .2
+        mask[:, -1] = True
+        # Thirty equal logits distinguish the BF16 reciprocal from correctly rounded FP32.
+        q[0] = 0
+        mask[0] = np.arange(keys) < n - 2
+        head = capture_head(design, destination / "attention", "attention", quantizer,
+                            panel["quantization"], q, kt, v, mask)
+        if head["payload_bytes"] > geometry["storage_bytes"]:
+            raise ValueError("connected attention exceeds the verified storage capacity")
+        cases["attention"] = {"role": "attention", "source_shapes_mkn": [[rows, width, keys], [rows, keys, width]],
+                              "padded_storage_bytes": head["payload_bytes"], "cost": head["tiles"]}
+        programs.append({**head, "score_group": "attention", "soc_probe": True})
     probes = _write_study(destination, panel, programs, {})
     if "partial" in cases:
         # The same two-panel source also has a legal cut at its rounded BF16 result.
@@ -403,12 +578,22 @@ def emit_workload(design, facts, bundle, destination, quantizer, *, prefix="", r
         pairs = [operands[row["program"], op] for op in row["source_operations"]]
         roles = row["product_roles"]
         budget = panel["storage_bytes"] - row["window_bytes"]
-        if key in bridges:
+        if key in bridges and "softmax" in panel["quantization"]:
+            if roles != ["qk", "pv"]:
+                raise ValueError("expected two connected attention products")
+            replay, inputs = bridges[key]
+            (q, kt), (probabilities, v) = pairs
+            mask = source_mask(inputs, replay, probabilities.shape, q.shape[1])
+            head = capture_head(design, destination / name, name, quantizer, panel["quantization"], q, kt, v, mask)
+            row["host_boundary"] = False
+            rows = [head]
+        elif key in bridges:
             # Materialize one complete head. Preserve the original mask, scaling and softmax.
             names = [f"{name}_left", f"{name}_right"]
             first, scores = _capture(design, destination / names[0], names[0], pairs[:1],
                                      quantizer, recipe=recipe, role=roles[0], complete=True, scale_budget=budget)
-            activation = bridges[key](scores)
+            replay, _ = bridges[key]
+            activation = replay(scores)
             second, _ = _capture(design, destination / names[1], names[1], [(activation, pairs[1][1])],
                                  quantizer, recipe=recipe, role=roles[1], complete=True, scale_budget=budget)
             rows = [first, second]
@@ -419,7 +604,12 @@ def emit_workload(design, facts, bundle, destination, quantizer, *, prefix="", r
                                 input_peaks=row.get("input_peaks"), reuse=row["reuse_rows"],
                                 stored_weights=row["stored_weights"], scale_budget=budget)
             rows = [probe]
-        row["window_bytes"] += max(case["scale_bytes"] for case in rows)
+        if rows[0]["role"] == "attention":
+            row["window_bytes"] = rows[0]["payload_bytes"]
+        else:
+            row["window_bytes"] += max(case["scale_bytes"] for case in rows)
+        if row["window_bytes"] > panel["storage_bytes"]:
+            raise ValueError("workload window exceeds the verified storage capacity")
         if sum(case["tiles"] for case in rows) != row["cost"]:
             raise ValueError("placed tile count differs from the selected workload window")
         programs.extend({**case, "score_group": prefix + key} for case in rows)

@@ -119,7 +119,7 @@ Each generated test starts with a PyTorch module. For logical matrix products, p
 
 The shared Merlin cache stores each checked split through the selected `merlin_iface` input. It keys on the design, hardware facts, generator and frontend sources, numerical dependencies, execution settings and the split's seed or capture hashes. Use the same private `MERLIN_EVAL_SEED` and `MERLIN_CACHE` with a fresh `--out` to reuse every split. The development seed is fixed. Check `grader/*-cache.json` for the keys and `grader/held-out.json` for the sealed panels. Keep both and the cache private. Each run binds its own grader and simulator evidence, compiles the selected interface again and reruns the simulations.
 
-Development and qualification require the same 19 cases with different inputs. Each of the five scored Penguin kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
+Development and qualification use the same 19 base cases with different inputs. Each of the five scored Penguin kernels contributes one speedup ratio. The shapes below are logical M×K×N for the current 32×32 design.
 
 | Kernel | Cases | Purpose | Scored choice |
 | --- | ---: | --- | --- |
@@ -137,6 +137,10 @@ Development and qualification require the same 19 cases with different inputs. E
 
 The [shape rules](performance.py) use the tile, register file, accumulators, weight slots, DMA channels and bank size. The shared planner checks storage and rejects duplicate padded grids. The host pads the tiles. A numerical boundary inside the long products makes a missed BF16 rounding step observable after cancellation. Preparation compares raw BF16 values against independent integer arithmetic and verifies each selected plan reproduces its interface.
 
+Use `--performance --recipe tile_vpu` to add one scored attention head. It uses the `tile_static` scales and replaces the connected row softmax in the quantized PyTorch graph. Development and qualification use 32 queries and 63 keys. The held-out case uses 33 queries and 97 keys. All three use width 64. The inputs are Q, K, V, a live mask and two scales. The generated compiler must compute the scores, masked probabilities and final product in one image. Only the final product can return to host memory.
+
+The numerical recipe uses BF16, 32-lane row reductions, Q12 exponential interpolation and an FP8 probability scale of 2⁻⁸. The capsule requires a power-of-two attention scale, unmasked logits in [−32, 32] and at least one visible key per row. An independent reference checks packed operands, rounded products and output bits. The separate comparison with FP32 in `timing.json` describes quantization error and does not change the grading tolerance.
+
 Launch separately after the checks pass.
 
 ```sh
@@ -150,13 +154,13 @@ python -m merlin.agent run "$kit/staged.json" --stage performance --run-dir "$ru
 
 ## Host and device timing for placed programs
 
-Add `--soc` to `prepare.py --performance` with the pinned EE290 simulator and RISC-V toolchain. This selects paired Shuttle and Atlas RTL speedups for fused bias and ReLU and the scaled MXU1 grid. Both the Penguin and SoC confirmation tiers require at least 1.02× geometric mean speedup with no scored regression.
+Add `--soc` to `prepare.py --performance` with the pinned EE290 simulator and RISC-V toolchain. This selects paired Shuttle and Atlas RTL speedups for fused bias and ReLU, the scaled MXU1 grid and, with `tile_vpu`, the attention head. Both the Penguin and SoC confirmation tiers require at least 1.02× geometric mean speedup with no scored regression.
 
 With `MERLIN_LOOP_WORKSPACE` set to the compiler and `MERLIN_BASELINE` to the frozen reference, run `python "$kit/grader/placed.py" --speed --soc --out "$TMPDIR/atlas-pair"`. The driver initializes one guarded DRAM frame and keeps stored weights and static calibration factors there. It checks two calls on the same operands and reports setup and the first call separately. The second call includes refreshing live inputs, uploading instructions, launching and polling, and copying outputs. The poll already covers Atlas DMA and computation. The profile reports issued DMA loads, stores and waits separately from bytes transferred.
 
-On a kit with workload captures, `--workload --soc` checks individual packed calls. These measurements exclude host operations between images, including the FP32 attention mask and softmax. Use a linked host driver for end-to-end timing.
+On a kit with workload captures, `--workload --soc` checks individual packed calls. It includes device normalization for connected attention and excludes host operations between images. Use a linked host driver for end-to-end timing.
 
-Keep the FP32 softmax boundary when checking exact results. With 30 equal valid scores and two masked scores, the [VPU reciprocal check](grader/test_grade.py) gives FP8 byte `0x50` for each valid probability. The FP32 reference gives `0x51` at the same scale.
+Each recipe has its own exact golden. With 30 equal valid scores and two masked scores, the [VPU reciprocal check](grader/test_grade.py) gives FP8 byte `0x50` for each valid probability under `tile_vpu`. The FP32 softmax in `tile_static` gives `0x51` at the same scale. Compare compiler speedups within one recipe and report any change of arithmetic separately.
 
 ## Shape sweep and workload windows
 
@@ -193,7 +197,7 @@ python "$src/prepare.py" --out "$TMPDIR/atlas-evaluation" --facts out/tools/circ
   --performance --atlas-core path/to/AtlasCore.fir --workload "$bundle"
 ```
 
-Use this kit's `staged.json` for both stages. The workload adds a final tier alongside the held-out synthetic checks. It changes no public program, performance weight or promotion check. The pinned capture yields five device programs in four groups. The two sides of attention share one group, with the mask, scaling and softmax computed by the host reference during preparation. These windows cover selected products. End-to-end policy accuracy and latency require separate measurements.
+Use this kit's `staged.json` for both stages. The workload adds a final tier alongside the held-out synthetic checks. It changes no public program, performance weight or promotion check. The pinned capture yields five device programs in four groups by default. The two sides of attention share one group, with the mask, scaling and FP32 softmax replayed during preparation. With `--recipe tile_vpu` the selected head runs in one image, giving four programs in four groups. These windows cover selected products. End-to-end policy accuracy and latency require separate measurements.
 
 `grader/workload/performance/study.json` records sites, shapes and selection. `timing.json` records the windows, FP32 replay and reference versions. The [earlier SmolVLA experiment](../../../../../docs/atlas-smolvla-performance.md) used application windows during optimization. Keep its results separate.
 

@@ -82,7 +82,14 @@ def test_generated_quantizer_pins_design_and_admission(tmp_path):
     (oot / "frontend/spec/app.py").write_bytes((changed / "app.py").read_bytes())
     with pytest.raises(ValueError, match="differs from the prepared design"):
         profile("mxu0_matmul")
-    design.numerics["quantization"]["anchored_dot"]["recipes"]["tile_static"]["probability"] = True
+    recipes = design.numerics["quantization"]["anchored_dot"]["recipes"]
+    recipes["tile_vpu"]["probability"] = -7
+    design.validate()
+    recipes["tile_vpu"]["softmax"] = "unknown"
+    with pytest.raises(ValueError, match="unsupported softmax contract"):
+        design.validate()
+    recipes["tile_vpu"]["softmax"] = "bf16_tree32_q12"
+    recipes["tile_static"]["probability"] = True
     with pytest.raises(ValueError, match="invalid probability scale"):
         design.validate()
 
@@ -233,6 +240,40 @@ def test_optimized_gated_projection_matches_bringup_recipes(scaled):
         assert graph(2 * x).bfloat16().view(torch.uint16).tolist() == words
 
 
+def test_native_attention_replaces_only_the_connected_softmax(scaled):
+    torch, apply = scaled
+
+    class Attention(torch.nn.Module):
+        def forward(self, q, k, v, mask):
+            scores = torch.where(mask, q @ k, torch.finfo(torch.float32).min)
+            return scores.softmax(-1).to(v.dtype) @ v, v.softmax(-1)
+
+    # A single nonzero value exposes the actual FP8 probability through PV.
+    v = torch.zeros(33, 2)
+    v[0, 0] = 1
+    args = torch.zeros(1, 32), torch.ones(32, 33), v, (torch.arange(33) < 30)[None]
+    exported = torch.export.export(Attention(), args)
+    for recipe, roles, byte in (("tile_static", ["qk", "pv"], 0x51),
+                                ("tile_vpu", ["qk", "softmax", "pv"], 0x50)):
+        graph, sites = apply(exported, recipe=recipe, calibration_samples=[])
+        assert [s["role"] for s in sites if s["status"] == "replaced"] == roles
+        output, standalone = graph(*args)
+        assert (output[0, 0] * 256).to(torch.float8_e4m3fn).view(torch.uint8).item() == byte
+        assert torch.equal(standalone, v.softmax(-1))
+    with pytest.raises(RuntimeError, match="bounded attention"):
+        graph(torch.full_like(args[0], 2.), *args[1:])
+
+    class Shared(torch.nn.Module):
+        def forward(self, q, k, v):
+            probabilities = (q @ k).softmax(-1)
+            return probabilities @ v, probabilities
+
+    shared = torch.export.export(Shared(), args[:3])
+    graph, sites = apply(shared, recipe="tile_vpu", calibration_samples=[])
+    assert [s["role"] for s in sites if s["status"] == "replaced"] == ["qk", "pv"]
+    assert torch.equal(graph(*args[:3])[1], Shared()(*args[:3])[1])
+
+
 def test_scaled_attention_keeps_mask_and_per_head_domains(scaled):
     torch, apply = scaled
 
@@ -245,10 +286,12 @@ def test_scaled_attention_keeps_mask_and_per_head_domains(scaled):
     v[:, 1] *= 65536
     mask = torch.tensor([[True, False], [False, False]])
     args = q, q.clone(), v, mask
-    graph, sites = apply(torch.export.export(Attention(), args), recipe="tile_static", calibration_samples=[])
-    assert [s["role"] for s in sites] == ["qk", "pv"]
-    assert sites[1]["quantization"]["probability"] == -8
-    assert torch.equal(graph(*args), Attention()(*args))
+    source = torch.export.export(Attention(), args)
+    for recipe, roles in (("tile_static", ["qk", "pv"]), ("tile_vpu", ["qk", "softmax", "pv"])):
+        graph, sites = apply(source, recipe=recipe, calibration_samples=[])
+        assert [s["role"] for s in sites] == roles
+        assert sites[-1]["quantization"]["probability"] == -8
+        assert torch.equal(graph(*args), Attention()(*args))
 
     class BroadcastKey(torch.nn.Module):
         def forward(self, q, k, v):
