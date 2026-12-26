@@ -78,6 +78,8 @@ def test_no_mix_has_a_result_that_rounding_decides():
     small, large = torch.ones(8, 16, dtype=torch.bfloat16), torch.full((8, 16), 1000, dtype=torch.bfloat16)
     assert _steady("sin", (small,), small.sin(), 16, FLOATS)
     assert not _steady("sin", (large,), large.sin(), 16, FLOATS)
+    small[0, 0] = 2.0**-10      # a matrix product with this result could as well have given 0
+    assert _steady("reciprocal", (small,), 1 / small, 16, FLOATS) and not _steady("reciprocal", (small,), 1 / small, 16, FLOATS, {0})
 
 
 def test_no_mix_makes_a_call_with_a_known_bug():

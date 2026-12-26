@@ -102,12 +102,15 @@ def _useful(result, operands, formats):
             and not any(torch.equal(result, value) for value in operands))
 
 
-def _steady(name, operands, result, width, formats):
+def _steady(name, operands, result, width, formats, computed=()):
     """Does the result hardly change if the operands are off by one step? The sine of a large BF16 number is nearly arbitrary,
-    and so is a sum of many that cancel out. Such a result says nothing about a compiler."""
+    and so is a sum of many that cancel out. Such a result says nothing about a compiler. The operands at the places ``computed``
+    are no inputs. In a matrix product, a small number is as far off as a large one, so its reciprocal can be anything."""
     if formats.integer:
         return True
-    moved = tuple(value + value.abs() * (-1) ** place * 2.0**-7 for place, value in enumerate(operands))
+    typical = [float(value.double().square().mean().sqrt()) if place in computed else 0 for place, value in enumerate(operands)]
+    moved = tuple(value + (value.abs() + size) * (-1) ** place * 2.0**-7
+                  for place, (value, size) in enumerate(zip(operands, typical, strict=True)))
     other = _call(name, moved, width, formats)[0]
     return other is not None and float((other.double() - result.double()).norm()) <= TOLERANCE * float(result.double().norm())
 
@@ -133,6 +136,9 @@ class _Draft:
             return new
         return [new[0], *old, new[1]] if self.rng.random() < 0.25 else [*old, *new]
 
+    def _computed(self, chosen):
+        return isinstance(chosen, int) and self.recipe[chosen] not in INPUTS
+
     def add(self, name):
         """Put an operator at the first place where it is useful and no known bug is in the way."""
         whole = self.sizes["tokens"], self.sizes["width"]
@@ -152,7 +158,7 @@ class _Draft:
             result, why = _call(name, tuple(operands), whole[1], self.formats)
             bug = bug or why
             if result is not None and not why and _useful(result, operands, self.formats) and _steady(
-                    name, operands, result, whole[1], self.formats):
+                    name, operands, result, whole[1], self.formats, {i for i, one in enumerate(chosen) if self._computed(one)}):
                 for kind, value in fresh:
                     self._line(kind, value)
                 self.taken |= set(places) if name in self.separate else set()
