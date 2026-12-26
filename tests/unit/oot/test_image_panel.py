@@ -31,6 +31,15 @@ def check(image, arguments, goldens, destination, **options):
 '''
 
 
+def _write_image(out, source, context, *, words, mapping, abi):
+    """What a compiler leaves in ``out``: an image of that many ECALLs and its ``abi.json``."""
+    out.mkdir(parents=True)
+    record = publish(out, source.read_bytes(), json.loads(context.read_text())["design_digests"]["atlas"],
+                     code=b"\x73\0\0\0" * words, abi={"entry": "forward"} | abi,
+                     metadata={"mapping": mapping, "format": "raw-le32", "word_count": words})
+    (out / "compile.json").write_text(json.dumps({"schema": "merlin.oot.compile", **record}))
+
+
 @pytest.mark.parametrize("words", (1, 2))
 def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
     try:
@@ -48,12 +57,7 @@ def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
 
     def compiled(repo, source, out, *, context, **options):
         assert options["sandbox"] and evaluator in options["deny"]
-        out.mkdir(parents=True)
-        code = b"\x73\0\0\0" * words        # ECALL
-        record = publish(out, source.read_bytes(), json.loads(context.read_text())["design_digests"]["atlas"], code=code,
-                         abi={"entry": "forward"}, metadata={"mapping": MAPPING, "format": "raw-le32",
-                                                             "word_count": words})
-        (out / "compile.json").write_text(json.dumps({"schema": "merlin.oot.compile", **record}))
+        _write_image(out, source, context, words=words, mapping=MAPPING, abi={})
 
     monkeypatch.setattr(image_panel.probe, "compile", compiled)
     monkeypatch.setenv("MERLIN_OOT_DESIGN", str(SPEC))
@@ -69,6 +73,31 @@ def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
     arguments, goldens = json.loads((evaluator / "seen.json").read_text())
     arguments = [bytes.fromhex(value) for value in arguments]
     assert [bytes.fromhex(value) for value in goldens] == [evaluate_virtual_tile(design, MAPPING, *arguments)]
+
+
+TILE = {"index": 0, "address": 1 << 31, "bytes": 2048, "dtype": "bf16", "layout": "row_major"}
+
+
+@pytest.mark.parametrize("abi, reason", (
+    ({"inputs": 2}, "declares no list of inputs"),
+    ({"inputs": [1 << 31]}, "inputs[0]: expected an object"),
+    ({"inputs": [TILE | {"layout": ["row_major"]}]}, "no layout for bf16"),
+    ({"inputs": [TILE | {"fill": None}]}, "fill None is not a number"),
+    ({"scratch": None}, "scratch is a list"),
+))
+def test_a_malformed_abi_fails_its_program(tmp_path, monkeypatch, abi, reason):
+    repo, evaluator = tmp_path / "repo", tmp_path / "evaluator"
+    create(repo, target="atlas", flavor="xdsl", levels=None, design=SPEC, input=PLACED, output="device_image")
+    evaluator.mkdir()
+    (evaluator / "runner").write_bytes(b"simulator")
+    whole = {"schema": "atlas.oot.tile-abi.v1", "inputs": [TILE], "outputs": [TILE | {"address": (1 << 31) + 2048}]}
+    monkeypatch.setattr(image_panel.probe, "compile", lambda repo, source, out, *, context, **options: _write_image(
+        out, source, context, words=1, mapping="relu", abi=whole | abi))
+    grader = image_panel.Evaluator(repo, SPEC, SPEC.parent / "experiments/compiler-from-spec/evaluator/image_checker.py",
+                                   evaluator / "runner", tmp_path / "out", sandbox=False)
+    _, text, _, (argument,), _, _ = operation_programs.draw(load_design(SPEC), ("relu",), 0, 1)
+    result = grader.run("relu", text, None, [argument.tobytes()])
+    assert not result["passed"] and reason in result["summary"]
 
 
 def _compiler_of_operations(tmp_path, monkeypatch):

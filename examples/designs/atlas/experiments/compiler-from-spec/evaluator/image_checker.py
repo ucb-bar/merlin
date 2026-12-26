@@ -33,12 +33,14 @@ class Buffer:
     any size."""
 
     def __init__(self, row, where, index, kind):
-        self.shape, self.index, element = kind.get_shape(), index, KINDS.get(row.get("dtype"))
-        self.address, self.layout, self.along = row.get("address"), row.get("layout"), row.get("along")
+        if not isinstance(row, dict):
+            raise ValueError(f"{where}: expected an object, got {row!r}")
+        dtype, self.layout, self.along = (str(row.get(key)) for key in ("dtype", "layout", "along"))
+        self.shape, self.index, self.address, element = kind.get_shape(), index, row.get("address"), KINDS.get(dtype)
         if row.get("index") != index:
             raise ValueError(f"{where}: expected index {index}, got {row.get('index')}")
-        if element is None or element.mlir != str(kind.element_type) or (row["dtype"], self.layout) not in LAYOUTS:
-            raise ValueError(f"{where}: {row.get('dtype')} with the layout {self.layout} is no layout for {kind.element_type}")
+        if element is None or element.mlir != str(kind.element_type) or (dtype, self.layout) not in LAYOUTS:
+            raise ValueError(f"{where}: {dtype} with the layout {self.layout} is no layout for {kind.element_type}")
         if len(self.shape) == 1 and self.along not in ALONG or not 1 <= len(self.shape) <= 3:
             raise ValueError(f"{where}: the program has {kind}; a vector says whether it runs along the rows or the columns")
         whole = list(self.shape) if len(self.shape) > 1 else [SIDE, SIDE]
@@ -54,7 +56,10 @@ class Buffer:
                              f"abi.json says {row.get('tiles', [1, 1])} and {row.get('bytes')}")
         if type(self.address) is not int or self.address % ALIGNMENT or not DRAM[0] <= self.address <= DRAM[1] - self.size:
             raise ValueError(f"{where}: address {self.address!r} is not a multiple of {ALIGNMENT} in DRAM")
-        self.fill = element.encode(float(row.get("fill", 0)))
+        try:
+            self.fill = element.encode(float(row.get("fill", 0)))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f"{where}: fill {row['fill']!r} is not a number") from error
 
     def to_memory(self, data):
         """The bytes in DRAM of a tensor, whose bytes come row by row."""
@@ -84,7 +89,8 @@ def buffers(abi, kind, types):
     """Every input or output, after the checks of its declaration."""
     rows = abi.get(kind)
     if not isinstance(rows, list) or len(rows) != len(types):
-        raise ValueError(f"abi.json declares {len(rows or ())} {kind}, the program has {len(types)}")
+        declared = len(rows) if isinstance(rows, list) else "no list of"
+        raise ValueError(f"abi.json declares {declared} {kind}, the program has {len(types)}")
     return [Buffer(row, f"{kind}[{index}]", index, typ) for index, (row, typ) in enumerate(zip(rows, types, strict=True))]
 
 
@@ -140,7 +146,9 @@ def check(image, arguments, goldens, destination, *, judge, runner, runner_sha25
         raise ValueError(f"abi.json needs the schema {SCHEMA}")
     inputs = buffers(abi, "inputs", signature.inputs.data)
     outputs = buffers(abi, "outputs", signature.outputs.data)
-    scratch = [Scratch(row, f"scratch[{index}]") for index, row in enumerate(abi.get("scratch", []))]
+    if not isinstance(memory := abi.get("scratch", []), list):
+        raise ValueError(f"abi.json: scratch is a list, not {memory!r}")
+    scratch = [Scratch(row, f"scratch[{index}]") for index, row in enumerate(memory)]
     ranges = sorted((buffer.address, buffer.address + buffer.size) for buffer in inputs + outputs + scratch)
     if any(end > start for (_, end), (start, _) in zip(ranges, ranges[1:])):
         raise ValueError("two buffers of abi.json overlap")
