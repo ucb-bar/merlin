@@ -40,7 +40,7 @@ def main():
     args = parser.parse_args()
     design, accepted = load_design(args.design), manifest.load(args.compiler)
     args.out.mkdir(parents=True)
-    bundle, cases = Path(shutil.copytree(args.modules, args.out / "bundle")), []
+    bundle, cases, layouts = Path(shutil.copytree(args.modules, args.out / "bundle")), [], {}
     if args.without:
         leave_out(bundle, args.without)
     for lowered in pipeline.lower(bundle, [design], PLAN, elements=float_elements(design),
@@ -48,8 +48,9 @@ def main():
         interface = args.out / f"{lowered.name}.mlir"
         interface.write_text(lowered.text)
         cases.append((lowered.name, interface, bundle, lowered.name))
+        layouts[lowered.name] = lowered.record["normalized"]["weight_layouts"]
         print(f"{lowered.name:32} device calls {lowered.placement['dispatches']}", flush=True)
-    create_panel(args.design, args.runner, cases, args.out / "panel.json", placed_arithmetic=True)
+    create_panel(args.design, args.runner, cases, args.out / "panel.json", placed_arithmetic=True, weight_layouts=layouts)
 
 
 if __name__ == "__main__":
