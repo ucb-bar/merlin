@@ -1,0 +1,101 @@
+{
+  "name": "atlas-compiler-functional",
+  "loop": "compiler",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "tools": ["oot"],
+    "paths": {"DESIGN": "../../spec", "IMAGE": "$MERLIN_IMAGE_INTERFACE", "EXAMPLES": "$MERLIN_ATLAS_EXAMPLES"},
+    "tool_inputs": {"oot": {"checker": "evaluator/image_checker.py", "runner": "$MERLIN_IMAGE_RUNNER"}}
+  },
+  "oot": {
+    "target": "atlas",
+    "flavor": "xdsl",
+    "input": "merlin.placed",
+    "output": "device_image",
+    "design_input": "DESIGN",
+    "accepts": ["dispatch_operation"],
+    "isa_operations": [
+      "add", "sub", "mul", "minimum", "maximum", "column_sum", "column_min", "column_max", "row_sum", "row_min", "row_max",
+      "reciprocal", "exp", "exp2", "square", "cube", "relu", "sin", "cos", "tanh", "log2", "sqrt", "pack", "unpack",
+      "mxu0_read_fp8", "mxu1_read_fp8", "transpose", "matmul"
+    ],
+    "author_lowering": true,
+    "levels": ["tile", "isa"]
+  },
+  "experiment": {"level": 1},
+  "codex": {
+    "runner": "claude",
+    "command": ["claude"],
+    "model": "claude-sonnet-5-6",
+    "effort": "medium",
+    "thread": "continue",
+    "cli_version": "2.1.354",
+    "helpers": 0
+  },
+  "grader": {
+    "snapshot": true,
+    "group_failures": true,
+    "private_inputs": [
+      "$MERLIN_IMAGE_PANEL", "$MERLIN_IMAGE_BASELINE", "$MERLIN_IMAGE_QUALIFICATION_PANEL",
+      "$MERLIN_IMAGE_QUALIFICATION_BASELINE", "$MERLIN_IMAGE_RUNNER", "$MERLIN_REFERENCE_COMPILER"
+    ],
+    "tiers": [
+      {"name": "format", "argv": ["{python}", "-m", "merlin.oot", "check", "--input", "merlin.placed", "--verdict"]},
+      {
+        "name": "operations",
+        "timeout_s": 3600,
+        "gate_group": "programs",
+        "argv": ["{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "60"]
+      },
+      {
+        "name": "products",
+        "timeout_s": 3600,
+        "gate_group": "programs",
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "4", "--only",
+          "matmul", "--max-dim", "2048", "--timeout", "900"
+        ]
+      },
+      {
+        "name": "modules",
+        "timeout_s": 3600,
+        "gate_group": "programs",
+        "argv": ["{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict"]
+      },
+      {
+        "name": "operations-final",
+        "timeout_s": 3600,
+        "final": true,
+        "argv": ["{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "100"]
+      },
+      {
+        "name": "products-final",
+        "timeout_s": 3600,
+        "final": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--operations", "6", "--only",
+          "matmul", "--max-dim", "2048", "--timeout", "900"
+        ]
+      },
+      {
+        "name": "modules-final",
+        "timeout_s": 3600,
+        "final": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--panel-env",
+          "MERLIN_IMAGE_QUALIFICATION_PANEL"
+        ]
+      }
+    ]
+  },
+  "budget": {"max_rounds": 8, "round_timeout_s": 7200, "plateau_rounds": 3},
+  "stages": [
+    {
+      "name": "functional",
+      "tiers": ["format", "operations", "products", "modules"],
+      "repair": false,
+      "goal": "Goal: a compiler that is right for every program. Your workspace holds an empty scaffold. Cycles do not count in this stage. The run ends when every gate passes."
+    }
+  ]
+}
