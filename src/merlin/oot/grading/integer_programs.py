@@ -16,10 +16,13 @@ A scale brings most results into int8 (``fit``), or it is small and odd, so that
 results saturate (``saturate``), or it is any scale of the design, with the smallest and the largest (``any``). The ratio of a sum of two
 tensors with a scale each has either sign. Both tensors matter with most ratios, and with ``any`` it can be every one of the design.
 
+If each kernel has its own scale, it is any FP32 number up to the largest scale of the design, also between two numbers of its format, and
+``any`` has scales of 0 and tiny ones.
+
 A bias has the size of the sums, or it is up to 64 times smaller or larger, and some are the numbers where 16 bits end, for a device
 that adds it in two parts. A sum with its bias always fits into int32.
 
-The expected results are those of the placed functions. Only an average may be off, and then the ``tolerance`` of the operation
+The expected results are those of the placed functions. An operation with a ``tolerance``, such as an average, may be off, and then this
 holds for all results of a program. So it comes alone, or last in a chain that returns nothing else.
 """
 
@@ -59,16 +62,24 @@ def _size_of(x):
     return float(np.sqrt(np.mean(np.square(x, dtype=float))))
 
 
-def _scale(rng, kind, way, size):
-    """A scale of this type for integers of the usual size ``size``."""
+def _wanted(rng, way, size, *ends):
+    """A scale for integers of the usual size ``size``. ``ends`` are special scales, and the last two the smallest and the largest."""
     size = max(size, 1.0)
     if way == "halves":
-        number = min(2.0 ** int(log2(60 / size) // 1), 0.5) * rng.choice([1, 3, 5])
-    elif way == "any":
-        number = rng.choice([kind.min_normal, kind.max, 2.0 ** rng.uniform(log2(kind.min_normal), log2(kind.max))])
-    else:
-        number = 127 / size * (rng.uniform(0.2, 0.7) if way == "fit" else rng.uniform(2, 20))
-    return kind.decode(kind.encode(float(number)))
+        return min(2.0 ** int(log2(60 / size) // 1), 0.5) * rng.choice([1, 3, 5])
+    if way == "any":
+        return rng.choice([*ends, 2.0 ** rng.uniform(*map(log2, ends[-2:]))])
+    return 127 / size * (rng.uniform(0.2, 0.7) if way == "fit" else rng.uniform(2, 20))
+
+
+def _scale(rng, kind, way, size):
+    """A scale of this type for integers of the usual size ``size``."""
+    return kind.decode(kind.encode(float(_wanted(rng, way, size, kind.min_normal, kind.max))))
+
+
+def _scales(rng, kind, way, sizes):
+    """An FP32 scale for each kernel, whose sums have these sizes."""
+    return np.array([min(_wanted(rng, way, size, 0.0, kind.min_positive, kind.max), kind.max) for size in sizes], np.float32)
 
 
 def _ratio(rng, offer, way):
@@ -200,9 +211,12 @@ def _product(target, offer, rng, way, x, sizes, plain, most):
         limit = min(room, int(size * (2 if way == "halves" else 2 ** rng.uniform(-6, 6))) + 1)
         drawn, ends = rng.integers(-limit, limit, count, bias, endpoint=True), rng.choice(np.clip(AROUND_16_BITS, -room, room), count)
         arguments.append(drawn if way == "halves" else np.where(rng.integers(8, size=count) == 0, ends.astype(bias), drawn))
+    if offer.per_channel:
+        arguments.append(_scales(rng, offer.scale, way, np.hypot(size, arguments[2] if bias else [0] * count)))
+    elif bias:
         size = hypot(size, _size_of(arguments[-1]))
-    return Scaled(offer.operation, offer.kinds, *shapes, _scale(rng, offer.scale, way, size), offer.elements, offer.bias, ties=offer.ties,
-                  **window), arguments
+    scale = None if offer.per_channel else _scale(rng, offer.scale, way, size)
+    return Scaled(offer.operation, offer.kinds, *shapes, scale, offer.elements, offer.bias, ties=offer.ties, **window), arguments
 
 
 def _step(target, offer, rng, *, x=None, sizes=None, plain=False, most=SMALL, known=()):
@@ -223,6 +237,11 @@ def _on_images(offer):
     return isinstance(offer, WindowOffer) or isinstance(offer, ScaledOffer) and offer.kinds[0] != "matmul"
 
 
+def _exact(offer):
+    """Does the operation have to give exactly what its placed function computes?"""
+    return getattr(offer, "tolerance", None) is None
+
+
 def _results(step, arguments):
     """What one step gives."""
     from xdsl.dialects import builtin, func
@@ -234,10 +253,10 @@ def _results(step, arguments):
 def _chain(target, offers, rng):
     """Steps that read results of each other, what they read, the arguments, and which results the program returns although a step reads
     them."""
-    averages = any(offer.tolerance for offer in offers if isinstance(offer, WindowOffer))
+    alone = not all(map(_exact, offers))
     steps, uses, values, flowing, last = [], [], {}, [], None
     for offer in offers:
-        x = last if last is None or averages or rng.integers(3) else flowing[rng.integers(len(flowing))]
+        x = last if last is None or alone or rng.integers(3) else flowing[rng.integers(len(flowing))]
         step, arguments = _step(target, offer, rng, x=x, known=flowing)
         for value in arguments:
             if not any(value is other for other in values.values()):
@@ -248,7 +267,7 @@ def _chain(target, offers, rng):
         steps.append(step)
         flowing += [value for value, kind in zip(arguments, step.operands) if kind in ("whole", WHOLE) and value is not None][:1] + [last]
     read = {key for used in uses for key in used if not isinstance(key, int)}
-    also = {key for key in sorted(read) if not averages and rng.integers(2)}
+    also = {key for key in sorted(read) if not alone and rng.integers(2)}
     return steps, uses, [value for key, value in values.items() if isinstance(key, int)], also
 
 
@@ -257,7 +276,7 @@ def draw(target, offers, number, rng, largest):
     names, design, tile = list(offers), target.design, target.tile
     long, number = number % LONG == LONG - 1, number - number // LONG
     offer = offers[names[rng.integers(len(names)) if long else number % len(names)]][0]
-    exact = [found[0] for found in offers.values() if not isinstance(found[0], WindowOffer) or not found[0].tolerance]
+    exact = [found[0] for found in offers.values() if _exact(found[0])]
     plain, uses, also = number < len(names) and not long, None, ()
     if long:
         sizes = [int(size) for size in rng.integers(*FEW, _sides(offer), endpoint=True)]

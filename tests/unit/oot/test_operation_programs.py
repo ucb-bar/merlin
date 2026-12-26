@@ -150,7 +150,8 @@ def test_programs_of_named_operations():
 
 
 def test_integer_operations_come_alone_and_then_in_chains_through_whole_operands():
-    names, chained, averages = ("scale", "add", "scaled_add", "matmul_bias", "convolution_relu", "max_pool", "average_pool"), 0, 0
+    names = "scale", "add", "scaled_add", "matmul_bias", "convolution_relu", "max_pool", "average_pool", "matmul_per_channel"
+    chained, ended = 0, set()
     design = load_design(DESIGNS / "nvdla/spec")
     for number in range(48):
         label, text, _, _, expected, tolerance = operation_programs.draw(design, names, number, 5)
@@ -163,10 +164,10 @@ def test_integer_operations_come_alone_and_then_in_chains_through_whole_operands
             tensors = [form for form in step.operands if not isinstance(form, float)]
             assert {tensors[place] for place in read} <= {"whole", WHOLE} and (read in ([], [0]) or isinstance(step, Step))
             chained += bool(read)
-        averages += tolerance is not None and len(steps) > 1
-        assert [step.operation for step in steps].count("average_pool") == (tolerance is not None)
-        assert tolerance is None or steps[-1].operation == "average_pool" and len(expected) == 1 and tolerance["absolute"] == 1
-    assert chained and averages
+        assert sum(step.operation in names[-2:] for step in steps) == (tolerance is not None)
+        assert tolerance is None or steps[-1].operation in names[-2:] and len(expected) == 1 and tolerance["absolute"] == 1
+        ended |= {steps[-1].operation} if tolerance and len(steps) > 1 else set()
+    assert chained and ended == {*names[-2:]}
 
 
 def test_a_sum_and_its_bias_fit_into_32_bits():

@@ -289,11 +289,11 @@ class _Selection:
                     return None
                 value, limit = found
             elif offer.kinds[place + 1:place + 2] == ("quantize",):
-                if (found := self.scaled(offer, value, free)) is None or limit == 0 and not found[1] > 0:
+                if (found := self.scaled(offer, value, free)) is None or limit == 0 and is_number(found[1]) and not found[1] > 0:
                     return None
                 value, scale, rounds = found
                 after.insert(0, scale)
-            elif name == "max" and limit == 0:      # the limit was moved behind a positive scale
+            elif name == "max" and limit == 0:      # the limit was moved behind a scale, and no design has a negative one
                 after.insert(0, limit)
                 limit = None
             elif isinstance(value, BlockArgument):
