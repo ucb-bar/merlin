@@ -2,7 +2,7 @@
 
 It is a placed operation like those in :mod:`merlin.compiler.interface.operation`, for tensors of any size::
 
-    func.func private @__merlin_dispatch_0(%image: tensor<1x16x16x8xi8>, %kernels: tensor<3x3x8x12xi8>, %bias: tensor<12xi16>)
+    func.func private @__merlin_dispatch_0(%image: tensor<1x16x16x8xi8>, %kernels: tensor<3x3x8x12xi8>, %bias: tensor<12xi32>)
         -> tensor<1x8x8x12xi8> attributes {merlin.placement = {
             kind = "operation", mapping = "convolution_bias_relu", computation = ["conv_2d_nhwc_hwcf", "add", "max", "mul", "quantize"],
             operands = ["whole", "whole", "element", 0.0 : f32, 0.00390625 : f32], strides = array<i64: 2, 2>,
@@ -13,8 +13,8 @@ A product takes [m, k] and [k, n] and gives [m, n]. A convolution takes an image
 around the image: top, left, bottom, right.
 
 The sums are exact in int32. Then there may be a bias for each column or kernel and a relu, which are ``add`` and ``max`` in
-``computation``. At last the sum is scaled and rounded to an integer as in every other operation. The compiler cuts large tensors
-into pieces that the hardware takes.
+``computation``. A sum with its bias has to fit into int32 as well. At last the sum is scaled and rounded to an integer as in every
+other operation. The compiler cuts large tensors into pieces that the hardware takes.
 """
 
 from __future__ import annotations

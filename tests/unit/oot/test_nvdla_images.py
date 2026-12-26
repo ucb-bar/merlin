@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from xdsl.dialects.builtin import TensorType, i8
+from xdsl.dialects.builtin import TensorType, i8, i32
 
 from nvdla_fixture import CHECKER, DESIGN, FLUSH, layer, wait
 
@@ -13,8 +13,8 @@ MATRIX = [{"axis": 0, "stride": 8}, {"axis": 1, "divide": 8, "stride": 16}, {"ax
 LINE = {"layout": "strided", "bytes": 16, "terms": [{"axis": 0, "stride": 1}]}
 
 
-def tensor(shape, output=False, **row):
-    return CHECKER.Tensor({"index": 0, "address": BASE, **row}, "entry", [TensorType(i8, shape)], output=output)
+def tensor(shape, output=False, kind=i8, **row):
+    return CHECKER.Tensor({"index": 0, "address": BASE, **row}, "entry", [TensorType(kind, shape)], output=output)
 
 
 def test_a_matrix_is_a_cube_of_atoms():
@@ -28,6 +28,17 @@ def test_a_matrix_is_a_cube_of_atoms():
 def test_an_operand_can_be_wider_and_repeated():
     buffer = tensor([2], layout="strided", bytes=32, bits=16, terms=[{"axis": 0, "stride": 16}], repeat=[{"count": 8, "stride": 2}])
     assert buffer.to_memory(np.array([-3, 5], np.int8).tobytes()).view("<i2").tolist() == [-3] * 8 + [5] * 8
+
+
+def test_a_bias_is_stored_in_two_halves():
+    bias = np.array([-1, 32767, 32768, -32768, -32769, 2147450879, -(1 << 31)], np.int32)
+    row = {"layout": "strided", "bytes": 16, "terms": [{"axis": 0, "stride": 2}]}
+    low, high = (tensor([7], kind=i32, half=half, **row).to_memory(bias.tobytes()).view("<i2")[:7].astype(int) for half in ("low", "high"))
+    assert (low + 65536 * high).tolist() == bias.tolist() and high.tolist() == [0, 0, 1, 0, -1, 32767, -32768]
+    with pytest.raises(ValueError, match="half has to say which one"):
+        tensor([7], kind=i32, bits=16, **row)
+    with pytest.raises(ValueError, match="Only an INT32 input has it"):
+        tensor([7], half="low", **row)
 
 
 def test_kernels_have_no_gaps():

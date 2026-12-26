@@ -160,12 +160,22 @@ def test_integer_operations_come_alone_and_then_in_chains_through_whole_operands
         assert number >= len(names) or [step.operation for step in steps] == [names[number]]
         for step, call in zip(steps, calls, strict=True):
             read = [place for place, value in enumerate(call.operands) if value.owner in calls]
-            assert {step.operands[place] for place in read} <= {"whole", WHOLE} and (read in ([], [0]) or isinstance(step, Step))
+            tensors = [form for form in step.operands if not isinstance(form, float)]
+            assert {tensors[place] for place in read} <= {"whole", WHOLE} and (read in ([], [0]) or isinstance(step, Step))
             chained += bool(read)
         averages += tolerance is not None and len(steps) > 1
         assert [step.operation for step in steps].count("average_pool") == (tolerance is not None)
         assert tolerance is None or steps[-1].operation == "average_pool" and len(expected) == 1 and tolerance["absolute"] == 1
     assert chained and averages
+
+
+def test_a_sum_and_its_bias_fit_into_32_bits():
+    design, biases = load_design(DESIGNS / "nvdla/spec"), []
+    for seed in range(24):
+        a, b, bias = operation_programs.draw(design, ("matmul_bias",), 0, seed)[3]
+        assert np.abs(a.astype(np.int64) @ b + bias).max() < 1 << 31
+        biases += bias.tolist()
+    assert max(map(abs, biases)) > 1 << 17 and {32768, -32769} <= {*biases}
 
 
 def test_products_and_convolutions_of_integers_are_large_on_request():
