@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED_INPUTS, MANIFEST
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
+NOT_STARTED = "bwrap: execvp codex-linux-sandbox"
+RESTARTS_S = (0.5, 2, 5)
 
 
 @dataclass(frozen=True)
@@ -123,7 +126,10 @@ def run_command(
     argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float,
     jail: CompileSandbox | None = None, env: dict | None = None
 ) -> str:
-    """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
+    """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed.
+
+    Many sandboxes that start at once can lose their helper. Then the command never ran, and it is started
+    again, up to three times."""
     values = {"python": sys.executable, "repo": str(repo), **values}
     temporary_parent = jail.writable[-1] if jail is not None and jail.writable else None
     try:
@@ -131,13 +137,18 @@ def run_command(
               _context(argv, repo, values, environment, temporary_parent=temporary_parent) as invocation):
             command = [*(jail.argv() if jail is not None else []),
                        *(a.format(**invocation) if "{" in a else a for a in argv)]
-            with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  text=True, env=environment, start_new_session=True) as proc:
-                try:
-                    stdout, stderr = proc.communicate(timeout=timeout_s)
-                except BaseException:
-                    _stop_compile(proc)
-                    raise
+            for wait in (*RESTARTS_S, None):
+                with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True, env=environment, start_new_session=True) as proc:
+                    try:
+                        stdout, stderr = proc.communicate(timeout=timeout_s)
+                    except BaseException:
+                        _stop_compile(proc)
+                        raise
+                if wait is None or jail is None or not _never_started(proc.returncode, stdout, stderr):
+                    break
+                _record_restart(environment, values.get("out", str(repo)))
+                time.sleep(wait)
     except subprocess.TimeoutExpired:
         return f"timed out after {timeout_s:.0f}s"
     except (OSError, ValueError) as exc:
@@ -147,6 +158,21 @@ def run_command(
         errors = [line.strip() for line in lines if "error" in line.lower()]
         return f"exit {proc.returncode}: " + " | ".join(errors[-2:] or lines[-3:])
     return ""
+
+
+def _never_started(code: int, stdout: str, stderr: str) -> bool:
+    """Whether the sandbox ended before the command: its own message is the last one, and nothing came from the command."""
+    lines = stderr.strip().splitlines()
+    return code != 0 and not stdout.strip() and bool(lines) and lines[-1].startswith(NOT_STARTED)
+
+
+def _record_restart(environment: dict, out: str) -> None:
+    """One line for each repeat in ``oot-run/sandbox-restarts.jsonl`` of the run."""
+    if run := environment.get("MERLIN_LOOP_RUN_DIR"):
+        path = Path(run) / "oot-run" / "sandbox-restarts.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as file:
+            file.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "round": environment.get("MERLIN_LOOP_ROUND"), "out": out}) + "\n")
 
 
 def _stop_compile(proc: subprocess.Popen) -> None:

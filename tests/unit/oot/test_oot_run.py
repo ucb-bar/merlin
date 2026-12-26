@@ -47,6 +47,34 @@ def test_compile_timeout_reaps_a_compiler_in_a_nested_session(tmp_path, monkeypa
     assert driver.run_command(("{python}", "-c", parent), tmp_path, {}, 1) == "timed out after 1s"
 
 
+def test_a_compile_whose_sandbox_did_not_start_is_started_again(tmp_path, monkeypatch):
+    from merlin.oot.repository import driver
+
+    fake = tmp_path / "bin" / "codex"
+    fake.parent.mkdir()
+    fake.write_text("""#!/bin/sh
+echo x >> starts
+[ $(wc -l < starts) -gt $FAILING ] && exit 7
+echo "$SAID"
+echo "bwrap: execvp codex-linux-sandbox: No such file or directory" >&2
+exit 1
+""")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(driver, "RESTARTS_S", (0, 0, 0))
+
+    def starts(failing, said=""):
+        (tmp_path / "starts").unlink(missing_ok=True)
+        error = driver.run_command(("true",), tmp_path, {}, 5, driver.CompileSandbox(()), {"FAILING": str(failing), "SAID": said})
+        return error.split(":")[0], (tmp_path / "starts").read_text().count("x")
+
+    assert starts(2) == ("exit 7", 3)
+    assert starts(9) == ("exit 1", 4)
+    assert starts(9, said="a word of the compiler") == ("exit 1", 1)
+    assert len((tmp_path / "run/oot-run/sandbox-restarts.jsonl").read_text().splitlines()) == 5
+
+
 def test_the_abi_comes_from_the_program_signature():
     plain = execution.signature(probe.matmul_program(3, 5, 7))
     biased = execution.signature(probe.matmul_bias_program(3, 5, 7))
