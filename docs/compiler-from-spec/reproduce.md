@@ -159,7 +159,7 @@ For cycles use `--engine spike-timing` on Gemmini and `--engine spike-mx-timed` 
 
 | | 2,048 channels, engines above | Time | 64 channels, timed engines | Time |
 | --- | --- | --- | --- | --- |
-| Gemmini | equal in every bit | 46 minutes, nearly all for compiling | equal in every bit, 5,450,554 cycles | 1 minute |
+| Gemmini | equal in every bit | 47 minutes, nearly all for compiling | equal in every bit, 5,450,554 cycles | 1 minute |
 | MX-Gemmini | 9.07 % off | 3 minutes | 0.05 % off, 784,640 cycles | 20 seconds |
 | Atlas | 24 of 25 device programs right, one 13.4 % off | 3 minutes | 22 of 22 right, 197,038 cycles | 1 minute |
 
