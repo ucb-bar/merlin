@@ -1,8 +1,9 @@
 """Prepare a captured program for Merlin: received -> validated -> prepared.
 
 ``prepare_program`` parses the received MLIR exactly as stored, checks it against the
-rules below, lowers ``quant_ext`` quantization to ``linalg``, and checks the result
-again. Any error-severity finding raises ``FrontendRefusal``; nothing is repaired.
+rules below, lowers ``quant_ext`` quantization to ``linalg``, gives products of integers
+their one form (:mod:`merlin.compiler.normalize.factors`), and checks the result again.
+Any error-severity finding raises ``FrontendRefusal``; nothing is repaired.
 
 Rules (E: refuse, W: report):
 
@@ -15,7 +16,8 @@ Rules (E: refuse, W: report):
            extensions, and the element types declared by bound tiles
     C07 E  the module verifies; printing is deterministic and round-trips
     C08 E  arguments and results match the bundle's bound tensors
-    C09 E  every integer multiply-accumulate is a canonical i8 x i8 -> i32 contraction
+    C09 E  every integer multiply-accumulate is a canonical i8 x i8 -> i32 contraction, or a
+           product of i8 tensors that were widened before, which becomes one when prepared
     C10 E  integer contractions match the capture (int8: integerized count; fp32: none)
     C11 W  integer contraction operands come from a quantize or an i8 weight argument
     C12 E  quantization is admitted, each lowered quantize has the canonical body, and the
@@ -42,6 +44,7 @@ from xdsl.ir import Block, Dialect, SSAValue
 
 from merlin.compiler.frontend import ir, quant
 from merlin.compiler.frontend.bundle import Bundle, Program, _argument_identity_problem
+from merlin.compiler.normalize.factors import narrow_integer_products, wide_integer_products
 from merlin.infra.artifacts import text_sha256
 
 ALLOWED_DIALECTS = {"builtin", "func", "linalg", "tensor", "arith", "math", "scf", "cf"}
@@ -172,7 +175,9 @@ def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, r
                    for key in ("static_offsets", "static_sizes", "static_strides")):
                 bad_slices.append(op)
     checker.check("C18", "E", bad_slices, "static slice arrays shorter than the source rank")
-    checker.check("C09", "E", [op for op in module.walk() if ir.integer_reduction(op) and not ir.integer_contraction(op)],
+    widened = wide_integer_products(module)[0] if received else ()
+    checker.check("C09", "E", [op for op in module.walk() if ir.integer_reduction(op) and not ir.integer_contraction(op)
+                               and op not in widened],
                   "integer multiply-accumulates that are not canonical i8 x i8 -> i32 contractions")
     reductions = Counter()
     for op in module.walk():
@@ -228,7 +233,7 @@ def _trace_to_source(value: Any) -> str:
     return "other"
 
 
-def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checker: _Checker) -> None:
+def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checker: _Checker, narrowed: int = 0) -> None:
     contractions = [op for op in module.walk() if ir.integer_contraction(op)]
     record = program.record.get("quantization") or {}
     # integer_contractions counts emitted contractions (a batched matmul is one per batch);
@@ -236,6 +241,7 @@ def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checke
     expected = record.get("integer_contractions", record.get("integerized", 0)) if numerics == "int8" else 0
     if numerics == "as_authored":
         expected = program.record.get("census", {}).get("integer_contractions")
+    expected = expected if expected is None else expected + narrowed
     checker.check("C10", "E", [f"{len(contractions)} integer contractions, capture records {expected}"]
                   if len(contractions) != expected else [], "integer contraction count differs from the capture")
     untraced = [op for op in contractions if {_trace_to_source(v) for v in op.inputs} - {"quantize", "argument"}]
@@ -290,6 +296,7 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     checked = time.perf_counter()
     lowered = quant.lower_quantize(module)
     dequantized = quant.lower_channel_dequantize(module)
+    narrowed = narrow_integer_products(module)
     lowered_at = time.perf_counter()
     prepared = _Checker("prepared")
     prepared_text = _round_trip(module, prepared, dialects)
@@ -304,7 +311,7 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     prepared.check("C12", "E", [] if dequantized == expected_dequantized else
                    [f"{dequantized} lowered channel dequantizes for {expected_dequantized} received"],
                    "channel dequantization lowering count")
-    _contraction_rules(module, program, numerics, prepared)
+    _contraction_rules(module, program, numerics, prepared, narrowed)
     findings = received.findings + prepared.findings
     if any(f.severity == "E" for f in prepared.findings):
         raise FrontendRefusal(program.name, findings)
@@ -314,6 +321,8 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     rewrites = {"quantize_per_tensor": lowered}
     if dequantized:
         rewrites["dequantize_per_channel"] = dequantized
+    if narrowed:
+        rewrites["integer_products"] = narrowed
     return FrontendProgram(
         name=program.name, entry=program.entry, numerics=numerics,
         received_text=received_text, received_sha256=text_sha256(received_text),

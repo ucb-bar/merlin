@@ -285,7 +285,7 @@ def _verify_dispatch(dispatch, design):
 
         step = dispatch.step()
         if design is not None:
-            check(step, Device(design).offers)
+            check(step, Device(design))
         return 0
     if attrs.get("kind") == builtin.StringAttr("tile"):
         from merlin.common.digest import is_sha256

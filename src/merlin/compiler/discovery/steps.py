@@ -27,7 +27,7 @@ from itertools import permutations, product
 import numpy as np
 from xdsl.dialects.arith import Arith
 from xdsl.dialects.builtin import (AnyFloat, DenseIntOrFPElementsAttr, FloatAttr, IndexType, IntegerAttr, IntegerType,
-                                   TensorType)
+                                   TensorType, f32)
 from xdsl.dialects.math import Math
 from xdsl.ir import BlockArgument
 from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr
@@ -370,6 +370,41 @@ def limited(value):
     if source is _source(value) or not np.array_equal(values, np.clip(points, *values[:2])):
         return value, -np.inf, np.inf
     return source, *(float(limit) if abs(limit) < 1e30 else float(limit) * np.inf for limit in values[:2])
+
+
+def source(value):
+    """The value that a loop argument stands for: a constant, or the element that another elementwise loop computes."""
+    return _source(value)
+
+
+def scaled_integer(value):
+    """(integer, scale) if ``value`` is ``sitofp(integer) * scale`` in FP32, or None."""
+    value = _source(value)
+    if _leaf(value) or value.owner.name != "arith.mulf" or _element(value) != f32:
+        return None
+    for number_, other in (value.owner.operands, value.owner.operands[::-1]):
+        other = _source(other)
+        if (scale := number(number_)) is not None and not _leaf(other) and other.owner.name == "arith.sitofp":
+            return other.owner.operands[0], float(scale)
+    return None
+
+
+def rounded_to_int8(value):
+    """(float, lowest) if ``value`` is this float, rounded to the nearest integer or the even one of two, and limited to
+    ``lowest`` and 127, where the lowest number is -128 or 0. None for anything else."""
+    value = _source(value)
+    if _leaf(value) or value.owner.name != "arith.fptosi" or _element(value) != IntegerType(8):
+        return None
+    before = _limited(value.owner.operands[0])[0]
+    points = np.concatenate([np.arange(-300, 300) / 2, np.arange(-300, 300) / 2 + 0.25, [-1e30, 1e30]])
+    try:
+        found = np.broadcast_to(_evaluate(value, {before: points}), points.shape)
+    except Unknown:
+        return None
+    for lowest in (-128, 0):
+        if np.array_equal(found, np.clip(np.rint(points), lowest, 127)):
+            return before, lowest
+    return None
 
 
 def _group(names, parts):

@@ -283,16 +283,19 @@ def _error(expected, value):
     return float(np.linalg.norm(value[finite] - expected[finite])) / (size or 1.0)
 
 
+def _admitted(kind, supports_region):
+    return lambda design, name: supports_region is None or supports_region(
+        {"kind": kind, "unit": design.name, "mapping": name, "parameters": {}})
+
+
 def _place_operations(module, designs, supports_region):
-    """Replace what the operation lists of these designs cover by calls. Returns the pins of the tiles and the operations."""
+    """Replace what the operation lists of these designs cover by calls. Returns the pins of the tiles and the operations.
+    Steps on integers wait until the matrix products are placed, which take the end of their own result."""
     from merlin.compiler.placement.operations import select
     from merlin.compiler.placement.products import tile_products
 
-    def admitted(kind):
-        return lambda design, name: supports_region is None or supports_region(
-            {"kind": kind, "unit": design.name, "mapping": name, "parameters": {}})
-
-    return tile_products(module, designs, admitted("bound_tile")), select(module, designs, admitted("operation"))
+    return (tile_products(module, designs, _admitted("bound_tile", supports_region)),
+            select(module, designs, _admitted("operation", supports_region)))
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
@@ -516,8 +519,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
                    "eliminate-dead": eliminate_dead(function)}
         lap("cleanup")
-        products, operations = _place_operations(
-            module, [design for name in units for design in designs if design.name == name], supports_region) if by_isa else ([], [])
+        isa_designs = [design for name in units for design in designs if by_isa and design.name == name]
+        products, operations = _place_operations(module, isa_designs, supports_region)
         text = ir.print_generic(module)
         lap("operations")
         if keep_stages and applied:
@@ -542,6 +545,10 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None)
+        if isa_designs:
+            from merlin.compiler.placement.operations import select
+
+            operations += select(module, isa_designs, _admitted("operation", supports_region), integers=True)
         conditional = []
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
@@ -635,7 +642,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             record["program_schedule"] = {"ir": program_schedule.FILENAME, "sha256": schedule.sha256}
         if check_level != "none":
             tolerance, checked = 0.0, text
-            if products or operations:
+            if products or any(not kind.startswith("i") for row in operations for kind in row["elements"]):
                 from merlin.compiler.placement.products import exact_products
 
                 tolerance, checked = TOLERANCE, ir.print_generic(exact_products(module, designs))

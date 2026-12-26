@@ -15,23 +15,17 @@ Tiles that share their weights follow each other, so that a compiler can keep th
 
 from __future__ import annotations
 
-from math import prod
-
 from xdsl.dialects import arith, func, linalg, tensor
-from xdsl.dialects.builtin import AnyFloat, FloatAttr, StringAttr, TensorType, f32
+from xdsl.dialects.builtin import FloatAttr, StringAttr, TensorType, f32
 from xdsl.dialects.linalg.attrs import IteratorType
-from xdsl.ir import Block, BlockArgument, Operation
+from xdsl.ir import Block
 from xdsl.ir.affine import AffineDimExpr, AffineMap
-from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.common.placed_ir import PLACEMENT, entry_function
 from merlin.compiler.discovery import steps as read
 from merlin.compiler.interface import operation as placed
-from merlin.compiler.normalize.canonical import RESHAPES
-
-from .reshape import kind_of, reshaped, shape_of
-
-SLICES = {"tensor.extract_slice", "tensor.insert_slice", "tensor.concat"}
+from merlin.compiler.normalize.factors import Factors
+from merlin.compiler.normalize.reshape import kind_of, reshaped, shape_of
 
 
 def _tile_of(design, admitted):
@@ -44,168 +38,31 @@ def _tile_of(design, admitted):
     return max(found, key=lambda pair: pair[1].seeded, default=None)
 
 
-class _Products:
+class _Products(Factors):
     def __init__(self, module, design, mapping, signature):
+        super().__init__(entry_function(module).body.block, placed.ELEMENTS[signature.element])
         self.module, self.design, self.mapping, self.signature = module, design, mapping, signature
-        self.block = entry_function(module).body.block
-        self.element, self.result = placed.ELEMENTS[signature.element], placed.ELEMENTS[signature.result]
-        self.known, self.made, self.rows = {}, {}, []
-        self.point = None
+        self.result = placed.ELEMENTS[signature.result]
+        self.rows = []
 
     def run(self):
         for op in list(self.block.ops):
-            found = self.contraction(op)
-            if found is None or not all(map(self.is_stored, op.operands[:2])):
-                continue
-            factors = [self.stored(value) for value in op.operands[:2]]
-            self.point = InsertPoint.before(op)
-            self.replace(op, factors, *found)
+            maps = self.contraction(op)
+            if maps is not None and all(map(self.is_stored, op.operands[:2])):
+                self.replace(op, maps)
         return self.rows
-
-    # region Factors
-
-    def contraction(self, op):
-        """The index maps of a sum of products of two tensors, or None."""
-        if op.name not in ("linalg.generic", "linalg.matmul", "linalg.batch_matmul") or len(op.operands) != 3 or len(op.results) != 1:
-            return None
-        if not isinstance(kind_of(op.results[0]), AnyFloat):
-            return None
-        if op.name == "linalg.batch_matmul" and "indexing_maps" not in op.properties:
-            maps = [AffineMap(4, 0, tuple(AffineDimExpr(axis) for axis in axes)) for axes in ((0, 1, 3), (0, 3, 2), (0, 1, 2))]
-        else:
-            maps = [amap.data for amap in op.properties["indexing_maps"]]
-        if any(not isinstance(entry, AffineDimExpr) for amap in maps for entry in amap.results):
-            return None
-        if op.name == "linalg.generic":
-            inside = op.regions[0].block
-            kept = {entry.position for entry in maps[-1].results}
-            found = None if read.is_elementwise(op) else read.combined(inside.last_op.operands[0], inside.args[-1])
-            if found is None or found[0] != "add" or read.contraction_of(found[1], kept) is None:
-                return None
-        return (maps,)
-
-    def ending(self, op):
-        """What a loop returns before the last casts that make it wider."""
-        value = op.regions[0].block.last_op.operands[0]
-        while not isinstance(value, BlockArgument) and value.owner.name == "arith.extf":
-            value = value.owner.operands[0]
-        return value
-
-    def is_stored(self, value):
-        """Are these numbers of the format that the array multiplies, only moved and made wider?"""
-        if kind_of(value) == self.element or read.number(value) == 0:
-            return True
-        if value not in self.known:
-            op, own = value.owner, False
-            if isinstance(op, Operation):
-                if op.name in RESHAPES or op.name in SLICES:
-                    own = all(self.is_stored(operand) for operand in op.operands if isinstance(operand.type, TensorType))
-                elif op.name == "linalg.transpose":
-                    own = self.is_stored(op.operands[0])
-                elif op.name == "linalg.generic" and read.is_elementwise(op) and len(op.results) == 1:
-                    end = self.ending(op)
-                    own = self.is_stored(op.operands[end.index]) if isinstance(end, BlockArgument) else end.type == self.element
-            self.known[value] = own
-        return self.known[value]
-
-    def stored(self, value):
-        """The same numbers as a tensor of that format."""
-        if kind_of(value) == self.element:
-            return value
-        if value not in self.made:
-            shape, op = shape_of(value), value.owner
-            kind = TensorType(self.element, shape)
-            operands = [] if read.number(value) == 0 or op.name == "linalg.generic" else [
-                self.stored(operand) if isinstance(operand.type, TensorType) else operand
-                for operand in (op.operands[:1] if op.name == "linalg.transpose" else op.operands)]
-            self.point = InsertPoint.before(op) if isinstance(op, Operation) else InsertPoint.at_start(self.block)
-            if read.number(value) == 0:
-                self.made[value] = self.zeros(shape)
-            elif op.name == "linalg.transpose":
-                self.made[value] = self.add(linalg.TransposeOp(operands[0], self.empty(self.element, shape), op.permutation, kind))
-            elif op.name == "linalg.generic":
-                self.made[value] = self.shortened(op, kind)
-            else:
-                self.made[value] = self.add(type(op).create(operands=operands, result_types=[kind], properties=dict(op.properties)))
-        return self.made[value]
-
-    def shortened(self, op, kind):
-        """A loop without the casts at its end."""
-        end, maps = self.ending(op), [amap.data for amap in op.indexing_maps]
-        inputs, inside = list(op.inputs), op.regions[0].block
-        if isinstance(end, BlockArgument):
-            if maps[end.index] == maps[-1]:
-                return self.stored(inputs[end.index])
-            inputs, maps = [self.stored(inputs[end.index])], [maps[end.index], maps[-1]]
-            self.point = InsertPoint.before(op)
-
-        def compute(block, arguments):
-            if isinstance(end, BlockArgument):
-                return arguments[0]
-            needed, pending = set(), [end.owner]
-            while pending:
-                one = pending.pop()
-                needed.add(one)
-                pending += [operand.owner for operand in one.operands if not isinstance(operand, BlockArgument)]
-            values = dict(zip(inside.args, arguments, strict=True))
-            block.add_ops([one.clone(values) for one in inside.ops if one in needed])
-            return values[end]
-
-        return placed.loop(self.add, inputs, maps, self.empty(self.element, kind.get_shape()),
-                           [IteratorType.PARALLEL] * maps[0].num_dims, compute)
-
-    # endregion
 
     # region Tiles
 
-    def add(self, op):
-        Rewriter.insert_op(op, self.point)
-        return op.results[0]
-
-    def empty(self, element, shape):
-        return self.add(tensor.EmptyOp([], TensorType(element, shape)))
-
-    def zeros(self, shape, element=None):
-        element = element or self.element
-        zero = self.add(arith.ConstantOp(FloatAttr(0.0, element)))
-        return self.add(linalg.FillOp([zero], [self.empty(element, shape)], [TensorType(element, shape)]))
-
-    def arranged(self, value, loops, order):
-        """A factor with its axes in this order of loops."""
-        while loops != order and isinstance(value.owner, Operation) and value.owner.name == "linalg.transpose":
-            taken = value.owner.permutation.get_values()        # a second transpose would often undo this one
-            loops = [loops[taken.index(axis)] for axis in range(len(taken))]
-            value = value.owner.operands[0]
-        if loops != order:
-            shape = [shape_of(value)[loops.index(one)] for one in order]
-            value = self.add(linalg.TransposeOp(value, self.empty(self.element, shape), _array([loops.index(one) for one in order]),
-                                                TensorType(self.element, shape)))
-        return value
-
-    def replace(self, op, factors, maps):
-        loops = [[entry.position for entry in amap.results] for amap in maps]
-        size = {loop: extent for own, value in zip(loops, op.operands) for loop, extent in zip(own, shape_of(value), strict=True)}
-        first, second, kept = map(set, loops)
-        groups = [[loop for loop in range(maps[0].num_dims) if chosen(loop)] for chosen in (
-            lambda loop: loop in first & second & kept, lambda loop: loop in first - second,
-            lambda loop: loop in second - first, lambda loop: loop in first & second - kept)]
-        batch, rows, columns, summed = groups
-        many, m, n, k = (prod(size[loop] for loop in group) for group in groups)
-        weights = [columns, summed] if self.signature.transposed else [summed, columns]
-        a = self.arranged(factors[0], loops[0], [*batch, *rows, *summed])
-        b = self.arranged(factors[1], loops[1], [*batch, *weights[0], *weights[1]])
-        a = reshaped(self.add, a, (many * m, k))
-        b = reshaped(self.add, b, (many * n, k) if self.signature.transposed else (many * k, n))
+    def replace(self, op, maps):
+        product = self.matrices(op, maps, transposed=self.signature.transposed)
+        many, m, n, k = product.sizes
+        a = reshaped(self.add, product.a, (many * m, k))
+        b = reshaped(self.add, product.b, (many * n, k) if self.signature.transposed else (many * k, n))
         total = self.empty(self.result, (many * m, n))
         for one in range(many):
             total = self.multiply(a, b, total, one, (m, n, k), op)
-        order = [*batch, *rows, *columns]
-        total = reshaped(self.add, total, [size[loop] for loop in order])
-        if order != loops[2]:
-            shape = [size[loop] for loop in loops[2]]
-            total = self.add(linalg.TransposeOp(total, self.empty(self.result, shape), _array([order.index(loop) for loop in loops[2]]),
-                                                TensorType(self.result, shape)))
-        self.finish(op, total)
+        self.finish(op, product.restore(total))
 
     def multiply(self, a, b, total, one, sizes, op):
         """One matrix product, written into ``total``."""
@@ -284,12 +141,6 @@ class _Products:
         op.results[0].replace_all_uses_with(total)
 
     # endregion
-
-
-def _array(values):
-    from xdsl.dialects.builtin import DenseArrayBase, i64
-
-    return DenseArrayBase.from_list(i64, values)
 
 
 def tile_products(module, designs, admitted=None):

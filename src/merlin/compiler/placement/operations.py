@@ -9,8 +9,11 @@ function (:mod:`merlin.compiler.interface.operation`). The others stay in loops 
 fuse and move loops, and a program without any such step does not change.
 
 The device computes in the format of its vector unit, such as BF16. A program often widens such numbers to FP32 for a while. An
-FP32 number may be rounded if everything that it is computed from has the format of the device. Other FP32 numbers are left alone,
-and so are integers.
+FP32 number may be rounded if everything that it is computed from has the format of the device. Other FP32 numbers are left alone.
+
+Integers stay equal. An integer device does several steps in one go, such as a sum, its scale and the rounding to int8, and only
+such a whole chain is placed. This happens after the matrix products are placed (``select_integers``), since they take the limit,
+the scale and the rounding of their own result.
 
 Two steps in a row become one if the ISA has an operation for both, such as an exponential after a subtraction.
 
@@ -26,8 +29,8 @@ from dataclasses import dataclass, replace
 from math import prod
 
 from xdsl.dialects import arith, func, linalg, tensor
-from xdsl.dialects.builtin import (AnyFloat, ArrayAttr, DenseArrayBase, DictionaryAttr, FloatAttr, IntegerAttr, StringAttr, SymbolRefAttr,
-                                   TensorType, f32, i64)
+from xdsl.dialects.builtin import (AnyFloat, ArrayAttr, DenseArrayBase, DictionaryAttr, FloatAttr, IntegerAttr, IntegerType, StringAttr,
+                                   SymbolRefAttr,                                   TensorType, f32, i64)
 from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.ir import BlockArgument, Operation, Region, SSAValue
 from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineExpr, AffineMap
@@ -37,11 +40,11 @@ from merlin.common.placed_ir import PLACEMENT, entry_function
 from merlin.compiler.discovery import steps as read
 from merlin.compiler.interface import operation as placed
 from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step
+from merlin.compiler.interface.pooling import COMBINE, Pool, start_of
 from merlin.compiler.normalize.canonical import RESHAPES, pure
+from merlin.compiler.normalize.reshape import kind_of, reshaped, shape_of
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMENTWISE, REDUCTION
-from merlin.contracts.isa.realize import COMMUTATIVE, Device, is_number, nodes
-
-from .reshape import kind_of, reshaped, shape_of
+from merlin.contracts.isa.realize import COMMUTATIVE, Device, Offer, is_number, nodes
 
 ANCHOR = "prov.int8_conversion"
 SITE = "prov.region_id"
@@ -69,9 +72,16 @@ class Held:
     loops: tuple[int, ...]
 
 
+@dataclass(frozen=True)
+class Chain:
+    """Integer steps in a row that one operation of the device does."""
+    offer: Offer
+    arguments: tuple
+
+
 def _inside(term):
     """Everything that a term is made of."""
-    parts = term.arguments if isinstance(term, Host) else term[1:] if isinstance(term, tuple) else ()
+    parts = term.arguments if isinstance(term, (Host, Chain)) else term[1:] if isinstance(term, tuple) else ()
     return [term, *(inner for part in parts for inner in _inside(part))]
 
 
@@ -79,7 +89,7 @@ class _Selection:
     def __init__(self, module, device, unit):
         self.module, self.device, self.unit = module, device, unit
         self.block = entry_function(module).body.block
-        self.element = placed.ELEMENTS[device.element]
+        self.element = placed.ELEMENTS[device.element] if device.element else None
         self.names = {name for name, row in COMPUTATIONS.items() if row.group == ELEMENTWISE and device.computes(name)}
         self.taken = {op.sym_name.data for op in module.ops if isinstance(op, func.FuncOp)}
         self.calls = {}         # placed call -> (its step, the site it comes from)
@@ -94,7 +104,10 @@ class _Selection:
         for op in sorted(loops, key=lambda op: not _rounds(op)):
             self.op, self.point, self.made, self.reduced = op, InsertPoint.before(op), {}, set()
             try:
-                self.elementwise() if read.is_elementwise(op) else self.reduction()
+                if read.is_elementwise(op):
+                    self.elementwise()
+                elif not self.pooling():
+                    self.reduction()
             except Refused:
                 pass
         for op in list(self.block.ops):
@@ -136,6 +149,8 @@ class _Selection:
             return value
         op = value.owner
         until = None if value is until else until
+        if until is None and (chain := self.chain(value)) is not None:
+            return chain
         if op.name in ("linalg.index", "tensor.extract"):
             return Host(op, tuple(self.term(operand) for operand in op.operands[1:]))
         if op.regions or not op.name.startswith(("arith.", "math.")):
@@ -148,7 +163,7 @@ class _Selection:
             return Host(op, tuple(self.term(operand, until) for operand in op.operands))
         if read.conversion_in(op) == "quantize" and isinstance(kind_of(op.operands[0]), AnyFloat):
             return self.quantize(op, value)
-        if kind_of(value) in kinds:
+        if self.names and kind_of(value) in kinds:
             found, leaves = read.entries(value, among=self.names) or ({}, ())
             if all(isinstance(leaf, BlockArgument) and kind_of(leaf) in kinds for leaf in leaves):
                 ways = [self.device.realize(name, *(leaves[part[0]] if isinstance(part, tuple) else part for part in arguments))
@@ -171,6 +186,58 @@ class _Selection:
             return Host(op, (self.term(op.operands[0], source),))
         known = isinstance(source, BlockArgument) or source.owner.parent is op.parent
         return "quantize", self.term(source if known and lowest <= -limit and highest >= limit else op.operands[0])
+
+    def chain(self, value):
+        """The longest chain of integer steps that ends with this value and that the device has an operation for."""
+        for offer in self.device.chains:
+            if str(kind_of(value)) == offer.elements[1] and (arguments := self.follow(offer, value)) is not None:
+                return Chain(offer, arguments)
+        return None
+
+    def follow(self, offer, value):
+        """The arguments of an operation on integers if it computes this value."""
+        after, element, limit = [], placed.ELEMENTS[offer.elements[0]], None
+        for name in reversed(offer.kinds):
+            value = read.source(value)
+            if name == "quantize":
+                if (found := read.rounded_to_int8(value)) is None:
+                    return None
+                value, limit = found
+            elif name == "mul":
+                if (found := read.scaled_integer(value)) is None or limit == 0 and not found[1] > 0:
+                    return None
+                value, scale = found
+                after.insert(0, scale)
+            elif name == "max" and limit == 0:      # the limit was moved behind a positive scale
+                after.insert(0, limit)
+                limit = None
+            elif isinstance(value, BlockArgument):
+                return None
+            elif name == "add" and value.owner.name == "arith.addi":
+                parts = [self.widened(part, element) for part in value.owner.operands]
+                return None if None in parts or limit == 0 else (*map(self.term, parts), *after)
+            else:
+                before = {read.source(part) for part in value.owner.operands if kind_of(part) == kind_of(value)}
+                found, leaves = read.entries(value, before, among=(name,))
+                numbers = [part for part in found.get(name, ()) if not isinstance(part, tuple)]
+                if len(leaves) != 1 or len(numbers) != 1:
+                    return None
+                after.insert(0, float(numbers[0]))
+                value = leaves[0]
+        fixed = {place: number for place, number in offer.constants}
+        value = self.widened(value, element)
+        if value is None or limit == 0 or any(after[place - 1] != number for place, number in fixed.items()):
+            return None
+        return self.term(value), *after
+
+    def widened(self, value, element):
+        """The integer of the type ``element`` that this value is, or None if it is a wider one."""
+        value = read.source(value)
+        while kind_of(value) != element:
+            if isinstance(value, BlockArgument) or value.owner.name != "arith.extsi":
+                return None
+            value = read.source(value.owner.operands[0])
+        return value
 
     # endregion
 
@@ -203,6 +270,9 @@ class _Selection:
                 raise Refused("it computes with integers")
             for part, operand in zip(term.arguments, term.op.operands, strict=True):
                 self.allowed(part, rounds and isinstance(kind_of(operand), AnyFloat))
+        elif isinstance(term, Chain):
+            for part in term.arguments:
+                self.allowed(part)
         elif isinstance(term, tuple):
             for part in term[1:]:
                 self.allowed(part, True)
@@ -257,10 +327,14 @@ class _Selection:
                 self.made[term] = self.argument(term)
             elif isinstance(term, Host):
                 self.made[term] = self.host(term, self.element if isinstance(kind_of(term.op.results[0]), AnyFloat) else None)
+            elif isinstance(term, Chain):
+                self.made[term] = self.compute(
+                    [term.offer], [part if is_number(part) else self.held(part) for part in term.arguments])
             elif COMPUTATIONS[term[0]].group == REDUCTION:
                 self.made[term] = self.reduce(term[0], self.on_device(term[1]))
             else:
-                self.made[term] = self.compute(term[0], [part if is_number(part) else self.on_device(part) for part in term[1:]])
+                self.made[term] = self.compute(self.device.operation(*term), [
+                    part if is_number(part) else self.on_device(part) for part in term[1:]])
         return self.made[term]
 
     def on_device(self, term):
@@ -350,11 +424,11 @@ class _Selection:
 
     # region Operations of the device
 
-    def compute(self, name, arguments):
-        """An elementwise computation or a conversion."""
+    def compute(self, offers, arguments):
+        """An elementwise computation or a conversion, with one of these operations."""
         tensors = [held for held in arguments if isinstance(held, Held)]
         loops = tuple(one for one in self.sizes if any(one in held.loops for held in tensors))
-        if name in COMMUTATIVE and isinstance(arguments[1], Held) and arguments[0].loops != loops == arguments[1].loops:
+        if offers[0].kinds[0] in COMMUTATIVE and len(tensors) == 2 and arguments[0].loops != loops == arguments[1].loops:
             arguments = arguments[::-1]
 
         def role(held, at):
@@ -364,16 +438,16 @@ class _Selection:
         at = max(range(len(loops) + 1), key=lambda at: (sum(role(held, at) is not None for held in tensors), at == last))
         arguments = [self.spread(held, loops) if isinstance(held, Held) and role(held, at) is None else held for held in arguments]
         operands = [role(held, at) if isinstance(held, Held) else held for held in arguments]
-        offer = max(self.fitting(name, operands), key=lambda found: found[0])[1]
+        offer = max(self.fitting(offers, operands), key=lambda found: found[0])[1]
         sizes = prod(self.sizes[one] for one in loops[:at]), prod(self.sizes[one] for one in loops[at:])
         step = Step(offer.operation, offer.kinds, tuple(
             placed.rounded(float(one), str(self.element)) if is_number(one) else one for one in operands), *sizes, offer.elements)
         call = self.call(step, [held.value for held in arguments if isinstance(held, Held)])
         return Held(self.reshape(call.results[0], [self.sizes[one] for one in loops]), loops)
 
-    def fitting(self, name, operands):
+    def fitting(self, offers, operands):
         """The operations for these operands, with how many of them they take as they are. Others have to be repeated."""
-        for offer in self.device.operation(name, *operands):
+        for offer in offers:
             whole = offer.operands[0][1]
             score = 0
             for place, operand in enumerate(operands):
@@ -464,6 +538,29 @@ class _Selection:
         if way is not None:
             self.replace([way])
 
+    def pooling(self):
+        """The largest or smallest number in each window of an image, if the device has an operation for it."""
+        op = self.op
+        found = pooled(op) if self.device.windows and op.name == "linalg.generic" and len(op.results) == 1 else None
+        if found is None:
+            return False
+        name, image, result, window, strides = found
+        kind = str(kind_of(op.operands[0]))
+        for offer in self.device.windows:
+            if offer.kind.rpartition("_")[2] == name and offer.element == kind and offer.fits(window, strides):
+                value = self.turned(op.operands[0], image)
+                call = self.call(Pool(offer.operation, (offer.kind,), shape_of(value), window, strides, kind), [value])
+                op.results[0].replace_all_uses_with(self.turned(call.results[0], [result.index(axis) for axis in range(4)]))
+                return True
+        return False
+
+    def turned(self, value, order):
+        """A tensor with its axes in another order."""
+        if [*order] == [*range(len(order))]:
+            return value
+        kind = TensorType(kind_of(value), [shape_of(value)[axis] for axis in order])
+        return self.add(linalg.TransposeOp(value, self.empty(kind.element_type, kind.get_shape()), DenseArrayBase.from_list(i64, order), kind))
+
     def reach(self, argument):
         loop = argument.block.parent_op()
         return set().union(*map(read.axes_of, self.maps(loop)[argument.index].results))
@@ -471,7 +568,7 @@ class _Selection:
     def replace(self, terms):
         """Compute the results of the loop with ``terms`` instead, if the device does some of it."""
         if any(is_number(term) for term in terms) or not any(
-                isinstance(part, tuple) for term in terms for part in _inside(term)):
+                isinstance(part, (tuple, Chain)) for term in terms for part in _inside(term)):
             return
         for term in terms:
             self.allowed(term)
@@ -480,7 +577,8 @@ class _Selection:
             if any(not isinstance(entry, AffineDimExpr) for entry in amap.results):
                 raise Refused("a result at computed positions")
             kind = kind_of(result)
-            held = self.host(term, kind) if isinstance(term, Host) else self.on_device(term) if kind == f32 else self.held(term)
+            held = self.host(term, kind) if isinstance(term, Host) else self.on_device(term) if (
+                kind == f32 and self.element is not None) else self.held(term)
             order = tuple(entry.position for entry in amap.results if entry.position in self.sizes)
             value = self.reshape(self.spread(held, order).value, shape_of(result))
             if kind_of(value) != kind:
@@ -555,6 +653,43 @@ class _Selection:
     # endregion
 
 
+def pooled(op):
+    """What a loop does if it pools an image: (max or min, the axes of the image and of the result as image, row, column and channel,
+    the window, the strides)."""
+    inside = op.regions[0].block
+    image, *_, whole = (amap.data for amap in op.indexing_maps)
+    found = read.combined(inside.last_op.operands[0], inside.args[-1])
+    if found is None or found[0] not in COMBINE or found[1] is not inside.args[0] or len(image.results) != 4 or any(
+            not isinstance(entry, AffineDimExpr) for entry in whole.results) or not isinstance(kind_of(op.results[0]), IntegerType):
+        return None
+    kept = [entry.position for entry in whole.results]
+    sizes = {entry.position: size for amap, value in zip(op.indexing_maps, op.operands) for entry, size in zip(
+        amap.data.results, shape_of(value), strict=True) if isinstance(entry, AffineDimExpr)}
+    plain = [axis for axis, entry in enumerate(image.results) if isinstance(entry, AffineDimExpr)]
+    moving = [axis for axis in range(4) if axis not in plain]
+    start = read.number(op.operands[-1])
+    if len(plain) != 2 or start != start_of(found[0], kind_of(op.results[0])):
+        return None
+    places, window, strides = [], [], []
+    for axis in moving:
+        entry = image.results[axis]
+        place, down = read.axes_of(entry) & {*kept}, read.axes_of(entry) - {*kept}
+        if len(place) != 1 or len(down) != 1:
+            return None
+        (place,), (down,) = place, down
+        stride = entry.eval([int(loop == place) for loop in range(image.num_dims)], [])
+        if entry.simplify(image.num_dims, 0) != (AffineExpr.dimension(place) * stride + AffineExpr.dimension(down)).simplify(image.num_dims, 0):
+            return None
+        places.append(place)
+        window.append(sizes[down])
+        strides.append(stride)
+    order = [plain[0], *moving, plain[1]]
+    loops = [image.results[plain[0]].position, *places, image.results[plain[1]].position]
+    if sorted(loops) != sorted(kept):
+        return None
+    return found[0], order, [kept.index(loop) for loop in loops], tuple(window), tuple(strides)
+
+
 def _tensors(op):
     """The tensors that an operation reads, also inside of its loop."""
     return [value for inner in op.walk() for value in inner.operands if isinstance(value.type, TensorType)
@@ -587,13 +722,14 @@ def _widened(op):
     return None
 
 
-def select(module, designs, admitted=None):
-    """Replace the steps of a program that these designs have operations for by calls. ``admitted(design, operation)`` says
-    which operations may be used. Returns a description of each call."""
+def select(module, designs, admitted=None, *, integers=False):
+    """Replace the steps of a program that these designs have operations for by calls: those on floats, or those on
+    ``integers``. ``admitted(design, operation)`` says which operations may be used. Returns a description of each call."""
     rows = []
     for design in designs:
-        device = Device(design, None if admitted is None else lambda name, design=design: admitted(design, name))
-        if device.element is not None:
+        device = Device(design, lambda name, design=design: admitted is None or admitted(design, name))
+        device.keep(integers)
+        if device.offers or device.windows:
             try:
                 rows += _Selection(module, device, design.name).run()
             finally:

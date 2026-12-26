@@ -156,4 +156,4 @@ def test_the_body_of_an_operation_has_to_compute_what_its_attributes_say():
     with pytest.raises(InterfaceError, match="no operation"):       # MX-Gemmini calls it vpu_exp
         from merlin.compiler.interface.operation import check
 
-        check(row.step(), Device(DESIGNS["mx_gemmini"]).offers)
+        check(row.step(), Device(DESIGNS["mx_gemmini"]))
