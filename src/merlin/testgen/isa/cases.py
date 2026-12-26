@@ -30,7 +30,7 @@ from merlin.contracts.numerics.data_format import BYTES
 from .expected import draw, profiles, results, unknown
 from .image import Image, observer
 from .program import Program
-from .sizes import SHORT, Unsupported, extents, lowers, shapes, short, use, words
+from .sizes import SHORT, Unsupported, completed, extents, lowers, shapes, short, use, words
 
 # region 1. The cases
 
@@ -94,7 +94,8 @@ def _row_cases(target, operation, row, tiles):
     for sizes, label in shapes(target, operation, row, extent):
         yield Case("shape" if short(extent, sizes) else "limit", operation, row, label, sizes)
     if unknown(target, operation, row) is None:
-        wide = {name: min(SHORT * e.tile, e.maximum) for name, e in extent.items()}
+        wide = completed(target.operations[operation], {name: e.tile if e.values else min(SHORT * e.tile, e.maximum)
+                                                        for name, e in extent.items()})
         wide = wide if lowers(target, operation, row, wide) else tile.sizes
         shown = _shown(target, tile)
         for profile, turns in (profiles(target, shown[0].operation, shown[0].row, shown[0].sizes) if shown else

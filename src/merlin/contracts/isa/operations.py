@@ -44,9 +44,21 @@ only make sense together, such as the commands that carry a loop's arguments and
 What it computes is a ``kind``, or ``steps``: several kinds that one instruction does in a row. The first step takes the
 first operands. Each later one takes the result so far, then the next operand that no step has used. Of two results,
 the last step gives the second. ``quantize`` rounds to the format of the result and saturates, after dividing by a
-scale if the step takes one. ``constants`` fixes an operand, as in relu = max(x, 0). ``init`` names the operand a
-contraction starts from. ``tolerance`` names an entry of ``tolerances`` in ``nums.py``: how far a result may be from the
-exact one. Without it a result has to be equal. ``domain`` gives the numbers of an operand for which this holds, as in
+scale if the step takes one. A step that needs more than this is a dictionary (:mod:`.steps`)::
+
+    "operands": {"x": ["i", "k"], "w": ["i"], "mask": ["i"], "y": ["i"]}, "results": ["y"], "steps": [
+        {"kind": "leaky_relu", "attributes": {"slope": 0.1}, "result": "bent"},
+        {"kind": "reduce_max", "attributes": {"axes": ["k"]}, "result": "top"},
+        {"kind": "mul", "inputs": ["top", "w"], "result": "scaled"},
+        {"kind": "select", "inputs": ["mask", "scaled", "top"]}]
+
+``inputs`` names operands and values of earlier steps, and ``result`` the value of the step or a result of the operation.
+``attributes`` has the names of computations.py. A value is a number, an expression over the arguments, or an operand without
+indices. An axis is the name of an index, and a ``pad`` has ``{"amounts": {"i": ["low", "high"]}}``. If a step makes an axis
+longer or shorter, the result has another index there, whose size follows from the step if it can.
+
+``constants`` fixes an operand, as in relu = max(x, 0). ``init`` names the operand a contraction starts from.
+``tolerance`` names an entry of ``tolerances`` in ``nums.py``: how far a result may be from the exact one. Without it a result has to be equal. ``domain`` gives the numbers of an operand for which this holds, as in
 ``{"x": [-256, 88]}``, where ``None`` is no limit, or those of a result before it is rounded. Outside of them the result can be
 anything.
 
@@ -71,6 +83,7 @@ from ..numerics.data_format import BYTES
 from .csr import Command, CsrFile, forms
 from .effect_expression import EffectError, Expr
 from .computations import COMPUTATIONS
+from .steps import check, kinds as steps, tied, with_tied
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
 _OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "domain", "product", "scale_rule", "axes", "storage", "sizes",
@@ -90,11 +103,6 @@ class TooLarge(ValueError):
 
 def operations(isa):
     return isa.get("operations", {})
-
-
-def steps(operation):
-    """The kinds of computation an operation does, in order."""
-    return operation.get("steps") or [operation["kind"]]
 
 
 def format_rows(operation):
@@ -174,7 +182,7 @@ def options(isa, name, row):
 
 def unbound(operation, row):
     """The indices without a size and the stored operands without an address: gaps in the description."""
-    known = {*arguments(operation, row), *operation.get("sizes", {}), *operation.get("constants", {})}
+    known = {*arguments(operation, row), *operation.get("sizes", {}), *tied(operation), *operation.get("constants", {})}
     return [name for name in (*indices(operation), *operation.get("storage", {})) if name not in known]
 
 
@@ -249,7 +257,8 @@ def validate_operations(design):
 
         if not isinstance(name, str) or not name.isidentifier() or not _REQUIRED <= set(operation) <= _REQUIRED | _OPTIONAL:
             refuse("invalid name or fields")
-        if ("kind" in operation) == ("steps" in operation) or set(steps(operation)) - set(COMPUTATIONS):
+        if ("kind" in operation) == ("steps" in operation) or any(
+                not isinstance(kind, str) or kind not in COMPUTATIONS for kind in steps(operation)):
             refuse("it needs one known kind, or steps that are known kinds")
         operands = operation["operands"]
         if not operands or set(operands) & _ROW or not operation["results"] or not set(operation["results"]) <= set(operands):
@@ -316,8 +325,20 @@ def validate_operations(design):
                 if unknown := amount.names - argument_names(operation) - set(options(isa, name, row)):
                     refuse(f"{sorted(unknown)} is not an option")
             seen.append({key: row[key] for key in operands} | {"csrs": values, "fields": row.get("fields", {})})
+        try:
+            check(operation, [{key: _class(design.numerics["formats"].get(row[key])) for key in operands} for row in rows],
+                  argument_names(operation))
+        except ValueError as error:
+            refuse(error)
         if any(a == b for i, a in enumerate(seen) for b in seen[:i]):
             refuse("a format combination is listed twice")
+
+
+def _class(record):
+    """Whether a format holds numbers with a fraction (f), integers (i) or truth values (b), or "" if nobody knows."""
+    if record is None:
+        return ""
+    return "f" if record["kind"] == "floating" else "b" if record["bits"] == 1 and record["kind"] == "unsigned_integer" else "i"
 
 
 def _axes(record):
@@ -375,7 +396,10 @@ def _given(use, operation):
             size = given[size]
         if given.setdefault(index, size) != size:
             raise ValueError(f"{use.operation}: {index} is always {size}")
-    return given
+    whole = with_tied(operation, given)
+    if other := [index for index in given if given[index] not in (None, whole[index])]:
+        raise ValueError(f"{use.operation}: {other[0]} is always {whole[other[0]]}")
+    return whole
 
 
 def taken(design, use):

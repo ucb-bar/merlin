@@ -20,32 +20,18 @@ from dataclasses import dataclass
 import numpy as np
 
 from merlin.contracts.block_scales import OPERANDS, scale_rule
-from merlin.contracts.isa.computations import (
-    COMPUTATIONS, CONTRACTION, CONTRACTIONS, CONVERSION, CONVOLUTION, ELEMENTWISE, MOVEMENT, POOLING, REDUCTION,
-)
+from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, CONVERSION, ELEMENTWISE, MOVEMENT
 from merlin.contracts.isa.operations import options, steps
+from merlin.contracts.isa.steps import evaluate, flow
 from merlin.contracts.numerics.arrays import convert, decode, encode, value
-from merlin.contracts.numerics.computations import REFERENCES
 from merlin.contracts.numerics.data_format import IntegerType, only_scales
 from merlin.contracts.numerics.product import multiply
 
 from . import samples
-from .sizes import Unsupported, renamed, terms, undecided
+from .meaning import gap, meaning
+from .sizes import renamed, undecided
 
 # region 1. Which operations have a known result
-
-# Moves whose result has the numbers of the operand at the places that the indices of the operation give.
-PLACED = {"copy", "transpose", "broadcast", "fill"}
-
-
-def computes(kind):
-    """Whether ``meaning`` has the result of a kind. It works on numbers and on the indices of the operands. It has no bits, no
-    truth values, and no parameter that is not an operand."""
-    found = COMPUTATIONS[kind]
-    if found.group == MOVEMENT:
-        return kind in PLACED
-    return kind != "bitcast" and "f" in found.elements and set(found.attributes) <= {"axes", "dtype"}
-
 
 def start_of(target, operation, row):
     """The operand that a sum always starts from, or None. With an option to accumulate, a use starts from 0."""
@@ -61,7 +47,6 @@ def unknown(target, operation, row):
         return "an operand has an index that is an expression, which the generator does not handle yet"
     if left := [name for name in undecided(target, operation, row) if not name.endswith("_stride")]:
         return f"it depends on registers that the description leaves open: {', '.join(left)}"
-    groups = {COMPUTATIONS[kind].group for kind in kinds}
     if set(kinds) & CONTRACTIONS:
         if kinds != ["matmul"] or "product" not in record:
             return f"nums.py has no arithmetic for its {kinds[0]}"
@@ -70,8 +55,8 @@ def unknown(target, operation, row):
         total = target.design.numerics["products"][record["product"]]["total"]
         if row[results[0]] != total and "scale_rule" not in record:
             return f"nothing says how the sum becomes {row[results[0]]}"
-    elif not groups <= {ELEMENTWISE, REDUCTION, MOVEMENT, CONVERSION} or not all(map(computes, kinds)):
-        return f"the generator does not handle {', '.join(kinds)} yet"
+    elif reason := gap(record):
+        return reason
     for name in results:
         fmt = target.formats[row[name]]
         if fmt.scales and "scale_rule" not in record:
@@ -88,15 +73,16 @@ def unknown(target, operation, row):
 def profiles(target, operation, row, sizes):
     """The value profiles of an operation, and how often each one is repeated with other values: {profile: turns}"""
     record = target.operations[operation]
-    arrays = [name for name in inputs(record) if record["operands"][name]]
+    held = holds(record, sizes)
+    arrays = [name for name in inputs(record) if record["operands"][name] and name not in held]
     fmts = [target.formats[row[name]] for name in arrays]
     if set(steps(record)) & CONTRACTIONS:
         return dict.fromkeys(samples.PRODUCT_PROFILES, len(samples.SCALES) if fmts[0].scales else 1)
-    if set(steps(record)) <= {"copy", "transpose", "fill"}:
+    groups = {COMPUTATIONS[kind].group for kind in steps(record)}
+    if groups == {MOVEMENT}:
         return {"random": 1}
     scalars = [name for name in inputs(record) if not record["operands"][name]]
-    if len(arrays) == 1 and not scalars and fmts[0].element.bits <= 16 and not any(
-            COMPUTATIONS[kind].group == REDUCTION for kind in steps(record)):
+    if len(arrays) == 1 and not scalars and fmts[0].element.bits <= 16 and groups <= {ELEMENTWISE, CONVERSION, MOVEMENT}:
         count = np.prod([sizes[index] for index in record["operands"][arrays[0]]], dtype=int)
         return {"every code": int(-(-(1 << fmts[0].element.bits) // count))}
     found = {"pairs": 4 if scalars else 1, "close": 1, "one sign": 1, "small": 1, "random": 1}
@@ -109,6 +95,20 @@ def inputs(record):
     """The operands a use reads, without fixed ones and without the start of a sum."""
     return [name for name in record["operands"]
             if name not in (*record["results"], *record.get("constants", {}), record.get("init"))]
+
+
+def holds(record, sizes):
+    """The operands that hold something else than numbers: {operand: 2 for truth values, or how many places an index has}"""
+    found, axes = {}, record["operands"]
+    axes = {name: {index: index for index in axes[name]} for name in axes}
+    for step in flow(record):
+        for name, role in zip(step.inputs, COMPUTATIONS[step.kind].operands):
+            if ":bool" in role:
+                found[name] = 2
+            elif ":index" in role:
+                found[name] = evaluate(axes[step.inputs[0]][next(iter(step.changed))], sizes)
+        axes[step.result] = step.axes
+    return found
 
 
 def draw(target, operation, row, sizes, rng, profile="random", turn=0):
@@ -132,15 +132,20 @@ def draw(target, operation, row, sizes, rng, profile="random", turn=0):
             found[start] = {"elements": samples.start(target.formats[row[start]].element, tuple(
                 sizes[index] for index in record["operands"][start]), rng)}
         return found
-    drawn = {}
-    for side, (name, fmt) in enumerate(fmts.items()):
-        if fmt.scales or fmt.codebook:
+    drawn, held = {}, holds(record, sizes)
+    numbers = [name for name in fmts if name not in held]
+    for name, fmt in fmts.items():
+        if name in held:
+            most = min(held[name], 1 << fmt.element.bits - fmt.element.signed)
+            drawn[name] = {"elements": rng.permutation(np.resize(np.arange(most), np.prod(shapes[name], dtype=int))).reshape(
+                shapes[name])}
+        elif fmt.scales or fmt.codebook:
             drawn[name] = samples.draw(fmt, record["operands"][name], shapes[name], rng, codes=np.flatnonzero(
                 np.isfinite(decode(np.arange(1 << fmt.element.bits), fmt.element))))
         elif name == scale_of(record, fmts):
             drawn[name] = {"elements": samples.scale(fmt.element, rng, turn)}
         else:
-            codes = samples.elementwise(fmt.element, shapes[name], rng, profile, turn=turn, side=side)
+            codes = samples.elementwise(fmt.element, shapes[name], rng, profile, turn=turn, side=numbers.index(name))
             if name == "scale":      # a scale is positive
                 codes = encode(np.abs(decode(codes, fmt.element)), fmt.element)
             drawn[name] = {"elements": codes}
@@ -182,14 +187,14 @@ class Result:
 def results(target, operation, row, sizes, drawn, codebook=None):
     """{result operand: Result}. A result of codebook indices needs the ``codebook`` that the device holds."""
     record, numerics = target.operations[operation], target.design.numerics
+    elements = {name: None if (fmt := target.formats[row[name]]).scales else fmt.element      # these are rounded further down
+                for name in record["results"]}
     values = {name: np.multiply(*value(target.format(operation, name, row[name]), planes, record["operands"][name]))
               for name, planes in drawn.items()}
     if set(steps(record)) & CONTRACTIONS:
         exact, known = _contraction(target, operation, row, drawn)
     else:
-        last = target.formats[row[record["results"][-1]]]
-        element = None if last.scales else last.element      # block-scaled numbers are rounded further down
-        exact, known = meaning(record, values, sizes, element), {}
+        exact, known = meaning(record, values, sizes, elements), {}
     tolerance = numerics["tolerances"][record["tolerance"]] if "tolerance" in record else None
     counts = dict.fromkeys(values, tolerance["absolute"]) if tolerance else {}      # the smallest numbers that count
     if tolerance and (scale := scale_of(record, fmts := {name: target.formats[row[name]] for name in values})):
@@ -198,7 +203,7 @@ def results(target, operation, row, sizes, drawn, codebook=None):
         if "quantize" in steps(record):
             counts[name] = max(counts[name] / factor, fmts[name].element.min_normal)
         else:
-            tolerance = {**tolerance, "absolute": max(tolerance["absolute"] * factor, element.min_normal)}
+            tolerance = {**tolerance, "absolute": max(tolerance["absolute"] * factor, elements[record["results"][-1]].min_normal)}
     found = {}
     for name, number in exact.items():
         fmt, sure = target.format(operation, name, row[name]), np.isfinite(number) | np.isinf(number)
@@ -212,7 +217,7 @@ def results(target, operation, row, sizes, drawn, codebook=None):
         if name in known:
             sure &= known[name]
         elif tolerance:
-            sure &= _steady(record, values, sizes, element, name, number, tolerance, counts)
+            sure &= _steady(record, values, sizes, elements, name, number, tolerance, counts)
         elif "quantize" not in steps(record) and not fmt.scales:
             sure &= decode(planes["elements"], fmt.element) == number
         elif isinstance(fmt.element, IntegerType):       # C leaves this conversion open, and the functional models are C
@@ -233,71 +238,25 @@ def _contraction(target, operation, row, drawn):
     return {record["results"][0]: np.where(inside, total, 0)}, {record["results"][0]: inside}
 
 
-def meaning(record, values, sizes, element=None):
-    """The exact results of an operation on numbers: {result: float64}. ``element`` is the type a ``quantize`` step rounds to.
-
-    Every operand is an array with the indices that the operation gives it. A sum starts from 0 without its ``init``."""
-    maps, names, init = record["operands"], record["results"], record.get("init")
-    loops = list(dict.fromkeys(name for axes in maps.values() for index in axes for name in terms(index)[0]))
-    given = {name: _on_loops(np.asarray(x, float), maps[name], loops, sizes)
-             for name, x in {**record.get("constants", {}), **values}.items()}
-    free = {name: given[name] for name in maps if name in given and name not in (*names, init)}
-    summed = tuple(place for place, index in enumerate(loops) if index not in maps[names[-1]])
-    now, done = [], []
-    for kind in steps(record):
-        function = COMPUTATIONS[kind]
-        for name in list(free)[:len(function.operands) - function.optional - len(now)]:
-            now.append(free.pop(name))
-        if function.group == CONVERSION:
-            factor = free.pop("scale", 1.0)
-            x = now[0] / factor if kind == "quantize" else now[0] * factor
-            now = [decode(encode(x, element), element) if kind == "quantize" and element else x]
-        elif function.group in (CONTRACTION, CONVOLUTION):
-            now = [np.sum(now[0] * now[1], summed, keepdims=True) + given.get(init, 0)]
-        elif function.group == POOLING:
-            now = [getattr(np, kind.rpartition("_")[2])(*now, summed, keepdims=True)]
-        elif function.group == REDUCTION:
-            now = [np.expand_dims(REFERENCES[kind](*now, summed), summed)]
-        elif function.group != MOVEMENT:
-            now = [REFERENCES[kind](*now)]
-        done.append(now[0])
-    # With two results, the last step gives the second one and the step before it the first.
-    return {name: _result(x, maps[name], loops, sizes) for name, x in zip(reversed(names), reversed(done))}
-
-
-def _on_loops(x, axes, loops, sizes):
-    """An operand with one axis for each index of the operation, of size one where it does not have the index."""
-    grid = {index: np.arange(sizes[index]).reshape([-1 if index == other else 1 for other in loops]) for index in loops}
-    places = []
-    for factors, subtracted in map(terms, axes):
-        if any(sizes[name] for name in subtracted):
-            raise Unsupported("the meaning of padding is not written down")
-        places.append(sum(grid[index] * (sizes[factor] if factor else 1) for index, factor in factors.items()))
-    return x[tuple(places)] if places else x
-
-
-def _result(x, axes, loops, sizes):
-    x = np.broadcast_to(x, [sizes[index] if index in axes else 1 for index in loops])
-    kept = [index for index in loops if index in axes]
-    return np.transpose(x.reshape([sizes[index] for index in kept]), [kept.index(index) for index in axes])
-
-
-def _steady(record, values, sizes, element, name, exact, tolerance, counts):
+def _steady(record, values, sizes, elements, name, exact, tolerance, counts):
     """Which results stay within half the tolerance when the operands change a little.
 
     ``counts`` has the smallest number that counts of each operand. One below it may be taken for zero. An
     operation of several steps, or a sum, rounds in between. The error of that is like a change of its operands by half a
     step, in the directions that add up. ``exp(a - b)`` with large ``a`` and ``b`` is not judged for this reason. A power of two
     in front of a conversion rounds nothing."""
-    changed = [{key: np.where(np.abs(x) < counts[key], 0, x) for key, x in values.items()}]
+    element, exactly = elements[name], holds(record, sizes)
+    changed, slips = [{key: np.where(np.abs(x) < counts[key], 0, x) for key, x in values.items()}], []
     groups = [COMPUTATIONS[kind].group for kind in steps(record)]
-    if len(groups) - (CONVERSION in groups) > 1 or groups[0] == REDUCTION:
+    if len(groups) - (CONVERSION in groups) > 1 or groups[0] not in (ELEMENTWISE, CONVERSION, MOVEMENT):
         half = 2.0 ** -(element.mantissa_bits + 1)
-        changed += [{key: x + sign * (-1) ** place * half * np.abs(x) for place, (key, x) in enumerate(values.items())}
-                    for sign in (1, -1)]
+        changed += [{key: x if key in exactly else x + sign * (-1) ** place * half * np.abs(x)
+                     for place, (key, x) in enumerate(values.items())} for sign in (1, -1)]
+        taken, attributes = [name for step in flow(record) for name in step.inputs], any(step.attributes for step in flow(record))
+        slips = [half, -half] if attributes or len(taken) > len(set(taken)) else []     # the changes of one operand can cancel out
     steady = np.ones(np.shape(exact), bool)
-    for operands in changed:
-        other = meaning(record, operands, sizes, element)[name]
+    for operands, slip in [*((one, 0.0) for one in changed), *((values, slip) for slip in slips)]:
+        other = meaning(record, operands, sizes, elements, slip)[name]
         steady &= within(other, exact, {key: part / 2 for key, part in tolerance.items()}, element)
     return steady
 
