@@ -79,6 +79,8 @@ def test_a_window_reaches_over_the_edge_of_an_image(name, kinds, most):
 
 @pytest.mark.parametrize("step, compute", [
     (Step("multiply", ("mul", "mul", "quantize"), (WHOLE, ELEMENT, 2.0**-7), 6, 8, ("i8", "i8"), ties="away"), lambda x, b: x * b / 128),
+    (Step("scaled_add_relu", ("mul", "add", "max", "mul", "quantize"), (WHOLE, -1.5, ELEMENT, 0.0, 0.25), 6, 8, ("i8", "i8"), ties="away"),
+     lambda x, b: np.maximum(b - x * 1.5, 0) / 4),
     (Step("clamp", ("max", "min"), (WHOLE, -5.0, 90.0), 6, 8, ("i8", "i8")), lambda x: np.clip(x, -5, 90))])
 def test_elementwise_rows_of_an_image_take_a_matrix(step, compute):
     arguments = [numbers(*(step.sizes[loop] for loop in loops), most=127) for loops in step.arguments]
@@ -102,6 +104,12 @@ def rounded(step, number, lowest=-128, highest=127):
     return f"""%k = arith.constant {number} : f32 %g = arith.{step} %f, %k : f32 %h = math.roundeven %g : f32
         %l0 = arith.constant {lowest}.0 : f32 %l1 = arith.constant {highest}.0 : f32
         %l2 = arith.maximumf %h, %l0 : f32 %l3 = arith.minimumf %l2, %l1 : f32 %r = arith.fptosi %l3 : f32 to i8"""
+
+
+def two_scales(first, one, combine, other):
+    """Two int8 tensors in FP32, each with its scale, and their sum or difference %f."""
+    return f"""%a = arith.sitofp %x0 : i8 to f32 %b = arith.sitofp %x1 : i8 to f32 %s0 = arith.constant {one} : f32
+        %s1 = arith.constant {other} : f32 %c = arith.{first} %a, %s0 : f32 %d = arith.mulf %b, %s1 : f32 %f = arith.{combine} %c, %d : f32"""
 
 
 def check_program(source, expected):
@@ -131,21 +139,30 @@ def check_program(source, expected):
         %h = arith.select %c0, %k1, %x0 : i8 %c1 = arith.cmpi slt, %h, %k0 : i8 %r = arith.select %c1, %k0, %h : i8"""),
     (["maximum"], "%c = arith.cmpi slt, %x0, %x1 : i8 %r = arith.select %c, %x1, %x0 : i8"),
     ([], f"%f = arith.sitofp %x0 : i8 to f32 {rounded('mulf', 1e6)}"),
-], ids=["sum", "product_divided", "saturated_sum", "number_subtracted", "limits_after_scale", "clamp", "maximum", "scale_too_large"])
+    (["scale"], f"""%a = arith.sitofp %x0 : i8 to f32 %s = arith.constant 0.9 : f32 %f = arith.mulf %a, %s : f32 {rounded('divf', 1.7)}"""),
+    (["scaled_add"], f"{two_scales('mulf', 0.43, 'addf', 0.71)} {rounded('mulf', 1.0)}"),
+    (["scaled_add_relu"], f"{two_scales('divf', 1.7, 'subf', 0.003)} {rounded('mulf', 1.3, 0)}"),
+    ([], f"{two_scales('mulf', 901.7, 'addf', 803.3)} {rounded('mulf', 1.0)}"),
+], ids=["sum", "product_divided", "saturated_sum", "number_subtracted", "limits_after_scale", "clamp", "maximum", "scale_too_large",
+        "two_factors", "two_scales", "two_scales_subtracted", "two_scales_too_large"])
 def test_a_step_on_int8_numbers_is_placed_however_the_program_writes_and_rounds_it(expected, compute):
     check_program(f"""func.func @forward(%x: {IMAGE}, %z: {IMAGE}) -> {IMAGE} {{
       {loop("%r", [("%x", IMAGE), ("%z", IMAGE)], IMAGE, [ALL] * 3, ["parallel"] * 4, compute)}
       return %r : {IMAGE} }}""", expected)
 
 
-def test_an_operand_that_is_widened_before_it_is_repeated_is_not_repeated_for_the_device():
-    small, wide, last = "tensor<6xi8>", "tensor<6xi32>", "affine_map<(n, c, h, w) -> (w)>"
+@pytest.mark.parametrize("wide, before, compute, expected, forms", [
+    ("i32", "%r = arith.extsi %x0 : i8 to i32",
+     f"%a = arith.extsi %x1 : i8 to i32 %s = arith.addi %x0, %a : i32 {TO_FLOAT} {rounded('mulf', 0.3)}", "add", [WHOLE, ELEMENT]),
+    ("f32", "%f = arith.sitofp %x0 : i8 to f32 %s = arith.constant 0.9 : f32 %r = arith.mulf %f, %s : f32",
+     f"%a = arith.sitofp %x1 : i8 to f32 %f = arith.addf %x0, %a : f32 {rounded('mulf', 0.3)}", "scaled_add", [ELEMENT, WHOLE])])
+def test_an_operand_that_is_widened_before_it_is_repeated_is_not_repeated_for_the_device(wide, before, compute, expected, forms):
+    small, wide, last = "tensor<6xi8>", f"tensor<6x{wide}>", "affine_map<(n, c, h, w) -> (w)>"
     _, (step,) = check_program(f"""func.func @forward(%x: {IMAGE}, %z: {small}) -> {IMAGE} {{
-      {loop("%w", [("%z", small)], wide, ["affine_map<(c) -> (c)>"] * 2, ["parallel"], "%r = arith.extsi %x0 : i8 to i32")}
-      {loop("%r", [("%w", wide), ("%x", IMAGE)], IMAGE, [last, ALL, ALL], ["parallel"] * 4,
-            f"%a = arith.extsi %x1 : i8 to i32 %s = arith.addi %x0, %a : i32 {TO_FLOAT} {rounded('mulf', 0.3)}")}
-      return %r : {IMAGE} }}""", ["add"])
-    assert step.operands[:2] == (WHOLE, ELEMENT)
+      {loop("%w", [("%z", small)], wide, ["affine_map<(c) -> (c)>"] * 2, ["parallel"], before)}
+      {loop("%r", [("%w", wide), ("%x", IMAGE)], IMAGE, [last, ALL, ALL], ["parallel"] * 4, compute)}
+      return %r : {IMAGE} }}""", [expected])
+    assert [form for form in step.operands if form in (WHOLE, ELEMENT)] == forms
 
 
 @pytest.mark.parametrize("size, expected", [(9.0, ["average_pool"]), (8.0, [])])

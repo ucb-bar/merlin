@@ -19,13 +19,13 @@ import tempfile
 
 import numpy as np
 
-from cmod import ATOM, Trace, kernels
+from cmod import ATOM, Trace, kernels, pairs
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import CsrFile
 from merlin.contracts.isa.encoding import encode
 from merlin.contracts.isa.operations import Use, arguments, lower, operations, select
 from merlin.contracts.numerics.arrays import convert, decode
-from merlin.contracts.numerics.data_format import DataFormat
+from merlin.contracts.numerics.data_format import DataFormat, FloatType
 from merlin.testgen.isa.meaning import meaning
 
 SPEC = Path(__file__).resolve().parents[1] / "spec"
@@ -69,7 +69,8 @@ def check_registers(design, hw):
 class Layer:
     """One use of an operation. ``sizes`` has its indices and its arguments besides addresses, banks and register groups. ``gap`` is the
     number of unused bytes after every line, ``form`` the number of the format row, and ``bound`` limits the operands. With ``cancels``
-    the bias also takes away the sums of the first pixel, so that a scale of 1 shows every bit of the rest."""
+    the bias also takes away the sums of the first pixel, so that a scale of 1 shows every bit of the rest. A ``ratio`` or ``scale`` that
+    is None is drawn. The scales of a layer with one for each kernel are up to 2**``spread`` times smaller than that."""
     operation: str
     sizes: dict
     form: int = 0
@@ -77,6 +78,8 @@ class Layer:
     bound: int = 1 << 18
     cancels: bool = False
     scale: float | None = None
+    spread: int = 0
+    ratio: float | None = None
     banks: tuple = ()
     seed: int = 0
 
@@ -119,7 +122,8 @@ def place(design, layer, memory, groups):
     record = operations(design.isa)[layer.operation]
     row, sizes, rng = record["formats"][layer.form], dict(layer.sizes), np.random.default_rng(layer.seed)
     formats = {name: DataFormat.from_record(name, design.numerics["formats"][row[name]]) for name in record["operands"]}
-    names = [name for name in record["operands"] if name not in (*record["results"], *record.get("constants", {}), "scale")]
+    names = [name for name in record["operands"] if name not in (*record["results"], *record.get("constants", {})) and not isinstance(
+        formats[name].element, FloatType)]
     values = {}
     for name in names:
         kind = formats[name].element
@@ -128,8 +132,16 @@ def place(design, layer, memory, groups):
         values[name] = rng.integers(low, high, shape, endpoint=True).astype(f"int{kind.bits}")
     if "low" in values:
         values["low"], values["high"] = np.sort([values["low"] // 256, values["high"] // 256])
-    given, code = {**sizes}, None
+    given = {**sizes}
     numbers, inside = {name: value.astype(float) for name, value in values.items()}, dict(sizes)
+
+    def number(name, value):
+        """Use this number for an operand, or the nearest one that its format has."""
+        given[name] = formats[name].element.encode(value)
+        numbers[name] = formats[name].element.decode(given[name])
+
+    if "ratio" in record["operands"]:
+        number("ratio", float(rng.choice([-1, 1]) * 2 ** rng.uniform(-12, 14)) if layer.ratio is None else layer.ratio)
     if "pad_top" in sizes and "kernel" in record["operands"][record["results"][0]]:
         after = [32 * max(sizes["stride_rows"], sizes["stride_columns"])] * 2
         numbers["x"] = np.pad(numbers["x"], ((sizes["pad_top"], after[0]), (sizes["pad_left"], after[1]), (0, 0)))
@@ -139,10 +151,14 @@ def place(design, layer, memory, groups):
         values["bias"] -= sums.reshape(-1, len(values["bias"]))[0].astype(np.int32)
         numbers["bias"] = values["bias"].astype(float)
     if "scale" in record["operands"]:
-        exact = meaning(record, {**numbers, "scale": 1.0}, inside)["y"]
-        element = formats["scale"].element
-        code = element.encode(layer.scale or 100 / max(np.abs(exact).max(), 1))
-        numbers["scale"], given["scale"] = element.decode(code), code
+        shape, element = shape_of(record["operands"]["scale"], sizes), formats["scale"].element
+        exact = np.abs(meaning(record, {**numbers, "scale": np.ones(shape)}, inside)["y"])
+        if shape:
+            largest = np.maximum(exact.reshape(-1, *shape).max(0), 1)
+            smaller = 2.0 ** rng.integers(0, layer.spread, shape, endpoint=True)
+            numbers["scale"] = np.float32(np.minimum(layer.scale or 100 / largest, element.max) / smaller)
+        else:
+            number("scale", layer.scale or 100 / max(exact.max(), 1))
     exact = meaning(record, numbers, inside)["y"]
     codes = convert(formats["y"], exact, record["operands"]["y"], None, design.numerics["conversions"]["int8"])["elements"]
     expected = decode(codes, formats["y"].element).astype(np.int8)
@@ -152,6 +168,12 @@ def place(design, layer, memory, groups):
         index = record["operands"][name]
         if not index:
             given[name] = int(value)
+            continue
+        if name == "bias" and record["operands"]["scale"]:
+            for part, pair in zip(("bias", "scale"), pairs(value, numbers["scale"])):
+                image = pair.tobytes().ljust(-(-value.size // ATOM) * ATOM * 4, b"\0")
+                given[part] = memory.place(len(image))
+                placed.images[given[part]] = image
             continue
         if name == "bias":
             low, size = value.astype(np.int16), -(-value.size // ATOM) * ATOM * 2
@@ -314,9 +336,19 @@ def cases(design):
                          convolution(5, 6, 9, 19, (2, 3), kind="convolution_bias_relu", bound=1 << 24)],
         "every bit of a bias": [matmul(1, 1024, 20, "matmul_bias", bound=100, scale=1.0, cancels=True),
                                 convolution(6, 6, 128, 20, (6, 6), kind="convolution_bias", bound=100, scale=1.0, cancels=True)],
+        "a scale for each kernel": [matmul(6, 20, 18, "matmul_per_channel", spread=spread, seed=spread) for spread in (0, 4, 9, 14, 20, 30)]
+        + [convolution(6, 7, 10, 18, (2, 3), kind="convolution_per_channel_relu", spread=spread, gap=24) for spread in (3, 14)],
+        "small scales and large biases": [
+            matmul(6, 13, 20, "matmul_per_channel", bound=1 << bits, spread=10, seed=bits) for bits in (8, 24, 28, 30, 31)],
+        "the largest scales": [matmul(16, 1, 9, "matmul_per_channel", bound=20, scale=1.0, spread=spread) for spread in (0, 2)],
         "one pixel": [matmul(1, 8, 12, "matmul_bias"), elements("add_per_channel", 1, 1, 20), elements("multiply_per_channel", 1, 1, 20)],
         "halves": [matmul(32, 8, 16, bound=4, scale=0.5), elements("scale", 4, 8, 16, scale=0.5), elements("scale", 4, 8, 16, scale=1.5)],
         "large scale": [elements("scale", 4, 4, 8, scale=300.0), elements("multiply", 4, 4, 8, scale=2.0**-20)],
+        "two scales": [elements(name, 4, 8, 16, ratio=sign * 1.3 * 2.0**power, seed=power + 20) for power in range(-20, 15)
+                       for name, sign in (("scaled_add", 1), ("scaled_add", -1), ("scaled_add_relu", 1))],
+        "ends of a ratio": [elements("scaled_add", 4, 8, 16, ratio=ratio, scale=scale) for ratio, scale in (
+            (0.0, 1.0), (2.0**-23, 1.0), (2.0**-9, 0.5), (32767.0, 2.0**-15), (-32767.0, 2.0**-15), (1.0, 0.5), (-1.0, 0.5), (0.5, 1.0),
+            (2.0**-9, 2.0**-26))],
         "several banks": [convolution(16, 17, 32, 24, (3, 3))],
         "last bank": [convolution(6, 6, 16, 8, (3, 3), banks=(31, 1))],
         "kernels larger than the CBUF": [matmul(2, 1024, 256, banks=(1, 16)), matmul(4, 64, 16), matmul(4, 64, 16)],

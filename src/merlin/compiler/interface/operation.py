@@ -23,6 +23,9 @@ whose ``conversions`` in nums.py say ``ties: "away"`` has the attribute ``ties =
 ``math.round`` rounds halves away from zero. The scale has to be a number that the operation holds. What the program had instead, if the
 design accepts the difference, is in the attribute ``program`` (:mod:`merlin.compiler.interface.rounding`).
 
+An operation can add two int8 tensors with a scale each: ``mul``, ``add``, ``mul`` and ``quantize``, with a ``max`` in between for relu. It
+computes (x * ratio + b) * scale, all of it in FP64. The ratio is the scale of the first tensor divided by that of the second one.
+
 An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`), move a matrix or a part of one
 (:mod:`merlin.compiler.interface.movement`), multiply two matrices of small floats (:mod:`merlin.compiler.interface.product`), or
 multiply matrices of integers or convolve an image, and scale the sums (:mod:`merlin.compiler.interface.scaled`).
@@ -82,6 +85,7 @@ class Step:
     keeps: bool = False             # it also returns what it reduces
     ties: str = "even"
     program: Rounding | None = None        # how the program scales and rounds, if the operation does not do it like that
+    written: tuple = ()             # the steps of a program that the body has instead of the numbers of the operation (as_written)
 
     @property
     def reduces(self):
@@ -178,13 +182,32 @@ def to_int8(block, value, ties="even"):
     return made.results[0]
 
 
-def chained(block, names, operands, ties="even"):
+def has_ratio(names, operands):
+    """Does an operation add two tensors with a scale each, and multiply the first one by the ratio of these scales?"""
+    return names[:2] == ("mul", "add") and names[-1] == "quantize" and is_number(operands[1])
+
+
+def chained(block, names, operands, ties="even", written=()):
     """The value of computations in a row, each with the value before it as its first operand. ``operands`` has values in FP32 or
-    int32, and numbers. The ``mul`` before ``quantize`` scales an integer, and every other one multiplies integers exactly."""
+    int32, and numbers. The ``mul`` before ``quantize`` scales an integer, and every other one multiplies integers exactly, except by the
+    ratio of two scales. ``written`` has the rows of a program (:class:`merlin.compiler.interface.rounding.Rounding`) to scale by instead."""
+    def scaled(value, steps):
+        for name, number in steps:
+            value = scalar(block, name, [value, number])
+        return value
+
     value, *waiting = operands
+    if has_ratio(names, operands):
+        value, waiting[1] = (cast(block, one, SCALES_IN[ties]) for one in (value, waiting[1]))
+        if written:
+            names, waiting = names[1:], [scaled(waiting[1], written[1]), *waiting[2:]]
+            value, written = scaled(value, written[0]), written[2:] or ((),)
     for name, later in zip(names, (*names[1:], None)):
         if name == "mul" and later == "quantize" and isinstance(value, SSAValue):
             value = cast(block, value, SCALES_IN[ties])
+            if written:
+                value, _ = scaled(value, written[0]), waiting.pop(0)
+                continue
         if name in SCALED:
             value = scalar(block, SCALED[name], [value, waiting.pop(0)]) if waiting else value
             continue
@@ -203,7 +226,7 @@ def body(step):
     takes, gives = step.types()
     block = Block(arg_types=takes)
     before, after = (ELEMENTS[element] for element in step.elements)
-    names = list(step.computation[:-1] if step.reduces else step.computation)
+    names = step.computation[:-1] if step.reduces else step.computation
     wide = i32 if isinstance(before, IntegerType) else f32
     parallel = [IteratorType.PARALLEL] * 2
 
@@ -218,7 +241,7 @@ def body(step):
         """The elementwise part, in FP32 or int32."""
         read = iter(arguments)
         values = [float(operand) if is_number(operand) else cast(inside, next(read), wide) for operand in step.operands]
-        return chained(inside, names, values, step.ties)
+        return chained(inside, names, values, step.ties, step.written)
 
     def narrow(inside, value):
         if after == before == i8 and {*names} <= {"max", "min"}:
@@ -276,18 +299,18 @@ def written(offer):
 
 
 def as_written(step):
-    """The step with the scale and the rounding of its program."""
+    """The step with a body that scales and rounds as its program does."""
     program = getattr(step, "program", None)
     if program is None:
         return step
-    scaled = {} if program.scale is None else {"scale": program.scale} if isinstance(step, Scaled) else {
-        "operands": (*step.operands[:-1], program.scale)}
-    return replace(step, ties=program.ties, program=None, **scaled)
+    return replace(step, ties=program.ties, program=None, **({"written": program.steps} if program.steps else {}))
 
 
 def scale_of(step):
-    """The scale of a step that rounds integers, or None."""
-    return step.scale if isinstance(step, Scaled) else step.operands[-1] if is_number(step.operands[-1]) else None
+    """The scale of a step that rounds integers, the ratio and the scale of a sum that has both, or None if there is no such number."""
+    if has_ratio(step.computation, step.operands):
+        return step.operands[1], step.operands[-1]
+    return step.operands[-1] if is_number(step.operands[-1]) else None
 
 
 def attributes(step):
@@ -334,7 +357,7 @@ def tolerance_of(step, device):
     accept how the step scales and rounds."""
     taken = scale_of(step), {"ties": step.ties, "program": step.program}
     names = [offer.rounding for offer in (*device.chains, *device.windows, *device.scaled) if offer.operation == step.operation
-             and accepted(offer, step.program.ties, step.program.scale) == taken]
+             and accepted(offer, step.program.ties, step.program.steps) == taken]
     return device.design.numerics["tolerances"][names[0]] if names else None
 
 
@@ -357,9 +380,10 @@ def check(step, device):
             raise InterfaceError(f"the design has no array that multiplies these matrices of {step.elements[0]}")
         return
     if isinstance(step, Scaled):
-        if not any((offer.operation, offer.kinds, offer.elements, offer.bias, offer.ties) == (
-                step.operation, step.computation, step.elements, step.bias, step.ties) and offer.holds(step.scale) and (
-                    not step.convolves or offer.fits(step.kernel, step.strides, step.dilations, step.pads)) for offer in device.scaled):
+        if not any((offer.operation, offer.kinds, offer.elements, offer.bias, offer.ties, offer.per_channel) == (
+                step.operation, step.computation, step.elements, step.bias, step.ties, step.scale is None) and (
+                    step.scale is None or offer.holds(step.scale)) and (
+                        not step.convolves or offer.fits(step.kernel, step.strides, step.dilations, step.pads)) for offer in device.scaled):
             raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)} like this")
         return
     offers = (*device.offers, *(offer.unscaled() for offer in device.offers if offer.scale_is_optional))
@@ -368,7 +392,8 @@ def check(step, device):
     if offer is None or len(offer.results) != 1 + step.keeps:
         raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)}")
     if step.reduces and offer.leading != step.leading or any(step.operands[place] != value for place, value in offer.constants) or (
-            offer.scale is not None and len(step.operands) > offer.scale[0] and not offer.holds(step.operands[offer.scale[0]])):
+            offer.scale is not None and len(step.operands) > offer.scale[0] and not offer.holds(
+                *(step.operands[one[0]] for one in (offer.scale, offer.ratio) if one))):
         raise InterfaceError(f"{step.operation} does not compute this step")
 
 

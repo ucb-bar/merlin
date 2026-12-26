@@ -20,6 +20,10 @@ then no reason to leave a step on int8 numbers to the host, and neither is the w
 these sums and products, with a scale or a division, or with an operand that is widened before it is repeated. The placed step
 says what the program has, and gives the same numbers with that.
 
+This is also how two int8 tensors with a scale each are added. The operation multiplies one of them by the ratio of the scales, the
+tensor with which the sum is closer to the program's. A pair of scales stays on the host if a result could be off by more than the
+design accepts, or if the settings of the operation have no room for it.
+
 The mean of a window is a sum of an image and a loop that divides it. If this loop goes on with the rounded mean, it is split behind it.
 Padding that a program writes around an image becomes a part of the pooling, if the added numbers change no result and the device adds
 them as well.
@@ -37,7 +41,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from math import isfinite, prod
+from math import inf, isfinite, prod
 
 from xdsl.dialects import arith, func, linalg, tensor
 from xdsl.dialects.builtin import (AnyFloat, ArrayAttr, DenseArrayBase, DictionaryAttr, FloatAttr, IntegerAttr, IntegerType, StringAttr,
@@ -52,7 +56,7 @@ from merlin.compiler.discovery import steps as read
 from merlin.compiler.interface import operation as placed
 from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step
 from merlin.compiler.interface.pooling import COMBINE, Pool, start_of
-from merlin.compiler.interface.rounding import Rounding, accepted
+from merlin.compiler.interface.rounding import Rounding, accepted, product, shared
 from merlin.compiler.normalize.canonical import RESHAPES, pure
 from merlin.compiler.normalize.reshape import kind_of, reshaped, shape_of
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMENTWISE, REDUCTION
@@ -272,6 +276,8 @@ class _Selection:
         """An operation on integers with its arguments if it computes this value. If its design accepts another rounding, it takes int8
         numbers in every way that a program can write this (``free``). ``rounded`` has the float before the rounding, and the lowest
         result, if something else applies the limits of the program."""
+        if offer.ratio is not None:
+            return self.summed(offer, value, rounded)
         after, limit, rounds, free = [], None, {}, offer.rounding is not None and offer.elements[0] == "i8"
         element = placed.ELEMENTS[offer.elements[0]]
         if offer.kinds == ("max", "min"):
@@ -284,11 +290,11 @@ class _Selection:
                     return None
                 value, limit = found
             elif offer.kinds[place + 1:place + 2] == ("quantize",):
-                if (found := self.scaled(offer, value, free)) is None or limit == 0 and not found[1] > 0:
+                if (found := self.scaled(offer, value, free)) is None or limit == 0 and is_number(found[1]) and not found[1] > 0:
                     return None
                 value, scale, rounds = found
                 after.insert(0, scale)
-            elif name == "max" and limit == 0:      # the limit was moved behind a positive scale
+            elif name == "max" and limit == 0:      # the limit was moved behind a scale, and no design has a negative one
                 after.insert(0, limit)
                 limit = None
             elif isinstance(value, BlockArgument):
@@ -303,6 +309,33 @@ class _Selection:
                 value, number = parts
                 after.insert(0, float(number))
         return self.complete(offer, (self.leaf(value, element, free), *after), rounds) if limit != 0 else None
+
+    def summed(self, offer, value, rounded=None):
+        """The same for an operation that adds two tensors with a scale each. Either one can be the first, which gets the ratio of the
+        scales. The one with the smaller error does."""
+        if (found := rounded or read.rounded_to_int8(value)) is None:
+            return None
+        (value, limit), element = found, placed.ELEMENTS[offer.elements[0]]
+        value, both = read.scaling(value)
+        inner, *limits = read.limits(value)
+        if limit and limits == [0, inf]:
+            limit, (value, more) = 0, read.scaling(inner)
+            both = more + both
+        if (limit == 0) != ("max" in offer.kinds) or limit == 0 and product(both) < 0 or isinstance(value, BlockArgument) or (
+                value.owner.name not in ("arith.addf", "arith.subf") or kind_of(value) != f32):
+            return None
+        parts = [read.scaling(part) for part in value.owner.operands]
+        if value.owner.name == "arith.subf":
+            parts[1][1].append(("mul", -1.0))
+        tensors, steps = [self.leaf(part, element, True, before) for part, before in parts], [tuple(part) for _, part in parts]
+        if None in tensors or any(map(is_number, tensors)) or not any(steps):
+            return None
+        ways = [(tensors[one], tensors[1 - one], (steps[one], steps[1 - one], *([tuple(both)] if both else []))) for one in (0, 1)]
+        if not (found := [(way[0], one) for one, (*_, rows) in enumerate(ways) if (way := shared(offer, rows))]):
+            return None
+        first, second, rows = ways[min(found)[1]]
+        (ratio, scale), rounds = accepted(offer, "even", rows)
+        return self.complete(offer, (first, ratio, second, *(number for _, number in offer.constants), scale), rounds)
 
     def complete(self, offer, arguments, rounds):
         """The operation with these arguments, unless one is missing, a number is not the one that the operation always has, or it is
@@ -331,20 +364,14 @@ class _Selection:
         return tuple(part if number is None else sign * number for part, number in zip(found, numbers, strict=True))
 
     def scaled(self, offer, value, free):
-        """(integer, scale, how a step rounds) for a float that is a scaled integer, or None. ``free`` finds one scale for several
-        factors, if it gives the same results for all numbers that the operation can scale."""
-        if not free:
-            found = read.scaled_integer(value)
-        else:
-            value, steps = read.scaling(value)
-            most = 128 * {"add": 2, "mul": 128}.get(offer.kinds[0] if len(offer.kinds) > 2 else None, 1)
-            scale = read.one_scale(steps, range(-most, most + 1))
-            found = None if scale is None else (value, scale)
-        rounds = found and accepted(offer, "even", found[1])
-        return rounds and (found[0], *rounds)
+        """(integer, scale, how a step rounds) for a float that is a scaled integer, or None. With ``free`` it can have several factors."""
+        value, steps = read.scaling(value) if free else read.scaled_integer(value) or (None, None)
+        rounds = None if value is None else accepted(offer, "even", (tuple(steps),) if free else steps)
+        return None if rounds is None else (value, *rounds)
 
-    def leaf(self, value, element, free=False):
-        """The term for an integer of the type ``element`` that this value is, or None if it is a wider one."""
+    def leaf(self, value, element, free=False, steps=None):
+        """The term for an integer of the type ``element`` that this value is, or None if it is a wider one. If it is scaled in a loop of
+        its own before it is repeated, that goes in front of ``steps``, or gives None without them."""
         if is_number(value):
             most = 1 << element.width.data - 1
             return float(value) if -most <= value < most and value == int(value) else None
@@ -352,7 +379,7 @@ class _Selection:
         while kind_of(value) != element:
             if isinstance(value, BlockArgument) and free:
                 loop = value.block.parent_op()
-                source = self.integers(loop, value.index, element)
+                source = self.integers(loop, value.index, element, steps)
                 return None if source is None else Read(source, self.maps(loop)[value.index])
             if isinstance(value, BlockArgument) or value.owner.name not in ("arith.extsi", *(["arith.sitofp"] if free else [])):
                 return None
@@ -362,8 +389,8 @@ class _Selection:
             return Read(loop.results[0], AffineMap.identity(len(shape_of(loop.results[0]))))
         return self.term(value)
 
-    def integers(self, op, place, element):
-        """A tensor with the integers of this type that an operand of ``op`` has in a wider type, or None."""
+    def integers(self, op, place, element, steps=None):
+        """A tensor with the integers of this type that an operand of ``op`` has in a wider type, or None. ``steps`` is as in ``leaf``."""
         if isinstance(owner := op.operands[place].owner, Operation):
             self.visit(owner)
         value = op.operands[place]
@@ -371,7 +398,7 @@ class _Selection:
         if kind_of(value) == element or not isinstance(owner, Operation):
             return value if kind_of(value) == element else None
         if owner.name in RESHAPES and len(owner.operands) == 1 or isinstance(owner, linalg.TransposeOp):
-            if (source := self.integers(owner, 0, element)) is None:
+            if (source := self.integers(owner, 0, element, steps)) is None:
                 return None
             if owner.name in RESHAPES:
                 return self.reshape(source, shape_of(value))
@@ -379,10 +406,12 @@ class _Selection:
                 return self.turned(source, owner.permutation.get_values())
         if read.is_elementwise(owner) and _plain(self.maps(owner)[-1]) and len(owner.results) == 1:
             inner = owner.regions[0].block.last_op.operands[0]
+            if steps is not None:
+                inner, steps[:0] = read.scaling(inner)
             while not isinstance(inner, BlockArgument) and inner.owner.name in ("arith.extsi", "arith.sitofp"):
                 inner = inner.owner.operands[0]
             if isinstance(inner, BlockArgument) and _plain(self.maps(owner)[inner.index]):
-                return self.integers(owner, inner.index, element)
+                return self.integers(owner, inner.index, element, steps)
         return None
 
     # endregion
@@ -590,7 +619,8 @@ class _Selection:
         """An elementwise computation or a conversion, with one of these operations."""
         tensors = [held for held in arguments if isinstance(held, Held)]
         loops = tuple(one for one in self.sizes if any(one in held.loops for held in tensors))
-        if offers[0].kinds[0] in COMMUTATIVE and len(tensors) == 2 and arguments[0].loops != loops == arguments[1].loops:
+        if offers[0].kinds[0] in COMMUTATIVE and len(tensors) == 2 and tensors == [*arguments[:2]] and (
+                arguments[0].loops != loops == arguments[1].loops):
             arguments = [arguments[1], arguments[0], *arguments[2:]]
 
         def role(held, at):

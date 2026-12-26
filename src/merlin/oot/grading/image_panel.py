@@ -497,17 +497,21 @@ def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=Non
     return verdict
 
 
-def draw_arguments(types, seed):
+def draw_arguments(types, seed, scales=()):
     """Random tensors for a program: integers of the whole range, and normal numbers from 1/8 to 4 with both signs. Those of 32 bits are
-    sums or biases, so they stay below a random power of two up to 2**24."""
+    sums or biases, so they stay below a random power of two up to 2**24. ``scales`` has the largest number of each argument that is an
+    FP32 scale for every kernel."""
     import numpy as np
     from xdsl.dialects.builtin import IntegerType
 
     from merlin.contracts.numerics.data_format import BF16, E4M3, F16, F32
 
     formats, rng, values = {form.mlir: form for form in (E4M3, F16, BF16, F32)}, np.random.default_rng(seed), []
-    for typ in types:
+    for place, typ in enumerate(types):
         element, shape = typ.element_type, typ.get_shape()
+        if place in scales:
+            values.append((scales[place] * 2.0 ** rng.uniform(-14, 0, shape)).astype("<f4").tobytes())
+            continue
         if isinstance(element, IntegerType) and element.width.data == 32:
             limit = 1 << int(rng.integers(8, 25))
             values.append(rng.integers(-limit, limit, shape, "<i4").tobytes())
@@ -530,10 +534,17 @@ def try_program(repo, source, design_path, adapter, runner, out, *, seed=0, inte
 
     Its inputs come from :func:`draw_arguments`, its expected outputs from the arithmetic in its placed functions.
     """
+    from xdsl.ir import BlockArgument
+
+    from merlin.contracts.isa.realize import Device
+
     evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout)
     module = ir.parse(source)
     outlined.verify(module, [evaluator.design])
-    arguments = draw_arguments(ir.entry_function(module).function_type.inputs.data, seed)
+    largest = {offer.operation: offer.scale.max for offer in Device(evaluator.design).scaled if offer.per_channel}
+    scales = {row.call.operands[-1].index: largest[row.mapping] for row in outlined.dispatches(module)
+              if row.mapping in largest and isinstance(row.call.operands[-1], BlockArgument)}
+    arguments = draw_arguments(ir.entry_function(module).function_type.inputs.data, seed, scales)
     return evaluator.run("program", source, None, arguments)
 
 

@@ -180,6 +180,14 @@ def number(value):
     return None
 
 
+def numbers(value):
+    """All numbers of a tensor that is a constant, or None."""
+    while not isinstance(value, BlockArgument) and _operation(value.owner) in ("tensor.expand_shape", "tensor.collapse_shape"):
+        value = value.owner.operands[0]
+    held = None if isinstance(value, BlockArgument) or _operation(value.owner) != "arith.constant" else value.owner.value
+    return list(held.iter_values()) if isinstance(held, DenseIntOrFPElementsAttr) else None
+
+
 def _constant(value):
     """Is it known before the program runs?"""
     return number(value) is not None or not isinstance(value, BlockArgument) and (
@@ -506,8 +514,6 @@ def round_alike(steps, others, integers):
 
 def one_scale(steps, integers):
     """The FP32 number that scales these integers to the same int8 numbers as all ``steps`` together, or None."""
-    if len(steps) == 1 and steps[0][0] == "mul":
-        return steps[0][1]
     near = np.float32(np.prod([factor if name == "mul" else 1 / factor for name, factor in steps]))
     return next((float(scale) for scale in (near, *(np.nextafter(near, np.float32(end)) for end in (0, np.inf)))
                  if round_alike(steps, [("mul", scale)], integers)), None)

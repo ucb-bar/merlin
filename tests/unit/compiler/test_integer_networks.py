@@ -1,6 +1,7 @@
 """The layers of an int8 network become products, chains and pooling that an int8 array with an accumulator does whole, or products and
 convolutions that a device scales to int8 by itself."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -68,13 +69,14 @@ def placed(source, design=GEMMINI):
     return prepared.module, found, ir.parse(lowered.text)
 
 
-def scales_itself(source, *shapes, bias=None):
+def scales_itself(source, *shapes, bias=None, design=NVDLA):
     """The steps that NVDLA does for a program, which gives the same numbers with the rounding that the program has."""
-    source, _, module = placed(source, NVDLA)
+    source, _, module = placed(source, design)
     rng = np.random.default_rng(1)
     arguments = [rng.integers(-128, 128, shape, np.int8) for shape in shapes]
     arguments += [] if bias is None else [rng.integers(-90000, 90000, bias, np.int32)]
-    assert np.array_equal(evaluate(source, arguments)[0], evaluate(outlined.as_written(module)[0], arguments)[0])
+    written, _ = outlined.as_written(module) or (module, 0)
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(written, arguments)[0])
     return [call.step() for call in outlined.dispatches(module)], module
 
 
@@ -192,29 +194,57 @@ def test_a_product_with_its_bias_relu_and_scale_is_one_operation_that_keeps_the_
     assert [str(op.results[0].type) for op in module.walk() if "prov.int8_conversion" in op.attributes] == ["tensor<5x6xi8>"]
 
 
-def test_one_scale_does_what_several_factors_of_a_program_do():
+EXACT = replace(NVDLA, numerics=NVDLA.numerics | {"conversions": {}})
+
+
+@pytest.mark.parametrize("design, factor, steps", [(NVDLA, 0.3, [[("mul", 0.0078125), ("div", 0.3)]]), (EXACT, 0.5, None)])
+def test_one_scale_does_what_several_factors_of_a_program_do(design, factor, steps):
     whole = ["affine_map<(r, c) -> (r, c)>"] * 2
-    factors = ROUND.replace("%t2 = arith.mulf %t0, %t1 : f32", """%n0 = arith.mulf %t0, %t1 : f32 %n1 = arith.constant 0.3 : f32
-        %t2 = arith.mulf %n0, %n1 : f32""")
+    factors = ROUND.replace("%t2 = arith.mulf %t0, %t1 : f32", f"""%n0 = arith.mulf %t0, %t1 : f32 %n1 = arith.constant {factor} : f32
+        %t2 = arith.divf %n0, %n1 : f32""")
     (step,), _ = scales_itself(f"""func.func @forward(%x: tensor<5x7xi8>, %w: tensor<6x7xi8>) -> tensor<5x6xi8> {{
       {PRODUCT}
       {loop("%q", [("%c", "tensor<5x6xi32>")], "tensor<5x6xi8>", whole, ["parallel"] * 2, factors)}
-      return %q : tensor<5x6xi8> }}""", (5, 7), (6, 7))
-    assert step.operation == "matmul" and step.program.scale == pytest.approx(0.0078125 * 0.3)
+      return %q : tensor<5x6xi8> }}""", (5, 7), (6, 7), design=design)
+    assert step.operation == "matmul" and step.scale == pytest.approx(0.0078125 / factor, 2**-14)
+    assert (step.program and [[(name, round(number, 7)) for name, number in row] for row in step.program.steps]) == steps
 
 
-def test_a_product_with_a_scale_for_each_column_stays_on_the_host_and_says_why():
+def scaled_by(scales, axis, size, before="%c", given=""):
+    """The loop that scales each column (c) or each row (r) of a 5 x 6 product by its own number and rounds to int8."""
     whole = "affine_map<(r, c) -> (r, c)>"
-    rounded = loop("%q", [("%c", "tensor<5x6xi32>"), ("%s", "tensor<6xf32>")], "tensor<5x6xi8>", [
-        whole, "affine_map<(r, c) -> (c)>", whole], ["parallel"] * 2, ROUND.replace("%t1 = arith.constant 0.0078125 : f32", "").replace(
-            "%t0, %t1", "%t0, %x1"))
-    source = f"""func.func @forward(%x: tensor<5x7xi8>, %w: tensor<6x7xi8>, %s: tensor<6xf32>) -> tensor<5x6xi8> {{
+    return given + loop("%q", [(before, "tensor<5x6xi32>"), (scales, f"tensor<{size}xf32>")], "tensor<5x6xi8>", [
+        whole, f"affine_map<(r, c) -> ({axis})>", whole], ["parallel"] * 2,
+        ROUND.replace("%t1 = arith.constant 0.0078125 : f32", "").replace("%t0, %t1", "%t0, %x1"))
+
+
+@pytest.mark.parametrize("axis, size, bias, first, second", [("c", 6, False, (5, 7), (7, 6)), ("r", 5, True, (6, 7), (7, 5))])
+def test_a_product_takes_a_scale_for_each_column_or_row_and_its_bias_or_zeros(axis, size, bias, first, second):
+    whole, wide = "affine_map<(r, c) -> (r, c)>", "tensor<5x6xi32>"
+    added = loop("%s", [("%c", wide), ("%b", f"tensor<{size}xi32>")], wide, [whole, f"affine_map<(r, c) -> ({axis})>", whole],
+                 ["parallel"] * 2, "%r = arith.addi %x0, %x1 : i32") + "\n" if bias else ""
+    takes = f"%x: tensor<5x7xi8>, %w: tensor<6x7xi8>, %v: tensor<{size}xf32>" + (f", %b: tensor<{size}xi32>" if bias else "")
+    source, _, module = placed(f"""func.func @forward({takes}) -> tensor<5x6xi8> {{
       {PRODUCT}
-      {rounded}
+      {scaled_by("%v", axis, size, "%s" if bias else "%c", added)}
+      return %q : tensor<5x6xi8> }}""", NVDLA)
+    step, = (call.step() for call in outlined.dispatches(module))
+    assert (step.operation, step.first, step.second, step.scale, step.bias) == ("matmul_per_channel", first, second, None, "i32")
+    rng = np.random.default_rng(1)
+    arguments = [*(rng.integers(-128, 128, shape, np.int8) for shape in ((5, 7), (6, 7))), rng.uniform(0, 0.01, size).astype(np.float32)]
+    arguments += [rng.integers(-9000, 9000, size, np.int32)] * bias
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(outlined.as_written(module)[0], arguments)[0])
+
+
+def test_constant_scales_beyond_the_design_stay_on_the_host_and_the_report_says_why():
+    source = f"""func.func @forward(%x: tensor<5x7xi8>, %w: tensor<6x7xi8>) -> tensor<5x6xi8> {{
+      %v = arith.constant dense<[0.1, 0.2, 0.3, 0.1, 0.1, 0.1]> : tensor<6xf32>
+      {PRODUCT}
+      {scaled_by("%v", "c", 6)}
       return %q : tensor<5x6xi8> }}"""
     module = ir.parse(source)
     narrow_integer_products(module)
     lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", ir.print_generic(module)), [NVDLA],
                              {"schema": "merlin.plan", "placement": {"operations": True}})
     assert not outlined.dispatches(ir.parse(lowered.text))
-    assert "no single number scales its sums" in lowered.placement["sites"][0]["why"]
+    assert "its scales are from 0.1 to 0.3, and the design has scales from 0 to 0.249992" in lowered.placement["sites"][0]["why"]

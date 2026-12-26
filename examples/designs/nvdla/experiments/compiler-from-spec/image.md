@@ -35,7 +35,7 @@ This is the whole file for a convolution with a bias: an image of 16 lines, 64 c
 ```
 
 - `inputs` describes the arguments of `forward`, and `outputs` its results. `index` says which one, from 0 on.
-- Every input has at least one entry. It can have several, for operations that need different layouts of it, and the host then writes it to all of them. Every output has exactly one entry.
+- Every input has at least one entry, where an entry of `pairs` counts for both of its inputs. It can have several, for operations that need different layouts of it, and the host then writes it to all of them. Every output has exactly one entry.
 - `address` is a multiple of 8 from `0x80000000` to `0xffffffff`, written as a decimal number. `bytes` is the size of the buffer.
 - Buffers do not overlap, and all of them lie within 64 MiB.
 - Other keys are ignored.
@@ -49,7 +49,7 @@ address + sum over the terms of (i[axis] // divide) % modulo * stride
 - `stride` counts bytes. `divide` is 1 if it is absent, and without `modulo` there is no remainder.
 - Two elements of a tensor cannot share a byte, so every axis with more than one index needs its terms.
 - `bits` is the size of an element in memory: 8 for INT8 and 16 for INT16 if it is absent. An INT8 input can have `"bits": 16`. The host then stores it as INT16 with the same values. INT16 is little-endian.
-- `half` is for the bias, the only INT32 input. NVDLA reads it as two arrays of INT16, so it needs two entries. The one with `"half": "low"` stores `low = (bias + 32768) % 65536 - 32768` of every element, and the one with `"half": "high"` stores `high = (bias + 32768) // 65536`. Then `bias = low + 65536 * high`. Both have 16 bits, also if `bits` is absent. No bias of a program is above 2147450879, which is the largest one with such halves.
+- `half` is for the bias of an operation with one scale, an INT32 input. NVDLA reads it as two arrays of INT16, so it needs two entries. The one with `"half": "low"` stores `low = (bias + 32768) % 65536 - 32768` of every element, and the one with `"half": "high"` stores `high = (bias + 32768) // 65536`. Then `bias = low + 65536 * high`. Both have 16 bits, also if `bits` is absent. No bias of a program is above 2147450879, which is the largest one with such halves.
 - The first input of the example is a cube with packed lines. A line has 64 atoms of 8 bytes, so the line stride is 512, and a surface has 16 lines. The axis 0 counts images and has a single index here. With several images it needs a term as well, such as `{"axis": 0, "stride": 24576}`.
 
 **`repeat`** is for an input whose numbers a layer reads more than once. The host writes every element again at each of the offsets `0, stride, ..., (count - 1) * stride`. With several entries it does so for every sum of their offsets. These are 22 numbers, one for each channel, in a cube with one line of 20 columns. Every pixel has the same numbers:
@@ -75,6 +75,25 @@ An output has no `repeat`.
 - `axes` names the axes of the tensor that are `[kernel line, kernel column, channel, kernel]`. A factor `b: [k, n]` of a matrix product has no kernel lines and columns, and its axes are `[null, null, 0, 1]`.
 - The bytes follow each other without gaps, in this order: groups of 8 kernels; in a group the channels in steps of 8; in such a step the kernel lines, and in a line the kernel columns; there the kernels of the group; and for each kernel its up to 8 channels.
 - The last group can have fewer than 8 kernels, and the last step fewer than 8 channels. They are not filled up. Only at the very end the host adds zeros up to a multiple of 8 bytes, and `bytes` has to include them.
+
+**`pairs`** is the layout in which NVDLA reads the bias and the scales of an operation with a scale for each kernel. It is the only layout for an FP32 input. The operation needs two arrays of it, and here they are for 24 kernels:
+
+```json
+{"index": 2, "scale": 3, "layout": "pairs", "part": "low", "address": 2147512544, "bytes": 96},
+{"index": 2, "scale": 3, "layout": "pairs", "part": "high", "address": 2147512640, "bytes": 96}
+```
+
+- `index` is the INT32 bias, and `scale` the input with the FP32 scales. Both have one number for each kernel.
+- The host stores a pair of INT16 for each kernel, one kernel after the other: the kernel `k` has its first number at byte `4 * k` and its second one at `4 * k + 2`. With `"part": "low"` they are `(low, mantissa)`, and with `"part": "high"` they are `(high, power)`.
+- A layer reads whole groups of eight pairs. If the kernels are no multiple of eight, `bytes` can include the rest of the last group, which gets `fill`.
+- The host computes the four numbers in this way, where `round` gives the nearest integer. An image does not have to, and cannot:
+
+```text
+power    = the first of 1, 2, 4, ..., 2**14 for which mantissa <= 32767
+mantissa = round(scale * 2**31 / power)
+high     = clamp(round(bias * mantissa / 2**30), -32768, 32767)
+low      = clamp(round(bias - high * 2**30 / max(mantissa, 1)), -32768, 32767)
+```
 
 **What the buffers hold besides the elements.** In an input the bytes without an element hold `"fill"`, a number from -128 to 255 that is written to each byte, or 0 if it is absent. In an output they can hold anything. This matters for the last atoms of a cube whose channels are no multiple of 8: a layer reads them, and can write any value there.
 
@@ -114,13 +133,13 @@ The programs are files in the generic form of MLIR, and the functions below are 
 - `ties = "away"` says that a scaled result is rounded with halves away from zero.
 - `program` is there if the operation comes from a PyTorch program that scales or rounds a little differently. Ignore it: the body and the other attributes say what to compute.
 
-The body of the function says the same in linalg. The tensors are INT8, except for the bias, which is INT32. They can be far larger than one layer allows. The operations `add_per_channel` and `multiply_per_channel` never come by themselves, but a compiler may use them, like every other row.
+The body of the function says the same in linalg. The tensors are INT8, except for a bias, which is INT32, and for the scales of kernels, which are FP32. They can be far larger than one layer allows. The operations `add_per_channel` and `multiply_per_channel` never come by themselves, but a compiler may use them, like every other row.
 
-A result can go to any later calls and can be an output as well. A later call reads it as its first operand, or in an elementwise operation as either operand of the form `whole`. Kernels, the second factor of a product and biases are always arguments of `forward`. Several calls can read the same argument, and several calls can have the same function.
+A result can go to any later calls and can be an output as well. A later call reads it as its first operand, or in an elementwise operation as either operand of the form `whole`. Kernels, the second factor of a product, biases and the scales of kernels are always arguments of `forward`. Several calls can read the same argument, and several calls can have the same function.
 
-**Arithmetic.** Sums and products are exact integers, and a sum with its bias fits into INT32. A scaled result is `clamp(round(x * scale), -128, 127)`, computed exactly, with halves rounded away from zero. A scale is always a number that the format `scale` of `$DESIGN/nums.py` holds, and any of its numbers can come. Every result has to be equal to the expected one, except for averages.
+**Arithmetic.** Sums and products are exact integers, and a sum with its bias fits into INT32. A scaled result is `clamp(round(x * scale), -128, 127)`, computed exactly, with halves rounded away from zero. A scale is always a number that the format `scale` of `$DESIGN/nums.py` holds, and any of its numbers can come. Every result has to be equal to the expected one, except for averages and for operations with a scale for each kernel.
 
-**Elementwise operations** (`scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `maximum`, `minimum`, `multiply`). The result has `group` rows of `element` numbers, both of any size. The numbers of a row are the channels, and each row is one pixel.
+**Elementwise operations** (`scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `maximum`, `minimum`, `multiply`, `scaled_add`, `scaled_add_relu`). The result has `group` rows of `element` numbers, both of any size. The numbers of a row are the channels, and each row is one pixel.
 
 ```mlir
 func.func private @__merlin_dispatch_1(%x: tensor<20x22xi8>, %b: tensor<22xi8>) -> tensor<20x22xi8>
@@ -131,10 +150,21 @@ func.func private @__merlin_dispatch_1(%x: tensor<20x22xi8>, %b: tensor<22xi8>) 
 
 The forms are `whole` (the full matrix), `group` (one number for each row), `element` (one row, the same for every group), or a number. Either operand of a binary operation can have any of them, also when the other one is not `whole`. In the operands of the row, `zero` is always 0, and `scale` is the last number. A number in place of `x`, `b`, `low` or `high` is an integer in the range of INT8. Only `b` of `add`, `add_relu` and `multiply` can be larger, up to the range of INT16.
 
+`scaled_add` and `scaled_add_relu` add two tensors with a scale each. Their operands are `x`, `ratio`, `b`, for relu `zero`, and `scale`:
+
+```mlir
+func.func private @__merlin_dispatch_2(%x: tensor<20x22xi8>, %b: tensor<20x22xi8>) -> tensor<20x22xi8>
+    attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "scaled_add", ties = "away",
+                                    computation = ["mul", "add", "mul", "quantize"],
+                                    operands = ["whole", 1.65118408 : f32, "whole", 0.429992676 : f32], ...}}
+```
+
+The result is `clamp(round((x * ratio + b) * scale), -128, 127)`, with `max(x * ratio + b, 0)` in place of the sum for relu. It is computed exactly and rounded once, with halves away from zero. `ratio` is a number that the format `ratio` of `$DESIGN/nums.py` holds. It can be negative or 0. Not every pair of a ratio and a scale fits into the registers, and only pairs that fit come. Both `x` and `b` are always INT8 tensors, `whole`, `group` or `element`, and never a number.
+
 **Pooling** (`max_pool`, `min_pool`, `average_pool`). The tensors are `[image, line, column, channel]`.
 
 ```mlir
-func.func private @__merlin_dispatch_2(%x: tensor<2x14x11x22xi8>) -> tensor<2x5x9x22xi8>
+func.func private @__merlin_dispatch_3(%x: tensor<2x14x11x22xi8>) -> tensor<2x5x9x22xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "average_pool", ties = "away",
                                     computation = ["pooling_nhwc_mean", "quantize"], operands = ["whole"],
                                     window = array<i64: 3, 5>, strides = array<i64: 3, 1>,
@@ -146,7 +176,7 @@ func.func private @__merlin_dispatch_2(%x: tensor<2x14x11x22xi8>) -> tensor<2x5x
 **Matrix products** (`matmul`, `matmul_relu`, `matmul_bias`, `matmul_bias_relu`). The factors are `[m, k]` and `[k, n]`, the bias has n numbers, and the result is `[m, n]`.
 
 ```mlir
-func.func private @__merlin_dispatch_3(%a: tensor<20x22xi8>, %b: tensor<22x17xi8>, %bias: tensor<17xi32>) -> tensor<20x17xi8>
+func.func private @__merlin_dispatch_4(%a: tensor<20x22xi8>, %b: tensor<22x17xi8>, %bias: tensor<17xi32>) -> tensor<20x17xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "matmul_bias_relu", ties = "away",
                                     computation = ["matmul", "add", "max", "mul", "quantize"],
                                     operands = ["whole", "whole", "element", 0.0 : f32, 0.00184696913 : f32], ...}}
@@ -155,7 +185,7 @@ func.func private @__merlin_dispatch_3(%a: tensor<20x22xi8>, %b: tensor<22x17xi8
 **Convolutions** (`convolution`, `convolution_relu`, `convolution_bias`, `convolution_bias_relu`). The image is `[image, line, column, channel]`, the kernels are `[kernel line, kernel column, channel, kernel]`, the bias has one number for each kernel, and the result is `[image, line, column, kernel]`.
 
 ```mlir
-func.func private @__merlin_dispatch_4(%x: tensor<2x14x11x22xi8>, %w: tensor<3x3x22x17xi8>, %bias: tensor<17xi32>) -> tensor<2x13x2x17xi8>
+func.func private @__merlin_dispatch_5(%x: tensor<2x14x11x22xi8>, %w: tensor<3x3x22x17xi8>, %bias: tensor<17xi32>) -> tensor<2x13x2x17xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "convolution_bias", ties = "away",
                                     computation = ["conv_2d_nhwc_hwcf", "add", "mul", "quantize"],
                                     operands = ["whole", "whole", "element", 0.000573992729 : f32],
@@ -166,6 +196,17 @@ func.func private @__merlin_dispatch_4(%x: tensor<2x14x11x22xi8>, %w: tensor<3x3
 `strides` and `dilations` are for lines and columns, and `pads` is `[top, left, bottom, right]`. An element outside of the image is 0.
 
 The windows, kernels, strides, dilations and pads of a call always fit into the registers of a layer. The numbers of images, lines, columns, channels and kernels can be too large for one.
+
+**A scale for each kernel** (`matmul_per_channel`, `matmul_per_channel_relu`, `convolution_per_channel`, `convolution_per_channel_relu`). These are products and convolutions that always have a bias, and whose last operand is not a number but a tensor of FP32 with a scale for each column or kernel.
+
+```mlir
+func.func private @__merlin_dispatch_5(%a: tensor<20x22xi8>, %b: tensor<22x17xi8>, %bias: tensor<17xi32>, %scale: tensor<17xf32>) -> tensor<20x17xi8>
+    attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "matmul_per_channel", ties = "away",
+                                    computation = ["matmul", "add", "mul", "quantize"],
+                                    operands = ["whole", "whole", "element", "element"], ...}}
+```
+
+The image gets the bias and the scales as `pairs`, and a layer has the same registers whatever they are. The scales are from 0 to 0.24999237. The body computes `clamp(round((sum + bias) * scale), -128, 127)`, and the registers of the row in `$DESIGN/isa_operations.py` give this or a number that is 1 away. As for an average, the tolerance then holds for the whole program.
 
 ## The C model
 
@@ -179,7 +220,7 @@ The tool `oot_images` compiles programs with the compiler in the workspace, runs
 
 - `operations=40, seed=3` draws programs of the operations in the manifest: each one alone, then other forms, several in one program, and calls that use each other's results. `only="matmul,add"` draws from these operations. With `max_dim=1024` the products and convolutions get large in one direction or in several. Above 1024 a few convolutions cannot be computed, because one group of eight kernels fills the CBUF.
 - `panel="PANEL/panel.json"` runs example programs, all of them or those in `names`. They come from PyTorch, and operations that NVDLA lacks stay on the host. Merlin then makes one image from each group of calls that need nothing from the host in between. The compiler sees only the images.
-- `program="my.mlir", seed=3` runs a placed program that you wrote or changed. Its inputs are random numbers of the whole range, only a bias stays below 2^24, and the expected outputs come from the arithmetic in the placed functions.
+- `program="my.mlir", seed=3` runs a placed program that you wrote or changed. Its inputs are random numbers of the whole range, only a bias stays below 2^24 and the scales of kernels in their range, and the expected outputs come from the arithmetic in the placed functions.
 - `out=".tmp/first"` keeps the files. For each program there are the input (`input.mlir`), the compiler's output (`compiled/`) and the files of the run in `execution/`. A program with host operations has one directory for each image, `merlin_image_0` and so on.
 - `interlocked` changes nothing, since the C model has no interlocks to add.
 
