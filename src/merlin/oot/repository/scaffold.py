@@ -322,7 +322,7 @@ def _first_forms(spec, input):
     if input != PLACED:
         return {"accepts": [] if device_tiles(spec) else ["dispatch"]}
     device = Device(spec)
-    offers = (*device.products, *device.offers, *device.windows, *device.moves)
+    offers = (*device.products, *device.scaled, *device.offers, *device.windows, *device.moves)
     return {"accepts": ["dispatch_operation"], "isa_operations": list(dict.fromkeys(offer.operation for offer in offers))}
 
 

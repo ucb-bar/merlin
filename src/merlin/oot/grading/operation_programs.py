@@ -17,7 +17,8 @@ they differ, the expected result is a tuple of them, and each number has to be e
 zeros, of either sign. After the first round every second program has two products that share the second factor.
 
 One program in ``LONG`` has a single operation with one long direction of ``FAR`` tiles, and ``FEW`` numbers in the others. An operation that moves numbers has programs of its own
-(:mod:`merlin.oot.grading.movement_programs`), behind those with each other operation alone.
+(:mod:`merlin.oot.grading.movement_programs`), behind those with each other operation alone. A design with whole products of integers
+has other programs, in which operations read the results of each other (:mod:`merlin.oot.grading.integer_programs`).
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from math import prod
 
 import numpy as np
 
-from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step, body
+from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step, body, loops_of
 from merlin.compiler.interface.pooling import Pool
 from merlin.compiler.interface.product import Product, results as product_results
 from merlin.contracts.isa.realize import Device, MoveOffer, ProductOffer, WindowOffer, formats_of
@@ -64,9 +65,8 @@ def _large(rng, tile, largest):
 
 def _forms(offer, rng, plain):
     """Which operands to give: the loops of a tensor, or None for a number."""
-    whole, constants = offer.operands[0][1], dict(offer.constants)
-    known = {whole: WHOLE, whole[:1]: GROUP, whole[1:]: ELEMENT, (): None}
-    forms = [None if place in constants else known[tuple(index)] for place, (_, index) in enumerate(offer.operands)]
+    constants = dict(offer.constants)
+    forms = [None if place in constants else loops for place, loops in enumerate(loops_of(offer))]
     free = [place for place, loops in enumerate(forms) if loops == WHOLE]
     if not plain and len(forms) > 1:
         for place in free:
@@ -247,9 +247,9 @@ def _long(target, offers, rng):
     return offer, _operation(target, offer, rng, False, sizes, side if (offer, side) in along else None)
 
 
-def program(design, steps, uses=None):
-    """``forward`` calls each step and returns the results that no step reads. ``uses`` has the values that each step reads: the number
-    of an argument of ``forward``, or (step, result). Without it every step has arguments of its own."""
+def program(design, steps, uses=None, also=()):
+    """``forward`` calls each step and returns the results that no step reads, and those in ``also``. ``uses`` has the values that each
+    step reads: the number of an argument of ``forward``, or (step, result). Without it every step has arguments of its own."""
     from xdsl.dialects import builtin, func
     from xdsl.ir import Block, Region
 
@@ -262,7 +262,7 @@ def program(design, steps, uses=None):
     takes = {value: kind for used, (own, _) in zip(uses, types, strict=True) for value, kind in zip(used, own, strict=True) if isinstance(value, int)}
     block = Block(arg_types=[takes[place] for place in range(len(takes))])
     made = {(place, result): kind for place, (_, results) in enumerate(types) for result, kind in enumerate(results)}
-    last = [value for value in made if not any(value in used for used in uses)]
+    last = [value for value in made if value in also or not any(value in used for used in uses)]
     module = builtin.ModuleOp([func.FuncOp("forward", (block.arg_types, [made[value] for value in last]), Region(block))])
     module.attributes[UNITS] = builtin.DictionaryAttr({design.name: builtin.StringAttr(design.sha256)})
     values, none = dict(enumerate(block.args)), builtin.DenseArrayBase.from_list(builtin.i64, [])
@@ -286,16 +286,18 @@ def draw(design, operations, number, seed, largest=0, scales=True):
 
     Returns its name, text, shape, arguments, expected results and tolerance. One tolerance holds for the whole program, so only
     operations that share it come together."""
-    from merlin.oot.grading import movement_programs
+    from merlin.oot.grading import integer_programs, movement_programs
     from merlin.testgen.isa.sizes import Description
 
     rng, target, device = np.random.default_rng([seed, number]), Description(design), Device(
         design, lambda name, scale=False: scales or not scale)
     offers = {}
-    for offer in (*device.offers, *device.windows, *device.products, *device.moves):
+    for offer in (*device.offers, *device.windows, *device.products, *device.moves, *device.scaled):
         offers.setdefault(offer.operation, []).append(offer)
     if missing := set(operations) - offers.keys():
         raise ValueError(f"{design.name} has no single operation on tensors named {', '.join(sorted(missing))}")
+    if device.scaled:
+        return integer_programs.draw(target, {name: offers[name] for name in operations}, number, rng, largest)
     if number % LONG == LONG - 1:
         offer, row = _long(target, [offer for name in operations for offer in offers[name]], rng)
         text, results = program(design, [row[0]]), row[2]
