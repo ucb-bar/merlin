@@ -146,13 +146,15 @@ def validate_scaled_recipes(options, policy):
     rules = ("reference", "never_clip")
     for name, spec in options["recipes"].items():
         if (not isinstance(name, str) or not name or not isinstance(spec, dict)
-                or set(spec) != {"activation", "activation_rule", "weight", "weight_rule", "qkv", "probability"}
+                or set(spec) - {"softmax"} != {"activation", "activation_rule", "weight", "weight_rule", "qkv", "probability"}
                 or spec["activation"] not in ("static", "block") or spec["weight"] not in ("tensor", "panel")
                 or any(spec[k] not in rules for k in ("activation_rule", "weight_rule", "qkv"))):
             raise ValueError(f"invalid scaled recipe {name!r}")
         probability = spec["probability"]
         if probability not in rules and not (type(probability) is int and low <= probability <= high):
             raise ValueError(f"invalid probability scale for {name!r}")
+        if "softmax" in spec and spec["softmax"] != "bf16_tree32_q12":
+            raise ValueError(f"unsupported softmax contract for {name!r}")
 
 
 def scaled_recipe(design, mapping, *, recipe=None, weight_optimizer="none"):

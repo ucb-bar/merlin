@@ -243,7 +243,7 @@ def plan(design, facts_path, bundle, mapping, *, commands=None):
 
 
 def _bridge(program, start, stop):
-    """Capture the existing host operations between two batched products, including masks."""
+    """Capture the computation and external inputs between two batched products."""
     import numpy as np
 
     from merlin.compiler.frontend.residuals import dependency_slice
@@ -254,29 +254,31 @@ def _bridge(program, start, stop):
     source = ops[start].results[0]
     output = ops[stop].inputs[0]
     members = dependency_slice(output.owner, start + 1, position)
-    values = {}
+    inputs = {}
+    scores = None
 
     def record(index, results, env):
+        nonlocal scores
         if index == start:
-            values[id(source)] = results[0]
-        if index == stop and not np.array_equal(replay(values[id(source)][0]), env[id(output)][0]):
-            raise ValueError("host replay differs from the captured input")
+            scores = results[0]
+        if index == stop and not np.array_equal(replay(scores[0]), env[id(output)][0]):
+            raise ValueError("replay differs from the captured input")
         if index in members:
             for step in ops[index].walk():
                 for operand in step.operands:
                     if id(operand) in env and position.get(id(operand.owner), -1) < start:
-                        values[id(operand)] = env[id(operand)]
+                        inputs[id(operand)] = env[id(operand)]
 
     def replay(head):
-        scores = values[id(source)].copy()
-        scores[0] = head
-        frame = {**values, id(source): scores}
+        live = scores.copy()
+        live[0] = head
+        frame = {**inputs, id(source): live}
         for i in members:
             results = reference.evaluate_op(ops[i], frame)
             frame.update((id(v), x) for v, x in zip(ops[i].results, results, strict=True))
         return frame[id(output)][0]
 
-    return record, replay
+    return record, replay, inputs.values()
 
 
 def _occurrences(row, products):
@@ -474,7 +476,8 @@ def live_products(panel, bundle, prepared, *, live):
         for key in selected:
             case = cases[key]
             if name == case["program"] and case["host_boundary"]:
-                record, bridges[key] = _bridge(program, *case["source_operations"])
+                record, replay, inputs = _bridge(program, *case["source_operations"])
+                bridges[key] = replay, inputs
                 records.append(record)
 
         def observe(op, index, results, env, *, records=records, samples=samples, name=name):

@@ -309,8 +309,10 @@ def test_capture_drives_shared_activations_and_host_boundary():
     assert dense["tails"] == ["m", "k", "n"] and dense["cost"] == 4
     inputs = [arg.numpy() for arg in args]
     pair, = [row for row in selected if row["host_boundary"]]
-    record, replay = _bridge(program, *pair["source_operations"])
+    record, replay, external = _bridge(program, *pair["source_operations"])
     reference.evaluate(source.module, inputs, substitute=lambda op, i, r, env: record(i, r, env))
+    mask, = external
+    np.testing.assert_array_equal(mask, inputs[-1])
     np.testing.assert_allclose(replay(np.zeros((5, 33))), (args[-1][0] * .25).softmax(-1).numpy(), atol=1e-7)
     pair["window_fits"] = False
     with pytest.raises(ValueError, match="batched-chain"):
@@ -346,8 +348,10 @@ def test_prebound_cache_does_not_require_torchao(tmp_path, monkeypatch):
     version = metadata.version
     static = _inputs(tmp_path, performance=True, quantize=False)
     live = _inputs(tmp_path, performance=True, quantize=False, recipe="tile_dynamic")
+    head = _inputs(tmp_path, performance=True, quantize=False, recipe="tile_vpu")
     assert static["quantization"]["recipe"] == "tensor"
     assert live["quantization"]["activation_rows"] == live["quantization"]["weight_rows"] == 32
+    assert "softmax" not in live["quantization"] and head["quantization"]["softmax"] == "bf16_tree32_q12"
     assert static != live
 
     def installed(name):
@@ -540,6 +544,60 @@ def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
     for value in (0x4000, 0x7fc0):  # Scaling up or a NaN needs a different numerical proof.
         args[-1] = np.full(32, value, np.uint16)
         assert not ordered_regions(design, model, args, [MAPPING])["regions"]
+
+
+def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_path):
+    import numpy as np
+    import pytest
+    from grader.placed import check_chains
+    from performance import ATLAS, MAPPING, capture_head, source_mask
+
+    from merlin.compiler.frontend import ir
+    from merlin.contracts import load_design
+    from merlin.contracts.numerics.recipes import scaled_recipe
+    from merlin.verification.numerical import load_program
+
+    quantizer = _timing_quantizer(tmp_path)
+    design = load_design(ATLAS / "spec")
+    recipe = scaled_recipe(design, MAPPING, recipe="tile_vpu")
+    rng = np.random.default_rng(42)
+    q, kt, v = (rng.standard_normal(shape, dtype=np.float32) for shape in ((7, 64), (64, 33), (33, 32)))
+    mask = rng.random((7, 33)) < .75
+    mask[:, -1] = True
+    with pytest.raises(ValueError, match="mask"):
+        source_mask([np.ones_like(mask, np.float32)], None, mask.shape, 64)
+    with pytest.raises(ValueError, match="key per row"):
+        capture_head(design, tmp_path, "head", quantizer, recipe, q, kt, v, np.zeros_like(mask))
+    record = capture_head(design, tmp_path, "head", quantizer, recipe, q, kt, v, mask)
+    assert record["tiles"] == 6 and record["retained"] == 3
+    assert record["payload_bytes"] == 18 * 1024
+    assert 0 < record["fp32_comparison"]["rel_l2"] < .1
+    data = load_program(tmp_path / "bundle", "head", io_only=True)
+    # Q (2), K (4), V (2), two mask panels and two scale columns. No probabilities.
+    assert len(data.arguments) == 12 and len(data.goldens) == 1
+    module = ir.parse((tmp_path / "placed/head/interface.mlir").read_text())
+    chain = [
+        {"name": "VMATPUSH_W_MXU1", "fields": {"weight_slot": 0}},
+        {"name": "VMATMUL_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
+        {"name": "VMATMUL_ACC_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
+        {"name": "VMATPOP_BF16_MXU1", "fields": {"accumulator": 0}},
+        {"name": "VMUL_BF16"},
+    ]
+    with pytest.raises(ValueError, match="device softmax"):
+        check_chains(module, design, chain * 3)
+    # Combining panels before the row reduction is legal. Each panel still
+    # needs its own exponential, row sum, normalization and conversion.
+    vpu = (["VMIN_BF16"] * 2 + ["VMAX_BF16", "VREDMAX_ROW_BF16"]
+           + ["VSUB_BF16", "VEXP", "VREDSUM_ROW_BF16"] * 2 + ["VADD_BF16", "VRECIP_BF16"]
+           + ["VMUL_BF16", "VFP8PACK"] * 2)
+    events = chain * 2 + [{"name": name} for name in vpu] + chain
+    assert check_chains(module, design, events)["softmax_panels"] == 2
+    with pytest.raises(ValueError, match="row maximum"):
+        check_chains(module, design, [e for e in events if e["name"] != "VREDMAX_ROW_BF16"])
+    with pytest.raises(ValueError, match="device softmax"):
+        check_chains(module, design, [e for e in events if e["name"] != "VEXP"])
+    with pytest.raises(ValueError, match="FP8 conversion"):
+        check_chains(module, design, [e for e in events if e["name"] != "VFP8PACK"])
 
 
 def _sample_products(tmp_path, model, args, tile):

@@ -64,6 +64,50 @@ def _pack(value, shift):
     return to_fp8_saturated(torch.where(keep, scaled, torch.zeros_like(scaled)), torch.float8_e4m3fn)
 
 
+def _chop(x):
+    """Truncate a binary32 intermediate to its high BF16 word."""
+    return (x.contiguous().view(torch.int32) & -65536).view(torch.float32)
+
+
+def _exp_q12(x):
+    """Interpolate 32 Q16 exp2 intervals for a nonpositive BF16 input."""
+    # Multiply in Q12. A BF16 significand times 5909 fits exactly in FP32.
+    q = torch.floor(-torch.floor(-x * 4096) * (5909 / 4096))
+    exponent = torch.floor(q / 4096)
+    fraction = q - exponent * 4096
+    index = torch.floor(fraction / 128)
+    lo = torch.round(torch.exp2(index / 32) * 65536)
+    hi = torch.round(torch.exp2((index + 1) / 32) * 65536).clamp(max=131071)
+    value = lo + torch.floor((hi - lo) * (fraction - index * 128) / 128)
+    return (value * torch.exp2(exponent - 16)).bfloat16().float()
+
+
+def tree_softmax(scores, dim, dtype=None):
+    """bf16_tree32_q12 on the last attention axis, before the PV operand cast."""
+    if dim not in (-1, scores.ndim - 1) or scores.shape[-1] > 65536:
+        raise ValueError("expected a final attention axis of at most 65536 keys")
+    # aten._softmax passes half_to_float instead of a dtype.
+    if isinstance(dtype, bool):
+        dtype = torch.float32 if dtype else scores.dtype
+    x = scores.bfloat16().float()
+    masked = scores <= torch.finfo(scores.dtype).min
+    torch._assert_async(torch.where(masked, 0., x).abs().le(32).all(), "expected masked or bounded attention scores")
+    maximum = torch.where(masked, -torch.inf, x).amax(-1, keepdim=True)
+    centered = torch.where(masked, 0., _chop(x - maximum))
+    exp = torch.where(masked, 0., _exp_q12(centered))
+    # Round once per balanced FP32 tree, then truncate each BF16 panel addition.
+    sums = pad(exp, (0, -x.shape[-1] % 32)).reshape(*x.shape[:-1], -1, 32)
+    while sums.shape[-1] > 1:
+        sums = sums[..., ::2] + sums[..., 1::2]
+    panels = sums.bfloat16().float().unbind(-2)
+    total = panels[0]
+    for partial in panels[1:]:
+        total = _chop(total + partial)
+    # On [1, 65536] the high word of 1/total equals the Q16 reciprocal readout.
+    inverse = _chop(torch.reciprocal(total.clamp(min=1)))
+    return (exp * inverse).bfloat16().to(dtype or scores.dtype)
+
+
 class ScaledProduct:
     """Use the same admitted E4M3 grid for calibration, weight search and export."""
 
@@ -296,6 +340,9 @@ class ModelQuantizer(AuthoredQuantizer):
         rules = [AuthoredRule(aten.linear.default, _Operation(product.linear), _linear, name + ".linear")]
         for op in (aten.matmul.default, aten.bmm.default):
             rules.append(AuthoredRule(op, _Operation(product.heads), _head, name + ".attention"))
+        if "softmax" in product.source:
+            for op in (aten.softmax.int, aten._softmax.default):
+                rules.append(AuthoredRule(op, _Operation(tree_softmax), _head, name + ".softmax"))
         super().__init__(rules)
         self.product = product
         self.samples = tuple(samples)
@@ -305,7 +352,8 @@ class ModelQuantizer(AuthoredQuantizer):
         for row in spell_attention(model):
             if row["status"] == "kept":
                 raise ValueError(f"{row['node']}: cannot decompose attention with {row['why']}")
-        for node, role in attention_products(model.graph, admit=_expanded_head).items():
+        roles = attention_products(model.graph, admit=_expanded_head, include_softmax="softmax" in self.product.source)
+        for node, role in roles.items():
             node.meta["attention_role"] = role
         return super().annotate(model)
 
@@ -320,7 +368,8 @@ class ModelQuantizer(AuthoredQuantizer):
             raise ValueError("weight optimization needs a stored linear weight")
         for node in sites:
             if "attention_role" in node.meta:
-                node.kwargs = {"role": node.meta["attention_role"]}
+                if node.meta["attention_role"] != "softmax":
+                    node.kwargs = {"role": node.meta["attention_role"]}
                 node.meta["m2m_authored_annotation"].update(role=node.meta["attention_role"],
                                                           quantization=self.product.source)
         return super()._materialize(model)

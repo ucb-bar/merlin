@@ -1,4 +1,4 @@
-"""Independent matrix references for selected design arithmetic."""
+"""Independent references for selected design arithmetic."""
 
 from __future__ import annotations
 
@@ -198,3 +198,34 @@ def check_scaled_tile(tiles, lhs, weight, k, exponent):
     if not np.isfinite(nonzero).all() or (np.abs(nonzero) < np.finfo(np.float32).tiny).any():
         raise ValueError("scale restoration exceeds the finite normal BF16 domain")
     return operands, raw, value
+
+
+def bf16_tree32_q12(scores, mask):
+    """Masked row softmax using integer interpolation and a Q16 reciprocal."""
+    import ml_dtypes
+    import numpy as np
+
+    def rounded(x):
+        return x.astype(ml_dtypes.bfloat16).astype(np.float32)
+
+    def high(x):
+        return (x.view(np.uint32) & np.uint32(0xffff0000)).view(np.float32)
+
+    x = np.where(mask, rounded(scores), -np.inf)
+    centered = np.where(mask, high(x - x.max(axis=1, keepdims=True)), 0.)
+    code = (centered * 4096).astype(np.int64) * 5909 >> 12
+    table = np.rint(np.exp2(np.arange(33) / 32) * 65536).astype(np.int64).clip(max=131071)
+    index = code >> 7 & 31
+    value = table[index] + ((table[index+1] - table[index]) * (code & 127) >> 7)
+    exp = np.where(mask, rounded(np.ldexp(value.astype(np.float32), (code >> 12) - 16)), 0.)
+    rows = np.pad(exp, ((0, 0), (0, -exp.shape[1] % 32))).reshape(len(scores), -1, 32)
+    while rows.shape[-1] > 1:
+        rows = rows[..., ::2] + rows[..., 1::2]
+    sums = rounded(rows)
+    total = sums[:, 0]
+    for i in range(1, sums.shape[1]):
+        total = high(total + sums[:, i])
+    exponent = np.frexp(total)[1] - 1
+    mantissa = np.rint(65536 / np.ldexp(total, -exponent))
+    reciprocal = high(np.ldexp(mantissa, -16 - exponent))
+    return rounded(exp * reciprocal)
