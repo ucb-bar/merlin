@@ -1,5 +1,6 @@
 """Steps of a program and products of FP8 numbers become the operations that the ISA of a design lists."""
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -394,6 +395,27 @@ def test_a_number_beyond_the_format_of_the_device(compute, expected):
     np.testing.assert_allclose(found.astype(np.float64), want.astype(np.float64), rtol=0.01)
 
 
+def test_a_transpose_of_widened_numbers_keeps_their_format():
+    source = program("%x: tensor<40x6xbf16>, %z: tensor<6x40xbf16>", f"""
+      %a = tensor.empty() : tensor<40x6xf32>
+      %w = linalg.generic {{indexing_maps = [{WHOLE}, {WHOLE}], iterator_types = ["parallel", "parallel"]}}
+          ins(%x : tensor<40x6xbf16>) outs(%a : tensor<40x6xf32>) {{
+        ^bb0(%u: bf16, %v: f32):
+          %r = arith.extf %u : bf16 to f32
+          linalg.yield %r : f32
+        }} -> tensor<40x6xf32>
+      %b = tensor.empty() : tensor<6x40xf32>
+      %t = linalg.transpose ins(%w : tensor<40x6xf32>) outs(%b : tensor<6x40xf32>) permutation = [1, 0]
+      {loop("%out", [("%t", "tensor<6x40xf32>"), ("%z", "tensor<6x40xbf16>")], ("%e", "tensor<6x40xbf16>"), [WHOLE] * 3, ("parallel",) * 2,
+            "%v = arith.extf %x1 : bf16 to f32 %s = arith.addf %x0, %v : f32 %r = arith.truncf %s : f32 to bf16")}
+      return %out : tensor<6x40xbf16>""", "tensor<6x40xbf16>")
+    module, placement = placed(source, DESIGNS["atlas"])
+    assert [row["operation"] for row in placement["operations"]] == ["add"]
+    arguments = [np.random.default_rng(1).normal(size=shape).astype(storage_dtype("bf16")) for shape in ((40, 6), (6, 40))]
+    (want,), (found,) = evaluate(source.module, arguments), evaluate(module, arguments)
+    np.testing.assert_array_equal(want, found)
+
+
 def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",))
     _, placement = placed(SOFTMAX, DESIGNS["mx_gemmini"], supports_region=lambda region: forms.supports_region(manifest, region))
@@ -401,6 +423,19 @@ def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("mul", "pack", "unpack"), conversion_scales=False)
     _, placement = placed(converted(0.125, 16.0), DESIGNS["atlas"], supports_region=lambda region: forms.supports_region(manifest, region))
     assert [row["operation"] for row in placement["operations"]] == ["mul", "pack", "unpack", "mul"]
+
+
+def test_an_operation_without_a_form_in_mlir_leaves_its_step_to_the_host():
+    source = program("%x: tensor<6x40xbf16>", f"""
+      {loop("%out", [("%x", "tensor<6x40xbf16>")], ("%e", "tensor<6x40xbf16>"), [WHOLE] * 2, ("parallel",) * 2,
+            "%w = arith.extf %x0 : bf16 to f32 %c = arith.constant 0.70710678118654757 : f32 %h = arith.constant 0.5 : f32 "
+            "%o = arith.constant 1.0 : f32 %u = arith.mulf %w, %c : f32 %z = math.erf %u : f32 %p = arith.addf %z, %o : f32 "
+            "%q = arith.mulf %p, %h : f32 %t = arith.mulf %w, %q : f32 %r = arith.truncf %t : f32 to bf16")}
+      return %out : tensor<6x40xbf16>""", "tensor<6x40xbf16>")
+    atlas = DESIGNS["atlas"]
+    rows = {**atlas.isa["operations"], "gelu": {**atlas.isa["operations"]["tanh"], "kind": "gelu"}}
+    texts = [ir.print_generic(placed(source, design)[0]) for design in (atlas, replace(atlas, isa={**atlas.isa, "operations": rows}))]
+    assert "math.erf" in texts[1] and "gelu" not in texts[1]
 
 
 def test_the_body_of_an_operation_has_to_compute_what_its_attributes_say():
