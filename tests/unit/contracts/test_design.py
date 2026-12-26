@@ -125,6 +125,12 @@ def test_round_trip_preserves_semantics_and_fresh_output(tmp_path):
         write_design(design, path)
 
 
+def test_a_negative_decimal_survives_the_round_trip(tmp_path):
+    design = load_design(DESIGNS / "gemmini" / "spec")
+    design.application["acceptance"]["lowest"] = -1.5
+    assert load_design(write_design(design, tmp_path / "spec")).application["acceptance"]["lowest"] == -1.5
+
+
 @pytest.mark.parametrize("source", [
     'import os\nos.system("touch SENTINEL")',
     'from spec import software\nSOFTWARE = {}',
