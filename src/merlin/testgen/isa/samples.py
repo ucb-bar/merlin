@@ -267,4 +267,4 @@ def elementwise(kind, shape, rng, profile, *, turn=0, side=0):
     sign = rng.choice(signs, size=shape)
     if profile == "one sign" and shape:      # nine of ten in a row, so that the terms of a sum do not cancel
         sign = np.where(rng.random(shape) < 0.9, rng.choice(signs, size=(shape[0], *[1] * (len(shape) - 1))), sign)
-    return np.vectorize(kind.encode)(sign * 2.0 ** rng.uniform(low, high, size=shape))
+    return encode(sign * 2.0 ** rng.uniform(low, high, size=shape), kind)
