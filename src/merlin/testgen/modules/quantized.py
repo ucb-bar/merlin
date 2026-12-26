@@ -38,6 +38,11 @@ def _int8(value):
     return torch.clamp(torch.round(value), -128, 127).to(torch.int8)
 
 
+def _limit(number):
+    """The int8 number for a limit. A small one that keeps a program away from 0, such as the one before a logarithm, still does so."""
+    return number and (round(number * PER_ONE) or (1 if number > 0 else -1))
+
+
 def _tensors(value):
     """The tensors among the arguments of a call."""
     if isinstance(value, torch.Tensor):
@@ -87,8 +92,7 @@ class _Int8(TorchFunctionMode):
         if name in AVERAGES and not real:
             return _int8(call(self.narrow(args[0]).float(), *args[1:], **kwargs))
         if name in LIMITS and not real and len(tensors) == 1:
-            limits = [one if one is None else round(one * PER_ONE) for one in args[1:]]
-            return call(self.narrow(args[0]), *limits, **{key: one if one is None else round(one * PER_ONE) for key, one in kwargs.items()})
+            return call(self.narrow(args[0]), *map(_limit, args[1:]), **{key: _limit(one) for key, one in kwargs.items()})
         if name in KEPT and not real:
             return call(*_each(self.narrow, args), **kwargs)
         return call(*_each(self._real, args), **kwargs)
