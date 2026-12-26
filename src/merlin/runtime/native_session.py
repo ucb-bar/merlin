@@ -238,7 +238,7 @@ def _embed_argument(stream, arguments, weights, symbol, value, *, reusable):
     # Weight layout conversion has already run. Hash exactly the bytes the phase ABI reads.
     key = None
     if reusable:
-        data = memoryview(value).cast("B") if value.nbytes else b""
+        data = value.reshape(-1).view(np.uint8) if value.nbytes else b""
         key = value.shape, value.dtype, sha256(data).digest()
         if (existing := weights.get(key)) is not None:
             return existing

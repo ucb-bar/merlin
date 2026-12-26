@@ -395,3 +395,13 @@ def test_session_timing_binds_estimate_and_compute_to_completed_elf(tmp_path):
     outcome.cycles = 11
     with raises(ValueError, contains="differ from"):
         _session_timing(tmp_path, outcome, elf)
+
+
+def test_equal_weights_of_short_floats_are_stored_once(tmp_path):
+    import ml_dtypes
+
+    arguments, weights = [], {}
+    with (tmp_path / "arguments.bin").open("wb") as stream:
+        names = [native_session._embed_argument(stream, arguments, weights, f"in_{i}", np.ones((2, 3), kind), reusable=True)
+                 for i, kind in enumerate((ml_dtypes.bfloat16, ml_dtypes.bfloat16, ml_dtypes.float8_e4m3fn))]
+    assert names == ["in_0", "in_0", "in_2"] and [size for _, _, size in arguments] == [12, 6]
