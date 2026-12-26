@@ -293,7 +293,7 @@
   },
   "budget": {
     "max_rounds": 12,
-    "min_rounds": 1,
+    "accept_author_stop": false,
     "round_timeout_s": 5400,
     "plateau_rounds": 4
   }

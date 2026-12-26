@@ -2,7 +2,7 @@ Make the compiler for Gemmini in your workspace faster. It is complete: it takes
 
 **What counts.** Correct results first: the same checks as before run in each round, with new programs, and a round with one wrong number does not count. The score is the speedup, the geometric mean over drawn programs of products (up to 256 rows, columns and terms), sums and scaled stores, against a simple reference compiler that you do not see, on Spike's timing model. The programs of the score are the same in each round, so scores can be compared. A change that makes one kind of program faster and another one slower is not finished.
 
-The timing model gives no estimate for some commands: scaling moves, pooling, and stores of int8 numbers from the scratchpad, which movements use. Programs with them count for correctness only and are named as not timed. Do not use such a command where a timed one does the work.
+The timing model gives no estimate for some commands: scaling moves, pooling, and stores of int8 numbers from the scratchpad, which movements use. Programs with them count for correctness only and are named as not timed. Some products have none either, and the reply says why. Do not use such a command where a timed one does the work. A program that had an estimate has to keep one: leaving the score is no gain.
 
 **Grading.** `format`, `operations`, `products`, `large-products`, `modules`, `commands`, `offload` and `offload-products` check correctness on Spike's functional model, `speed` measures. Other programs run once after the last round.
 
