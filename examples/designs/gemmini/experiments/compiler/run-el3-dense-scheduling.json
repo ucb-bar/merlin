@@ -1,0 +1,71 @@
+{
+  "extends": "run-el3-scheduling.json",
+  "name": "gemmini-el3-dense-scheduling",
+  "compiler_profile": "optimized",
+  "task": {
+    "prompt_file": "task-el3-dense-scheduling.md",
+    "tool_inputs": {
+      "design": {"spec": "../../spec"},
+      "schedule": {"design": "../../spec"}
+    }
+  },
+  "oot": {"levels": ["commands", "isa"], "accepts": ["dispatch"], "author_lowering": false},
+  "grader": {
+    "tiers": [
+      {
+        "name": "offload",
+        "cwd": "grader",
+        "timeout_s": 480,
+        "argv": ["{python}", "-m", "merlin.oot", "offload", "--families", "matmul",
+                 "--count", "4", "--max-dim", "70", "--sandbox", "--verdict"]
+      },
+      {
+        "name": "rtl-checks",
+        "cwd": "grader",
+        "timeout_s": 480,
+        "argv": ["{python}", "-m", "merlin.oot", "rtl-checks", "--families", "matmul",
+                 "--count", "4", "--max-dim", "70", "--sandbox", "--verdict",
+                 "--gate", "fence_before_return,output_store_coverage,decode_clean,command_available,set_before_use,local_address_bounds,forbidden_instructions,transfer_limits,program_result,pass_results"]
+      },
+      {
+        "name": "dense-speed",
+        "cwd": "grader",
+        "timeout_s": 900,
+        "argv": ["{python}", "-m", "merlin.oot", "grade-panel", "--kind", "dense",
+                 "--case", "matmul:16x64x64", "--case", "matmul:32x64x64",
+                 "--case", "matmul:1x2048x47", "--case", "matmul:1x128x1000",
+                 "--case", "matmul:64x64x256", "--case", "matmul:159x576x64",
+                 "--fidelity", "cycle-approx", "--runtime-evidence", "--precheck",
+                 "--qualified-baseline-env", "MERLIN_DENSE_TIMING_BASELINE",
+                 "--min-case-speedup", "0.99", "--require-reusable-plan", "--timeout", "180", "--verdict"],
+        "measure": true
+      },
+      {
+        "name": "dense-heldout",
+        "cwd": "grader",
+        "timeout_s": 1800,
+        "argv": ["{python}", "-m", "merlin.oot", "grade-panel", "--kind", "dense",
+                 "--case", "matmul:17x64x64", "--case", "matmul:1x2048x113",
+                 "--case", "matmul:1x257x1000", "--case", "matmul:383x576x64",
+                 "--case", "matmul:63x64x256", "--case", "matmul:784x512x128",
+                 "--fidelity", "cycle-approx", "--runtime-evidence", "--precheck",
+                 "--qualified-baseline-env", "MERLIN_DENSE_TIMING_BASELINE",
+                 "--min-case-speedup", "0.99", "--require-reusable-plan", "--timeout", "240", "--verdict"],
+        "final": true
+      }
+    ]
+  },
+  "stages": [
+    {
+      "name": "performance",
+      "arms": 1,
+      "assign_cases": true,
+      "focus": ["Reduce completion overhead and overlap transfers in the reusable dense compiler."],
+      "case_tiers": [["dense-speed"]],
+      "tiers": ["offload", "rtl-checks", "dense-speed"],
+      "objective": {"tier": "dense-speed", "minimums": {"dense-speed": 0.99}},
+      "budget": {"max_rounds": 5, "round_timeout_s": 420},
+      "repair": false
+    }
+  ]
+}

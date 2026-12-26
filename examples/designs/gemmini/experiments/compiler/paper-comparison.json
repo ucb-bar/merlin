@@ -4,12 +4,13 @@
   "model": "gpt-6.1-sol",
   "reasoning_effort": "high",
   "authoring_seconds": 14400,
-  "evaluation_drain_seconds": 900,
-  "cpu_slots_per_run": 20,
+  "clock": "real-time-grading-included",
+  "score": "geometric-mean-share-of-the-hardware-peak",
   "paired_repeats": 3,
   "development_engine": "spike-timing",
   "final_hardware_engine": "firesim",
   "common_author_inputs": ["task-and-abi", "authored-target-spec", "upstream-llvm-mlir", "public-tests"],
+  "common_authoring": ["one-stage", "two-helpers", "background-grading", "speed-from-the-first-round"],
   "common_evaluation": ["hidden-pytorch-goldens", "native-offload", "command-checks", "paired-timing", "held-out-model-phases"],
   "conditions": [
     {
@@ -19,7 +20,7 @@
       "add": [],
       "compiler_input": "unplaced-standard-mlir",
       "backend": "upstream-mlir-llvm",
-      "authoring_loop": "single-agent",
+      "authoring_loop": "shared",
       "reference_kernels": false
     },
     {
@@ -29,33 +30,33 @@
       "add": ["xdsl", "generated-target-dialects", "oot-scaffold", "frontend-inspection", "placed-mlir", "shared-host-runtime"],
       "compiler_input": "placed-mlir",
       "backend": "xdsl-and-upstream-mlir-llvm",
-      "authoring_loop": "single-agent",
+      "authoring_loop": "shared",
       "reference_kernels": false
     },
     {
       "id": "EL3",
-      "name": "Merlin compiler framework with orchestration",
+      "name": "Merlin compiler framework with hardware facts and a diagnosis",
       "parent": "EL2",
-      "add": ["staged-agent-briefs", "parallel-author-exploration", "asynchronous-grading", "snapshot-promotion-and-regressions"],
+      "add": ["circt-derived-facts", "diagnosis-of-the-slowest-programs"],
       "compiler_input": "placed-mlir",
       "backend": "xdsl-and-upstream-mlir-llvm",
-      "authoring_loop": "merlin-staged",
+      "authoring_loop": "shared",
       "reference_kernels": false
     },
     {
       "id": "EL4",
       "name": "Merlin with optimization tools",
       "parent": "EL3",
-      "add": ["fusion-dispatch-and-residency-catalogs", "checked-scheduling-dialect", "global-and-target-transformation-library", "optimization-guides", "cca-own-output", "circt-derived-facts", "optimization-queries-and-replay"],
+      "add": ["shared-commands-level", "callable-transformation-library", "fusion-dispatch-and-residency-catalogs", "optimization-guides", "cca-own-output", "optimization-queries-and-replay"],
       "compiler_input": "placed-mlir",
       "backend": "xdsl-and-upstream-mlir-llvm",
-      "authoring_loop": "merlin-staged",
+      "authoring_loop": "shared",
       "reference_kernels": false
     }
   ],
   "primary_comparisons": [
     {"comparison": ["EL2", "EL1"], "measures": "compiler framework"},
-    {"comparison": ["EL3", "EL2"], "measures": "agentic harness"},
+    {"comparison": ["EL3", "EL2"], "measures": "hardware facts and diagnosis"},
     {"comparison": ["EL4", "EL3"], "measures": "optimization tools as a package"},
     {"comparison": ["EL4", "EL1"], "measures": "end-to-end effect"}
   ],

@@ -1,0 +1,124 @@
+extends: compiler-study-base.yaml
+name: gemmini-paper-comparison
+repeats: 3
+parallel: 1
+balance_arms: true
+full_stages: true
+defer_final: true
+eval_seed: 1
+authoring_seconds: 14400
+grading_drain_seconds: 900
+
+# Every condition has the same four hours of real time, helpers, background grading, tiers and score. The arms differ
+# in what the author can read and call. `performance` shows each program's cycles and share of the hardware peak.
+arms:
+  - level: 1
+    feedback_level: performance
+  - level: 2
+    feedback_level: performance
+    run: framework
+  - level: 3
+    feedback_level: performance
+    feedback: [diagnosis]
+    without: [cca]
+    with: [circt]
+    run: informed
+  - level: 4
+    feedback_level: performance
+    feedback: [library]
+    run: optimized
+
+preparation:
+  files:
+    MERLIN_GEMMINI_FACTS: facts.json
+    # No reference compilers: the score is the share of the hardware peak.
+    MERLIN_CONVOLUTION_TIMING_BASELINE: false
+    MERLIN_DENSE_TIMING_BASELINE: false
+    MERLIN_INT8_READOUT_TIMING_BASELINE: false
+    MERLIN_SHARED_PROJECTION_TIMING_BASELINE: false
+    MERLIN_MODEL_BLOCK_TIMING_BASELINE: false
+
+run:
+  name: gemmini-paper-native
+  compiler_profile: native
+  codex:
+    cli_version: "0.167.1"
+    helpers: 2
+  task:
+    prompt_file: task-paper-native.md
+  grader:
+    background: true
+    lanes: 2
+    ahead: 1
+    tiers:  # scored against the hardware peak, so no reference compiler
+      dense-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense, --fidelity, cycle-approx,
+               --runtime-evidence, --verdict]
+      convolution-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
+               --runtime-evidence, --family, convolution, --timeout, "600", --verdict]
+      int8-readout-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
+               --runtime-evidence, --family, int8-readout, --timeout, "600", --verdict]
+      shared-projection-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
+               --runtime-evidence, --family, shared-projection, --timeout, "600", --verdict]
+      model-development:
+        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_BUNDLE_RESNET50, --runtime-evidence,
+               --sites, "2", --seed, "20261212", --fidelity, cycle-approx, --sandbox, --timeout, "900", --verdict]
+  stages:
+    - name: construction
+      tiers: [functional-panel, offload, rtl-checks, layer-forms, dense-speed, convolution-speed,
+              int8-readout-speed, shared-projection-speed, model-development]
+      objective:
+        metric: peak_percent
+        tier: model-development
+        also: [dense-speed, convolution-speed, int8-readout-speed, shared-projection-speed]
+      repair: false
+
+runs:
+  framework:
+    name: gemmini-paper-framework
+    compiler_profile: dispatch
+    task:
+      prompt_file: task-paper-framework.md
+      tools: [oot]
+      tool_inputs:
+        frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+    oot:
+      target: gemmini
+      flavor: xdsl
+      input: merlin.placed
+      design_input: DESIGN
+      levels: [isa]
+      author_lowering: true
+      host_compilation: merlin
+      outlined_dispatches: true
+      accepts: [dispatch, dispatch_bias, dispatch_scales, dispatch_relu_scales, dispatch_bias_scales,
+                dispatch_bias_relu_scales]
+      dispatch_schedules: [direct_convolution]
+  informed:
+    extends: framework
+    name: gemmini-paper-informed
+    task:
+      tool_inputs:
+        circt: {facts: $MERLIN_RTL_FACTS}
+  optimized:
+    extends: informed
+    name: gemmini-paper-optimized
+    compiler_profile: optimized
+    task:
+      prompt_file: task-paper-optimized.md
+      paths: {TRANSFORMATIONS: ../../../../../lib/transformations}
+      tools: [oot, development, schedule, lower]
+      tool_inputs:
+        lower: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+        development:
+          catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+          witness_catalog: $MERLIN_DEVELOPMENT_WITNESS_CATALOG
+          panel: $MERLIN_PERFORMANCE_PANEL
+          bundle: $MERLIN_DENSE_PANEL_BUNDLE
+          timing: $MERLIN_DEVELOPMENT_TIMING_WITNESSES
+        cca: {target: ../../cca.json, facts: $MERLIN_RTL_FACTS}
+    oot:
+      levels: [commands, isa]

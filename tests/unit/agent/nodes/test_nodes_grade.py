@@ -88,6 +88,36 @@ print(json.dumps({{"passed": True}}))
     assert (tree / "input.txt").read_text() == "source"
 
 
+def test_parallel_gates_overlap_but_cannot_promote_a_partial_result(tmp_path):
+    tree = tmp_path / "snapshot"
+    tree.mkdir()
+    start = """
+import os
+import time
+from pathlib import Path
+root = Path(os.environ["MERLIN_LOOP_RUN_DIR"])
+tree = Path(os.environ["MERLIN_LOOP_WORKSPACE"])
+(tree / "private").write_text(root.name)
+(root / "started").touch()
+peer = root.with_name({peer!r})
+assert str(peer) in os.environ["MERLIN_LOOP_DENY"].split(os.pathsep)
+deadline = time.monotonic() + 5
+while not (peer / "started").exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+assert (peer / "started").exists()
+assert (tree / "private").read_text() == root.name
+"""
+    gates = [_tier(tmp_path, "one", start.format(peer="two") + HALF),
+             _tier(tmp_path, "two", start.format(peer="one") + PASS)]
+    for gate in gates:
+        gate.tier = replace(gate.tier, gate_group="checks")
+    never = _tier(tmp_path, "never", "raise RuntimeError()")
+    verdict = Ladder([*gates, never], measure=[never], parallel_gates=2).grade(tree, 4, tmp_path / "run")
+    assert not verdict.error and not verdict.passed and not verdict.measured
+    assert [c.name for c in verdict.checks] == ["one/a", "one/b", "two/a"]
+    assert not (tree / "private").exists()
+
+
 def test_a_complete_ladder_runs_every_tier_and_keeps_metrics_and_artifacts(tmp_path):
     measured = _prints({"passed": True, "metrics": {"cycles": 9}, "artifacts": [{"path": "a.elf", "run": "r"}]})
     v = Ladder([_tier(tmp_path, "slow", HALF), _tier(tmp_path, "fpga", measured)], complete=True).grade(
@@ -130,3 +160,21 @@ def test_python_graders_can_import_merlin_from_any_directory(tmp_path, monkeypat
         tmp_path, 0, tmp_path
     )
     assert verdict.passed and verdict.summary.endswith("merlin/__init__.py")
+
+
+def test_failed_tier_with_only_partial_positive_checks_cannot_admit_a_specialist(tmp_path):
+    from merlin.agent.recovery import passed_gates
+
+    partial = _prints({"passed": False, "checks": [{"name": "outputs", "passed": True}]})
+    failed = _tier(tmp_path, "partial", partial)
+    verdict = Ladder([_tier(tmp_path, "ready", PASS), failed]).grade(tmp_path, 0, tmp_path)
+    assert passed_gates(verdict) == {"ready"}
+
+
+def test_authoring_cannot_inherit_frozen_evaluation(tmp_path, monkeypatch):
+    keys = ("MERLIN_ALLOW_FPGA", "MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION")
+    for key in keys:
+        monkeypatch.setenv(key, "1")
+    grader = _tier(tmp_path, "development", _prints({"passed": True},
+                   f"import os; assert not set({keys!r}).intersection(os.environ); "))
+    assert grader.grade(tmp_path, 0, tmp_path).passed

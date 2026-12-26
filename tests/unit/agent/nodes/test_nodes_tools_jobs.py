@@ -260,13 +260,14 @@ def test_the_agents_blocking_run_takes_a_check_slot_in_the_session_scratch(tmp_p
 
     def fake_run(repo, **options):
         seen.update(held=cpu_pool.status()["held"], out=options["out"], jobs=options["jobs"])
-        return execution.RunReport("spike", options["seed"], [], [])
+        assert options["fidelity"] == "cycle-approx"
+        return execution.RunReport("spike-timing", options["seed"], [], [])
 
     monkeypatch.setattr(execution, "run", fake_run)
     monkeypatch.setenv(SCRATCH_ENV, str(tmp_path))
     monkeypatch.setenv("MERLIN_CPU_PRIORITY", "CHECK")
     broker = Broker([TOOLS["oot"]], _workspace(tmp_path), [], None)
-    broker.call("oot_run", {"engine": "spike", "count": 1})
+    broker.call("oot_run", {"count": 1})
     assert seen["out"].parent == tmp_path and seen["jobs"] == 1
     assert seen["held"] == [f"oot_run {seen['out'].name}"]
     assert oot.MAX_COUNT >= 1

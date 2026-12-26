@@ -1,0 +1,7 @@
+extends: development-el3.yaml
+name: gemmini-coordination-adaptive
+run:
+  stages:
+    performance:
+      specialists: auto
+      max_concurrent_authors: 3

@@ -1,0 +1,62 @@
+extends: compiler-study-base.yaml
+name: gemmini-el3-scheduling
+repeats: 3
+full_stages: true
+defer_final: true
+eval_seed: 1
+authoring_seconds: 1200
+grading_drain_seconds: 1200
+qualify_seed_before_authoring: true
+
+arms:
+  - level: 3
+    without: [cca]
+  - level: 3
+    without: [cca]
+    with: [schedule]
+
+run:
+  name: gemmini-el3-scheduling
+  compiler_profile: dispatch
+  codex:
+    cli_version: "0.178.0"
+    ignore_user_config: true
+  task:
+    prompt_file: task-el3-scheduling.md
+    tools: [oot, development, circt]
+    tool_inputs:
+      frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+      development:
+        catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+        witness_catalog: $MERLIN_DEVELOPMENT_WITNESS_CATALOG
+        panel: $MERLIN_PERFORMANCE_PANEL
+        bundle: $MERLIN_DENSE_PANEL_BUNDLE
+        timing: $MERLIN_DEVELOPMENT_TIMING_WITNESSES
+      circt: {facts: $MERLIN_RTL_FACTS}
+  grader:
+    background: true
+    lanes: 2
+    ahead: 1
+    parallel_measures: 2
+  oot:
+    target: gemmini
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [tile, isa]
+    author_lowering: true
+    host_compilation: merlin
+    accepts: [dispatch, dispatch_bias]
+  experiment:
+    level: 3
+    without: [cca]
+  stages:
+    - name: performance
+      arms: 1
+      assign_cases: true
+      focus: [Optimize shared projections through reusable checked scheduling rules.]
+      case_tiers: [[shared-projection-speed]]
+      tiers: [functional-panel, offload, rtl-checks, shared-projection-speed]
+      objective: {tier: shared-projection-speed}
+      budget: {max_rounds: 5, round_timeout_s: 420}
+      repair: false

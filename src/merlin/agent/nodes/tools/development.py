@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from merlin.library import Prompt
 
 
-REPLAY_INPUTS = ("panel", "bundle", "assignment")
+REPLAY_INPUTS = ("assignment",)
 
 TOOLS = (
     ToolSpec(
@@ -34,9 +34,18 @@ TOOLS = (
                    ("replay",), (Param("repo", "path", "compiler checkout (defaults to the workspace)", positional=True),
                                  Param("case", "str", "assigned case ID", required=True),
                                  Param("timing", "path", "bound public timing panel"),
-                                 *(Param(name, "path", f"bound {name}", required=True) for name in REPLAY_INPUTS)),
-                   background=True, requires_bound=REPLAY_INPUTS, workspace_repo=True),
-            Action("development_status", "Inspect background development jobs.", (),
+                                 Param("out", "out", "new workspace directory for the verified command-SCF receipt"),
+                                 Param("panel", "path", "bound dense panel"),
+                                 Param("bundle", "path", "bound dense bundle"),
+                                 Param("assignment", "path", "worker assignment", required=True)),
+                   background=True, requires_bound=REPLAY_INPUTS, workspace_repo=True,
+                   bound_only=("panel", "bundle", "timing")),
+            Action("development_checkpoint", "Queue unseen public witnesses on one frozen tree, optionally varying one declared knob.",
+                   (), (Param("family", "str", "assigned family, omitted to interleave families"),
+                        Param("knob", "str", "compare selected value to alternatives in its declared domain"),
+                        Param("limit", "int", "total replays, 1 to 12, default 4")),
+                   job="checkpoint", requires_bound=REPLAY_INPUTS),
+            Action("development_status", "Inspect development jobs, sanitized failure graphs and provisional timings.", (),
                    (Param("job", "str", "job ID, omitted to list all jobs"),), job="status",
                    requires_bound=REPLAY_INPUTS),
             Action("development_witness", "Inspect input MLIR and the ABI of an assigned public witness.",
@@ -68,8 +77,10 @@ def register(commands):
     replay.add_argument("repo", nargs="?", type=Path, default=Path.cwd())
     replay.add_argument("--case", required=True)
     replay.add_argument("--timing", type=Path)
-    for name in REPLAY_INPUTS:
-        replay.add_argument(f"--{name}", required=True, type=Path)
+    replay.add_argument("--out", type=Path)
+    replay.add_argument("--panel", type=Path)
+    replay.add_argument("--bundle", type=Path)
+    replay.add_argument("--assignment", required=True, type=Path)
     replay.set_defaults(func=_replay)
     witness = commands.add_parser("witness")
     witness.add_argument("repo", nargs="?", type=Path, default=Path.cwd())
@@ -236,9 +247,11 @@ def _witness(args):
 
 
 def _replay(args):
+    from merlin.oot.engines.drivers.activity import feedback
     from merlin.agent.nodes.tools.oot import HIDDEN_ENV, _without
     from merlin.common.digest import sha256_file
     from merlin.oot.grading import panel
+    from merlin.oot.repository import command_scf
 
     try:
         assignment = json.loads(args.assignment.read_text())
@@ -246,19 +259,28 @@ def _replay(args):
         if timing is None and args.case not in assignment["cases"]:
             print("Choose a case from this worker's assignment.")
             return 2
-        if sha256_file(args.panel) != assignment["panel_sha256"]:
+        if timing is None and (args.panel is None or args.bundle is None or sha256_file(args.panel) != assignment["panel_sha256"]):
             print("The development catalog changed after assignment.")
             return 2
+        saved = getattr(args, "out", None)
+        if saved is not None and saved.exists():
+            print("Choose a new directory for command evidence.")
+            return 2
+        exported = None
         with (tempfile.TemporaryDirectory(prefix="development-", dir=os.environ.get(SCRATCH_ENV) or None) as tmp,
               _without(HIDDEN_ENV)):
             common = {"names": [args.case], "fidelity": "cycle-approx", "timeout_s": 240, "jobs": 1,
-                      "strict_timing": True}
+                      "strict_timing": True, "runtime_evidence": True, "keep_artifacts": saved is not None}
             if timing is None:
-                result = panel.grade(args.repo, args.panel, "dense", Path(tmp), dense=args.bundle,
-                                     precheck=True, runtime_evidence=True, **common)
+                result = panel.grade(args.repo, args.panel, "dense", Path(tmp), dense=args.bundle, **common)
             else:
                 result = panel.grade(args.repo, args.timing.parent, "performance", Path(tmp), witness=True,
                                      require_reusable_plan=True, **timing, **common)
+            if saved is not None:
+                receipt = Path(tmp) / "candidate/000/compile" / command_scf.FILENAME
+                if receipt.is_file():
+                    command_scf.export_published(receipt, saved)
+                    exported = saved / command_scf.FILENAME
     except (OSError, ValueError, RuntimeError, KeyError):
         print("Development replay could not start. Check the compiler manifest or ask the study operator to check its inputs.")
         return 2
@@ -266,13 +288,17 @@ def _replay(args):
     profile = metrics.get("profile_by_program", {}).get(args.case) or {}
     print(json.dumps({
         "case": args.case, "passed": result["passed"],
+        **({"command_scf_receipt": str(exported) if exported is not None else None} if saved is not None else {}),
         "checks": [{"name": check["name"], "passed": check["passed"],
                     **({"detail": check["detail"].replace(tmp, "<build>")[-1200:]}
-                       if timing is not None or check["detail"].startswith("before timing:") else {})}
+                       if timing is not None or check["detail"].startswith("dispatch command evidence:") else {})}
                    for check in result["checks"]],
         "engine": metrics.get("engine"), "engine_build": metrics.get("engine_build"),
         "estimated_cycles": metrics.get("cycles_by_program", {}).get(args.case),
         "resources": profile.get("busy_cycles"),
+        "activity": feedback(profile.get("activity")),
+        "host_instruction_classes": profile.get("instruction_classes"),
+        "unresolved": profile.get("unresolved", []),
         "guest_instructions": profile.get("instructions"),
         "target_commands": profile.get("target_commands"),
         "command_evidence": profile.get("dispatch_commands"),

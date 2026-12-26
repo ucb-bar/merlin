@@ -129,7 +129,8 @@ def screen_recipes(design, settings, workload_dir, calibration, roster, inputs, 
     for variant in settings["recipes"]:
         name = variant["id"]
         profile = recipe(design, settings["mapping"], workload=workload["id"],
-                         weight_scale_columns=variant.get("channels_per_scale"))
+                         weight_scale_columns=variant.get("channels_per_scale"),
+                         integer_interlayer=variant.get("integer_interlayer", False))
         config = load_recipe(profile)
         program, = source.build()
         if program.name != program_name:
@@ -196,7 +197,8 @@ def _settings(path):
         name = variant["id"]
         columns = variant.get("channels_per_scale", 1)
         if (not name.isidentifier() or name in seen or type(columns) is not int or columns < 1
-                or variant.keys() - {"id", "channels_per_scale"}):
+                or type(variant.get("integer_interlayer", False)) is not bool
+                or variant.keys() - {"id", "channels_per_scale", "integer_interlayer"}):
             raise ValueError(f"invalid or duplicate recipe choice {name!r}")
         seen.add(name)
     if not seen:

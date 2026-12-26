@@ -4,15 +4,17 @@ The broker serves these actions through :func:`register`: ``check`` is ``merlin 
 own subcommand; ``probe``, ``offload`` and ``run`` are bounded for the agent. All compile under
 ``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
-executes at most :data:`MAX_COUNT` small programs, at any fidelity level the design declares below
-``fpga-sim`` (``cycle-approx`` gives estimated cycles mid-turn; graded cycles come from
-``cycle-accurate``), or on one declared engine by name; ``fpga-sim`` is refused, since the
+executes at most :data:`MAX_COUNT` small programs, on a cycle model or RTL simulator; ``fpga-sim`` is refused, since the
 machine's one FPGA serves final tiers only. Only the design's own declarations are used: the
 agent cannot point a run at another ``sims/`` directory. The variables that select held-out
 programs or the baseline are removed from their environment (:data:`HIDDEN_ENV`), and
 they never read them.
 
-``run`` may also go to the background (``wait: false``): the broker queues it as a job on a
+``compare`` is its own tool, ``ablation``, that no level grants, so a run that lacks it keeps the tools it
+always had. It grades the compiler against a copy without one of its passes on the same programs
+(:mod:`merlin.oot.grading.versions`) and says whether to keep the pass.
+
+``run`` and ``compare`` may also go to the background (``wait: false``): the broker queues it as a job on a
 snapshot of the repository and returns a job id; ``oot_status`` and ``oot_result`` report on it
 (:mod:`merlin.agent.nodes.tools.jobs`). Either way the run takes the shared CPU allowance at the
 session's class (``$MERLIN_CPU_PRIORITY``, ``CHECK`` for the agent; :mod:`merlin.agent.nodes.cpu`),
@@ -31,12 +33,16 @@ from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
+from merlin.oot.grading.diagnostics import failure_graphs
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
+# oot_compare draws larger programs: on small ones a gain drowns in what the code's address costs.
+COMPARE_DIM = 96
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
 SEED_SPACE = 2**30
-HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_BASELINE", "MERLIN_BASELINE_RECEIPTS", "MERLIN_FINAL", "MERLIN_ALLOW_FPGA")
+HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_EXECUTION_RECEIPTS", "MERLIN_BASELINE", "MERLIN_BASELINE_RECEIPTS", "MERLIN_FINAL", "MERLIN_ALLOW_FPGA", "MERLIN_FROZEN_EVALUATION",
+              "MERLIN_ROUND_DIR", "MERLIN_SNAPSHOT_DIGEST", "MERLIN_PROGRESS_TIER", "MERLIN_DEVELOPMENT_PROGRESS")
 
 TOOLS = (
     ToolSpec(
@@ -65,9 +71,8 @@ TOOLS = (
             ),
             Action(
                 "oot_offload",
-                "Compile freshly drawn programs and run each on Spike with every accelerator command skipped: "
-                "reports how many commands forward() issued and how many output elements are right without them. "
-                "A program that issues none, or whose outputs are mostly right anyway, computed on the host core.",
+                "Check accelerator dependence on public witnesses. Inspect the MLIR and host graph on failure, "
+                "retired command names, product readouts and counts of mathematically observable outputs.",
                 ("offload",),
                 (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),
@@ -81,12 +86,9 @@ TOOLS = (
                 "oot_run",
                 "Compile a few programs, run the generated code on a simulator and compare every output element "
                 "with the reference. Returns each program's result and its harness, log and compile directory. "
-                "Pick a fidelity level (the design's first available simulator for it runs; metrics.engine names "
-                "it): functional (Spike; its cycles are not timing), cycle-approx (Spike plus a timing model; runs "
-                "in milliseconds; its cycles are ESTIMATES, not measurements, with busy cycles per unit and "
-                "instruction classes in metrics.profile_by_program) or cycle-accurate (the RTL: exact cycles, slow). "
-                "Or name one engine (spike, spike-timing, verilator, gsim). The Spike-based levels execute each "
-                "accelerator command at once, so check completion against RTL when qualifying a schedule. "
+                "Use cycle-approx (default) for numerical checks and cycle ESTIMATES. "
+                "Inspect busy cycles and instruction counts in metrics.profile_by_program. "
+                "Use cycle-accurate on small cases to check synchronization and completion on RTL. "
                 "Slow levels (cycle-accurate) can take minutes. Pass wait=false to submit the run as "
                 "a background job on a snapshot of the repository as it is now, keep working, and collect it with "
                 "oot_result (oot_status shows whether it is queued, with its place in the queue, or running). A few "
@@ -95,8 +97,8 @@ TOOLS = (
                 ("run",),
                 (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),
-                    Param("fidelity", "str", "functional, cycle-approx or cycle-accurate (default functional)"),
-                    Param("engine", "str", "one declared engine instead of a level (spike, spike-timing, verilator, "
+                    Param("fidelity", "str", "cycle-approx (default) or cycle-accurate"),
+                    Param("engine", "str", "one timing engine instead of a level (spike-timing, verilator, "
                           "gsim)"),
                     Param("count", "int", f"number of programs, at most {MAX_COUNT} (default 2)"),
                     Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
@@ -129,6 +131,38 @@ TOOLS = (
             ),
         ),
     ),
+    ToolSpec(
+        name="ablation",
+        summary="Time the compiler with and without one of its passes.",
+        transport=Transport.BROKER,
+        module=__name__,
+        actions=(
+            Action(
+                "oot_compare",
+                "Test whether one pass earns its place: compile the same few programs with your compiler and with a "
+                "copy that leaves the pass out, run both, and compare correctness and cycles. decision is keep "
+                "(correct everywhere, faster somewhere, slower nowhere), drop, mixed, no_change (the generated code is "
+                "identical), too_close (within noise_cycles, what the code's address alone can cost) or inconclusive, "
+                "with the reason and each program's cycles. The default cycle-approx "
+                "cycles are ESTIMATES; confirm a small gain with fidelity=cycle-accurate. Runs like oot_run, so "
+                "wait=false submits it as a background job.",
+                ("compare",),
+                (
+                    Param("repo", "path", "repository root (default: the workspace)", positional=True),
+                    Param("without", "str", "the pass to leave out: its name in dialect/transforms/pipeline.json, or a "
+                          "global transform of the plan", required=True),
+                    Param("fidelity", "str", "cycle-approx or cycle-accurate (default cycle-approx)"),
+                    Param("engine", "str", "one declared engine instead of a level"),
+                    Param("count", "int", f"number of programs, at most {MAX_COUNT} (default {MAX_COUNT})"),
+                    Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
+                    Param("families", "str", "program families, comma-separated (default: the manifest's)"),
+                    Param("max_dim", "int", f"largest m, k or n, at most {COMPARE_DIM} (default {COMPARE_DIM})"),
+                    Param("isa", "str", "spike --isa, e.g. rv64gcv for vector code"),
+                ),
+                background=True,
+            ),
+        ),
+    ),
 )
 
 
@@ -139,6 +173,14 @@ def register(commands) -> None:
     cli.register(commands)
     commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
+    compare = commands.add_parser("compare")
+    compare.add_argument("repo", nargs="?", type=Path)
+    compare.add_argument("--without", required=True)
+    for name in ("fidelity", "engine", "families", "isa"):
+        compare.add_argument(f"--{name}")
+    for name, default in (("count", MAX_COUNT), ("seed", PUBLIC_SEED), ("max-dim", COMPARE_DIM)):
+        compare.add_argument(f"--{name}", type=int, default=default)
+    compare.set_defaults(func=_compare)
     commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
 
 
@@ -156,14 +198,30 @@ def _probe(args) -> int:
 
 
 def _offload(args) -> int:
-    from merlin.oot.cli import _offload as offload
+    from merlin.oot.cli import _families, _repo
+    from merlin.oot.grading import offload
 
     if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
         print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
         return 2
-    args.seed, args.sandbox, args.out = agent_seed(args.seed), True, None
-    with _without(HIDDEN_ENV):
-        return offload(args)
+    with _without(HIDDEN_ENV), tempfile.TemporaryDirectory(dir=os.environ.get(SCRATCH_ENV)) as temp:
+        try:
+            report = offload.offload(_repo(args), count=args.count, seed=agent_seed(args.seed),
+                                     families=_families(args), sandbox=True, out=Path(temp),
+                                     timeout_s=TIMEOUT_S, max_dim=args.max_dim)
+        except (offload.ToolsMissing, RuntimeError, ValueError) as exc:
+            print(f"error: {exc}")
+            return 2
+        rows = []
+        for result in report.results:
+            row = {"program": result.program, "passed": result.passed, "detail": result.detail,
+                   "witnesses": result.witnesses}
+            if not result.passed:
+                row["diagnostics"] = failure_graphs(Path(temp) / result.program)
+            rows.append(row)
+        passed = offload.verdict(report)["passed"]
+        print(json.dumps({"passed": passed, "build_error": report.build_error, "programs": rows}))
+        return 0 if passed else 1
 
 
 @contextlib.contextmanager
@@ -183,12 +241,11 @@ def _run(args) -> int:
         print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
         return 2
     args.sims = args.design = None  # only the design's own declarations: a sims/ file names what gets executed
-    if _fpga(args, _repo(args)):
-        print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
+    if not _timing_request(args, _repo(args)):
         return 2
     out = args.out
     if out is None:
-        out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-", dir=os.environ.get(SCRATCH_ENV) or None))
+        out = Path(tempfile.mkdtemp(prefix="merlin-oot-", dir=os.environ.get(SCRATCH_ENV) or None))
     else:
         try:
             out.mkdir(parents=True, exist_ok=False)
@@ -212,7 +269,7 @@ def _run(args) -> int:
         dest = out / r.program
         files = {"harness": dest / "harness.c", "log": dest / f"{report.engine}.log", "compile": dest / "compile"}
         programs.append(
-            {"program": r.program, "family": r.family, "shape": r.shape, "passed": r.passed, "detail": r.detail,
+            {**({"diagnostics": failure_graphs(dest)} if not r.passed else {}), "program": r.program, "family": r.family, "shape": r.shape, "passed": r.passed, "detail": r.detail,
              "cycles": r.cycles, **{k: str(p) for k, p in files.items() if p.exists()}}
         )  # fmt: skip
     correct = sum(r.passed for r in report.results)
@@ -224,16 +281,66 @@ def _run(args) -> int:
     return 0 if verdict["passed"] else 1
 
 
-def _fpga(args, repo: Path) -> bool:
-    """Whether the run asks for the FPGA: the ``fpga-sim`` level, or an engine declared at that level."""
-    if args.fidelity == "fpga-sim":
-        return True
-    if not args.engine:
-        return False
-    from merlin.oot.engines import ToolsMissing, declarations
+def _compare(args) -> int:
+    """The workspace's compiler against a copy without one pass, on the same programs, engine and seed."""
+    from merlin.agent.nodes.steps.snapshot import IGNORE
+    from merlin.common import cache
+    from merlin.oot.cli import _families, _repo
+    from merlin.oot.engines import declarations
+    from merlin.oot.grading import run as execution
+    from merlin.oot.grading import versions
+    from merlin.oot.repository.hooks import without_pass
     from merlin.oot.repository.manifest import load
 
-    try:
-        return declarations.option(declarations.sims_dir(load(repo).target), args.engine).fidelity == "fpga-sim"
-    except (ToolsMissing, ValueError, OSError):
-        return False  # not declared: the run itself says so
+    if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= COMPARE_DIM:
+        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{COMPARE_DIM}")
+        return 2
+    repo = _repo(args)
+    if not _timing_request(args, repo):
+        return 2
+    fidelity = args.fidelity or (None if args.engine else "cycle-approx")
+    out = Path(tempfile.mkdtemp(prefix="merlin-oot-compare-", dir=os.environ.get(SCRATCH_ENV) or None))
+    jobs = execution.jobs_for(2 * args.count)
+    with _without(HIDDEN_ENV):
+        try:
+            other = cache.copy_tree(repo, out / "without", ignore=IGNORE)
+            without_pass(other, args.without)
+            grading = cpu.run_at(
+                cpu.priority(cpu_pool.CHECK), versions.grade, [f"without={other}", f"with={repo}"], cpus=jobs,
+                label=f"oot_compare {out.name}", engine=args.engine, fidelity=fidelity, count=args.count,
+                seed=agent_seed(args.seed), families=_families(args), sandbox=True, out=out / "runs",
+                timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, jobs=jobs,
+            )  # fmt: skip
+            engine = declarations.option(declarations.sims_dir(load(repo).target), grading.reports[0].engine)
+        except (execution.ToolsMissing, RuntimeError, ValueError, OSError) as exc:
+            print(f"error: {exc}")
+            return 2
+    comparison, report = grading.comparison(), grading.reports[0]
+    noise = engine.run.get("placement_cycles")
+    print(json.dumps({**versions.decide(grading, noise or 0), "pass": args.without, "engine": report.engine,
+                      "fidelity": report.fidelity, "noise_cycles": noise if noise is not None else "not measured",
+                      "speedup": comparison["speedup"]["with"],
+                      "cycles": comparison["cycles"], "seed": args.seed}, indent=1))
+    return 0
+
+
+def _timing_request(args, repo: Path) -> bool:
+    """Constrain agent numerical execution to timing models and RTL."""
+    fidelity = args.fidelity
+    if args.engine:
+        from merlin.oot.engines import ToolsMissing, declarations
+        from merlin.oot.repository.manifest import load
+
+        try:
+            directory = declarations.sims_dir(load(repo).target)
+            fidelity = declarations.option(directory, args.engine).fidelity
+        except (ToolsMissing, ValueError, OSError) as exc:
+            print(f"error: {exc}")
+            return False
+    if fidelity == "fpga-sim":
+        print("error: FPGA execution is available in final grader tiers only")
+        return False
+    if fidelity == "functional":
+        print("error: use cycle-approx for outputs and cycles, or cycle-accurate for small RTL checks")
+        return False
+    return True

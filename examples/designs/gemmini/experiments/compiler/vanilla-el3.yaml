@@ -1,0 +1,92 @@
+extends: compiler-study-base.yaml
+name: gemmini-vanilla-el3
+repeats: 1
+parallel: 1
+full_stages: true
+defer_final: true
+eval_seed: 1
+authoring_seconds: 14400
+grading_drain_seconds: 900
+
+arms:
+  - level: 3
+    without: [cca]
+
+run:
+  name: gemmini-vanilla-el3
+  compiler_profile: framework
+  task:
+    prompt_file: task-paper-framework.md
+    tools: [oot]
+    tool_inputs:
+      frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+  oot:
+    target: gemmini
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [tile, isa]
+    author_lowering: true
+    host_compilation: merlin
+    accepts: [dispatch, dispatch_bias]
+  codex:
+    cli_version: "0.178.0"
+    ignore_user_config: true
+    helpers: 2
+    deny_read:
+      - ../../../../../../private
+      - ../../../../../../gemmini-mlir
+      - ../../../../../../atlas-mlir
+      - ../../../../../../mx-gemmini-mlir
+      - ../../../../../../model2mlir
+      - ../../../../../../.tmp
+      - ../../../../tutorials
+      - ../../../../../out/archive
+      - ../../../../../out/artifacts
+      - ../../../../../out/development
+      - ../../../../../out/experts
+      - ../../../../../out/tutorials
+      - ../../../../../out/gemmini-experiment
+      - ../../../../../out/experiments/multi
+      - ../../../../../out/experiments/gemmini/gemmini-library
+      - ../../../../../out/experiments/gemmini/gemmini-scheduling
+      - ../../../../../out/experiments/gemmini/gemmini-scheduling-ablation
+      - ../../../../../out/experiments/gemmini/compiler/review
+  grader:
+    background: true
+    lanes: 2
+    ahead: 1
+    parallel_measures: 2
+    tiers:
+      functional-full:
+        cwd: grader
+        timeout_s: 7200
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, functional, --all-functional,
+               --fidelity, cycle-approx, --runtime-evidence, --timeout, "300", --verdict]
+        final: true
+  stages:
+    - name: functional
+      tiers: [functional-panel, offload, rtl-checks]
+      repair: false
+    - name: performance
+      tiers: [functional-panel, offload, rtl-checks, dense-speed, convolution-speed,
+              int8-readout-speed, shared-projection-speed]
+      arms: 3
+      integration: false
+      repair: false
+      budget: {max_rounds: 4}
+      objective:
+        tier: dense-speed
+        minimums: {convolution-speed: 0.99, int8-readout-speed: 0.99, shared-projection-speed: 0.99}
+      focus:
+        - Improve matrix tiling and transfer scheduling.
+        - Improve direct and strided convolution.
+        - Improve scaled readout and shared projections.
+    - name: full-model
+      tiers: [functional-panel, offload, rtl-checks, dense-speed, convolution-speed,
+              int8-readout-speed, shared-projection-speed, model-development]
+      objective:
+        tier: model-development
+        minimums: {dense-speed: 0.99, convolution-speed: 0.99,
+                   int8-readout-speed: 0.99, shared-projection-speed: 0.99}
+      repair: false

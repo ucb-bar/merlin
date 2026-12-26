@@ -19,7 +19,7 @@ last file descriptor: nothing leaks. A request that cannot be served at once que
 is recognised by its free lock and removed). A waiter takes free slots only when enough are free
 for every live waiter ahead of it as well, so lower priority numbers are served first host-wide:
 ``AGENT`` (work an agent waits on) before ``GRADE`` before ``PREPARE`` before ``CHECK``
-(self-checks); within a priority, first come first served. A request that names no priority gets
+(self-checks); within a priority, interleave queued batches across processes in arrival order. A request that names no priority gets
 :func:`priority`: ``$MERLIN_CPU_PRIORITY`` (a class name in any case, or a number), else ``GRADE``,
 lowered to the class ``$MERLIN_CPU_PRIORITY_FILE`` names when that file names a lower one. The file is
 read at every request, so whoever owns it can demote (or restore) a running process's future
@@ -199,7 +199,7 @@ class _Gate:
             finally:
                 os.close(fd)
             found.append((_key(path.name), int(parts[3]), path.name))
-        return sorted(found)
+        return _interleave(found)
 
     def enqueue(self, name: str) -> tuple[Path, int]:
         """The waiter file ``name``, locked before it is visible so no one mistakes it for a dead owner's."""
@@ -215,7 +215,11 @@ class _Gate:
         key, entry = _key(mine), None
         try:
             while True:
-                ahead = sum(n for k, n, name in self.queue() if name != mine and k < key)
+                queue = self.queue()
+                if entry is None:
+                    ahead = sum(n for k, n, _ in queue if k < key)
+                else:
+                    ahead = sum(n for _, n, _ in itertools.takewhile(lambda row: row[2] != mine, queue))
                 if ahead + cpus <= self.free():
                     fds = self.take(cpus, note)
                     if fds is not None:
@@ -248,6 +252,19 @@ class _Gate:
                                                                "label": raw.get("label") or ""})  # fmt: skip
             row["cpus"] = row.get("cpus", 0) + 1
         return list(rows.values())
+
+
+def _interleave(waiters: list[tuple[tuple, int, str]]) -> list[tuple[tuple, int, str]]:
+    """Give each tier process one place per wave before its second, preserving priority."""
+    waves = {}
+    ranked = []
+    for row in sorted(waiters):
+        (level, arrival, tie), _, _ = row
+        requester = (level, tie.partition("-")[0])
+        wave = waves.get(requester, 0)
+        waves[requester] = wave + 1
+        ranked.append(((level, wave, arrival, tie), row))
+    return [row for _, row in sorted(ranked)]
 
 
 def _key(name: str) -> tuple[int, int, str]:

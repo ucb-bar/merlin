@@ -13,6 +13,7 @@ the granted Merlin actions from outside the sandbox.
 from __future__ import annotations
 
 import importlib
+import os
 import pkgutil
 import sys
 from collections.abc import Iterable, Mapping, Sequence
@@ -125,6 +126,7 @@ class BrokerLaunch:
     author_lowering: bool = False
     compiler_profile: str | None = None
     prioritize_checks: bool = False
+    progress: Path | None = None
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
@@ -138,6 +140,11 @@ class BrokerLaunch:
         env = {**cache.env(), "PYTHONPATH": str(src), **cpu.env(
             cpu_pool.AGENT if self.prioritize_checks else cpu_pool.CHECK,
         )}
+        for name in (cpu_pool.CPUS_ENV, cpu_pool.POOL_ENV):
+            if name in os.environ:
+                env[name] = os.environ[name]
+        if self.progress is not None:
+            env["MERLIN_DEVELOPMENT_PROGRESS"] = str(self.progress)
         if any(tool.name in {"oot", "development", "lower", "schedule"} for tool in tools):
             env.update(_runtime_env(self.design))
         if self.design is not None:
@@ -149,7 +156,7 @@ class BrokerLaunch:
         return McpServer(
             name=BROKER_SERVER,
             command=tuple(command),
-            env=env,
+            env=cpu_pool.child_env(env),
             cwd=self.workspace,
             tools=tuple(a.name for t in tools for a in t.served(self.bindings.get(t.name, {}))),
             timeout_s=600.0,

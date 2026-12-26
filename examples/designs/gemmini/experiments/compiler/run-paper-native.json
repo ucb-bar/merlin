@@ -110,7 +110,7 @@
           "merlin.oot",
           "rtl-checks",
           "--gate",
-          "fence_before_return,output_store_coverage,decode_clean,funct_legal,local_address_bounds,forbidden_instructions",
+          "fence_before_return,output_store_coverage,decode_clean,command_available,set_before_use,local_address_bounds,forbidden_instructions,transfer_limits,program_result,pass_results",
           "--families",
           "matmul,matmul_chain,residual,conv",
           "--count",

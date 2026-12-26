@@ -37,6 +37,8 @@ class RoundRecord:
     commit: str | None = None
     # Seconds spent grading this round (duration_s is the agent's turn).
     grade_s: float | None = None
+    # Wall clock at which this verdict became available to the loop.
+    graded_at: float | None = None
     # Tool calls the agent made this round, by tool name (shows whether a granted tool was used).
     tool_calls: dict[str, int] = field(default_factory=dict)
     # Codex helper threads the agent spawned; their tokens are in usage. False: usage is a lower bound.

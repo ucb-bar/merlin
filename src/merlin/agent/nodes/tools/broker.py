@@ -81,6 +81,21 @@ class Broker:
         self.actions: dict[str, tuple[ToolSpec, Action]] = {
             a.name: (t, a) for t in tools for a in t.served(self.bindings.get(t.name, {}))
         }
+        self.experts = []
+        if catalog := self.bindings.get("cca", {}).get("expert_catalog"):
+            from merlin.tools.cca.api import expert_ids
+
+            self.experts = expert_ids(catalog)
+
+    def _schema(self, tool: ToolSpec, action: Action) -> dict[str, Any]:
+        bound = self.bound(tool, action)
+        schema = action.input_schema(bound)
+        if "expert_catalog" in bound:
+            schema["properties"].pop("expert", None)
+            schema["properties"]["expert_id"]["enum"] = self.experts
+            if action.name != "cca_schedule" and "expert_id" not in schema["required"]:
+                schema["required"].append("expert_id")
+        return schema
 
     def bound(self, tool: ToolSpec, action: Action) -> dict[str, Path]:
         """The parameters of ``action`` the run supplies."""
@@ -105,9 +120,11 @@ class Broker:
     # ---- policy ---------------------------------------------------------------------------
 
     def _checked(self, action: Action, arguments: dict[str, Any], bound: Mapping[str, Path] = {}) -> dict[str, Any]:
-        given = sorted(set(arguments) & set(bound))
+        given = sorted(set(arguments) & (set(bound) | set(action.bound_only)))
         if given:
             raise Refused(f"{', '.join(given)}: supplied by the run; leave {'it' if len(given) == 1 else 'them'} out")
+        if "expert_catalog" in bound and ("expert" in arguments or arguments.get("expert_id") not in self.experts):
+            raise Refused("choose an expert_id from the pinned catalog and omit expert")
         out = dict(arguments)
         for p in action.params:
             value = arguments.get(p.name)
@@ -132,11 +149,14 @@ class Broker:
         replacements = {str(path): "<private>" for path in self.deny}
         replacements.update({str(path): f"<{name}>" for name, path in bound.items()})
         for path in sorted(replacements, key=len, reverse=True):
-            text = text.replace(path + os.sep, replacements[path] + os.sep)
-            for end in ('"', "'", "\n", " ", ":", ",", ")", "]"):
-                text = text.replace(path + end, replacements[path] + end)
-            if text.endswith(path):
-                text = text[:-len(path)] + replacements[path]
+            # Match the audit's path boundary, including Markdown backticks.
+            # A diagnostic copied verbatim into an experiment must be safe to log.
+            chunks = text.split(path)
+            if len(chunks) > 1:
+                text = chunks[0] + "".join(
+                    (path if tail and (tail[0].isalnum() or tail[0] in "_.-") else replacements[path]) + tail
+                    for tail in chunks[1:]
+                )
         return text
 
     # ---- calls ----------------------------------------------------------------------------
@@ -153,6 +173,10 @@ class Broker:
             return self._job_call(record, start, tool, action, arguments)
         bound = self.bound(tool, action)
         arguments = dict(arguments)
+        # Checking the author's own emitted order does not require a workload-matched expert.
+        # An explicit catalog still goes through the override check.
+        if name == "cca_schedule" and not {"expert_id", "expert_catalog"}.intersection(arguments):
+            bound.pop("expert_catalog", None)
         wait = arguments.pop(WAIT.name, True) if action.background else True
         try:
             checked = self._checked(action, arguments, bound)
@@ -198,13 +222,41 @@ class Broker:
             return self._log(record, start, f"refused: unknown arguments: {', '.join(sorted(unknown))}", True,
                              refused=True)  # fmt: skip
         job = arguments.get("job")
+        if action.job == "checkpoint":
+            from merlin.agent.nodes.tools import checkpoint
+
+            try:
+                batch = checkpoint.submit(self, tool, arguments)
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+                reason = str(exc) if isinstance(exc, ValueError) else "check the compiler and development assignment"
+                return self._log(record, start, self._redacted(f"refused: {reason}", self.bindings[tool.name]),
+                                 True, refused=True)
+            record["checkpoint"] = batch
+            return self._log(record, start, json.dumps(batch), False)
         try:
             if action.job == "result":
                 if not job:
                     return self._log(record, start, "refused: missing required argument 'job'", True, refused=True)
                 text, error = self.jobs.result(str(job), float(arguments.get("wait_s", 60)))
             else:
-                text, error = json.dumps(self.jobs.status(str(job) if job else None), indent=1), False
+                status = self.jobs.status(str(job) if job else None)
+                if not job and action.name == "development_status" and (root := os.getenv("MERLIN_DEVELOPMENT_PROGRESS")):
+                    from merlin.agent.nodes.steps.brief import provisional
+                    from merlin.oot.grading.diagnostics import failures
+
+                    if diagnostics := failures(Path(root)):
+                        status["failures"] = diagnostics
+
+                    for marker in sorted(Path(root).glob("*/progress/pending"), reverse=True):
+                        try:
+                            directory = marker.parent.parent
+                            rows = provisional(directory, marker.read_text())
+                            if rows and marker.exists():
+                                status["provisional"] = {"round": int(directory.name), "passing_cases": rows}
+                                break
+                        except (ValueError, OSError):
+                            continue
+                text, error = json.dumps(status, indent=1), False
         except KeyError as exc:
             text, error = str(exc.args[0]), True
         except (TypeError, ValueError) as exc:
@@ -238,7 +290,7 @@ class Broker:
         elif method == "tools/list":
             result = {
                 "tools": [
-                    {"name": a.name, "description": a.summary, "inputSchema": a.input_schema(self.bound(t, a))}
+                    {"name": a.name, "description": a.summary, "inputSchema": self._schema(t, a)}
                     for t, a in self.actions.values()
                 ]
             }

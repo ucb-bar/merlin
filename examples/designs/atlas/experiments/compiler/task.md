@@ -10,6 +10,10 @@ Preserve the ordered BF16 result and every output. Include a test for each
 optimization, especially when a partial can remain on the device.
 
 Penguin grades the image against CPU PyTorch bytes before reporting device
-cycles. The performance stage compares the same input with a private
+cycles. Prioritize useful Atlas engine utilization. Use the per-image MXU,
+VPU and DMA profiles to find idle spans, reduce redundant transfers and keep
+independent work in flight when the buffer and completion rules allow it.
+For a fixed workload, prefer more useful results per cycle with exact outputs.
+The performance stage compares the same input with a private
 handwritten compiler. The final grade checks different captures and reports
 strict schedule admission.

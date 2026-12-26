@@ -1,0 +1,76 @@
+extends: compiler-study-base.yaml
+name: gemmini-optimization-pilot
+repeats: 1
+full_stages: true
+defer_final: true
+eval_seed: 1
+authoring_seconds: 1500
+grading_drain_seconds: 600
+
+arms:
+  - level: 3
+    without: [cca]
+  - level: 4
+    without: [cca]
+    run: compiler-tools
+
+run:
+  name: gemmini-optimization-pilot
+  compiler_profile: dispatch
+  codex:
+    cli_version: "0.178.0"
+    ignore_user_config: true
+  task:
+    prompt: |
+      Improve the supplied functional Gemmini compiler. Focus on reusable rules for direct convolution and shared-weight projections. Start from the placed MLIR, the public workloads, and the baseline grade.
+
+      Keep the logical computation, all live results, and the numerical contract. Use shape, layout, access and storage constraints to select a legal schedule for each new input. Compare emitted transfers, compute and completion with the intended schedule. Keep a correct fallback when the fast path cannot apply.
+
+      Use the compiler tools available in this run to inspect evidence and develop the rule. Run exact checks before requesting cycle measurements. Record the source pattern, the selection rule, the implemented change, and the paired measurements in your report.
+    tools: [oot, development, circt]
+    tool_inputs:
+      frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+      development:
+        catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+        witness_catalog: $MERLIN_DEVELOPMENT_WITNESS_CATALOG
+        panel: $MERLIN_PERFORMANCE_PANEL
+        bundle: $MERLIN_DENSE_PANEL_BUNDLE
+        timing: $MERLIN_DEVELOPMENT_TIMING_WITNESSES
+      circt: {facts: $MERLIN_RTL_FACTS}
+  grader:
+    background: true
+    lanes: 2
+    ahead: 1
+    parallel_measures: 2
+  oot:
+    target: gemmini
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [tile, isa]
+    author_lowering: true
+    host_compilation: merlin
+    accepts: [dispatch, dispatch_bias]
+  experiment:
+    level: 3
+    without: [cca]
+  stages:
+    - name: performance
+      arms: 1
+      tiers: [functional-panel, offload, rtl-checks, convolution-speed, shared-projection-speed]
+      objective:
+        tier: shared-projection-speed
+        minimums: {convolution-speed: 0.99}
+      budget: {max_rounds: 5, round_timeout_s: 420}
+      repair: false
+      focus: [Optimize reusable compilation rules for direct convolution and shared-RHS projections.]
+
+runs:
+  compiler-tools:
+    name: gemmini-optimization-pilot-tools
+    compiler_profile: optimized
+    task:
+      paths: {TRANSFORMATIONS: ../../../../../lib/transformations}
+      tools: [oot, development, circt, schedule, lower]
+      tool_inputs:
+        lower: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}

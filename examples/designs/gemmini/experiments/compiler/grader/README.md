@@ -6,7 +6,8 @@
 | --- | --- |
 | Compiler structure | Check the manifest, generated dialects and target passes. Probe unseen products and connected programs through the declared chain. |
 | Numerical correctness | Execute sampled programs, the fixed PyTorch panel and the public int8 phase against independent expected outputs on Spike. |
-| Device execution | Skip accelerator commands on Spike and check whether results still agree. Check command traces for the final fence and output coverage. |
+| Layer forms | Execute one product or convolution for every combination of bias, ReLU and exit that the spec allows. A form missing from this tier fails a unit test. |
+| Device execution | Verify numerical outputs and product readouts on pinned Annotated Spike. Skip commands on a separate trap run and score only observable elements. Check final fences and output coverage separately. |
 | Translation proof | Compile a spec-derived raw DIM16 tile with the candidate. Check its tile, ISA, LLVM and RV64 object, then replay its command schedule in Lean. This check provides advisory feedback. |
 | Performance | Compare the fixed dense panel on Annotated Spike. Report untimed cases and require coverage of the cases the baseline timed for a speedup score. |
 | Model execution | Compile, link and execute complete development phases. Measure captured contraction sites, independent sections and stitched sections. |
@@ -14,7 +15,7 @@
 
 The grader reads `MERLIN_BUNDLE_RESNET50` for the development capture, `MERLIN_QUALIFY_BUNDLE` for held-out evaluation, and `MERLIN_RTL_FACTS` for command checks. The [study preflight](../../../../../tutorials/02c-coverage-and-study-handoff.ipynb) checks the inputs before launch. For the FPGA variant, the grading host also needs the configured FireSim manager and image access.
 
-Set `MERLIN_FUNCTIONAL_PANEL` to the passing `functional-gate` JSON, `MERLIN_PERFORMANCE_PANEL` to the measured `performance-gate` JSON and `MERLIN_DENSE_PANEL_BUNDLE` to its dense capture directory. Set `MERLIN_PAPER_FIXTURES` to the original catalog and fixture directory and `MERLIN_PAPER_CAPTURES` to the checked PyTorch replays. The preflight pins these inputs. The author and its compiler subprocess cannot read the grader's case files or goldens. To review a single case, use `merlin oot grade-panel COMPILER --kind paper --main-only --case C02`. This is an exact numerical replay on Spike. For paper cycle comparisons use the original FireSim image and counter scope with the original warm-call protocol.
+Set `MERLIN_FUNCTIONAL_PANEL` to the passing `functional-gate` JSON, `MERLIN_PERFORMANCE_PANEL` to the measured `performance-gate` JSON and `MERLIN_DENSE_PANEL_BUNDLE` to its dense capture directory. Set `MERLIN_PAPER_FIXTURES` to the original catalog and fixture directory and `MERLIN_PAPER_CAPTURES` to the checked PyTorch replays. The preflight pins these inputs. The author and its compiler subprocess cannot read the grader's case files or goldens. To review a single case, use `merlin oot grade-panel COMPILER --kind paper --main-only --case C02`. This checks the exact outputs on Annotated Spike. For paper cycle comparisons use the original FireSim image and counter scope with the original warm-call protocol.
 
 The [exploration study](../study-exploration.json) runs all three stages for each of four levels, with three repeats at GPT-6.1 Sol and high reasoning. `merlin agent study STUDY --prepared-inputs RECEIPT --plan` reports the arm directories and verifies the prepared inputs. Each completed run records its selected commits and final verdict in `stages.json`.
 
@@ -22,7 +23,7 @@ The [paper comparison](../paper-comparison.md) uses separate native, framework, 
 
 The [qualified cycle-approximate study](../study-qualified.json) starts the first repeat of all four tool levels together. Its public timing witnesses come from `merlin design study-panel --emit-timing-witnesses`. Bind the generated `panel.json` as `MERLIN_DEVELOPMENT_TIMING_WITNESSES`. A worker can inspect the live input and replay its assigned witnesses. Merlin verifies the ABI, checks the PyTorch outputs and observed commands, then times that same ELF. Promotion still requires the full regression and paired timing panels.
 
-After the authoring window closes, run `merlin agent study STUDY --prepared-inputs RECEIPT --out RUN --evaluate-frozen`. The evaluator reads each run's latest promoted tag. Use [the single EL3 development study](../study-development-el3.json) to compare with the paper's four-hour, no-expert-kernel compiler. Set `MERLIN_PAPER_TIMING_REFERENCE` to its `F10-FULL-NOREF-NOCCA` timing receipt. The evaluator compares the original 89 cases on the same pinned Annotated Spike build. Its `paper-coverage.json` includes paired speedup and coverage by family, including the 16 Figure 8 cases (`main16`), with separate columns for the archived FireSim cycles.
+After the authoring window closes, run `merlin agent study STUDY --prepared-inputs RECEIPT --out RUN --evaluate-frozen`. The evaluator reads each run's latest promoted tag. Use [the single EL3 development study](../development-el3.yaml) to compare with the paper's four-hour, no-expert-kernel compiler. Set `MERLIN_PAPER_TIMING_REFERENCE` to its `F10-FULL-NOREF-NOCCA` timing receipt. The evaluator compares the original 89 cases on the same pinned Annotated Spike build. Its `paper-coverage.json` includes paired speedup and coverage by family, including the 16 Figure 8 cases (`main16`), with separate columns for the archived FireSim cycles.
 
 Set `MERLIN_LEAN_PROJECT` to the pinned LeanMLIR checkout and `MERLIN_LAKE` to its Lake executable if it is outside `PATH`. The evaluator loads the maintained verifier from the sibling `gemmini-mlir` checkout or `MERLIN_GEMMINI_OOT_SOURCE`. The candidate and its compiler subprocess stay isolated from that checkout. The advisory proof tier reports a missing verifier or tool and saves the certificate under the round's `oot-run/` directory on success. [Proof scope and assumptions](../../../../../../docs/derivation-capsules.md#gemmini-raw-tiles)
 
@@ -43,10 +44,45 @@ Build the performance roster from declared applications and RTL storage facts. F
 
 The `speed` tier reads the frozen dense selection. `model-families` adds generated layer cases. The full-model stage requires whole-phase execution, scores isolated ResNet-50 contractions and reports section and stitched estimates. For model-level timing, preserve the multiplicities of the stem, identity and projection bottlenecks, pooling and FC. [Current run configuration](../run.json) · [Contraction grading](../../../../../../src/merlin/oot/grading/qualify.py)
 
+### Early tuning in the [EL3 development study](../development-el3.yaml)
+
+```text
+Compiler snapshot
+  ├─ numerical panel                 ┐
+  ├─ biased convolution              │
+  ├─ offload probes                  │
+  ├─ command checks                  ├─ all eight required for release
+  ├─ transfer boundaries             │
+  ├─ scaled readout                  │
+  ├─ shared projections              │
+  └─ small Annotated Spike + gSIM    ┘
+             │
+             ├─ partial grade → repair + eligible tuning workers → regrade
+             └─ complete grade → scored team → model checks → frozen evaluation
+```
+
+Use `development_checkpoint()` for public replays, `development_status()` for progress and
+`development_result(job=...)` for the result. The driver checks the declared prerequisites
+for each provisional worker independently, then compares each merged change against
+the current compiler on the same cases. The YAML limits the team to four authors.
+The offload and command probes trap accelerator instructions to examine host behavior.
+These probes cannot provide accelerator outputs or timing.
+
+Reproduce the small runtime gate from a generated compiler checkout with a valid toolchain.
+
+```sh
+merlin oot run "$COMPILER" --fidelity cycle-approx --confirm-engine gsim \
+  --families dispatch,dispatch_bias,dispatch_bias_scale,conv \
+  --count 4 --max-dim 16 --seed 1 --sandbox --timeout 90 --verdict
+```
+
+Each passing case records the ELF digest, RTL status and cycles in
+`metrics.profile_by_program[case].runtime_confirmation`. Only model estimates enter the development score.
+
 ### When to use each simulator
 
-- Use functional Spike for numerical execution and Annotated Spike for development performance feedback. Keep untimed cases visible.
-- Use gsim after freeze for paired RTL measurements. Keep baseline and candidate on the same engine build, memory model, inputs and counter scope.
+- Use pinned Annotated Spike to check outputs and collect cycle estimates together. If the model cannot price an executed instruction, a correct case can still lack an estimate. Missing counter bindings fail before execution.
+- Run gSIM on small binaries during development to catch runtime and synchronization errors. After freeze, compare paired RTL measurements on the same engine build, memory model, inputs and counter scope.
 - Use Verilator as a second RTL implementation for mismatches and selected confirmations. Gemmini's current GemminiRocketConfig declaration offers gsim first and Verilator second. VCS would need its own pinned harness, RTL and memory configuration. Use it when that configuration is a required sign-off target or when investigating reset, X-state, or clocking behavior specific to that flow. The current Gemmini declaration has no VCS option. [Simulator configuration](../../../sims/cycle-accurate.json)
 
 Run a short baseline qualification on the fixed roster before starting the agent study. Use exact outputs for integer contracts and the declared tolerance for floating contracts. Compare performance within each engine across the same fixed cases, retain per-family results and regressions, and confirm final claims on the engine and counter scope they name.

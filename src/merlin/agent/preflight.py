@@ -6,7 +6,7 @@ from pathlib import Path
 from string import ascii_uppercase
 from unittest.mock import patch
 
-from merlin.agent.config import ConfigError, read_settings, settings_digest
+from merlin.agent.config import ConfigError, read_run_settings, read_settings, settings_digest
 from merlin.agent.study import load_study
 from merlin.api import load_bundle
 from merlin.common import paths
@@ -15,7 +15,6 @@ from merlin.common.text import identifier
 from merlin.verification.numerical import load_arguments
 
 BUNDLE_VARIABLES = ("MERLIN_BUNDLE_RESNET50", "MERLIN_QUALIFY_BUNDLE")
-FACT_VARIABLES = ("MERLIN_GEMMINI_FACTS", "MERLIN_RTL_FACTS")
 PANEL_VARIABLES = {
     "MERLIN_FUNCTIONAL_PANEL": None,
     "MERLIN_PERFORMANCE_PANEL": None,
@@ -41,27 +40,40 @@ def declared_inputs(study):
     roles = read_settings(study).get("preparation")
     if roles is None:
         return None
-    if not isinstance(roles, dict) or set(roles) != {"development", "qualification", "files"}:
-        raise ValueError("preparation needs development, qualification and files roles")
+    optional = {"dense_cases"}
+    if not isinstance(roles, dict) or roles.keys() - optional not in ({"files"}, {"development", "qualification", "files"}):
+        raise ValueError("preparation needs files and may also declare development and qualification bundles")
     files = roles["files"]
     if not isinstance(files, dict):
         raise ValueError("preparation.files must map environment variables to relative filenames")
-    names = [roles["development"], roles["qualification"], *files]
-    if (any(not isinstance(k, str) or not identifier(k, first=ascii_uppercase) for k in names)
+    files = {name: value for name, value in files.items() if value is not False}  # false drops an inherited input
+    if "dense_cases" in roles:
+        from merlin.agent.dense_inputs import generated_files
+
+        generated = generated_files(roles["dense_cases"])
+        if generated.keys() & files.keys():
+            raise ValueError("preparation.files cannot override a generated input role")
+        files = files | generated
+    names = [*_bundle_roles(roles), *files]
+    if (not names or any(not isinstance(k, str) or not identifier(k, first=ascii_uppercase) for k in names)
             or len(set(names)) != len(names)):
         raise ValueError("preparation roles must name distinct environment variables")
     for filename in files.values():
         if filename is not None and (not isinstance(filename, str) or not filename
                                      or Path(filename).is_absolute() or ".." in Path(filename).parts):
             raise ValueError("preparation filenames must stay within their input directory")
-    return roles
+    return roles | {"files": files}
+
+
+def _bundle_roles(roles):
+    return tuple(roles[key] for key in ("development", "qualification") if key in roles)
 
 
 def resolve_inputs(study, supplied):
     roles = declared_inputs(study)
     if roles is None:
         raise ValueError("study does not declare preparation inputs")
-    names = (roles["development"], roles["qualification"], *roles["files"])
+    names = (*_bundle_roles(roles), *roles["files"])
     if unknown := supplied.keys() - set(names):
         raise ValueError(f"undeclared study inputs: {', '.join(sorted(unknown))}")
     resolved = {}
@@ -93,9 +105,13 @@ def _prepared_panels(environment, *, development, qualification):
 def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     roles = declared_inputs(study)
     configs = load_study(study).run_configs
-    training, held = roles["development"], roles["qualification"]
-    phase_inputs = {name: _phase_inputs(load_bundle(environment[name])) for name in (training, held)}
-    bundle_digests = {name: sha256_file(Path(environment[name]) / "bundle.json") for name in (training, held)}
+    bundles = _bundle_roles(roles)
+    if dense := roles.get("dense_cases"):
+        from merlin.agent.dense_inputs import check_inputs
+
+        check_inputs(dense, study, environment)
+    phase_inputs = {name: _phase_inputs(load_bundle(environment[name])) for name in bundles}
+    bundle_digests = {name: sha256_file(Path(environment[name]) / "bundle.json") for name in bundles}
     files = {}
     for name, filename in roles["files"].items():
         path = Path(environment[name])
@@ -107,28 +123,44 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
 
             validate(path)
         if name in PANEL_VARIABLES and PANEL_VARIABLES[name] == filename:
-            files[name] = _panel_digest(name, path, bundle_digests[training])
+            files[name] = _panel_digest(name, path, bundle_digests.get(roles.get("development")))
         elif filename is None and path.is_dir():
             from merlin.common.cache import tree_digest
 
             files[name] = tree_digest(path)
         else:
             files[name] = sha256_file(member)
-    _prepared_panels(environment, development=training, qualification=held)
+    distinct = None
+    if bundles:
+        training, held = bundles
+        _prepared_panels(environment, development=training, qualification=held)
+        distinct = _distinct_inputs(phase_inputs, bundles) and not set(
+            map(tuple, phase_inputs[training].values())
+        ).intersection(map(tuple, phase_inputs[held].values()))
+    from merlin.agent.workflow import pin
+
+    workflows = {}
     for config in configs:
-        require_timing_baselines(config, environment)
-    distinct = _distinct_inputs(phase_inputs, (training, held)) and not set(
-        map(tuple, phase_inputs[training].values())
-    ).intersection(map(tuple, phase_inputs[held].values()))
-    pins = ({"run_config_sha256": settings_digest(configs[0]), "prompt_sha256s": _prompt_digests(configs[0])}
-            if len(configs) == 1 else
-            {"run_configs": {config.name: {"sha256": settings_digest(config), "prompts": _prompt_digests(config)}
-                             for config in configs}})
+        require_timing_baselines(config.path, environment, variant=config.variant)
+        if derived := pin(config, environment):
+            workflows[config.name] = derived
+    run_pins = {
+        config.name: {"sha256": settings_digest(config.path, variant=config.variant),
+                      "prompts": _prompt_digests(config.path, variant=config.variant)}
+        for config in configs
+    }
+    if len(configs) == 1 and configs[0].variant is None:
+        pin = run_pins[configs[0].name]
+        pins = {"run_config_sha256": pin["sha256"], "prompt_sha256s": pin["prompts"]}
+    else:
+        pins = {"run_configs": run_pins}
+    if workflows:
+        pins["derived_workflows"] = workflows
     return {"schema": PREPARATION_SCHEMA, "study_sha256": settings_digest(study), **pins,
             "bundle_sha256s": bundle_digests, "phase_input_sha256s": phase_inputs, "file_sha256s": files,
             "environment": environment, "distinct_development_and_held_out_captures": distinct,
             "doctor_exit": doctor_exit, "disk": {"free_bytes": free_bytes, "minimum_bytes": minimum},
-            "compiler_preflight_passed": doctor_exit == 0 and free_bytes >= minimum and distinct}
+            "compiler_preflight_passed": doctor_exit == 0 and free_bytes >= minimum and distinct is not False}
 
 
 def _panel_digest(variable, path, development_bundle):
@@ -178,9 +210,9 @@ def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES):
                 and all(training[name] and held[name] and training[name] != held[name] for name in training))
 
 
-def _prompt_digests(path):
+def _prompt_digests(path, *, variant=None):
     """Pin the authored task, instructions and guide library used by the broker."""
-    raw = read_settings(path)
+    raw = read_run_settings(path, variant=variant)
     settings = raw.get("task", {})
     files = {key: sha256_file(path.parent / settings[key])
              for key in ("prompt_file", "instructions_file") if key in settings}
@@ -195,7 +227,7 @@ def _prompt_digests(path):
     return files
 
 
-def select_study_inputs(fact_path, *, development=None, qualification=None, selected=None):
+def select_study_inputs(fact_path, *, target=None, development=None, qualification=None, selected=None):
     """Use supplied captures or a recipe pair backed by passing holdout receipts."""
     source = "explicit" if qualification is not None else None
     if selected is not None and qualification is None:
@@ -225,7 +257,9 @@ def select_study_inputs(fact_path, *, development=None, qualification=None, sele
                 source = "selected_recipe_second_seed"
 
     facts = str(Path(fact_path).resolve(strict=True))
-    requested = dict.fromkeys(FACT_VARIABLES, facts)
+    requested = {"MERLIN_RTL_FACTS": facts}
+    if target is not None:
+        requested[paths.target_env_name(target, "FACTS")] = facts
     for name, bundle in zip(BUNDLE_VARIABLES, (development, qualification), strict=True):
         if bundle is not None:
             directory = Path(bundle).resolve()
@@ -242,7 +276,10 @@ def check_study_inputs(study, requested, fact_path, qualification_source, doctor
         if value := requested.get(variable) or paths.env(variable):
             requested[variable] = str(Path(value).resolve())
     study = Path(study).resolve()
-    run_config = load_study(study).run_config
+    loaded = load_study(study)
+    if any(config.variant is not None for config in loaded.run_configs):
+        raise ConfigError("prepare studies with named runs using agent prepare")
+    run_config = loaded.run_config
     bundle_digests = {
         key: sha256_file(Path(requested[key]) / "bundle.json")
         for key in BUNDLE_VARIABLES if key in requested
@@ -278,17 +315,23 @@ def _check_timing_baseline(environment):
         panel = environment.get("MERLIN_STUDY_TIMING_PANEL")
         if not panel:
             raise ValueError("a convolution timing baseline requires the prepared timing panel")
-        check_qualified_baseline(Path(panel), "convolution", Path(baseline))
+        # At input pinning the tier is not selected yet. Validate the supplied
+        # mode here, then require the precise configured mode at launch.
+        protocol = json.loads(Path(baseline).read_text()).get("protocol")
+        from merlin.oot.grading import measurement
+        if protocol not in (measurement.FIRST_PROTOCOL, measurement.WARM_PROTOCOL):
+            raise ValueError("unknown convolution invocation protocol")
+        check_qualified_baseline(Path(panel), "convolution", Path(baseline), protocol=protocol)
 
 
-def require_timing_baselines(run_config, environment):
+def require_timing_baselines(run_config, environment, *, variant=None):
     """Refuse a new performance study if its declared fixed comparator is absent."""
-    from merlin.oot.grading import blocks, panel, paper, phase, run
+    from merlin.oot.grading import blocks, measurement, panel, paper, phase, run
 
     def option(argv, key, default=None):
         return argv[argv.index(key) + 1] if key in argv else default
 
-    settings = read_settings(run_config)
+    settings = read_run_settings(run_config, variant=variant)
     for tier in settings["grader"].get("tiers", ()):
         argv = tier.get("argv", ())
         if name := option(argv, "--paper-reference-env"):
@@ -299,20 +342,21 @@ def require_timing_baselines(run_config, environment):
             paper.timed_reference(Path(environment[name]), Path(environment[panel.PANEL_ENV["paper"]]) / "cases.json", engine)
         if "--qualified-baseline-env" not in argv:
             continue
+        protocol = measurement.invocation_protocol(option(argv, "--invocation"), default_warm=True)
         name = option(argv, "--qualified-baseline-env")
         if name not in environment:
             raise ConfigError(f"prepare and pin {name} before starting this study")
         cwd = run_config.parent / tier.get("cwd", ".")
         design = cwd / option(argv, "--design") if "--design" in argv else None
+        target = settings.get("oot", {}).get("target") or settings["design"]
         if "grade-panel" in argv:
             kind = option(argv, "--kind")
             family = option(argv, "--family", kind)
             roster = option(argv, "--panel") or environment.get(option(argv, "--panel-env", panel.PANEL_ENV[kind]))
             if not roster:
                 raise ConfigError(f"{name} requires the prepared timing panel")
-            target = (settings.get("oot", {}).get("target") or settings["design"]) if family == "dense" else None
             cases = panel.check_qualified_baseline(cwd / roster, family, Path(environment[name]), design=design,
-                                                   target=target)
+                                                   target=target if family == "dense" else None, protocol=protocol)
             if "--require-weight-reuse" in argv and any(type(row.get("weight_loads")) is not int
                                                          or row["weight_loads"] <= 0 for row in cases.values()):
                 raise ConfigError(f"{name} requires observed weight loads on every case")
@@ -325,10 +369,11 @@ def require_timing_baselines(run_config, environment):
                 count = option(argv, "--sites", "3")
                 blocks.check_qualified_baseline(cwd / bundle, Path(environment[name]), design=design,
                                                 count=None if count == "all" else int(count),
-                                                seed=int(option(argv, "--seed")), program=option(argv, "--program"),
+                                                seed=int(option(argv, "--seed")), program=option(argv, "--program"), target=target,
                                                 max_macs=int(limit) if limit is not None else None)
             else:
-                phase.check_qualified_baseline(cwd / bundle, Path(environment[name]), design=design)
+                phase.check_qualified_baseline(cwd / bundle, Path(environment[name]), target=target, design=design,
+                                               protocol=protocol)
         else:
             raise ConfigError(f"{tier['name']}: unsupported qualified timing command")
 
@@ -361,7 +406,10 @@ def _prepared_environment(study, receipt):
         and record.get("distinct_development_and_held_out_captures") is True
     ):
         raise ValueError("expected a passing compiler preflight")
-    run_config = load_study(study).run_config
+    loaded = load_study(study)
+    if any(config.variant is not None for config in loaded.run_configs):
+        raise ConfigError("named runs require a declared-input receipt from agent prepare")
+    run_config = loaded.run_config
     if record["study_sha256"] != settings_digest(study) or record["run_config_sha256"] != settings_digest(run_config):
         raise ValueError("study or run configuration changed after preparation")
     if record["bundle_sha256s"].keys() != set(BUNDLE_VARIABLES):
@@ -377,7 +425,7 @@ def _prepared_environment(study, receipt):
         env[variable] = str(bundle)
     if phase_inputs != record["phase_input_sha256s"] or not _distinct_inputs(phase_inputs):
         raise ValueError("development and qualification phase inputs differ from the checked split")
-    for variable in FACT_VARIABLES:
+    for variable in (name for name in record["environment"] if name.endswith("_FACTS")):
         facts = (receipt.parent / record["environment"][variable]).resolve()
         if sha256_file(facts / "facts.json") != record["facts_sha256"]:
             raise ValueError(f"{variable} changed after preparation")

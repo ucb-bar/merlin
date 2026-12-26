@@ -3,7 +3,7 @@
 A study file names one run config and a list of *arms* (a level plus an ablation),
 each repeated ``repeats`` times::
 
-    {"name": "gemmini-raw-matmul",
+    {"name": "raw-matmul",
      "run": "run.json",
      "repeats": 2,
      "arms": [{"level": 1}, {"level": 2}, {"level": 2, "without": ["design"]}, {"level": 3}, {"level": 4}]}
@@ -12,7 +12,9 @@ Every arm uses the same task, grader, budget, model and effort, so the grant is
 the only thing that varies; the architect records it as the grant id. An arm may
 also set ``"feedback"`` (treatments) and ``"feedback_level"`` (how much the brief
 tells the author, default ``checks`` whatever the run config says); both are part
-of the grant id (``EL3@performance~unused-tools``). Each run
+of the grant id (``EL3@performance~unused-tools``). A study with an inline
+``run`` may define named overlays under ``runs`` and select one with an arm's
+``run`` field. Each run
 goes to ``<out>/<grant id>/rep-<k>``, where ``<out>`` is one run of the study's experiment,
 ``out/experiments/<design>/<name>/runs/<id>`` (:func:`default_study_dir`). Running a study again skips finished runs
 and resumes interrupted ones, so a study can be stopped and restarted at will.
@@ -65,10 +67,13 @@ from xml.sax.saxutils import escape
 
 from merlin.agent.architect import Architect, RunError, resolve_grant, tool_input_problems
 from merlin.agent.codex.events import Usage
-from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, ConfigError, Experiment, RunConfig, Seed, load_config, read_settings
+from merlin.agent.config import (
+    DEFAULT_FEEDBACK_LEVEL, SETTINGS_SUFFIXES, ConfigError, Experiment, RunConfig, Seed, load_config, read_settings,
+    run_variants,
+)
 from merlin.agent.nodes.steps.decide import StopReason
 from merlin.agent.nodes.steps.grade import Verdict
-from merlin.agent.nodes.tools import unavailable
+from merlin.agent.nodes.tools import TOOLS, unavailable
 from merlin.agent.prices import Price, cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.stats import quartiles, wilson
@@ -83,6 +88,16 @@ CONSOLE = "console.txt"
 ADVISORY = ("is not pinned", "no eval_seed", "repeats per arm")
 # Settings every run of a study should share; the report flags any that differ.
 CONSTANT = ("model", "effort", "codex_cli", "eval_seed")
+
+
+@dataclass(frozen=True)
+class RunSource:
+    path: Path
+    variant: str | None = None
+
+    @property
+    def name(self) -> str:
+        return self.path.name if self.variant is None else f"{self.path.name}#{self.variant}"
 
 
 @dataclass(frozen=True)
@@ -103,13 +118,16 @@ class Study:
     authoring_seconds: int | None = None
     grading_drain_seconds: int | None = None
     qualify_seed_before_authoring: bool = False
-    arm_configs: dict[int, Path] = dataclasses.field(default_factory=dict)
+    sample_seconds: int = 0
+    cpu_budget: int | None = None
+    # The arms that name a run overlay or a sibling configuration.
+    arm_configs: dict[Experiment, RunSource] = dataclasses.field(default_factory=dict)
 
-    def config_for(self, experiment: Experiment) -> Path:
-        return self.arm_configs.get(experiment.level, self.run_config)
+    def config_for(self, experiment: Experiment) -> RunSource:
+        return self.arm_configs.get(experiment, RunSource(self.run_config))
 
     @property
-    def run_configs(self) -> tuple[Path, ...]:
+    def run_configs(self) -> tuple[RunSource, ...]:
         return tuple(dict.fromkeys(self.config_for(experiment) for experiment in self.arms))
 
 
@@ -177,15 +195,28 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     )
     if not arms:
         raise ConfigError(f"{path}: a study needs at least one arm")
+    run = raw.get("run", "run.json")
+    if not isinstance(run, (dict, str)) or not run:
+        raise ConfigError(f"{path}: run must be a settings mapping or a path")
+    variants = run_variants(raw)
     arm_configs = {}
-    for arm in raw["arms"]:
+    for experiment, arm in zip(arms, raw["arms"], strict=True):
         if "run" not in arm:
             continue
-        level, filename = int(arm["level"]), arm["run"]
-        if (not isinstance(filename, str) or Path(filename).name != filename
-                or not filename.endswith(".json") or level in arm_configs):
-            raise ConfigError(f"{path}: each level can override its run with one sibling JSON file")
-        arm_configs[level] = path.parent / filename
+        filename = arm["run"]
+        if not isinstance(filename, str) or experiment in arm_configs:
+            raise ConfigError(f"{path}: an arm's run needs one settings filename or a named inline overlay")
+        if variants:
+            if filename not in variants:
+                raise ConfigError(f"{path}: unknown inline run {filename!r}")
+            arm_configs[experiment] = RunSource(path, filename)
+            continue
+        if Path(filename).name != filename or Path(filename).suffix not in SETTINGS_SUFFIXES:
+            raise ConfigError(f"{path}: an arm can override its run with one sibling settings file")
+        source = (path.parent / filename).resolve()
+        if source.parent != path.parent or source == path:
+            raise ConfigError(f"{path}: an arm's run must be a different sibling settings file")
+        arm_configs[experiment] = RunSource(source)
     repeats = int(raw.get("repeats", 1))
     if repeats < 1:
         raise ConfigError(f"{path}: repeats must be at least 1")
@@ -215,10 +246,16 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     qualify_seed = raw.get("qualify_seed_before_authoring", False)
     if type(qualify_seed) is not bool or (qualify_seed and seconds is None):
         raise ConfigError("study.qualify_seed_before_authoring needs a boolean and authoring_seconds")
+    sample = raw.get("sample_seconds", 0)
+    cpus = raw.get("cpu_budget")
+    if type(sample) is not int or sample < 0 or (sample and not full_stages):
+        raise ConfigError("sample_seconds requires a staged study and nonnegative integer")
+    if cpus is not None and (type(cpus) is not int or cpus <= 0 or parallel != 1 or not full_stages):
+        raise ConfigError("cpu_budget requires a positive integer and one staged arm at a time")
     return Study(
         name,
         path,
-        (path.parent / raw.get("run", "run.json")).resolve(),
+        path if isinstance(run, dict) else (path.parent / run).resolve(),
         resolved_out.resolve(),
         repeats,
         arms,
@@ -230,21 +267,21 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
         balance_arms=balance_arms,
         authoring_seconds=seconds,
         grading_drain_seconds=drain,
-        qualify_seed_before_authoring=qualify_seed,
+        qualify_seed_before_authoring=qualify_seed, sample_seconds=sample, cpu_budget=cpus,
         arm_configs=arm_configs,
     )
 
 
 def arm_config(study: Study, experiment: Experiment, run_dir: Path) -> RunConfig:
     source = study.config_for(experiment)
-    config = load_config(source, run_dir=run_dir)
+    config = load_config(source.path, run_dir=run_dir, variant=source.variant)
     from merlin.agent import stages  # stages runs its arms with this module's processes
 
-    staged = stages.declared(source)
+    staged = stages.declared(source.path, variant=source.variant)
     if study.full_stages and not staged:
         raise ConfigError("study.full_stages requires a staged run configuration")
     if staged and not study.full_stages:
-        plan = stages.load(source, config)
+        plan = stages.load(source.path, config)
         first = stages.stage_config(plan, plan.stages[0], run_dir, seed=None)
         config = dataclasses.replace(first, tiers=tuple(t for t in config.tiers if t in first.tiers or t.final))
     config = dataclasses.replace(config, experiment=experiment, workspace=run_dir / "workspace")
@@ -385,7 +422,8 @@ class Job:
     args: tuple = ()
 
 
-def in_processes(jobs: list[Job], width: int, *, progress: Callable[[], None] | None = None) -> list[tuple[Job, str]]:
+def in_processes(jobs: list[Job], width: int, *, select: Callable[[list[Job]], Job] | None = None,
+                 progress: Callable[[], None] | None = None) -> list[tuple[Job, str]]:
     """Up to ``width`` jobs at once, each in a spawned process, started in order; returns the failed ones.
 
     Each process's stdout, stderr and log go to ``<run dir>/console.txt``. A job that fails is reported
@@ -397,7 +435,8 @@ def in_processes(jobs: list[Job], width: int, *, progress: Callable[[], None] | 
     try:
         while pending or live:
             while pending and len(live) < width:
-                job = pending.pop(0)
+                job = select(pending) if select else pending[0]
+                pending.remove(job)
                 proc = context.Process(target=_in_console, args=(job.run_dir, job.target, job.args), name=job.name)
                 proc.start()
                 live[proc.sentinel] = (proc, job, time.monotonic())
@@ -443,10 +482,20 @@ def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], ar
     config = arm_config(study, planned.experiment, planned.run_dir)
     if planned.full_stages:
         driver = _stage_driver(config, others, architect=architect, continuation=continuation)
-        if driver.run(resume=resume, defer_final=study.defer_final,
-                      authoring_seconds=study.authoring_seconds,
-                      grading_drain_seconds=study.grading_drain_seconds,
-                      qualify_seed_before_authoring=study.qualify_seed_before_authoring) == "interrupted" or driver.record.get("final_error"):
+        from merlin.agent.telemetry import monitor
+        from merlin.common import cpu_pool
+
+        if study.cpu_budget and (cpu_pool.capacity() != study.cpu_budget
+                                 or len(os.sched_getaffinity(0)) != study.cpu_budget):
+            raise RunError(f"study requires a shared pool and affinity of {study.cpu_budget} CPUs")
+        with monitor(planned.run_dir, study.sample_seconds):
+            status = driver.run(
+                resume=resume, defer_final=study.defer_final,
+                authoring_seconds=study.authoring_seconds,
+                grading_drain_seconds=study.grading_drain_seconds,
+                qualify_seed_before_authoring=study.qualify_seed_before_authoring,
+            )
+        if status == "interrupted" or driver.record.get("final_error"):
             raise RunError("staged run interrupted or its final grader failed")
         return
     architect(config, extra_deny=others).run(resume=resume)
@@ -488,7 +537,7 @@ def _stage_driver(config, others, *, architect=Architect, continuation=None):
         performance = next((stage for stage in plan.stages if stage.name == "performance"), None)
         if performance is None:
             raise RunError("a continuation requires a performance stage")
-        plan = dataclasses.replace(plan, base=dataclasses.replace(config, seed=continuation), stages=(performance,))
+        plan = dataclasses.replace(plan, base=dataclasses.replace(plan.base, seed=continuation), stages=(performance,))
         others = [*others, continuation.source]
     return stages.StageDriver(plan, architect=architect, extra_deny=others, continuation=continuation is not None)
 
@@ -597,6 +646,8 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
                     report["final_error"] = final_error
                 if coordination := _coordination(record, state, run.run_dir):
                     report["coordination"] = coordination
+                if objective := _timed_objective(record, run.run_dir):
+                    report["timed_objective"] = objective
                 if cutoff := record.get("cutoff"):
                     report["cutoff"] = cutoff
                 settings = arm_config(study, run.experiment, run.run_dir).codex
@@ -615,9 +666,12 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
     price = dataclasses.asdict(study.price) if study.price else None
     results = {"study": study.name, "eval_seed": study.eval_seed, "price": price, "differs": differs,
                "feedback_levels": feedback, "arms": rows}  # fmt: skip
+    pairs = _objective_pairs(rows) if not differs else {}
+    if pairs:
+        results["paired_objective"] = pairs
     study.out.mkdir(parents=True, exist_ok=True)
     (study.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    (study.out / "results.md").write_text(_table(study, rows, differs, _feedback_note(runs)))
+    (study.out / "results.md").write_text(_table(study, rows, differs, _feedback_note(runs), pairs=pairs))
     if not study.full_stages:
         (study.out / "progress.svg").write_text(progress_svg(progress))
     with (study.out / "results.csv").open("w", newline="") as f:
@@ -625,6 +679,55 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
         writer.writerow(CSV_COLUMNS)
         writer.writerows(row for r, s in finished for row in csv_rows(r.grant, r.repeat, s))
     return rows
+
+
+def _timed_objective(record, run_dir):
+    """Measure a single-author performance run from admission to its first qualifying verdict."""
+    from merlin.agent.config import _objective
+    from merlin.agent.nodes.steps.decide import score
+
+    stage = next((item for item in record["stages"] if item["name"] == "performance"), None)
+    if not stage or not (start := stage.get("authoring_started_at")) or stage.get("confirm_tiers"):
+        return None
+    plan = stage.get("plan", {})
+    objective = _objective(plan.get("objective"))
+    if not objective or objective.target is None or plan.get("arms") != 1 or record.get("grading_deadline") is None:
+        return None
+    cutoff = record["grading_deadline"]
+    endings, hits = [], []
+    root = run_dir / "stages" / stage["name"]
+    for path in sorted(root.glob(f"gen-*/arm-0/{STATE_FILE}")):
+        state = RunState.load(path.parent)
+        for rd in state.rounds:
+            if rd.graded_at is None or rd.graded_at < start:
+                continue
+            endings.append(rd.graded_at)
+            if rd.graded_at <= cutoff and (value := score(rd, objective)) is not None and value >= objective.target:
+                hits.append(rd.graded_at)
+    if not endings:
+        return None
+    end = min(hits) if hits else min(cutoff, max(endings))
+    return {"metric": objective.metric, "target": objective.target, "reached": bool(hits),
+            "seconds": round(end - start, 3)}
+
+
+def _objective_pairs(rows):
+    """Pair the time-to-target results by repeat and compare shared successes."""
+    if len(rows) != 2:
+        return {}
+    left, right = ({run["repeat"]: run["timed_objective"] for run in row["runs"] if "timed_objective" in run}
+                   for row in rows)
+    pairs = []
+    for repeat in sorted(left.keys() & right.keys()):
+        first, second = left[repeat], right[repeat]
+        if (first["metric"], first["target"]) != (second["metric"], second["target"]):
+            continue
+        both_reached = first["reached"] and second["reached"]
+        pairs.append({"repeat": repeat, "first": first, "second": second,
+                      "second_minus_first_seconds": (
+                          round(second["seconds"] - first["seconds"], 3) if both_reached else None
+                      )})
+    return {"first_grant": rows[0]["grant"], "second_grant": rows[1]["grant"], "pairs": pairs} if pairs else {}
 
 
 def _feedback_note(runs: list[PlannedRun]) -> str | None:
@@ -751,6 +854,11 @@ def _rate(k: int, n: int) -> dict[str, Any]:
     return {"k": k, "n": n, "wilson95": [round(x, 3) for x in interval] if interval else None}
 
 
+def _names(tool: str) -> tuple[str, ...]:
+    """What a call of ``tool`` is recorded under: its own name or an action's (``ablation``: ``oot_compare``)."""
+    return (tool, *(action.name for action in TOOLS[tool].actions)) if tool in TOOLS else (tool,)
+
+
 def _row(grant: str, planned: int, tools: tuple[str, ...], runs: list[dict[str, Any]]) -> dict[str, Any]:
     finals = [r for r in runs if r["final_passed"] is not None]
     fractions = [r["final_fraction"] for r in finals if r["final_fraction"] is not None]
@@ -783,7 +891,7 @@ def _row(grant: str, planned: int, tools: tuple[str, ...], runs: list[dict[str, 
         "grade_s": round(sum(grade), 1) if grade else None,
         "cost_usd": round(sum(costs), 4) if runs and None not in costs else None,
         "tool_calls": dict(sorted(calls.items())),
-        "unused_tools": [t for t in tools if not any(t in name for name in calls)],
+        "unused_tools": [t for t in tools if not any(called in name for called in _names(t) for name in calls)],
         "stop_reasons": dict(Counter(r["stop_reason"] for r in runs)),
         "cycles": _cycles(runs),
         "runs": runs,
@@ -808,7 +916,8 @@ def _spread_cell(q: dict[str, float] | None, fmt: str = "{:g}") -> str:
 
 
 def _table(
-    study: Study, rows: list[dict[str, Any]], differs: dict[str, dict[str, list[str]]], feedback: str | None = None
+    study: Study, rows: list[dict[str, Any]], differs: dict[str, dict[str, list[str]]], feedback: str | None = None,
+    *, pairs: dict | None = None,
 ) -> str:
     seed = "not set" if study.eval_seed is None else study.eval_seed
     lines = [
@@ -861,6 +970,21 @@ def _table(
             for grant, run in pending:
                 error = " ".join(run["final_error"].split())
                 lines.append(f"- {grant} repeat {run['repeat']} — {error}")
+        timed = [(row["grant"], run["repeat"], run["timed_objective"])
+                 for row in rows for run in row["runs"] if "timed_objective" in run]
+        if timed:
+            lines += ["", "| grant | repeat | metric | target | reached | elapsed seconds |",
+                      "|---|---:|---|---:|---|---:|"]
+            for grant, repeat, item in timed:
+                reached = "yes" if item["reached"] else "censored"
+                lines.append(f"| {grant} | {repeat} | {item['metric']} | {item['target']:.6g} | {reached} | {item['seconds']:g} |")
+        if pairs:
+            lines += ["", f"| repeat | {pairs['first_grant']} | {pairs['second_grant']} | second − first (seconds) |",
+                      "|---:|---|---|---:|"]
+            for pair in pairs["pairs"]:
+                first, second = ("reached" if pair[key]["reached"] else "censored" for key in ("first", "second"))
+                delta = pair["second_minus_first_seconds"]
+                lines.append(f"| {pair['repeat']} | {first} | {second} | {'—' if delta is None else f'{delta:+g}'} |")
     if any(r["cycles"] for r in rows):
         lines += ["", "| grant | cycles: median [IQR] per grade, tier, fidelity and engine |", "|---|---|"]
         for r in rows:

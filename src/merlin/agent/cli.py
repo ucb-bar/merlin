@@ -87,7 +87,8 @@ def _experiment_flags(parser: argparse.ArgumentParser) -> None:
 def _configured(args: argparse.Namespace) -> RunConfig:
     # --resume and --stage continue this config's newest run unless --run-dir names one.
     latest = bool(getattr(args, "resume", False) or getattr(args, "stage", None))
-    config = load_config(args.config, run_dir=getattr(args, "run_dir", None), latest=latest)
+    config = load_config(args.config, run_dir=getattr(args, "run_dir", None), latest=latest,
+                         variant=getattr(args, "variant", None))
     e = config.experiment
     experiment = dataclasses.replace(
         e,
@@ -110,7 +111,7 @@ def _configured(args: argparse.Namespace) -> RunConfig:
 @_command
 def _run(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    if stages.declared(args.config):
+    if stages.declared(args.config, variant=args.variant):
         return _run_stages(args)
     if args.stage or args.parallel:
         raise ConfigError("--stage and --parallel need a config with stages")
@@ -131,16 +132,52 @@ def _run_stages(args: argparse.Namespace) -> int:
 
 
 @_command
+def _activity(args: argparse.Namespace) -> int:
+    from merlin.agent.activity import export
+
+    try:
+        result = export(args.verdict, args.out, calibration=args.calibrate_from, traces=args.counter_trace)
+        if args.plot:
+            from merlin.agent.activity_plot import render
+            try:
+                render(args.out)
+            except ImportError as exc:
+                raise ConfigError("install matplotlib for --plot") from exc
+        print(json.dumps(result, indent=2))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ConfigError(str(exc)) from exc
+    return 0
+
+
+@_command
+def _workflow(args: argparse.Namespace) -> int:
+    from merlin.agent.workflow import inventory
+    from merlin.contracts import load_design
+
+    try:
+        report = inventory(load_design(args.spec))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ConfigError(str(exc)) from exc
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+@_command
 def _study(args: argparse.Namespace) -> int:
     from merlin.agent.preflight import declared_inputs, prepared_environment, require_timing_baselines
 
     try:
-        if args.prepared_inputs is None and not args.report and not args.plan and declared_inputs(args.study) is not None:
-            raise ConfigError("this study requires --prepared-inputs from agent prepare")
+        from merlin.agent.workflow import protocol
+
+        args.study = protocol(args.study)
+        roles = declared_inputs(args.study)
+        if args.prepared_inputs is None and roles is not None:
+            if "dense_cases" in roles or (not args.report and not args.plan):
+                raise ConfigError("this study requires --prepared-inputs from agent prepare")
         environment = prepared_environment(args.study, args.prepared_inputs) if args.prepared_inputs is not None else None
         if not args.plan and not args.report:
             for config in load_study(args.study).run_configs:
-                require_timing_baselines(config, environment or {})
+                require_timing_baselines(config.path, environment or {}, variant=config.variant)
     except (OSError, TypeError, ValueError, KeyError) as exc:
         raise ConfigError(str(exc)) from exc
     if environment is None:
@@ -154,7 +191,7 @@ def _prepare(args: argparse.Namespace) -> int:
     import shutil
     import subprocess
 
-    from merlin.agent.preflight import prepare_receipt, resolve_inputs
+    from merlin.agent.preflight import declared_inputs, prepare_receipt, resolve_inputs
     from merlin.common import disk
     from merlin.common.digest import write_pretty_json
 
@@ -165,7 +202,23 @@ def _prepare(args: argparse.Namespace) -> int:
             raise ConfigError(f"expected one NAME=PATH binding for each input: {binding!r}")
         supplied[name] = value
     try:
-        study = args.study.resolve(strict=True)
+        from merlin.agent.workflow import protocol
+
+        study = protocol(args.study.resolve(strict=True))
+        if args.reuse_inputs:
+            previous = json.loads(args.reuse_inputs.read_text())
+            bindings = {name: str(args.reuse_inputs.parent / value) for name, value in previous["environment"].items()}
+            supplied = bindings | supplied
+        generated = {}
+        if dense := (declared_inputs(study) or {}).get("dense_cases"):
+            from merlin.agent.dense_inputs import generated_files, materialize
+
+            if generated_files(dense).keys() & supplied.keys():
+                raise ConfigError("generated dense test panels do not take --input overrides")
+            if (args.out / "dense").exists():
+                raise ConfigError("dense preparation requires a fresh --out directory")
+            generated = materialize(dense, study, args.out.resolve() / "dense")
+            supplied.update(generated)
         environment = resolve_inputs(study, supplied)
         args.out.mkdir(parents=True, exist_ok=True)
         argv = [sys.executable, "-m", "merlin.agent", "doctor", str(study)]
@@ -173,6 +226,10 @@ def _prepare(args: argparse.Namespace) -> int:
             doctor = subprocess.run(argv, env=os.environ | environment, stdout=log, stderr=subprocess.STDOUT)
         record = prepare_receipt(study, environment, doctor_exit=doctor.returncode,
                                  free_bytes=shutil.disk_usage(args.out).free, minimum=disk.min_free())
+        for name, path in generated.items():
+            record["environment"][name] = path.relative_to(args.out.resolve()).as_posix()
+        if "derived_workflows" in record:
+            write_pretty_json(args.out / "workflow.json", record["derived_workflows"])
         write_pretty_json(args.out / "prep.json", record)
     except (OSError, TypeError, ValueError, KeyError, RuntimeError) as exc:
         raise ConfigError(str(exc)) from exc
@@ -360,7 +417,7 @@ def _qualify(args: argparse.Namespace) -> int:
 def _final(args: argparse.Namespace) -> int:
     """Grade a stopped run's final tiers again, without agent turns."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    final = Architect(load_config(args.config, run_dir=args.run_dir, latest=True)).grade_final()
+    final = Architect(load_config(args.config, run_dir=args.run_dir, latest=True, variant=args.variant)).grade_final()
     print(json.dumps({k: v for k, v in final.items() if k != "verdict"}, indent=2))
     return 0 if final.get("passed") else 1
 
@@ -368,6 +425,7 @@ def _final(args: argparse.Namespace) -> int:
 def register(commands) -> None:
     run = commands.add_parser("run", help="run or resume an experiment")
     run.add_argument("config", type=Path)
+    run.add_argument("--variant", help="select a named run overlay from an inline study")
     run.add_argument("--run-dir", type=Path, help="override the config's run directory (default: a new run in "
                      "out/experiments/<design>/<name>/runs/; with --resume, this config's newest)")  # fmt: skip
     run.add_argument("--loop", help="override the config's loop")
@@ -396,7 +454,18 @@ def register(commands) -> None:
                        help="runs at once, each in its own process (default: the study's \"parallel\", else 1)")  # fmt: skip
     study.set_defaults(func=_study)
     prepare = commands.add_parser("prepare", help="check and pin a study's declared inputs without launching agents")
+    activity = commands.add_parser("activity", help="export per-program host, device, traffic and roofline data")
+    activity.add_argument("verdict", type=Path)
+    activity.add_argument("--plot", action="store_true", help="write activity.pdf and activity.png with matplotlib")
+    activity.add_argument("--counter-trace", type=Path, action="append", default=[], help="scope-bound RTL or board JSONL")
+    activity.add_argument("--calibrate-from", type=Path, help="disjoint development grade with the same timing model")
+    activity.add_argument("--out", type=Path, required=True)
+    activity.set_defaults(func=_activity)
+    workflow = commands.add_parser("workflow", help="show the capabilities declared by an accelerator spec")
+    workflow.add_argument("spec", type=Path)
+    workflow.set_defaults(func=_workflow)
     prepare.add_argument("study", type=Path)
+    prepare.add_argument("--reuse-inputs", type=Path, help="reuse paths from prep.json and recheck every input")
     prepare.add_argument("--input", action="append", default=[], metavar="NAME=PATH")
     prepare.add_argument("--out", type=Path, required=True)
     prepare.set_defaults(func=_prepare)
@@ -416,6 +485,7 @@ def register(commands) -> None:
     status.set_defaults(func=_status)
     tools = commands.add_parser("tools", help="show the tools a config grants, without running anything")
     tools.add_argument("config", type=Path)
+    tools.add_argument("--variant", help="select a named run overlay from an inline study")
     _experiment_flags(tools)
     tools.set_defaults(func=_tools)
     levels = commands.add_parser("levels", help="list the experiment levels and the tools each grants")
@@ -430,6 +500,7 @@ def register(commands) -> None:
     doctor.set_defaults(func=_doctor)
     final = commands.add_parser("final", help="grade a stopped run's final tiers again, without agent turns")
     final.add_argument("config", type=Path)
+    final.add_argument("--variant", help="select a named run overlay from an inline study")
     final.add_argument("--run-dir", type=Path, help="override the config's run directory")
     final.set_defaults(func=_final)
 

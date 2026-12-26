@@ -1,0 +1,82 @@
+extends: compiler-study-base.yaml
+name: gemmini-library
+repeats: 1
+balance_arms: true
+full_stages: true
+defer_final: true
+eval_seed: 1
+authoring_seconds: 1800
+grading_drain_seconds: 600
+
+arms:
+  - level: 3
+    without: [cca]
+    feedback_level: profile
+  - level: 3
+    without: [cca]
+    with: [transformations, ablation]
+    feedback: [library]
+    feedback_level: profile
+    run: library
+
+run:
+  name: gemmini-library-off
+  compiler_profile: dispatch
+  codex:
+    cli_version: "0.178.0"
+    ignore_user_config: true
+  task:
+    prompt_file: task-library.md
+    tools: [oot, development, circt]
+    tool_inputs:
+      frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+      development:
+        catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+        witness_catalog: $MERLIN_DEVELOPMENT_WITNESS_CATALOG
+        panel: $MERLIN_PERFORMANCE_PANEL
+        bundle: $MERLIN_DENSE_PANEL_BUNDLE
+        timing: $MERLIN_DEVELOPMENT_TIMING_WITNESSES
+      circt: {facts: $MERLIN_RTL_FACTS}
+  oot:
+    target: gemmini
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [tile, isa]
+    author_lowering: true
+    host_compilation: merlin
+    accepts: [dispatch, dispatch_bias]
+  experiment:
+    level: 3
+    without: [cca]
+  grader:
+    background: true
+    lanes: 2
+    ahead: 1
+    parallel_measures: 2
+    tiers:
+      dense-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --case, matmul:16x64x64, --case, matmul:32x64x64,
+               --case, matmul:1x2048x47, --case, matmul:1x128x1000,
+               --case, matmul:64x64x256, --case, matmul:159x576x64,
+               --fidelity, cycle-approx, --runtime-evidence,
+               --qualified-baseline-env, MERLIN_DENSE_TIMING_BASELINE,
+               --min-case-speedup, "0.99", --timeout, "300", --verdict]
+  stages:
+    - name: performance
+      arms: 1
+      tiers: [functional-panel, offload, rtl-checks, dense-speed]
+      objective: {tier: dense-speed}
+      budget: {max_rounds: 5, round_timeout_s: 480}
+      repair: false
+      focus: [Reduce the cycles of dense products with reusable compiler passes.]
+      assign_cases: true
+      case_tiers: [[dense-speed]]
+
+runs:
+  library:
+    name: gemmini-library-on
+    compiler_profile: optimized
+    task:
+      paths: {TRANSFORMATIONS: ../../../../../lib/transformations}

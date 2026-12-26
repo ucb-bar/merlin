@@ -482,3 +482,7 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with raises(ConfigError, contains="unknown experiment.feedback"):
         load_config(tmp_path / "run.json")
+    raw["experiment"]["feedback"] = ["library"]  # this run's author cannot read the library
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    with raises(ConfigError, contains="feedback diagnosis and library need oot.design_input"):
+        load_config(tmp_path / "run.json")

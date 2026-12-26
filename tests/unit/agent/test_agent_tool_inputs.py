@@ -13,7 +13,7 @@ from tests.assertions import raises
 from scripted import EXAMPLE, RIGHT, ScriptedRunner, report
 
 from merlin.agent import Architect, ConfigError, Experiment, RunError, load_config
-from merlin.agent.architect import tool_input_problems
+from merlin.agent.architect import hidden_paths, tool_input_problems
 from merlin.agent.codex import TurnStatus
 from merlin.agent.config import BoundInput
 from merlin.agent.experiments import resolve
@@ -99,11 +99,38 @@ def test_a_tool_input_may_not_overlap_the_workspace(tmp_path):
             dataclasses.replace(config, tool_inputs=(BoundInput("cca", "facts", "x", path),)).validate()
 
 
+def test_private_expert_bank_is_hidden_in_every_arm(tmp_path):
+    catalog = tmp_path / "private" / "bank.json"
+    catalog.parent.mkdir()
+    catalog.write_text('{"schema": "merlin.cca_expert_catalog", "experts": {}}')
+    config = load_config(_config_file(tmp_path, {"cca": {"expert_catalog": str(catalog)}}), run_dir=tmp_path / "run")
+    assert catalog.parent in hidden_paths(config)
+    assert config.run_dir / "grant.json" in hidden_paths(config)
+    assert not tool_input_problems(config, resolve(3, drop=("cca",)))
+    assert "expected a CCA expert catalog" in tool_input_problems(config, resolve(3))[0]
+    with raises(ConfigError, contains="overlaps the workspace"):
+        sibling = BoundInput("cca", "expert_catalog", "x", config.workspace.parent / "bank.json")
+        dataclasses.replace(config, tool_inputs=(sibling,)).validate()
+
+
 def test_the_gemmini_compiler_experiment_binds_the_cca_target_and_the_facts():
     config = load_config(COMPILER / "run.json")
     specs = {b.name: b.spec for b in config.tool_inputs}
     assert specs == {"cca.target": "../../cca.json", "cca.facts": "$MERLIN_GEMMINI_FACTS",
                      "circt.facts": "$MERLIN_GEMMINI_FACTS"}  # fmt: skip
+
+
+def test_dense_studies_can_query_transformations_without_naming_private_spec(tmp_path):
+    for name in ("seed", "continuation"):
+        config = load_config(COMPILER / f"cca-dense-{name}.yaml", run_dir=tmp_path / name)
+        spec = config.bound("design")["spec"]
+        assert config.bound("transformations") == {"spec": spec}
+        broker = Broker([TOOLS["transformations"]], tmp_path, [spec], None,
+                        {"transformations": config.bound("transformations")})
+        assert "spec" not in _listing(broker)["transformations_list"]["properties"]
+        answer, error = broker.call("transformations_list", {"strategies": "dense"})
+        assert not error and str(spec) not in answer
+        assert json.loads(answer)["schema"] == "merlin.lib.schedule_strategies"
     target = next(b for b in config.tool_inputs if b.name == "cca.target")
     assert target.path == REPO / "examples" / "designs" / "gemmini" / "cca.json" and target.path.is_file()
 
@@ -231,6 +258,9 @@ def test_circt_show_lists_bound_facts_through_the_broker_and_hides_where_they_ar
     assert not error and "val is_load = funct === LOAD_CMD" in text
     assert broker.call("circt_extract", {"top": "Top"}) == ("unknown action circt_extract", True)
     assert broker._redacted(f"wrote {facts}/facts.json", {"facts": facts}) == "wrote <facts>/facts.json"
+    assert broker._redacted(f"try `tool --design {facts}`", {}) == "try `tool --design <private>`"
+    assert broker._redacted(f"({facts}) {facts}\n{facts}", {}) == "(<private>) <private>\n<private>"
+    assert broker._redacted(f"{facts}-elsewhere", {}) == f"{facts}-elsewhere"
 
 
 def test_the_broker_command_line_takes_bindings(tmp_path, facts):
@@ -342,7 +372,7 @@ def test_the_author_is_told_which_inputs_the_run_supplies():
     assert "This run supplies `facts` to `circt` itself" in text
     assert "`circt_show()` lists every fact" in text and "circt_extract" not in text
     unbound = AUTHOR.instructions("", grant.tools)
-    assert "circt_extract(" in unbound and "supplies" not in unbound
+    assert "circt_extract(" in unbound and "This run supplies" not in unbound
 
 
 # ---- doctor ----------------------------------------------------------------------------------
@@ -459,3 +489,22 @@ def test_doctor_checks_the_bundle_a_model_tier_names(tmp_path, monkeypatch):
     assert missing.status == "fail" and "set MERLIN_BUNDLE_DOCTOR_NONE" in missing.detail
     assert doctor._qualify_bundle(tier("qualify", "--bundle", ".")) is None
     assert doctor._qualify_bundle(tier("run", "--count", "3")) is None
+
+
+def test_snapshot_marker_does_not_hide_public_design(tmp_path):
+    from merlin.agent import doctor
+    from merlin.agent.architect import _git_metadata
+
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    entry = root / ".git"
+    entry.touch()
+    assert _git_metadata(root) == []
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    entry.write_text("gitdir: ../metadata\n")
+    (metadata / "commondir").write_text("../shared\n")
+    assert _git_metadata(root) == [metadata, tmp_path / "shared"]
+    design = COMPILER.parents[1] / "spec"
+    assert doctor._probe_design(design, (design.parent,)).status == "fail"
+    assert doctor._probe_design(design, (design.parent / "experiments",)).status == "ok"

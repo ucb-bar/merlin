@@ -1,0 +1,11 @@
+# Freeze one working OOT compiler. Change one pass at a time.
+target: gemmini
+engines: [spike-timing, gsim, verilator]
+families: [matmul]
+count: 24
+seed: 8123
+max_dim: 80
+timeout_s: 180
+omit:
+  short: prefetch-owned-reduction-rows
+  narrow: coalesce-owned-column-tiles

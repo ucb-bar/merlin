@@ -9,3 +9,10 @@ For an isolated replay, set `placement.automatic.covers[program_key][component_f
 For promotion, remove the replay overrides and publish reusable transforms and placement rules in the repository's shared pipeline and fusion policy, or in its combined `global-opt/plan.json`. Use `placement.automatic.fusion` to prioritize supported region types under shape and reuse constraints. Run the normal compiler on fresh captures and compare correct whole-program results on the pinned engine. For weight reuse, check which weight loads and fences the executable issues.
 
 When replay is listed, call `development_replay(case=..., wait=false)` with an ID from the stage brief. The broker snapshots the compiler. Use `development_status` or `development_result` to collect numerical checks, estimated cycles, and modeled command counts from the pinned timing engine. For the shared-weight family the result also includes independently traced weight loads and fences. Compare both counts across shallow and deep reductions before selecting a residency policy. Compare passing replays for the same case before and after a change. The grader evaluates compiler promotion separately.
+
+When available, call `development_checkpoint()` as soon as a coherent compiler change is ready.
+Keep working while public cases from different assigned families run. Repeat to cover unseen
+cases from the same snapshot. Use `family=...` for a focused pass or `knob=...` to compare
+one declared parameter on identical inputs. The default limit is four replays, at most twelve.
+Collect each job with `development_result(job=...)` before ending the turn. Implement a
+winning policy in the compiler and submit the source for independent grading.

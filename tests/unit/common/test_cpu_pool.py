@@ -211,3 +211,10 @@ def test_the_pool_lives_in_the_shared_cache_unless_moved(tmp_path, monkeypatch):
     monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "pool"))
     with cpu_pool.slot():
         assert (tmp_path / "pool" / "cpus" / "slot-0").is_file()
+
+
+def test_parallel_tiers_share_each_wave_before_the_next_batch():
+    # Several worker threads in one process must not bury another tier's short case.
+    waiters = [((level, index, f"{pid}-token"), 1, str(pid))
+               for index, (level, pid) in enumerate([(1, 10), (1, 10), (1, 10), (1, 22), (1, 22), (0, 99)])]
+    assert [pid for _, _, pid in cpu_pool._interleave(waiters)] == ["99", "10", "22", "10", "22", "10"]

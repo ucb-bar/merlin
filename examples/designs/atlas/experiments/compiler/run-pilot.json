@@ -71,7 +71,8 @@
       "tiers": ["format", "functional", "speed"],
       "arms": 2,
       "experiment": {"feedback_level": "performance"},
-      "focus": ["Reduce VMEM and DMA bank pressure.", "Keep BF16 partial results resident across the K reduction."],
+      "focus": ["Feed the MXUs by overlapping independent DMA and reducing repeated weight transfers.",
+                "Keep useful work in flight across MXU and VPU stages. Retain ordered BF16 partials where legal."],
       "objective": {"tier": "speed", "metric": "speedup"}
     }
   ]

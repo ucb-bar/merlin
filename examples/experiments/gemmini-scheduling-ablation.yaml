@@ -1,0 +1,95 @@
+# Measure the scheduling interface with a shared resource-aware compiler.
+extends: gemmini-scheduling.yaml
+name: gemmini-scheduling-ablation
+repeats: 6
+eval_seed: 2028
+
+preparation:
+  dense_cases:
+    seed_output_tile_only: false
+    development:
+      seed: 510
+      cases:
+        - matmul:16x2048x2048
+        - matmul:24x256x259
+        - matmul:1x640x96
+        - matmul:63x191x64
+    held_out:
+      seed: 511
+      cases:
+        - matmul:16x1985x1792
+        - matmul:31x257x231
+        - matmul:33x255x267
+        - matmul:1x704x113
+        - matmul:65x225x80
+        - matmul:5x384x17
+
+run:
+  name: gemmini-scheduling-ablation
+  task:
+    prompt: |
+      Improve the supplied Gemmini compiler across the public signed INT8 to INT32
+      matrix products. The starting compiler already derives memory-bounded panels.
+      Keep the compiler's normal entry point and exact results. Choose schedules
+      from the input IR, numerical contract and machine resources. Keep all public
+      cases within the performance floor and improve their aggregate speedup.
+      Gemmini hardware-loop instructions and expert kernels are outside this study.
+
+      Record the source predicates, resource obligations, selected lowering, and
+      executed evidence for each change. A new input must compile without another
+      agent turn or a per-program schedule choice.
+  codex:
+    deny_read:
+      - ../../../private
+      - ../../../thesis
+      - ../../../gemmini-mlir
+      - ../../../atlas-mlir
+      - ../../../mx-gemmini-mlir
+      - ../../../model2mlir
+      - ../../../.tmp
+      - ../tutorials
+      - ../../out/archive
+      - ../../out/artifacts
+      - ../../out/development
+      - ../../out/experts
+      - ../../out/tutorials
+      - ../../out/experiments/multi
+      - ../../out/experiments/gemmini/compiler
+      - ../../out/experiments/gemmini/gemmini-library
+      - ../../out/experiments/gemmini/gemmini-scheduling
+      - ../../out/experiments/gemmini/gemmini-scheduling-ablation/preparation
+      - README.md
+      - gemmini-library.yaml
+      - gemmini-scheduling.yaml
+      - gemmini-scheduling-ablation.yaml
+  grader:
+    tiers:
+      - name: offload
+        timeout_s: 180
+        argv: ["{python}", -m, merlin.oot, offload, --families, matmul,
+               --count, "2", --max-dim, "33", --sandbox, --verdict]
+      - name: dense-development
+        measure: true
+        timeout_s: 720
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --panel-env, MERLIN_SCHEDULING_PANEL,
+               --dense-env, MERLIN_SCHEDULING_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --min-case-speedup, "0.99",
+               --keep-artifacts, --jobs, "2", --timeout, "180", --verdict]
+      - name: dense-held-out
+        final: true
+        timeout_s: 1800
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --panel-env, MERLIN_SCHEDULING_HELD_OUT_PANEL,
+               --dense-env, MERLIN_SCHEDULING_HELD_OUT_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --min-case-speedup, "0.99",
+               --keep-artifacts, --jobs, "2", --timeout, "180", --verdict]
+  stages:
+    - name: performance
+      tiers: [offload, dense-development]
+      objective: {tier: dense-development, metric: speedup}
+      repair: false

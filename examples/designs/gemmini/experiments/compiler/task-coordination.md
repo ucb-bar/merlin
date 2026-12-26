@@ -1,0 +1,3 @@
+Improve the existing Gemmini compiler on unseen dense products and scaled INT8 readout. Look for a reusable change in the compiler that reduces cycles without changing arithmetic or increasing cycles on other shapes. Keep the ISA restrictions and all validation intact. Never select a schedule by case ID or input identity.
+
+The authoring window is short. Inspect the lowering first. Make one focused change, run a small public check if time permits and submit promptly for independent grading. Use development_replay for public timing evidence. Do not wait for a large simulation before submitting. The harness rechecks the complete compiler after each change.

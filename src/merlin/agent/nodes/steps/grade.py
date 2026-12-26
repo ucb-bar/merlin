@@ -76,6 +76,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -83,6 +84,7 @@ from merlin.agent.codex.transcript import clip
 from merlin.agent.config import GradeTier
 from merlin.agent.nodes import cpu
 from merlin.common import cache, cpu_pool
+from merlin.infra.phase_usage import LOG_ENV
 
 if TYPE_CHECKING:
     from merlin.agent.nodes.steps.base import RoundContext
@@ -234,11 +236,20 @@ class CommandGrader:
             "MERLIN_LOOP_ROUND": str(round_index),
             "MERLIN_LOOP_RUN_DIR": str(run_dir),
         }
+        # Grading inherits the caller's environment. A shell or an author turn
+        # cannot upgrade a development measurement to a frozen evaluation.
+        env.pop("MERLIN_ALLOW_FPGA", None)
+        env.pop("MERLIN_FROZEN_EVALUATION", None)
+        if self.tier.final and self.env.get("MERLIN_FROZEN_EVALUATION") == "1":
+            env["MERLIN_FROZEN_EVALUATION"] = "1"
+        if not self.tier.final:
+            env.pop("MERLIN_FINAL", None)
+            env[LOG_ENV] = str(run_dir.resolve() / "phase-usage.jsonl")
         try:
             proc = subprocess.Popen(
                 [sys.executable if a == "{python}" else a for a in self.tier.argv],
                 cwd=self.tier.cwd,
-                env=env,
+                env=cpu_pool.child_env(env),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -308,6 +319,7 @@ class Ladder:
     # Measure tiers: run after the ladder only when it passed, recorded in Verdict.measured.
     measure: Sequence[CommandGrader] = ()
     parallel_measures: int = 1
+    parallel_gates: int = 1
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         """Run tiers in order and stop after the first failed gate or group (unless ``complete``), then the measure
@@ -341,7 +353,7 @@ class Ladder:
         def execute(grader):
             start = time.monotonic()
             try:
-                result = (self._measure_isolated(grader, workspace, round_index, run_dir) if parallel
+                result = (self._isolated(grader, workspace, round_index, run_dir, "measure", self.measure) if parallel
                           else _advisory(grader, workspace, round_index, run_dir))
             except OSError as exc:
                 result = Verdict(False, tier=grader.tier.name, error=f"could not isolate measurement: {exc}").to_dict()
@@ -359,17 +371,36 @@ class Ladder:
                 ))
         return {grader.tier.name: result for grader, result in zip(self.measure, results, strict=True)}
 
-    def _measure_isolated(self, grader, workspace, round_index, run_dir):
+    def _isolated(self, grader, workspace, round_index, run_dir, kind, peers):
         from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 
-        directory = run_dir / "measure" / f"round-{round_index:03d}" / grader.tier.name
+        directory = run_dir / kind / f"round-{round_index:03d}" / grader.tier.name
         directory.mkdir(parents=True, exist_ok=True)
-        siblings = [str(directory.with_name(other.tier.name)) for other in self.measure if other is not grader]
+        siblings = [str(directory.with_name(other.tier.name)) for other in peers if other is not grader]
         env = dict(grader.env)
         env["MERLIN_LOOP_DENY"] = os.pathsep.join(filter(None, [env.get("MERLIN_LOOP_DENY"), *siblings]))
         with tempfile.TemporaryDirectory(dir=directory, prefix="tree-") as tmp:
             candidate = shutil.copytree(workspace, Path(tmp) / "candidate", ignore=SNAPSHOT_IGNORE, symlinks=True)
-            return _advisory(replace(grader, env=env), candidate, round_index, directory)
+            isolated = replace(grader, env=env)
+            if kind == "measure":
+                return _advisory(isolated, candidate, round_index, directory)
+            return isolated.grade(candidate, round_index, directory)
+
+    def _gate_results(self, workspace, round_index, run_dir):
+        """Only explicitly grouped peers can overlap. Consume results in declaration order."""
+        for group, peers in groupby(self.graders, key=lambda g: g.tier.gate_group):
+            gates = list(peers)
+            if not group or len(gates) == 1 or self.parallel_gates == 1:
+                for grader in gates:
+                    yield grader, grader.grade(workspace, round_index, run_dir), not group or grader is gates[-1]
+                continue
+
+            with ThreadPoolExecutor(max_workers=min(self.parallel_gates, len(gates))) as pool:
+                futures = [pool.submit(contextvars.copy_context().run, self._isolated, grader,
+                                       workspace, round_index, run_dir, "gates", gates)
+                           for grader in gates]
+                for grader, future in zip(gates, futures, strict=True):
+                    yield grader, future.result(), grader is gates[-1]
 
     def _ladder(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         checks: list[Check] = []
@@ -380,7 +411,6 @@ class Ladder:
         measured: set[str] = set()  # keys of ``metrics`` that a cycle-reporting tier put there
         artifacts: list[dict[str, Any]] = []
         score, passed = 0.0, True
-        failed_group = None
 
         def verdict(error: str | None = None) -> Verdict:
             summary = "\n".join(summaries)
@@ -389,11 +419,8 @@ class Ladder:
                 by_tier,
             )  # fmt: skip
 
-        for grader in self.graders:
-            if not self.complete and not passed and grader.tier.gate_group != failed_group:
-                break
+        for grader, v, group_end in self._gate_results(workspace, round_index, run_dir):
             name = grader.tier.name
-            v = grader.grade(workspace, round_index, run_dir)
             checks += [Check(f"{name}/{c.name}", c.passed, c.detail) for c in v.checks]
             if v.summary:
                 summaries.append(f"{name}: {v.summary}")
@@ -410,17 +437,16 @@ class Ladder:
             if v.error:
                 return verdict(v.error)
             if not v.passed:
-                if not v.checks:
+                if not v.failing():
                     checks.append(Check(f"{name}/passed", False, v.summary))
                 score += v.score or 0.0
                 passed = False
-                failed_group = grader.tier.gate_group
-                if not self.complete and failed_group is None:
-                    return verdict()
-                continue
-            score += 1.0
-            if passed:
-                reached = name
+            else:
+                score += 1.0
+                if passed:
+                    reached = name
+            if not self.complete and not passed and group_end:
+                return verdict()
         return verdict()
 
 
@@ -433,11 +459,12 @@ def _advisory(grader: CommandGrader, workspace: Path, round_index: int, run_dir:
     return replace(v, tier=grader.tier.name).to_dict()
 
 
-def ladder_from_tiers(tiers: Sequence[GradeTier], *, complete: bool = False, parallel_measures: int = 1) -> Ladder:
+def ladder_from_tiers(tiers: Sequence[GradeTier], *, complete: bool = False, parallel_measures: int = 1,
+                      parallel_gates: int = 1) -> Ladder:
     """A ladder of the gating tiers, with the measure and advisory ones run after it."""
     gating = [CommandGrader(t) for t in tiers if not t.advisory and not t.measure]
     advisory = [CommandGrader(t) for t in tiers if t.advisory]
-    return Ladder(gating, complete, advisory, [CommandGrader(t) for t in tiers if t.measure], parallel_measures)
+    return Ladder(gating, complete, advisory, [CommandGrader(t) for t in tiers if t.measure], parallel_measures, parallel_gates)
 
 
 @dataclass(frozen=True)

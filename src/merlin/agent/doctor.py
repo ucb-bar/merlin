@@ -101,7 +101,8 @@ def _cpus(settings: CodexSettings, parallel: int = 1) -> Check:
     sessions = f"{parallel} run(s) at once" if parallel > 1 else "one run at a time"
     detail = (f"{capacity} CPUs; {sessions}, each with up to {settings.helpers} helper(s) and "
               f"{settings.jobs} background oot_run job(s) per session; graders take "
-              f"{cpu.name(cpu_pool.GRADE)}, the agent's own runs {cpu.name(cpu_pool.CHECK)} (${cpu.ENV})")  # fmt: skip
+              f"{cpu.name(cpu_pool.GRADE)}, prioritized replays {cpu.name(cpu_pool.AGENT)}, "
+              f"ordinary checks {cpu.name(cpu_pool.CHECK)} (${cpu.ENV})")  # fmt: skip
     return Check("cpu allowance", "info", detail)
 
 
@@ -206,6 +207,17 @@ def _broker_hides(
     exposed = sorted({p for t in listing["tools"] for p in t["inputSchema"]["properties"]} & set(bound))
     names = [t["name"] for t in listing["tools"]]
     return names, replies, (f"the agent's schema still offers {', '.join(exposed)}" if exposed else None)
+
+
+def _probe_design(spec: Path, deny: tuple[Path, ...]) -> Check:
+    """Exercise the same public path the author receives, including sandbox exclusions."""
+    name = "design_inspect reads the public compiler spec"
+    _, reply = _broker_calls("design", {}, deny, [("design_inspect", {"spec": str(spec)})])
+    text = "".join(c.get("text", "") for c in reply.get("content", []))
+    if reply.get("isError"):
+        return Check(name, "fail", text.strip()[-300:])
+    summary = json.loads(text)
+    return Check(name, "ok", f"{summary['target']}, {summary['instructions']} instructions")
 
 
 def _probe_circt(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
@@ -337,6 +349,11 @@ def _tool_inputs(config, experiments) -> list[Check]:
         checks.append(Check(f"{grant.id} tool inputs", "fail" if problems else "ok", "; ".join(problems) or detail))
         if problems:
             continue
+        if ("design" in grant.names and "design" not in supplied
+                and config.oot and config.oot.design_input):
+            if "public_design" not in probed:
+                probed["public_design"] = _probe_design(config.inputs[config.oot.design_input], deny)
+            checks.append(probed["public_design"])
         for tool, bound in supplied.items():
             if tool not in PROBES:
                 continue
@@ -385,7 +402,8 @@ def _compiler_imports(profile: str, deny: tuple[Path, ...]) -> Check:
     if shutil.which("codex") is None:
         return Check(name, "skip", "codex CLI missing")
     modules = {"typing_extensions": True, "xdsl.dialects.builtin": profile != "native",
-               "merlin.compiler.target.systolic.dense.compact": profile == "optimized"}
+               "merlin.compiler.target.systolic.dense.products": profile in ("optimized", "planner"),
+               "merlin.compiler.target.systolic.dense.passes": profile == "optimized"}
     code = """import importlib
 import sys
 for module in sys.argv[1:]:
@@ -404,7 +422,6 @@ for module in sys.argv[1:]:
 
 
 def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
-    from merlin.agent.architect import resolve_grant
     from merlin.agent.config import ConfigError, load_config, read_settings
 
     try:
@@ -419,7 +436,9 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
                     experiments = [arm for arm in study.arms if study.config_for(arm) == source
                                    and (not levels or arm.level in levels)]
                     if experiments:
-                        checks.extend(_config_checks(load_config(source), experiments, study.parallel))
+                        checks.extend(_config_checks(
+                            load_config(source.path, variant=source.variant), experiments, study.parallel
+                        ))
                 return checks
             path = study.run_config
         config = load_config(path)
@@ -463,6 +482,15 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
                                 f"{timing.engine.name} · {timing.engine_build['state']}"))
         except (OSError, ValueError, ToolsMissing) as exc:
             checks.append(Check("cycle-approx engine", "fail", str(exc)))
+        engines = {tier.argv[tier.argv.index("--confirm-engine") + 1]
+                   for tier in config.tiers if "--confirm-engine" in tier.argv}
+        for name in sorted(engines):
+            try:
+                rtl = select(target, engine=name, design=design)
+                valid = rtl.engine.fidelity == "cycle-accurate" and rtl.engine_build.get("pinned")
+                checks.append(Check("runtime confirmation", "ok" if valid else "fail", f"{name} · {rtl.engine.fidelity}"))
+            except (OSError, ValueError, ToolsMissing) as exc:
+                checks.append(Check("runtime confirmation", "fail", str(exc)))
     for tier in config.tiers:
         hidden = any(
             tier.cwd.resolve() == p.resolve() or p.resolve() in tier.cwd.resolve().parents for p in c.deny_read

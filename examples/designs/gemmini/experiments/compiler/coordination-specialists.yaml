@@ -1,0 +1,9 @@
+extends: coordination-solo.yaml
+name: gemmini-coordination-specialists
+run:
+  budget: {max_total_tokens: 1000000}
+  stages:
+    performance:
+      arms: 2
+      focus: [Improve dense contraction., Improve scaled readout.]
+      case_tiers: [[dense-speed], [int8-readout-speed]]

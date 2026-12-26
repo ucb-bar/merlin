@@ -1,4 +1,15 @@
-Use `schedule_program` on placed MLIR to inspect the host/device graph, SSA result ports, and residency requests. Request `group_candidates: true` before selecting a group. This menu covers contiguous dispatches connected by SSA dependencies. For independent products with a common input, use the fusion and residency candidates from `development_choices`. Use `schedule_verify` to check the structure of a dense proposal. For `schedule_commands`, pass the source-bound SCF command module with the `merlin.scf_commands` attribute and request `effects: true` to see verified SSA event edges and storage ranges. Target ISA and LLVM artifacts have their own checks. Use `schedule_rolling` to recheck a realized convolution schedule against its compile receipt. Review target effects and exact outputs before comparing modeled cycles. Promote the reusable rule and policy in the OOT compiler. Keep input-specific choices and timings with their replay evidence.
+Use `schedule_program` on placed MLIR to inspect the host/device graph, SSA result ports, and residency requests. Request `group_candidates: true` for contiguous dispatches connected by SSA dependencies. For independent products with a common input, use `development_choices`.
+
+When authoring dense lowering, construct a `schedule.plan` from the original operation, hardware facts and assigned storage. `schedule_verify` checks the proposal and can compare its binding to a placed dispatch. Your compiler must consume the plan through the verified lowering and emit command SCF. Use `schedule_applied` with your authored proposal and `command-scf-lowering.json` to recheck the decision, command materialization and emission artifact digests.
+
+If the OOT compiler declares a `commands` level, inspect its stage or the
+before/after IR recorded for a target pass. Use `schedule_products` with
+that stage and, when available, its `before` file. It replays the products
+against the evaluator's design, including buffer bounds and reduction
+coverage. Apply the reusable pass through the OOT pipeline and use the
+ordinary correctness and timing tools on the linked output.
+
+Use `schedule_commands` to inspect SSA event edges and storage ranges. Request `stream_out` to save bounded synchronous command operands with buffer-relative byte offsets. `schedule_rolling` rechecks an emitted convolution window against its source and compile receipt. Use `development_replay` with an `out` directory to retain the checked compiler artifacts and timing for an assigned case. Promote the reusable rule and policy in the OOT compiler. Keep input-specific choices with their evidence.
 
 Use `schedule_transform` to apply an authored upstream Transform sequence to
 an actual MLIR payload. It records source, sequence, tool and output digests.

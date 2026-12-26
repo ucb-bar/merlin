@@ -6,6 +6,7 @@
     "visible_split": "visible",
     "held_out_split": "sealed",
     "recipes": [
+      {"id": "integer_interlayer", "integer_interlayer": true},
       {"id": "device_shared"},
       {"id": "per_channel", "channels_per_scale": 1}
     ]
