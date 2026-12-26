@@ -33,10 +33,10 @@ from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
 
-MAX_COUNT, MAX_DIM, TIMEOUT_S = 40, 32, 120.0
+MAX_COUNT, MAX_DIM, TIMEOUT_S = 40, 96, 120.0
 MAX_PRODUCT_DIM, LARGE_TIMEOUT_S = 2048, 600.0      # for images with large matrix products
 MAX_RTL_COUNT = 4
-MAX_LAYERS, MAX_LAYER = 4, 4096       # programs with larger products, whose rows, columns and depth end here
+MAX_LAYERS, MAX_FORM, MAX_LAYER = 4, 512, 4096
 RTL_TIMEOUT_S = 900.0  # the RTL needs minutes for a program that Spike finishes in a second
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
@@ -108,8 +108,8 @@ TOOLS = (
                           "(default 2)"),
                     Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
-                    Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16), or above 96 for one large matrix "
-                          f"product in a program, at most {MAX_LAYER} and {MAX_LAYERS} programs"),
+                    Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16). For at most {MAX_LAYERS} programs "
+                          f"up to {MAX_FORM}, or {MAX_LAYER} with families=dispatch_operation, which then draws one large product each"),
                     Param("only", "str", "with families=dispatch_operation: draw from these ISA operations only, comma-separated"),
                     Param("isa", "str", "spike --isa, e.g. rv64gcv for vector code"),
                     Param("out", "out", "new workspace directory for harness, compile artifacts and logs, such as .tmp/replay"),
@@ -323,10 +323,11 @@ def _run(args) -> int:
     from merlin.oot.cli import _families, _only
     from merlin.oot.grading import run as execution
 
+    largest = MAX_LAYER if _families(args) == ("dispatch_operation",) else MAX_FORM
     if not (1 <= args.count <= MAX_COUNT and 1 <= args.max_dim <= MAX_DIM
-            or 1 <= args.count <= MAX_LAYERS and 96 < args.max_dim <= MAX_LAYER and _families(args) == ("dispatch_operation",)):
-        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}, or for large products of dispatch_operation "
-              f"1..{MAX_LAYERS} and 97..{MAX_LAYER}")
+            or 1 <= args.count <= MAX_LAYERS and MAX_DIM < args.max_dim <= largest):
+        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}, or for large products 1..{MAX_LAYERS} and "
+              f"{MAX_DIM + 1}..{largest}")
         return 2
 
     def work(repo, *, priority, **options):
