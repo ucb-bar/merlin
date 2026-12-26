@@ -757,6 +757,8 @@ class _Selection:
 def pooled(op):
     """What a loop does if it pools an image: (max or min, the axes of the image and of the result as image, row, column and channel,
     the window, the strides)."""
+    if len(op.indexing_maps) < 2:
+        return None
     inside = op.regions[0].block
     image, *_, whole = (amap.data for amap in op.indexing_maps)
     found = read.combined(inside.last_op.operands[0], inside.args[-1])

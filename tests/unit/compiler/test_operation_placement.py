@@ -440,3 +440,26 @@ def test_the_body_of_an_operation_has_to_compute_what_its_attributes_say():
         from merlin.compiler.interface.operation import check
 
         check(row.step(), Device(DESIGNS["mx_gemmini"]))
+
+
+def test_a_loop_that_adds_up_a_row_by_itself_stays_on_the_host():
+    module = ir.parse(FrontendProgram.from_prepared_ir("forward", """
+    func.func @forward(%x: tensor<4x8xf32>) -> tensor<4xf32> {
+      %e = tensor.empty() : tensor<4xf32>
+      %sums = linalg.generic {indexing_maps = [affine_map<(i) -> (i)>], iterator_types = ["parallel"]} outs(%e : tensor<4xf32>) {
+      ^bb0(%y: f32):
+        %i = linalg.index 0 : index
+        %first = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %end = arith.constant 8 : index
+        %zero = arith.constant 0.0 : f32
+        %sum = scf.for %j = %first to %end step %one iter_args(%before = %zero) -> (f32) {
+          %a = tensor.extract %x[%i, %j] : tensor<4x8xf32>
+          %after = arith.addf %before, %a : f32
+          scf.yield %after : f32
+        }
+        linalg.yield %sum : f32
+      } -> tensor<4xf32>
+      return %sums : tensor<4xf32>
+    }""").prepared_text)
+    assert operations.select(module, [DESIGNS["gemmini"]], integers=True) == []
