@@ -34,6 +34,7 @@ from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 40, 32, 120.0
+MAX_PRODUCT_DIM, LARGE_TIMEOUT_S = 2048, 600.0      # for images with large matrix products
 MAX_RTL_COUNT = 4
 MAX_LAYERS, MAX_LAYER = 4, 4096       # programs with larger products, whose rows, columns and depth end here
 RTL_TIMEOUT_S = 900.0  # the RTL needs minutes for a program that Spike finishes in a second
@@ -168,6 +169,9 @@ TOOLS = (
                     Param("names", "str", "programs of the panel, comma-separated (default: all)"),
                     Param("program", "path", "a placed MLIR program instead of a panel"),
                     Param("operations", "int", f"draw this many programs of ISA operations instead, at most {MAX_COUNT}"),
+                    Param("only", "str", "draw the operations from these names of the manifest only, comma-separated"),
+                    Param("max_dim", "int", f"with operations: matrix products of up to this many rows, columns and depth, at "
+                          f"most {MAX_PRODUCT_DIM} (default: three tiles)"),
                     Param("seed", "int", f"inputs of your own program, or which operations (default {PUBLIC_SEED})"),
                     Param("interlocked", "bool", "let the simulator wait at hazards that otherwise are errors; an image "
                           "that needs this is not correct"),
@@ -226,6 +230,8 @@ def register(commands) -> None:
     source.add_argument("--program", type=Path)
     source.add_argument("--operations", type=int)
     images.add_argument("--names")
+    images.add_argument("--only")
+    images.add_argument("--max-dim", type=int, default=0)
     images.add_argument("--seed", type=int, default=PUBLIC_SEED)
     images.add_argument("--interlocked", action="store_true")
     images.add_argument("--out", type=Path)
@@ -285,14 +291,17 @@ def _images(args) -> int:
         return 2
     try:
         out = _output(args.out, "images")
-        options = {"interlocked": args.interlocked, "timeout": TIMEOUT_S}
+        options = {"interlocked": args.interlocked, "timeout": LARGE_TIMEOUT_S if args.max_dim or args.program else TIMEOUT_S}
         evaluator = design, args.checker, args.runner, out / "runs"
         with _without(HIDDEN_ENV):
             if args.operations:
                 if not 1 <= args.operations <= MAX_COUNT:
                     raise ValueError(f"operations must be 1..{MAX_COUNT}")
+                if not 0 <= args.max_dim <= MAX_PRODUCT_DIM:
+                    raise ValueError(f"max_dim must be 1..{MAX_PRODUCT_DIM}")
+                only = tuple(name.strip() for name in args.only.split(",")) if args.only else ()
                 results = image_panel.grade_operations(_repo(args), *evaluator, count=args.operations, seed=args.seed,
-                                                       **options)["cases"]
+                                                       max_dim=args.max_dim, only=only, **options)["cases"]
             elif args.program:
                 results = {"program": image_panel.try_program(_repo(args), args.program.read_text(), *evaluator,
                                                               seed=args.seed, **options)}

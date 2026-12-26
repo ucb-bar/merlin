@@ -516,7 +516,8 @@ def _grade_images(args) -> int:
             out = args.out or execution.default_out("device-images-operations", 0) / "programs"
             result = image_panel.grade_operations(
                 _repo(args), args.design, evaluator_path("checker"), evaluator_path("runner"), out, count=args.operations,
-                seed=args.seed, max_dim=args.max_dim, interlocked=args.interlocked, timeout=args.timeout, sandbox=not args.no_sandbox)
+                seed=args.seed, max_dim=args.max_dim, only=tuple(filter(None, (args.only or "").split(","))),
+                interlocked=args.interlocked, timeout=args.timeout, sandbox=not args.no_sandbox)
             print(json.dumps(result, indent=None if args.verdict else 2))
             return 0 if args.verdict or result["passed"] else 1
         baseline = args.baseline or (paths.env(args.baseline_env) if args.baseline_env else None)
@@ -1272,6 +1273,7 @@ def register(commands) -> None:
     images.add_argument("--operations", type=int, metavar="COUNT", help="draw this many programs of the compiler's ISA "
                         "operations instead of a panel")
     images.add_argument("--seed", type=int, help="which programs of --operations")
+    images.add_argument("--only", metavar="A,B", help="draw --operations from these operations of the manifest only")
     images.add_argument("--max-dim", type=int, default=0, help="largest m, k or n of the matrix products of --operations "
                         "(default: three tiles)")
     images.add_argument("--out", type=Path)

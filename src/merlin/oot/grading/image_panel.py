@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from dataclasses import replace
 from importlib.util import module_from_spec, spec_from_file_location
 from multiprocessing import get_context
 from pathlib import Path
@@ -379,13 +380,19 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
     return verdict
 
 
-def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=None, max_dim=0, interlocked=False, timeout=120,
-                     sandbox=True):
+def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=None, max_dim=0, only=(), interlocked=False,
+                     timeout=120, sandbox=True):
     """Compile and run fresh programs of the ISA operations that the compiler declares
-    (:mod:`merlin.oot.grading.operation_programs`). Matrix products have up to ``max_dim`` rows, columns and depth."""
+    (:mod:`merlin.oot.grading.operation_programs`). Matrix products have up to ``max_dim`` rows, columns and depth. ``only`` names
+    the operations to draw from."""
     evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout, sandbox=sandbox)
+    manifest = evaluator.manifest
+    if only:
+        if missing := set(only) - set(manifest.isa_operations):
+            raise ValueError(f"the compiler does not list {', '.join(sorted(missing))} under isa_operations")
+        manifest = replace(manifest, isa_operations=tuple(only))
     programs = probe.draw(count, probe.eval_seed(seed), kinds=("dispatch_operation",), unit=evaluator.design.name,
-                          manifest=evaluator.manifest, design=evaluator.design_path, max_dim=max_dim)
+                          manifest=manifest, design=evaluator.design_path, max_dim=max_dim)
     recipe, drawn = _placed_recipe(evaluator.design), {program.name: program for program in programs}
 
     def run(name):
