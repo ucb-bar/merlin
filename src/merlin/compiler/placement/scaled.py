@@ -58,13 +58,15 @@ class Window:
 
 @dataclass(frozen=True)
 class Match:
-    """What an operation of the device does for a product. ``swapped`` says that it multiplies the transposed factors in the other order."""
+    """What an operation of the device does for a product. ``last`` is the loop that rounds to int8, and ``parts`` has the axes of its
+    result as parts of those of the sums. ``swapped`` says that the device multiplies the transposed factors in the other order.
+    ``bias`` is a number or a tensor, and which axes of the sums it has."""
     step: Scaled
-    last: Operation         # the loop that rounds to int8
-    parts: list             # the axes of its result as parts of the axes of the sums
+    last: Operation
+    parts: list
     swapped: bool
     window: Window | None
-    bias: tuple | None      # a number or a tensor, and which axes of the sums it has
+    bias: tuple | None
 
 
 def _after(offer):
