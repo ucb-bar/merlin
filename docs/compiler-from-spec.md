@@ -1,6 +1,6 @@
 # From a design description to a compiler
 
-Merlin reads what an accelerator can do from its design description, and uses the same description to choose the work for the device, to make the tests, and to grade a compiler. This page shows how the parts fit together and where to change something. It covers Gemmini, MX-Gemmini and Atlas.
+Merlin reads what an accelerator can do from its design description, and uses the same description to choose the work for the device, to make the tests, and to grade a compiler. This page shows how the parts fit together and where to change something. [Methodology](compiler-from-spec/methodology.md) tells why it is built this way and what is still open. It covers Gemmini, MX-Gemmini and Atlas.
 
 ## How it fits together
 
