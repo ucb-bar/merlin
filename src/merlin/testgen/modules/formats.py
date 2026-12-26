@@ -12,7 +12,8 @@ Atlas           FP8           BF16
 ==============  ============  ==========
 
 An input or a weight that is only multiplied is stored in ``operand``, any other one in ``vector``. A computed value that is
-multiplied next is converted. Whether the device can do that is measured like any other step (:mod:`.scope`).
+multiplied next is converted. Integer networks also pool their images in ``operand``, since they round a sum of products first.
+Whether the device can do that is measured like any other step (:mod:`.scope`).
 
 What is left for later:
 
@@ -20,7 +21,6 @@ What is left for later:
   to add them: it needs the codes and the scales of an operand, and the rule that the device has for the scales.
 - A product is one operation in the captured program, not one call for each tile of the design.
 - An FP8 number has no scale of its own. A value above 448 becomes 448, and small ones lose accuracy.
-- Integer convolutions and pooling, which Merlin's frontend or model2MLIR does not take. Gemmini has operations for them.
 - :mod:`.scope` finds what an operation does in several steps only within one loop of the lowered program. MX-Gemmini's
   largest magnitude (``abs`` and ``reduce_max``) are two loops, so they count as work for the host.
 """
@@ -42,6 +42,7 @@ LARGEST_FP8 = 448
 PER_ONE = 32            # the int8 number that stands for 1
 AFTER_PRODUCT = 2.0**-7         # the scale of an int32 number, such as a sum of products, that is multiplied again
 PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "linear", "conv1d", "conv2d", "inner", "tensordot"}
+POOLED = {"max_pool1d", "max_pool2d", "_max_pool1d", "_max_pool2d"}
 TURNED = {"transpose", "t", "permute"}
 
 
@@ -63,15 +64,19 @@ class Formats:
             return (narrow if kind == self.operand else narrow / AFTER_PRODUCT).to(STORED[kind])
         return torch.clamp(value, -LARGEST_FP8, LARGEST_FP8).to(STORED[kind]) if kind == self.operand else value.to(STORED[kind])
 
-    def factor(self, value):
-        """An operand of a product: a number of ``operand``, made as wide as the sum of the products."""
+    def narrow(self, value):
+        """The same number in the format ``operand``."""
         if value.dtype != STORED[self.operand]:
             if self.integer:
                 value = torch.clamp(torch.round(value.float() * AFTER_PRODUCT), -128, 127)
             else:
                 value = torch.clamp(value.float(), -LARGEST_FP8, LARGEST_FP8)
             value = value.to(STORED[self.operand])
-        return value.to(STORED[self.vector])
+        return value
+
+    def factor(self, value):
+        """An operand of a product: a number of ``operand``, made as wide as the sum of the products."""
+        return self.narrow(value).to(STORED[self.vector])
 
 
 def formats_of(design):
@@ -110,11 +115,9 @@ class _Products(TorchFunctionMode):
         name, kwargs = getattr(call, "__name__", "").partition(".")[0], kwargs or {}       # matmul.default is a matmul
         if name in PRODUCTS:
             first, second, *rest = args     # a bias is among the rest: it is added
-            if name == "linear" and self.formats.integer:       # Merlin takes integer factors that are widened last, not turned
-                product = self.formats.factor(first) @ self.formats.factor(second.t())
-                bias = kwargs.get("bias", rest[0] if rest else None)
-                return product if bias is None else product + self._wide(bias)
             return call(self.formats.factor(first), self.formats.factor(second), *self._all_wide(rest), **kwargs)
+        if name in POOLED and self.formats.integer:
+            return call(self.formats.narrow(args[0]), *args[1:], **kwargs)
         if name in TURNED:
             result = call(*args, **kwargs)
             if id(args[0]) in self.names:
