@@ -11,7 +11,7 @@ An author writes a compiler from placed MLIR to Gemmini commands. It reads the d
 | `modules` | captured PyTorch modules | both |
 | `commands` | the command stream of 36 programs: fences, configuration, addresses and sizes | both |
 | `offload`, `offload-products` | 24 programs of operations and 12 of products with every accelerator command skipped, which then have to give wrong results | both |
-| `speed` | estimated cycles of 42 products, sums and scaled stores against those of another compiler | performance |
+| `speed` | estimated cycles of 28 products, sums and scaled stores against those of another compiler | performance |
 
 The tiers with `-final` in their names run once after the last round, with more or larger programs, other seeds and another set of modules. A round takes about six minutes for a finished compiler on six cores.
 
