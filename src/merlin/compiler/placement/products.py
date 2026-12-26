@@ -134,6 +134,8 @@ class _Products:
         end, maps = self.ending(op), [amap.data for amap in op.indexing_maps]
         inputs, inside = list(op.inputs), op.regions[0].block
         if isinstance(end, BlockArgument):
+            if maps[end.index] == maps[-1]:
+                return self.stored(inputs[end.index])
             inputs, maps = [self.stored(inputs[end.index])], [maps[end.index], maps[-1]]
             self.point = InsertPoint.before(op)
 
@@ -170,6 +172,10 @@ class _Products:
 
     def arranged(self, value, loops, order):
         """A factor with its axes in this order of loops."""
+        while loops != order and isinstance(value.owner, Operation) and value.owner.name == "linalg.transpose":
+            taken = value.owner.permutation.get_values()        # a second transpose would often undo this one
+            loops = [loops[taken.index(axis)] for axis in range(len(taken))]
+            value = value.owner.operands[0]
         if loops != order:
             shape = [shape_of(value)[loops.index(one)] for one in order]
             value = self.add(linalg.TransposeOp(value, self.empty(self.element, shape), _array([loops.index(one) for one in order]),
