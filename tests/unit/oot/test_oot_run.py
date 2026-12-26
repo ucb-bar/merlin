@@ -185,6 +185,23 @@ def test_complete_timing_requires_every_candidate_and_baseline_measurement():
     assert not execution.verdict(baseline, baseline, require_candidate_timing=True)["passed"]
 
 
+def test_a_baseline_gets_the_programs_of_the_compiler_that_it_is_compared_with(tmp_path, monkeypatch):
+    """What a manifest lists, and in which order, decides which programs are drawn."""
+    class Drawn(Exception):
+        pass
+
+    def draw(count, seed, *, manifest, **options):
+        raise Drawn(manifest.repo)
+
+    monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"repo": repo.name, "target": "t", "accepts": ("matmul",)}))
+    monkeypatch.setattr(execution, "resolve", lambda repo: None)
+    monkeypatch.setattr(execution, "select", lambda *args, **options: type("Choice", (), {"engine": None}))
+    monkeypatch.setattr(execution, "draw", draw)
+    for other, expected in ((None, "reference"), (tmp_path / "candidate", "candidate")):
+        with pytest.raises(Drawn, match=expected):
+            execution.run(tmp_path / "reference", tools=object(), drawn_for=other)
+
+
 def test_the_verdict_reports_cycles_and_artifacts():
     verdict = execution.verdict(_report({"a": 100, "b": 400}))
     assert verdict["passed"] and verdict["seed"] == 3
