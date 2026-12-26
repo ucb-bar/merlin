@@ -20,7 +20,7 @@ The enclosing schema is `merlin.design`. Each view carries its own schema (`merl
 
 ## Bundled design packages
 
-The three bundled packages share one layout. Each file holds the same kind of declaration in every design:
+The four bundled packages share one layout. Each file holds the same kind of declaration in every design:
 
 | File | Declares |
 | --- | --- |
@@ -33,13 +33,15 @@ The three bundled packages share one layout. Each file holds the same kind of de
 | `app.py` | Workloads and reference cases, and `application(...)` |
 | `__init__.py` | `build()`, which assembles the five views and pins the configuration their layouts were derived from |
 
-Atlas families select on RV32 fields such as `funct3` and `funct7` and name the registers each instruction uses. Gemmini and MX-Gemmini declare RoCC commands: each one selects a `funct` value and names the `rs1` and `rs2` fields it reads (`SourceRegisters`).
+Atlas families select on RV32 fields such as `funct3` and `funct7` and name the registers each instruction uses. Gemmini and MX-Gemmini declare RoCC commands: each one selects a `funct` value and names the `rs1` and `rs2` fields it reads (`SourceRegisters`). NVDLA fetches no instructions: each one is a register access of the host, and its fields are those of the register.
 
 ## Data formats, CSRs and operations
 
 **Formats.** `nums.py` describes every number format with one class, [`DataFormat`](../src/merlin/contracts/numerics/data_format.py): an element type (any exponent and mantissa split, or an integer), optional shared scales, and an optional codebook. A scale covers a block of elements, along any axes. MXFP8 is E4M3 with one E8M0 scale per 32 elements; per-tensor int8 is an integer with one scale over all axes. The name `bytes` stands for data that an instruction does not interpret.
 
-**CSRs.** `ISA.csrs` lists the state that a device keeps from one instruction to the next, such as the operand formats that MX-Gemmini's `CONFIG` sets. A CSR is named after the settings it holds, such as `formats` or `load_settings`. A load itself is an operation, and it reads `load_settings`. Each instruction lists the CSR fields it writes ([`csr.py`](../src/merlin/contracts/isa/csr.py)).
+**CSRs.** `ISA.csrs` lists the state that a device keeps from one instruction to the next, such as the operand formats that MX-Gemmini's `CONFIG` sets. A CSR is named after the settings it holds, such as `formats` or `load_settings`. A load itself is an operation, and it reads `load_settings`. Each instruction lists the CSR fields it writes ([`csr.py`](../src/merlin/contracts/isa/csr.py)). A CSR can have several copies (`count`). The `index` of a write names the operand that selects the copy, or it is a number if the instruction always reaches the same one.
+
+An operation can change CSRs too, in its own `csr_writes`. Such a value can be the name of a CSR or copy, and then it is what this one held before. NVDLA's register groups are described this way: a launch uses up the group that was configured, so the two copies trade places, and `lower` writes only what differs from the group that comes next.
 
 **Operations.** `ISA.operations` says what the instructions compute ([`operations.py`](../src/merlin/contracts/isa/operations.py)). An operation has:
 
@@ -65,7 +67,7 @@ A mapping in `sw.py` says how a compiler uses the array for one tile of a matrix
 
 - the `layout` of an operand: the order of its elements in memory, outermost first. Two rows of four-bit elements in one byte are `["m / 2", "k", "m % 2"]`. An operand without a layout has the order of its indices.
 - `products` in `nums.py`: `sums` has the type of the partial sum after each product, as `[exponent bits, fraction bits]` or as a number of integer bits. `overflow` says what a sum beyond its type becomes (`infinity`, `saturate` or `wrap`), and `total` names the format in which the sum ends.
-- `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one.
+- `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one. For an integer format, `ties: "away"` rounds halves away from zero. The default is `"even"`.
 
 The tests are the same for every design. Only the way a command reaches the device differs, and the description decides it:
 

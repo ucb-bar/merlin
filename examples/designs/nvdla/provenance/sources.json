@@ -1,5 +1,5 @@
 {
-  "status": "First, partial declarations for the nv_small configuration.",
+  "status": "Every register of the nv_small configuration, and an operation for each kind of layer except CDP.",
   "hardware": {
     "repository": "https://github.com/nvdla/hw",
     "revision": "1a65f1f5b48268accaa47c95f95c2601918be095"

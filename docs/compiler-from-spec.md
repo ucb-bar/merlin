@@ -1,6 +1,6 @@
 # From a design description to a compiler
 
-Merlin reads what an accelerator can do from its design description, and uses the same description to choose the work for the device, to make the tests, and to grade a compiler. This page shows how the parts fit together and where to change something. It covers Gemmini, MX-Gemmini and Atlas.
+Merlin reads what an accelerator can do from its design description, and uses the same description to choose the work for the device, to make the tests, and to grade a compiler. This page shows how the parts fit together and where to change something. It covers Gemmini, MX-Gemmini, Atlas and NVDLA.
 
 ## How it fits together
 
@@ -29,8 +29,9 @@ Each folder has the setup, the grading and the commands.
 | Gemmini | [compiler-from-spec](../examples/designs/gemmini/experiments/compiler-from-spec/README.md) | Spike |
 | MX-Gemmini | [compiler-from-spec](../examples/designs/mx_gemmini/experiments/compiler-from-spec/README.md) | Spike |
 | Atlas | [compiler-from-spec](../examples/designs/atlas/experiments/compiler-from-spec/README.md) | Penguin |
+| NVDLA | [compiler-from-spec](../examples/designs/nvdla/experiments/compiler-from-spec/README.md) | NVIDIA's C model |
 
-An agent writes the compiler in two stages. The functional stage starts from an empty repository and is graded on correct results only. The performance stage starts from that compiler and is graded on cycles too. A compiler written by hand goes through the same checks: `merlin oot new` creates the repository, and `merlin oot run` (for Atlas `merlin oot grade-images`) grades it ([OOT format](oot-repository-format.md)).
+An agent writes the compiler in two stages. The functional stage starts from an empty repository and is graded on correct results only. The performance stage starts from that compiler and is graded on cycles too. A compiler written by hand goes through the same checks: `merlin oot new` creates the repository, and `merlin oot run` (for Atlas and NVDLA `merlin oot grade-images`) grades it ([OOT format](oot-repository-format.md)).
 
 ## Where to change what
 

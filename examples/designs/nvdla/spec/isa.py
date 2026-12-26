@@ -6,7 +6,6 @@ Every instruction is one register access. Two rules hold for the names:
 * ``D_`` registers exist twice, in two register groups, so that one layer can be configured while another one runs.
   ``S_POINTER`` selects the group that writes reach. ``S_`` registers exist once.
 
-
 Registers of features that nv_small lacks stay in the ISA, and ``compiler_use`` says why a compiler must not write them.
 """
 

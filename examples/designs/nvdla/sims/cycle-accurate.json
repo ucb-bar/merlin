@@ -2,7 +2,7 @@
   "schema": "merlin.oot.sims",
   "target": "nvdla",
   "fidelity": "cycle-accurate",
-  "about": "The nv_small RTL under Verilator, with the same register writes and memory images as the C model. Declared, not runnable by Merlin yet: no driver turns a compiled program into the trace file the player reads. sims/check_isa.py runs it directly.",
+  "about": "The nv_small RTL under Verilator, with the same register writes and memory images as the C model. Declared only: every check and all grading use the C model.",
   "options": [
     {
       "name": "nvdla-verilator",

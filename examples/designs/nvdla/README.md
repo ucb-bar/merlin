@@ -1,37 +1,41 @@
 # NVDLA
 
-A first, partial description of [NVDLA](https://nvdla.org/hw/v1/hwarch.html) in its smallest configuration, `nv_small`. It covers one operation: an INT8 convolution with stride 1 and no padding, whose sums are scaled back to INT8. A matrix product is the same layer with 1x1 kernels.
+A description of [NVDLA](https://nvdla.org/hw/v1/hwarch.html) in its smallest configuration, `nv_small`: 8x8 INT8 multipliers, a 128 KiB convolution buffer (CBUF) and 32-bit addresses. It has every register that the host can reach, and what the hardware computes with them.
 
-`nv_small` has 8x8 multipliers, a 128 KiB convolution buffer (CBUF) and 32-bit addresses. NVDLA's C model and its RTL both build for it, and [check_isa.py](sims/check_isa.py) runs the same program on both.
+| Block | What it computes | Operations |
+|---|---|---|
+| CDMA, CSC, CMAC, CACC with SDP | convolution or matrix product, with an INT16 bias for each kernel and ReLU, scaled to INT8 | `convolution`, `matmul`, each with `_bias`, `_relu` or both |
+| SDP alone | elementwise work on one or two INT8 cubes, scaled to INT8 | `scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `add_per_channel`, `multiply`, `multiply_per_channel`, `maximum`, `minimum` |
+| PDP | pooling, with padding | `max_pool`, `min_pool`, `average_pool` |
+
+Local response normalization (CDP) has its registers here and no operation yet. [`spec/__init__.py`](spec/__init__.py) lists what else is open.
 
 ## Instructions
 
-NVDLA fetches no instructions. The host drives it with register accesses, so one instruction here is one register write or read. Its word is the 50-bit request that the RTL forms from the access:
+NVDLA fetches no instructions. The host drives it with register accesses, so one instruction here is one register write or read. Its word is the 50-bit request that the hardware forms from the access:
 
 | Bits | 49 | 48 | 47:16 | 15:0 |
 |---|---|---|---|---|
 | Field | nposted | write | data | register byte offset / 4 |
 
-[isa.py](spec/isa.py) lists the 58 accesses that a layer needs. For example, `CDMA_D_LINE_STRIDE` has one operand, `stride`; its address and write bit are fixed.
+[isa.py](spec/isa.py) lists all 367 accesses. For example, `CDMA_D_LINE_STRIDE` has one operand, `line_stride`, and its address and write bit are fixed. 77 of them belong to features that `nv_small` lacks. They have a `compiler_use` that forbids them and says why.
 
-A program runs one layer like this:
+## A layer
 
-1. After reset, write `GLB_S_INTR_MASK` and wait until `CDMA_READ_S_CBUF_FLUSH_STATUS` returns 1.
-2. In every block, write `S_POINTER` to select a register group, then the `D_` registers. Layer n uses group n mod 2, so a layer can be configured and launched while the previous one runs.
-3. Write `D_OP_ENABLE` in the order SDP, CACC, CMAC_B, CMAC_A, CSC, CDMA.
-4. Wait for the interrupt, find the layer in `GLB_READ_S_INTR_STATUS`, and clear it with `GLB_S_INTR_STATUS`.
+One operation is one hardware layer, and [isa_operations.py](spec/isa_operations.py) gives the registers it needs:
 
-Three rules are easy to miss:
+1. After reset, wait until `CDMA_READ_S_CBUF_FLUSH_STATUS` returns 1.
+2. Write the `D_` registers of every block that the layer uses.
+3. Write `D_OP_ENABLE` in each of these blocks, the last one in the pipeline first.
+4. Wait for the layer's bit in `GLB_READ_S_INTR_STATUS`, and clear it with `GLB_S_INTR_STATUS`.
 
-- `CDMA_D_WEIGHT_BYTES` must not include padding beyond the next multiple of 8. The CBUF frees only what a layer reads, so any extra bytes shift the weights of the next layer.
-- `line_packed` must be 1 when the line stride is 8 * width, and 0 otherwise. The C model stops if it is not.
-- The C model needs ten registers that the RTL ignores for this operation, such as the `D_MISC_CFG` of each block. The RTL needs `CSC_D_ATOMICS`, which the C model ignores. All of them are in the ISA, so one program runs on both.
+The `D_` registers exist twice. One group can be written while the other one runs a layer, and every launch goes on with the other group. The CSRs of a block therefore have two copies, and an operation makes them trade places. `lower` then writes only what differs from the last layer of the same group.
 
-`surfaces` and `pack_weights` in [check_isa.py](sims/check_isa.py) show the memory layout of features and weights.
+The settings are those of whole layers. A layer that does not fit into the CBUF, or whose windows do not fit into the line buffer of the pooling, has to be cut by the compiler.
 
-## Build the simulators and check the ISA
+## Build the C model and check the description
 
-From the Merlin checkout, with Verilator 5 on the path:
+From the Merlin checkout:
 
 ```sh
 git clone --depth 1 -b master https://github.com/nvdla/hw.git out/nvdla/hw
@@ -40,15 +44,12 @@ examples/designs/nvdla/sims/build.sh out/nvdla/hw out/nvdla/sims
 python examples/designs/nvdla/sims/check_isa.py --hw out/nvdla/hw --build out/nvdla/sims
 ```
 
-The check first compares every instruction with NVDLA's generated register file. It then runs single layers and sequences of layers on both simulators and compares each output byte with an integer convolution. The layers it covers fit their features and weights in the CBUF together.
+The check compares every instruction with NVDLA's generated register file, in both directions. Then it runs each operation on the C model, NVIDIA's functional model, alone and in random sequences of overlapping layers, and compares every output byte with the meaning of the operation's steps.
 
-`build.sh` replaces the RAM cells in NVDLA's Verilator file list with the synchronous versions NVDLA also ships. The listed cells give wrong results under Verilator 5.022, even for NVDLA's own convolution traces.
+All checks and all grading use the C model. It has no timing. The RTL served to fill in facts that the documentation leaves out, such as the size of the pooling line buffer. `build.sh` also builds an RTL simulator, which nothing here runs.
 
-## Not described yet
+## Generate a compiler
 
-- Bias, padding, stride, dilation, activation and pooling.
-- A mapping from Merlin's operations to the layer, so Merlin does not place work on NVDLA yet.
-- A Merlin driver for the two simulators in [sims/](sims/).
-- Other NVDLA configurations.
+[experiments/compiler-from-spec](experiments/compiler-from-spec/README.md) has an agent write the compiler from this description and grades it on the C model.
 
 [Source provenance](provenance/sources.json)
