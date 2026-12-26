@@ -91,6 +91,18 @@ def test_the_movements_of_a_program_go_to_a_compiler_that_lists_them():
     assert moves("i8", "gemmini", "store_scaled") == []
 
 
+@pytest.mark.parametrize(("kind", "moved"), [("input", 1), ("parameter", 0)])
+def test_a_movement_of_weights_runs_before_the_model(kind, moved):
+    program = FrontendProgram.from_prepared_ir("forward", f"""
+    func.func @forward(%w: tensor<4x8xf8E4M3FN> {{prov.arg_kind = "{kind}"}}) -> tensor<8x4xf8E4M3FN> {{
+      %e = tensor.empty() : tensor<8x4xf8E4M3FN>
+      %t = linalg.transpose ins(%w : tensor<4x8xf8E4M3FN>) outs(%e : tensor<8x4xf8E4M3FN>) permutation = [1, 0]
+      return %t : tensor<8x4xf8E4M3FN>
+    }}""")
+    lowered = lower_prepared(program, [DESIGNS["atlas"]], supports_region=lambda region: True)
+    assert len(outlined.dispatches(ir.parse(lowered.text))) == moved
+
+
 def test_a_movement_joins_the_image_that_reads_it_or_stays_on_the_host():
     atlas = DESIGNS["atlas"]
     steps = [Step("exp", ("exp",), (WHOLE,), 4, 8, ("bf16", "bf16")), Move("transpose", "transpose", (4, 8), "f8E4M3FN"),

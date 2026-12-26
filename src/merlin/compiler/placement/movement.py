@@ -2,7 +2,7 @@
 
 A compiler asks for it by the name of the operation (:class:`merlin.contracts.isa.realize.MoveOffer`). It happens when everything
 else is placed, so no other step can lose its place. A tensor with more axes is a matrix if the movement treats neighbouring axes as
-one. Other movements stay on the host.
+one. Other movements stay on the host, and so do those of weights, which run once before the model.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from merlin.common.placed_ir import entry_function
 from merlin.compiler.interface.movement import INSERT, SLICE, TRANSPOSE, Move
 from merlin.compiler.interface.operation import attributes
 from merlin.compiler.normalize.reshape import kind_of, reshaped, shape_of
+from merlin.compiler.normalize.weights import STORED
 from merlin.compiler.placement.outlined import insert
 from merlin.contracts.isa.realize import Device
 
@@ -58,6 +59,19 @@ def _part(op):
     if op.offsets or op.sizes or op.strides or {*op.static_strides.get_values()} - {1}:
         return None
     return tuple(op.static_offsets.get_values()), tuple(op.static_sizes.get_values())
+
+
+def _of_weights(entry):
+    """The operations that read nothing but weights and constants."""
+    block, rows = entry.body.block, entry.arg_attrs or ()
+    known = {argument for argument, row in zip(block.args, rows) if (kind := row.data.get("prov.arg_kind")) and kind.data in STORED}
+    found = set()
+    for op in block.ops:
+        reads = {value for inner in op.walk() for value in inner.operands if inner is op or not op.is_ancestor(value.owner)}
+        if op.name.partition(".")[0] in ("arith", "linalg", "math", "tensor") and reads <= known:
+            found.add(op)
+            known.update(op.results)
+    return found
 
 
 class _Moves:
@@ -117,13 +131,13 @@ class _Moves:
 def select_moves(module, designs, admitted=None):
     """Replace the movements that these designs have operations for by calls, and describe each call. ``admitted(design, operation)``
     says which operations may be used."""
-    rows = []
+    rows, weights = [], _of_weights(entry_function(module))
     for design in designs:
         device = Device(design, lambda name, design=design, **more: admitted is None or admitted(design, name, **more))
         offers = {(kind, offer.element): offer for offer in device.moves for kind in offer.kinds}
         moves = _Moves(module, design.name, offers)
         for op in list(entry_function(module).body.block.ops) if offers else ():
-            if (value := moves.visit(op)) is not None:
+            if op not in weights and (value := moves.visit(op)) is not None:
                 result = op.results[0]
                 result.replace_all_uses_with(reshaped(moves.add, value, result.type.get_shape()))
                 Rewriter.erase_op(op)
