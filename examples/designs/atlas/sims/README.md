@@ -19,8 +19,7 @@ Penguin executable with the capture's original tensors. It checks the
 whole guarded memory frame and uses the device timing only after an exact
 result and halt. The checked mode enforces the compiler's issue spacing.
 `--interlocked` selects a distinct model mode and needs its own comparison
-baseline. See the [compiler pilot](../experiments/compiler/README.md) for
-the model build and how to pin and grade a panel.
+baseline. See the [compiler pilot](../../../experiments/pilots/compiler-smoke.yaml) and run its preview with --design atlas --expanded to inspect the runner and panel inputs.
 
 ## cycle-accurate: the Verilator simulation
 

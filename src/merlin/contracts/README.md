@@ -15,10 +15,16 @@ Run `python -m merlin.contracts inspect examples/designs/atlas/spec` from the ch
 
 `merlin oot spec-test --target gemmini --out DIR` checks the instruction descriptions against the hardware. It [generates](../verification/command_cases.py) short programs for each described command from the spec alone, runs them on the design's simulator, and compares every output byte with the spec's prediction. Each field that a program leaves at zero is then given another value, so a missing restriction shows up as a mismatch. Run it after changing an instruction.
 
-A spec says what a command does with a short Python function, as an ISA manual does with pseudo-code:
+In the [Gemmini encoding](../../../examples/designs/gemmini/spec/isa_encoding.py), the class attribute names the command. Its function code and source register fields stay together.
 
 ```python
-@command("MVOUT", funct=3, operands=tiles.move_out)
+MVOUT = Command(3, rs1=host, rs2=prefixed("source", move))
+```
+
+The [catalog](../../../examples/designs/gemmini/spec/isa.py) attaches the behavior to that declaration.
+
+```python
+@command(tiles.MVOUT)
 def mvout(host: Host[last.store], source: Local):
     "Store local rows to host."
     host[:] = source

@@ -63,6 +63,10 @@ def _call_bundled(root, function, **options):
         raise ValueError(f"{root}: expected ordinary design source files")
     sources = {path.name: path.read_bytes() for path in paths}
     name = f"_merlin_design_{root.parent.name}"
+    return _call_package(root, name, sources, function, options)
+
+
+def _call_package(root, name, sources, function, options):
     finder = _Sources(name, root, sources)
     with _design_import:
         # Other grading threads can be iterating the current list between

@@ -85,6 +85,8 @@ def operations(design):
                 match=mode["match"],
                 shadow=[[m["mask"], m["match"]] for m in earlier],
             )
+            if mode.get("hw_ctrl"):
+                result[name]["hw_ctrl"] = True
             if KEY in mode:
                 result[name][KEY] = mode[KEY]
     return result

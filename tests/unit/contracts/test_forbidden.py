@@ -107,3 +107,35 @@ def test_the_generated_machine_carries_the_policy_and_its_hash_covers_it():
     assert "    \"Forbidden to compilers by isa.LOOP_WS.compiler_use: LOOP_WS and" in files["dialect/isa/machine.py"]
     assert "Forbidden to compilers" not in machine_files(mx)["dialect/isa/Machine.td"]
     assert isa_digest(with_use(gemmini, "LOOP_WS", {"policy": "allowed", "reason": "x"})) != isa_digest(gemmini)
+
+
+def test_controller_class_follows_decorated_instructions_and_preserves_decode_order():
+    from merlin.contracts.isa.rocc import InstructionCatalog, SourceRegisters, word
+
+    catalog = InstructionCatalog()
+    command = catalog.family(word(0x7B))
+
+    @command("START", funct=1, operands=SourceRegisters(), hw_ctrl=True)
+    def launch():
+        """Start the engine."""
+
+    command("LOOP_COUNTER", "Read a counter.", funct=2, operands=SourceRegisters())
+    first, second = catalog.build()
+    assert first["hw_ctrl"] and "hw_ctrl" not in second
+    assert (first["priority"], second["priority"]) == (0, 1)
+    with pytest.raises(ValueError, match="hw_ctrl"):
+        command("WRONG", funct=3, hw_ctrl="false")
+
+
+def test_study_veto_tightens_the_design_only(monkeypatch):
+    from merlin.contracts.isa.policy import EXCLUDE_HW_CTRL
+
+    mx = design("mx_gemmini")
+    monkeypatch.setenv(EXCLUDE_HW_CTRL, "1")
+    assert set(forbidden(mx)) == MX_LOOPS
+    assert set(forbidden(design())) == LOOPS
+    assert operations(mx)["loop_ws"]["hw_ctrl"] is True
+    assert "hw_ctrl" not in operations(mx)["mvin"]
+    monkeypatch.setenv(EXCLUDE_HW_CTRL, "0")
+    assert not forbidden(mx)
+    assert set(forbidden(design())) == LOOPS

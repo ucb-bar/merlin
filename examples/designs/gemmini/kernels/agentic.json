@@ -1,0 +1,113 @@
+{
+  "schema": "merlin.cca_collection.v1",
+  "description": "Local evaluation only. The binaries, harness and extraction records are not distributed with Merlin and cannot be downloaded by this command. A checkout on another machine must supply a matching local bundle or skip this collection.",
+  "bundle": ".",
+  "license": "Local evaluation only. Redistribution rights unverified.",
+  "origin": "ResNet-50 primitive-command compiler, q1013. Extracted convolutions use the native comparison harness ABI.",
+  "artifacts": {
+    "convolution/exo-nofsm-t3-f.elf": "5d01bb246765ce2a10b10aae7e8ad1e954e239c75e9ac2cf724eda9778f749e6",
+    "convolution/extraction-proof.json": "e9c125cdea786112a08956c8d7ecb9dba3c89c904baeac64b73d86717df8737f",
+    "convolution/final-function-byte-proof.json": "0178ca02ee294ac7901e69f005dda92dd16acadd51ecdcb13d4535073de5eb38",
+    "convolution/harness.c": "d1b29eb6a644d465bfe2a42ca65d94ad50f5e18e7eac5fe69cae05a8ad369049"
+  },
+  "variants": {
+    "conv_c64": {
+      "elf": "convolution/comparison.elf",
+      "elf_sha256": "f34f335d171072e80dbe92daf858b89c570c0b1db170b7f771f28634e9268ee9",
+      "original_symbol": "fx_conv_10",
+      "scope": "B1 NHWC 56x56x64, 3x3 SAME, 64 channels, INT32 bias, scale 1, INT8, no ReLU",
+      "registers": {
+        "a0": 0,
+        "a1": 2147590152,
+        "a2": 0,
+        "a7": 2151198720
+      },
+      "buffers": {
+        "a3": [
+          "input",
+          200704
+        ],
+        "a4": [
+          "weights",
+          36864
+        ],
+        "a5": [
+          "bias",
+          256
+        ],
+        "a6": [
+          "output",
+          200704
+        ]
+      },
+      "entry_address": "0x800003fe"
+    },
+    "conv_c128": {
+      "elf": "convolution/comparison.elf",
+      "elf_sha256": "f34f335d171072e80dbe92daf858b89c570c0b1db170b7f771f28634e9268ee9",
+      "original_symbol": "fx_conv_17",
+      "scope": "B1 NHWC 28x28x128, 3x3 SAME, 128 channels, INT32 bias, scale 1, INT8, no ReLU",
+      "registers": {
+        "a0": 0,
+        "a1": 2147590152,
+        "a2": 0,
+        "a7": 2151198720
+      },
+      "buffers": {
+        "a3": [
+          "input",
+          100352
+        ],
+        "a4": [
+          "weights",
+          147456
+        ],
+        "a5": [
+          "bias",
+          512
+        ],
+        "a6": [
+          "output",
+          100352
+        ]
+      },
+      "entry_address": "0x8000b90c"
+    },
+    "conv_c256": {
+      "elf": "convolution/comparison.elf",
+      "elf_sha256": "f34f335d171072e80dbe92daf858b89c570c0b1db170b7f771f28634e9268ee9",
+      "original_symbol": "fx_conv_30",
+      "scope": "B1 NHWC 14x14x256, 3x3 SAME, 256 channels, INT32 bias, scale 1, INT8, no ReLU",
+      "registers": {
+        "a0": 0,
+        "a1": 2147590152,
+        "a2": 0,
+        "a7": 2151198720
+      },
+      "buffers": {
+        "a3": [
+          "input",
+          50176
+        ],
+        "a4": [
+          "weights",
+          589824
+        ],
+        "a5": [
+          "bias",
+          1024
+        ],
+        "a6": [
+          "output",
+          50176
+        ]
+      },
+      "entry_address": "0x80012840"
+    }
+  },
+  "inventory": {
+    "models/resnet50.elf": "97decefb6ff3852d01ce69d30f60d97f7f13bb6ce86815081899da66b87765fd",
+    "models/smolvla.elf": "e598857dd6001d177868d34dac598a333a4c393dc9202734e6587456b121196b",
+    "models/tinyllama.elf": "f7a70f3a9ad2791956a808ae5aa212043614307e8ed5d5ab22328af41534de65"
+  }
+}

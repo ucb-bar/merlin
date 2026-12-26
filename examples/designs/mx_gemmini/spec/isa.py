@@ -43,9 +43,10 @@ class MxGemminiISA(InstructionCatalog):
     """Gemmini command families and MX extensions in the native catalog order."""
 
     def __init__(self, cfg):
-        super().__init__()
+        super().__init__(hardware_control=HARDWARE_LOOP)
         encoding = MxGemminiEncoding(cfg.row_bits, cfg.scratchpad_rows, cfg.codebook_tables)
         self.command = self.family(encoding.rocc)
+        self.loop = self.family(encoding.rocc, hw_ctrl=True)
         self.config_and_tiles(encoding.Config, encoding.tiles, cfg.dim)
         self.command("FLUSH", "Flush translation state.", funct=7, operands=encoding.Control.flush)
         self.matrix_loop(encoding.matrix_loop)
@@ -61,10 +62,9 @@ class MxGemminiISA(InstructionCatalog):
         self.mixed_precision_loop(encoding.MixedPrecisionLoop, encoding.scale_memory)
         self.control(encoding.Control)
         self.vector_commands(encoding.vector)
-        self.compiler_policy(HARDWARE_LOOP, *(i.name for i in self.instructions if i.name.startswith("LOOP_")))
 
-    def register_pair(self, mnemonic, funct, rs1, rs2, effect, *, requirement=None):
-        self.command(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2),
+    def loop_pair(self, mnemonic, funct, rs1, rs2, effect, *, requirement=None):
+        self.loop(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2),
                      requirement=requirement)
 
     def config_and_tiles(self, config, tiles, dim):
@@ -123,7 +123,7 @@ class MxGemminiISA(InstructionCatalog):
                             "accumulator row or the no-op address: the mesh never writes the scratchpad.")
 
     def matrix_loop(self, encoding):
-        command, pair = self.command, self.register_pair
+        command, pair = self.loop, self.loop_pair
         command("LOOP_WS", "Launch the configured weight-stationary loop.", funct=8, operands=encoding.launch)
         command("LOOP_WS_CONFIG_BOUNDS", "Set loop padding and tile counts.", funct=9, operands=encoding.bounds,
                 requirement="With scales bound by LOOP_WS_CONFIG_SCALES, i, j and k must be below 512.")
@@ -133,7 +133,7 @@ class MxGemminiISA(InstructionCatalog):
         pair("LOOP_WS_CONFIG_STRIDES_DC", 13, "d_stride", "c_stride", "Set bias and result row pitches.")
 
     def convolution_loop(self, encoding):
-        command, pair = self.command, self.register_pair
+        command, pair = self.loop, self.loop_pair
         command("LOOP_CONV_WS", "Launch the configured convolution.", funct=15, operands=encoding.launch)
         command("LOOP_CONV_WS_CONFIG_1", "Set input and output geometry.", funct=16, operands=encoding.tensor_shape)
         command("LOOP_CONV_WS_CONFIG_2", "Set pooling, kernel and output tile extents.", funct=17,
@@ -151,9 +151,9 @@ class MxGemminiISA(InstructionCatalog):
                 requirement="The destination is a scratchpad row. Bit 63 of rs1 (the top bit of stride) marks the "
                             "step as absolute; without it the step is multiplied by j of CONFIG_SCALE_MEM and a "
                             "factor of the operand and output formats.")
-        command("LOOP_WS_CONFIG_SPAD_AB", "Set local A start and exclusive B end.", funct=24,
+        self.loop("LOOP_WS_CONFIG_SPAD_AB", "Set local A start and exclusive B end.", funct=24,
                 operands=encoding.scratchpad_bounds)
-        command("LOOP_WS_CONFIG_SPAD_C", "Consume the selector without updating the loop configuration.", funct=25,
+        self.loop("LOOP_WS_CONFIG_SPAD_C", "Consume the selector without updating the loop configuration.", funct=25,
                 operands=MxGemminiEncoding.none, availability="reserved",
                 requirement="The selected loop controller has no payload for this selector.")
 
@@ -187,7 +187,7 @@ class MxGemminiISA(InstructionCatalog):
                 funct=30, operands=MxGemminiEncoding.none)
 
     def mixed_precision_loop(self, encoding, scales):
-        command, pair = self.command, self.register_pair
+        command, pair = self.loop, self.loop_pair
         pair("LOOP_WS_CONFIG_SCALES", 31, "a", "b", "Bind scale planes to the loop.",
              requirement="Addresses are multiples of 8 bytes. 0 means the loop does not manage scales.")
         pair("LOOP_WS_CONFIG_SCALE_STRIDES", 32, "a_stride", "b_stride", "Bind scale byte pitches.",
@@ -199,7 +199,7 @@ class MxGemminiISA(InstructionCatalog):
                 requirement="Mixed-K execution needs DIM >= 16, supported operand formats and at most 16 "
                             "low-precision K blocks.")
         pair("LOOP_WS_CONFIG_KMASK", 37, "low64", "high64", "Select low precision per 32-element K block.")
-        command("MX_SCALE_FMT", "Select scale codecs and signed exponent-base byte patterns.", funct=38,
+        self.command("MX_SCALE_FMT", "Select scale codecs and signed exponent-base byte patterns.", funct=38,
                 operands=scales.format, availability="disabled",
                 requirement="The selected RTL is built without mx_flex_scales: the command is accepted and ignored, "
                             "and scales are E8M0.")

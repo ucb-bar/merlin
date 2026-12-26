@@ -62,8 +62,8 @@ def programming(isa):
     return {
         "ingress": "host_run_csr", "issue_order": "in_order", "hazard_policy": "software_scheduled",
         "retirement": "scalar_issue_with_asynchronous_engine_completion",
-        # DMA_WAIT_ANY waits only for the selected channel.
-        "wait_instructions": [isa[name].name for name in ("DELAY", "DMA_WAIT_ANY")],
+        # DELAY advances scalar time without completing any DMA. Only the selected channel retires.
+        "wait_instructions": [isa["DMA_WAIT_ANY"].name],
         "completion": {
             "buffers": "tagged_dma_retirement",
             "result_ready": {"region": "dma.transfer"},

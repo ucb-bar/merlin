@@ -163,6 +163,7 @@ class Instruction:
     form: object
     funct: int
     payloads: list
+    hw_ctrl: bool = False
 
     def fields(self, name, effect, registers, **options):
         """Add a form whose fields are all that is described."""
@@ -183,23 +184,60 @@ class Instruction:
             "register_operands": [register.record() for register in self.form.registers],
             "payloads": [payload.record() for payload in self.payloads],
         }
+        if self.hw_ctrl:
+            row["hw_ctrl"] = True
         if compiler_use is not None:
             row["compiler_use"] = dict(compiler_use)
         return row
 
 
+class Command:
+    """A named function code and its two register layouts, declared on an encoding class.
+
+    The attribute name supplies the mnemonic. Omit the registers for a command
+    with several selected forms. Pass SourceRegisters() for an empty payload.
+    """
+
+    def __init__(self, funct, registers=None, *, rs1=None, rs2=None):
+        if type(funct) is not int or funct < 0:
+            raise ValueError("expected a nonnegative function code")
+        if rs1 is not None or rs2 is not None:
+            if registers is not None:
+                raise ValueError("supply either a layout or named source registers")
+            registers = SourceRegisters(rs1, rs2)
+        self.funct = funct
+        self.registers = registers
+        self.name = None
+
+    def __set_name__(self, owner, name):
+        if self.name is not None or not name.isupper():
+            raise ValueError("each command needs one uppercase mnemonic")
+        self.name = name
+
+
 class InstructionFamily:
     """Commands sharing one word layout. Calling the family declares the next one."""
 
-    def __init__(self, form, *, catalog):
-        self.form, self.catalog = form, catalog
+    def __init__(self, form, *, catalog, hw_ctrl=False):
+        self.form, self.catalog, self.hw_ctrl = form, catalog, hw_ctrl
 
-    def __call__(self, mnemonic, effect=None, *, funct, operands=None, **options):
+    def __call__(self, mnemonic, effect=None, *, funct=None, operands=None, hw_ctrl=None, **options):
         """Declare a command. With an effect it has fields only; else a function below it says what it does.
 
         Without operands it has several forms, told apart by a selector field, which the result adds.
         """
-        instruction = Instruction(mnemonic, self.form, funct, [])
+        if isinstance(mnemonic, Command):
+            if funct is not None or operands is not None or not mnemonic.name:
+                raise ValueError("use the named command without overriding its encoding")
+            mnemonic, funct, operands = mnemonic.name, mnemonic.funct, mnemonic.registers
+        if type(funct) is not int:
+            raise ValueError(f"{mnemonic}: missing function code")
+        if effect and operands is None:
+            raise ValueError(f"{mnemonic}: missing source register layout")
+        controlled = self.hw_ctrl if hw_ctrl is None else hw_ctrl
+        if type(controlled) is not bool:
+            raise ValueError("hw_ctrl must be a boolean")
+        instruction = Instruction(mnemonic, self.form, funct, [], controlled)
         self.catalog.append(instruction)
         if effect:
             instruction.fields(mnemonic.lower(), effect, operands, **options)
@@ -211,23 +249,58 @@ class InstructionFamily:
 class InstructionCatalog:
     """Instructions in first-match decode order."""
 
-    def __init__(self):
-        self.instructions, self.compiler_use = [], {}
+    def __init__(self, *, hardware_control=None, encoding=None):
+        self.instructions = []
+        self.hardware_control = hardware_control
+        self.encoding = encoding
 
-    def family(self, form):
-        return InstructionFamily(form, catalog=self.instructions)
-
-    def compiler_policy(self, policy, *mnemonics):
-        """Whether compilers may emit these instructions. They stay decodable either way."""
-        for mnemonic in mnemonics:
-            self.compiler_use[mnemonic] = policy
+    def family(self, form, *, hw_ctrl=False):
+        """A controller family includes its setup commands as well as its launches."""
+        return InstructionFamily(form, catalog=self.instructions, hw_ctrl=hw_ctrl)
 
     def __getitem__(self, name):
         """The instruction a mapping binds."""
         return {instruction.name: instruction for instruction in self.instructions}[name]
 
+    def _check_encoding(self):
+        """Every named encoding must be declared once and have a reachable decoder."""
+        def commands(group):
+            for item in vars(group).values():
+                if isinstance(item, Command):
+                    yield item
+                elif isinstance(item, type) and item.__qualname__.startswith(group.__qualname__ + "."):
+                    yield from commands(item)
+
+        declared = list(commands(self.encoding))
+        expected = {command.name: command for command in declared}
+        if len(declared) != len(expected):
+            raise ValueError("duplicate mnemonic in encoding")
+        if missing := set(expected) - {op.name for op in self.instructions}:
+            raise ValueError(f"unbound commands in encoding: {sorted(missing)}")
+        words = set()
+        for op in self.instructions:
+            layout = expected.get(op.name)
+            if layout is None or layout.funct != op.funct or op.form != self.encoding.rocc:
+                raise ValueError(f"{op.name}: command disagrees with encoding")
+            code = op.form.word(op.funct)
+            if code in words:
+                raise ValueError(f"{op.name}: duplicate function code {op.funct}")
+            words.add(code)
+            if layout.registers is not None:
+                if [p.registers for p in op.payloads] != [layout.registers]:
+                    raise ValueError(f"{op.name}: register layout disagrees with encoding")
+                continue
+            selectors = [p.registers.selector for p in op.payloads]
+            if not selectors or None in selectors or len(set(selectors)) != len(selectors):
+                raise ValueError(f"{op.name}: each form needs a distinct selector")
+            fields = {p.registers.rs1[0] for p in op.payloads}
+            if len(fields) != 1:
+                raise ValueError(f"{op.name}: all forms must use the same selector field")
+
     def build(self):
-        rows = [instruction.record(priority, self.compiler_use.get(instruction.name))
+        if self.encoding is not None:
+            self._check_encoding()
+        rows = [instruction.record(priority, self.hardware_control if instruction.hw_ctrl else None)
                 for priority, instruction in enumerate(self.instructions)]
         validate_modes(rows)
         return rows

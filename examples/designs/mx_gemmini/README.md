@@ -38,7 +38,7 @@ python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/s
 
 The same software view declares the DIM=16 scale memory as a physical resource. `merlin design inspect examples/designs/mx_gemmini/spec --facts out/tools/circt/gemmini-mx` checks the exact `storage.ScalingFactorMem.subs` fact for eight banks of 128 × 16-byte rows, totaling 16 KiB. The native loop still owns scale-window allocation and arbitration. [Experiment preparation](../../tutorials/02-experiment-prep.ipynb)
 
-The [CIRCT declaration](circt.json) selects the RoCC decoder and packed LUT write inputs. With fresh elaborated FIRRTL, run:
+The [CIRCT declaration](spec/config.py) selects the RoCC decoder and packed LUT write inputs. With fresh elaborated FIRRTL, run:
 
 ```sh
 merlin circt extract --design examples/designs/mx_gemmini --fir path/to/MxGemminiRocketConfig.fir \

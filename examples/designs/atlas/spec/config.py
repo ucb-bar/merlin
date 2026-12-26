@@ -124,3 +124,18 @@ def configuration(cfg):
         "unresolved": ["Instruction field widths describe this selected snapshot. "
                        "Regenerate and qualify the catalog before selecting another configuration."],
     }
+
+
+# RTL cut points used to extract independent hardware evidence.
+CIRCT = {
+  "name": "atlas",
+  "top": "AtlasCore",
+  "commands": ["AtlasCore/scalar/decoder:io_instr"],
+  "register_arrays": [
+    "AtlasCore/scalar/scaleRF:reg",
+    "AtlasCore/mxu0/wbuf:weightSlot0",
+    "AtlasCore/mxu0/wbuf:weightSlot1",
+    "AtlasCore/mxu1/wbuf:weightSlot0",
+    "AtlasCore/mxu1/wbuf:weightSlot1"
+  ]
+}

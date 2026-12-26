@@ -1,9 +1,10 @@
 # Gemmini
 
-The standalone [design spec](spec/) declares 27 RoCC instructions, their [bit layouts](spec/isa_encoding.py), signed int8 matrix products with int32 accumulation, and compiler policy. The study compiler emits primitive instructions. CCA can also decode and lift the hardware loop instructions.
+The standalone [design spec](spec/) declares 27 RoCC instructions, their [bit layouts](spec/isa_encoding.py), signed int8 matrix products with int32 accumulation, and compiler policy. The study compiler emits primitive instructions. CCA recognizes the hardware loop opcodes and stops inferring effects at unsupported controllers.
 
 ```sh
 SPEC=examples/designs/gemmini/spec
+merlin design lint "$SPEC"
 merlin design inspect "$SPEC"
 merlin design generate "$SPEC" --case three_panels --out out/scratch/gemmini-three-panels
 merlin oot new out/scratch/gemmini-compiler --target gemmini --flavor xdsl \
@@ -12,9 +13,80 @@ merlin oot new out/scratch/gemmini-compiler --target gemmini --flavor xdsl \
 
 The reference case multiplies a 16×48 matrix by a 48×16 matrix with deterministic inputs. The generator writes standard MLIR, operands and exact outputs. The OOT generator writes the virtual tile and ISA definitions and their tests. Device execution requires a completed backend.
 
+## Reading and changing the spec
+
+Follow a value across six files. For example, the 16-lane mesh reads a row of
+16 signed bytes. The same row of 32-bit accumulator elements needs 64 bytes.
+
+| File | What to review | What Merlin derives or checks |
+|---|---|---|
+| [config.py](spec/config.py) | `GemminiConfig`, queues, DMA and RTL ports | Row counts, bank depths, address widths and configuration digest |
+| [nums.py](spec/nums.py) | Signed port widths, `@equation` arithmetic and readout modes | Executable scalar functions and the exported reduction contract |
+| [isa_encoding.py](spec/isa_encoding.py) | `GemminiEncoding` selects the fields of each register | Layouts for the selected geometry. `bits(name, high, low)` includes both ends |
+| [isa.py](spec/isa.py) | `GemminiISA` lists families in decode order. Decorated functions describe effects and preconditions | Instruction records and constrained bindings to the RTL command stream |
+| [sw.py](spec/sw.py) | `target(cfg, isa)` binds memory, transfers, products and completion | Each bound field must exist on its instruction form |
+| [app.py](spec/app.py) | `application()` groups each model's phases, repeated calls, calibration and metrics | Dependencies and observable output indices must refer to declared phases |
+
+### Trace one instruction
+
+The encoding gives `MVOUT` function code 3. Its first source register
+holds a host address. The second holds a local address and a tile shape.
+
+```python
+MVOUT = Command(3, rs1=host, rs2=prefixed("source", move))
+```
+
+The catalog refers to that same declaration by name. The assignment calls
+the local read and host write rules, including any scale or pooling.
+
+```python
+@command(tiles.MVOUT)
+def mvout(host: Host[last.store], source: Local):
+    host[:] = source
+```
+
+The separate `bind_stores` function checks which writes the RTL trace can
+explain. For a plain store, it counts complete mesh-width blocks and a
+final block of 1 to 16 columns. A 16-column full-width store writes 64 bytes
+per row. The corresponding scaled store writes 16 bytes. A pooled store
+does not satisfy that guard.
+
+For configuration commands, `Config.load` assigns bits 4 through 3 to `state` and caps its value at 2.
+`@configure(config.load, bank="state")` selects the context whose stride
+the next move reads. The transfer mapping checks that both the load and
+store forms declare `host_stride_bytes`. A retired store still needs a
+platform synchronization rule before the host can read its output.
+
+`merlin design lint` checks the source structure without importing the package.
+`merlin design inspect` validates the assembled design. After editing the
+declarations, run `python -m pytest tests/unit/contracts/test_authoring.py`.
+Use `export` below to inspect the generated records.
+
+## Command policy
+
+The `hw_ctrl=True` family in [isa.py](spec/isa.py) covers the matrix and convolution
+controllers, including their setup commands. Gemmini forbids compiler emission of all 15.
+MX-Gemmini permits its own controller family by default. A [study](../../experiments/)
+can further restrict emission with `exclude_hw_ctrl: true`.
+
+Scheduling and CCA use the same [controller rules](spec/isa.py).
+Merlin derives load addresses, strides and transfer widths from the ISA.
+The compiler must issue the underlying primitive commands. [RTL sources and assumptions](controller-effects.md)
+
+Pass the spec directory to either tool. To inspect the expanded rules or use
+them outside this checkout, export a data-only snapshot.
+
+```sh
+merlin design export examples/designs/gemmini/spec --out out/scratch/gemmini-spec
+merlin design inspect out/scratch/gemmini-spec --facts out/tools/circt/gemmini
+```
+
+The export writes `command-binding.json` beside the generated design views.
+Edit the source rules and regenerate this file when the hardware changes.
+
 ## Extract RTL facts
 
-Point `GEMMINI_FIR` to elaborated FIRRTL and `CHIPYARD` to the corresponding source checkout. The [CIRCT configuration](circt.json) identifies the design top and decoder inputs.
+Point `GEMMINI_FIR` to elaborated FIRRTL and `CHIPYARD` to the corresponding source checkout. The [CIRCT configuration](spec/config.py) identifies the design top and decoder inputs.
 
 ```sh
 merlin circt extract --design examples/designs/gemmini --fir "$GEMMINI_FIR" \
@@ -27,26 +99,33 @@ The facts include decoded commands, bit slices, memory banks and compute geometr
 ## Lift a kernel
 
 ```sh
-merlin cca lift --elf "$ELF" --target examples/designs/gemmini/cca.json \
+merlin cca lift --elf "$ELF" --target examples/designs/gemmini/spec \
   --facts out/tools/circt/gemmini --out out/tools/cca/gemmini
 merlin cca show out/tools/cca/gemmini
 ```
 
 CCA follows scalar execution and recovers accelerator commands, operands, dataflow and loops. Accelerator responses and writes may make later scalar values unknown. A comparison against a simulator trace reports how far the lift agrees with execution. [CCA walkthrough](../../tutorials/07-cca.ipynb)
 
-To inspect an expert, prepare the pinned Exo cross-build bundle, including its original MIT notice, with the following command. Pass the directory containing `public-reference` and `licenses` as `EXO_BUNDLE`.
+## Expert collections
+
+[Exo](kernels/exo.json) pins a public source revision, license and cross-built programs. [Agent-generated kernels](kernels/agentic.json) pin local evaluation binaries and their extraction evidence. Keep those binaries in a local bundle.
 
 ```sh
-python examples/designs/gemmini/provenance/prepare_cca_experts.py \
-  --bundle "$EXO_BUNDLE" --facts out/tools/circt/gemmini --out out/experts/gemmini/exo
-merlin cca analyze "$CANDIDATE_LIFT" --expert out/experts/gemmini/exo/lifts/matmul \
-  --out out/experts/gemmini/comparison
+merlin cca experts examples/designs/gemmini/kernels/exo.json \
+  --bundle "$BUNDLE" --facts out/tools/circt/gemmini --out out/experts/exo
 ```
 
-Both lifts must name the corresponding buffer ranges for a paired optimization proposal. The preparation index records each expert's arithmetic and ABI scope. The two Exo variants use scaled INT8 output, and the convolution uses valid padding. Their lift evidence records a path through the declared entry. Numerical equivalence, emitted schedules, and speed still need execution evidence. The `sources/` directory can be granted separately from `lifts/` for matched agentic studies. [Source and binary pins](provenance/exo-experts.json)
+The agent-generated collection is local only. If your paths differ, pass `--locations locations.json`
+with a local mapping such as `{"bundle": "private-inputs", "files": {"convolution/comparison.elf": "run/forward.elf"}}`.
+Paths are relative to the mapping file and its bundle. The manifest still pins every input by digest.
+Use `--verify-only` to check the files. Only complete lifts with no unresolved effects enter `experts.json`.
 
-The experiment can bind `--expert-catalog out/experts/gemmini/exo/experts.json` and let the agent select `--expert-id matmul` or `--expert-id convolution`. The catalog resolves only its own relative paths and verifies the analysis and original program digests before using its records.
+The shared [rolling verifier](../../../src/merlin/verification/rolling.py) reads row-transfer fields
+from [sw.py](spec/sw.py). It checks the declared rolling schedule against actual commands.
+It covers raw i32 and unit-scale biased i8 readout.
 
-Run `trace_cca_expert.py --help` for the functional oracle. It verifies the hash of the upstream ELF and compiled archive, runs the original numerical harness, and verifies the trace of the same archive in a smaller ABI harness. The trace records functional execution, while performance uses the separately qualified cycle model. [Expert oracle reproducer](provenance/trace_cca_expert.py)
+[Benchmark inputs](provenance/benchmark-inputs.json) pin sources and settings.
+[Study design](provenance/study-design.json) records historical conditions without reference kernels.
+The current EL4 study grants CCA access to a verified expert catalog.
 
-[Simulator configuration](sims/) · [Compiler study](experiments/) · [Source provenance](provenance/)
+[Simulator configuration](sims/) · [Experiments](../../experiments/) · [Source provenance](provenance/)

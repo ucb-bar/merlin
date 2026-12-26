@@ -19,6 +19,25 @@ UNIT_TIMING = ("rows", "row_ii", "first_result_cycles", "last_row_launch", "last
 VIEWS = {"sw": "SOFTWARE", "nums": "NUMERICS", "isa": "ISA", "app": "APPLICATION"}
 
 
+def configuration_digest(config):
+    geometry = {key: config[key] for key in ("constants", "parameters", "domains")}
+    return hashlib.sha256(canonical(geometry)).hexdigest()
+
+
+def assemble(*, config, instructions, state, numerics, software, application, unresolved):
+    """Bind the instruction layout and software view to the same selected hardware."""
+    isa = dict(
+        schema="merlin.design.isa",
+        target=config["target"],
+        xlen=config["constants"]["XLEN"],
+        instructions=instructions,
+        state=state,
+        unresolved=list(unresolved),
+        configuration_sha256=configuration_digest(config),
+    )
+    return dict(config=config, isa=isa, nums=numerics, sw=software.software(config["parameters"]), app=application)
+
+
 def canonical(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
@@ -108,7 +127,7 @@ class Design:
                     raise ValueError("invalid configuration parameter domain")
                 if domain["values"] and cfg["parameters"].get(name) not in domain["values"]:
                     raise ValueError(f"{name}: selected configuration is outside its declared domain")
-            expected = hashlib.sha256(canonical({key: cfg[key] for key in ("constants", "parameters", "domains")})).hexdigest()
+            expected = configuration_digest(cfg)
             if self.isa.get("configuration_sha256") != expected:
                 raise ValueError("configuration changed relative to the ISA snapshot; regenerate and check its instruction layouts")
         elif "configuration_sha256" in self.isa:
@@ -129,10 +148,13 @@ class Design:
                 raise ValueError(f"{name}: address spaces require a named unit and its size")
             _positive(address["bytes_per_unit"], "address-unit size")
         for name, memory in memories.items():
-            if set(memory) != {"bytes", "banks", "row_elements", "format", "address_unit"}:
+            if set(memory) - {"bank_mapping"} != {"bytes", "banks", "row_elements", "format", "address_unit"}:
                 raise ValueError(f"{name}: invalid memory fields")
             for field in ("bytes", "row_elements"):
                 _positive(memory[field], name + "." + field)
+            if "bank_mapping" in memory and (memory["bank_mapping"] not in ("contiguous_rows", "interleaved_rows")
+                                             or memory["banks"] is None or memory["address_unit"].get("kind") != "local_row"):
+                raise ValueError(f"{name}: invalid row bank mapping")
             if memory["banks"] is not None:
                 _positive(memory["banks"], name + ".banks")
             elif not self.software["unresolved"]:

@@ -9,19 +9,32 @@ The policy is ``forbidden`` or ``allowed``. A row without ``compiler_use`` is al
 that marks nothing forbids nothing; ``allowed`` records a decision where a design differs from a
 related one (one design's compilers may emit hardware loops that another design forbids).
 
+The boolean hw_ctrl marks an instruction that configures or launches a hardware sequencer.
+A study can exclude the entire class, including setup commands, independently of the mnemonic.
+The broker and graders receive this additional constraint in MERLIN_EXCLUDE_HW_CTRL.
+
 A forbidden instruction stays in the ISA: it is still decoded, generated as a machine op and
 recognized in programs (``merlin cca check``). The policy binds what a compiler emits. Merlin's
 schedule derivation, kernel checks, kernel emission and placement refuse it, and the agent
-compiler experiments grade it. Every refusal cites ``isa.<instruction id>.compiler_use``.
+compiler experiments grade it. A refusal cites the ISA field that triggered it.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 KEY = "compiler_use"
+EXCLUDE_HW_CTRL = "MERLIN_EXCLUDE_HW_CTRL"
 POLICIES = ("allowed", "forbidden")
+
+
+def forbid(reason: str) -> dict:
+    """Retain the instruction for decoding while prohibiting compiler emission."""
+    if not reason.strip():
+        raise ValueError("forbidden hardware control needs a reason")
+    return dict(policy="forbidden", reason=reason)
 
 
 class ForbiddenInstruction(ValueError):
@@ -30,14 +43,15 @@ class ForbiddenInstruction(ValueError):
 
 @dataclass(frozen=True)
 class Rule:
-    """The ``compiler_use`` of one forbidden instruction."""
+    """The field and reason that prevent one instruction from being emitted."""
 
     instruction: str
     reason: str
+    field: str = KEY
 
     @property
     def source(self) -> str:
-        return f"isa.{self.instruction}.{KEY}"
+        return f"isa.{self.instruction}.{self.field}"
 
     def why(self) -> str:
         """``<source>: <reason>``, the text every refusal carries."""
@@ -47,6 +61,8 @@ class Rule:
 def validate(instructions: Iterable[dict]) -> None:
     """Check the ``compiler_use`` of every instruction row that declares one."""
     for row in instructions:
+        if type(row.get("hw_ctrl", False)) is not bool:
+            raise ValueError(f"isa.{row['id']}.hw_ctrl must be a boolean")
         if KEY not in row:
             continue
         where = f"isa.{row['id']}.{KEY}"
@@ -61,8 +77,16 @@ def validate(instructions: Iterable[dict]) -> None:
 
 def rules(design) -> tuple[Rule, ...]:
     """The forbidden instructions of ``design``'s ISA, in decode priority."""
-    return tuple(Rule(row["id"], row[KEY]["reason"]) for row in design.isa["instructions"]
-                 if row.get(KEY, {}).get("policy") == "forbidden")
+    return tuple(restrictions(design, exclude_hw_ctrl=os.environ.get(EXCLUDE_HW_CTRL) == "1"))
+
+
+def restrictions(design, *, exclude_hw_ctrl: bool) -> Iterable[Rule]:
+    """A study may tighten the ISA policy. It can never restore a prohibited opcode."""
+    for row in design.isa["instructions"]:
+        if row.get(KEY, {}).get("policy") == "forbidden":
+            yield Rule(row["id"], row[KEY]["reason"])
+        elif exclude_hw_ctrl and row.get("hw_ctrl"):
+            yield Rule(row["id"], "experiment excludes hardware-controlled instructions", "hw_ctrl")
 
 
 def forbidden(design) -> dict[str, Rule]:

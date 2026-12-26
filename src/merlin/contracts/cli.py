@@ -13,6 +13,9 @@ from .io import load_design
 def register(subparsers):
     from merlin.testgen.workload import contraction_case, corpus, functional_gate, study_panel, study_quantization, study_readiness
 
+    lint = subparsers.add_parser("lint", help="check the structure of an authored design without executing it")
+    lint.add_argument("spec", type=Path)
+    lint.set_defaults(func=_checked(_lint))
     corpus.configure(subparsers.add_parser("corpus", help="prepare a declared PyTorch test corpus"))
     panel = subparsers.add_parser("study-panel", help="derive application and hardware boundary test cases")
     study_panel.configure(panel)
@@ -176,7 +179,7 @@ def register(subparsers):
                          help="`merlin circt` output directory or facts.json: add the schedule machine checked against it")
     inspect.add_argument("--commands", type=Path,
                          help="merlin cca target description binding RTL commands to instructions "
-                              "(default: a cca.json beside the spec that names it)")
+                              "(default: the command binding in the spec)")
     inspect.set_defaults(func=_checked(_inspect))
     generate = subparsers.add_parser("generate", help="construct one bounded-exact integer matrix test")
     generate.add_argument("spec", type=Path)
@@ -404,6 +407,13 @@ def _machine(args):
     generate_machine(_generation_design(args), args.out)
 
 
+def _lint(args):
+    from .structure import check_structure
+
+    name = check_structure(args.spec)
+    print(f"{name}: authored views conform to the design layout")
+
+
 def _inspect(args):
     design = _generation_design(args)
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,
@@ -423,11 +433,17 @@ def _schedule_machine(design, args):
 
     commands = args.commands
     if commands is None:
-        beside = args.spec.parent / "cca.json"
+        from merlin.contracts.isa.command_binding import binding_document, binding_path
+
+        beside = binding_path(args.spec)
         if beside.is_file():
-            spec = json.loads(beside.read_text()).get("spec") or {}
-            if "path" in spec and (beside.parent / spec["path"]).resolve() == args.spec.resolve():
-                commands = beside
+            spec = binding_document(beside).get("spec") or {}
+            if "path" in spec:
+                root = beside.parent
+                if root.name != "spec" or spec["path"] != "spec":
+                    root = root / spec["path"]
+                if root.resolve() == args.spec.resolve():
+                    commands = beside
     return from_design(design, args.facts, commands).to_dict()
 
 
@@ -452,11 +468,20 @@ def _generation_design(args):
 def _export(args):
     from .authored import load_for_generation
     from .io import write_design
+    from .isa.command_binding import binding_document, binding_path
 
     design = load_for_generation(args.spec, profile=args.profile)
+    source = binding_path(args.spec)
+    binding = binding_document(source) if source.is_file() else None
     path = write_design(design, args.out)
     receipt = {"target": design.name, "design_sha256": design.sha256,
                "source_hashes": design.source_hashes}
+    if binding is not None:
+        from merlin.common.digest import sha256_file
+
+        artifact = path / "command-binding.json"
+        artifact.write_text(json.dumps(binding, indent=2) + "\n", encoding="utf-8")
+        receipt["binding_sha256"] = sha256_file(artifact)
     (path / "sources.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(path)
 

@@ -98,50 +98,22 @@ class VirtualTileSignature:
 
 
 def mx_fp8_tile_signature(design, mapping):
-    """Admit the selected finite MXFP8 ABI with explicit code and scale bytes."""
-    row = design.software["mappings"].get(mapping)
-    if row is None or design.reduction_policy(mapping) != {
-        "model": {"engine": "mx_fp8_block_reference", "version": 1},
-        "activation": "e4m3_codes_with_final_e8m0_column",
-        "weight": "e4m3_codes_with_final_e8m0_row",
-        "result": "bf16",
-        "product": "truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
-        "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
-        "scale_domain": "paired_exponent_in_normal_range",
-        "output_domain": "normal_or_zero_bf16",
-    }:
-        return None
-    reduction = design.numerics["reductions"][row["reduction"]]
-    operand, accumulator, result = (design.numerics["formats"][reduction[role]]
-                                    for role in ("operand", "accumulator", "result"))
-    profile = design.numerics["policy"]
-    m, n, k = row["tile"]
-    lanes = profile.get("lane_precision_by_mesh", {}).get(str(k), [])
-    if (row["operation"] != "matmul" or row["transpose_weights"] or m != n or n != k
-            or row["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-            or [(x.get("kind"), x.get("name"), x.get("bits")) for x in (operand, accumulator, result)]
-            != [("floating", "fp8.e4m3.raw", 8), ("floating", "bf16.raw", 16), ("floating", "bf16.raw", 16)]
-            or profile.get("selected_projection") != "fp8" or profile.get("scale_block") != 2 * k
-            or len(lanes) != k or any(lane not in ([4, 4], [4, 5], [4, 6], [8, 7]) for lane in lanes)
-            or lanes[-1] != [8, 7]
-            or not {"bind_scales", "bind_scale_strides", "bounds", "operands", "result", "compute"}
-            <= {stage["role"] for stage in row["stages"]}):
-        return None
-    scale = profile.get("operand_scale", {})
-    if (scale.get("codec"), scale.get("bias"), scale.get("elements"), scale.get("nonfinite_code")) != (
-        "E8M0", 127, 2 * k, 255,
-    ):
-        return None
-    return VirtualTileSignature((m, n, 2 * k), False, "i8", "bf16", tuple(tuple(lane) for lane in lanes))
+    from merlin.contracts.providers import provider
+
+    qualify = getattr(provider(design.name, "tiles"), "mx_fp8", None)
+    return qualify(design, mapping) if qualify else None
 
 
 def virtual_tile_signatures(design):
     """Derive the set of pure reduction ops eligible for virtual dialect generation."""
+    from merlin.contracts.providers import provider
+
+    service = provider(design.name, "tiles")
     signatures = {}
     for name, mapping in design.software["mappings"].items():
-        signature = (mx_fp8_tile_signature(design, name) or _mx_packed_signature(design, name, mapping)
-                     or _anchored_signature(design, name, mapping)
-                     or _dense_tile_signature(design, name, mapping))
+        signature = service.signature(design, name, mapping) if service else None
+        if signature is None:
+            signature = _dense_tile_signature(design, name, mapping)
         if signature is None:
             continue
         if not name.isascii() or not name.isidentifier():
@@ -168,79 +140,6 @@ def with_tile_reduction(design, mappings, depth):
     if any(name not in allowed or allowed[name].mnk[-1] != depth for name in names.values()):
         raise ValueError(f"physical K{depth} does not fit the selected tile contracts")
     return expanded, names
-
-
-def _anchored_signature(design, name, mapping):
-    policy = design.reduction_policy(name)
-    if policy.get("model") != {"engine": "anchored_integer_dot", "version": 47}:
-        return None
-    reduction = design.numerics["reductions"][mapping["reduction"]]
-    formats = [design.numerics["formats"][reduction[role]] for role in ("operand", "accumulator", "result")]
-    if (mapping["operation"] != "matmul" or mapping["tile"] != [32, 32, 32]
-            or not mapping["transpose_weights"]
-            or [(item["kind"], item.get("name"), item["bits"]) for item in formats]
-                != [("floating", "fp8.e4m3.raw", 8), ("floating", "bf16.raw", 16), ("floating", "bf16.raw", 16)]
-            or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-            or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype",
-                                            "reduction_cadence", "reduction_order")]
-                != ["fp8_e4m3", "bf16", "bf16", "per_instruction", "index_sequential"]
-            or [stage["role"] for stage in mapping["stages"]]
-                != ["load_weights", "load_seed", "first_product", "next_product", "readout"]
-            or policy.get("accumulation") != {
-                "alignment": "truncating", "continuation": "seed_previous_bf16", "instruction_k": 32,
-                "normalization": "short_sum", "overflow": "wrap_i32", "readout": "bf16_rne", "tail": "positive_zero",
-            }
-            or policy.get("encoding", {}).get("admitted_codes") != [[0, 0], [8, 126], [136, 254]]):
-        return None
-    return VirtualTileSignature((32, 32, 32), True, "f8E4M3FN", "bf16", seeded=True)
-
-
-def _mx_packed_signature(design, name, mapping):
-    policy = design.reduction_policy(name)
-    if policy.get("model") != {"engine": "mx_packed_block_reference", "version": 1}:
-        return None
-    fmt = policy.get("format")
-    formats = {"fp4": (2, 0, "e2m1", 4), "fp6_lut": (1, 12, "e3m2", 6)}
-    if fmt not in formats:
-        return None
-    mode, codebook, operand_name, bits = formats[fmt]
-    product = "truncate_to_3_fraction_bits"
-    if codebook:
-        product += "_saturate_at_448"
-    if policy != {"model": {"engine": "mx_packed_block_reference", "version": 1}, "format": fmt,
-                  "execute_format": mode, "codebook_bytes_per_pair": codebook,
-                  "product": product,
-                  "layout": "codes_then_e8m0_then_codebook", "activation_pairs": "rows", "weight_pairs": "columns",
-                  "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"}:
-        return None
-    topology = design.software["configuration"].get("mesh_dim")
-    profile = design.numerics["policy"]
-    lanes = profile.get("lane_precision_by_mesh", {}).get(str(topology), [])
-    scale = profile.get("operand_scale", {})
-    reduction = design.numerics["reductions"][mapping["reduction"]]
-    operand = design.numerics["formats"][reduction["operand"]]
-    roles = {stage["role"] for stage in mapping["stages"]}
-    m, n, k = mapping["tile"]
-    required = {"configure", "bind_scales", "bind_scale_strides", "bounds", "operands", "result", "compute"}
-    if codebook:
-        required.update(("load_activation_codebooks", "bind_weight_codebooks"))
-    if (topology != 16 or (m, n) != (32, 32) or k < 32 or k % 32
-            or mapping["transpose_weights"]
-            or (operand.get("kind"), operand.get("name"), operand["bits"]) != ("floating", operand_name, bits)
-            or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-            or (scale.get("codec"), scale.get("bias"), scale.get("elements"), scale.get("nonfinite_code"))
-            != ("E8M0", 127, 32, 255) or lanes != [[4, 4]] * 8 + [[4, 5]] * 2 + [[4, 6]] * 5 + [[8, 7]]
-            or not required <= roles):
-        return None
-    if k > 32:
-        storage = design.software["configuration"].get("native_projection", {}).get("loop_storage", {})
-        scratchpad = design.memory("scratchpad")["rows"]
-        rows = (m + n) * k // (2 * topology)
-        if (storage.get("scratchpad_halves") != 2 or rows > scratchpad // 2
-                or k // 32 * max(m, n) > storage.get("scale_elements_per_half", 0)
-                or (codebook and max(m, n) // 2 > storage.get("codebook_tables_per_half", 0))):
-            return None
-    return VirtualTileSignature((m, n, k), False, "i8", "bf16", tuple(map(tuple, lanes)), fmt)
 
 
 def _dense_tile_signature(design, name, mapping):

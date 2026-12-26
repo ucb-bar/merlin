@@ -163,6 +163,10 @@ class ScalarEvaluator:
         validate_scalar(record)
         self._record = deepcopy(record)
 
+    def record(self):
+        """Export a copy so changing a declaration cannot change evaluation in place."""
+        return deepcopy(self._record)
+
     def __call__(self, *values):
         return _evaluate(self._record, values)
 

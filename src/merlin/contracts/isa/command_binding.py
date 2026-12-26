@@ -229,7 +229,7 @@ def _spec_layout(instruction: dict, host: str, state=None) -> Layout:
     return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"], register_operands)
 
 
-def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int):
+def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int, *, shared_only=False):
     """Layouts, the word bits outside the RTL catalog, and the host register width, from a description.
 
     A description's instruction joins the RTL commands with the same mask and match once the bits
@@ -237,7 +237,13 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     """
     from merlin.contracts.io import load_design
 
-    design = load_design(description.parent / spec["path"])
+    from merlin.contracts.authored import bundled
+    from merlin.contracts.providers import identity
+
+    root = description.parent
+    if root.name != "spec" or spec["path"] != "spec":
+        root = root / spec["path"]
+    design = load_design(root)
     instructions = design.isa["instructions"]
     fixed = ~field_mask & 0xFFFF_FFFF
     for ins in instructions:
@@ -257,11 +263,15 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
                 raise CommandBindingError(f"{p.name}: the description gives two instructions with its encoding")
             layouts[p.name] = _spec_layout(ins, spec["host_registers"], design.isa.get("state"))
             joined.add(ins["id"])
-    info = {"path": str(description.parent / spec["path"]), "target": design.name, "sha256": design.sha256,
+    info = {"path": str(root), "target": design.name, "sha256": design.sha256,
             "host_registers": spec["host_registers"],
             "described_not_decoded": [i["id"] for i in instructions if i["id"] not in joined],
             "decoded_not_described": sorted({p.name for p in patterns} - set(layouts)),
             "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
+    if shared_only:
+        info["shared_only"] = True
+    elif bundled(root) and (digest := identity(design.name, "publication")):
+        info["publication_sha256"] = digest
     # Keep the spec snapshot with the lift. Reopening a recorded path during
     # analysis could silently substitute another revision of the design.
     info["semantics"] = {
@@ -280,7 +290,8 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
         "reductions": {name: {"policy_sha256": canonical_sha256(rule), "operand": rule.get("operand"),
                               "reference_limit": rule.get("unsupported")}
                        for name, rule in design.numerics.get("reductions", {}).items()},
-        "forms": {i["id"]: [{k: form.get(k) for k in ("name", "op", "effect", "reads", "writes", "covers")}
+        "forms": {i["id"]: [{k: form.get(k) for k in ("name", "op", "effect", "reads", "writes", "covers",
+                                                         "cases", "then", "registers")}
                              for form in i.get("payloads") or [i]] for i in instructions if i["id"] in joined},
     }
     if "stream" in design.isa:
@@ -290,7 +301,32 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     return layouts, patterns, design, info
 
 
-def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target:
+def binding_path(spec: Path) -> Path:
+    """Resolve the hardware effect declaration of a design or spec directory."""
+    root = Path(spec)
+    if (root / "spec").is_dir():
+        root = root / "spec"
+    for name in ("command-binding.json", "isa.py"):
+        if (root / name).is_file():
+            return root / name
+    return root / "command-binding.json"
+
+
+def binding_document(description: Path) -> dict:
+    """Expand a trusted design or read a data-only binding. Never import an external file."""
+    from merlin.contracts.authored import _call_bundled, bundled
+
+    path = Path(description)
+    if path.is_dir():
+        path = binding_path(path)
+    if path.suffix != ".py":
+        return json.loads(path.read_text())
+    if path.name != "isa.py" or not bundled(path.parent) or path.is_symlink():
+        raise CommandBindingError("only bundled designs may declare controllers in Python")
+    return _call_bundled(path.parent, "command_binding")[0]
+
+
+def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared_only=False) -> Target:
     """A design's target description, joined with its RTL facts and, when it names one, its design description.
 
     With ``spec``, the description's instructions give the host register width, the word bits the RTL
@@ -299,9 +335,11 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
     already loaded :class:`FactSet`; the target then records no facts directory.
     """
     description = Path(description)
-    doc = json.loads(description.read_text())
-    if doc.get("schema") not in {"merlin.command_binding", "merlin.cca_target"}:
-        raise CommandBindingError(f"{description}: expected schema merlin.command_binding or merlin.cca_target")
+    if description.is_dir():
+        description = binding_path(description)
+    doc = binding_document(description)
+    if doc.get("schema") not in {"merlin.command_binding", "merlin.cca_target", "merlin.isa_effects.v1"}:
+        raise CommandBindingError(f"{description}: expected merlin.isa_effects.v1, merlin.command_binding or merlin.cca_target")
     facts = facts_dir if isinstance(facts_dir, FactSet) else FactSet.read(Path(facts_dir) / "facts.json")
     m = doc["machine"]
     cmd = doc["commands"]
@@ -336,12 +374,32 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
         if "formats" in doc or "registers" in doc or cmd.get("opcode") is not None or "writes_rd_bit" in cmd:
             raise CommandBindingError(f"{description}: with a spec, formats, registers, opcode and writes_rd_bit come from it")
         layouts, patterns, design, spec_info = _spec_layouts(doc["spec"], description, patterns,
-                                                             ((1 << width) - 1) << low)
+                                                             ((1 << width) - 1) << low, shared_only=shared_only)
         if xlen is not None and xlen != design.isa["xlen"]:
             raise CommandBindingError(f"{description}: machine xlen {xlen} differs from the description's {design.isa['xlen']}")
         xlen = design.isa["xlen"]
     else:
         layouts = _declared_layouts(doc, names, catalog.id)
+    if doc["schema"] == "merlin.isa_effects.v1":
+        from merlin.contracts.isa.controller import controller_binding
+
+        if design is None or design.name != facts.design:
+            raise CommandBindingError("controller effects require a matching ISA and RTL design")
+        doc = controller_binding(doc, design, layouts)
+        # A decoded word can be outside the compiler subset. Preserve the
+        # identity for auditing, but never infer that it leaves memory intact.
+        from merlin.contracts.isa.policy import forbidden
+
+        restricted = forbidden(design)
+        opaque = [name for name, layout in layouts.items()
+                  if layout.spec in restricted and name not in doc.get("hardware_loops", {})
+                  and name not in doc["command_effects"]]
+        if opaque:
+            for role in doc["roles"]:
+                doc["roles"][role] = [name for name in doc["roles"][role] if name not in opaque]
+            doc["roles"]["unsupported"] = opaque
+            for name in opaque:
+                doc["memory_writes"][name] = {"unbounded": f"{name} has no declared execution model"}
     try:
         banks = doc.get("config_banks", {})
         banked = _bank_names(banks, layouts)
@@ -362,12 +420,16 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
         raise CommandBindingError(f"{description}: {error}") from None
     if local is not None:
         spec_info["local_memories"] = {mem.name: mem.to_json() for mem in local.memories}
+    if "register_storage" in doc:
+        spec_info["register_storage"] = doc["register_storage"]
+    if "image_format" in doc:
+        spec_info["image_format"] = doc["image_format"]
     if "dataflow" in doc:
         from merlin.contracts.hardware.facts import FactDisagreement, storage_resource_provenance
 
         profile = doc["dataflow"]
         if (not isinstance(profile, dict) or not isinstance(profile.get("profile"), str)
-                or profile.keys() - {"profile", "model_limits"} or not effects or design is None):
+                or profile.keys() - {"profile", "model_limits", "protocol"} or not effects or design is None):
             raise CommandBindingError(f"{description}: dataflow needs a profile, command effects and a spec")
         try:
             provenance = storage_resource_provenance(design, facts)

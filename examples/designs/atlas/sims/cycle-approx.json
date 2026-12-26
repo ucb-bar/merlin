@@ -2,6 +2,21 @@
   "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "cycle-approx",
+  "evaluation": {
+    "suite": "image-panels",
+    "development": "MERLIN_ATLAS_DEVELOPMENT",
+    "qualification": "MERLIN_ATLAS_QUALIFICATION",
+    "inputs": {
+      "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
+      "MERLIN_RTL_FACTS": "facts.json",
+      "MERLIN_IMAGE_PANEL": null,
+      "MERLIN_IMAGE_QUALIFICATION_PANEL": null,
+      "MERLIN_IMAGE_RUNNER": null,
+      "MERLIN_IMAGE_CHECKER": null,
+      "MERLIN_IMAGE_BASELINE": null,
+      "MERLIN_IMAGE_QUALIFICATION_BASELINE": null
+    }
+  },
   "about": "Atlas's performance model. Declared, not runnable yet: no driver turns a compiled Atlas program into the .S program text npu_model runs.",
   "options": [
     {

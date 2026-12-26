@@ -7,7 +7,7 @@ ISA's own instruction objects. ``SoftwareTarget.software`` prints the record Mer
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,7 @@ class Memory:
     banks: int | None = None        # None: the source does not state the partition
     unit: str = "local_row"
     unit_bytes: int | None = None   # None: one row
+    bank_mapping: str | None = None
 
     def tiles(self, rows, columns):
         """How many rows x columns tiles fit, each starting on its own row."""
@@ -31,7 +32,8 @@ class Memory:
         return self.unit_bytes or self.row_bytes
 
     def record(self):
-        return {"bytes": self.bytes, "banks": self.banks, "row_elements": self.row_elements, "format": self.format,
+        return {**({"bank_mapping": self.bank_mapping} if self.bank_mapping else {}),
+                "bytes": self.bytes, "banks": self.banks, "row_elements": self.row_elements, "format": self.format,
                 "address_unit": {"kind": self.unit, "bytes": self.address_unit}}
 
 
@@ -78,6 +80,12 @@ class Step:
                 if name in {row["name"] for row in register["fields"]}:
                     return register["register"]
         raise ValueError(f"{' '.join(filter(None, (self.instruction.name, self.form)))} has no field {name}")
+
+    def field(self, name, *also_in):
+        """Require this field on every form that shares the binding."""
+        for step in (self, *also_in):
+            step._register(name)
+        return name
 
     def binding(self, name):
         """``[instruction, form, register, field]`` and the constant, when the step fixes one."""
@@ -233,3 +241,37 @@ class SoftwareTarget:
             "programming": self.programming, "unresolved": list(self.unresolved),
             **self.timing(), **self.extra,
         }
+
+
+@dataclass(frozen=True)
+class RowTransfer:
+    """Operand roles in a row-transfer ABI. The layout comes from the selected ISA."""
+
+    flush: str
+    host_pitch: str
+    input_pitch: str
+    output_pitch: str
+    gain: str
+    repeat: str
+    unused_operand: str
+
+
+def reservation_station(*, rows: RowTransfer, ingress, load_ready, store_ready, host_visibility):
+    """Dependency checks are per queue. Retirement alone does not imply host visibility."""
+    return dict(
+        row_transfer=asdict(rows),
+        ingress=ingress,
+        issue_order="dependency_ready_per_queue",
+        hazard_policy="hardware_reservation_station",
+        retirement="reservation_tag_completion",
+        wait_instructions=[],
+        completion=dict(
+            buffers="platform_host_visibility",
+            result_ready=dict(unresolved=dict(subject="machine_binding", reason=host_visibility)),
+            engine=dict(region="issue.retire", load=load_ready, store=store_ready),
+        ),
+    )
+
+
+def signed_result(bits):
+    return {role: dict(dtype="sint", bits=bits) for role in ("readout", "application")}

@@ -118,3 +118,13 @@ def configuration(cfg, *, decoder_schedule, native_projection):
         "unresolved": ["Instruction field widths describe this selected snapshot. "
                        "Regenerate and qualify the catalog before selecting another configuration."],
     }
+
+
+# RTL cut points used to extract independent hardware evidence.
+CIRCT = {
+  "name": "gemmini-mx",
+  "top": "Gemmini",
+  "commands": ["Gemmini:io_cmd_bits_*"],
+  "packed_inputs": ["Gemmini/mx_requantizer/quantLut:io_lut_write_*"],
+  "env_target": "gemmini_mx"
+}

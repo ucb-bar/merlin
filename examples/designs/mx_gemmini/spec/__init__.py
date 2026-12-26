@@ -40,3 +40,9 @@ def build(profile=None):
     geometry = {key: record["config"][key] for key in ("constants", "parameters", "domains")}
     record["isa"]["configuration_sha256"] = hashlib.sha256(canonical(geometry)).hexdigest()
     return record
+
+
+def command_binding():
+    from .controller import command_binding
+
+    return command_binding()
