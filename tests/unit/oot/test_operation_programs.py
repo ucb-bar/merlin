@@ -11,8 +11,8 @@ from xdsl.dialects.builtin import TensorType, bf16, f32
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.movement import Move
+from merlin.compiler.interface.product import evaluator
 from merlin.compiler.placement.outlined import dispatches
-from merlin.compiler.placement.products import products_as_tiles
 from merlin.contracts import load_design
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E4M3
@@ -120,15 +120,21 @@ def test_the_tolerance_of_a_tensor_does_not_cover_infinite_numbers(found, right)
 
 @pytest.mark.parametrize("largest", [0, 400])
 def test_a_drawn_product_accepts_what_an_array_gives(largest, monkeypatch):
-    """The second array of Atlas adds up tile after tile, each from the partial sum before."""
+    """The second array of Atlas adds up tile after tile, each from the partial sum before. Small programs also have rows of
+    zeros, and two products that share a factor."""
     monkeypatch.setattr(operation_programs, "MULTIPLICATIONS", 1 << 15)
-    design = load_design(DESIGNS / "atlas/spec")
+    design, zeros, shared = load_design(DESIGNS / "atlas/spec"), 0, 0
     for number in range(1 if largest else 3):
-        _, text, _, arguments, (expected,), _ = operation_programs.draw(design, ["matmul"], number, 6, largest)
-        found, = reference.evaluate(products_as_tiles(ir.parse(text), design), arguments)
+        _, text, _, arguments, expected, _ = operation_programs.draw(design, ["matmul"], number, 6, largest)
+        module = ir.parse(text)
+        results = reference.evaluate(module, arguments, evaluate_bound=evaluator(module, design))
         assert (max(arguments[0].shape + arguments[1].shape) > 96) == bool(largest)
-        assert image_panel.difference(np.asarray(found).tobytes(), tuple(one.tobytes() for one in expected),
-                                      TensorType(bf16, found.shape)) is None
+        for found, wanted in zip(results, expected, strict=True):
+            assert image_panel.difference(np.asarray(found).tobytes(), tuple(one.tobytes() for one in wanted),
+                                          TensorType(bf16, found.shape)) is None
+        zeros += (arguments[0].astype(np.float32) == 0).all(-1).sum()
+        shared += len(expected) == 2 and len(arguments) == 3
+    assert largest or zeros and shared
 
 
 def test_programs_of_named_operations():

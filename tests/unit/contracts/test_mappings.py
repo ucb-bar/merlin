@@ -6,8 +6,7 @@ from pathlib import Path
 import pytest
 
 from merlin.contracts import load_design
-from merlin.contracts.dialects.virtual import device_tiles
-from merlin.contracts.isa.mappings import product, readouts
+from merlin.contracts.isa.mappings import is_tile, product, readouts
 from merlin.contracts.isa.operations import operations, steps
 
 DESIGNS = {name: load_design(Path(__file__).resolve().parents[3] / "examples/designs" / name / "spec")
@@ -21,6 +20,10 @@ def without(name, *prefixes):
     return design
 
 
+def tiles(design):
+    return [name for name in design.software["mappings"] if is_tile(design, name)]
+
+
 def offered(design):
     """The parts of each readout."""
     return {name: {part for part in ("bias_preload", "relu_after_narrow") if part in binding}
@@ -29,7 +32,7 @@ def offered(design):
 
 @pytest.mark.parametrize("design", DESIGNS.values(), ids=DESIGNS)
 def test_operations_do_every_mapping_of_a_bundled_design_with_the_same_numbers(design):
-    assert [*device_tiles(design)] == [*design.software["mappings"]]
+    assert tiles(design) == [*design.software["mappings"]]
     for name, mapping in design.software["mappings"].items():
         reduction = design.numerics["reductions"][mapping["reduction"]]
         numbers = design.numerics["products"][operations(design.isa)[product(design, name)]["product"]]
@@ -66,10 +69,10 @@ def test_an_operation_has_to_take_the_tile_as_the_mapping_gives_it():
 @pytest.mark.parametrize("name, gone, left", [
     ("atlas", "mxu1_matmul", ["mxu0_matmul"]), ("atlas", "mxu", []), ("mx_gemmini", "loop_matmul", [])])
 def test_a_tile_follows_the_operations(name, gone, left):
-    assert [*device_tiles(without(name, gone))] == left
+    assert tiles(without(name, gone)) == left
 
 
 def test_a_design_without_operations_offers_no_product():
     design = deepcopy(DESIGNS["gemmini"])
     del design.isa["operations"]
-    assert not device_tiles(design) and not offered(design)
+    assert not tiles(design) and not offered(design)

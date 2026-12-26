@@ -393,9 +393,6 @@ def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
     repo = tmp_path / "compiler"
     scaffold.create(repo, design=path, target=spec.name, flavor="xdsl", levels=None, input="merlin.placed",
                     host_compilation="merlin")
-    listed = json.loads((repo / "merlin-oot.json").read_text())
-    listed |= {"accepts": [*listed["accepts"], "dispatch_operation"], "isa_operations": ["vpu_muls", "vpu_adds"]}
-    (repo / "merlin-oot.json").write_text(json.dumps(listed))
     plan = composition.resolve(repo)
     source = ir.print_generic(placed_chain(spec))
     bound = PlacedProgram(source, spec)

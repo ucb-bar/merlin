@@ -13,12 +13,12 @@ tiles of the hardware, fills up the last ones with zeros, and chooses the array 
 
 The body gives the exact sums, rounded once. An array rounds on the way, and this is described by its entry of ``products`` in
 nums.py. So a number of the result is right if it is exactly what one of the arrays gives when it adds up the products in order of k,
-with the partial sum of one instruction as the start of the next (:func:`results`).
+with the partial sum of one instruction as the start of the next (:func:`results`). :func:`evaluator` runs a placed program like that.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from xdsl.dialects import arith, func, linalg, tensor
@@ -27,9 +27,10 @@ from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.ir import Block
 from xdsl.ir.affine import AffineDimExpr, AffineMap
 
-from merlin.contracts.isa.realize import formats_of
+from merlin.contracts.isa.realize import Device, formats_of
 from merlin.contracts.numerics.arrays import encode
-from merlin.contracts.numerics.product import multiply
+from merlin.contracts.numerics.data_format import FloatType
+from merlin.contracts.numerics.product import multiply, operand_codes
 
 
 AT_ONCE = 1 << 16       # results that are computed together, few enough for the caches
@@ -107,8 +108,32 @@ def results(design, offer, a, b):
         wide, high, rows = np.pad(a, ((0, 0), (0, rest))), np.pad(b, ((0, rest), (0, 0))), max(1, AT_ONCE // b.shape[1])
         value, inside = (np.concatenate(parts) for parts in zip(*(
             multiply(rules[name], kind, wide[first:first + rows], high, depth=depth) for first in range(0, len(a), rows)), strict=True))
-        found.append((encode(np.where(inside, value, 0), kind), inside))
+        found.append((encode(value, kind), inside))
     return found
 
 
-__all__ = ["Product", "product_of", "results"]
+def evaluator(module, design):
+    """For ``evaluate_bound`` of :func:`merlin.verification.reference.evaluate`: each placed product has the results of an array. Of
+    several arrays it is the last one. A number that the array does not take, such as a subnormal one, counts as 0."""
+    from merlin.compiler.placement.outlined import dispatches
+    from merlin.verification.reference import storage_dtype
+
+    offers = {(offer.element, offer.result): replace(offer, arrays=offer.arrays[-1:]) for offer in Device(design).products}
+    kinds = {one.element.mlir: one.element for one in formats_of(design).values() if isinstance(one.element, FloatType)}
+    steps = {row.call: row.step() for row in dispatches(module) if row.is_operation and row.unit == design.name}
+
+    def evaluate(op, env):
+        step = steps.get(op)
+        if not isinstance(step, Product):
+            return None
+        (many, m, n, k), kind, offer = step.sizes, np.dtype(storage_dtype(step.elements[1])), offers[step.elements]
+        taken = operand_codes(design.numerics["products"][offer.arrays[0][0]], kinds[offer.element])
+        a, b = (np.where(np.isin(one.view(f"u{one.itemsize}"), taken), one.astype(float), 0) for one in (env[id(value)] for value in op.operands))
+        b = b.reshape(many, n, k).transpose(0, 2, 1) if step.transposed else b.reshape(many, k, n)
+        found = [results(design, offer, *pair)[0][0] for pair in zip(a.reshape(many, m, k), b, strict=True)]
+        return [np.stack(found).astype(f"<u{kind.itemsize}").view(kind).reshape(op.results[0].type.get_shape())]
+
+    return evaluate
+
+
+__all__ = ["Product", "evaluator", "product_of", "results"]

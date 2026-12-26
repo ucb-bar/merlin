@@ -21,8 +21,8 @@ check           independent interpreter: bit-exact with the prepared program    
 ==============  ==============================================================  ===============
 
 The device computes in fewer bits than the program does. If a program has operations that round, the check allows a relative error
-of ``TOLERANCE``, and it lets the tiles multiply exactly (:func:`merlin.compiler.placement.products.exact_products`). So it sees
-a mistake of the placement, and not how the hardware rounds. Integers and all other programs stay bit-exact.
+of ``TOLERANCE``, and the body of a placed matrix product has the exact sums. So it sees a mistake of the placement, and not how the
+hardware rounds. Integers and all other programs stay bit-exact.
 
 A plan (``merlin.plan``) is data an agent experiment or a person writes; it cannot add a
 phase, skip one, or choose an alternative that legality did not offer::
@@ -284,19 +284,19 @@ def _error(expected, value):
     return float(np.linalg.norm(value[finite] - expected[finite])) / (size or 1.0)
 
 
-def _admitted(kind, supports_region):
+def _admitted(supports_region):
     return lambda design, name, **parameters: supports_region is None or supports_region(
-        {"kind": kind, "unit": design.name, "mapping": name, "parameters": parameters})
+        {"kind": "operation", "unit": design.name, "mapping": name, "parameters": parameters})
 
 
 def _place_operations(module, designs, supports_region):
-    """Replace what the operation lists of these designs cover by calls. Returns the pins of the tiles and the operations.
+    """Replace what the operation lists of these designs cover by calls. Returns the operations.
     Steps on integers wait until the matrix products are placed, which take the end of their own result."""
     from merlin.compiler.placement.operations import select
     from merlin.compiler.placement.products import place_products
 
-    tiles, products = place_products(module, designs, lambda kind, design, name, **more: _admitted(kind, supports_region)(design, name, **more))
-    return tiles, products + select(module, designs, _admitted("operation", supports_region))
+    admitted = _admitted(supports_region)
+    return place_products(module, designs, admitted) + select(module, designs, admitted)
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
@@ -520,7 +520,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                    "eliminate-dead": eliminate_dead(function)}
         lap("cleanup")
         isa_designs = [design for name in units for design in designs if by_isa and design.name == name]
-        products, operations = _place_operations(module, isa_designs, supports_region)
+        operations = _place_operations(module, isa_designs, supports_region)
         text = ir.print_generic(module)
         lap("operations")
         if keep_stages and applied:
@@ -547,24 +547,24 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if isa_designs:
             from merlin.compiler.placement.operations import select
 
-            operations += select(module, isa_designs, _admitted("operation", supports_region), integers=True)
+            operations += select(module, isa_designs, _admitted(supports_region), integers=True)
         conditional, moves = [], []
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
 
-            tiles = products + place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
+            tiles = place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp_outlined(module, placement.units, tiles)
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):
                 from merlin.compiler.placement.conditional import place_branches
 
                 def place_steps(block):
-                    return select(module, isa_designs, _admitted("operation", supports_region), block=block)
+                    return select(module, isa_designs, _admitted(supports_region), block=block)
 
                 conditional, inside = place_branches(module, designs, plan["placement"], kinds, supports_region=supports_region,
                                                      place_steps=place_steps if isa_designs else None)
                 operations += inside
             if supports_region is not None:
-                moves = select_moves(module, isa_designs, _admitted("operation", supports_region))
+                moves = select_moves(module, isa_designs, _admitted(supports_region))
         else:
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):
                 raise PlanError("structured placement requires standard outlined MLIR")
@@ -574,7 +574,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if conditional:
             placed["conditional_dispatches"] = conditional
             placed["dispatches"] += len(conditional)
-        placed["dispatches"] += len(products) + len(operations) + len(moves)
+        placed["dispatches"] += len(operations) + len(moves)
         if operations or moves:
             placed["operations"] = operations + moves
         if tiles:
@@ -647,13 +647,9 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             record["outlined_dispatches"] = True
             record["program_schedule"] = {"ir": program_schedule.FILENAME, "sha256": schedule.sha256}
         if check_level != "none":
-            tolerance, checked = 0.0, text
-            if products or any(not kind.startswith("i") for row in operations for kind in row["elements"]):
-                from merlin.compiler.placement.products import exact_products
-
-                tolerance, checked = TOLERANCE, ir.print_generic(exact_products(module, designs))
-            report = check(bundle.path, prepared, normalized, checked, before=reference, evaluate_bound=evaluate_bound,
-                           tolerance=tolerance)
+            rounds = any(not kind.startswith("i") for row in operations for kind in row["elements"])
+            report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound,
+                           tolerance=TOLERANCE if rounds else 0.0)
             record["check"] = {"transforms": checks, "final": report}
             if not report["ok"]:
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")

@@ -19,11 +19,12 @@ from xdsl.rewriter import Rewriter
 
 from merlin.common.placed_ir import UNITS
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.movement import Move
 from merlin.compiler.placement import outlined
 
 from .device_calls import bind_group, replace_with_call
 from .host_calls import compile_host_graph
-from .host_phase import HostProfile, outline_host
+from .host_phase import HostProfile
 
 # The instruction memory of a device bounds the program of one image.
 MAX_CALLS = 32
@@ -51,6 +52,27 @@ def _size(typ) -> int:
 def _reads(op):
     """The values that an operation takes from outside, those of its regions included."""
     return {value for inner in op.walk() for value in inner.operands if inner is op or not op.is_ancestor(value.owner)}
+
+
+def _outside(calls, moves):
+    """The movements that are not between two computations of the device, not even over other movements."""
+    def joined(near):
+        found = calls.keys() - moves
+        while more := {move for move in moves - found if near(move) & found}:
+            found |= more
+        return found
+
+    fed = joined(lambda move: {value.owner for value in move.operands})
+    read = joined(lambda move: {use.operation for value in move.results for use in value.uses})
+    return moves - (fed & read)
+
+
+def _to_host(call, function):
+    """Do on the host what a call does."""
+    body = function.body.block
+    values = dict(zip(body.args, call.operands, strict=True))
+    operations = [op.clone(value_mapper=values) for op in body.ops if op is not body.last_op]
+    Rewriter.replace_op(call, operations, [values[value] for value in body.last_op.operands])
 
 
 def _schedule(block, calls, limit):
@@ -99,13 +121,18 @@ def _interface(calls, functions, units):
 
 
 def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
-    """Replace the device calls of a placed program with external calls, and return one image for each of them."""
+    """Replace the device calls of a placed program with external calls, and return one image for each group of them. A movement
+    stays on the device only between two of its computations, because next to the host its data leaves the device anyway."""
     outlined.verify(module, [design])
     entry = ir.entry_function(module)
     block = entry.body.block
-    functions = {row.call: row.function for row in outlined.dispatches(module)}
+    rows = outlined.dispatches(module)
+    functions = {row.call: row.function for row in rows}
     if any(call.parent is not block for call in functions):
         raise ValueError("a device image takes calls of the entry block only")
+    moves = {row.call for row in rows if row.is_operation and isinstance(row.step(), Move)}
+    for call in _outside(functions, moves):
+        _to_host(call, functions[call])
     units = module.attributes.pop(UNITS)
     images = []
     for index, calls in enumerate(_schedule(block, functions, limit)):
@@ -122,26 +149,6 @@ def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
     return images
 
 
-def on_host(module, design):
-    """The program with every device call replaced by the arithmetic of its placed function. A matrix product rounds as the tile
-    of the design does."""
-    from merlin.compiler.placement.products import products_as_tiles
-
-    outlined.verify(module, [design])
-    module = products_as_tiles(module, design)
-    rows = outlined.dispatches(module)
-    for row in rows:
-        body = (outlined.tile_region(design, row.mapping, list(row.call.operand_types), host=True).block if row.is_tile
-                else row.block)
-        values = dict(zip(body.args, row.call.operands, strict=True))
-        operations = [op.clone(value_mapper=values) for op in body.ops if op is not body.last_op]
-        Rewriter.replace_op(row.call, operations, [values[value] for value in body.last_op.operands])
-    outlined.erase_functions(rows)
-    entry = ir.entry_function(module)
-    operations = list(entry.body.block.ops)
-    return ir.parse(outline_host(entry.body.block.args, operations[-1].operands, operations[:-1]))
-
-
 class HostProgram:
     """A program of the host, compiled for this machine.
 
@@ -152,7 +159,7 @@ class HostProgram:
         self.library, self.images, self.calls = ctypes.CDLL(str(library)), images, calls
         self.inputs, self.outputs = ([_size(typ) for typ in types] for types in (signature.inputs, signature.outputs))
 
-    def __call__(self, arguments: list[bytes], device: Device | None = None) -> list[bytes]:
+    def __call__(self, arguments: list[bytes], device: Device) -> list[bytes]:
         if [len(value) for value in arguments] != self.inputs:
             raise ValueError("the arguments differ from the signature of the program")
         failure = []

@@ -95,28 +95,22 @@ def test_a_fresh_scaffold_fails_until_ops_exist(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("target", "mapping"),
-    [("gemmini", "matmul"), ("mx_gemmini", "projection"), ("atlas", "mxu0_matmul")],
+    ("target", "chain", "accepts", "operations", "tiles"),
+    [("gemmini", ["input", "isa", "llvm"], ("dispatch",), set(), set()),
+     ("mx_gemmini", ["input", "tile", "isa", "llvm"], ("dispatch_operation", "dispatch_tile"), {"matmul", "vpu_add"},
+      {"projection", "matmul_fp8", "matmul_fp4", "matmul_fp6_lut"}),
+     ("atlas", ["input", "isa", "llvm"], ("dispatch_operation",), {"matmul", "add", "transpose"}, set())],
 )
-def test_automatic_levels_follow_the_selected_design(tmp_path, target, mapping):
+def test_automatic_levels_follow_the_selected_design(tmp_path, target, chain, accepts, operations, tiles):
     repo = tmp_path / target
     design = DESIGNS / target / "spec"
     assert main(["new", str(repo), "--target", target, "--flavor", "xdsl", "--levels", "auto",
-                 "--design", str(design), "--input", "merlin_iface"]) == 0
+                 "--design", str(design), "--input", "merlin.placed"]) == 0
 
     report = layout.check(repo, design=design)
     assert report.ok, report.findings
-    assert report.manifest.chain == ["input", "tile", "isa", "llvm"]
-    expected = {mapping}
-    if target == "mx_gemmini":
-        expected.update(("matmul_fp8", "matmul_fp8_unscaled", "matmul_fp4", "matmul_fp6_lut"))
-    if target == "atlas":
-        expected.add("mxu1_matmul")
-    assert set(report.manifest.tile_mappings) == expected
-    # Only Gemmini multiplies plain integers, which the other form asks for.
-    forms = {"dispatch", "dispatch_tile"} if target == "gemmini" else {"dispatch_tile"}
-    assert set(report.manifest.accepts) == forms
-    assert (repo / "dialect/tile/Tile.td").is_file()
+    assert report.manifest.chain == chain and report.manifest.accepts == accepts
+    assert set(report.manifest.isa_operations) >= operations and set(report.manifest.tile_mappings) == tiles
     catalog = json.loads((repo / "dialect/isa/machine.json").read_text())
     assert catalog["isa_sha256"] == isa_digest(load_design(design))
     assert check_machine(repo)["operations"] == len(catalog["operations"])

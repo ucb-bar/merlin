@@ -15,9 +15,9 @@ merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
 merlin oot check "$OOT" --design "$SPEC" --input merlin.placed
 ```
 
-The generator writes ISA definitions and encoding tests, plus a virtual tile dialect where the spec defines one. Implement the conversions and code generation where the scaffold provides entry points. C++ repositories use TableGen, registered passes and CMake. xDSL conversions expose `convert(text)`, with optional object emission through `emit(text, out)`.
+The generator writes ISA definitions and encoding tests, plus a dialect of tiles where the spec multiplies block-scaled matrices. Implement the conversions and code generation where the scaffold provides entry points. C++ repositories use TableGen, registered passes and CMake. xDSL conversions expose `convert(text)`, with optional object emission through `emit(text, out)`.
 
-The Gemmini study sets `oot.author_lowering` to generate these same empty conversion entry points. Its grader rejects external backend provider bindings and compiles with the candidate's own conversion chain. Other consumers can omit `--author-lowering` to generate the spec-derived bound-tile importer.
+The Gemmini study sets `oot.author_lowering` to generate these same empty conversion entry points. Its grader rejects external backend provider bindings and compiles with the candidate's own conversion chain. Without `--author-lowering` the generator also writes the importer of block-scaled tiles.
 
 ## Where to look
 
@@ -114,7 +114,7 @@ The ATen suite runs each Python declaration and its saved PyTorch export on the 
 
 ## Compiler input and receipt
 
-`merlin.placed` uses private tensor functions and standard host calls. The definitions carry checked placement attributes. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, `scale`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. `dispatch_tile` uses a declared `tile_mappings` contract. `dispatch_operation` is a tensor of any shape computed by an operation of the ISA. The manifest lists the supported ones under `isa_operations`, and `matmul` there stands for whole matrix products of small floats. An operation that only moves numbers, such as `transpose` or a load and a store with a pitch (`move_in_then_move_out`), gets one `linalg.transpose`, `tensor.extract_slice` or `tensor.insert_slice` of a matrix. Movements stay on the host for a compiler that does not list one. With `"conversion_scales": true` the listed conversions between float formats also come with a scale, which saves the multiplication or division next to them. Repositories that take `merlin.prepared` declare accepted workload families instead.
+`merlin.placed` uses private tensor functions and standard host calls. The definitions carry checked placement attributes. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, `scale`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. A product reaches the compiler whole, whatever its size, and the compiler cuts it into tiles. Only block-scaled matrices come as single tiles (`dispatch_tile`), because each tile carries its own scales. `tile_mappings` lists the supported ones. Without an explicit choice, `merlin oot new` lists `dispatch` for a design that multiplies integers, and `dispatch_operation` with every operation on whole tensors for the others. `dispatch_operation` is a tensor of any shape computed by an operation of the ISA. The manifest lists the supported ones under `isa_operations`, and `matmul` there stands for whole matrix products of small floats. An operation that only moves numbers, such as `transpose` or a load and a store with a pitch (`move_in_then_move_out`), gets one `linalg.transpose`, `tensor.extract_slice` or `tensor.insert_slice` of a matrix. Movements stay on the host for a compiler that does not list one. With `"conversion_scales": true` the listed conversions between float formats also come with a scale, which saves the multiplication or division next to them. Repositories that take `merlin.prepared` declare accepted workload families instead.
 
 A recipe-bound tile keeps its declared arithmetic, operand layouts and result type on the host and on its pinned device. The shared plan can select `host` for one site or set `placement.bound_tiles` to `host` as a reusable policy. Merlin also considers the verified host body when the backend's `accepts` or `tile_mappings` cannot consume the device form. `placement.json` records the selected route and the same numerical contract digest. [Placement implementation](../src/merlin/compiler/placement/__init__.py)
 
@@ -199,13 +199,13 @@ Recipe admission accepts whole contracts keyed by design and recipe digest, or t
 | `merlin oot compile REPO INPUT --out DIR` | Compile receipt and stage chain for supplied IR |
 | `merlin oot probe REPO --families matmul,matmul_chain --seed 7` | Compilation of unseen programs through the plan and target stages |
 | `merlin oot run REPO --fidelity functional --seed 7` | Execution of a linked harness against independent outputs |
-| `merlin oot tiles REPO --fidelity cycle-accurate` | Programs of one to six device tiles against the design's numerics, their cycles and the utilization of the mesh |
+| `merlin oot tiles REPO --fidelity cycle-accurate` | Programs of one to six block-scaled tiles against the design's numerics, their cycles and the utilization of the mesh |
 | `merlin oot offload REPO` | Evidence that product results depend on accelerator commands |
 | `merlin oot rtl-checks REPO --gate fence_before_return,output_store_coverage` | Trace checks against the design's command and storage rules |
 | `merlin oot qualify REPO --bundle BUNDLE --whole-phase` | Whole captured phases against their saved inputs and outputs |
 | `merlin oot qualify REPO --bundle BUNDLE --sites all --max-macs 0` | Contraction sites on captured operands |
 | `merlin oot sims --target gemmini --check` | Available engines and build pin status |
 
-`probe` and `run` default to the manifest's accepted forms. An explicit `--families` can exercise prepared workload families through the candidate's shared plan. Use `--keep` to retain the upstream interface and its receipts beside the target stage IR. Use `--through tile` on `compile` to check the generated virtual tile import without physical code generation.
+`probe` and `run` default to the manifest's accepted forms. An explicit `--families` can exercise prepared workload families through the candidate's shared plan. Use `--keep` to retain the upstream interface and its receipts beside the target stage IR. For a compiler with `tile_mappings`, `--through tile` on `compile` checks the generated import of the tiles without physical code generation.
 
 A functional engine checks instruction semantics. A cycle-approximate engine estimates timing. Cycle-accurate RTL and FPGA runs use the selected platform's configuration. Compare versions with the same draws, inputs and engine. See [runtime](runtime.md), [OOT composition](oot-composition.md), and the [agent experiment guide](../src/merlin/agent/README.md).

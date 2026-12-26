@@ -176,8 +176,9 @@ def virtual_tile_signatures(design):
 
 
 def device_tiles(design):
-    """The tiles that compilers may use, since operations of the ISA view compute them."""
-    return {name: signature for name, signature in virtual_tile_signatures(design).items() if is_tile(design, name)}
+    """The block-scaled tiles that operations of the ISA view compute. A compiler gets them one by one
+    (``dispatch_tile``), and it gets any other matrix product whole."""
+    return {name: signature for name, signature in virtual_tile_signatures(design).items() if signature.block_scaled and is_tile(design, name)}
 
 
 def with_tile_reduction(design, mappings, depth):

@@ -1190,7 +1190,7 @@ def register(commands) -> None:
     ex.add_argument("--keep", action="store_true",
                     help="keep every program's ELF, objects and harness (default: passing programs keep only records)")
     ex.set_defaults(func=_run)
-    several = commands.add_parser("tiles", help="run programs of one to six tiles, check every bit and measure the cycles")
+    several = commands.add_parser("tiles", help="run programs of one to six block-scaled tiles, check every bit and measure the cycles")
     several.add_argument("repo", type=Path, nargs="?")
     _simulator_options(several, execution.DEFAULT_FIDELITY)
     several.add_argument("--mappings", metavar="A,B", help="the tile mappings that the compiler has to support (default: "

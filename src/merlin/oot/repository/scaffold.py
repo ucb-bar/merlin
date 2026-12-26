@@ -17,6 +17,7 @@ from merlin.oot.repository import image_receipt
 from merlin.oot.repository.manifest import (
     DEVICE_IMAGE,
     FLAVORS,
+    PLACED,
     PLACED_INPUTS,
     INPUT,
     INPUTS,
@@ -121,8 +122,8 @@ def create(
     explicit levels, any level without generated definitions is a starter stub.
     Pass ``author_lowering=True`` to leave all conversion entry points unimplemented.
     Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
-    Pass ``tile_mappings`` to admit only a backend-supported subset of the design's
-    legal tile mappings. The dialect still describes the design's full vocabulary.
+    A design with block-scaled products gets a tile level for them. Pass ``tile_mappings`` to admit
+    only a backend-supported subset. The dialect still describes the design's full vocabulary.
     Select ``output="device_image"`` to end the chain at the target ISA and
     provide a device encoder instead of a conversion to LLVM.
 
@@ -149,6 +150,7 @@ def create(
     if design is not None:
         from merlin.contracts import load_design
         from merlin.contracts.dialects.machine import machine_files
+        from merlin.contracts.dialects.virtual import device_tiles
         from .scheme_contracts import design_schemes
 
         spec = load_design(design)
@@ -157,10 +159,10 @@ def create(
         schemes = design_schemes(spec)
         generated = machine_files(spec)
         if levels is None:
-            levels = ["tile", "isa"] if "dialect/tile/tile.py" in generated else ["isa"]
-        if "tile" not in levels:
+            levels = ["tile", "isa"] if device_tiles(spec) else ["isa"]
+        if "tile" not in levels or not device_tiles(spec):
             generated = {p: text for p, text in generated.items() if not p.startswith(("dialect/tile/", "tests/tile/")) and p != "tools/run_tile.py"}
-        elif "dialect/tile/tile.py" in generated:
+        else:
             generated["dialect/tile/__init__.py"] = f"from .tile import Tile as {_camel(target, 'tile')}\n"
         generated["dialect/isa/__init__.py"] = f"from .machine import Machine as {_camel(target, 'isa')}\n"
     base_manifest = None
@@ -184,10 +186,9 @@ def create(
         raw["dispatch_schedules"] = list(dispatch_schedules)
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
+    if design is not None and input in PLACED_INPUTS and base is None and not accepts:
+        raw |= {"accepts": []} if tile_mappings is not None else _first_forms(spec, input)
     if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
-        from merlin.contracts.dialects.virtual import device_tiles
-        from merlin.contracts.numerics.arithmetic import bounded_signed_dot
-
         mappings = sorted(device_tiles(spec))
         if tile_mappings is not None:
             if (not tile_mappings or len(set(tile_mappings)) != len(tile_mappings)
@@ -197,11 +198,6 @@ def create(
         if mappings:
             if "dispatch_tile" not in raw["accepts"]:
                 raw["accepts"].append("dispatch_tile")
-            # The plain form is a product of integers of any size. A compiler for named tiles does not need it, and a
-            # design whose mappings all take block-scaled or packed operands cannot be given one.
-            if not accepts and base is None and (tile_mappings is not None or not any(
-                    bounded_signed_dot(spec, name, 1) for name in spec.software["mappings"])):
-                raw["accepts"].remove("dispatch")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
                 generated.update(_tile_import(spec, mappings))
@@ -310,16 +306,26 @@ def _host_abi():
     return files
 
 
+def _first_forms(spec, input):
+    """What a repository accepts that names no forms: products of integers or, in a design without them, every operation on
+    whole tensors."""
+    from merlin.contracts.dialects.virtual import device_tiles
+    from merlin.contracts.isa.realize import Device
+    from merlin.contracts.numerics.arithmetic import bounded_signed_dot
+
+    if any(bounded_signed_dot(spec, name, 1) for name in spec.software["mappings"]):
+        return {"accepts": ["dispatch"]}
+    if input != PLACED:
+        return {"accepts": [] if device_tiles(spec) else ["dispatch"]}
+    device = Device(spec)
+    offers = (*device.products, *device.offers, *device.windows, *device.moves)
+    return {"accepts": ["dispatch_operation"], "isa_operations": list(dict.fromkeys(offer.operation for offer in offers))}
+
+
 def _tile_import(spec, mappings):
     from merlin.compiler.interface.tiles import contract_digest
-    from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
     contracts = {name: contract_digest(spec, name) for name in mappings}
-    signatures = virtual_tile_signatures(spec)
-    seeded_mappings = [name for name, signature in signatures.items() if signature.seeded]
-    raw_dispatch = tuple(name for name in mappings
-                         if signatures[name].element == "i8" and signatures[name].result == "i32"
-                         and not signatures[name].transposed)
     resident_weights = []
     for name in mappings:
         row = spec.software["mappings"][name]
@@ -336,14 +342,11 @@ from .importer import import_tiles
 
 CONTRACTS = {contracts!r}
 RESIDENT_WEIGHTS = {tuple(resident_weights)!r}
-SEEDED_MAPPINGS = {tuple(seeded_mappings)!r}
-RAW_DISPATCH_MAPPINGS = {raw_dispatch!r}
 
 
 def convert(text: str) -> str:
     return import_tiles(text, tile=Tile, target={spec.name!r}, design_sha256={spec.sha256!r},
-                        contracts=CONTRACTS, resident_weights=RESIDENT_WEIGHTS, seeded_mappings=SEEDED_MAPPINGS,
-                        raw_dispatch_mappings=RAW_DISPATCH_MAPPINGS)
+                        contracts=CONTRACTS, resident_weights=RESIDENT_WEIGHTS)
 ''',
     }
 
@@ -631,7 +634,7 @@ populate ``record["dispatch_lowerings"]``. Map each specialized dispatch's zero-
 index in the input function's dispatch sequence to its device symbol. Include
 ordinary and bound dispatches in the indexing. Use one ``func.call`` per specialized
 dispatch with its input and output buffers in interface order.
-Use ``--through tile`` to produce only the checked virtual tile stage.
+In a repository with tile mappings, ``--through tile`` stops at the checked tile stage.
 """
 
 import argparse
@@ -676,9 +679,6 @@ def main() -> int:
     parser.add_argument("--through", choices=("tile",), help="stop at verified virtual tile IR")
     args = parser.parse_args()
     manifest = json.loads((_repo.ROOT / "merlin-oot.json").read_text())
-    if args.through and (manifest.get("extends") or not manifest.get("tile_mappings")
-                         or manifest["dialects"][0]["level"] != args.through):
-        parser.error("--through tile requires a non-composed compiler with a typed input-to-tile stage")
     context = json.loads(args.context.read_text()) if args.context else {}
     steps = plan(_repo.ROOT)
     source = args.input.read_bytes()
