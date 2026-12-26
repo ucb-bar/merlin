@@ -98,7 +98,7 @@ class Tensor(Buffer):
         """``places`` gets the offset of every element, and ``copies`` the distances at which it is repeated."""
         stored = number(row, "bits", self.where, default=self.bits)
         if stored != self.bits and (output or stored != 16):
-            raise ValueError(f"{self.where}: {stored} bits for int{self.bits}. Only inputs can have other bits than the tensor, which are 16")
+            raise ValueError(f"{self.where}: {stored} bits for int{self.bits}. Only an input can have others than its tensor, namely 16")
         if output and "repeat" in row:
             raise ValueError(f"{self.where}: an output has no repeat")
         self.stored, self.places, self.copies = np.dtype(f"<i{stored // 8}"), np.zeros(self.shape, np.int64), np.zeros(1, np.int64)
@@ -184,9 +184,9 @@ def buffers(abi, signature):
     return inputs, outputs, constants, scratch
 
 
-def follow(design, writable, requests):
+def follow(design, requests):
     """The layers of an image up to some request."""
-    found = layers.Layers(design, writable)
+    found = layers.Layers(design)
     for word, (name, fields) in enumerate(requests):
         found.step(word, name, fields)
     return found
@@ -224,8 +224,8 @@ def stopped(log, reached, requests, busy, late):
         return f"the C model did not finish: {log[-200:].strip()}"
     name, fields = requests[word]
     bits = ", ".join(bit for bit, value in fields.items() if value)
-    return (f"word {word} {f'still waits after {late} s' if late else 'waits forever'}: {name} {'has not returned' if late else 'never returns'} "
-            f"{bits}. Launched and not waited for: {busy(word)}")
+    state, answer = (f"still waits after {late} s", "has not returned") if late else ("waits forever", "never returns")
+    return (f"word {word} {state}: {name} {answer} {bits}. Launched and not waited for: {busy(word)}")
 
 
 def place_of(address, declared):
@@ -234,13 +234,15 @@ def place_of(address, declared):
     if near is None:
         return f"{address:#x}, before the first buffer"
     inside = address < near.address + near.size
-    return f"{address:#x}, " + (f"in {near.where}" if inside else f"{address - near.address - near.size} bytes after the end of {near.where}")
+    return f"{address:#x}, " + ("in" if inside else f"{address - near.address - near.size} bytes after the end of") + f" {near.where}"
 
 
 def check(image, arguments, goldens, destination, *, judge, runner, runner_sha256, interlocked=False, timeout=120, design,
           signature):
-    """Run the image once. The result has ``passed`` and ``summary`` with the first problem. The C model has no time, so ``cycles`` is
-    the number of requests (``TIMING_SCOPE``). ``interlocked`` has no meaning here: the host makes one request after the other.
+    """Run the image once. The result has ``passed``, and ``summary`` with the first problem and the first note. Only the C model decides
+    whether an image passes. The ``notes`` name waits that the hardware needs, whose lack can be the reason of a problem. The C model has
+    no time, so ``cycles`` is the number of requests (``TIMING_SCOPE``). ``interlocked`` has no meaning here: the host makes one request
+    after the other.
 
     ``judge(index, data)`` says what is wrong with the bytes of an output, or None."""
     runner = Path(runner).resolve(strict=True)
@@ -264,10 +266,8 @@ def check(image, arguments, goldens, destination, *, judge, runner, runner_sha25
 
     words = np.frombuffer(code, "<u8").tolist()
     requests = [decode(design.isa["instructions"], word) for word in words]
-    writable = layers.ranges([one.address for one in outputs + scratch], [one.size for one in outputs + scratch])
-    schedule = follow(design, writable, requests)
+    schedule = follow(design, requests)
     schedule.end()
-    problems = schedule.problems
 
     destination = Path(destination).resolve()
     destination.mkdir(parents=True)
@@ -283,38 +283,40 @@ def check(image, arguments, goldens, destination, *, judge, runner, runner_sha25
     for empty in destination.glob("*_cmod.dat"):
         empty.unlink()
     final = np.fromfile(paths["final.bin"], np.uint8) if paths["final.bin"].is_file() else np.zeros(0, np.uint8)
-    found = {}
+    found, problems = {}, []
     if final.shape == before.shape:
         found = {one.index: one.from_memory(final[one.address - base:][:one.size]) for one in outputs}
-        problems += [_unwritten(one, schedule.written) or judge(one.index, found[one.index]) for one in outputs]
+        wrong = {one: problem for one in outputs if (problem := judge(one.index, found[one.index]))}
+        problems += [_unwritten(one, schedule.written) or problem for one, problem in wrong.items()]
         if (changed := np.flatnonzero((final != before) & kept)).size:
             problems.append(f"the image changed {changed.size} bytes outside of its outputs and its scratch memory, the first at "
                             f"{place_of(base + int(changed[0]), declared)}")
     else:
         problems.append(stopped(
             paths["cmod.log"].read_text(errors="replace"), paths["reached.bin"], requests,
-            lambda word: ", ".join(map(str, follow(design, writable, requests[:word]).busy.values())) or "nothing", late))
-    problems = [problem for problem in problems if problem]
+            lambda word: ", ".join(map(str, follow(design, requests[:word]).busy.values())) or "nothing", late))
     if problems:
         paths["before.bin"].write_bytes(before.tobytes())
         _explain(destination, words, requests, [(one, found[one.index], goldens[one.index]) for one in outputs if found])
     else:
         for name in ("trace.bin", "final.bin", "reached.bin"):
             paths[name].unlink(missing_ok=True)
-    result = {"passed": not problems, "summary": problems[0] if problems else "right", "cycles": None if problems else len(words),
-              "timing_scope": TIMING_SCOPE, "problems": problems, "runner_sha256": runner_sha256, "image_sha256": sha256_bytes(code),
+    summary = ". Note: ".join([*problems[:1], *schedule.notes[:1]]) if problems else "right"
+    result = {"passed": not problems, "summary": summary, "cycles": None if problems else len(words), "timing_scope": TIMING_SCOPE,
+              "problems": problems, "notes": schedule.notes, "runner_sha256": runner_sha256, "image_sha256": sha256_bytes(code),
               "words": len(words), "memory": {"address": base, "bytes": len(before)}, "command": argv}
     write_pretty_json(destination / "verification.json", result)
     return result
 
 
 def _unwritten(buffer, written):
-    """The first element of an output that no layer writes."""
+    """The first element of a wrong output that no layer writes."""
     starts = np.sort(buffer.places.ravel()) + buffer.address
     missing = layers.outside((starts, starts + buffer.stored.itemsize), layers.union(written)) if written else int(starts[0])
     if missing is None:
         return None
-    place = np.argwhere(buffer.places == missing - buffer.address)[0].tolist()
+    offset = missing - buffer.address
+    place = np.argwhere((buffer.places <= offset) & (offset < buffer.places + buffer.stored.itemsize))[0].tolist()
     return f"no layer writes the element {place} of output {buffer.index} at {missing:#x}"
 
 

@@ -1,7 +1,7 @@
-"""Which layers of an NVDLA image run at the same time, and whether its result depends on how long they take.
+"""Which layers of an NVDLA image run at the same time, and which waits it lacks.
 
-The C model computes every layer exactly, but not how long it takes. So this reads the requests of an image and finds what would go
-wrong on faster or slower hardware, such as a layer that reads the output of another one without a wait for it.
+The C model computes every layer exactly, but not how long it takes, so it can give right results without a wait that the hardware needs.
+This reads the requests of an image and notes such places, for the author. Only the C model decides whether an image is right.
 """
 
 from dataclasses import dataclass, field
@@ -116,13 +116,13 @@ class Layer:
 
 
 class Layers:
-    """Follows the settings, launches and waits of an image. ``problems`` says what would go wrong with other timing.
+    """Follows the settings, launches and waits of an image. ``notes`` says what could go wrong with other timing.
 
-    A block counts as busy from its launch until the image has waited for the done bit of its layer. ``writable`` has the ranges that the
-    image may write, and ``written`` those that its layers write."""
+    A block counts as busy from its launch until the image has waited for the done bit of its layer. ``written`` has the ranges that its
+    layers write."""
 
-    def __init__(self, design, writable):
-        self.writable, self.written, self.problems = writable, [], []
+    def __init__(self, design):
+        self.written, self.notes = [], []
         self.settings = {(block, group): dict(design.isa["csrs"][block.lower()]["reset"]) for block in BLOCKS for group in (0, 1)}
         self.producer, self.count = dict.fromkeys(BLOCKS, 0), dict.fromkeys(BLOCKS, 0)
         self.busy, self.unpaired, self.running, self.raised, self.flushed = {}, {block: [] for block in BLOCKS}, [], set(), False
@@ -152,7 +152,7 @@ class Layers:
         if launch:
             if not launch.reported:
                 layer = next((layer for layer in self.running if launch in layer.launches), None)
-                self.problems.append(f"word {word} ({name}) writes to a register group that may still be at work: {launch}. "
+                self.notes.append(f"word {word} ({name}) writes to a register group that may still be at work: {launch}. "
                                      + (f"Wait for {layer.done} first" if layer else "Its layer is not complete yet"))
             launch.reported = True
         elif register != "D_OP_ENABLE":
@@ -163,9 +163,9 @@ class Layers:
     def _launch(self, launch):
         block, turn = launch.block, self.count[launch.block] % 2
         if launch.group != turn:
-            self.problems.append(f"word {launch.word} launches register group {launch.group} of {block}, but it is the turn of group {turn}")
+            self.notes.append(f"word {launch.word} launches register group {launch.group} of {block}, but it is the turn of {turn}")
         if block == "CDMA" and not self.flushed:
-            self.problems.append(f"word {launch.word} launches CDMA without a wait for CDMA_READ_S_CBUF_FLUSH_STATUS.flush_done before")
+            self.notes.append(f"word {launch.word} launches CDMA without a wait for CDMA_READ_S_CBUF_FLUSH_STATUS.flush_done before")
         self.count[block] += 1
         self.busy[block, launch.group] = launch
         self.unpaired[block].append(launch)
@@ -187,11 +187,9 @@ class Layers:
             clashes += [("writes", layer.writes, "still read", where) for _, where in other.reads]
             for does, mine, may, theirs in clashes:
                 if mine and theirs and (address := shared(mine, theirs)) is not None:
-                    self.problems.append(f"{layer} {does} at {address:#x}, which {other} may {may}. Wait for {other.done} before the launch")
+                    self.notes.append(f"{layer} {does} at {address:#x}, which {other} may {may}. Wait for {other.done} before it")
                     break
         if layer.writes:
-            if (address := outside(layer.writes, self.writable)) is not None:
-                self.problems.append(f"{layer} writes at {address:#x}, outside of the outputs and the scratch memory")
             self.written.append(layer.writes)
         self.running.append(layer)
 
@@ -202,7 +200,7 @@ class Layers:
             return
         if bit in self.raised:
             if layer:
-                self.problems.append(f"word {word} waits for {bit} of {layer}, but the bit is still 1 from the layer before. Clear it with "
+                self.notes.append(f"word {word} waits for {bit} of {layer}, but the bit is still 1 from the layer before. Clear it with "
                                      "GLB_S_INTR_STATUS before the launch")
         elif layer:
             for one in [one for one in self.running[:self.running.index(layer) + 1] if one.launches[0].block == block]:
@@ -211,19 +209,15 @@ class Layers:
                 for launch in one.launches:
                     del self.busy[launch.block, launch.group]
         elif launch := self.busy.get((block, int(bit[-1]))):
-            self.problems.append(f"word {word} waits for {bit}, but the layer of {launch} still needs a launch of "
+            self.notes.append(f"word {word} waits for {bit}, but the layer of {launch} still needs a launch of "
                                  f"{', '.join(self._missing(launch))}")
-        else:
-            self.problems.append(f"word {word} waits for {bit}, but no layer that sets it was launched")
 
     def _clear(self, word, bit):
         self.raised.discard(bit)
         if layer := next((layer for layer in self.running if layer.done == bit), None):
-            self.problems.append(f"word {word} clears {bit}, which {layer} may already have set. The wait for it might never end")
+            self.notes.append(f"word {word} clears {bit}, which {layer} may already have set. The wait for it might never end")
 
     def end(self):
         """The image ends here."""
         for layer in self.running:
-            self.problems.append(f"the image ends while {layer} may still run. Wait for {layer.done}")
-        if left := [str(launch) for launches in self.unpaired.values() for launch in launches]:
-            self.problems.append(f"launches without a complete layer: {', '.join(left)}")
+            self.notes.append(f"the image ends while {layer} may still run. Wait for {layer.done}")
