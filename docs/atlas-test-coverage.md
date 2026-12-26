@@ -62,9 +62,51 @@ Replaying every enumerated combination on the 15 ordered sources reproduced the 
 
 The comparable support command on this branch met 17/17 Gemmini obligations with 22/23 checked probes. Its older MX-Gemmini spec has no projection generator here. Use the upstream revision for the three-way comparison.
 
+### Connected attention and input reuse
+
+The [`tile_vpu` experiment](../examples/designs/atlas/experiments/compiler/README.md#host-and-device-timing-for-placed-programs) used frozen generated compiler `8253346457d2` and model2MLIR `f19f492`. The original author round failed to import xDSL. Replaying the unchanged compiler with xDSL 0.72.0 gave exact results on **98 programs** in strict Penguin and AtlasCore. Development and qualification each had 20, held out had 8, the shape sweep had 40 and the workload panel had 10. Those placements took 111 image launches per replay. A second preparation reused all five input panels. Compiler and simulator results were recomputed.
+
+The staged performance grader measured two copies of the same compiler at exactly 1.00× on all six Penguin and four SoC probes. Applying the 1.02× confirmation rule rejected that result. The agent feedback contained all four host timing breakdowns and no held-out measurements.
+
+Five attention heads survived selected-plan replay through `merlin oot lower` with identical interfaces. The SmolVLA head (50 queries, 163 keys, width 64) has 48 matrix tiles and 16 scale dispatches. Its expanded normalization runs on the VPU inside the same image. The final head matched the quantized reference exactly. Against FP32 its cosine similarity was 0.999843 and relative L2 error was 0.01785. These describe one head. Whole-model accuracy still needs evaluation.
+
+The scope of this result matters. The test generator packed the operands and requested ordered placement. The frozen compiler's default plan rejects the mixed FP8/BF16 input during Merlin intake. With ordered placement the unmodified backend accepts the packed head but cannot lower the earlier, unpacked quantized graph. A full model still needs a way to form that boundary and carry the quantizer's numerical contract through it.
+
+For product, bias and ReLU, the four covers had 3, 1, 2 and 2 logical dispatches. With one image per dispatch they took 1,363, 599, 946 and 1,016 AtlasCore cycles. With `--single-image` they all emitted the same 41 instructions (`886b613c15bb`) and took 599 AtlasCore cycles. In this example the launch boundary accounts for the difference.
+
+#### Matched Shuttle and Atlas calls
+
+For each pair of projections, we compared the grouped call with two slices of its exported PyTorch graph, one per output column group or sibling product. Both used the same compiler, [host driver](../examples/designs/atlas/experiments/compiler/grader/host.c), numerical policy, input bytes, resident operand policy and expected outputs. The split control preserved the full reduction and every output, including tails. We chose the cuts for this diagnostic. Automatic dispatch search did not choose them.
+
+| Sample | Separate warm cycles | Grouped warm cycles | Speedup |
+| --- | ---: | ---: | ---: |
+| Synthetic shared activation | 73,066 | 46,902 | 1.56× |
+| ResNet-50 im2col, K=2304 | 553,778 | 516,514 | 1.07× |
+| SmolVLA denoising, sibling products, K=720 | 187,166 | 113,537 | 1.65× |
+| SmolVLA denoising, column tail, K=2048 | 494,882 | 292,210 | 1.69× |
+| SmolVLA prefix, two row and two column tiles, K=3072 | 1,381,976 | 831,079 | 1.66× |
+| SmolVLA attention, same connected head in both | 213,103 | 213,103 | 1.00× |
+| **Sum of the four SmolVLA samples** | **2,277,127** | **1,449,929** | **1.57×** |
+
+Both SmolVLA columns contain 630 logical dispatches and 16,225,024 useful MACs (19,857,408 issued). Seven physical launches became four. Live data staged by Shuttle fell from 628,736 to 343,040 bytes. Staging saved 746,906 of the 827,198 cycles. It still took 62.3% of the grouped time. Repeated device DMA reads in the prefix alone accounted for 137,216 bytes.
+
+In the ResNet-50 sample the shared operand was already resident. Shuttle staged 147,456 live bytes in both cases. Grouping reduced device DMA reads from 299,008 to 223,232 bytes. Atlas was active for 21.0% of the separate calls and 16.7% of the faster grouped call. Rank alternatives by total cycles on equal work.
+
+The second call includes input staging, upload, launch through completion and readback. With setup and the first call instead, the totals were 5,871,594 and 4,018,509 cycles (1.46×). Host operations between samples are excluded. Use these numbers for the grouping comparison only.
+
+The source counts below matched an independent sum over the saved PyTorch exports, using one invocation of each captured phase. They include linear, convolution and attention products, counting both products in scaled dot product attention. The sampled fraction describes test size. It cannot tell us what fraction of a full model would run on Atlas.
+
+| Workload | Sampled MACs | Source MACs | Sampled fraction |
+| --- | ---: | ---: | ---: |
+| SmolVLA | 16,225,024 | 131,131,407,872 | 0.0124% |
+| TinyLlama | 15,171,584 | 35,331,833,856 | 0.0429% |
+| ResNet-50 | 9,879,552 | 4,089,184,256 | 0.2416% |
+
+These runs used EE290SimConfig with `mm_magic`. The local simulator (`9c915f250915`) matched the declared FIRRTL hash but differed from the published executable. A passive Verilator monitor (`23a1da2c52cf`) counted Atlas execution from launch to halt, including DMA and stalls. This interval overlaps Shuttle polling. It fell from 402,736 to 341,888 cycles while its share of the warm total rose from 17.7% to 23.6%. The uninstrumented simulator reproduced all four phase counts on the SmolVLA head and the synthetic shared activation. These are diagnostic measurements and carry no promotion score.
+
 ### Frozen compiler replay
 
-The [performance kit](../examples/designs/atlas/experiments/compiler/README.md#synthetic-performance-checks) uses five panels. Each program below pairs a source with a selected placement. The panels reuse sources across placements. Their counts are independent of the standalone capsule count.
+This earlier [performance kit](../examples/designs/atlas/experiments/compiler/README.md#synthetic-performance-checks) used five panels. Each program below pairs a source with a selected placement. The panels reuse sources across placements. Their counts are independent of the standalone capsule count.
 
 | Panel | Exact programs on both simulators | Physical launches |
 | --- | ---: | ---: |
