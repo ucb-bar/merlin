@@ -204,6 +204,9 @@ def chained(block, names, operands, ties="even", written=()):
         if written:
             names, waiting = names[1:], [multiplied(block, waiting[1], written[1]), *waiting[2:]]
             value, written = multiplied(block, value, written[0]), written[2:] or ((),)
+    elif len(written) > 1:
+        value, waiting[0] = (multiplied(block, cast(block, one, f32), row) for one, row in zip((value, waiting[0]), written))
+        written = written[2:]
     for name, later in zip(names, (*names[1:], None)):
         if name == "mul" and later == "quantize" and isinstance(value, SSAValue):
             value = cast(block, value, SCALES_IN[ties])

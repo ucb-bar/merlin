@@ -25,7 +25,7 @@ tensor with which the sum is closer to the program's. A pair of scales stays on 
 design accepts, or if the settings of the operation have no room for it.
 
 A quantized network scales int8 numbers in FP32 around every operation and adds a zero point. If that is 0, it is no step. Only
-the scales are left, and a pooling needs none if they take each other back.
+the scales are left: a product has those of both tensors in its own, and a pooling needs none if they take each other back.
 
 The mean of a window is a sum of an image and a loop that divides it. If this loop goes on with the rounded mean, it is split behind it.
 Padding that a program writes around an image becomes a part of the pooling, if the added numbers change no result and the device adds
@@ -295,6 +295,8 @@ class _Selection:
             return self.summed(offer, value, rounded)
         after, limit, rounds, free = [], None, {}, offer.rounding is not None and offer.elements[0] == "i8"
         element = placed.ELEMENTS[offer.elements[0]]
+        if free and offer.kinds == ("mul", "mul", "quantize") and (found := self.multiplied(offer, value, rounded)) is not None:
+            return found
         if offer.kinds == ("max", "min"):
             value, *numbers = read.limits(value)
             return self.complete(offer, (self.leaf(value, element), *numbers), rounds) if all(map(isfinite, numbers)) else None
@@ -356,6 +358,14 @@ class _Selection:
         first, second, rows = ways[min(found)[1]]
         (ratio, scale), rounds = accepted(offer, "even", rows)
         return self.complete(offer, (first, ratio, second, *(number for _, number in offer.constants), scale), rounds)
+
+    def multiplied(self, offer, value, rounded=None):
+        """The same for an operation that multiplies two tensors. Its scale has the ones of both and those of the product."""
+        if (found := self.pair(offer, value, rounded, ("arith.mulf",))) is None:
+            return None
+        tensors, steps, both = found
+        scale, rounds = accepted(offer, "even", (*steps, both)) or (None, None)
+        return None if scale is None else self.complete(offer, (*tensors, scale), rounds)
 
     def complete(self, offer, arguments, rounds):
         """The operation with these arguments, unless one is missing, a number is not the one that the operation always has, or it is

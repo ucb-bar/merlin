@@ -3,8 +3,8 @@
 Both are the same, unless a design rounds in its own way and says in nums.py how far off that may be: the ``conversions`` of the integer
 format then name a ``tolerance``. The placed function computes what the hardware does, so that a compiler can be right to the last
 bit. Its attribute ``program = {ties = "even", scale = 0.3 : f32}`` keeps what the program says, for a check of everything else.
-Several factors in a row are ``scale = ["mul", 0.3 : f32, "div", 1.7 : f32]``, since each step rounds to FP32. A sum of two
-tensors with a scale each has one entry for either tensor, such as ``scale = [0.43 : f32, 0.71 : f32]``, and one more for what the
+Several factors in a row are ``scale = ["mul", 0.3 : f32, "div", 1.7 : f32]``, since each step rounds to FP32. A sum or a product of
+two tensors with a scale each has one entry for either tensor, such as ``scale = [0.43 : f32, 0.71 : f32]``, and one more for what the
 program does after it. An average has one for the steps before it adds the numbers up, and one for those after it with the division.
 
 * A module in which every placed function computes that (:func:`merlin.compiler.placement.outlined.as_written`) has to equal the program.
@@ -30,7 +30,7 @@ from merlin.contracts.numerics.data_format import F32
 class Rounding:
     """Where halves go, "even" or "away", and ``steps``, which scale the number in FP32: a row of ("mul", number) and ("div", number) in the
     order of the program. There is no row without a scale, usually one, and two or three for two tensors with a scale each: for the first
-    one, for the second one, and for their sum. An average has two: for the numbers, and for their sum."""
+    one, for the second one, and for their sum or product. An average has two: for the numbers, and for their sum."""
     ties: str = "even"
     steps: tuple = ()
 

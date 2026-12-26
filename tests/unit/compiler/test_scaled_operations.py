@@ -143,6 +143,7 @@ def check_program(source, expected):
     (["scaled_add"], f"{two_scales('mulf', 0.43, 'addf', 0.71)} {rounded('mulf', 1.0)}"),
     (["scaled_add_relu"], f"{two_scales('divf', 1.7, 'subf', 0.003)} {rounded('mulf', 1.3, 0)}"),
     ([], f"{two_scales('mulf', 901.7, 'addf', 803.3)} {rounded('mulf', 1.0)}"),
+    (["multiply"], f"{two_scales('mulf', 0.43, 'mulf', 0.71)} {rounded('mulf', 1.3)}"),
     (["scaled_add"], f"%n = arith.constant 0.0 : f32 {two_scales('mulf', 0.43, 'addf', 0.71)} {rounded('mulf', 1.3)}".replace(
         "%a = arith.sitofp %x0 : i8", """%o = arith.constant 0 : i64 %p = arith.extsi %x0 : i8 to i64 %q = arith.subi %p, %o : i64
         %a = arith.sitofp %q : i64""").replace("%b = arith.sitofp %x1 : i8 to f32", """%t = arith.sitofp %x1 : i8 to f32
@@ -151,7 +152,7 @@ def check_program(source, expected):
     (["scale_relu"], f"""%a = arith.sitofp %x0 : i8 to f32 %s = arith.constant 0.9 : f32 %b = arith.mulf %a, %s : f32
         %o = arith.constant 0.0 : f32 %f = arith.maximumf %b, %o : f32 {rounded('mulf', 1.3)}"""),
 ], ids=["sum", "product_divided", "saturated_sum", "number_subtracted", "limits_after_scale", "clamp", "maximum", "scale_too_large",
-        "two_factors", "two_scales", "two_scales_subtracted", "two_scales_too_large", "zero_points_of_0",
+        "two_factors", "two_scales", "two_scales_subtracted", "two_scales_too_large", "product_of_two_scales", "zero_points_of_0",
         "relu_between_scales"])
 def test_a_step_on_int8_numbers_is_placed_however_the_program_writes_and_rounds_it(expected, compute):
     check_program(f"""func.func @forward(%x: {IMAGE}, %z: {IMAGE}) -> {IMAGE} {{
