@@ -256,6 +256,7 @@ def test_elfs_go_to_the_run_directory(tmp_path, monkeypatch):
     monkeypatch.setenv("MERLIN_LOOP_ROUND", "4")
     monkeypatch.delenv("MERLIN_FINAL", raising=False)
     assert execution.default_out("spike", 9) == tmp_path / "oot-run" / "round-004-spike-seed9"
+    assert execution.default_out("spike", 9, "matmul-96").name == "round-004-spike-seed9-matmul-96"
     monkeypatch.setenv("MERLIN_FINAL", "1")
     assert execution.default_out("verilator", 9) == tmp_path / "oot-run" / "final-verilator-seed9"
 

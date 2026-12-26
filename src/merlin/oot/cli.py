@@ -127,6 +127,11 @@ def _only(args) -> tuple[str, ...]:
     return tuple(n.strip() for n in (args.only or "").split(",") if n.strip())
 
 
+def _part(args) -> str:
+    """What names the programs of ``--only`` and ``--max-dim`` in the folder of a run."""
+    return "-".join((*_only(args), str(args.max_dim))) if args.only else ""
+
+
 def _probe(args) -> int:
     report = probe.probe(
         _repo(args), count=args.count, seed=args.seed, timeout_s=args.timeout, sandbox=args.sandbox,
@@ -368,7 +373,7 @@ def _run(args) -> int:
     )  # fmt: skip
     report = None
     try:
-        out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
+        out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"], _part(args))
         disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
         base = execution.baseline_repo(args.baseline, args.baseline_from_env, args.baseline_env)
         candidate = _repo(args).resolve()
@@ -619,7 +624,7 @@ def _run_versions(args) -> int:
         base = execution.baseline_repo(args.baseline, args.baseline_from_env, args.baseline_env)
         if base is not None:
             specs.insert(0, str(base))
-        out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
+        out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"], _part(args))
         disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
         grading = grading_versions.grade(specs, out=out, **options)
     except (execution.ToolsMissing, disk.DiskFull, grading_versions.VersionError) as exc:

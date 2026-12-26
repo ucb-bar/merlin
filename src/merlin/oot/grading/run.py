@@ -665,8 +665,10 @@ def prune(report: RunReport, out: Path, *, keep: bool = False) -> RunReport:
     return report
 
 
-def default_out(engine: str, seed: int) -> Path:
-    """``$MERLIN_LOOP_RUN_DIR/oot-run/<round>-<engine>-seed<S>`` inside a run, else a fresh temporary directory."""
+def default_out(engine: str, seed: int, part: str = "") -> Path:
+    """``$MERLIN_LOOP_RUN_DIR/oot-run/<round>-<engine>-seed<S>[-<part>]`` inside a run, else a fresh temporary directory.
+
+    ``part`` tells apart two tiers that draw different programs for one engine and seed, whose programs have the same names."""
     run_dir = os.environ.get("MERLIN_LOOP_RUN_DIR")
     if not run_dir:
         return Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
@@ -676,7 +678,7 @@ def default_out(engine: str, seed: int) -> Path:
         tag = f"round-{int(os.environ['MERLIN_LOOP_ROUND']):03d}"
     else:
         tag = time.strftime("%Y%m%d-%H%M%S")
-    return Path(run_dir) / "oot-run" / f"{tag}-{engine}-seed{seed}"
+    return Path(run_dir) / "oot-run" / "-".join(filter(None, (tag, engine, f"seed{seed}", part)))
 
 
 def baseline_repo(given: Path | None, from_env: bool, variable: str | None = None) -> Path | None:
