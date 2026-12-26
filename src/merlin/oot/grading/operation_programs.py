@@ -34,6 +34,7 @@ from merlin.verification.reference import evaluate, parse
 
 SEVERAL = 4      # operations in a program with more than one
 EXACT, PRODUCT = "exact", "product"
+MULTIPLICATIONS = 1 << 27        # at most, in a large product, so that a simulator needs about a minute
 JUDGED = 0.5     # the share of results that a draw needs
 SUMS = (100, 1 << 15, 1 << 24, 1 << 30)       # how large int32 numbers get. A sum of two of them is still one.
 
@@ -42,6 +43,16 @@ def _size(rng, tile):
     """Smaller than a tile, one tile, or up to three of them."""
     low, high = [(1, tile), (tile, tile), (tile + 1, 3 * tile)][rng.integers(3)]
     return int(rng.integers(low, high, endpoint=True))
+
+
+def _large(rng, tile, largest):
+    """Rows, columns and depth of a product. Two of them can be as large as a layer, and one takes what is left."""
+    sizes = {}
+    for name in rng.permutation(["m", "n", "k"]):
+        most = min(largest, MULTIPLICATIONS // prod(sizes.values()))
+        size = int(rng.integers(min(most, max(tile, most // 4)), most, endpoint=True))
+        sizes[name] = size // tile * tile if size > tile and rng.integers(3) == 0 else size
+    return [sizes[name] for name in "mnk"]
 
 
 def _forms(offer, rng, plain):
@@ -150,20 +161,29 @@ def _image(target, offer, rng):
     return step, [rng.integers(limits.min, limits.max, step.image, limits.dtype, endpoint=True)]
 
 
-def _matrices(target, offer, rng):
-    """A step that multiplies matrices, its operands, and its expected results."""
+def _matrices(target, offer, rng, largest):
+    """A step that multiplies matrices, its operands, and its expected results. Above three tiles, ``largest`` asks for one large
+    product."""
     from merlin.testgen.isa import samples
 
     design, rules = target.design, [target.design.numerics["products"][name] for name, _ in offer.arrays]
     kind = next(kind.element for kind in formats_of(design).values() if isinstance(kind.element, FloatType) and kind.element.mlir == offer.element)
     total = formats_of(design)[rules[0]["total"]].element
     allowed = set.intersection(*(set(operand_codes(rule, kind).tolist()) for rule in rules))
-    many = int(rng.choice([1, 1, 1, rng.integers(2, 5)]))
-    m, n, k = (_size(rng, target.tile) for _ in range(3))
+    large = largest > 3 * target.tile
+    if large:
+        many, (m, n, k) = 1, _large(rng, target.tile, largest)
+    else:
+        many, (m, n, k) = int(rng.choice([1, 1, 1, rng.integers(2, 5)])), (_size(rng, target.tile) for _ in range(3))
     transposed, plain = bool(rng.choice(offer.layouts)), DataFormat("plain", kind)
     factors, found = ([], []), []
     while len(found) < many:
-        drawn = samples.contraction(rules[0], [plain, plain], [(m, k), (k, n)], rng, profile=str(rng.choice(["normal", "random", "corners", "cancel"])))
+        shapes = (m, k), (k, n)
+        if large:           # numbers of ordinary data, since the other profiles look at every single term
+            drawn = [samples.ordinary(plain, axes, rng.normal(0, rng.uniform(0.2, 2), shape), None, list(allowed))
+                     for axes, shape in zip((samples.LINES, samples.COLUMNS), shapes)]
+        else:
+            drawn = samples.contraction(rules[0], [plain, plain], shapes, rng, profile=str(rng.choice(["normal", "random", "corners", "cancel"])))
         codes = [np.where(np.isin(one["elements"], list(allowed)), one["elements"], 0) for one in drawn]
         values = product_results(design, offer, *(decode(one, kind) for one in codes))
         if all(inside.all() for _, inside in values):
@@ -207,8 +227,9 @@ def program(design, steps):
     return ir.print_generic(module)
 
 
-def draw(design, operations, number, seed):
+def draw(design, operations, number, seed, largest=0):
     """Program ``number`` of a sequence: first each of the operations alone, then alone in other forms or several of them.
+    Matrix products have up to three tiles in each direction, or one of them up to ``largest`` rows, columns and depth.
 
     Returns its name, text, shape, arguments, expected results and tolerance. One tolerance holds for the whole program, so only
     operations that share it come together."""
@@ -231,7 +252,7 @@ def draw(design, operations, number, seed):
         rows = [_image(target, offer, rng) if isinstance(offer, WindowOffer) else _whole_numbers(target, offer, rng, alone) for offer in chosen]
         text, arguments = program(design, [step for step, _ in rows]), [value for _, own in rows for value in own]
         return _label(chosen), text, _shape(rows), arguments, evaluate(parse(text), arguments), None
-    rows = [(*_matrices(target, offer, rng), None) if isinstance(offer, ProductOffer) else _operation(target, offer, rng, alone)
+    rows = [(*_matrices(target, offer, rng, largest), None) if isinstance(offer, ProductOffer) else _operation(target, offer, rng, alone)
             for offer in chosen]
     return (_label(chosen), program(design, [row[0] for row in rows]), _shape(rows), [value for row in rows for value in row[1]],
             [value for row in rows for value in row[2]], rows[0][3])
