@@ -11,7 +11,7 @@ from xdsl.dialects.builtin import TensorType, bf16, f32
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.movement import Move
-from merlin.compiler.interface.product import evaluator
+from merlin.compiler.interface.product import Product, evaluator
 from merlin.compiler.placement.outlined import dispatches
 from merlin.contracts import load_design
 from merlin.contracts.numerics.arrays import decode, encode
@@ -154,24 +154,48 @@ def test_programs_of_named_operations():
         probe.draw(1, 5, kinds=("dispatch_operation",), unit="atlas", manifest=manifest, design=DESIGNS / "atlas/spec", only=("nosuch",))
 
 
+def harness_accepts(tmp_path, found, wanted, tolerance, element):
+    """Run the C program that compares an output of a compiled program, on this machine."""
+    compiler = shutil.which("gcc") or pytest.skip("needs a C compiler")
+    kind = f"tensor<{'x'.join(map(str, found.shape))}x{element}>"
+    params = signature(f"func.func @forward() -> {kind} {{ %e = tensor.empty() : {kind} return %e : {kind} }}")
+    source = run.harness("small", params, [], [wanted], tolerance).replace('__asm__ volatile("rdcycle %0" : "=r"(value));', "value = 0;").replace(
+        '__asm__ volatile("fence" ::: "memory");', "")
+    name, = [p.name for p in params]
+    body = run._array(params[0].ctype, "made", found) + (
+        f"{run.prototype(params)} {{ for (int i = 0; i < {found.size}; i++) {name}[i] = made[i]; }}\n")
+    (tmp_path / "check.c").write_text(source + body)
+    subprocess.run([compiler, "-w", "-o", tmp_path / "check", tmp_path / "check.c"], check=True)
+    return subprocess.run([tmp_path / "check"], capture_output=True).returncode == 0
+
+
+@pytest.mark.parametrize("shape, missing", [((20000, 2), np.s_[64:96]), ((20000, 2), np.s_[-1:]), ((2, 20000), np.s_[:, -1:])],
+                         ids=["tile", "row", "column"])
+@pytest.mark.parametrize("target", ["mx_gemmini", "atlas"])
+def test_a_part_that_is_missing_in_a_large_result_of_a_network_is_wrong(tmp_path, target, shape, missing):
+    """For the grader of device images and for the harness on Spike. An error of 4 % everywhere is right."""
+    design = load_design(DESIGNS / target / "spec")
+    text = operation_programs.program(design, [Product((1, *shape, 1), False, ("f8E4M3FN", "bf16"))])
+    expected, tolerance = image_panel.Evaluator.expected(SimpleNamespace(design=design), ir.parse(text))
+    wanted, = expected([np.ones(size, reference.storage_dtype("f8E4M3FN")).tobytes() for size in shape])
+    exact = np.frombuffer(wanted, reference.storage_dtype("bf16")).reshape(shape)
+    for part, right in ((np.s_[:0], True), (missing, False)):
+        found = (exact.astype(np.float32) * 1.04).astype(exact.dtype)
+        found[part] = 0
+        assert (image_panel.difference(found.tobytes(), wanted, TensorType(bf16, shape), tolerance) is None) == right
+        assert harness_accepts(tmp_path, found, exact, tolerance, "bf16") == right
+
+
 @pytest.mark.parametrize(("tolerance", "wanted", "change", "accepted"), [
     ({"relative": 0.02, "absolute": 0.0}, [100.0, np.nan, 3.0], 1.01, True),
     ({"relative": 0.02, "absolute": 0.0}, [100.0, np.nan, 3.0], 1.04, False),
     ({"l2": 0.0625}, None, 1.04, True), ({"l2": 0.0625}, None, 1.1, False), (None, None, 1.01, False)])
 @pytest.mark.parametrize("element", ("bf16", "f8E4M3FN"))
 def test_the_harness_accepts_what_the_tolerance_allows(tmp_path, tolerance, wanted, change, accepted, element):
-    compiler = shutil.which("gcc") or pytest.skip("needs a C compiler")
     if element == "f8E4M3FN":           # its neighbours are 1/8 to 1/16 apart
         change = 1 if accepted else 1.2
     dtype = reference.storage_dtype(element)
     exact = np.array([100.0, -7.0, 3.0], np.float32).astype(dtype)
     wanted = exact if wanted is None else np.where(np.isnan(wanted), np.nan, exact.astype(float))
     found = (exact.astype(float) * change).astype(dtype)
-    params = signature(f"func.func @forward() -> tensor<3x{element}> {{ %e = tensor.empty() : tensor<3x{element}> return %e : tensor<3x{element}> }}")
-    source = run.harness("small", params, [], [wanted], tolerance).replace('__asm__ volatile("rdcycle %0" : "=r"(value));', "value = 0;").replace(
-        '__asm__ volatile("fence" ::: "memory");', "")
-    name, = [p.name for p in params]
-    body = run._array(params[0].ctype, "made", found) + f"{run.prototype(params)} {{ for (int i = 0; i < 3; i++) {name}[i] = made[i]; }}\n"
-    (tmp_path / "check.c").write_text(source + body)
-    subprocess.run([compiler, "-w", "-o", tmp_path / "check", tmp_path / "check.c"], check=True)
-    assert (subprocess.run([tmp_path / "check"], capture_output=True).returncode == 0) == accepted
+    assert harness_accepts(tmp_path, found, wanted, tolerance, element) == accepted

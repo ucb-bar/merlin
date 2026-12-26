@@ -169,11 +169,12 @@ def difference(found, wanted, kind, tolerance=None):
     """What is wrong with an output of this tensor type, or None. ``found`` holds its bytes, row by row.
 
     ``wanted`` holds the exact bytes, or the numbers for a ``tolerance`` of each element, where NaN accepts anything. The
-    tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`), without its infinite numbers and
-    NaN, which have to be at the same places. The largest number counts as an infinite one. ``wanted`` can also be a tuple of
-    exact bytes, and then every element has to be equal to that of one of them."""
+    tolerance ``{"l2": t, "tile": size}`` is for the whole tensor and each tile (:class:`merlin.oot.grading.probe.Program`), without
+    infinite numbers and NaN, which have to be at the same places. The largest number counts as an infinite one. ``wanted`` can
+    also be a tuple of exact bytes, and then every element has to be equal to that of one of them."""
     import numpy as np
 
+    from merlin.verification.numerical import tile_error
     from merlin.verification.reference import storage_dtype
 
     dtype, shape = np.dtype(storage_dtype(str(kind.element_type))), kind.get_shape()
@@ -199,6 +200,10 @@ def difference(found, wanted, kind, tolerance=None):
         off, size = np.linalg.norm((x - y)[finite]), np.linalg.norm(y[finite])
         if off > tolerance["l2"] * size:
             return f"{off / size if size else np.inf:.1%} away from the expected tensor, {tolerance['l2']:.1%} are allowed"
+        if off and "tile" in tolerance:
+            worst = tile_error(*(np.where(finite, value, 0).reshape(shape) for value in (x - y, y)), tolerance["tile"])
+            if worst > tolerance["l2"]:
+                return f"a tile is {worst:.1%} away from the expected one, {tolerance['l2']:.1%} are allowed"
     if not exact:
         x, y = clipped(got), clipped(want)
         wrong = ~(np.abs(x - y) <= tolerance["relative"] * np.abs(y) + tolerance["absolute"]) & ~np.isnan(y)
@@ -329,7 +334,6 @@ class Evaluator:
         import numpy as np
 
         from merlin.compiler.interface.product import evaluator
-        from merlin.contracts.isa.realize import TOLERANCE
         from merlin.verification.reference import evaluate, storage_dtype
 
         types, on_arrays = ir.entry_function(module).function_type.inputs, evaluator(module, self.design)
@@ -340,7 +344,7 @@ class Evaluator:
             return [value.tobytes() for value in evaluate(module, values, evaluate_bound=on_arrays)]
 
         approximate = any(row.is_operation for row in outlined.dispatches(module))
-        return results, {"l2": TOLERANCE} if approximate else None
+        return results, probe.network_tolerance(self.design) if approximate else None
 
 
 def _each(run, names):

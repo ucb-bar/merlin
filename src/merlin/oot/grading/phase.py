@@ -26,7 +26,7 @@ from merlin.contracts.isa.realize import TOLERANCE, float_elements
 from merlin.oot.grading import forbidden, measurement, versions
 from merlin.oot.grading.input import design_path
 from merlin.oot.grading import run as execution
-from merlin.oot.grading.probe import Program, _jail
+from merlin.oot.grading.probe import Program, _jail, network_tolerance
 from merlin.oot.repository.composition import resolve
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy, load_program
@@ -160,11 +160,27 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
     ``policy.max_rel_l2``. The harness has no libm, so both are compared squared, in double.
     The stored outputs come from the framework's own kernels: a compiler that follows the IR
     exactly can still differ from them in the last bits (summation order, ``exp``), which
-    ``merlin.verification`` accepts under the same policy.
+    ``merlin.verification`` accepts under the same policy. With ``policy.tile``, no tile may be further
+    off, either (:func:`merlin.verification.numerical.tile_error`).
     """
     c2, r2 = policy.min_cosine**2, policy.max_rel_l2**2
     element = next(kind for kind in NUMBERS if reference.storage_dtype(kind) == value.dtype)
     got, want = (NUMBERS[element].format(data) for data in (name, f"{name}_expected"))
+    tiles = ""
+    if policy.tile:
+        columns = (value.shape or (1,))[-1]
+        rows = value.size // max(columns, 1)
+        height, width = min(policy.tile, rows), min(policy.tile, columns)
+        tiles = (
+            f"    for (size_t r = 0; r < {rows}; r += {policy.tile}) for (size_t c = 0; c < {columns}; c += {policy.tile}) {{\n"
+            f"      size_t top = r < {rows - height} ? r : {rows - height}, left = c < {columns - width} ? c : {columns - width};\n"
+            f"      double off = 0, size = (ee == 0 ? 1.0 : ee) * {height * width / max(value.size, 1)!r};\n"
+            f"      for (size_t j = top; j < top + {height}; ++j) for (size_t k = left; k < left + {width}; ++k) {{\n"
+            f"        size_t i = j * {columns} + k;\n"
+            f"        double x = {got}, y = {want};\n"
+            f"        if (x - x == 0 && y - y == 0) {{ off += (x - y) * (x - y); size += y * y; }}\n      }}\n"
+            f"      if (off > {r2!r} * size) rel = 0;\n    }}\n"
+        )
     return (
         f"  {{\n    const unsigned char *a = (const unsigned char *){name}, *e = (const unsigned char *){name}_expected;\n"
         f"    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
@@ -178,7 +194,7 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
         f"        continue;\n      }}\n"
         f"      ae += x * y; aa += x * x; ee += y * y; dd += (x - y) * (x - y);\n    }}\n"
         f"    int cosine = aa * ee == 0 ? dd == 0 : ae >= 0 && ae * ae >= {c2!r} * aa * ee;\n"
-        f"    int rel = dd <= {r2!r} * (ee == 0 ? 1.0 : ee);\n"
+        f"    int rel = dd <= {r2!r} * (ee == 0 ? 1.0 : ee);\n{tiles}"
         f"    if (!exact && (nonfinite || !cosine || !rel)) ++bad;\n  }}\n"
     )
 
@@ -209,7 +225,7 @@ ORACLE = ("stored outputs per captured phase: integers byte for byte, floats und
           f"merlin.verification's float policy {FloatPolicy()}")  # fmt: skip
 
 
-PLACED_ORACLE = f"the arithmetic of the placed functions on the stored inputs: integers exact, floats within {TOLERANCE}"
+PLACED_ORACLE = f"the arithmetic of the placed functions on the stored inputs: integers exact, floats within {TOLERANCE}, in each tile too"
 
 
 def _default_out(bundle: Path, engine, fidelity, *, paired: bool = False) -> Path:
@@ -401,9 +417,11 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     if places is not None and len(places) != len(found_versions):
         raise ValueError(f"{len(places)} output directories for {len(found_versions)} versions")
     admitted = load_bundle(bundle)
-    elements = frozenset()
+    elements, tolerance = frozenset(), None
     if admitted.format == "as_authored":            # its tensors can have the formats of the device
         elements = float_elements(load_design(design_path(choice.engine.option.target, design)))
+    if placed_arithmetic:
+        tolerance = network_tolerance(load_design(design_path(choice.engine.option.target, design)))
     wanted = [p.name for p in admitted.programs] if program is None else program.split(",")
     if missing := set(wanted) - {p.name for p in admitted.programs}:
         raise ValueError(f"no captured phase matching {', '.join(sorted(missing))}; the bundle has "
@@ -412,7 +430,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
               for p in admitted.programs if p.name in wanted]
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
-                     warmup=paired or warm, tolerance={"l2": TOLERANCE} if placed_arithmetic else None)
+                     warmup=paired or warm, tolerance=tolerance)
              for phase in phases]
     costs = [_cost(phase) for phase in phases]
     described = []

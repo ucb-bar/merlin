@@ -92,7 +92,7 @@ class Program:
     # Operands and expected results that were drawn together with the program. A tuple holds several right results of one output.
     arguments: list | None = field(default=None, compare=False)
     expected: list | None = field(default=None, compare=False)
-    # How far a floating point result may be off: {"relative", "absolute"} for each number, or {"l2"} for a whole tensor.
+    # How far a floating point result may be off: {"relative", "absolute"} for each number, or {"l2"} for a whole tensor and its {"tile"}s.
     tolerance: dict | None = field(default=None, compare=False)
 
     def describe(self) -> dict:
@@ -100,6 +100,15 @@ class Program:
         return {"name": self.name, "family": self.family, "shape": self.shape,
                 **({"sampling": self.sampling} if self.sampling is not None else {}),
                 "sha256": hashlib.sha256(self.text.encode()).hexdigest()}  # fmt: skip
+
+
+def network_tolerance(design) -> dict:
+    """How far the short floats that a network returns may be off: each tensor, and each tile of it
+    (:func:`merlin.verification.numerical.tile_error`)."""
+    from merlin.contracts.isa.realize import TOLERANCE
+    from merlin.testgen.isa.sizes import Description
+
+    return {"l2": TOLERANCE, "tile": Description(design).tile}
 
 
 def matmul_program(m: int, k: int, n: int) -> str:

@@ -19,7 +19,7 @@ Write the compiler for the Atlas accelerator in your workspace, in the `merlin.o
 - The matrix units and the vector unit do not all take the numbers of a register pair in the same order.
 - Every BF16 addition loses bits, and the lanes of the vector unit cut them off instead of rounding. The tolerance also holds for a sum over thousands of numbers.
 
-**What is graded.** Products and transposes are compared number by number, operations of the vector unit within the tolerance of the design, modules within a tolerance on each output. Penguin must not report a schedule error.
+**What is graded.** Products and transposes are compared number by number, operations of the vector unit within the tolerance of the design, modules within a tolerance on each output and each tile of it. Penguin must not report a schedule error.
 
 | Tier | Programs |
 | --- | --- |

@@ -276,7 +276,7 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
 
     policy, each = FloatPolicy(), None
     if tolerance and "l2" in tolerance:
-        policy = FloatPolicy(min_cosine=1 - tolerance["l2"]**2 / 2, max_rel_l2=tolerance["l2"])
+        policy = FloatPolicy(min_cosine=1 - tolerance["l2"]**2 / 2, max_rel_l2=tolerance["l2"], tile=tolerance.get("tile"))
     elif tolerance:
         each = tolerance
     arrays = [_array(p.ctype, p.name, x) for p, x in zip([p for p in params if not p.output], inputs, strict=True)]

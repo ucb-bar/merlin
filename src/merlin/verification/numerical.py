@@ -26,6 +26,7 @@ Checks per program:
 
 from __future__ import annotations
 
+import itertools
 import json
 import struct
 from collections import defaultdict
@@ -44,10 +45,11 @@ _SAFETENSORS = {"F64": np.float64, "F32": np.float32, "F16": np.float16, "I64": 
 
 @dataclass(frozen=True)
 class FloatPolicy:
-    """When a floating output agrees with its golden."""
+    """When a floating output agrees with its golden. With ``tile``, ``max_rel_l2`` also limits :func:`tile_error`."""
 
     min_cosine: float = 0.9999
     max_rel_l2: float = 1e-3
+    tile: int | None = None
 
 
 def read_safetensors(path: Path) -> dict[str, np.ndarray]:
@@ -127,6 +129,18 @@ def load_program(bundle_dir: str | Path, program: str, *, io_only: bool = False)
     return ProgramData(arguments, goldens, reference_fp32, conversions, refinement)
 
 
+def tile_error(off: np.ndarray, expected: np.ndarray, tile: int) -> float:
+    """The largest error of a tile, relative to the numbers of this tile and of an average one together.
+
+    In a large tensor, the error of the whole one does not show that a tile or a row is missing. The last axis has the columns, and
+    all others are rows. The last tiles overlap with those before them, so that none is small."""
+    off, expected = (np.square(value.reshape(-1, (value.shape or (1,))[-1])) for value in (off, expected))
+    average = (expected.sum() or 1.0) / expected.size
+    parts = itertools.product(*([slice(max(0, min(start, size - tile)), start + tile) for start in range(0, size, tile)]
+                                for size in expected.shape))
+    return max(float(off[part].sum() / (expected[part].sum() + average * off[part].size)) for part in parts) ** 0.5
+
+
 def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> dict[str, Any]:
     """Agreement of one output: exact for integer/boolean values, metrics and policy for floats."""
     actual, expected = np.asarray(actual), np.asarray(expected)
@@ -150,6 +164,10 @@ def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> di
                                  == np.argmax(expected.reshape(-1, expected.shape[-1]), -1).tolist())
                if actual.ndim and actual.shape[-1] > 1 else None)
     row["ok"] = exact or (same_nonfinite and cosine >= policy.min_cosine and rel_l2 <= policy.max_rel_l2)
+    if row["ok"] and not exact and policy.tile:
+        off, wanted, finite = np.zeros(expected.shape), np.zeros(expected.shape), finite.reshape(expected.shape)
+        off[finite], wanted[finite] = a - e, e
+        row["ok"] = tile_error(off, wanted, policy.tile) <= policy.max_rel_l2
     return row
 
 
