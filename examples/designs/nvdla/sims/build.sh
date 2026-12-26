@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build NVDLA's C model and RTL simulator for nv_small from one hardware checkout.
+# Build NVDLA's C model for nv_small from a hardware checkout, and with "rtl" its RTL simulator too.
 #
-#   build.sh HW_CHECKOUT PREFIX
+#   build.sh HW_CHECKOUT PREFIX [rtl]
 #
 # HW_CHECKOUT is a clean clone of https://github.com/nvdla/hw at the commit in functional.json.
 # Generated files go to HW_CHECKOUT/outdir and HW_CHECKOUT/tree.make, which the clone ignores.
-# PREFIX receives the dependencies, and bin/nvdla-cmod and bin/nvdla-rtl, which play the same trace.bin.
-# Needs g++, cmake, java, perl with XML::Simple and XML::Parser, python3 and Verilator 5 ($VERILATOR).
+# PREFIX receives the dependencies and bin/nvdla-cmod. With "rtl" it also gets bin/nvdla-rtl, which plays the same trace.bin.
+# Needs g++, cmake, java, perl with XML::Simple and XML::Parser, and python3. The RTL needs Verilator 5 ($VERILATOR).
 #
 # Four things differ from NVIDIA's own flow:
 # - XML::Parser reads the merged register file. The default parser drops a field of it.
@@ -22,7 +22,6 @@ mkdir -p "$2"
 prefix=$(cd "$2" && pwd)
 project=nv_small
 jobs=${JOBS:-16}
-verilator=$(command -v "${VERILATOR:-verilator}")
 systemc_commit=5fc1469339775b54b1fcc2020ac744a58be5b50e
 mkdir -p "$prefix"/{bin,logs,perl5,src}
 
@@ -77,7 +76,11 @@ g++ -std=c++14 -O2 -DSC_INCLUDE_DYNAMIC_PROCESSES -I"$release/include" -I"$prefi
     "$here/cmod_player.cpp" -o "$prefix/bin/nvdla-cmod" -L"$release/lib" -lnvdla_cmod \
     -L"$prefix/systemc/lib-linux64" -lsystemc -Wl,-rpath,"$release/lib" -Wl,-rpath,"$prefix/systemc/lib-linux64" >&3 2>&1
 
+echo "built $prefix/bin/nvdla-cmod"
+[ "${3:-}" = rtl ] || exit 0
+
 log "RTL simulator" rtl
+verilator=$(command -v "${VERILATOR:-verilator}")
 {
     sed -e '/rams\/model\//d' -e 's#rams/synth$#rams/fpga/model#' "$hw/verif/verilator/verilator_$project.f"
     printf -- '-v %s\n' "$out"/vmod/fifos/*.v
@@ -89,4 +92,4 @@ sed -e 's/op.tries = 10;/op.tries = 1 << 30;/' -e 's/quiet = 0;/quiet = 1;/' "$h
     -f "$prefix/src/verilator.f" --Mdir "$out/verilator" nvdla.cpp) >&3 2>&1
 make -C "$out/verilator" -f VNV_nvdla.mk VNV_nvdla OPT_FAST=-O2 OPT_SLOW=-O0 -j"$jobs" >&3 2>&1
 cp "$out/verilator/VNV_nvdla" "$prefix/bin/nvdla-rtl"
-echo "built $prefix/bin/nvdla-cmod and $prefix/bin/nvdla-rtl"
+echo "built $prefix/bin/nvdla-rtl"

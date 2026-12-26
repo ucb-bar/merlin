@@ -46,7 +46,7 @@ python examples/designs/nvdla/sims/check_isa.py --hw out/nvdla/hw --build out/nv
 
 The check compares every instruction with NVDLA's generated register file, in both directions. Then it runs each operation on the C model, NVIDIA's functional model, alone and in random sequences of overlapping layers, and compares every output byte with the meaning of the operation's steps.
 
-All checks and all grading use the C model. It has no timing. The RTL served to fill in facts that the documentation leaves out, such as the size of the pooling line buffer. `build.sh` also builds an RTL simulator, which nothing here runs.
+All checks and all grading use the C model. It has no timing. The RTL served to fill in facts that the documentation leaves out, such as the size of the pooling line buffer. `build.sh` builds an RTL simulator only when asked for it with a last argument `rtl`, and nothing here runs it.
 
 ## Generate a compiler
 

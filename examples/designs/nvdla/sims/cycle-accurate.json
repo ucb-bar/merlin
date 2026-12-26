@@ -20,7 +20,7 @@
         "config": "nv_small",
         "verilator": "5.022",
         "ram_models": "vmod/rams/fpga/model",
-        "recipe": "examples/designs/nvdla/sims/build.sh $MERLIN_EXT_NVDLA_HW $MERLIN_EXT_NVDLA_SIMS"
+        "recipe": "examples/designs/nvdla/sims/build.sh $MERLIN_EXT_NVDLA_HW $MERLIN_EXT_NVDLA_SIMS rtl"
       },
       "binaries": {
         "simulator": {
