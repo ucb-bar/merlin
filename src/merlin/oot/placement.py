@@ -1,9 +1,8 @@
 """Verified placed MLIR for out-of-tree lowering and host/device linkage."""
 
+from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import asdict
-
-from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
@@ -25,8 +24,10 @@ class PlacedProgram:
         outlined.verify(self.module, designs)
         self.schedule = (program.build(self.module, verified=True) if schedule is None
                          else program.read(schedule, self.module, verified=True))
-        dispatches = {row.function.sym_name.data: row for row in outlined.dispatches(self.module)}
-        self.dispatches = tuple(dispatches[symbol] for symbol in self.schedule.dispatch_symbols)
+        dispatches = defaultdict(deque)
+        for row in outlined.dispatches(self.module):
+            dispatches[row.function.sym_name.data].append(row)
+        self.dispatches = tuple(dispatches[symbol].popleft() for symbol in self.schedule.dispatch_symbols)
         self._bound: set[int] = set()
         self._bindings: dict[str, str] = {}
 
@@ -38,8 +39,8 @@ class PlacedProgram:
         contract = self._contract(index, dispatch)
         bind_dispatch(self.module, ir.entry_function(self.module), dispatch.call, symbol, contract=contract,
                       arguments=arguments, result_types=result_types, restore=restore)
-        Rewriter.erase_op(dispatch.function)
         self._bound.add(index)
+        self._erase([dispatch])
         if contract["command_proof"]:
             self._bindings[str(index)] = symbol
 
@@ -58,14 +59,18 @@ class PlacedProgram:
         for row in rows:
             if row.schedule or row.retained_operand or row.is_tile:
                 raise ValueError("grouped calls do not support specialized layout or residency adapters")
-            if not row.is_elementwise and any(product.operands != (0, 1) or product.bias is not None
+            if not (row.is_elementwise or row.is_operation) and any(product.operands != (0, 1) or product.bias is not None
                                               for product in row.projections()):
                 raise ValueError("grouped calls require original dense argument layouts and no implicit adaptation")
         bind_group_calls(self.module, ir.entry_function(self.module), [row.call for row in rows], symbol)
-        for row in rows:
-            Rewriter.erase_op(row.function)
         self._bound.update(checked.indices)
+        self._erase(rows)
         return checked
+
+    def _erase(self, rows):
+        """Remove the functions that no other dispatch still calls."""
+        called = {row.function for index, row in enumerate(self.dispatches) if index not in self._bound}
+        outlined.erase_functions([row for row in rows if row.function not in called])
 
     def contracts(self) -> list[dict]:
         """Describe the checked dispatches for a compiler running in a separate sandbox."""
@@ -86,6 +91,8 @@ class PlacedProgram:
             }
         elif dispatch.is_elementwise:
             row["elementwise"] = asdict(dispatch.elementwise())
+        elif dispatch.is_operation:
+            row["operation"] = dispatch.step().record()
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
         return row

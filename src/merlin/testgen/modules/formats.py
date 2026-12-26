@@ -39,9 +39,6 @@ from merlin.contracts.numerics.data_format import DataFormat
 
 STORED = {"i8": torch.int8, "i32": torch.int32, "f8E4M3FN": torch.float8_e4m3fn, "bf16": torch.bfloat16}
 LARGEST_FP8 = 448
-# The relative error of a floating point result that rounding explains: half a step of FP8. A device adds up products in BF16 and
-# in its own order, PyTorch in FP32, and a value that is multiplied again can end up as the next FP8 number.
-TOLERANCE = 2.0**-4
 PER_ONE = 32            # the int8 number that stands for 1
 AFTER_PRODUCT = 2.0**-7         # the scale of an int32 number, such as a sum of products, that is multiplied again
 PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "linear", "conv1d", "conv2d", "inner", "tensordot"}

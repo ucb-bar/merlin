@@ -54,7 +54,8 @@ def _image_mappings(record, design):
             raise ValueError("a device image mapping list requires at least two mappings")
     else:
         raise ValueError("device image requires an unambiguous declared mapping or mapping list")
-    declared = design.software["mappings"].keys() | design.software.get("elementwise_mappings", {}).keys()
+    declared = (design.software["mappings"].keys() | design.software.get("elementwise_mappings", {}).keys()
+                | set(design.isa.get("operations", ())))
     if (any(not isinstance(mapping, str) or mapping not in declared for mapping in mappings)
             or len(set(mappings)) != len(mappings)):
         raise ValueError("device image requires distinct declared mappings")

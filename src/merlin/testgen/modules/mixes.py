@@ -26,7 +26,7 @@ import torch
 from torch import nn
 
 from . import known
-from .formats import STORED, TOLERANCE, Native, native
+from .formats import STORED, Native, native
 from .pool import OPERATORS
 
 LENGTH = 6              # operators in a mix, about

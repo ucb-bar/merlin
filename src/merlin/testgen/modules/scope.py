@@ -61,7 +61,7 @@ class Scope:
 class Emitted:
     operators: frozenset
     computations: frozenset
-    steps: tuple            # the lowered program, as merlin.testgen.support.lowering gives it
+    steps: tuple            # the lowered program, as merlin.compiler.discovery.steps gives it
     ends: frozenset         # the MLIR types of its inputs, weights and results
     flow: tuple = ()        # the operations of the program and where their operands come from, from the same module
     factors: frozenset = frozenset()    # the MLIR types of the numbers that it multiplies without converting them to the operand format
@@ -195,7 +195,7 @@ def _from(value, kind):
     from xdsl.dialects.builtin import TensorType
     from xdsl.ir import BlockArgument
 
-    from merlin.testgen.support.lowering import number
+    from merlin.compiler.discovery.steps import number
 
     if str(value.type.element_type if isinstance(value.type, TensorType) else value.type) == kind or number(value) == 0:
         return True
@@ -215,7 +215,7 @@ def _moves(op):
 
 def _factors(main, kind):
     """The types of the factors of matrix products and convolutions that do not come from numbers of the type ``kind``."""
-    from merlin.testgen.support.lowering import operation_steps
+    from merlin.compiler.discovery.steps import operation_steps
 
     return frozenset(str(value.type.element_type) for op in main.walk()
                      if op.name.startswith("linalg.") and CONTRACTIONS.intersection(_names(operation_steps(op, set())))
@@ -244,7 +244,7 @@ def emitted(record, text, table, formats):
     from xdsl.dialects.builtin import TensorType
 
     from merlin.compiler.frontend.ir import parse
-    from merlin.testgen.support.lowering import flow, steps
+    from merlin.compiler.discovery.steps import flow, steps
 
     operators = frozenset(name for name in (*record["aten_ops"], *(site["overload"] for site in record["original_aten_sites"]))
                           if name.startswith("aten."))

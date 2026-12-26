@@ -22,6 +22,9 @@ alternatives from the repository's plan (``global-opt/plan.json``). The semantic
 
 ``dispatch_elementwise`` identifies a strict BF16 elementwise body on the outlined
 boundary. Its shape and arithmetic must match a declared elementwise mapping.
+
+``dispatch_operation`` is one operation of the ISA on whole tensors (:mod:`merlin.compiler.interface.operation`). The
+repository lists the operations that it lowers under ``isa_operations``.
 """
 
 from __future__ import annotations
@@ -45,6 +48,8 @@ def parse_form(name: str) -> frozenset[str]:
         return frozenset({"tile"})
     if name == "dispatch_elementwise":
         return frozenset({"elementwise"})
+    if name == "dispatch_operation":
+        return frozenset({"operation"})
     head, *features = name.split("_")
     if head != PREFIX or any(f not in FEATURES for f in features) or len(set(features)) != len(features):
         raise FormError(f"{name!r} is not a dispatch form: dispatch[_feature...] with features from {FEATURES}")
@@ -77,6 +82,8 @@ def region_form(region: dict[str, Any]) -> str:
 def supports_region(manifest, region):
     if region.get("kind") == "bound_tile":
         return "dispatch_tile" in manifest.accepts and region["mapping"] in manifest.tile_mappings
+    if region.get("kind") == "operation":
+        return "dispatch_operation" in manifest.accepts and region["mapping"] in manifest.isa_operations
     params = region["parameters"]
     return region_form(region) in manifest.accepts and (
         DIRECT_CONVOLUTION not in params or DIRECT_CONVOLUTION in manifest.dispatch_schedules
@@ -141,6 +148,10 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
                 rows.append({"form": "dispatch_elementwise", "unit": dispatch.unit, "sites": list(dispatch.sites),
                              "mapping": dispatch.mapping, "body": "outlined"})
                 continue
+            if dispatch.is_operation:
+                rows.append({"form": "dispatch_operation", "unit": dispatch.unit, "sites": list(dispatch.sites),
+                             "mapping": dispatch.mapping, "body": "outlined"})
+                continue
             schedule = attrs.get("schedule")
             features = set()
             if schedule is None:
@@ -184,7 +195,7 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
     Arguments are the left operand(s), the right operand and the bias, in that order;
     the results are the committed values. ``unit`` names the dispatch's unit.
     """
-    if form in {"dispatch_tile", "dispatch_elementwise"}:
+    if form in {"dispatch_tile", "dispatch_elementwise", "dispatch_operation"}:
         raise FormError("this dispatch form requires an outlined program and an explicit design mapping")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()
@@ -242,7 +253,7 @@ def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
     from merlin.compiler.interface import structured
     from merlin.compiler.placement import outlined
 
-    if form in {"dispatch_elementwise", "dispatch_tile"}:
+    if form in {"dispatch_elementwise", "dispatch_operation", "dispatch_tile"}:
         raise FormError("generate this dispatch from its design mapping, not signed contraction geometry")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()

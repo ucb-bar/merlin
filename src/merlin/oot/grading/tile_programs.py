@@ -74,7 +74,7 @@ def program_text(design, mappings, shared):
     module.attributes[UNITS] = builtin.DictionaryAttr({design.name: builtin.StringAttr(design.sha256)})
     ops = []
     for mapping, lhs, rhs in calls:
-        pins = {key: builtin.StringAttr(value) for key, value in tiles._pins(design, mapping).items()}
+        pins = {key: builtin.StringAttr(value) for key, value in tiles.tile_pins(design, mapping).items()}
         ops.append(insert_tile(module, design, mapping, [block.args[lhs], block.args[rhs]], types[mapping][1], pins))
     block.add_ops((*ops, func.ReturnOp(*(op.results[0] for op in ops))))
     module.verify()
@@ -104,7 +104,7 @@ def product_text(design, mapping, rows, columns):
     block = Block(arg_types=arguments)
     module = builtin.ModuleOp([func.FuncOp("forward", (arguments, [whole]), Region(block))])
     module.attributes[UNITS] = builtin.DictionaryAttr({design.name: builtin.StringAttr(design.sha256)})
-    pins = {key: builtin.StringAttr(value) for key, value in tiles._pins(design, mapping).items()}
+    pins = {key: builtin.StringAttr(value) for key, value in tiles.tile_pins(design, mapping).items()}
 
     def part(value, kind, axis, index):
         offsets = [index * size if i == axis else 0 for i, size in enumerate(kind.get_shape())]

@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from merlin.testgen.support.aten import aten_table, operators  # noqa: E402
-from merlin.testgen.support.lowering import steps  # noqa: E402
+from merlin.compiler.discovery.steps import steps  # noqa: E402
 
 
 @pytest.fixture(scope="module")

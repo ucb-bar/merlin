@@ -354,12 +354,12 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         definitions = {row.call: row.function for row in outlined_dispatches(module)}
         attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
     for dispatch, attributes in attrs.items():
-        if attributes.get("kind") == StringAttr("elementwise"):
+        if "kind" in attributes:
             continue
         unit = attributes["unit"].data
         kept = [i for i, result in enumerate(dispatch.results)
                 if result.uses and all(use.operation in attrs and attrs[use.operation]["unit"].data == unit
-                                       and attrs[use.operation].get("kind") != StringAttr("elementwise")
+                                       and "kind" not in attrs[use.operation]
                                        for use in result.uses)]
         attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
         if module is not None:

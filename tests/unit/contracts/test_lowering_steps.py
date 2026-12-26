@@ -3,7 +3,7 @@
 import pytest
 
 from merlin.compiler.linalg.linalg_mlir import parse_mlir_text
-from merlin.testgen.support.lowering import flow, steps
+from merlin.compiler.discovery.steps import flow, steps
 
 E = "tensor<4x6xf32>"
 

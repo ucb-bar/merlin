@@ -622,6 +622,7 @@ def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
     body = row.get("body")
     return row["form"] in manifest.accepts and (
         row["form"] != "dispatch_tile" or row["mapping"] in manifest.tile_mappings
+    ) and (row["form"] != "dispatch_operation" or row["mapping"] in manifest.isa_operations
     ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules) and (
         body == "outlined" if manifest.outlined_dispatches else
         body is None or (body == "structured" and manifest.structured_dispatches)

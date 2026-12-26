@@ -1,0 +1,246 @@
+"""One operation of an ISA on whole tensors, as a placed function of standard MLIR.
+
+The function takes and returns tensors of ``group`` rows with ``element`` numbers each. Its attributes name the operation in the
+ISA view of the design (``mapping``) and the computations it does (``computation``), and its body says the same in linalg::
+
+    func.func private @__merlin_dispatch_0(%a: tensor<8x32xbf16>, %b: tensor<8xbf16>) -> tensor<8x32xbf16>
+        attributes {merlin.placement = {kind = "operation", unit = "...", mapping = "vpu_mul_broadcast",
+                                        computation = ["mul"], ...}}
+
+An operand is the whole tensor, one number for each row (``group``), one row that is the same for each group (``element``), or a
+number that the program knows. The operation in the ISA may only take whole tensors. Then the compiler repeats the operand, and
+it does so on the way to the device, where it costs no arithmetic. The compiler also cuts the tensors into pieces that the
+hardware takes (:func:`merlin.contracts.isa.operations.largest`), and fills up the last one.
+
+The body computes in FP32 and rounds each result once. A design with a ``tolerance`` for the operation may be that far off.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import inf
+import struct
+
+from xdsl.dialects import arith, func, linalg, math, tensor
+from xdsl.dialects.builtin import (AffineMapAttr, ArrayAttr, BFloat16Type, Float8E4M3FNType, Float8E5M2Type, Float16Type,
+                                   FloatAttr, StringAttr, TensorType, f32)
+from xdsl.dialects.linalg.attrs import IteratorType, IteratorTypeAttr
+from xdsl.ir import Block, Region, SSAValue
+from xdsl.ir.affine import AffineMap
+
+from merlin.compiler.frontend import ir
+from merlin.compiler.interface import InterfaceError
+from merlin.contracts.isa.computations import COMPUTATIONS, REDUCTION, computation_of
+from merlin.contracts.isa.realize import definition, is_number
+
+KIND = "operation"
+WHOLE, GROUP, ELEMENT = (0, 1), (0,), (1,)      # the loops that an operand depends on
+NAMES = {WHOLE: "whole", GROUP: "group", ELEMENT: "element"}
+ELEMENTS = {str(kind): kind for kind in (BFloat16Type(), Float16Type(), Float8E4M3FNType(), Float8E5M2Type(), f32)}
+LARGEST = {"f8E4M3FN": 448.0, "f8E5M2": 57344.0}
+COMBINE = {"reduce_sum": ("add", 0.0), "reduce_max": ("max", -inf), "reduce_min": ("min", inf), "reduce_prod": ("mul", 1.0)}
+SCALARS = {computation_of(op.name): op for dialect in (math.Math, arith.Arith) for op in dialect.operations
+           if op.name.startswith("math.") and op.name not in ("math.absi", "math.fpowi", "math.ipowi")
+           or op.name in ("arith.addf", "arith.subf", "arith.mulf", "arith.divf", "arith.negf", "arith.maximumf",
+                          "arith.minimumf")}
+
+
+@dataclass(frozen=True)
+class Step:
+    """What a placed function computes. An operand is the loops that it depends on, or a number."""
+    operation: str
+    computation: tuple[str, ...]
+    operands: tuple
+    group: int
+    element: int
+    elements: tuple[str, str]       # MLIR types of the operands and of the first result
+    leading: bool = False           # a reduction over the groups, which leaves one number for each element
+    keeps: bool = False             # it also returns what it reduces
+
+    @property
+    def reduces(self):
+        return COMPUTATIONS[self.computation[-1]].group == REDUCTION
+
+    @property
+    def sizes(self):
+        return self.group, self.element
+
+    @property
+    def arguments(self):
+        """The loops of each operand that is a tensor."""
+        return [operand for operand in self.operands if not is_number(operand)]
+
+    def types(self):
+        """The types of the function: what it takes and what it returns."""
+        def shaped(loops, element):
+            return TensorType(ELEMENTS[element], [self.sizes[loop] for loop in loops])
+
+        before, after = self.elements
+        kept = [shaped(WHOLE, after)] if self.keeps or not self.reduces else []
+        return ([shaped(loops, before) for loops in self.arguments],
+                kept + ([shaped(ELEMENT if self.leading else GROUP, after)] if self.reduces else []))
+
+    def record(self):
+        return {"operation": self.operation, "computation": list(self.computation),
+                "operands": [operand if is_number(operand) else NAMES[operand] for operand in self.operands],
+                "group": self.group, "element": self.element, "elements": list(self.elements),
+                **({"reduces": "group" if self.leading else "element"} if self.reduces else {})}
+
+
+def rounded(number, element):
+    """A number of the program in the format of the operation."""
+    if element != "bf16" or number in (inf, -inf) or number != number:
+        return number
+    bits, = struct.unpack("<I", struct.pack("<f", number))
+    return struct.unpack("<f", struct.pack("<I", (bits + 0x7FFF + (bits >> 16 & 1)) >> 16 << 16))[0]
+
+
+def scalar(block, name, arguments):
+    """Add the scalar operations for one computation to ``block``. An argument is a value in FP32 or a number."""
+    if name in SCALARS:
+        made = SCALARS[name](*(_value(block, argument) for argument in arguments))
+        block.add_op(made)
+        return made.results[0]
+    body = definition(name, arguments)
+    if body is None:
+        raise InterfaceError(f"{name} has no scalar form in MLIR")
+
+    def build(term):
+        return scalar(block, term[0], [build(part) for part in term[1:]]) if isinstance(term, tuple) else term
+
+    return build(body)
+
+
+def _value(block, argument):
+    if isinstance(argument, SSAValue):
+        return argument
+    constant = arith.ConstantOp(FloatAttr(argument, f32))
+    block.add_op(constant)
+    return constant.result
+
+
+def loop(add, inputs, maps, output, kinds, compute):
+    """A ``linalg.generic``, which ``add`` puts into a program. ``compute(inside, arguments)`` returns the value of its result."""
+    inside = Block(arg_types=[value.type.element_type for value in (*inputs, output)])
+    inside.add_op(linalg.YieldOp(compute(inside, list(inside.args))))
+    return add(linalg.GenericOp(inputs, [output], Region(inside), [AffineMapAttr(amap) for amap in maps],
+                                [IteratorTypeAttr(kind) for kind in kinds], [output.type]))
+
+
+def cast(block, value, element):
+    """A scalar in another floating point format."""
+    if value.type == element:
+        return value
+    made = (arith.ExtFOp if element.bitwidth > value.type.bitwidth else arith.TruncFOp)(value, element)
+    block.add_op(made)
+    return made.results[0]
+
+
+def _map(loops):
+    return AffineMap.from_callable(lambda group, element: tuple((group, element)[loop] for loop in loops))
+
+
+def body(step):
+    """The body of the function of a step."""
+    takes, gives = step.types()
+    block = Block(arg_types=takes)
+    before, after = (ELEMENTS[element] for element in step.elements)
+    names = list(step.computation[:-1] if step.reduces else step.computation)
+    parallel = [IteratorType.PARALLEL] * 2
+
+    def add(op):
+        block.add_op(op)
+        return op.results[0]
+
+    def empty(kind):
+        return add(tensor.EmptyOp([], kind))
+
+    def compute(inside, arguments):
+        """The elementwise part, in FP32."""
+        read, waiting = iter(arguments), []
+        for operand in step.operands:
+            waiting.append(float(operand) if is_number(operand) else cast(inside, next(read), f32))
+        value = waiting.pop(0)
+        for name in names:
+            size = 1 if name in ("quantize", "dequantize") else len(COMPUTATIONS[name].operands)
+            value = value if name in ("quantize", "dequantize") else scalar(
+                inside, name, [value, *(waiting.pop(0) for _ in range(size - 1))])
+        return value
+
+    def narrow(inside, value):
+        if limit := LARGEST.get(step.elements[1]) if step.elements[0] != step.elements[1] else None:
+            value = scalar(inside, "min", [scalar(inside, "max", [value, -limit]), limit])
+        return cast(inside, value, after)
+
+    maps = [_map(loops) for loops in step.arguments]
+    results = []
+    if not step.reduces:
+        results = [loop(add, block.args, [*maps, _map(WHOLE)], empty(gives[0]), parallel,
+                        lambda inside, arguments: narrow(inside, compute(inside, arguments[:-1])))]
+    else:
+        wide = TensorType(f32, step.sizes)
+        value, = block.args if not names else [loop(
+            add, block.args, [*maps, _map(WHOLE)], empty(wide), parallel,
+            lambda inside, arguments: compute(inside, arguments[:-1]))]
+        if step.keeps:
+            results.append(loop(add, [value], [_map(WHOLE)] * 2, empty(gives[0]), parallel,
+                                lambda inside, arguments: narrow(inside, arguments[0])))
+        combine, start = COMBINE[step.computation[-1]]
+        kept = ELEMENT if step.leading else GROUP
+        total = TensorType(f32, gives[-1].get_shape())
+        filled = add(linalg.FillOp([_value(block, start)], [empty(total)], [total]))
+        kinds = [IteratorType.REDUCTION if axis not in kept else IteratorType.PARALLEL for axis in WHOLE]
+        reduced = loop(add, [value], [_map(WHOLE), _map(kept)], filled, kinds, lambda inside, arguments: scalar(
+            inside, combine, [arguments[1], cast(inside, arguments[0], f32)]))
+        results.append(loop(add, [reduced], [AffineMap.identity(1)] * 2, empty(gives[-1]), parallel[:1],
+                            lambda inside, arguments: cast(inside, arguments[0], after)))
+    block.add_op(func.ReturnOp(*results))
+    return block
+
+
+def attributes(step):
+    operands = [FloatAttr(operand, f32) if is_number(operand) else StringAttr(NAMES[operand]) for operand in step.operands]
+    return {"kind": StringAttr(KIND), "mapping": StringAttr(step.operation),
+            "computation": ArrayAttr([StringAttr(name) for name in step.computation]), "operands": ArrayAttr(operands),
+            **({"reduces": StringAttr(NAMES[GROUP if step.leading else ELEMENT])} if step.reduces else {})}
+
+
+def step_of(block, placed):
+    """The step of a placed function. Its attributes describe the step, and its body has to compute exactly that."""
+    loops = {name: loops for loops, name in NAMES.items()}
+    try:
+        names = tuple(name.data for name in placed["computation"])
+        operands = tuple(operand.value.data if isinstance(operand, FloatAttr) else loops[operand.data] for operand in placed["operands"])
+        reduces = COMPUTATIONS[names[-1]].group == REDUCTION
+        leading = reduces and loops[placed["reduces"].data] == GROUP
+        results = [value.type for value in block.last_op.operands]
+        shapes = [*zip([operand for operand in operands if not is_number(operand)], (value.type for value in block.args), strict=True),
+                  (WHOLE if not reduces or len(results) == 2 else ELEMENT if leading else GROUP, results[0])]
+        sizes = dict(pair for own, kind in shapes for pair in zip(own, kind.get_shape(), strict=True))
+        step = Step(placed["mapping"].data, names, operands, sizes[0], sizes[1],
+                    (str(block.args[0].type.element_type), str(results[0].element_type)), leading, reduces and len(results) == 2)
+        same = ir.same_typed_graph(body(step), _plain(block))
+    except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
+        raise InterfaceError(f"a placed operation is not described completely: {error!r}") from error
+    if not same:
+        raise InterfaceError(f"the body of a placed operation does not compute {' '.join(names)}")
+    return step
+
+
+def check(step, offers):
+    """Does one of these operations of a design (:mod:`merlin.contracts.isa.realize`) do this step?"""
+    offer = next((offer for offer in offers if offer.operation == step.operation), None)
+    if offer is None or offer.kinds != step.computation or offer.elements != step.elements or len(offer.results) != 1 + step.keeps:
+        raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)}")
+    if step.reduces and offer.leading != step.leading or any(step.operands[place] != value for place, value in offer.constants):
+        raise InterfaceError(f"{step.operation} does not compute this step")
+
+
+def _plain(block):
+    """A copy without the attributes that say where an operation came from."""
+    copy = Block(arg_types=block.arg_types)
+    values = dict(zip(block.args, copy.args, strict=True))
+    copy.add_ops([op.clone(values) for op in block.ops])
+    for op in copy.walk():
+        op.attributes = {key: value for key, value in op.attributes.items() if not key.startswith("prov.")}
+    return copy

@@ -36,7 +36,7 @@ def replace_with_call(module, entry, operation, symbol, *, arguments=None, resul
         return
     expected = [value.type for value in operation.results]
     result_types = expected if result_types is None else result_types
-    declaration, ops, values = _native_call(module, symbol, arguments, result_types)
+    ops, values = _native_call(module, symbol, arguments, result_types)
     adapters, results = ([], values) if restore is None else restore(values)
     if [value.type for value in results] != expected:
         raise ValueError("native call results must preserve the operation's logical types")
@@ -49,7 +49,6 @@ def replace_with_call(module, entry, operation, symbol, *, arguments=None, resul
         allocs = [op for op in ops if isinstance(op, memref.AllocOp)]
         Rewriter.insert_op(allocs, InsertPoint.before(ancestor))
         ops = [op for op in ops if op not in allocs]
-    module.body.block.add_op(declaration)
     Rewriter.replace_op(operation, [*ops, *adapters], results)
 
 
@@ -75,9 +74,7 @@ def _bind_recurrence(module, entry, operation, symbol, arguments, recurrence):
     rhs = borrow_tensor(arguments[1])
 
     def lower_product(packed, raw):
-        declaration, call = _declare_call(module, symbol, [packed.results[0], rhs.results[0], raw.results[0]])
-        module.body.block.add_op(declaration)
-        return [call]
+        return [_declare_call(module, symbol, [packed.results[0], rhs.results[0], raw.results[0]])]
 
     materialize_recurrence(entry, operation, arguments[0], recurrence, rhs, lower_product)
 
@@ -127,10 +124,14 @@ def materialize_recurrence(entry, operation, staged, recurrence, invariant, lowe
 
 
 def _declare_call(module, symbol, parameters):
-    if any(op.sym_name.data == symbol for op in module.ops if isinstance(op, func.FuncOp)):
-        raise ValueError("native device calls require a fresh symbol")
-    return (func.FuncOp.external(symbol, [value.type for value in parameters], []),
-            func.CallOp(symbol, parameters, []))
+    """A call of a routine, which is declared at its first call."""
+    declaration = func.FuncOp.external(symbol, [value.type for value in parameters], [])
+    found = next((op for op in module.ops if isinstance(op, func.FuncOp) and op.sym_name.data == symbol), None)
+    if found is None:
+        module.body.block.add_op(declaration)
+    elif found.body.blocks or found.function_type != declaration.function_type:
+        raise ValueError(f"the module already has another function {symbol}")
+    return func.CallOp(symbol, parameters, [])
 
 
 def _native_call(module, symbol, arguments, result_types):
@@ -138,8 +139,8 @@ def _native_call(module, symbol, arguments, result_types):
     outputs = [_alloc(typ) for typ in result_types]
     views = [bufferization.ToTensorOp(output, restrict=True, writable=True) for output in outputs]
     parameters = [op.results[0] for op in (*inputs, *outputs)]
-    declaration, call = _declare_call(module, symbol, parameters)
-    return declaration, [*inputs, *outputs, call, *views], [op.results[0] for op in views]
+    call = _declare_call(module, symbol, parameters)
+    return [*inputs, *outputs, call, *views], [op.results[0] for op in views]
 
 
 def _transpose(value, axes):
@@ -187,8 +188,7 @@ def bind_group(module, entry, calls, symbol):
     local = set(produced)
     arguments = [value for call in calls for value in call.operands if value not in local]
     exported = [value for value in produced if not value.uses or any(use.operation not in members for use in value.uses)]
-    declaration, ops, results = _native_call(module, symbol, arguments, [value.type for value in exported])
-    module.body.block.add_op(declaration)
+    ops, results = _native_call(module, symbol, arguments, [value.type for value in exported])
     Rewriter.insert_op(ops, InsertPoint.before(calls[-1]))
     for old, new in zip(exported, results, strict=True):
         old.replace_uses_with_if(new, lambda use: use.operation not in members)
@@ -250,7 +250,7 @@ def connect(module, contracts, symbols, *, program_schedule=None):
         bind_dispatch(module, entry, call, symbols[row["index"]], contract=row)
         if row["command_proof"]:
             bindings[str(row["index"])] = symbols[row["index"]]
-    for _, function in placed:
+    for function in dict.fromkeys(function for _, function in placed):
         Rewriter.erase_op(function)
     return bindings
 

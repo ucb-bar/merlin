@@ -12,11 +12,16 @@ intake          admit and prepare the bundle (``merlin.compiler.frontend``)     
 normalize       exact cleanup every program receives (``merlin.compiler.normalize``)  Merlin
 transform       exact library passes from ``TRANSFORMS``                        the plan: which, order, options
 cleanup         unread values and duplicate work the transforms left            Merlin
+operations      products of small floats, then every step that the ISA lists    Merlin, the plan (on or off)
 place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent         Merlin
 emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
 check           independent interpreter: bit-exact with the prepared program    Merlin
 ==============  ==============================================================  ===============
+
+The device computes in fewer bits than the program does. If a program has operations that round, the check allows a relative error
+of ``TOLERANCE``, and it lets the tiles multiply exactly (:func:`merlin.compiler.placement.products.exact_products`). So it sees
+a mistake of the placement, and not how the hardware rounds. Integers and all other programs stay bit-exact.
 
 A plan (``merlin.plan``) is data an agent experiment or a person writes; it cannot add a
 phase, skip one, or choose an alternative that legality did not offer::
@@ -41,13 +46,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from merlin.compiler.frontend import ir
+from merlin.contracts.isa.realize import TOLERANCE
 from merlin.compiler.normalize.fusion import live_contractions
 
 if TYPE_CHECKING:
     from merlin.compiler.schedule.program import ProgramSchedule
 
 SCHEMA = "merlin.plan"
-PHASES = ("intake", "normalize", "transform", "cleanup", "place", "materialize", "emit", "check")
+PHASES = ("intake", "normalize", "transform", "cleanup", "operations", "place", "materialize", "emit", "check")
 CHECKS = ("final", "each", "none")
 
 
@@ -228,8 +234,8 @@ def _run(
 
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
-          evaluate_bound=None) -> dict[str, Any]:
-    """``text`` (on the normalized signature) against the prepared program, bit for bit."""
+          evaluate_bound=None, tolerance=0.0) -> dict[str, Any]:
+    """``text`` (on the normalized signature) against the prepared program, bit for bit or within a relative error."""
     from merlin.compiler.normalize.check import _arguments, read_conversions
 
     if evaluate_bound is None:
@@ -243,7 +249,10 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
     options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
     before = before or _run(prepared.prepared_text, arguments, **options)
     after = _run(text, normalized.bind(arguments), **options)
-    if evaluate_bound is None:
+    errors = [_error(a, b) for a, b in zip(before[0], after[0], strict=True)] if tolerance else None
+    if tolerance:
+        outputs, against_golden = [error <= tolerance for error in errors], None
+    elif evaluate_bound is None:
         outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
                    for a, b in zip(before[0], after[0], strict=True)]
         against_golden = None
@@ -255,10 +264,35 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
     return {"ok": all(outputs) and not differing and (against_golden is None or all(against_golden)),
-            "outputs_bit_exact": outputs,
+            **({"outputs_bit_exact": outputs} if errors is None else {"relative_errors": errors, "tolerance": tolerance}),
             **({"cpu_golden_bit_exact": against_golden} if against_golden is not None else {}),
             "conversions_compared": len(read | (set(after[1]) & set(before[1]))),
             "differing_conversions": differing[:20]}
+
+
+def _error(expected, value):
+    """The relative error of a floating point tensor. Integers and numbers that are not finite have to be equal."""
+    expected, value = np.asarray(expected), np.asarray(value)
+    if expected.dtype.kind in "biu":
+        return 0.0 if np.array_equal(expected, value) else float("inf")
+    expected, value = expected.astype(np.float64), value.astype(np.float64)
+    finite = np.isfinite(expected)
+    if not np.array_equal(expected[~finite], value[~finite], equal_nan=True) or not np.isfinite(value[finite]).all():
+        return float("inf")
+    size = float(np.linalg.norm(expected[finite]))
+    return float(np.linalg.norm(value[finite] - expected[finite])) / (size or 1.0)
+
+
+def _place_operations(module, designs, supports_region):
+    """Replace what the operation lists of these designs cover by calls. Returns the pins of the tiles and the operations."""
+    from merlin.compiler.placement.operations import select
+    from merlin.compiler.placement.products import tile_products
+
+    def admitted(kind):
+        return lambda design, name: supports_region is None or supports_region(
+            {"kind": kind, "unit": design.name, "mapping": name, "parameters": {}})
+
+    return tile_products(module, designs, admitted("bound_tile")), select(module, designs, admitted("operation"))
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
@@ -428,7 +462,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         lap, timing = clock.lap, clock.timing
         stages: dict[str, str] = {}
         units = plan["placement"].get("units", [design.name for design in designs])
-        elementwise_designs = [design for design in designs if outlined and design.name in units]
+        by_isa = outlined and plan["placement"].get("operations", True)
+        elementwise_designs = [design for design in designs if outlined and not by_isa and design.name in units]
         normalized = normalize(prepared, elementwise_designs=elementwise_designs,
                                supports_region=supports_region)
         lap("normalize")
@@ -480,8 +515,11 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         function = ir.entry_function(module)
         cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
                    "eliminate-dead": eliminate_dead(function)}
-        text = ir.print_generic(module)
         lap("cleanup")
+        products, operations = _place_operations(
+            module, [design for name in units for design in designs if design.name == name], supports_region) if by_isa else ([], [])
+        text = ir.print_generic(module)
+        lap("operations")
         if keep_stages and applied:
             stages["transformed"] = text
         if keep_stages and plan["placement"].get("automatic") is not None:
@@ -508,7 +546,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
 
-            tiles = place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
+            tiles = products + place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
             stamp_outlined(module, placement.units, tiles)
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):
                 from merlin.compiler.placement.conditional import place_branches
@@ -523,6 +561,9 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if conditional:
             placed["conditional_dispatches"] = conditional
             placed["dispatches"] += len(conditional)
+        placed["dispatches"] += len(products) + len(operations)
+        if operations:
+            placed["operations"] = operations
         if tiles:
             from merlin.common.digest import sha256_text
             from merlin.compiler.placement.experiment import compare_residency
@@ -593,7 +634,13 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             record["outlined_dispatches"] = True
             record["program_schedule"] = {"ir": program_schedule.FILENAME, "sha256": schedule.sha256}
         if check_level != "none":
-            report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound)
+            tolerance, checked = 0.0, text
+            if products or operations:
+                from merlin.compiler.placement.products import exact_products
+
+                tolerance, checked = TOLERANCE, ir.print_generic(exact_products(module, designs))
+            report = check(bundle.path, prepared, normalized, checked, before=reference, evaluate_bound=evaluate_bound,
+                           tolerance=tolerance)
             record["check"] = {"transforms": checks, "final": report}
             if not report["ok"]:
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")

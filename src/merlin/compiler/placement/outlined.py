@@ -5,6 +5,7 @@ from math import prod
 
 from xdsl.dialects import builtin, func, scf
 from xdsl.ir import Block, Region
+from xdsl.rewriter import Rewriter
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.placed_ir import PLACEMENT, REUSE, UNITS
@@ -61,8 +62,12 @@ class Dispatch:
         return self.attributes.get("kind") == builtin.StringAttr("elementwise")
 
     @property
+    def is_operation(self) -> bool:
+        return self.attributes.get("kind") == builtin.StringAttr("operation")
+
+    @property
     def requires_command_proof(self) -> bool:
-        return self.is_elementwise or (not self.is_tile and bool(
+        return self.is_elementwise or (not self.is_tile and not self.is_operation and bool(
             isinstance(self.call.parent_op(), (scf.IfOp, scf.ForOp)) or self.schedule or self.retained_operand
             or any(product.scale is not None for product in self.projections())))
 
@@ -70,6 +75,12 @@ class Dispatch:
         from merlin.compiler.interface.elementwise import recognize
 
         return recognize(self.block)
+
+    def step(self):
+        """What a placed operation of the ISA computes (:class:`merlin.compiler.interface.operation.Step`)."""
+        from merlin.compiler.interface.operation import step_of
+
+        return step_of(self.block, self.attributes)
 
     def window(self) -> Convolution:
         return structured.window(self.call, block=self.block, attributes=self.attributes)
@@ -79,12 +90,20 @@ class Dispatch:
 
 
 def insert(module, operands, result_types, region, attributes):
-    """Define the private computation and return its detached call site."""
+    """Define the private computation and return its detached call site. ``region`` is one, or a function that returns it. Then
+    an equal computation of the module is called instead, and its function is not made again."""
+    signature = func.FunctionType.from_lists([value.type for value in operands], result_types)
+    if callable(region):
+        for op in module.ops:
+            if (isinstance(op, func.FuncOp) and op.function_type == signature
+                    and op.attributes.get(PLACEMENT) == builtin.DictionaryAttr(attributes)):
+                return func.CallOp(op.sym_name.data, operands, result_types)
+        region = region()
     names = {op.sym_name.data for op in module.ops if isinstance(op, func.FuncOp)}
     index = len(names)
     while (name := f"__merlin_dispatch_{index}") in names:
         index += 1
-    function = func.FuncOp(name, ([value.type for value in operands], result_types), region, visibility="private")
+    function = func.FuncOp(name, signature, region, visibility="private")
     function.attributes[PLACEMENT] = builtin.DictionaryAttr(attributes)
     module.body.block.add_op(function)
     return func.CallOp(name, operands, result_types)
@@ -102,8 +121,13 @@ def insert_tile(module, design, mapping, operands, output, pins):
     attrs = dict(pins, kind=builtin.StringAttr("tile"), sites=builtin.ArrayAttr([]),
                  resident=builtin.DenseArrayBase.from_list(builtin.i64, []),
                  resident_results=builtin.DenseArrayBase.from_list(builtin.i64, []))
-    region = tile_region(design, mapping, [value.type for value in operands])
-    return insert(module, operands, [output], region, attrs)
+    return insert(module, operands, [output], lambda: tile_region(design, mapping, [value.type for value in operands]), attrs)
+
+
+def erase_functions(rows):
+    """Remove the functions of placed calls that are gone. Several calls can share one."""
+    for function in dict.fromkeys(row.function for row in rows):
+        Rewriter.erase_op(function)
 
 
 def materialize_tiles(module, designs, recipe, *, host=()):
@@ -128,8 +152,6 @@ def dispatches(module):
 
 def adapt_tile_panel(module, design):
     """Upgrade a validated historical tile panel using the same numerical lowering as captures."""
-    from xdsl.rewriter import Rewriter
-
     from merlin.compiler.interface import verify as verify_legacy
     from merlin.compiler.interface.tiles import PINS, REUSE as LEGACY_REUSE, TILE
 
@@ -172,7 +194,7 @@ def verify(module, designs=None):
         raise InterfaceError("placed MLIR design table does not match the selected designs")
     calls = dispatches(module)
     by_call = {dispatch.call: dispatch for dispatch in calls}
-    counts, contractions = {}, {}
+    counts, contractions, verified = {}, {}, {}
     for dispatch in calls:
         owner = dispatch.call.parent_op()
         while not isinstance(owner, (func.FuncOp, scf.ForOp)):
@@ -183,7 +205,7 @@ def verify(module, designs=None):
                 or len(function.body.blocks) != 1 or not isinstance(dispatch.block.last_op, func.ReturnOp)):
             raise InterfaceError("placed calls require a private, single-block tensor function")
         attrs = dispatch.attributes
-        if "kind" in attrs and not (dispatch.is_tile or dispatch.is_elementwise):
+        if "kind" in attrs and not (dispatch.is_tile or dispatch.is_elementwise or dispatch.is_operation):
             raise InterfaceError("unrecognized placed computation kind")
         unit, mapping = (attrs.get(key) for key in ("unit", "mapping"))
         if (not isinstance(unit, builtin.StringAttr) or unit.data not in units.data
@@ -215,12 +237,13 @@ def verify(module, designs=None):
                                      or by_call[use.operation].attributes.get("unit") != attrs["unit"]
                                      for use in result.uses):
                 raise InterfaceError("resident result must have only consumers on the same unit")
-        is_tile = attrs.get("kind") == builtin.StringAttr("tile")
-        _check_tensor_body(dispatch.block, allow_scalar_loops=is_tile)
-        try:
-            count = _verify_dispatch(dispatch, selected[unit] if designs is not None else None)
-        except ValueError as exc:
-            raise InterfaceError(str(exc)) from exc
+        if function not in verified:
+            _check_tensor_body(dispatch.block, allow_scalar_loops=dispatch.is_tile)
+            try:
+                verified[function] = _verify_dispatch(dispatch, selected[unit] if designs is not None else None)
+            except ValueError as exc:
+                raise InterfaceError(str(exc)) from exc
+        count = verified[function]
         counts[unit] = counts.get(unit, 0) + 1
         contractions[unit] = contractions.get(unit, 0) + count
     from merlin.compiler.interface.tiles import verify_reuse
@@ -255,6 +278,14 @@ def _verify_dispatch(dispatch, design):
                 raise InterfaceError("elementwise dispatch requires a declared elementwise mapping")
             operations = design.numerics["elementwise"][declared["semantics"]]["operations"]
             require_mapping(design, mapping, recognize(dispatch.block, operations))
+        return 0
+    if dispatch.is_operation:
+        from merlin.compiler.interface.operation import check
+        from merlin.contracts.isa.realize import Device
+
+        step = dispatch.step()
+        if design is not None:
+            check(step, Device(design).offers)
         return 0
     if attrs.get("kind") == builtin.StringAttr("tile"):
         from merlin.common.digest import is_sha256

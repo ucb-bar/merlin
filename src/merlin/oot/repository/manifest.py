@@ -73,7 +73,7 @@ PREPARED, IFACE, PLACED = "merlin.prepared", "merlin_iface", "merlin.placed"
 PLACED_INPUTS = (IFACE, PLACED)
 INPUTS = (PREPARED, *PLACED_INPUTS)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
+        "families", "tile_mappings", "isa_operations", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
         "extends", "units", "operations", "kernels", "summary",
         "target_pipeline", "host_compilation", "output"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
@@ -157,6 +157,7 @@ class Manifest:
     operations: tuple[Operation, ...] = ()
     kernels: tuple[Kernel, ...] = ()
     tile_mappings: tuple[str, ...] = ()
+    isa_operations: tuple[str, ...] = ()        # the operations of the ISA that the compiler lowers as dispatch_operation
     dispatch_schedules: tuple[str, ...] = ()
     host_compilation: str = "backend"
     structured_dispatches: bool = False
@@ -270,6 +271,10 @@ def parse(raw: dict[str, Any]) -> Manifest:
             or any(not isinstance(m, str) or not _name(m) for m in tile_mappings)
             or len(set(tile_mappings)) != len(tile_mappings)):
         raise ManifestError("tile_mappings must contain distinct mapping names")
+    isa_operations = raw.get("isa_operations", [])
+    if (not isinstance(isa_operations, list) or any(not isinstance(name, str) or not _name(name) for name in isa_operations)
+            or len(set(isa_operations)) != len(isa_operations)):
+        raise ManifestError("isa_operations must contain distinct names of operations in the ISA")
     schedules = raw.get("dispatch_schedules", [])
     if (not isinstance(schedules, list) or any(name != "direct_convolution" for name in schedules)
             or len(schedules) > 1 or (schedules and source not in PLACED_INPUTS)):
@@ -302,6 +307,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         accepts=_accepts(raw.get("accepts"), source),
         families=_families(raw.get("families", ())),
         tile_mappings=tuple(tile_mappings),
+        isa_operations=tuple(isa_operations),
         dispatch_schedules=tuple(schedules),
         host_compilation=host_compilation,
         structured_dispatches=structured,
@@ -314,6 +320,10 @@ def parse(raw: dict[str, Any]) -> Manifest:
     )
     if bool(manifest.tile_mappings) != ("dispatch_tile" in manifest.accepts):
         raise ManifestError("dispatch_tile requires the supported tile_mappings")
+    if bool(manifest.isa_operations) != ("dispatch_operation" in manifest.accepts):
+        raise ManifestError("dispatch_operation requires the supported isa_operations")
+    if "dispatch_operation" in manifest.accepts and not manifest.outlined_dispatches:
+        raise ManifestError("dispatch_operation requires outlined placed input")
     if "dispatch_elementwise" in manifest.accepts and not manifest.outlined_dispatches:
         raise ManifestError("dispatch_elementwise requires outlined placed input")
     _check_chain(manifest)

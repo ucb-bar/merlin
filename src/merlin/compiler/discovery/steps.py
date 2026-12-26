@@ -71,7 +71,7 @@ def _type(value):
     return "f" if isinstance(kind, AnyFloat) else "b" if kind == IntegerType(1) else "i"
 
 
-def _conversion(op):
+def conversion_in(op):
     """quantize from floating point to 8 bits or less, dequantize for the way back, or None."""
     name = _operation(op)
     if name in ("arith.fptosi", "arith.fptoui", "arith.truncf") and 1 < _element(op.results[0]).bitwidth <= 8:
@@ -83,13 +83,13 @@ def _conversion(op):
 
 def _resizes(op):
     """Does it only change the type, which belongs to the formats of the computation around it?"""
-    return _operation(op) in RESIZING and _conversion(op) is None
+    return _operation(op) in RESIZING and conversion_in(op) is None
 
 
-def _named(op):
+def computation_in(op):
     """The computation of one scalar operation."""
     name = _operation(op)
-    if conversion := _conversion(op):
+    if conversion := conversion_in(op):
         return conversion
     if name in ("arith.cmpf", "arith.cmpi"):
         return (FLOAT_PREDICATES if name.endswith("f") else INTEGER_PREDICATES)[op.predicate.value.data]
@@ -107,7 +107,7 @@ def _apply(op, values):
         return np.asarray(values[0], np.float64)
     if name in ("arith.fptosi", "arith.fptoui"):
         return np.nan_to_num(np.trunc(values[0]), nan=0, posinf=2.0**31, neginf=-2.0**31).astype(np.int64)
-    computation = _named(op)
+    computation = computation_in(op)
     if computation == "isnan":
         found = np.isnan(values[0]) | np.isnan(values[-1])
         return ~found if name == "arith.cmpf" and FLOAT_PREDICATES.index("isnan") == op.predicate.value.data else found
@@ -117,7 +117,7 @@ def _apply(op, values):
 
 
 @cache
-def _elementwise(op):
+def is_elementwise(op):
     """Does this loop compute each element of its results on its own?"""
     return op.name == "linalg.generic" and all(kind.data.value == "parallel" for kind in op.get_iterator_types()) and (
         not any(inner.regions for inner in op.regions[0].block.ops))
@@ -130,6 +130,12 @@ def _maps(op):
         entry.data if hasattr(entry, "data") else entry for entry in op.get_indexing_maps()]
 
 
+def forget():
+    """Drop what is remembered about the operations of programs, which keeps these programs in memory."""
+    for remembered in (is_elementwise, _maps, number):
+        remembered.cache_clear()
+
+
 def _identity(amap):
     return amap.num_dims == len(amap.results) and all(
         isinstance(entry, AffineDimExpr) and entry.position == i for i, entry in enumerate(amap.results))
@@ -139,12 +145,12 @@ def _source(value):
     """The value that a loop argument stands for: a constant, or the element that another elementwise loop computes."""
     while isinstance(value, BlockArgument) and (op := value.block.parent_op()).name in ("linalg.generic", "linalg.reduce"):
         operand = op.operands[value.index]
-        if not _elementwise(op) and value.index >= len(op.operands) - len(op.results):
+        if not is_elementwise(op) and value.index >= len(op.operands) - len(op.results):
             return value        # the running result of a reduction
         if number(operand) is not None:
             return operand
-        if isinstance(operand, BlockArgument) or not _elementwise(operand.owner) or op.name == "linalg.reduce" or (
-                not _elementwise(op) or not _identity(_maps(op)[value.index])):
+        if isinstance(operand, BlockArgument) or not is_elementwise(operand.owner) or op.name == "linalg.reduce" or (
+                not is_elementwise(op) or not _identity(_maps(op)[value.index])):
             return value
         inner, place = operand.owner, operand.index
         if not _identity(_maps(inner)[len(inner.inputs) + place]):
@@ -188,7 +194,7 @@ def _leaf(value):
 
 def _quantized(value):
     """Is it the result of a conversion to 8 bits or less? An expression starts there: what comes before is rounded away."""
-    return not isinstance(value, BlockArgument) and _conversion(value.owner) == "quantize"
+    return not isinstance(value, BlockArgument) and conversion_in(value.owner) == "quantize"
 
 
 def _cone(value, stop=()):
@@ -261,8 +267,9 @@ def _same(actual, expected):
 
 
 def _recognize(values, kinds, beyond, constants=(), among=None):
-    """The entries of the list with these values, given the kinds of the leaves and the constants they may use."""
-    found = []
+    """The entries of the list with these values, given the kinds of the leaves and the constants they may use: {name: its
+    arguments}. An argument is (number of a leaf, its kind) or a constant."""
+    found = {}
     constants = list(dict.fromkeys(float(c) if "f" in kinds else c for c in constants))[:4]
     for extra in range(3 if constants else 1):
         for name, row in COMPUTATIONS.items():
@@ -278,31 +285,38 @@ def _recognize(values, kinds, beyond, constants=(), among=None):
                     arguments = tuple((places.index(i), kinds[places.index(i)]) if i in places else next(rest)
                                       for i in range(size))
                     if name not in found and _same(values, _reference(name, arguments, beyond)):
-                        found.append(name)
-    return [name for name in found if name not in ("maxnum", "minnum") or name[:3] not in found]      # they differ for NaN
+                        found[name] = arguments
+    return {name: arguments for name, arguments in found.items()        # they differ for NaN
+            if name not in ("maxnum", "minnum") or name[:3] not in found}
 
 
 def _entries(value, stop=()):
     """The entries of the list that this expression computes, or None if it changes nothing. A single operation counts if
     it computes something with fewer operands, such as the square of a number."""
+    found = entries(value, stop)
+    return None if found is None else [*found[0]]
+
+
+def entries(value, stop=(), among=None):
+    """The same with the arguments of each entry, and the leaves that these count."""
     inside, leaves, constants = _cone(value, stop)
     inside = [part for part in inside if not _resizes(part.owner)]
     if not inside or not 1 <= len(leaves) <= 3 or len(inside) == 1 and len(leaves) >= len(inside[0].owner.operands):
-        return []
+        return {}, leaves
     try:
         values, kinds, beyond = _values(value, leaves)
     except Unknown:
-        return []
+        return {}, leaves
     if any(_same(values, _points(i, kind, beyond)) for i, kind in enumerate(kinds)):
         return None
-    return _recognize(values, kinds, beyond, constants if len(inside) > 1 else ())
+    return _recognize(values, kinds, beyond, constants if len(inside) > 1 else (), among), leaves
 
 
 def _last(value):
     """The step for the last operation of an expression. With a constant it can have its own entry, such as 1 / x."""
     op = value.owner
     names = _entries(value, {_source(operand) for operand in op.operands if number(operand) is None})
-    return _group(names or [], [{"computation": _named(op), "mlir": _operation(op)}])
+    return _group(names or [], [{"computation": computation_in(op), "mlir": _operation(op)}])
 
 
 def _finest(value, stop=()):
@@ -317,7 +331,7 @@ def _expression(value, done):
     if value in done or number(value) is not None or _leaf(value) or isinstance(value.type, IndexType):
         return []
     done.add(value)
-    if _conversion(value.owner) == "quantize":
+    if conversion_in(value.owner) == "quantize":
         source, limits = _limited(value.owner.operands[0])
         return _expression(source, done) + [{"computation": "quantize", "mlir": _operation(value.owner),
                                              **({"made_of": limits} if limits else {})}]
@@ -342,7 +356,20 @@ def _limited(value):
             break
         steps.append(value.owner)
         value, = inner
-    return value, _unique([{"computation": _named(op), "mlir": _operation(op)} for op in reversed(steps)])
+    return value, _unique([{"computation": computation_in(op), "mlir": _operation(op)} for op in reversed(steps)])
+
+
+def limited(value):
+    """The scalar that ``value`` limits, with the lowest and the highest number that it can become."""
+    source, _ = _limited(value)
+    points = np.array([-1e30, 1e30, *GRID])
+    try:
+        values = np.broadcast_to(_evaluate(value, {source: points}), points.shape)
+    except Unknown:
+        return value, -np.inf, np.inf
+    if source is _source(value) or not np.array_equal(values, np.clip(points, *values[:2])):
+        return value, -np.inf, np.inf
+    return source, *(float(limit) if abs(limit) < 1e30 else float(limit) * np.inf for limit in values[:2])
 
 
 def _group(names, parts):
@@ -372,18 +399,18 @@ def _unique(steps):
 
 # region 2. Loops
 
-def _axes(expression):
+def axes_of(expression):
     """The loops in one entry of an index map."""
     if isinstance(expression, AffineDimExpr):
         return {expression.position}
     if isinstance(expression, AffineConstantExpr):
         return set()
-    return _axes(expression.lhs) | _axes(expression.rhs)
+    return axes_of(expression.lhs) | axes_of(expression.rhs)
 
 
 def _movement(source, result, shape):
     """What it means to read an operand with this index map: nothing, or a movement."""
-    plain = [_axes(entry) for entry in source.results]
+    plain = [axes_of(entry) for entry in source.results]
     if any(not isinstance(entry, (AffineDimExpr, AffineConstantExpr)) for entry in source.results):
         return "slice"
     if any(isinstance(entry, AffineConstantExpr) and size != 1 for entry, size in zip(source.results, shape)):
@@ -395,16 +422,16 @@ def _movement(source, result, shape):
     return "broadcast" if len(order) < len(whole) and any(size != 1 for size in shape) else None
 
 
-def _contraction(value, kept):
+def contraction_of(value, kept):
     """The name of the sum of this value over all loops except the kept ones, if it is a product of two operands."""
     value = _narrow(value)
-    if _leaf(value) or _named(value.owner) != "mul":
+    if _leaf(value) or computation_in(value.owner) != "mul":
         return None
     factors = [_narrow(factor) for factor in value.owner.operands]
     if factors[0] is factors[1] or not all(isinstance(factor, BlockArgument) for factor in factors):
         return None
     maps = [_maps(factor.block.parent_op())[factor.index] for factor in factors]
-    axes = [[_axes(entry) for entry in amap.results] for amap in maps]
+    axes = [[axes_of(entry) for entry in amap.results] for amap in maps]
     first, second = (set().union(*entries) for entries in axes)
     groups = first & second & kept        # an entry with such an axis counts channels, and no window moves over them
     if window := {axis for entry in (*axes[0], *axes[1]) if len(entry) > 1 and not entry & groups for axis in entry} - kept:
@@ -422,18 +449,18 @@ def _contraction(value, kept):
             (False, False): "dot"}[only_first, only_second]
 
 
-def _summed(op):
+def starts_contraction(op):
     """The contraction that an elementwise loop starts, if a reduction adds up its products right after it."""
-    use = op.results[0].get_user_of_unique_use() if len(op.results) == 1 and _elementwise(op) else None
+    use = op.results[0].get_user_of_unique_use() if len(op.results) == 1 and is_elementwise(op) else None
     if use is None or use.name != "linalg.reduce" or not _identity(_maps(op)[-1]):
         return None
     block = use.regions[0].block
     ends = block.last_op.operands[0]
-    if len(use.results) != 1 or isinstance(ends, BlockArgument) or _named(ends.owner) != "add" or (
+    if len(use.results) != 1 or isinstance(ends, BlockArgument) or computation_in(ends.owner) != "add" or (
             set(ends.owner.operands) != set(block.args)):
         return None
     kept = set(range(_maps(op)[-1].num_dims)) - set(use.dimensions.get_values())
-    return _contraction(op.regions[0].block.last_op.operands[0], kept)
+    return contraction_of(op.regions[0].block.last_op.operands[0], kept)
 
 
 def _terms(value, accumulator):
@@ -446,8 +473,8 @@ def _terms(value, accumulator):
     return [term for operand in value.owner.operands for term in _terms(operand, accumulator)]
 
 
-def _reduction(value, accumulator, result, done):
-    """The steps of ``accumulator = combine(accumulator, term)``."""
+def combined(value, accumulator):
+    """(how, term) if ``value`` is ``how(accumulator, term)``, such as ("add", term) in a loop that adds up its terms."""
     terms = list(dict.fromkeys(_terms(value, accumulator)))
     # The largest number stays the same, whichever position is kept for equal ones.
     positions = [term for term in terms if term in accumulator.block.args[accumulator.index:] or not _leaf(term) and all(
@@ -461,21 +488,26 @@ def _reduction(value, accumulator, result, done):
         values, kinds, beyond = _values(value, [accumulator, term, *positions])
     except Unknown:
         return None
-    kinds = kinds[:2]
-    combine = _recognize(values, kinds, beyond, among=REDUCTIONS)
-    if not combine:
+    how = _recognize(values, kinds[:2], beyond, among=REDUCTIONS)
+    return (next(iter(how)), term) if how else None
+
+
+def _reduction(value, accumulator, result, done):
+    """The steps of ``accumulator = combine(accumulator, term)``."""
+    if (found := combined(value, accumulator)) is None:
         return None
-    name = REDUCTIONS[combine[0]]
-    kept = set().union(*map(_axes, result.results)) if result else None
+    combine, term = found
+    name = REDUCTIONS[combine]
+    kept = set().union(*map(axes_of, result.results)) if result else None
     if result is None:
         if isinstance(term, BlockArgument) and term.block.parent_op().operands[term.index].owner in done:
             return []           # a contraction, which its first loop has named
         return _expression(term, done) + [{"computation": f"reduce_{name}", "mlir": "linalg.reduce"}]
     maps = dict(zip(accumulator.block.args, _maps(accumulator.block.parent_op())))
-    if combine[0] == "add" and (contraction := _contraction(term, kept)):
+    if combine == "add" and (contraction := contraction_of(term, kept)):
         return [{"computation": contraction, "mlir": "linalg.generic"}]
-    windows = {axis for leaf in _cone(term)[1] if leaf in maps for entry in maps[leaf].results if len(_axes(entry)) > 1
-               for axis in _axes(entry)} - kept
+    windows = {axis for leaf in _cone(term)[1] if leaf in maps for entry in maps[leaf].results if len(axes_of(entry)) > 1
+               for axis in axes_of(entry)} - kept
     if 1 <= len(windows) <= 3 and (pooling := f"pooling_{('nwc', 'nhwc', 'ndhwc')[len(windows) - 1]}_{name}") in COMPUTATIONS:
         return _expression(term, done) + [{"computation": pooling, "mlir": "linalg.generic"}]
     return _expression(term, done) + [{"computation": f"reduce_{name}", "mlir": "linalg.generic"}]
@@ -493,7 +525,7 @@ def _passed_on(op):
     """Is every result only read by elementwise loops, which then contain it?"""
     maps = _maps(op)[len(op.inputs):]
     return all(result.uses.get_length() and _identity(amap) and all(
-        _elementwise(use.operation) and _identity(_maps(use.operation)[use.index]) for use in result.uses)
+        is_elementwise(use.operation) and _identity(_maps(use.operation)[use.index]) for use in result.uses)
         for result, amap in zip(op.results, maps))
 
 
@@ -506,10 +538,10 @@ def _loop(op, done):
     # A value at a computed position.
     steps = [{"computation": "gather", "mlir": "tensor.extract"} for inner in block.ops
              if _operation(inner) == "tensor.extract"][:1]
-    if contraction := _summed(op):
+    if contraction := starts_contraction(op):
         done.add(op)
         return [{"computation": contraction, "mlir": op.name}]
-    if _elementwise(op):
+    if is_elementwise(op):
         read = {leaf for value in yields for leaf in _cone(value)[1]}
         for argument, amap in zip(block.args[:first], maps):
             kind = argument in read and not _constant(op.operands[argument.index]) and _movement(

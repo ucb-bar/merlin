@@ -72,7 +72,7 @@ def _types(design, mapping, seeded):
     return inputs, output
 
 
-def _pins(design, mapping):
+def tile_pins(design, mapping):
     return dict(zip(PINS, (design.name, mapping, design.sha256, contract_digest(design, mapping)), strict=True))
 
 
@@ -82,7 +82,7 @@ def reference_recipe(design, mapping):
 
     if mapping not in virtual_tile_signatures(design):
         raise InterfaceError(f"{design.name}.{mapping} has no executable virtual tile")
-    identity = _pins(design, mapping)
+    identity = tile_pins(design, mapping)
     del identity["unit"]
     return {"schema": RECIPE, **identity, "precision_authorization": "raw_virtual_tile"}
 
@@ -120,7 +120,7 @@ def verify_tile(op, design, *, attributes=None):
     metadata = op.attributes if attributes is None else attributes
     attrs = {k: getattr(metadata.get(k), "data", None) for k in PINS}
     mapping = attrs["mapping"]
-    if mapping not in design.software["mappings"] or attrs != _pins(design, mapping):
+    if mapping not in design.software["mappings"] or attrs != tile_pins(design, mapping):
         raise InterfaceError("tile mapping, unit or contract digest differs from the selected design")
     from merlin.contracts.isa.policy import forbidden, instruction_uses, refuse
 
@@ -133,7 +133,7 @@ def verify_tile(op, design, *, attributes=None):
 def tile_op(design, mapping, operands):
     _, output = _types(design, mapping, len(operands) == 3)
     op = ir.context().get_op(TILE).create(operands=operands, result_types=[output],
-            attributes={key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()})
+            attributes={key: builtin.StringAttr(value) for key, value in tile_pins(design, mapping).items()})
     verify_tile(op, design)
     return op
 
@@ -143,7 +143,7 @@ def tile_program(design, mapping, *, seeded=False, outlined=False):
 
     inputs, output = _types(design, mapping, seeded)
     block = Block(arg_types=inputs)
-    attributes = {key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()}
+    attributes = {key: builtin.StringAttr(value) for key, value in tile_pins(design, mapping).items()}
     module = builtin.ModuleOp([func.FuncOp("forward", (inputs, [output]), Region(block))])
     if outlined:
         from merlin.compiler.placement.outlined import UNITS, insert_tile, verify

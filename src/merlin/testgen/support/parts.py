@@ -2,7 +2,7 @@
 
 An operator such as ``aten.var`` is larger than one hardware operation. ``operator_table`` calls every operator with the
 inputs of PyTorch's own tests, lowers the call with model2MLIR and takes the program apart
-(:mod:`merlin.testgen.support.lowering`)::
+(:mod:`merlin.compiler.discovery.steps`)::
 
     {"aten.var.dim": {"whole": ["reduce_variance"], "decomposed": True,
                       "lowerings": [[{"computation": "reduce_sum", "mlir": "linalg.reduce"}, ...]]}, ...}
@@ -31,7 +31,7 @@ from torch.utils._pytree import tree_flatten, tree_map, tree_unflatten
 from merlin.contracts.isa.computations import COMPUTATIONS
 
 from .aten import ERRORS, aten_table, in_children, operators
-from .lowering import steps
+from merlin.compiler.discovery.steps import steps
 
 SAMPLES, SPARE, LARGEST = 3, 3, 4096      # lowered calls of each operator, more in case some fail, elements of a tensor
 

@@ -4,7 +4,7 @@ This list is the vocabulary of ``kind`` and ``steps`` in :mod:`merlin.contracts.
 the bundled designs use, so a new design finds its computations here. Nothing in it names a target, a number format or
 an operator of a frontend. :mod:`merlin.contracts.numerics.computations` gives the meaning of each one in NumPy.
 :mod:`merlin.testgen.support.aten` finds the PyTorch operators that compute exactly this, and
-:mod:`merlin.testgen.support.lowering` the ones that contain it as a part.
+:mod:`merlin.compiler.discovery.steps` the ones that contain it as a part.
 
 A name is a linalg named operation. Where linalg has none, it is an operation of the MLIR dialects math, arith or tosa,
 or the common name in machine learning. ``SPELLINGS`` lists the MLIR operations with another name.

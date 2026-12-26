@@ -29,8 +29,15 @@ def _symbol_references(attribute):
             yield from _symbol_references(value)
 
 
+def _shareable(function):
+    placement = function.attributes[PLACEMENT]
+    return isinstance(placement, builtin.DictionaryAttr) and placement.data.get("kind") in map(builtin.StringAttr, ("tile", "operation"))
+
+
 def placed_calls(module):
-    """Pair every placed call in the entry and its checked SCF scopes with the function it calls."""
+    """Pair every placed call in the entry and its checked SCF scopes with the function it calls.
+
+    A tile or an operation of the ISA is the same computation wherever it is called, so its calls can share one function."""
     entry = entry_function(module)
     if len(entry.body.blocks) != 1:
         raise ValueError("placed MLIR requires a single entry block")
@@ -48,7 +55,8 @@ def placed_calls(module):
                 if name not in definitions:
                     continue
                 if (not isinstance(op, func.CallOp) or not supports_device_scope(op, block)
-                        or attr is not op.callee or ref.nested_references or name in bound):
+                        or attr is not op.callee or ref.nested_references
+                        or name in bound and not _shareable(definitions[name])):
                     raise ValueError("a placed computation requires one direct entry-block call site or checked SCF scope")
                 calls.append((op, definitions[name]))
                 bound.add(name)

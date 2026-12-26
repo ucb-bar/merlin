@@ -94,7 +94,7 @@ def _interface(calls, functions, units):
         block.add_op(call.clone(value_mapper=values))
     block.add_op(func.ReturnOp(*(values[value] for value in outputs)))
     entry = func.FuncOp("forward", ([v.type for v in inputs], [v.type for v in outputs]), Region(block))
-    module = builtin.ModuleOp([entry, *(functions[call].clone() for call in calls)], {UNITS: units})
+    module = builtin.ModuleOp([entry, *(function.clone() for function in dict.fromkeys(functions[call] for call in calls))], {UNITS: units})
     return module, tuple(passed.index(value) for value in inputs)
 
 
@@ -116,7 +116,7 @@ def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
             replace_with_call(module, entry, calls[0], images[-1].symbol)
         else:
             bind_group(module, entry, calls, images[-1].symbol)
-    for function in functions.values():
+    for function in dict.fromkeys(functions.values()):
         Rewriter.erase_op(function)
     module.verify()
     return images
@@ -126,13 +126,14 @@ def on_host(module, design):
     """The program with every device call replaced by the arithmetic of its placed function."""
     module = module.clone()
     outlined.verify(module, [design])
-    for row in outlined.dispatches(module):
+    rows = outlined.dispatches(module)
+    for row in rows:
         body = (outlined.tile_region(design, row.mapping, list(row.call.operand_types), host=True).block if row.is_tile
                 else row.block)
         values = dict(zip(body.args, row.call.operands, strict=True))
         operations = [op.clone(value_mapper=values) for op in body.ops if op is not body.last_op]
         Rewriter.replace_op(row.call, operations, [values[value] for value in body.last_op.operands])
-        Rewriter.erase_op(row.function)
+    outlined.erase_functions(rows)
     entry = ir.entry_function(module)
     operations = list(entry.body.block.ops)
     return ir.parse(outline_host(entry.body.block.args, operations[-1].operands, operations[:-1]))
