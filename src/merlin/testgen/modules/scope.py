@@ -38,6 +38,7 @@ from merlin.contracts.isa.realize import Device
 from merlin.contracts.numerics.data_format import DataFormat
 
 from .formats import formats_of
+from .sizes import usable
 
 # Moving data is part of running anything, and a cast belongs to the formats around it.
 MOVING = {name for name, row in COMPUTATIONS.items() if row.group == MOVEMENT} | {"cast", "bitcast"}
@@ -169,7 +170,7 @@ def scope(design, table):
     """The computations and the ATen operators that a design has operations for."""
     computations, alone, whole = {}, set(), set()
     scaled = {name for name, row in design.numerics["formats"].items() if DataFormat.from_record(name, row).scales}
-    for record in design.isa.get("operations", {}).values():
+    for record in usable(design).values():
         kinds = tuple(steps_of(record))
         for row, _ in format_rows(record):
             results = {row[name] for name in record["results"]}

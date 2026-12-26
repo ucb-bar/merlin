@@ -9,7 +9,7 @@ from merlin.contracts import load_design
 from merlin.contracts.isa.computations import COMPUTATIONS
 from merlin.testgen.modules.formats import formats_of
 from merlin.testgen.modules.scope import Emitted, _folded, hand_offs, on_host, scope, untested
-from merlin.testgen.modules.sizes import around, tile_of
+from merlin.testgen.modules.sizes import around, tile_of, usable
 from merlin.testgen.modules.suite import report
 from merlin.testgen.workload.study_geometry import shape_probes
 
@@ -54,6 +54,13 @@ def test_an_operator_is_in_scope_if_the_design_computes_it_or_all_of_its_steps(t
     assert {name.split(".")[1] for name in mx.operators.keys() - gemmini.operators.keys()} == {
         "sub", "mul", "multiply", "neg", "exp", "addcmul", "div", "softmax"}        # it divides with a reciprocal
     assert {"negf", "leaky_relu"} <= mx.done and "negf" not in mx.computations
+
+
+def test_instructions_that_compilers_may_not_use_put_nothing_in_scope(table):
+    """Only Gemmini's hardware loops compute convolutions, and the design forbids them."""
+    assert not {name for name in limits("gemmini", table).computations if "conv" in name}
+    assert "loop_matmul" in usable(load_design(DESIGNS / "mx_gemmini/spec")) and "loop_matmul" not in usable(
+        load_design(DESIGNS / "gemmini/spec"))
 
 
 def test_an_operator_that_only_a_special_argument_turns_into_another_one_is_not_in_scope(table):
