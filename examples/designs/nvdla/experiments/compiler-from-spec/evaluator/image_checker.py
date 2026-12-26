@@ -82,17 +82,21 @@ class Tensor(Buffer):
     def __init__(self, row, where, types, *, output):
         super().__init__(row, where)
         self.index, kind = number(row, "index", where), "output" if output else "input"
+        self.reads = [self.index]
         if self.index >= len(types):
             raise ValueError(f"{where}: the program has no {kind} {self.index}. It has {len(types)}")
-        self.shape, self.bits = types[self.index].get_shape(), types[self.index].element_type.width.data
-        self.dtype, self.fill = np.dtype(f"<i{self.bits // 8}"), number(row, "fill", where, -128, 255, default=0) & 0xFF
-        self.layout = row.get("layout")
-        if self.layout not in ("strided", "kernels")[:1 if output else 2]:
+        self.shape, self.bits, self.layout = types[self.index].get_shape(), types[self.index].element_type.bitwidth, row.get("layout")
+        if self.layout not in ("strided", "kernels", "pairs")[:1 if output else 3]:
             raise ValueError(f"{where}: {self.layout!r} is no layout of an {kind}")
+        if self.layout != "pairs" and str(types[self.index].element_type) == "f32":
+            raise ValueError(f"{where}: input {self.index} has scales in FP32. NVDLA only reads them as pairs, together with a bias")
+        self.dtype, self.fill = np.dtype(f"<i{self.bits // 8}"), number(row, "fill", where, -128, 255, default=0) & 0xFF
         if self.layout == "strided":
             self._strided(row, output)
-        else:
+        elif self.layout == "kernels":
             self._kernels(row)
+        else:
+            self._pairs(row, types)
 
     def _strided(self, row, output):
         """``places`` gets the offset of every element, and ``copies`` the distances at which it is repeated."""
@@ -147,12 +151,27 @@ class Tensor(Buffer):
         if self.size < (needed := -(-prod(self.shape) // 8) * 8):
             raise ValueError(f"{self.where}: the kernels take {needed} bytes, but it has {self.size} bytes")
 
-    def to_memory(self, data):
-        """The bytes in memory of a tensor, whose bytes come row by row."""
+    def _pairs(self, row, types):
+        scale, self.part = number(row, "scale", self.where, most=len(types) - 1), row.get("part")
+        self.reads.append(scale)
+        if self.part not in ("low", "high"):
+            raise ValueError(f"{self.where}: part is {self.part!r}. Pairs are low, with mantissas, or high, with powers")
+        if [str(types[index]) for index in self.reads] != [f"tensor<{prod(self.shape)}x{kind}>" for kind in ("i32", "f32")]:
+            raise ValueError(f"{self.where}: pairs take an INT32 bias as index and as many FP32 scales as scale, but the inputs are "
+                             f"{types[self.index]} and {types[scale]}")
+        if self.size < (needed := 4 * prod(self.shape)):
+            raise ValueError(f"{self.where}: the pairs take {needed} bytes, but it has {self.size} bytes")
+
+    def to_memory(self, data, scales=None):
+        """The bytes in memory of a tensor, whose bytes come row by row. Pairs also need the bytes of the ``scales``."""
         value, memory = np.frombuffer(data, self.dtype).reshape(self.shape), np.full(self.size, self.fill, np.uint8)
         if self.layout == "kernels":
             value = value.transpose([axis for axis in self.axes if axis is not None])
             packed = cmod.kernels(value.reshape([1 if axis is None else self.shape[axis] for axis in self.axes]))
+            memory[:len(packed)] = np.frombuffer(packed, np.uint8)
+            return memory
+        if self.layout == "pairs":
+            packed = cmod.pairs(value, np.frombuffer(scales, "<f4"))[self.part == "high"].tobytes()
             memory[:len(packed)] = np.frombuffer(packed, np.uint8)
             return memory
         if self.half:
@@ -177,7 +196,7 @@ def buffers(abi, signature):
     outputs = [Tensor(*one, signature.outputs.data, output=True) for one in objects(abi, "outputs", "abi.json")]
     constants = [Constant(*one) for one in objects(abi, "constants", "abi.json")]
     scratch = [Buffer(*one) for one in objects(abi, "scratch", "abi.json")]
-    if missing := set(range(len(signature.inputs.data))) - {buffer.index for buffer in inputs}:
+    if missing := set(range(len(signature.inputs.data))) - {index for buffer in inputs for index in buffer.reads}:
         raise ValueError(f"abi.json: no entry of inputs has the index {min(missing)}")
     if sorted(buffer.index for buffer in outputs) != list(range(len(signature.outputs.data))):
         raise ValueError(f"abi.json: outputs needs exactly one entry for each of the {len(signature.outputs.data)} results")
@@ -267,7 +286,8 @@ def check(image, arguments, goldens, destination, *, judge, runner, runner_sha25
     before = np.frombuffer(np.random.default_rng(int(sha256_bytes(code + b"".join(arguments))[:15], 16)).bytes(end - base),
                            np.uint8).copy()
     kept = np.ones(len(before), bool)
-    for buffer, data in [*((one, one.to_memory(arguments[one.index])) for one in inputs), *((one, one.data) for one in constants)]:
+    for buffer, data in [*((one, one.to_memory(*(arguments[index] for index in one.reads))) for one in inputs),
+                         *((one, one.data) for one in constants)]:
         before[buffer.address - base:][:buffer.size] = data
     for buffer in outputs + scratch:
         kept[buffer.address - base:][:buffer.size] = False

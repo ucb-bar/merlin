@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from xdsl.dialects import arith, tensor
-from xdsl.dialects.builtin import TensorType, i8
+from xdsl.dialects.builtin import TensorType, f32, i8
 from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.ir.affine import AffineMap
 
@@ -115,6 +115,11 @@ def test_integers_may_be_as_far_off_as_the_design_says():
     assert image_panel.difference(bytes([128, 2]), np.array([-128.6, 2.9]), TensorType(i8, [2]), tolerance) is None
     assert image_panel.difference(bytes([128, 2]), bytes([129, 1]), TensorType(i8, [2]), tolerance) is None
     assert "at [1]: 2 (02) instead of 3.1" in image_panel.difference(bytes([128, 2]), np.array([-128.6, 3.1]), TensorType(i8, [2]), tolerance)
+
+
+def test_random_scales_of_kernels_are_in_the_range_of_the_design():
+    _, scales = image_panel.draw_arguments([TensorType(i8, [2]), TensorType(f32, [64])], 1, {1: 0.25})
+    assert 0 < min(found := np.frombuffer(scales, np.float32)) and max(found) <= 0.25
 
 
 @pytest.mark.parametrize("operation,tolerance", (("average_pool", {"relative": 0.0, "absolute": 1.0}), ("max_pool", None)))

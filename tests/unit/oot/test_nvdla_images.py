@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from xdsl.dialects.builtin import TensorType, i8, i32
+from xdsl.dialects.builtin import TensorType, f32, i8, i32
 
 from nvdla_fixture import CHECKER, DESIGN, FLUSH, layer, wait
 
@@ -39,6 +39,18 @@ def test_a_bias_is_stored_in_two_halves():
         tensor([7], kind=i32, bits=16, **row)
     with pytest.raises(ValueError, match="Only an INT32 input has it"):
         tensor([7], half="low", **row)
+
+
+def test_a_bias_and_the_scales_of_kernels_are_stored_as_pairs():
+    bias, scales = np.array([100000, -7, -(1 << 31), 9], np.int32), np.array([0.2, 0.001, 3e-8, 0], np.float32)
+    types, row = [TensorType(i32, [4]), TensorType(f32, [4])], {"address": BASE, "bytes": 32, "layout": "pairs", "index": 0, "scale": 1}
+    stored = [CHECKER.Tensor({**row, "part": part}, "entry", types, output=False).to_memory(bias.tobytes(), scales.tobytes())
+              for part in ("low", "high")]
+    (low, mantissa), (high, power) = (one.view("<i2").reshape(8, 2)[:4].T.astype(float) for one in stored)
+    assert np.allclose(mantissa * power / 2**31, scales, rtol=2**-14, atol=2**-32)
+    assert np.allclose((low * mantissa / 2**15 + high * 2**15) * power / 2**16, bias * scales.astype(float), rtol=2**-14, atol=0.75)
+    with pytest.raises(ValueError, match="only reads them as pairs"):
+        CHECKER.Tensor({"index": 1, "address": BASE, **LINE}, "entry", types, output=False)
 
 
 def test_kernels_have_no_gaps():

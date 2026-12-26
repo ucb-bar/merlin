@@ -18,9 +18,10 @@ There are no example programs in files. The tool `oot_images` draws as many as y
 - The features of a convolution or product have to fit into their banks of the CBUF, at least one group of eight kernels into the others, and every size into its register. The windows of a pooling have to fit into its line buffer. What does not fit has to be cut into several layers. The parts of a convolution or pooling share some lines of the input, and only the parts at the edge have padding.
 - A cube of one pixel needs its surfaces right after each other. This also holds for a part of a larger tensor.
 - A tensor whose channels are no multiple of eight leaves a rest in its last atoms. In a result of the device this rest can hold anything.
+- A bias or the scales of kernels are values that the program gets when it runs, so no register can depend on them. The host brings them into the layouts that `$IMAGE` describes.
 - An operand can be a number instead of a tensor. Then it is no argument of the function, and it can be larger than INT8. Not every operation takes one directly, so some need another row of `isa_operations.py`, or more than one layer.
 
-**What is graded.** The images run on NVIDIA's C model of `nv_small`, and every number of a result is compared. Results have to be equal. Only an average pooling may be off by the tolerance of the design.
+**What is graded.** The images run on NVIDIA's C model of `nv_small`, and every number of a result is compared. Results have to be equal. Only an average pooling, and a product or convolution with a scale for each kernel, may be off by the tolerance of the design.
 
 | Tier | Programs |
 | --- | --- |
