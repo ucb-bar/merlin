@@ -140,6 +140,34 @@ def test_a_product_of_any_size_becomes_tiles_with_the_arithmetic_of_the_array(de
     assert _error(want, evaluate(module, arguments)[0]) < TOLERANCE
 
 
+def test_no_limit_and_no_change_of_format_stays_between_two_operations():
+    """A limit on a value inside of a loop, limits in a loop of their own before FP8, and FP32 that only lives across a reshape."""
+    wide, flat, small = "tensor<6x40xf32>", "tensor<240xf32>", "tensor<240xf8E4M3FN>"
+    line, kinds = "affine_map<(i) -> (i)>", ("parallel",) * 2
+
+    def convert(result, source, kind, output, maps, compute):
+        return loop(result, [(source, kind)], (f"{result}_e", output), maps, kinds[:len(maps[0].split(")")[0].split(","))],
+                    compute).replace("%y: bf16", f"%y: {output.rpartition('x')[2][:-1]}").replace(
+                        "linalg.yield %r : bf16", f"linalg.yield %r : {output.rpartition('x')[2][:-1]}")
+
+    source = program("%x: tensor<6x40xbf16>", f"""
+      %w_e = tensor.empty() : {wide} %l_e = tensor.empty() : {flat} %q_e = tensor.empty() : {small}
+      %one = arith.constant 1.0 : bf16
+      {loop("%a", [("%x", "tensor<6x40xbf16>")], ("%e", "tensor<6x40xbf16>"), [WHOLE] * 2, kinds,
+            "%h = arith.constant -0.5 : bf16 %s = arith.addf %x0, %one : bf16 %c = arith.cmpf olt, %s, %h : bf16 "
+            "%m = arith.select %c, %h, %s : bf16 %r = math.exp %m : bf16")}
+      {convert("%w", "%a", "tensor<6x40xbf16>", wide, [WHOLE] * 2, "%r = arith.extf %x0 : bf16 to f32")}
+      %f = tensor.collapse_shape %w [[0, 1]] : {wide} into {flat}
+      {convert("%l", "%f", flat, flat, [line] * 2, "%lo = arith.constant -448.0 : f32 %hi = arith.constant 448.0 : f32 "
+               "%c = arith.cmpf olt, %x0, %lo : f32 %s = arith.select %c, %lo, %x0 : f32 %d = arith.cmpf ogt, %s, %hi : f32 "
+               "%r = arith.select %d, %hi, %s : f32")}
+      {convert("%q", "%l", flat, small, [line] * 2, "%r = arith.truncf %x0 : f32 to f8E4M3FN")}
+      return %q : {small}""", small)
+    module, placement = placed(source, DESIGNS["atlas"])
+    assert [row["operation"] for row in placement["operations"]] == ["add", "maximum", "maximum", "exp", "pack"]
+    assert not [op for op in ir.entry_function(module).walk() if op.name == "linalg.generic"]
+
+
 def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",), tile_mappings=())
     _, placement = placed(SOFTMAX, DESIGNS["mx_gemmini"], supports_region=lambda region: forms.supports_region(manifest, region))

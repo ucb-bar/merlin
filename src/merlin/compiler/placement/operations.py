@@ -25,12 +25,13 @@ Left on the host:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from math import prod
 
 from xdsl.dialects import arith, func, linalg, tensor
 from xdsl.dialects.builtin import (AnyFloat, ArrayAttr, DenseArrayBase, DictionaryAttr, FloatAttr, IntegerAttr, IntegerType, StringAttr,
-                                   SymbolRefAttr,                                   TensorType, f32, i64)
+                                   SymbolRefAttr, TensorType, f32, i64)
 from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.ir import BlockArgument, Operation, Region, SSAValue
 from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineExpr, AffineMap
@@ -164,10 +165,12 @@ class _Selection:
         if read.conversion_in(op) == "quantize" and isinstance(kind_of(op.operands[0]), AnyFloat):
             return self.quantize(op, value)
         if self.names and kind_of(value) in kinds:
-            found, leaves = read.entries(value, among=self.names) or ({}, ())
-            if all(isinstance(leaf, BlockArgument) and kind_of(leaf) in kinds for leaf in leaves):
-                ways = [self.device.realize(name, *(leaves[part[0]] if isinstance(part, tuple) else part for part in arguments))
-                        for name, arguments in found.items()]
+            for stop in filter(None, ((None,), self.compared(op))):
+                found, leaves = read.entries(value, stop, among=self.names) or ({}, ())
+                if any(kind_of(leaf) not in kinds or not isinstance(leaf, BlockArgument) and leaf not in stop for leaf in leaves):
+                    continue
+                ways = [self.device.realize(name, *(self.term(leaves[part[0]]) if isinstance(part, tuple) else part
+                                                    for part in arguments)) for name, arguments in found.items()]
                 if ways := [way for way in ways if way is not None]:
                     return min(ways, key=lambda way: len(nodes(way)))
         name, arguments = read.computation_in(op), tuple(self.term(operand) for operand in op.operands)
@@ -177,6 +180,13 @@ class _Selection:
                 return way
         return Host(op, arguments)
 
+    def compared(self, op):
+        """The values that a selection compares and chooses from, if this loop computes them. A limit is such a selection."""
+        if op.name != "arith.select" or isinstance(op.operands[0], BlockArgument) or op.operands[0].owner.name != "arith.cmpf":
+            return ()
+        parts = {part for part in (*op.operands[1:], *op.operands[0].owner.operands) if read.number(part) is None}
+        return parts if all(read.source(part) is part for part in parts) else ()
+
     def quantize(self, op, value):
         """Rounding to a narrow format also limits the numbers to it, so limits right before it are a part of it."""
         source, lowest, highest = read.limited(op.operands[0])
@@ -184,7 +194,9 @@ class _Selection:
         kinds = str(self.element), str(kind_of(value))
         if limit is None or not any(offer.elements == kinds for offer in self.device.operation("quantize", value)):
             return Host(op, (self.term(op.operands[0], source),))
-        known = isinstance(source, BlockArgument) or source.owner.parent is op.parent
+        # Another loop may have computed the number. It is not computed again, unless the loop only widens it.
+        known = isinstance(source, BlockArgument) or source.owner.parent is op.parent or (
+            source.owner.name == "arith.extf" and isinstance(source.owner.operands[0], BlockArgument))
         return "quantize", self.term(source if known and lowest <= -limit and highest >= limit else op.operands[0])
 
     def chain(self, value):
@@ -286,20 +298,21 @@ class _Selection:
         if kind_of(value) != f32 or self.element == f32:
             return value
         if value not in self.narrowed:
-            op = value.owner
-            source = _widened(op) if isinstance(op, Operation) else None
-            if source is not None and kind_of(source) == self.element:
-                self.narrowed[value] = source
-            elif isinstance(op, Operation) and op.name in RESHAPES and len(op.operands) == 1:
-                self.narrowed[value] = self.reshape(self.rounded(op.operands[0]), shape_of(value))
-            elif isinstance(op, linalg.TransposeOp):
-                self.narrowed[value] = self.add(linalg.TransposeOp(
-                    self.rounded(op.input), self.empty(self.element, shape_of(value)), op.permutation,
-                    TensorType(self.element, shape_of(value))))
-            else:
-                whole = AffineMap.identity(len(shape_of(value)))
-                self.narrowed[value] = self.loop([value], [whole], self.element, shape_of(value),
-                                                 lambda inside, arguments: placed.cast(inside, arguments[0], self.element))
+            with self.behind(value):
+                op = value.owner
+                source = _widened(op) if isinstance(op, Operation) else None
+                if source is not None and kind_of(source) == self.element:
+                    self.narrowed[value] = source
+                elif isinstance(op, Operation) and op.name in RESHAPES and len(op.operands) == 1:
+                    self.narrowed[value] = self.reshape(self.rounded(op.operands[0]), shape_of(value))
+                elif isinstance(op, linalg.TransposeOp):
+                    self.narrowed[value] = self.add(linalg.TransposeOp(
+                        self.rounded(op.input), self.empty(self.element, shape_of(value)), op.permutation,
+                        TensorType(self.element, shape_of(value))))
+                else:
+                    whole = AffineMap.identity(len(shape_of(value)))
+                    self.narrowed[value] = self.loop([value], [whole], self.element, shape_of(value),
+                                                     lambda inside, arguments: placed.cast(inside, arguments[0], self.element))
         return self.narrowed[value]
 
     # endregion
@@ -309,6 +322,16 @@ class _Selection:
     def add(self, op):
         Rewriter.insert_op(op, self.point)
         return op.results[0]
+
+    @contextmanager
+    def behind(self, value):
+        """Add operations right behind the one that computes ``value``. Loops anywhere in the program can then use the result."""
+        before = self.point
+        self.point = InsertPoint.after(value.owner) if isinstance(value.owner, Operation) else InsertPoint.at_start(self.block)
+        try:
+            yield
+        finally:
+            self.point = before
 
     def empty(self, element, shape):
         return self.add(tensor.EmptyOp([], TensorType(element, shape)))
@@ -321,7 +344,8 @@ class _Selection:
     def reshape(self, value, shape):
         key = value, tuple(shape)
         if key not in self.reshaped:
-            self.reshaped[key] = reshaped(self.add, value, shape)
+            with self.behind(value):
+                self.reshaped[key] = reshaped(self.add, value, shape)
         return self.reshaped[key]
 
     def held(self, term):
@@ -509,11 +533,13 @@ class _Selection:
         self.replace(terms)
 
     def pass_on(self, op):
-        """Remove a loop that rounds numbers which another loop has just widened."""
+        """Remove a loop that rounds numbers which another loop has just widened, also if they got another shape in between."""
         source = _widened(op)
+        while source is not None and isinstance(source.owner, Operation) and source.owner.name in RESHAPES:
+            source = source.owner.operands[0]
         before = _widened(source.owner) if source is not None and isinstance(source.owner, Operation) else None
-        if before is not None and before.type == op.results[0].type:
-            op.results[0].replace_all_uses_with(before)
+        if before is not None and kind_of(before) == kind_of(op.results[0]):
+            op.results[0].replace_all_uses_with(self.reshape(before, shape_of(op.results[0])))
 
     def reduction(self):
         op = self.op
