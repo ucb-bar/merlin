@@ -47,6 +47,7 @@ class CompileSandbox:
 def _compile_env(repo, values, env, *, temporary_parent=None):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
+    environment.pop("MERLIN_EVAL_SEED", None)       # it tells which programs come
     if environment.get("MERLIN_COMPILER_PROFILE") == "native":
         environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
         environment.pop("PYTHONPATH", None)

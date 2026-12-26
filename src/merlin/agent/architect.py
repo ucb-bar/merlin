@@ -76,6 +76,7 @@ from merlin.agent.subagents import ROLES, Session
 from merlin.common import cache, cpu_pool, disk
 from merlin.common import experiment as experiment_record
 from merlin.common.digest import sha256_file
+from merlin.common.paths import env as config_env
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -110,6 +111,14 @@ class RunResult:
 def merlin_source() -> Path:
     """The Merlin package directory, hidden from agents so levels and ablations hold."""
     return Path(importlib.import_module("merlin").__file__).resolve().parent
+
+
+def _compared(tier) -> tuple[Path, ...]:
+    """The compiler that ``--baseline-env`` of a tier names. The tier runs it in the sandbox, too, so it has to be readable there.
+    ``merlin oot run`` hides it from the candidate."""
+    argv = tier.argv if tier else ()
+    value = config_env(argv[argv.index("--baseline-env") + 1]) if "--baseline-env" in argv else None
+    return ((tier.cwd / value).resolve(),) if value else ()
 
 
 def grader_inputs(config: RunConfig) -> tuple[Path, ...]:
@@ -300,13 +309,16 @@ class Architect:
         # Sandboxed graders (merlin oot probe --sandbox) hide the same paths from the code under test,
         # except where graded trees live: the round directories, the baseline (and, for final tiers, final/).
         graded = (self.run_dir / "rounds", self.baseline_dir, config.comparison_baseline, self.run_dir / "measure")
-        grading_deny = os.pathsep.join(str(p) for p in self.deny if p not in graded)
-        final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (*graded, self.final_dir))
+
+        def denied(grader, *readable):
+            readable = (*graded, *readable, *_compared(getattr(grader, "tier", None)))
+            return os.pathsep.join(str(p) for p in self.deny if p not in readable)
+
         # Measure and advisory tiers grade the same round snapshot as the ladder, so they get the same environment.
         in_loop = (*getattr(self.grader, "graders", ()), *getattr(self.grader, "measure", ()),
                    *getattr(self.grader, "advisory", ()))  # fmt: skip
         for tier in in_loop:
-            tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
+            tier.env.setdefault("MERLIN_LOOP_DENY", denied(tier))
             if config.grading_cpu_reserve:
                 tier.env[cpu_pool.BACKGROUND_RESERVE_ENV] = str(config.grading_cpu_reserve)
             if config.grading_deadline is not None:
@@ -314,7 +326,7 @@ class Architect:
             if config.compiler_profile and config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
         for tier in getattr(self.final_grader, "graders", ()):
-            tier.env.setdefault("MERLIN_LOOP_DENY", final_deny)
+            tier.env.setdefault("MERLIN_LOOP_DENY", denied(tier, self.final_dir))
             tier.env.setdefault("MERLIN_FINAL", "1")
             if config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))

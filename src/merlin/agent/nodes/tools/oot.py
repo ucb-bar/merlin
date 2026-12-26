@@ -300,8 +300,8 @@ def _images(args) -> int:
                 if not 0 <= args.max_dim <= MAX_PRODUCT_DIM:
                     raise ValueError(f"max_dim must be 1..{MAX_PRODUCT_DIM}")
                 only = tuple(name.strip() for name in args.only.split(",")) if args.only else ()
-                results = image_panel.grade_operations(_repo(args), *evaluator, count=args.operations, seed=args.seed,
-                                                       max_dim=args.max_dim, only=only, **options)["cases"]
+                results = image_panel.grade_operations(_repo(args), *evaluator, count=args.operations,
+                                                       seed=agent_seed(args.seed), max_dim=args.max_dim, only=only, **options)["cases"]
             elif args.program:
                 results = {"program": image_panel.try_program(_repo(args), args.program.read_text(), *evaluator,
                                                               seed=args.seed, **options)}

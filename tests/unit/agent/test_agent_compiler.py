@@ -210,6 +210,18 @@ def test_a_seeded_run_gives_every_tier_the_seed_version_as_its_baseline(tmp_path
                               "baseline": "baseline"}  # fmt: skip
 
 
+def test_only_the_tier_that_names_a_baseline_may_read_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("REFERENCE", str(tmp_path / "reference"))
+    _config(tmp_path, "run")
+    raw = json.loads((tmp_path / "run.json").read_text())
+    raw["grader"]["tiers"][1]["argv"] += ["--baseline-env", "REFERENCE"]
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    config = load_config(tmp_path / "run.json", run_dir=tmp_path / "run")
+    arch, hidden = Architect(config, runners={"author": Author(config.workspace)}), tmp_path / "reference"
+    assert hidden in arch.deny
+    assert [str(hidden) in tier.env["MERLIN_LOOP_DENY"].split(os.pathsep) for tier in arch.grader.graders] == [True, False]
+
+
 def test_background_grading_leaves_the_same_history_and_version(tmp_path):
     """The author runs one round past the solve while it is graded; that round is neither committed nor released."""
     import dataclasses
