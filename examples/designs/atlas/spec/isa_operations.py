@@ -113,7 +113,7 @@ def vector_operations(named):
     unary = {"source": "x", "destination": "y"}
     return rows | {
         "move": operation("vpu", ["VMOV"], **pair, formats=[{"x": "bytes", "y": "bytes"}], named=unary, kind="copy",
-                          storage=files),
+                          storage=files, sizes={"row": 2 * SIZE, "column": SIZE}),
         "pack": operation("vpu", ["VFP8PACK"], scaled, ["y"], [{"x": "bf16", "scale": "e8m0", "y": "fp8"}],
                           {**unary, "scale_register": "scale"}, kind="quantize", storage=where, tolerance="fp8",
                           note=ROW_BY_ROW),
@@ -122,10 +122,15 @@ def vector_operations(named):
                             note=ROW_BY_ROW),
         "transpose": operation("vpu", ["VTRPOSE_XLU"], {"x": TILE, "y": TILE[::-1]}, ["y"],
                                [{"x": "fp8", "y": "fp8"}], unary, kind="transpose", storage=files),
-        **{name: operation("vpu", [mnemonic], {"x": [], "y": index}, ["y"], [{"x": "bf16", "y": "bf16"}],
-                           {"immediate": "x", "destination": "y"}, kind="fill", storage={"y": ["mreg"]})
-           for name, mnemonic, index in (("fill", "VLI_ALL", TILE), ("fill_row", "VLI_ROW", ["column"]),
-                                         ("fill_column", "VLI_COL", ["row"]), ("fill_one", "VLI_ONE", []))},
+        **{name: operation("vpu", [mnemonic], {"x": [], "y": TILE}, ["y"], [{"x": "bf16", "y": "bf16"}],
+                           {"immediate": "x", "destination": "y"}, kind="fill", storage={"y": ["mreg"]},
+                           sizes={"row": rows, "column": columns}, layout={"y": layout},
+                           **({} if name == "fill" else {"note": "The other numbers of its registers become 0."}))
+           for name, mnemonic, rows, columns, layout in (
+               ("fill", "VLI_ALL", SIZE, SIZE, HALF_BY_HALF),
+               ("fill_row", "VLI_ROW", 1, SIZE, [f"column / {LANES}", f"row % {SIZE}", f"column % {LANES}"]),
+               ("fill_column", "VLI_COL", SIZE, 1, ["row", f"column % {LANES}"]),
+               ("fill_one", "VLI_ONE", 1, 1, [f"row % {SIZE}", f"column % {LANES}"]))},
     }
 
 
