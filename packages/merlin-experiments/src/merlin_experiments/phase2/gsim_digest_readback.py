@@ -134,12 +134,12 @@ def run_gsim(
     )
     gsim_elf = sha256_file(Path(str(on_gsim["elf"])))
     if gsim_elf != spike_elf:
-        return full_gsim("the gSIM digest build is not the ELF Spike verified")
+        return full_gsim(f"the {engine} digest build is not the ELF Spike verified")
     observed = {name: row["digest"] for name, row in (on_gsim.get("output_digests") or {}).items()}
     expected = {name: row["digest"] for name, row in roster.items()}
     if observed != expected:
         differing = sorted(n for n in set(observed) | set(expected) if observed.get(n) != expected.get(n))
-        return full_gsim(f"gSIM digests differ from the Spike-verified values: {differing}")
+        return full_gsim(f"{engine} digests differ from the Spike-verified values: {differing}")
     result = dict(on_gsim)
     result["outputs"] = values["outputs"]
     result["readback"] = {
@@ -151,7 +151,7 @@ def run_gsim(
         "digests": expected,
         "basis": (
             "outputs are the Spike full-value readback; the same digest ELF produced identical XXH64 "
-            "digests of every output on Spike and on gSIM, and those equal the digest of these values"
+            f"digests of every output on Spike and on {engine}, and those equal the digest of these values"
         ),
     }
     return result

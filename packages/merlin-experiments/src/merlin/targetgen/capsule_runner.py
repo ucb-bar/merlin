@@ -5996,6 +5996,7 @@ def run_capsule(
                 timing_capability=res.get("timing_capability"),
                 fidelity=_fidelity,
                 concurrency=_conc,
+                readback=res.get("readback"),
                 console_log=_clog,
                 console_bytes=_cbytes,
                 **_tel,

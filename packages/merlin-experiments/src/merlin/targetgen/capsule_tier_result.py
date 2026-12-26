@@ -122,6 +122,7 @@ class TierResult:
     # a perf-tuning pass reading these records should not have to
     # reconstruct the filename to find the log it needs.
 
+    readback: dict | None = None  # Whether outputs were read by digest, or in full and why.
     carried: dict | None = None  # THIS TIER WAS NOT EXECUTED IN THIS RUN. Present only on a record
     # whose verdict was CARRIED from an earlier execution of the same
     # program on the same instrument (merlin.targetgen.tier_cache):
@@ -193,6 +194,8 @@ class TierResult:
             d["engine_selection"] = dict(self.engine_selection)
         if self.sim_provenance:
             d["sim_provenance"] = dict(self.sim_provenance)
+        if self.readback:
+            d["readback"] = dict(self.readback)
         if self.console_log:
             d["console_log"] = self.console_log
         if self.console_bytes is not None:

@@ -135,3 +135,28 @@ def test_verilator_reads_digests_and_keeps_the_record_of_what_it_ran(tmp_path, m
     explicit = ReadbackPolicy(FULL_VALUES_B64)
     ORB.run_with_readback(CB, "llvm", policy=explicit, **options)
     assert calls[-1] == ("verilator", FULL_VALUES_B64), "an explicit policy is honoured as given"
+
+
+def test_a_wrong_answer_on_verilator_alone_is_read_in_full_and_returned(tmp_path, monkeypatch):
+    from merlin.targetgen import oracle_readback as ORB
+
+    monkeypatch.delenv(DR.MODE_ENV, raising=False)
+    wrong = {"Y": [[1, -2], [3, 5]]}
+    calls = []
+
+    def run(cb, llvm, *, sim, target, backend, workdir, timeout, policy):
+        calls.append((sim, policy and policy.transport))
+        held = wrong if sim == "verilator" else VALUES
+        elf = workdir / "program.elf"
+        elf.write_text(str(policy))
+        if policy is None:
+            return {"elf": str(elf), "outputs": held}
+        digests = {"Y": {"nbytes": 16, "digest": _digest(held["Y"]), "dtype": "i32"}}
+        return {"elf": str(elf), "outputs": {}, "output_digests": digests}
+
+    monkeypatch.setattr(ORB, "_run", run)
+    result = ORB.run_with_readback(
+        CB, "llvm", sim="verilator", target="t", backend=None, workdir=tmp_path, timeout=5, policy=None
+    )
+    assert calls[-1] == ("verilator", None) and result["outputs"] == wrong
+    assert result["readback"]["mode"] == "full" and "verilator digests differ" in result["readback"]["reason"]

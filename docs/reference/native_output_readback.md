@@ -94,7 +94,8 @@ i32 output. A run checks three things:
 3. the same ELF bytes on the RTL engine give the same digests.
 
 The run then reports the Spike values, labelled as digest-verified. Any
-disagreement falls back to the full readback on the RTL engine.
+disagreement falls back to the full readback on the RTL engine. The tier's
+`readback` field in `capsule_result.json` says which happened and why.
 
 | Policy | Output mechanism | Build receipt |
 |---|---|---|
