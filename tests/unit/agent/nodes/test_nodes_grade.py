@@ -113,7 +113,8 @@ from merlin.oot.repository.driver import run_command
 
 compiler = "import os, pathlib, time; pathlib.Path('pid').write_text(str(os.getpid())); time.sleep(60)"
 for program, limit in (("matmul_0", 1), ("matmul_1", 60)):
-    run_command(("{python}", "-c", compiler), Path(os.environ["MERLIN_LOOP_WORKSPACE"]), {"input": program + ".mlir"}, limit)
+    run_command(("{python}", "-c", compiler), Path(os.environ["MERLIN_LOOP_WORKSPACE"]), {"input": "input.mlir"}, limit,
+                program=program)
 """
     verdict = Ladder([_tier(tmp_path, "products", body)]).grade(tmp_path, 0, tmp_path)
     assert verdict.error is None and not verdict.passed

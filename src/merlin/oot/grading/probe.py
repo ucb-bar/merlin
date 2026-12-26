@@ -358,13 +358,14 @@ def _require_input_dependence(report: ProbeReport) -> None:
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
             bundle: Path | None = None, context: Path | None = None, through: str | None = None,
             design: Path | None = None, deny: tuple[Path, ...] = (),
-            scratch: Path | None = None) -> dict:
+            scratch: Path | None = None, program: str | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
     command, run in the repository, with the record checked against the dialect chain.
     Raises RuntimeError with the reason when the compile or its record fails. ``bundle`` is the
-    model the program came from: its quantization recipe goes into ``{context}``.
+    model the program came from: its quantization recipe goes into ``{context}``. ``program`` names
+    the input in the note about a compile that hangs.
     """
     manifest = load(repo)
     plan = resolve(repo)
@@ -394,7 +395,7 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     env = {"MERLIN_OOT_DESIGN": str(design.resolve())} if design else None
     writable = (scratch,) if scratch is not None else ()
     jail = _jail(deny, write=writable) if sandbox else None
-    error = _run(command, repo, values, timeout_s, jail, env)
+    error = _run(command, repo, values, timeout_s, jail, env, program=program)
     error = error or _check_record(plan, out, through=through,
                                    interface_text=interface_text, design=design, timeout_s=timeout_s,
                                    input_sha256=input_sha256, lowering=lowering,

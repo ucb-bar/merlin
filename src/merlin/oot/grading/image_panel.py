@@ -276,7 +276,8 @@ class Evaluator:
             built = work / "build" / "compiled"
             with cpu_pool.slot(label=f"compile {destination.name} image"):
                 probe.compile(self.repo, candidate, built, context=settings, design=self.design_path,
-                              timeout_s=self.timeout, sandbox=self.sandbox, deny=self.protected, scratch=built.parent)
+                              timeout_s=self.timeout, sandbox=self.sandbox, deny=self.protected, scratch=built.parent,
+                              program=str(destination.relative_to(self.out)))
             copied = destination / "compiled"
             shutil.copytree(built, copied, symlinks=True)
         receipt = copied / "compile.json"

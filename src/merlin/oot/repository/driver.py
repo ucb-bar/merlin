@@ -126,9 +126,11 @@ def _context(argv, repo: Path, values: dict, environment: dict, *, temporary_par
 
 def run_command(
     argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float,
-    jail: CompileSandbox | None = None, env: dict | None = None
+    jail: CompileSandbox | None = None, env: dict | None = None, *, program: str | None = None
 ) -> str:
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed.
+
+    ``program`` names the input for the grader if its file has a common name, which the compiler sees.
 
     Many sandboxes that start at once can lose their helper. Then the command never ran, and it is started
     again, up to three times."""
@@ -152,7 +154,7 @@ def run_command(
                 _record_restart(environment, values.get("out", str(repo)))
                 time.sleep(wait)
     except subprocess.TimeoutExpired:
-        _record_timeout(repo, Path(values.get("input", "build")).stem, timeout_s)
+        _record_timeout(repo, program or Path(values.get("input", "build")).stem, timeout_s)
         return f"timed out after {timeout_s:.0f}s"
     except (OSError, ValueError) as exc:
         return f"could not invoke {argv[0]}: {exc}"

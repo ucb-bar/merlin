@@ -110,8 +110,9 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     source.write_text(text)
     if jail is not None:
         jail = jail.with_scratch(source.parent)
-    error = invoke(command, repo, values, timeout_s, jail, env) if env is not None else invoke(
-        command, repo, values, timeout_s, jail)
+    named = {"program": program.captured.name} if program.captured else {}
+    error = invoke(command, repo, values, timeout_s, jail, env, **named) if env is not None else invoke(
+        command, repo, values, timeout_s, jail, **named)
     if plan is not None and not error:
         selected_design = program.design or (env or {}).get(designs.ENV)
         error = check_compile_record(plan, out, host_only=host_only,

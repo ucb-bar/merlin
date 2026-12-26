@@ -56,7 +56,7 @@ def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
     program.write_text(operation_programs.program(design, [Product((1, 32, 32, 32), True, ("f8E4M3FN", "bf16"))]))
 
     def compiled(repo, source, out, *, context, **options):
-        assert options["sandbox"] and evaluator in options["deny"]
+        assert options["sandbox"] and evaluator in options["deny"] and options["program"] == "program"
         _write_image(out, source, context, words=words, mapping=MAPPING, abi={})
 
     monkeypatch.setattr(image_panel.probe, "compile", compiled)
