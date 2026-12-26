@@ -41,7 +41,7 @@ An agent writes the compiler in two stages. The functional stage starts from an 
 | add a computation that no design had before | [`computations.py`](../src/merlin/contracts/isa/computations.py), then make the table again with `merlin design aten` |
 | change what goes to the device | [`placement/`](../src/merlin/compiler/placement) and [`realize.py`](../src/merlin/contracts/isa/realize.py) |
 | add a network to the tests | [`library.py`](../src/merlin/testgen/modules/library.py) |
-| change the drawn programs | [`operation_programs.py`](../src/merlin/oot/grading/operation_programs.py), [`movement_programs.py`](../src/merlin/oot/grading/movement_programs.py) |
+| change the drawn programs | [`operation_programs.py`](../src/merlin/oot/grading/operation_programs.py), [`movement_programs.py`](../src/merlin/oot/grading/movement_programs.py), [`integer_programs.py`](../src/merlin/oot/grading/integer_programs.py) for a design with whole integer products |
 | change what a compiler run grades | `run-functional.json` or `run-performance.json` in the folder of the run |
 
 Placement, test generation and grading have no code for one design. Facts about one accelerator belong in its description.
