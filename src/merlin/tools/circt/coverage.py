@@ -6,7 +6,7 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from merlin.compiler.schedule.kernel_ir.machine import Machine
+    from merlin.compiler.schedule.machine import Machine
     from merlin.contracts.hardware.facts import HardwareFacts
     from merlin.contracts.model import Design
     from merlin.contracts.isa.command_binding import Target

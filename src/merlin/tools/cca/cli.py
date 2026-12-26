@@ -44,6 +44,26 @@ def _object_options(p) -> None:
 
 
 def register(commands) -> None:
+    p = commands.add_parser("contracts", help="inspect optimization preconditions, checkers and costs")
+    p.add_argument("--entry", help="restrict output to one transformation id")
+    p.set_defaults(func=_contracts)
+
+    p = commands.add_parser("reconcile", help="verify an automatic CCA citation against a newly graded binary")
+    for key in ("directory", "brief", "before-grade", "after-grade", "target", "facts", "expert-catalog", "out"):
+        p.add_argument("--" + key, required=True, type=Path)
+    p.add_argument("--citation", required=True)
+    p.add_argument("--before-rtl", type=Path)
+    p.add_argument("--after-rtl", type=Path)
+    p.set_defaults(func=_reconcile)
+
+    p = commands.add_parser("advise", help="check a graded dense or direct convolution ELF and possible schedule changes")
+    for key in ("grade", "expert-catalog", "target", "facts", "out"):
+        p.add_argument("--" + key, required=True, type=Path)
+    p.add_argument("--expert-id", required=True)
+    p.add_argument("--case", help="graded case (default largest initial load volume)")
+    p.add_argument("--observations-only", action="store_true")
+    p.set_defaults(func=_advise)
+
     p = commands.add_parser("assemble", help="assemble a directory of .S files using an upstream Python assembler")
     p.add_argument("assembler", type=Path, help="trusted Python file exposing assemble(text)")
     p.add_argument("assembly", type=Path, help="directory containing .S files")
@@ -54,6 +74,11 @@ def register(commands) -> None:
     given = p.add_mutually_exclusive_group(required=True)
     given.add_argument("--elf", type=Path, help="linked RISC-V executable, or relocatable object (with --entry)")
     given.add_argument("--words", type=Path, help="one hexadecimal instruction word per line")
+    given.add_argument("--image", type=Path, help="raw little-endian Atlas instruction image")
+    p.add_argument("--atlas-run", type=Path, help="Penguin run directory for a verified Atlas image")
+    p.add_argument("--atlas-emit", type=Path, help="trusted local Atlas emitter for image verification")
+    p.add_argument("--compile-timing", type=Path, help="timed invocation report for mixed dispatch replay")
+    p.add_argument("--compile-inputs", type=Path, help="captured inputs for nested mixed dispatch replay")
     p.add_argument("--source", type=Path, help="assembly the words were assembled from")
     p.add_argument("--target", type=Path, required=True, help="design description (cca.json)")
     p.add_argument("--facts", type=Path, required=True, help="directory written by merlin circt extract")
@@ -66,6 +91,8 @@ def register(commands) -> None:
                         "reported with the lift (repeatable)")
     p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
     p.add_argument("--max-events", type=int, default=5_000, help="commands kept individually")
+    p.add_argument("--compile-dir", type=Path, help="bind a device symbol to a checked OOT commands and ISA compile")
+    p.add_argument("--compile-input", type=Path, help="original placed MLIR when saved outside the compile directory")
     _object_options(p)
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_lift)
@@ -105,14 +132,61 @@ def register(commands) -> None:
     p.add_argument("--event", type=int)
     p.set_defaults(func=lambda a: print(api.show(a.out, a.event)))
 
+    p = commands.add_parser("rolling", help="relink and recheck a trusted evaluator's rolling harness and pair")
+    for option in ("root", "target", "facts", "out", "before-rtl", "after-rtl"):
+        p.add_argument("--" + option, type=Path, required=not option.endswith("-rtl"))
+    p.set_defaults(func=_rolling)
+
+    for name in ("atlas-dma", "mx-residency"):
+        p = commands.add_parser(name, help="recheck a matched target-specific pair of publications")
+        for option in ("before", "after", "facts", "target", "out"):
+            p.add_argument("--" + option, type=Path, required=True)
+        if name == "atlas-dma":
+            p.add_argument("--emitter", type=Path, required=True)
+        else:
+            p.add_argument("--publication", type=Path, required=True)
+            for option in ("before-trace", "after-trace"):
+                p.add_argument("--" + option, required=True, help="trusted SHA-256 of uncompressed commit log")
+        p.set_defaults(func=_pair)
+
     p = commands.add_parser("compare", help="differences between two lifted implementations")
     p.add_argument("a", type=Path)
     p.add_argument("b", type=Path)
     p.add_argument("--out", type=Path)
     p.set_defaults(func=_compare)
 
+    p = commands.add_parser("graph", help="verify lexical host/device dispatch coverage of a mixed compilation")
+    p.add_argument("--source", type=Path, required=True)
+    p.add_argument("--compile-dir", type=Path, help="optional mixed backend publication")
+    p.add_argument("--facts", type=Path, help="probe direct convolution object entries using Gemmini RTL facts")
+    p.add_argument("--probe-steps", type=int, default=48_000, help="scalar instructions per direct entry")
+    p.add_argument("--replay", type=Path, help="optional bound device lift with retained execution evidence")
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=_graph)
+
+    p = commands.add_parser("schedule", help="project a checked counted matrix routine before code generation")
+    p.add_argument("--commands", type=Path, required=True)
+    p.add_argument("--emitted", type=Path, help="compare product order to this compiler-bound lift")
+    p.add_argument("--target", type=Path, required=True)
+    p.add_argument("--facts", type=Path, required=True)
+    p.add_argument("--entry", required=True)
+    p.add_argument("--max-events", type=int, default=100_000)
+    p.add_argument("--expert-catalog", type=Path)
+    p.add_argument("--expert-id")
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=_schedule)
+
+    p = commands.add_parser("query", help="inspect a bounded facet of a pinned expert schedule")
+    p.add_argument("--expert-catalog", type=Path, required=True)
+    p.add_argument("--expert-id", required=True)
+    p.add_argument("--facet", default="schedule")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--limit", type=int, default=5)
+    p.set_defaults(func=_query)
+
     p = commands.add_parser("analyze", help="recover evidence of reusable optimizations from lifted effects")
     p.add_argument("candidate", type=Path, help="directory with the candidate's lifted.json")
+    p.add_argument("--contract", type=Path, help="typed workload declaration for a candidate lift")
     expert = p.add_mutually_exclusive_group()
     expert.add_argument("--expert", type=Path, help="expert lift directory or prepared analysis.json; give both lifts named buffers")
     expert.add_argument("--expert-catalog", type=Path, help="operator-prepared expert catalog")
@@ -122,6 +196,21 @@ def register(commands) -> None:
     p.add_argument("--destination-program", type=Path, help="prepared MLIR for independent candidate discovery")
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_analyze)
+
+    p = commands.add_parser("qualify", help="recheck a cited dense schedule change on two evaluator grades")
+    p.add_argument("analysis", type=Path, help="broker-issued analysis.json")
+    p.add_argument("--broker-log", type=Path, required=True)
+    p.add_argument("--citation", required=True)
+    p.add_argument("--candidate", type=Path, required=True, help="cited lift directory")
+    for side in ("before", "after"):
+        p.add_argument(f"--{side}", type=Path, required=True, help="graded case directory containing forward.elf")
+        p.add_argument(f"--{side}-grade", type=Path, required=True, help="evaluator's single-case dense grade JSON")
+        p.add_argument(f"--{side}-rtl", type=Path, help="optional pinned gsim elf-replay.json")
+    p.add_argument("--target", type=Path, required=True)
+    p.add_argument("--facts", type=Path, required=True)
+    p.add_argument("--max-events", type=int, default=100_000)
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=_qualify)
 
     p = commands.add_parser("verify-citation", help="resolve a cited optimization hint against an evaluator broker log")
     p.add_argument("analysis", type=Path, help="analysis.json produced by the cited call")
@@ -141,6 +230,8 @@ def register(commands) -> None:
                    help="initial register value, e.g. a0=0 (repeatable)")
     p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
     p.add_argument("--max-events", type=int, default=1_000_000, help="commands kept individually")
+    p.add_argument("--require-exact", action="store_true",
+                   help="require a nonempty complete command stream with every word and operand checked")
     p.add_argument("--follow-trace", action="store_true",
                    help="take the direction of each branch on an unknown value (and the target of each jump "
                         "through one) from the trace, recorded as assumptions, and compare the full command stream")
@@ -175,13 +266,25 @@ def _assemble(args) -> int:
 
 
 def _lift(args) -> int:
-    lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
-                      source=args.source, entry=args.entry, registers=dict(args.set), budget=args.budget,
-                      max_events=args.max_events, assume_branches=dict(args.assume_branch), place=dict(args.place),
-                      buffers=dict(args.buffer))
+    import sys
+
+    from xdsl.utils.exceptions import InterpretationError, ParseError, VerifyException
+
+    try:
+        lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
+                          source=args.source, entry=args.entry, registers=dict(args.set), budget=args.budget,
+                          max_events=args.max_events, assume_branches=dict(args.assume_branch), place=dict(args.place),
+                          buffers=dict(args.buffer), compile_dir=args.compile_dir, compile_input=args.compile_input,
+                          image=args.image, atlas_emit=args.atlas_emit, atlas_run=args.atlas_run, compile_timing=args.compile_timing,
+                          compile_inputs=args.compile_inputs)
+    except (OSError, ValueError, KeyError, InterpretationError, ParseError, VerifyException) as error:
+        print(f"CCA lift: {error}", file=sys.stderr)
+        return 1
     st = lifted["status"]
     print(f"{st['commands']} commands in {st['steps']} instructions; stopped: {st['reason']}")
     print(api.report.hardware_loops_line(lifted))
+    if compiler := lifted.get("compiler"):
+        print(f"Bound {compiler['routine']} ({compiler['scope']}) with {len(compiler.get('events', []))} mapped events")
     for a in st["assumptions"]:
         print("assumed " + api.report.assumption_line(a))
     print(f"wrote {args.out / 'lifted.json'} and {args.out / 'report.html'}")
@@ -208,6 +311,28 @@ def _batch(args) -> int:
     return 0
 
 
+def _rolling(args) -> int:
+    from .paired import rolling
+
+    report = rolling(root=args.root, target=args.target, facts=args.facts, out=args.out,
+                     before_rtl=args.before_rtl, after_rtl=args.after_rtl)
+    print(report["mechanism"], report["citation"], json.dumps(report["timing"]))
+    return 0
+
+
+def _pair(args) -> int:
+    from . import paired
+
+    kwargs = {k: getattr(args, k) for k in ("before", "after", "facts", "target", "out")}
+    if hasattr(args, "emitter"):
+        report = paired.atlas_dma(**kwargs, emitter=args.emitter)
+    else:
+        report = paired.mx_residency(**kwargs, publication=args.publication, before_trace=args.before_trace,
+                                     after_trace=args.after_trace)
+    print(report["mechanism"], report["citation"])
+    return 0
+
+
 def _compare(args) -> int:
     result = api.compare(args.a, args.b, args.out)
     coverage = result["coverage"]
@@ -228,15 +353,88 @@ def _compare(args) -> int:
     return 0
 
 
+def _graph(args):
+    from .graph import attach_replay, graph_coverage
+
+    record = graph_coverage(args.source, args.compile_dir, facts=args.facts, probe_steps=args.probe_steps)
+    if args.replay:
+        attach_replay(record, args.replay)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "graph.json").write_text(json.dumps(record, indent=2) + "\n")
+    print("Lexical dispatch coverage", json.dumps(record["coverage"]))
+    return 0
+
+
+def _contracts(args) -> int:
+    from .contracts import catalog
+
+    items = catalog()
+    if args.entry and args.entry not in items:
+        raise ValueError(f"unknown transformation {args.entry}")
+    print(json.dumps(items[args.entry] if args.entry else items, indent=2))
+    return 0
+
+
+def _reconcile(args) -> int:
+    from .followup import reconcile
+
+    report = reconcile(directory=args.directory, brief=args.brief, citation=args.citation,
+                       before_grade=args.before_grade, after_grade=args.after_grade, target=args.target,
+                       facts=args.facts, expert_catalog=args.expert_catalog, out=args.out,
+                       before_rtl=args.before_rtl, after_rtl=args.after_rtl)
+    print(f"Matched {report['case']}, after minus before {report['modeled_cycle_delta']:+} modeled cycles")
+    if report.get("rtl"):
+        print(f"RTL replay {report['rtl']['cycle_delta']:+} cycles")
+    for probe in report["probes"]:
+        print(f"{probe['id']} proposal {probe.get('proposal_effect', probe['status'])}, emitted {probe['emitted_effect']}")
+    return 0
+
+
+def _advise(args) -> int:
+    from . import advice
+
+    grade = json.loads(args.grade.read_bytes())
+    case = args.case or advice.focus(grade, args.target, args.facts)
+    result = advice.diagnose(grade=grade, case=case, target=args.target, facts=args.facts,
+                             expert_catalog=args.expert_catalog, expert_id=args.expert_id,
+                             admission=not args.observations_only, out=args.out)
+    print(advice.render(result))
+    return 0
+
+
+def _schedule(args) -> int:
+    from .counted import inspect
+
+    record = inspect(commands=args.commands, emitted=args.emitted, target=args.target, facts=args.facts, entry=args.entry,
+                     max_events=args.max_events, expert_catalog=args.expert_catalog, expert_id=args.expert_id)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "schedule.json").write_text(json.dumps(record, indent=2) + "\n")
+    print(f"Checked command IR for {args.entry}. See {args.out / 'schedule.json'}")
+    if expert := record.get("expert"):
+        print("Plan minus expert", json.dumps(expert["plan_minus_expert"]))
+        if prefix := expert.get("before_first_compute"):
+            print("Plan minus expert before first compute (issue order only)", json.dumps(prefix["plan_minus_expert"]))
+    return 0
+
+
+def _query(args) -> int:
+    print(json.dumps(api.query(expert_catalog=args.expert_catalog, expert_id=args.expert_id,
+                               facet=args.facet, offset=args.offset, limit=args.limit), indent=2))
+    return 0
+
+
 def _analyze(args) -> int:
     result, receipts = api.analyze_with_citations(
         args.candidate, args.out, expert=args.expert, expert_catalog=args.expert_catalog, expert_id=args.expert_id,
-        transfer=getattr(args, "transfer", False), destination_spec=getattr(args, "destination_spec", None),
+        contract=getattr(args, "contract", None), transfer=getattr(args, "transfer", False),
+        destination_spec=getattr(args, "destination_spec", None),
         destination_program=getattr(args, "destination_program", None),
     )
     if receipts["citations"] and (sink := getattr(args, "broker_evidence", None)) is not None:
         sink.update(receipts)
     print(f"wrote {args.out / 'analysis.json'}")
+    print(f"wrote {args.out / 'opportunities.json'}")
+    print(f"explore {args.out / 'phase.html'}")
     for citation, record in receipts["citations"].items():
         print(f"CCA citation {record['family']} {citation}")
     for side in ("candidate", "expert"):
@@ -245,7 +443,59 @@ def _analyze(args) -> int:
                   f"path complete: {record['path']['complete']}")
             if record.get("reason"):
                 print(record["reason"])
+            if schedule := record.get("schedule"):
+                coverage = schedule["coverage"]
+                print(f"  {coverage['unknown_operands']} unresolved operands, "
+                      f"{len(schedule['replicated_bodies'])} replicated loop bodies, "
+                      f"{len(schedule['alternating_buffers'])} alternating buffer examples")
+                if spatial := schedule.get("spatial"):
+                    print("  Spatial reconstruction",spatial["status"],spatial.get("reason",""))
+                    if order := spatial.get("order"):
+                        print("  Product traversal",order["instances"],order.get("outer_to_inner",order["status"]))
+                        print("  Resident weight products",spatial["resident_weight_products"])
+                if live := schedule.get("lifetimes"):
+                    print("  Peak observed live rows",live["peak_live_rows"])
+                if t := schedule.get("timeline"):
+                    print("  Penguin DMA stage intersections", t["dma_channel_intersections"])
+                if first := schedule.get("first_compute"):
+                    print(f"  First compute at event {first['event']} after {first.get('loads', 0)} loads "
+                          f"and {first.get('known_bytes', 0)} known requested bytes")
+            for witness in record.get("mx", {}).get("witnesses", [])[:4]:
+                print(f"  MX {witness['kind']} from {witness['producer']} to {witness['consumer']}")
+            if compiler := record.get("compiler"):
+                print(f"  OOT routine {compiler['routine']} ({compiler['scope']})")
+                for step in compiler["passes"][:8]:
+                    changed = "changed" if step["changed_selected_commands"] else "unchanged"
+                    print(f"  {step['pass']}: selected command stream {changed}")
+    if "contract_comparison" in result:
+        print(f"Workload comparison: {result['contract_comparison']}")
+        if differences := result["contract_differences"]:
+            print(f"Different workload fields: {', '.join(differences)}")
+        if gaps := result["target_identity_gaps"]:
+            print(f"Unmatched target identity fields: {', '.join(gaps)}")
+        if result["contract_comparison"] in ("matching_checked_schedules", "matching_declared_workloads"):
+            left, right = (result[side].get("effect_profile", {}).get("host_footprints", {})
+                           for side in ("candidate", "expert"))
+            for direction in ("read", "write"):
+                a, b = (view.get(direction, {}).get("by_buffer", {}) for view in (left, right))
+                for name in sorted(a.keys() & b.keys())[:8]:
+                    print(f"  {name} {direction}: candidate {a[name]['requests']} requests / "
+                          f"{a[name]['footprint_bytes']} footprint bytes, expert {b[name]['requests']} requests / "
+                          f"{b[name]['footprint_bytes']} footprint bytes")
+    if delta := result.get("rolling_delta"):
+        print(f"Grouped transport removes {delta['fences_removed']} fences "
+              f"and uses {delta['extra_cache_bytes']} additional cache bytes")
+    if delta := result.get("atlas_schedule"):
+        print(f"Atlas {delta['relation']}, explicit delay cycles "
+              f"{delta['candidate_delay_cycles']} → {delta['expert_delay_cycles']}")
     opportunities = result.get("opportunities", [])
+    for row in result.get("extra_operand_reads", ()):
+        print(f"{row['buffer']} has {row['extra_footprint_bytes']} extra requested footprint bytes "
+              f"over the same {row['unique_bytes']} bytes of the input")
+        if witness := row["candidate"].get("repeated_interval"):
+            print(f"  Candidate requests {witness['requests']} both read byte interval {witness['range']}.")
+        if route := row.get("library_route"):
+            print(f"  Library {route['id']}: {route['when']}")
     for row in opportunities[:5]:
         print(f"{row['kind']} ({row['status']}): candidate loads {row['candidate_loads'][:2]}, "
               f"expert loads {row['expert_loads'][:2]}")
@@ -253,10 +503,24 @@ def _analyze(args) -> int:
         print(f"{len(opportunities) - 5} more opportunities recorded in analysis.json")
     for row in result.get("compiler_hints", []):
         marker = "Cross-target hypothesis" if row.get("status") == "cross_target_hypothesis" else "Inspect"
-        print(f"{marker} {row['family']} using expert loads {row['expert_loads'][:2]}. "
-              "Check applicability in placed MLIR.")
+        if row.get("relation") == "scale_reload":
+            witness = row["candidate"]
+            print(f"  Event {witness['reload']} reloads {witness['scale_bytes']} scale bytes between "
+                  f"requantization {witness['producer']} and product {witness['consumer']}")
+        evidence = f" using expert loads {row['expert_loads'][:2]}" if row["expert_loads"] else ""
+        print(f"{marker} {row['family']}{evidence}. Check applicability in placed MLIR.")
+        if row.get("relation") == "same_requests_different_staging":
+            print(f"  {row['buffer']} in {row['memory']}, {row['candidate']['rows_per_band']} rows per band")
+            for side in ("candidate", "expert"):
+                view = row[side]
+                print(f"  {side} requests touching each band {view['requests_touching_band']}, "
+                      f"band sequence {view['band_sequence']}, first-use gaps in commands {view['first_use_gap_commands']}")
+        if row.get("relation") == "matching_effect_witness":
+            print(f"  Matching logical buffer ranges at candidate loads {row['candidate_loads'][:2]}.")
         if destination := row.get("destination"):
             print(f"  Destination {destination['status']}: {len(destination['candidates'])} legal candidates to inspect.")
+        for route in row.get("library_routes", ()):
+            print(f"  Library {route['id']}: {route['when']}")
         for example in row.get("examples", []):
             name = example["buffer"][:48]
             print(f"  {name!r}: {example['rows'][0]} → {example['rows'][1]} rows, {example['row_bytes']} bytes/row, "
@@ -267,6 +531,16 @@ def _analyze(args) -> int:
                 print("  Candidate overlap is unestablished in the lift.")
             print("  Derive each iteration's required rows from candidate indexing. Retain completed rows still in use "
                   "and load only entering rows. Check padding and tails against the reference and time the linked binary.")
+    return 0
+
+
+def _qualify(args) -> int:
+    from .feedback import qualify
+
+    result = qualify(**{k: getattr(args, k) for k in (
+        "analysis", "broker_log", "citation", "candidate", "before", "after", "before_grade", "after_grade",
+        "target", "facts", "before_rtl", "after_rtl", "max_events", "out")})
+    print(json.dumps({k: result[k] for k in ("mechanism", "modeled_cycle_delta", "rtl") if k in result}, indent=2))
     return 0
 
 
@@ -290,6 +564,9 @@ def _oracle(args) -> int:
         print(f"first mismatch: executed {r['first_mismatch']['executed']}, lifted {r['first_mismatch']['lifted']}")
     if args.out:
         print(f"wrote {args.out / 'oracle.json'}")
+    if args.require_exact and not r["exact_command_match"]:
+        print("Exact command check failed. Inspect path completeness, command count, words and operands.")
+        return 1
     return 0 if r["verdict"] == "ok" else 1
 
 

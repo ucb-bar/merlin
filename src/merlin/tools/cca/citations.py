@@ -9,10 +9,14 @@ from merlin.common.disk import open_text
 SCHEMA = "merlin.cca_citations.v1"
 
 
+def _observations(report):
+    return (*report.get("compiler_hints", ()), *report.get("extra_operand_reads", ()))
+
+
 def issue(report, report_sha256):
     """Identify the exact offer shown to the author, including its input and path scope."""
     citations = {}
-    for hint in report.get("compiler_hints", ()):
+    for hint in _observations(report):
         record = {
             "schema": SCHEMA,
             "analysis_sha256": report_sha256,
@@ -41,7 +45,7 @@ def verify(analysis, broker_log, citation):
             if (call.get("action") == "cca_analyze" and call.get("error") is False
                     and evidence.get("schema") == SCHEMA
                     and evidence.get("citations", {}).get(citation) == expected):
-                hint = next(h for h in report["compiler_hints"] if canonical_sha256(h) == expected["hint_sha256"])
+                hint = next(h for h in _observations(report) if canonical_sha256(h) == expected["hint_sha256"])
                 return {
                     **expected, "citation": citation, "observation": hint,
                     "expert_catalog_bound": "expert_catalog" in call.get("bound", ()),

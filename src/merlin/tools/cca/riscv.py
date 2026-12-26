@@ -79,6 +79,34 @@ _OP = {(0, 0): "add", (0, 0x20): "sub", (1, 0): "sll", (2, 0): "slt", (3, 0): "s
        (0, 1): "mul", (1, 1): "mulh", (2, 1): "mulhsu", (3, 1): "mulhu", (4, 1): "div", (5, 1): "divu",
        (6, 1): "rem", (7, 1): "remu"}
 _OPI = {0: "addi", 2: "slti", 3: "sltiu", 4: "xori", 6: "ori", 7: "andi", 1: "slli", 5: "srli"}
+#: Zba, Zbb and Zbs without counts, rotations and byte orders: {major opcode: {(funct3, funct7): (name, extension)}}.
+_BITS = {
+    0x33: {(2, 0x10): ("sh1add", "zba"), (4, 0x10): ("sh2add", "zba"), (6, 0x10): ("sh3add", "zba"),
+           (7, 0x20): ("andn", "zbb"), (6, 0x20): ("orn", "zbb"), (4, 0x20): ("xnor", "zbb"),
+           (4, 5): ("min", "zbb"), (5, 5): ("minu", "zbb"), (6, 5): ("max", "zbb"), (7, 5): ("maxu", "zbb"),
+           (1, 0x24): ("bclr", "zbs"), (5, 0x24): ("bext", "zbs"), (1, 0x34): ("binv", "zbs"), (1, 0x14): ("bset", "zbs")},
+    0x3B: {(0, 4): ("add.uw", "zba"), (2, 0x10): ("sh1add.uw", "zba"), (4, 0x10): ("sh2add.uw", "zba"),
+           (6, 0x10): ("sh3add.uw", "zba"), (4, 4): ("zext.h", "zbb")},
+    0x13: {(1, 0x24): ("bclri", "zbs"), (5, 0x24): ("bexti", "zbs"), (1, 0x34): ("binvi", "zbs"), (1, 0x14): ("bseti", "zbs"),
+           (1, 0x30): ("sext", "zbb")},
+    0x1B: {(1, 4): ("slli.uw", "zba")},
+}
+#: What each does with a and b, in base instructions that ``f`` computes.
+BITS = {
+    **{f"sh{k}add": lambda f, a, b, k=k: f("add", f("sll", a, k), b) for k in (1, 2, 3)},
+    **{f"sh{k}add.uw": lambda f, a, b, k=k: f("add", f("sll", f("and", a, 0xFFFFFFFF), k), b) for k in (1, 2, 3)},
+    "add.uw": lambda f, a, b: f("add", f("and", a, 0xFFFFFFFF), b),
+    "sll.uw": lambda f, a, b: f("sll", f("and", a, 0xFFFFFFFF), b),
+    "andn": lambda f, a, b: f("and", a, f("xor", b, -1)),
+    "orn": lambda f, a, b: f("or", a, f("xor", b, -1)),
+    "xnor": lambda f, a, b: f("xor", f("xor", a, b), -1),
+    "sext": lambda f, a, b: f("sra", f("sll", a, 64 - b), 64 - b),
+    "zext.h": lambda f, a, b: f("and", a, 0xFFFF),
+    "bset": lambda f, a, b: f("or", a, f("sll", 1, b)),
+    "bclr": lambda f, a, b: f("and", a, f("xor", f("sll", 1, b), -1)),
+    "binv": lambda f, a, b: f("xor", a, f("sll", 1, b)),
+    "bext": lambda f, a, b: f("and", f("srl", a, b), 1),
+}
 _BRANCH = {0: "beq", 1: "bne", 4: "blt", 5: "bge", 6: "bltu", 7: "bgeu"}
 _LOAD = {0: ("lb", 1, True), 1: ("lh", 2, True), 2: ("lw", 4, True), 3: ("ld", 8, True),
          4: ("lbu", 1, False), 5: ("lhu", 2, False), 6: ("lwu", 4, False)}
@@ -90,6 +118,8 @@ def decode(word: int, machine: Machine) -> Inst | None:
     op, rd, f3, rs1, rs2, f7 = word & 0x7F, (word >> 7) & 31, (word >> 12) & 7, (word >> 15) & 31, (word >> 20) & 31, word >> 25
     imm_i = sext(word >> 20, 12)
     rv64 = machine.xlen == 64
+    if rv64 and (found := _BITS.get(op, {}).get((f3, f7 if op in (0x33, 0x3B) else f7 & ~1))) and machine.has(found[1]):
+        return _bits(found[0], op, rd, rs1, rs2, word)
     if op == 0x37:
         return Inst("lui", "lui", rd, imm=sext(word & 0xFFFFF000, 32), word=word)
     if op == 0x17:
@@ -111,24 +141,24 @@ def decode(word: int, machine: Machine) -> Inst | None:
         if f3 in (1, 5):
             shamt = (word >> 20) & (0x3F if rv64 else 0x1F)
             upper = word >> (26 if rv64 else 25)
-            if upper not in (0, 0x10 if rv64 else 0x20):
+            if upper not in ((0, 0x10 if rv64 else 0x20) if f3 == 5 else (0,)):
                 return None
             name = "slli" if f3 == 1 else ("srai" if upper else "srli")
             return Inst("op_imm", name, rd, rs1, imm=shamt, word=word)
         return Inst("op_imm", _OPI[f3], rd, rs1, imm=imm_i, word=word)
-    if op == 0x33 and (f3, f7) in _OP and (f7 != 1 or "m" in machine.extensions):
+    if op == 0x33 and (f3, f7) in _OP and (f7 != 1 or machine.has("m")):
         return Inst("op", _OP[(f3, f7)], rd, rs1, rs2, word=word)
     if rv64 and op == 0x1B:
         if f3 == 0:
             return Inst("op_imm", "addiw", rd, rs1, imm=imm_i, word=word)
-        if f3 in (1, 5) and f7 in (0, 0x20):
+        if (f3, f7) in ((1, 0), (5, 0), (5, 0x20)):
             return Inst("op_imm", {1: "slliw", 5: "sraiw" if f7 else "srliw"}[f3], rd, rs1, imm=rs2, word=word)
         return None
     if rv64 and op == 0x3B:
         names = {(0, 0): "addw", (0, 0x20): "subw", (1, 0): "sllw", (5, 0): "srlw", (5, 0x20): "sraw",
                  (0, 1): "mulw", (4, 1): "divw", (5, 1): "divuw", (6, 1): "remw", (7, 1): "remuw"}
         return Inst("op", names[(f3, f7)], rd, rs1, rs2, word=word) if (f3, f7) in names else None
-    if op == 0x0F:
+    if op == 0x0F and f3 < 2:
         return Inst("fence", "fence.i" if f3 == 1 else "fence", word=word)
     if op == 0x73:
         if word == 0x00000073:
@@ -139,11 +169,20 @@ def decode(word: int, machine: Machine) -> Inst | None:
             name = ["", "csrrw", "csrrs", "csrrc", "", "csrrwi", "csrrsi", "csrrci"][f3]
             return Inst("csr", name, rd, rs1, imm=word >> 20, word=word)
         return Inst("system", "system", word=word)  # wfi, mret, ...
-    if op == 0x2F and "a" in machine.extensions:
+    if op == 0x2F and machine.has("a"):
         return Inst("amo", "amo", rd, rs1, rs2, word=word)
-    if op in (0x07, 0x27, 0x43, 0x47, 0x4B, 0x4F, 0x53) and "f" in machine.extensions:
+    if op in (0x07, 0x27, 0x43, 0x47, 0x4B, 0x4F, 0x53) and machine.has("f"):
         return _float(word, op, rd, rs1, rs2, f3, f7, imm_i)
     return None
+
+
+def _bits(name, op, rd, rs1, rs2, word) -> Inst | None:
+    if op in (0x33, 0x3B):
+        return Inst("op", name, rd, rs1, rs2, word=word) if name != "zext.h" or not rs2 else None
+    if name != "sext":
+        return Inst("op_imm", name, rd, rs1, imm=(word >> 20) & 63, word=word)
+    shape = {0x604: ("sext.b", 8), 0x605: ("sext.h", 16)}.get(word >> 20)
+    return shape and Inst("op_imm", shape[0], rd, rs1, imm=shape[1], word=word)
 
 
 _FP_OPS = {0x00: "fadd", 0x01: "fsub", 0x02: "fmul", 0x03: "fdiv", 0x0B: "fsqrt", 0x04: "fsgnj", 0x05: "fminmax",
@@ -222,8 +261,8 @@ def expand_compressed(half: int, machine: Machine) -> int | None:
         if f3 == 3:
             if full_rd == 2:
                 imm = (b(12, 12) << 9) | (b(4, 3) << 7) | (b(5, 5) << 6) | (b(2, 2) << 5) | (b(6, 6) << 4)
-                return itype(sext(imm, 10), 2, 0, 2, 0x13)
-            return ((imm6 & 0xFFFFF) << 12) | (full_rd << 7) | 0x37
+                return itype(sext(imm, 10), 2, 0, 2, 0x13) if imm else None
+            return ((imm6 & 0xFFFFF) << 12) | (full_rd << 7) | 0x37 if imm6 else None
         if f3 == 4:
             sub = b(11, 10)
             if sub in (0, 1):
@@ -508,6 +547,8 @@ class Step:
 
 def _alu(name: str, a: int, b: int, xlen: int) -> int | None:
     mask = (1 << xlen) - 1
+    if name in BITS:
+        return BITS[name](lambda op, x, y: _alu(op, x, y & mask, xlen), a, b)
     sa, sb = sext(a, xlen), sext(b, xlen)
     if name.endswith("w"):
         a32, b32 = a & 0xFFFFFFFF, b & 0xFFFFFFFF
@@ -523,13 +564,15 @@ def _alu(name: str, a: int, b: int, xlen: int) -> int | None:
            "srl": a >> shift, "sra": sa >> shift, "or": a | b, "and": a & b, "mul": a * b,
            "mulh": (sa * sb) >> xlen, "mulhsu": (sa * b) >> xlen, "mulhu": (a * b) >> xlen,
            "div": (int(sa / sb) if sb else -1), "divu": (a // b if b else mask),
-           "rem": (sa - sb * int(sa / sb) if sb else sa), "remu": (a % b if b else a)}.get(name)
+           "rem": (sa - sb * int(sa / sb) if sb else sa), "remu": (a % b if b else a),
+           "min": min(sa, sb), "max": max(sa, sb), "minu": min(a, b), "maxu": max(a, b)}.get(name)
     return None if res is None else res & mask
 
 
-_IMM_OPS = {"addi": "add", "slti": "slt", "sltiu": "sltu", "xori": "xor", "ori": "or", "andi": "and",
-            "slli": "sll", "srli": "srl", "srai": "sra", "addiw": "addw", "slliw": "sllw", "srliw": "srlw",
-            "sraiw": "sraw"}
+IMMEDIATE = {"addi": "add", "slti": "slt", "sltiu": "sltu", "xori": "xor", "ori": "or", "andi": "and",
+             "slli": "sll", "srli": "srl", "srai": "sra", "addiw": "addw", "slliw": "sllw", "srliw": "srlw",
+             "sraiw": "sraw", "slli.uw": "sll.uw", "sext.b": "sext", "sext.h": "sext", "bseti": "bset", "bclri": "bclr",
+             "binvi": "binv", "bexti": "bext"}
 
 
 def execute(state: State, pc: int, inst: Inst) -> Step:
@@ -556,7 +599,7 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
         b = inst.imm & m.mask
         # A register move preserves the value even when its bits are unknown.
         copied = inst.rs1 if inst.name == "addi" and inst.imm == 0 else None
-        write(None if a is None else _alu(_IMM_OPS[inst.name], a, b, m.xlen), ids[inst.rs1], copy_from=copied)
+        write(None if a is None else _alu(IMMEDIATE[inst.name], a, b, m.xlen), ids[inst.rs1], copy_from=copied)
     elif k == "lui":
         write(inst.imm & m.mask)
     elif k == "auipc":

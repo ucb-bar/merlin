@@ -41,7 +41,8 @@ def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(m
                                {"SPAD_REQUANT": _spec_layout(payload, "host_gpr")}, set(declared), {}, writes,
                                {scratch.name: scratch}, operand_slices={}, spec_constants=declared)
     command = commands["SPAD_REQUANT"]
-    env = {**declared, "m": 64, "n": 64, "src": 4096, "dst": 128, "fp4": 0, "lut": 0, "scale_dram": 0xa000}
+    env = {**declared, "m": 64, "n": 64, "src": 4096, "dst": 128, "fp4": 0, "fp6": 0, "alt": 0,
+           "lut": 0, "scale_dram": 0xa000}
     scale = writes["SPAD_REQUANT"].evaluate(env, MASK)
     result = command.evaluate(env, set(), None, scale)
     assert result["scope"] == "operand_only"
@@ -53,7 +54,8 @@ def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(m
         "scales [group][row]", 2, 64, 64,
     )
     assert "exceeds storage depth" in command.evaluate(env | {"dst": 16383}, set(), None, scale)["unknown"]
-    assert "requires" in command.evaluate(env | {"lut": 1}, set(), None, scale)["unknown"]
+    for flag in ("lut", "fp4", "fp6", "alt"):
+        assert "requires" in command.evaluate(env | {flag: 1}, set(), None, scale)["unknown"]
 
 
 @pytest.fixture(scope="module")

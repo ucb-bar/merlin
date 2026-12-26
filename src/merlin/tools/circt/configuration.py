@@ -37,7 +37,7 @@ def _declaration(target: str, design: Path | None) -> tuple[Path, dict]:
 def _env(design: Path, declaration: dict, key: str) -> str | None:
     canonical = design.name
     alias = declaration.get("env_target", canonical)
-    # MX-Gemmini keeps its earlier GEMMINI_MX spelling as a compatibility alias.
+    # `env_target` is an earlier spelling of the target's variables, kept as an alias.
     for origin in designs.ORIGINS:
         for target in dict.fromkeys((canonical, alias)):
             value, found = designs.lookup(paths.target_env_name(target, key), design)

@@ -26,6 +26,63 @@ def _env(*names):
     return [Path(v) for v in values]
 
 
+def test_cca_binds_the_placed_schedule_and_generated_isa_to_the_object(tmp_path):
+    import json
+
+    from merlin.compiler.target.common.loops.scf_commands import read_schedules
+    from merlin.contracts import load_design
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.oot.grading import probe
+    from merlin.oot.repository import forms, hooks, scaffold
+    from merlin.runtime.artifact import assemble_llvm, llvm_tool
+
+    (facts,) = _env("MERLIN_GEMMINI_FACTS")
+    try:
+        for tool in ("mlir-opt", "mlir-translate", "clang"):
+            llvm_tool(tool)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    spec = DESIGNS / "gemmini" / "spec"
+    repo, build = tmp_path / "oot", tmp_path / "compile"
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["commands", "isa"],
+                    design=spec, input="merlin.placed")
+    pipeline = {"schema": hooks.PIPELINE_SCHEMA, "passes": [
+        {"name": "group", "after": "commands", "library": "dense.widen_loads"},
+    ]}
+    (repo / "dialect/transforms/pipeline.json").write_text(json.dumps(pipeline))
+    placed = tmp_path / "placed.mlir"
+    placed.write_text(forms.placed_program("dispatch", 17, 64, 64, design=load_design(spec)))
+    record = probe.compile(repo, placed, build, design=spec)
+    stages = {row["level"]: build / row["ir"] for row in record["stages"]}
+    symbol = record["program_bindings"]["0"]
+    schedule = read_schedules(stages["commands"].read_text())[symbol]
+    elf = assemble_llvm(stages["llvm"], build / "device.o", entry=None, parameter_count=None, timeout=120)
+    kwargs = dict(elf=elf, target=spec.parent / "cca.json", facts=facts, entry=symbol, html=False,
+                  compile_dir=build, compile_input=placed,
+                  buffers={f"a{i}": (arg.name, arg.nbytes, None) for i, arg in enumerate(schedule.args)})
+    lift = api.lift(out=tmp_path / "lift", **kwargs)
+    compiler = lift["compiler"]
+    assert compiler["binary_sha256"] == lift["program"]["sha256"]
+    assert len(compiler["events"]) == lift["status"]["commands"]
+    assert compiler["contract"]["tensors"][0]["shape"] == [17, 64]
+    assert compiler["passes"][0]["declared_library"] == "dense.widen_loads"
+    assert compiler["passes"][0]["changed_selected_commands"]
+    report = api.analyze(tmp_path / "lift", tmp_path / "analysis")
+    reads = report["candidate"]["effect_profile"]["host_footprints"]["read"]
+    assert reads["by_buffer"]["rhs"]["footprint_bytes"] == 64 * 64
+
+    with pytest.raises(ValueError, match="requires a complete, unassumed binary lift"):
+        api.lift(out=tmp_path / "prefix", max_events=1, **kwargs)
+
+    # Change the first generated load configuration's host stride, leaving the object intact.
+    isa = stages["isa"].read_text()
+    changed = isa.replace("value = 64 : i64", "value = 80 : i64", 1)
+    assert changed != isa
+    stages["isa"].write_text(changed)
+    with pytest.raises(ValueError, match="ISA stage differs from lifted command"):
+        api.lift(out=tmp_path / "wrong-stride", **kwargs)
+
+
 @pytest.mark.parametrize("design, env, missing", [
     ("gemmini", "MERLIN_GEMMINI_FACTS", []),
     ("atlas", "MERLIN_ATLAS_FACTS", []),
@@ -160,11 +217,16 @@ def test_atlas_pinned_vpu_and_accumulator_effects(tmp_path):
     assert vpu["effects"]["local_reads"][0]["operand_fact"] == "operand.io_instr.18_13"
     incomplete_effects = [e["effects"] for e in lifted["events"] if e["name"] == "VMATMUL_ACC_MXU0"]
     assert incomplete_effects and all(e["scope"] == "operand_only" for e in incomplete_effects)
-    assert all(e["unmodeled_register_files"] == ["mxu_weight_slot"] for e in incomplete_effects)
+    altered = FactSet.read(facts / "facts.json")
+    if any(f.id == "register_array.AtlasCore.mxu0.wbuf.weightSlot0" for f in altered.facts):
+        assert all("unmodeled_register_files" not in e for e in incomplete_effects)
+        assert [r["rows"] for e in incomplete_effects for r in e["local_reads"]
+                if r["memory"] == "mxu0_weights"] == [[0, 32], [32, 64]]
+    else:
+        assert all(e["unmodeled_register_files"] == ["mxu_weight_slot"] for e in incomplete_effects)
     assert compare(lifted, lifted)["opportunities"] == []
 
     # The exact same unknown hardware field must fail admission before analysis uses storage footprints.
-    altered = FactSet.read(facts / "facts.json")
     altered.facts = [fact for fact in altered.facts if fact.id != "operand.io_instr.18_13"]
     with pytest.raises(LiftError, match="no compatible ISA/RTL layout"):
         load_target(binding, altered)

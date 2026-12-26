@@ -640,3 +640,17 @@ def test_loop_conv_ws_unrolls_into_the_commands_its_units_issue(gemmini, c):
         (flips, preloads, stays)
     assert counts["LOAD_CMD"] == rtl_conv_input(c)[0]
     assert counts["CONFIG_CMD"] == 3 + c["transpose_input_3120"]
+
+
+@pytest.mark.parametrize(("name", "state"), [("LOAD_CMD", 0), ("LOAD2_CMD", 1), ("LOAD3_CMD", 2)])
+def test_primitive_zero_fill_and_stride_zero_bias_match_load_controller(gemmini, name, state):
+    _, _, reads, constants = gemmini
+    prefix = f"CONFIG_CMD.load.state{state}."
+    env = constants | {"host_address": 0x9000, "destination_rows": 16, "destination_columns": 5,
+                       "destination_is_accumulator": 1, prefix + "pixel_repeats": 1,
+                       prefix + "host_stride_bytes": 0, prefix + "shrink": 0}
+    bias = reads[name].evaluate(env, MASK)
+    assert bias["ranges"] == [[0x9000, 0x9014]] and bias["regions"][0]["rows"] == 1
+    assert reads[name].evaluate(env | {prefix + "shrink": 1}, MASK)["ranges"] == [[0x9000, 0x9005]]
+    assert reads[name].evaluate({"host_address": 0}, MASK)["ranges"] == []
+    assert "unbounded" in reads[name].evaluate(env | {prefix + "shrink": None}, MASK)

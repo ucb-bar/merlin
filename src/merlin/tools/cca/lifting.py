@@ -154,8 +154,8 @@ def load_elf(path: Path, place: dict[str, int] | None = None, *, object_base: in
     return Program(str(path), _sha256(data), "elf", segments, symbols, code=sorted(code))
 
 
-def _atlas_li_words(source: str) -> tuple[int, ...] | None:
-    """The Atlas assembler's one- or two-word expansion of a literal load."""
+def _li_words(source: str) -> tuple[int, ...] | None:
+    """The one- or two-word RISC-V expansion of a literal load."""
     fields = source.lower().replace(",", " ").split()
     if len(fields) != 3 or fields[0] != "li" or not fields[1].startswith("x") or not fields[1][1:].isdecimal():
         return None
@@ -175,7 +175,7 @@ def _atlas_li_words(source: str) -> tuple[int, ...] | None:
 
 
 def load_words(path: Path, source: Path | None = None) -> Program:
-    """Load word-addressed hex and map optional assembly, including Atlas literal loads."""
+    """Load word-addressed hex and map optional assembly, including literal loads."""
     raw = Path(path).read_text()
     words = [int(line.strip(), 16) for line in raw.splitlines() if line.strip()]
     program = Program(str(path), _sha256(raw.encode()), "words", [], {}, words)
@@ -189,7 +189,7 @@ def load_words(path: Path, source: Path | None = None) -> Program:
             if code.endswith(":") and identifier(code[:-1], first=ascii_letters + "_."):
                 symbols[code[:-1]] = len(rows)
                 continue
-            expansion = _atlas_li_words(code)
+            expansion = _li_words(code)
             size = len(expansion) if expansion else 1
             if expansion and tuple(words[len(rows):len(rows) + size]) != expansion:
                 valid = False
@@ -760,10 +760,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                           "fields": [{"name": f["name"], "form": f["form"], **st.to_json()} for f, st in site["fields"] if st.count],
                           "loops": [lp["id"] for lp in sorted(inner, key=lambda lp: len(lp["body"]))]})
     commands = sum(site["count"] for site in sites.values())
+    entry_name = entry if isinstance(entry, str) and entry else program.symbol_at(entry_pc)
     return {
         "schema": SCHEMA,
         "program": {"path": program.path, "sha256": program.sha256, "kind": program.kind,
-                    "entry": program.symbol_at(entry_pc) or entry_pc,
+                    "entry": entry_name or entry_pc,
                     "registers": {k: f"0x{v:x}" for k, v in (registers or {}).items()},
                     **({"buffers": {r["name"]: {"register": reg, "address": r["address"], "bytes": r["bytes"]}
                                     for reg, r in placed.items()}} if placed else {}),
