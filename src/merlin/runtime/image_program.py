@@ -55,14 +55,15 @@ def _reads(op):
 
 
 def _outside(calls, moves):
-    """The movements that are not between two computations of the device, not even over other movements."""
+    """The movements that the device gains nothing from: no computation of it reads the result, or none computes or reads the operand.
+    Movements in between do not count."""
     def joined(near):
         found = calls.keys() - moves
         while more := {move for move in moves - found if near(move) & found}:
             found |= more
         return found
 
-    fed = joined(lambda move: {value.owner for value in move.operands})
+    fed = joined(lambda move: {op for value in move.operands for op in (value.owner, *(use.operation for use in value.uses))})
     read = joined(lambda move: {use.operation for value in move.results for use in value.uses})
     return moves - (fed & read)
 
@@ -122,7 +123,7 @@ def _interface(calls, functions, units):
 
 def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
     """Replace the device calls of a placed program with external calls, and return one image for each group of them. A movement
-    stays on the device only between two of its computations, because next to the host its data leaves the device anyway."""
+    goes to the host if the device would load or store its data only for that."""
     outlined.verify(module, [design])
     entry = ir.entry_function(module)
     block = entry.body.block

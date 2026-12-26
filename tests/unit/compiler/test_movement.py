@@ -103,12 +103,12 @@ def test_a_movement_of_weights_runs_before_the_model(kind, moved):
     assert len(outlined.dispatches(ir.parse(lowered.text))) == moved
 
 
-def test_a_movement_is_on_the_device_only_between_two_of_its_computations():
+def test_a_movement_is_on_the_device_only_if_the_device_has_its_operand_and_reads_its_result():
     atlas = DESIGNS["atlas"]
-    turn = Move("transpose", "transpose", (4, 8), "f8E4M3FN")
-    steps = [Step("pack", ("quantize",), (WHOLE,), 4, 8, ("bf16", "f8E4M3FN")), turn, turn,
-             Product((1, 8, 5, 4), False, ("f8E4M3FN", "bf16"), "matmul"), Product((1, 8, 5, 4), False, ("f8E4M3FN", "bf16"), "matmul")]
-    module = ir.parse(program(atlas, steps, [[0], [(0, 0)], [1], [(1, 0), 2], [(2, 0), 2]]))
+    turn, matmul = Move("transpose", "transpose", (8, 8), "f8E4M3FN"), Product((1, 8, 8, 8), False, ("f8E4M3FN", "bf16"), "matmul")
+    steps = [Step("pack", ("quantize",), (WHOLE,), 8, 8, ("bf16", "f8E4M3FN")), turn, turn, turn, matmul, matmul, matmul]
+    computed, read, neither = (1, 0), (2, 0), (3, 0)
+    module = ir.parse(program(atlas, steps, [[0], [(0, 0)], [1], [2], [computed, 1], [read, 1], [neither, 1]]))
     image, = split(module, atlas)
-    assert [row.mapping for row in outlined.dispatches(ir.parse(image.interface))] == ["pack", "transpose", "matmul", "matmul"]
+    assert [row.mapping for row in outlined.dispatches(ir.parse(image.interface))] == ["pack", *2 * ["transpose"], *3 * ["matmul"]]
     assert ir.print_generic(module).count("linalg.transpose") == 1
