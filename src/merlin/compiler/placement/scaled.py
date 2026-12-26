@@ -4,6 +4,9 @@ A prepared program has every sum of int8 products as a matrix product (:mod:`mer
 scale and the rounding to int8 come after it in loops of their own. If the device has an operation for exactly these steps
 (``Device.scaled``), all of them become one call of a placed function (:mod:`merlin.compiler.interface.scaled`).
 
+The scale is a number, or a tensor of FP32 with one for each column. An operation that takes such scales gets them and the bias of the
+program, which is zero if there is none. A tensor that the program computes, or gets when it runs, is not looked into.
+
 A convolution is a matrix product whose first factor has the windows of an image. The loop that writes them out still says which
 number of the image each one is. From there the kernel, the strides, the dilations and the padding are read back, the device
 gets the image itself, and that loop goes away. The padding stays on the host if the operation does not take it, and a
@@ -60,13 +63,14 @@ class Window:
 class Match:
     """What an operation of the device does for a product. ``last`` is the loop that rounds to int8, and ``parts`` has the axes of its
     result as parts of those of the sums. ``swapped`` says that the device multiplies the transposed factors in the other order.
-    ``bias`` is a number or a tensor, and which axes of the sums it has."""
+    ``bias`` is a number or a tensor, and which axes of the sums it has. ``scales`` is the same for a tensor of scales."""
     step: Scaled
     last: Operation
     parts: list
     swapped: bool
     window: Window | None
     bias: tuple | None
+    scales: tuple | None
 
 
 def _after(offer):
@@ -128,8 +132,13 @@ class _Steps(_Selection):
     most = 1 << 22
 
     def scaled(self, offer, value, free):
-        """(integer, scale, nothing more) for a scaled sum, or None."""
+        """(integer, scale, nothing more) for a scaled sum, or None. The scale is a number, or what a loop reads from a tensor."""
         value, steps = read.scaling(value)
+        if not steps and not isinstance(value, BlockArgument) and value.owner.name == "arith.mulf":
+            for whole, scale in (value.owner.operands, value.owner.operands[::-1]):
+                whole, scale = read.source(whole), read.source(scale)
+                if not isinstance(whole, BlockArgument) and whole.owner.name == "arith.sitofp" and isinstance(scale, BlockArgument):
+                    return whole.owner.operands[0], scale, {}
         factor = abs(prod(number if name == "mul" else 1 / number for name, number in steps))
         alone = [name for name, _ in steps] == ["mul"]
         if isinstance(value, BlockArgument) or value.owner.name != "arith.sitofp" or not alone and factor * self.most < 130:
@@ -145,8 +154,8 @@ class _Sums(Factors):
     def __init__(self, module, design, device):
         super().__init__(entry_function(module).body.block, i8)
         self.module, self.design = module, design
-        self.offers = sorted((offer for offer in device.scaled if offer.elements == ("i8", "i8") and not offer.per_channel),
-                             key=lambda offer: offer.kinds[0] == "matmul")
+        self.offers = sorted(
+            (offer for offer in device.scaled if offer.elements == ("i8", "i8")), key=lambda offer: offer.kinds[0] == "matmul")
         after = {offer.kinds[1:]: _after(offer) for offer in self.offers}
         device.chains = sorted(after.values(), key=lambda offer: -len(offer.kinds))
         self.reader = _Steps(module, device, design.name)
@@ -188,20 +197,31 @@ class _Sums(Factors):
         *_, rows, columns = range(len(shape := shape_of(op.results[0])))
         first, second = self.windows(op.operands[0], False), self.windows(op.operands[1], True)
         swapped = bool(second) and not first
-        if bias is not None and (axes := {*bias[1]} & {rows, columns}):
+        scales = None if is_number(scale) else scale
+        if axes := {axis for one in (bias, scales) if one is not None for axis in one[1]} & {rows, columns}:
             if len(axes) == 2:
-                raise Refused("its bias is not one number for each column")
+                raise Refused("its bias or its scale is not one number for each column")
             swapped = axes == {rows}
         rows, columns, inside = *((columns, rows) if swapped else (rows, columns)), shape_of(op.operands[0])[-1]
         reason = f"no operation does {', '.join(kinds)} after a product of this shape"
-        for offer in self.offers:
+        offers = [offer for offer in self.offers if offer.per_channel == (scales is not None)]
+        if scales is not None:
+            if not offers:
+                raise Refused("no single number scales its sums")
+            if bias is None and not any(offer.kinds[1:] == kinds for offer in offers):
+                kinds, bias = ("add", *kinds), (0, ())
+        for offer in offers:
             if offer.kinds[1:] != kinds:
                 continue
             if bias is not None and offer.bias != (found := "i32" if is_number(bias[0]) else str(kind_of(bias[0]))):
                 reason = f"its bias is {found} and not {offer.bias}"
                 continue
-            if (rounding := accepted(offer, "even", scale)) is None:
-                reason = f"the design does not accept the scale {scale:g} with this rounding"
+            if scales is not None and not offer.spans(known := read.numbers(scales[0]) or ()):
+                reason = f"its scales are from {min(known):g} to {max(known):g}, and the design has scales from 0 to {offer.scale.max:g}"
+                continue
+            if (rounding := accepted(offer, "even", None if scales else scale)) is None:
+                reason = "the design does not accept this rounding" if scales else (
+                    f"the design does not accept the scale {scale:g} with this rounding")
                 continue
             step = Scaled(offer.operation, offer.kinds, (shape[rows], inside), (inside, shape[columns]), rounding[0], offer.elements,
                           offer.bias, **rounding[1])
@@ -213,7 +233,7 @@ class _Sums(Factors):
                     if prod(step.result[:3]) != shape[rows] or not offer.fits(step.kernel, step.strides, step.dilations, step.pads):
                         continue
                 if ANCHOR not in last.attributes or step.types()[1] == [last.results[0].type]:
-                    return Match(step, last, parts, swapped, window, bias)
+                    return Match(step, last, parts, swapped, window, bias, scales)
         raise Refused(reason)
 
     def ending(self, op):
@@ -268,7 +288,8 @@ class _Sums(Factors):
             [IteratorTypeAttr(IteratorType.PARALLEL)] * len(shape), [kind]))
 
     def scaling(self, op, total):
-        """The steps that compute ``total`` from the sums: their names, the bias, if there is one, and the scale."""
+        """The steps that compute ``total`` from the sums: their names, the bias, if there is one, and the scale. A scale that is not a
+        number is a tensor and the axes of the sums that it has."""
         value = total.owner.regions[0].block.last_op.operands[0]
         sums = op.results[0], tuple(range(len(shape_of(total))))
         if (found := self.reader.chain(value)) is not None:
@@ -277,7 +298,7 @@ class _Sums(Factors):
                 term, bias = sorted((term, others[0]), key=lambda one: _operand(one) != sums)
                 bias = (bias, ()) if is_number(bias) else _operand(bias)
             if _operand(term) == sums and (bias is None) == ("add" not in kinds):
-                return kinds, bias, float(np.float32(others[-1]))
+                return kinds, bias, float(np.float32(others[-1])) if is_number(others[-1]) else _operand(others[-1])
         rounded = read.rounded_to_int8(value)
         raise Refused("its sums are not rounded to the nearest int8" if rounded is None else "no single number scales its sums"
                       if read.scaled_integer(rounded[0]) is None else "the design has no operation with the steps after it")
@@ -365,8 +386,8 @@ class _Sums(Factors):
             inside = [1 + match.swapped + place for places in window.places for place in places]
             second = self.turned(second, sizes, [0, *inside, 1 if match.swapped else len(sizes) - 1], (count, *step.second))
         operands = [(first, 0 if window is None else 3), (second, 0)]
-        if match.bias is not None:
-            operands.append((self.bias(*match.bias, [*range(rank - 2), matrix[-1]], shape), 0))
+        for one in filter(None, (match.bias, match.scales)):
+            operands.append((self.for_columns(*one, [*range(rank - 2), matrix[-1]], shape), 0))
         total = self.each_group(op, step, operands, count, match.last.attributes.get(ANCHOR))
         parts = [part for axis in match.parts for part in axis]
         layout = sorted(parts, key=lambda part: (matrix.index(part[0]), -part[1]))
@@ -402,8 +423,8 @@ class _Sums(Factors):
             "unit": StringAttr(self.design.name), "sites": ArrayAttr([]), "resident": none, "resident_results": none,
             **placed.attributes(step)}))
 
-    def bias(self, value, axes, wanted, shape):
-        """The bias with these axes of the sums."""
+    def for_columns(self, value, axes, wanted, shape):
+        """A bias or scales with the ``wanted`` axes of the sums."""
         sizes = [shape[axis] for axis in wanted]
         if is_number(value):
             return self.filled(value, i32, sizes)

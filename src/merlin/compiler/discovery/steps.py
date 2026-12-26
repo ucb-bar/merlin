@@ -180,6 +180,14 @@ def number(value):
     return None
 
 
+def numbers(value):
+    """All numbers of a tensor that is a constant, or None."""
+    while not isinstance(value, BlockArgument) and _operation(value.owner) in ("tensor.expand_shape", "tensor.collapse_shape"):
+        value = value.owner.operands[0]
+    held = None if isinstance(value, BlockArgument) or _operation(value.owner) != "arith.constant" else value.owner.value
+    return list(held.iter_values()) if isinstance(held, DenseIntOrFPElementsAttr) else None
+
+
 def _constant(value):
     """Is it known before the program runs?"""
     return number(value) is not None or not isinstance(value, BlockArgument) and (

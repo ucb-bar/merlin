@@ -9,12 +9,14 @@ import pytest
 
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface.operation import WHOLE, Step
-from merlin.compiler.interface.rounding import accepted
+from merlin.compiler.interface.rounding import accepted, differences
+from merlin.compiler.interface.scaled import Scaled
 from merlin.compiler.normalize import normalize
 from merlin.compiler.pipeline import check
 from merlin.contracts import load_design
 from merlin.contracts.isa.realize import Device
 from merlin.oot.grading.operation_programs import program
+from merlin.verification.reference import parse
 
 DESIGN = load_design(Path(__file__).resolve().parents[4] / "examples/designs/nvdla/spec")
 SHAPE = "tensor<16x64xi8>"
@@ -65,3 +67,14 @@ def test_each_operation_may_be_as_far_off_as_the_design_accepts(tmp_path):
 def test_a_program_that_differs_in_more_than_the_rounding_fails(tmp_path, change):
     report = checked(tmp_path, **change)
     assert not report["ok"] and report["outputs_bit_exact"] == [True, False] and report["rounding"]["beyond_tolerance"] == []
+
+
+def test_a_scale_that_an_operation_gets_when_it_runs_has_to_be_in_the_range_of_the_design():
+    offer = next(offer for offer in Device(DESIGN).scaled if offer.operation == "matmul_per_channel")
+    scale, rounding = accepted(offer, "even", None)
+    step = Scaled(offer.operation, offer.kinds, (2, 3), (3, 2), scale, offer.elements, offer.bias, **rounding)
+    module = parse(program(DESIGN, [step]))
+    ones = [np.ones(shape, np.int8) for shape in ((2, 3), (3, 2))]
+    for scales, wrong in (((0.0, 0.249), []), ((0.1, 0.5), [
+            "matmul_per_channel takes scales from 0 to 0.24999237060546875, and gets one of 0.5"])):
+        assert differences(module, [*ones, np.array([7, -9], np.int32), np.array(scales, np.float32)], [DESIGN])[2] == wrong
