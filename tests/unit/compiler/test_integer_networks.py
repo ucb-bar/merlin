@@ -1,4 +1,5 @@
-"""The layers of an int8 network become products, chains and pooling that an int8 array with an accumulator does whole."""
+"""The layers of an int8 network become products, chains and pooling that an int8 array with an accumulator does whole, or products and
+convolutions that a device scales to int8 by itself."""
 
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.verification.reference import evaluate
 
-GEMMINI = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+GEMMINI, NVDLA = (load_design(Path(__file__).resolve().parents[3] / "examples/designs" / name / "spec") for name in ("gemmini", "nvdla"))
 ALL = "affine_map<(n, c, h, w) -> (n, c, h, w)>"
 ROUND = """%t0 = arith.sitofp %x0 : i32 to f32 %t1 = arith.constant 0.0078125 : f32 %t2 = arith.mulf %t0, %t1 : f32
         %t3 = math.roundeven %t2 : f32 %t4 = arith.constant -128.0 : f32 %t5 = arith.constant 127.0 : f32
@@ -46,6 +47,18 @@ def convolution(result, image, weight, output, maps, more):
         ["parallel"] * 4 + ["reduction"] * more, "%t0 = arith.muli %x0, %x1 : i32 %r = arith.addi %y, %t0 : i32")))
 
 
+def scaled(before, shape, bias=None):
+    """The loops after a product: a bias, relu, a scale and the rounding to int8. Images have their channels as the second axis."""
+    wide, rank = f"tensor<{shape}xi32>", shape.count("x") + 1
+    kinds, axes = ["parallel"] * rank, ", ".join(f"d{axis}" for axis in range(rank))
+    whole, own = f"affine_map<({axes}) -> ({axes})>", f"affine_map<({axes}) -> (d1)>"
+    steps = [loop("%s", [(before, wide), bias], wide, [whole, own, whole], kinds, "%r = arith.addi %x0, %x1 : i32")] if bias else []
+    return "\n".join((
+        *steps, loop("%l", [("%s" if bias else before, wide)], wide, [whole] * 2, kinds,
+                     "%t0 = arith.constant 0 : i32 %t1 = arith.cmpi sgt, %x0, %t0 : i32 %r = arith.select %t1, %x0, %t0 : i32"),
+        loop("%q", [("%l", wide)], f"tensor<{shape}xi8>", [whole] * 2, kinds, ROUND)))
+
+
 def placed(source, design=GEMMINI):
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     module = ir.parse(ir.print_generic(prepared.module))
@@ -53,6 +66,16 @@ def placed(source, design=GEMMINI):
     lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", ir.print_generic(module)), [design],
                              {"schema": "merlin.plan", "placement": {"operations": True}})
     return prepared.module, found, ir.parse(lowered.text)
+
+
+def scales_itself(source, *shapes, bias=None):
+    """The steps that NVDLA does for a program, which gives the same numbers with the rounding that the program has."""
+    source, _, module = placed(source, NVDLA)
+    rng = np.random.default_rng(1)
+    arguments = [rng.integers(-128, 128, shape, np.int8) for shape in shapes]
+    arguments += [] if bias is None else [rng.integers(-90000, 90000, bias, np.int32)]
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(outlined.as_written(module)[0], arguments)[0])
+    return [call.step() for call in outlined.dispatches(module)], module
 
 
 def test_a_convolution_with_its_bias_limit_and_scale_is_one_product_and_pooling_one_operation():
@@ -124,3 +147,63 @@ def test_a_sum_takes_the_limit_of_relu_and_no_other(lowest, expected):
     assert [one.step().computation for one in outlined.dispatches(module)] == expected
     given = [np.random.default_rng(seed).integers(-128, 128, (4, 6), np.int8) for seed in (1, 2)]
     assert np.array_equal(evaluate(source, given)[0], evaluate(module, given)[0])
+
+
+@pytest.mark.parametrize("groups", [1, 2])
+def test_a_convolution_with_its_padding_bias_relu_and_scale_is_one_operation_for_each_group(groups):
+    weight, wide = f"tensor<6x{4 // groups}x3x2xi8>", "tensor<2x6x4x3xi32>"
+    maps = ["affine_map<(n, f, h, w, c, y, x) -> (n, c, h * 2 + y, w * 2 + x * 3)>",
+            "affine_map<(n, f, h, w, c, y, x) -> (f, c, y, x)>", "affine_map<(n, f, h, w, c, y, x) -> (n, f, h, w)>"]
+    source = convolution("%c", ("%p", "tensor<2x4x10x9xi8>"), ("%w", weight), wide, maps, 3)
+    if groups > 1:
+        parts = "tensor<2x2x3x4x3xi32>"
+        source = f"""%o = tensor.expand_shape %w [[0, 1], [2], [3], [4]] output_shape [2, 3, 2, 3, 2] : {weight} into tensor<2x3x2x3x2xi8>
+      {loop("%g", [("%p", "tensor<2x4x10x9xi8>"), ("%o", "tensor<2x3x2x3x2xi8>")], parts, [
+          "affine_map<(n, g, f, h, w, c, y, x) -> (n, g * 2 + c, h * 2 + y, w * 2 + x * 3)>",
+          "affine_map<(n, g, f, h, w, c, y, x) -> (g, f, c, y, x)>", "affine_map<(n, g, f, h, w, c, y, x) -> (n, g, f, h, w)>"],
+            ["parallel"] * 5 + ["reduction"] * 3, "%t0 = arith.extsi %x0 : i8 to i32 %t1 = arith.extsi %x1 : i8 to i32 "
+            "%t2 = arith.muli %t0, %t1 : i32 %r = arith.addi %y, %t2 : i32")}
+      %c = tensor.collapse_shape %g [[0], [1, 2], [3], [4]] : {parts} into {wide}"""
+    steps, _ = scales_itself(f"""func.func @forward(%x: tensor<2x4x7x6xi8>, %w: {weight}, %b: tensor<6xi32>) -> tensor<2x6x4x3xi8> {{
+      %zero = arith.constant 0 : i8 %empty = tensor.empty() : tensor<2x4x10x9xi8>
+      %around = linalg.fill ins(%zero : i8) outs(%empty : tensor<2x4x10x9xi8>) -> tensor<2x4x10x9xi8>
+      %p = tensor.insert_slice %x into %around[0, 0, 1, 0] [2, 4, 7, 6] [1, 1, 1, 1] : tensor<2x4x7x6xi8> into tensor<2x4x10x9xi8>
+      {source}
+      {scaled("%c", "2x6x4x3", ("%b", "tensor<6xi32>"))}
+      return %q : tensor<2x6x4x3xi8> }}""", (2, 4, 7, 6), (6, 4 // groups, 3, 2), bias=6)
+    assert [(step.operation, step.first, step.second, step.strides, step.dilations, step.pads) for step in steps] == [
+        ("convolution_bias_relu", (2, 7, 6, 4 // groups), (3, 2, 4 // groups, 6 // groups), (2, 2), (1, 3), (1, 0, 2, 3))] * groups
+
+
+PRODUCT = loop("%c", [("%x", "tensor<5x7xi8>"), ("%w", "tensor<6x7xi8>")], "tensor<5x6xi32>", [
+    "affine_map<(m, n, k) -> (m, k)>", "affine_map<(m, n, k) -> (n, k)>", "affine_map<(m, n, k) -> (m, n)>"],
+    ["parallel"] * 2 + ["reduction"], "%t0 = arith.extsi %x0 : i8 to i32 %t1 = arith.extsi %x1 : i8 to i32 "
+    "%t2 = arith.muli %t0, %t1 : i32 %r = arith.addi %y, %t2 : i32")
+
+
+def test_a_product_with_its_bias_relu_and_scale_is_one_operation_that_keeps_the_mark_of_the_conversion():
+    steps = scaled("%c", "5x6", ("%b", "tensor<6xi32>")).replace(
+        "outs(%q_start : tensor<5x6xi8>)", "outs(%q_start : tensor<5x6xi8>) attrs = {prov.int8_conversion = 0 : i64}")
+    (step,), module = scales_itself(f"""func.func @forward(%x: tensor<5x7xi8>, %w: tensor<6x7xi8>, %b: tensor<6xi32>) -> tensor<5x6xi8> {{
+      {PRODUCT}
+      {steps}
+      return %q : tensor<5x6xi8> }}""", (5, 7), (6, 7), bias=6)
+    assert (step.operation, step.first, step.second, step.bias) == ("matmul_bias_relu", (5, 7), (7, 6), "i32")
+    assert [str(op.results[0].type) for op in module.walk() if "prov.int8_conversion" in op.attributes] == ["tensor<5x6xi8>"]
+
+
+def test_a_product_with_a_scale_for_each_column_stays_on_the_host_and_says_why():
+    whole = "affine_map<(r, c) -> (r, c)>"
+    rounded = loop("%q", [("%c", "tensor<5x6xi32>"), ("%s", "tensor<6xf32>")], "tensor<5x6xi8>", [
+        whole, "affine_map<(r, c) -> (c)>", whole], ["parallel"] * 2, ROUND.replace("%t1 = arith.constant 0.0078125 : f32", "").replace(
+            "%t0, %t1", "%t0, %x1"))
+    source = f"""func.func @forward(%x: tensor<5x7xi8>, %w: tensor<6x7xi8>, %s: tensor<6xf32>) -> tensor<5x6xi8> {{
+      {PRODUCT}
+      {rounded}
+      return %q : tensor<5x6xi8> }}"""
+    module = ir.parse(source)
+    narrow_integer_products(module)
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", ir.print_generic(module)), [NVDLA],
+                             {"schema": "merlin.plan", "placement": {"operations": True}})
+    assert not outlined.dispatches(ir.parse(lowered.text))
+    assert "no single number scales its sums" in lowered.placement["sites"][0]["why"]
