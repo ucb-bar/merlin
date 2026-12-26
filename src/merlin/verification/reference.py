@@ -169,6 +169,12 @@ def _unsigned(value, element: str):
     return unsigned & ((1 << bits) - 1) if bits < 8 else unsigned
 
 
+def _signed(value):
+    """An integer as the signed number that its bits stand for: a true i1 is -1."""
+    value = np.asarray(value)
+    return -value.astype(np.int64) if value.dtype == np.bool_ else value
+
+
 _ERF = np.frompyfunc(math.erf, 1, 1)
 
 
@@ -296,11 +302,13 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
             "arith.xori": np.bitwise_xor,
         }[name]
         dtype = _compute_dtype(element)
+        if element == "i1":
+            return fn(_signed(args[0]), _signed(args[1])) & 1 != 0
         with np.errstate(all="ignore"):
             return fn(fl(args[0]).astype(dtype), fl(args[1]).astype(dtype)).astype(dtype)
     if name in ("arith.maxsi", "arith.minsi"):
         fn = np.maximum if name == "arith.maxsi" else np.minimum
-        return fn(fl(args[0]), fl(args[1])).astype(_compute_dtype(element))
+        return fn(_signed(args[0]), _signed(args[1])).astype(_compute_dtype(element))
     if name in ("arith.divsi", "arith.remsi"):
         # Integer arithmetic throughout: a float quotient loses the low bits of any operand past 2**53.
         a, b = fl(args[0]).astype(np.int64), fl(args[1]).astype(np.int64)
@@ -340,7 +348,10 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         shift = np.left_shift if name == "arith.shli" else np.right_shift
         return shift(a.astype(dtype), s.astype(dtype))
     if name == "arith.cmpi":
-        return _CMPI[_predicate(op)](fl(args[0]), fl(args[1]))
+        predicate, a, b = _predicate(op), _signed(args[0]), _signed(args[1])
+        if predicate > 5:
+            a, b = (_unsigned(v, str(getattr(op.operands[0].type, "element_type", op.operands[0].type))) for v in (a, b))
+        return _CMPI[predicate](a, b)
     if name == "arith.cmpf":
         return _cmpf(_predicate(op), args[0], args[1])
     if name == "arith.select":
@@ -348,12 +359,12 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
     if name in ("arith.extsi", "arith.trunci", "arith.index_cast"):
         dtype = _compute_dtype(element)
         with np.errstate(all="ignore"):
-            return fl(args[0]).astype(np.int64).astype(dtype) if element != "i1" else fl(args[0]).astype(np.bool_)
+            return _signed(args[0]).astype(np.int64).astype(dtype) if element != "i1" else _signed(args[0]) & 1 != 0
     if name in ("arith.extui", "arith.index_castui"):
         source = _elem(op.operands[0].type)
         return _unsigned(args[0], source).astype(_compute_dtype(element))
     if name == "arith.sitofp":
-        return _cast_to(fl(args[0]).astype(np.float64), element)
+        return _cast_to(_signed(args[0]).astype(np.float64), element)
     if name == "arith.uitofp":
         return _cast_to(_unsigned(args[0], _elem(op.operands[0].type)).astype(np.float64), element)
     if name == "arith.fptosi":
@@ -598,7 +609,7 @@ def _depends_on(value, targets: set[int], block) -> bool:
     return False
 
 
-def _contraction(op, block, element_in: list[str]):
+def _contraction(block):
     """``(a arg index, b arg index, a chain, b chain)`` when the body is cast(a) * cast(b) + acc."""
     acc = block.args[-1]
     split = _split_reduction(block, [acc])
@@ -652,7 +663,7 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
     shapes = [_shape(v.type) for v in outputs]
 
     if reduced:
-        contraction = _contraction(op, block, elements)
+        contraction = _contraction(block)
         if (contraction is not None and len(outputs) == 1
                 and not _REDUCED_FLOATS.keys() & set(elements)
                 and all(isinstance(e, AffineDimExpr) for e in maps[-1].results)):
@@ -814,6 +825,37 @@ def _eval_body(op, env, *, index_of=None):
         env[id(result)] = value
 
 
+def evaluate_lanes(block, inputs: Sequence[np.ndarray]) -> list[np.ndarray]:
+    """A pointwise tensor function on flat lanes instead of its own shape."""
+    from xdsl.ir.affine import AffineMap
+
+    env = dict(zip(map(id, block.args), inputs, strict=True))
+    for op in block.ops:
+        if op.name == "linalg.generic":
+            maps = [m.data for m in op.indexing_maps]
+            identity = AffineMap.identity(len(op.iterator_types))
+            if (any(i.data.value != "parallel" for i in op.iterator_types) or len(op.results) != 1
+                    or maps[-1] != identity or any(m.results and m != identity for m in maps)):
+                raise LinalgNumpyError("a generic that is not pointwise")
+            lanes = {id(arg): env[id(value)] for arg, value in zip(op.body.block.args, op.inputs)}
+            for inner in op.body.block.ops:
+                if inner.name == "linalg.yield":
+                    env[id(op.results[0])] = lanes[id(inner.operands[0])]
+                elif not set(map(id, inner.operands)) <= lanes.keys():
+                    raise LinalgNumpyError("a body that reads its output or a value from outside")
+                else:
+                    _eval_body(inner, lanes)
+        elif op.name == "tensor.splat":
+            env[id(op.results[0])] = env[id(op.operands[0])]
+        elif op.name == "arith.constant" and not getattr(op.results[0].type, "shape", ()):
+            env[id(op.results[0])] = _constant(op)
+        elif op.name == "func.return":
+            return [np.broadcast_to(env[id(value)], np.shape(inputs[0])) for value in op.operands]
+        elif op.name != "tensor.empty":
+            raise LinalgNumpyError(f"{op.name} is not pointwise")
+    raise LinalgNumpyError("the function returns nothing")
+
+
 def _reduce(op, env) -> list[np.ndarray]:
     dims = tuple(_ints(op.properties["dimensions"]))
     count = len(op.results)
@@ -938,7 +980,10 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
             ]
             if not identity:
                 raise LinalgNumpyError(f"linalg.matmul with maps {[str(m.data) for m in maps.data]} is not evaluated")
-        product = np.matmul(_load(a, _elem(op.operands[0].type)), _load(b, _elem(op.operands[1].type)))
+        a, b = (_load(v, _elem(o.type)) for v, o in zip((a, b), op.operands))
+        if np.issubdtype(np.result_type(a, b), np.integer):  # the sums are as wide as the result, not as the operands
+            a, b = a.astype(np.int64), b.astype(np.int64)
+        product = np.matmul(a, b)
         return [_store(_cast_to(product + _load(c, element), element), element)]
     if name == "linalg.fill":
         value, init = env[id(op.operands[0])], op.operands[1]
@@ -1171,7 +1216,7 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
 
 
 def parse(text: str, *, dialects=()):
-    """Parse MLIR with this module's own upstream dialect context."""
+    """Parse with the evaluator's upstream context under the common xDSL lock."""
     from xdsl.context import Context
     from xdsl.dialects.arith import Arith
     from xdsl.dialects.builtin import Builtin
@@ -1181,12 +1226,36 @@ def parse(text: str, *, dialects=()):
     from xdsl.dialects.math import Math
     from xdsl.dialects.scf import Scf
     from xdsl.dialects.tensor import Tensor
-    from xdsl.parser import Parser
+
+    from merlin.common.xdsl_parse import DenseFloatParser
 
     context = Context(allow_unregistered=True)
     for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, *dialects):
         context.load_dialect(dialect)
-    return Parser(context, text).parse_module()
+    return DenseFloatParser(context, text).parse_module()
 
 
-__all__ = ["QUANTIZE", "ReferenceError", "evaluate", "evaluate_op", "parse", "quantize_per_tensor", "storage_dtype"]
+def without_products(module, arguments):
+    """Re-evaluate with each recognized contraction contributing zero to its initializer.
+
+    This intervention preserves biases, skips, other consumers of the same operands,
+    and the entire downstream numerical program. Unknown operations keep their normal
+    semantics. A program with no observable recognized product gives no evidence.
+    """
+    from merlin.verification.interface import evaluate_dispatch
+
+    def intervene(op, env):
+        if op.name == "linalg.matmul":
+            return [env[id(op.operands[2])]]
+        if (op.name == "linalg.generic" and len(op.outputs) == 1
+                and any(str(i.data) == "reduction" for i in op.iterator_types.data)
+                and _contraction(op.body.blocks[0]) is not None):
+            return [env[id(op.outputs[0])]]
+        if op.name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
+            return evaluate_dispatch(op, env, suppress_products=True)
+        return None
+
+    return evaluate(module, arguments, evaluate_bound=intervene)
+
+
+__all__ = ["QUANTIZE", "ReferenceError", "evaluate", "evaluate_op", "parse", "quantize_per_tensor", "storage_dtype", "without_products"]

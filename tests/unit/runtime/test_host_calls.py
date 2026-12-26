@@ -2,14 +2,16 @@ import shutil
 import subprocess
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from merlin.compiler.frontend import ir
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
-from merlin.runtime.host_calls import bufferize, finish_host_graph, replace_with_call
+from merlin.runtime.host_calls import bufferize, finish_host_graph, merge_loops, replace_with_call
 from merlin.runtime.host_phase import HostProfile
+from merlin.verification import reference
 
 
 def test_host_bufferization_preserves_a_broadcast_nested_reduction(tmp_path):
@@ -57,6 +59,54 @@ def test_host_bufferization_preserves_a_broadcast_nested_reduction(tmp_path):
     assert any(ir.op_name(op) == "scf.for" for op in reduction.walk())
     assert len(broadcast.iterator_types) == 2
     assert not any(ir.op_name(op) == "scf.for" for op in broadcast.walk())
+
+
+def test_a_sum_the_device_did_not_take_runs_as_one_loop():
+    module = ir.parse("""
+    #same = affine_map<(i, j) -> (i, j)>
+    #turned = affine_map<(i, j) -> (j, i)>
+    module {
+      func.func @forward(%x: tensor<3x4xi8>, %y: tensor<3x4xi8>) -> (tensor<4x3xi8>, tensor<3x4xi32>) {
+        %wide = tensor.empty() : tensor<3x4xi32>
+        %narrow = tensor.empty() : tensor<4x3xi8>
+        %offset = arith.constant -7 : i32
+        %offsets = tensor.splat %offset : tensor<3x4xi32>
+        %a = linalg.generic {indexing_maps = [#same, #same], iterator_types = ["parallel", "parallel"]}
+            ins(%x : tensor<3x4xi8>) outs(%wide : tensor<3x4xi32>) {
+        ^bb0(%v: i8, %o: i32):
+          %w = arith.extsi %v : i8 to i32
+          linalg.yield %w : i32
+        } -> tensor<3x4xi32>
+        %b = linalg.generic {indexing_maps = [#same, #same, #same], iterator_types = ["parallel", "parallel"]}
+            ins(%y, %offsets : tensor<3x4xi8>, tensor<3x4xi32>) outs(%wide : tensor<3x4xi32>) {
+        ^bb0(%v: i8, %k: i32, %o: i32):
+          %w = arith.extsi %v : i8 to i32
+          %s = arith.addi %w, %k : i32
+          linalg.yield %s : i32
+        } -> tensor<3x4xi32>
+        %out = linalg.generic {indexing_maps = [#turned, #turned, #turned, #same],
+                               iterator_types = ["parallel", "parallel"]}
+            ins(%a, %b, %offsets : tensor<3x4xi32>, tensor<3x4xi32>, tensor<3x4xi32>)
+            outs(%narrow : tensor<4x3xi8>) {
+        ^bb0(%l: i32, %r: i32, %k: i32, %o: i8):
+          %s = arith.subi %l, %r : i32
+          %t = arith.muli %s, %k : i32
+          %n = arith.trunci %t : i32 to i8
+          linalg.yield %n : i8
+        } -> tensor<4x3xi8>
+        return %out, %offsets : tensor<4x3xi8>, tensor<3x4xi32>
+      }
+    }
+    """)
+    operands = [np.random.default_rng(seed).integers(-128, 128, (3, 4), np.int8) for seed in (1, 2)]
+    before = reference.evaluate(module, operands)
+    function = ir.entry_function(module)
+    merge_loops(function)
+    module.verify()
+    loop, = [op for op in function.body.block.ops if op.name == "linalg.generic"]
+    assert list(loop.inputs) == list(function.args)
+    after = reference.evaluate(module, operands)
+    assert all(np.array_equal(a, b) for a, b in zip(before, after, strict=True))
 
 
 def test_native_host_calls_preserve_float_global_bits_and_ssa_edges(tmp_path):
@@ -198,3 +248,93 @@ int main(void) {
     binary = tmp_path / "test"
     run([cc, "-no-pie", source, tmp_path / record["artifact"], "-o", binary])
     run([binary])
+
+
+def test_layout_copies_between_device_calls_cancel_through_host_arithmetic():
+    import numpy as np
+
+    from merlin.runtime.host_calls import remove_layout_copies
+    from merlin.verification.reference import evaluate
+
+    def program(second):
+        return ir.parse(f"""builtin.module {{
+          func.func @forward(%a: tensor<2x3x4xi8>, %b: tensor<2x3x4xi8>) -> {second} {{
+            %e = tensor.empty() : tensor<4x2x3xi8>
+            %x = linalg.transpose ins(%a : tensor<2x3x4xi8>) outs(%e : tensor<4x2x3xi8>) permutation = [2, 0, 1]
+            %y = linalg.transpose ins(%b : tensor<2x3x4xi8>) outs(%e : tensor<4x2x3xi8>) permutation = [2, 0, 1]
+            %sum = linalg.generic {{indexing_maps = [affine_map<(i, j, k) -> (i, j, k)>,
+                affine_map<(i, j, k) -> (i, j, k)>, affine_map<(i, j, k) -> (i, j, k)>],
+                iterator_types = ["parallel", "parallel", "parallel"]}}
+                ins(%x, %y : tensor<4x2x3xi8>, tensor<4x2x3xi8>) outs(%e : tensor<4x2x3xi8>) {{
+              ^bb0(%p: i8, %q: i8, %o: i8):
+                %r = arith.addi %p, %q : i8
+                linalg.yield %r : i8
+            }} -> tensor<4x2x3xi8>
+            %f = tensor.empty() : tensor<2x3x4xi8>
+            %z = linalg.transpose ins(%sum : tensor<4x2x3xi8>) outs(%f : tensor<2x3x4xi8>) permutation = [1, 2, 0]
+            func.return {"%z : tensor<2x3x4xi8>" if second == "tensor<2x3x4xi8>" else "%sum : tensor<4x2x3xi8>"}
+          }}
+        }}""")
+
+    def copies(module):
+        return sum(op.name == "linalg.transpose" for op in module.walk())
+
+    values = [np.random.default_rng(seed).integers(-60, 60, (2, 3, 4), dtype=np.int8) for seed in (0, 1)]
+    source = program("tensor<2x3x4xi8>")
+    cleaned = remove_layout_copies(source)
+    assert (copies(source), copies(cleaned)) == (3, 0)
+    np.testing.assert_array_equal(evaluate(cleaned, values)[0], evaluate(source, values)[0], strict=True)
+    needed = program("tensor<4x2x3xi8>")
+    assert copies(remove_layout_copies(needed)) == 2
+
+
+@pytest.mark.parametrize("flat, merged, remaining", [
+    ("4x6", "[[0, 1], [2, 3]]", 0),   # channels, then pixels: the last transpose undoes the first
+    ("8x3", "[[0, 1, 2], [3]]", 1),   # channels and rows, then columns: one transpose does the work of two
+])
+def test_a_transpose_moves_through_a_reshape_that_merges_whole_axes(flat, merged, remaining):
+    from merlin.runtime.host_calls import remove_layout_copies
+
+    m, n = flat.split("x")
+    module = ir.parse(f"""builtin.module {{
+      func.func @forward(%x: tensor<1x2x3x4xi8>) -> tensor<{n}x{m}xi8> {{
+        %e = tensor.empty() : tensor<1x4x2x3xi8>
+        %first = linalg.transpose ins(%x : tensor<1x2x3x4xi8>) outs(%e : tensor<1x4x2x3xi8>) permutation = [0, 3, 1, 2]
+        %flat = tensor.collapse_shape %first {merged} : tensor<1x4x2x3xi8> into tensor<{flat}xi8>
+        %f = tensor.empty() : tensor<{n}x{m}xi8>
+        %z = linalg.transpose ins(%flat : tensor<{flat}xi8>) outs(%f : tensor<{n}x{m}xi8>) permutation = [1, 0]
+        func.return %z : tensor<{n}x{m}xi8>
+      }}
+    }}""")
+    values = [np.arange(24, dtype=np.int8).reshape(1, 2, 3, 4)]
+    cleaned = remove_layout_copies(module)
+    assert sum(op.name == "linalg.transpose" for op in cleaned.walk()) == remaining
+    np.testing.assert_array_equal(reference.evaluate(cleaned, values)[0], reference.evaluate(module, values)[0], strict=True)
+
+
+def test_a_conversion_writes_its_result_in_the_order_the_device_reads():
+    module = ir.parse("""
+    #same = affine_map<(i, j, k) -> (i, j, k)>
+    module {
+      func.func @forward(%x: tensor<2x3x4xf32>) -> tensor<3x4x2xi8> {
+        %e = tensor.empty() : tensor<2x3x4xi8>
+        %codes = linalg.generic {indexing_maps = [#same, #same], iterator_types = ["parallel", "parallel", "parallel"]}
+            ins(%x : tensor<2x3x4xf32>) outs(%e : tensor<2x3x4xi8>) attrs = {prov.int8_conversion = 0 : i64} {
+        ^bb0(%v: f32, %o: i8):
+          %code = arith.fptosi %v : f32 to i8
+          linalg.yield %code : i8
+        } -> tensor<2x3x4xi8>
+        %f = tensor.empty() : tensor<3x4x2xi8>
+        %last = linalg.transpose ins(%codes : tensor<2x3x4xi8>) outs(%f : tensor<3x4x2xi8>) permutation = [1, 2, 0]
+        return %last : tensor<3x4x2xi8>
+      }
+    }
+    """)
+    values = [np.arange(-12, 12, dtype=np.float32).reshape(2, 3, 4)]
+    before = reference.evaluate(module, values)[0]
+    function = ir.entry_function(module)
+    merge_loops(function)
+    module.verify()
+    loop, = [op for op in function.body.block.ops if op.name.startswith("linalg.")]
+    assert list(loop.inputs) == list(function.args)
+    np.testing.assert_array_equal(reference.evaluate(module, values)[0], before, strict=True)

@@ -12,7 +12,7 @@ from xdsl.ir import Block
 
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
-from merlin.runtime.host_math import widen_strict_exp
+from merlin.runtime.host_math import clamp_before_rounding, widen_strict_exp
 from merlin.runtime.host_phase import HostProfile, compile_host, outline_host
 from merlin.runtime.toolchain import NativeToolchain, Tools
 
@@ -97,6 +97,60 @@ def test_compile_host_uses_wide_exponential_at_rounding_boundary(tmp_path, cc):
     exe = tmp_path / "run"
     subprocess.run([cc, runner, artifact, "-Wl,--wrap=exp", "-lm", "-o", exe], check=True, capture_output=True)
     subprocess.run([exe], check=True, capture_output=True, timeout=30)
+
+
+def _quantize(zero, low, high):
+    return f"""
+    module {{
+      func.func @forward(%x: f32) -> i8 {{
+        %zero = arith.constant {zero} : i64
+        %low = arith.constant {low} : f32
+        %high = arith.constant {high} : f32
+        %none = arith.constant 0.0 : f32
+        %rounded = math.roundeven %x : f32
+        %offset = arith.sitofp %zero : i64 to f32
+        %moved = arith.addf %rounded, %offset : f32
+        %above = arith.maximumf %moved, %low : f32
+        %inside = arith.minimumf %above, %high : f32
+        %ordered = arith.cmpf ord, %inside, %inside : f32
+        %number = arith.select %ordered, %inside, %none : f32
+        %code = arith.fptosi %number : f32 to i8
+        return %code : i8
+      }}
+    }}
+    """
+
+
+@pytest.mark.parametrize("zero", [0, -128, 5])
+def test_a_quantized_value_keeps_its_code_when_it_is_clamped_first(zero, tmp_path, cc):
+    from merlin.compiler.frontend import ir
+
+    for low, count in ((-128.0, 1), (-127.5, 0)):  # rounding moves a bound that is not whole
+        assert clamp_before_rounding(ir.parse(_quantize(zero, low, 127.0))) == count
+    source = tmp_path / "source.mlir"
+    source.write_text(_quantize(zero, -128.0, 127.0))
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    try:
+        artifact = compile_host(source, tmp_path, None, 30, profile=HostProfile(target_triple=triple))
+    except (ToolNotFound, ValueError) as error:
+        pytest.skip(str(error))
+    values = [sign * (whole + part) for sign in (-1, 1) for whole in (0, 1, 2, 122, 123, 126, 127, 128, 255, 256, 2**24, 2**40)
+              for part in (0, 0.25, 0.5, 0.75)]
+    codes = [max(-128, min(127, round(value) + zero)) for value in values]
+    values = [f"{float(value)!r}f" for value in values]
+    runner = tmp_path / "runner.c"
+    runner.write_text(f"""
+    #include <math.h>
+    extern signed char forward(float);
+    int main(void) {{
+        const float in[] = {{{", ".join([*values, "INFINITY", "-INFINITY", "NAN"])}}};
+        const signed char out[] = {{{", ".join(map(str, [*codes, 127, -128, 0]))}}};
+        for (unsigned i = 0; i < sizeof out; ++i) if (forward(in[i]) != out[i]) return 1;
+        return 0;
+    }}
+    """)
+    subprocess.run([cc, runner, artifact, "-lm", "-o", tmp_path / "run"], check=True, capture_output=True)
+    subprocess.run([tmp_path / "run"], check=True, timeout=30)
 
 
 def test_outlined_host_phase_preserves_borrowed_destination(tmp_path, cc):

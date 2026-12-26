@@ -8,6 +8,8 @@ from xdsl.dialects.linalg.ops import GenericOp, TransposeOp
 from xdsl.printer import Printer
 from xdsl.rewriter import InsertPoint, Rewriter
 
+from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
+
 # Native output buffers and the host scratch arena use the same alignment.
 HOST_TEMPORARY_ALIGNMENT = 64
 
@@ -143,6 +145,19 @@ def _transpose(value, axes):
     return [empty, transpose], list(transpose.results)
 
 
+def native_axes(call, operation):
+    """The axes that turn the buffers a sum or a pool is called with into its body's tensors; None if they are the same.
+
+    A pool's body is NCHW and its unit reads NHWC. A sum takes operands that share a transpose without it.
+    """
+    if operation == MAX_POOL:
+        return 0, 3, 1, 2
+    if operation != SUM:
+        return None
+    axes = {tuple(value.owner.permutation.get_values()) if isinstance(value.owner, TransposeOp) else None for value in call.operands}
+    return axes.pop() if len(axes) == 1 else None
+
+
 def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, result_types=None, restore=None):
     """Bind a placed call, with default layout adapters for a verified window or projection."""
     window = contract.get("window")
@@ -159,6 +174,22 @@ def bind_dispatch(module, entry, call, symbol, *, contract, arguments=None, resu
         if product["bias"] is not None:
             indices = (*indices, product["bias"])
         arguments = [call.operands[index] for index in indices]
+    elif arguments is None and (work := contract.get("elementwise")):
+        if axes := native_axes(call, work["operation"]):
+            inverse, arguments = tuple(map(axes.index, range(len(axes)))), []
+            for value in call.operands:
+                source = value.owner
+                if isinstance(source, TransposeOp) and tuple(source.permutation.get_values()) == axes:
+                    arguments.append(source.inputs[0])
+                    continue
+                ops, values = _transpose(value, inverse)
+                Rewriter.insert_op(ops, InsertPoint.before(call))
+                arguments += values
+            typ = call.results[0].type
+            result_types = [builtin.TensorType(typ.element_type, [typ.get_shape()[axis] for axis in inverse])]
+
+            def restore(values):
+                return _transpose(values[0], axes)
     if restore is None and result_types is None and window and window["transpose_output"]:
         typ = call.results[0].type
         result_types = [builtin.TensorType(typ.element_type, typ.get_shape()[::-1])]

@@ -21,7 +21,7 @@ from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.processes import run
 
 from .artifact import assemble_llvm, llvm_tool
-from .host_math import widen_strict_exp
+from .host_math import clamp_before_rounding, widen_strict_exp
 from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
@@ -38,9 +38,9 @@ class HostProfile:
     toolchain: NativeToolchain | None = None
     cycle_reader: Path | None = None
     device_link_inputs: tuple[str | Path, ...] | None = None
-    optimize_host_ir: bool = False
+    optimize_host_ir: bool = True
     contraction_lanes: int = 1
-    reuse_host_temporaries: bool = False
+    reuse_host_temporaries: bool = True
 
     @classmethod
     def load(cls, repo: Path) -> "HostProfile":
@@ -55,9 +55,9 @@ class HostProfile:
         triple = record.get("target_triple")
         flags = record.get("object_flags", [])
         compatible = record.get("compatible_triples", [])
-        optimize_host_ir = record.get("optimize_host_ir", False)
+        optimize_host_ir = record.get("optimize_host_ir", True)
         contraction_lanes = record.get("contraction_lanes", 1)
-        reuse_host_temporaries = record.get("reuse_host_temporaries", False)
+        reuse_host_temporaries = record.get("reuse_host_temporaries", True)
         if (type(expand) is not bool or (triple is not None and (not isinstance(triple, str) or not triple))
                 or not _string_list(flags)
                 or not _string_list(compatible) or (compatible and triple is None)
@@ -145,10 +145,10 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
 
     module = parse_stage(source.read_text(), timeout=timeout)
     recurrences = lower_tensor_recurrences(module, entry_symbol=entry) if count is not None else 0
-    widened = widen_strict_exp(module)
+    rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module)
     blocked = sum(block_host_contractions(func, lanes=profile.contraction_lanes)
                   for func in module.ops if isinstance(func, FuncOp) and len(func.body.blocks) == 1)
-    if widened or blocked or recurrences:
+    if rewritten_math or blocked or recurrences:
         module.verify()
         rewritten = directory / ("host-rewritten.mlir" if blocked or recurrences else "widened-math.mlir")
         if rewritten == source:

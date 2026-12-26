@@ -1,6 +1,7 @@
 """Replay a self-checking RV64 harness on the selected runtime engines."""
 
 import json
+import time
 import numpy as np
 from pathlib import Path
 from shutil import copy2
@@ -8,6 +9,40 @@ from shutil import copy2
 from merlin.common import cache
 from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
 from merlin.oot.engines import Job, Outcome, select
+
+
+def placed_call_sequence(placed, source, arguments, symbols):
+    """Derive native call multiplicity and order from the placed reference execution."""
+    from merlin.common.digest import canonical_sha256, sha256_bytes
+    from merlin.verification.reference import evaluate, storage_dtype
+    from .abi import signature
+
+    params = [param for param in signature(source) if not param.output]
+    if len(arguments) != len(params):
+        raise ValueError("trace input count differs from the placed ABI")
+    inputs = []
+    for value, param in zip(arguments, params, strict=True):
+        array = np.asarray(value)
+        dtype = np.dtype(storage_dtype(param.element))
+        if array.dtype.kind == "V" and dtype.kind == "V" and array.dtype.itemsize == dtype.itemsize:
+            # NPZ represents extension dtypes as plain void scalars.
+            array = array.view(dtype)
+        if tuple(array.shape) != param.shape or array.dtype != dtype:
+            raise ValueError(f"trace input {param.name} differs from the placed ABI")
+        inputs.append(array)
+
+    called = []
+
+    def observe(call):
+        if (symbol := symbols.get(call.callee.root_reference.data)) is not None:
+            called.append(symbol)
+
+    evaluate(placed.module, inputs, observe_placed=observe)
+    digest = canonical_sha256([
+        {"shape": value.shape, "element": str(value.dtype), "sha256": sha256_bytes(value.tobytes())}
+        for value in inputs
+    ])
+    return called, digest
 
 
 def replay_elf(elf, target, engines, out, *, sha256=None, design=None, tools=None, timeout_s=120):
@@ -43,9 +78,12 @@ def replay_elf(elf, target, engines, out, *, sha256=None, design=None, tools=Non
             raise ValueError("ELF bytes changed while preparing the replay")
         outcome = Outcome(elf.stem, "", {}, False)
         with engine.hold(label=f"ELF replay: {elf.name}"):
+            start = time.monotonic()
             engine.execute(tools, [Job(executable, destination, target, outcome)], timeout_s)
+            elapsed = time.monotonic() - start
         results.append({
             "engine": engine.name, "fidelity": engine.fidelity, "passed": outcome.passed,
+            "execution_seconds": elapsed,
             "timed_cycles": None if engine.fidelity == "functional" else outcome.cycles,
             "detail": outcome.detail, "engine_build": choice.engine_build, "profile": outcome.profile,
         })
@@ -66,14 +104,11 @@ def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=No
     import subprocess
 
     from merlin.compiler.schedule.program import dispatch_steps
-    from merlin.common.digest import canonical_sha256, sha256_bytes
     from merlin.contracts import load_design
     from merlin.oot.engines.drivers.annotated_spike import OBJDUMP, counter_window
     from merlin.oot.grading.dispatch_trace import replay
     from merlin.oot.repository.driver import COMPILE_SCHEMA, check_grouped_record
     from merlin.oot.placement import PlacedProgram
-    from merlin.verification.reference import evaluate, storage_dtype
-    from .abi import signature
 
     elf = Path(elf).resolve(strict=True)
     root = Path(compiled).resolve(strict=True)
@@ -109,32 +144,8 @@ def trace_grouped_elf(elf, source, compiled, *, sha256, design, tools, engine=No
         raise ValueError("conditional group trace requires the exact harness arguments")
     expected = None
     if conditional:
-        params = [param for param in signature(source_text) if not param.output]
-        if len(arguments) != len(params):
-            raise ValueError("grouped trace input count differs from the placed ABI")
-        inputs = []
-        for value, param in zip(arguments, params, strict=True):
-            array = np.asarray(value)
-            dtype = np.dtype(storage_dtype(param.element))
-            if array.dtype.kind == "V" and dtype.kind == "V" and array.dtype.itemsize == dtype.itemsize:
-                # NumPy's NPZ serialization preserves BF16/FP8 bytes but
-                # represents their extension dtype as a plain void scalar.
-                array = array.view(dtype)
-            if tuple(array.shape) != param.shape or array.dtype != dtype:
-                raise ValueError(f"grouped trace input {param.name} differs from the placed ABI")
-            inputs.append(array)
         anchors = {steps[group["indices"][0]]["callee"]: group["symbol"] for group in checked["groups"]}
-        expected = []
-
-        def reached(call):
-            if (symbol := anchors.get(call.callee.root_reference.data)) is not None:
-                expected.append(symbol)
-
-        evaluate(placed.module, inputs, observe_placed=reached)
-        input_identity = canonical_sha256([
-            {"shape": value.shape, "element": str(value.dtype), "sha256": sha256_bytes(value.tobytes())}
-            for value in inputs
-        ])
+        expected, input_identity = placed_call_sequence(placed, source_text, arguments, anchors)
 
     choice = select(spec.name, engine=engine, tools=tools, sims=sims)
     result = subprocess.run([tools.bin / OBJDUMP, "-d", "--no-show-raw-insn", elf], check=True,

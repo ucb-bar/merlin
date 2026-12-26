@@ -37,3 +37,15 @@ def test_parallel_body_loop_uses_enclosing_tensor_and_returns_multiple_values():
 
     np.testing.assert_array_equal(total, [6, 1])
     np.testing.assert_array_equal(squared, [14, 41])
+
+
+def test_a_named_product_is_as_wide_as_its_result():
+    module = reference.parse("""
+    builtin.module {
+      func.func @forward(%a: tensor<2x3xi8>, %b: tensor<3x2xi8>, %c: tensor<2x2xi32>) -> tensor<2x2xi32> {
+        %r = linalg.matmul ins(%a, %b : tensor<2x3xi8>, tensor<3x2xi8>) outs(%c : tensor<2x2xi32>) -> tensor<2x2xi32>
+        func.return %r : tensor<2x2xi32>
+      }
+    }""")
+    a, b, c = np.full((2, 3), -128, np.int8), np.full((3, 2), 127, np.int8), np.full((2, 2), 5, np.int32)
+    assert np.array_equal(reference.evaluate(module, [a, b, c])[0], np.full((2, 2), 3 * -128 * 127 + 5))

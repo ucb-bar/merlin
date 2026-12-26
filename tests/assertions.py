@@ -24,3 +24,10 @@ def raises(exception, *, contains=None, alternatives=()):
     assert any(_includes(message, fragments) for fragments in expected), (
         f"expected {expected!r} in {message!r}"
     )
+
+
+def product_tensors(params):
+    """The tensors of a traced matmul as ``command_stream.check_matmul`` takes them."""
+    size = {"i8": 1, "i32": 4}
+    return {role: {"name": role, "address": p["address"], "bytes": size[p["element"]], "shape": p["shape"]}
+            for role, p in zip(("lhs", "rhs", "output"), params, strict=True)}

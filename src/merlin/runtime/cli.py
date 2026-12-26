@@ -145,6 +145,15 @@ def _replay(args):
     return 0 if all(result["passed"] for result in report["runs"]) else 1
 
 
+def trace_arguments(path):
+    """Load exact placed-call inputs in original ABI order."""
+    with np.load(path, allow_pickle=False) as inputs:
+        names = [f"arg{i}" for i in range(len(inputs.files))]
+        if set(names) != set(inputs.files):
+            raise ValueError("trace inputs must be named arg0, arg1, ... in ABI order")
+        return [inputs[name] for name in names]
+
+
 def _trace_grouped(args):
     import subprocess
     import sys
@@ -153,13 +162,7 @@ def _trace_grouped(args):
     from merlin.oot.engines import ToolsMissing
 
     try:
-        arguments = None
-        if args.inputs is not None:
-            with np.load(args.inputs, allow_pickle=False) as inputs:
-                names = [f"arg{i}" for i in range(len(inputs.files))]
-                if set(names) != set(inputs.files):
-                    raise ValueError("grouped trace inputs must be named arg0, arg1, ... in ABI order")
-                arguments = [inputs[name] for name in names]
+        arguments = trace_arguments(args.inputs) if args.inputs is not None else None
         report = trace_grouped_elf(args.elf, args.source, args.compiled, sha256=args.sha256, design=args.design,
                                    engine=args.engine, isa=args.isa, sims=args.sims, tools=Tools.find(),
                                    arguments=arguments, timeout_s=args.timeout)

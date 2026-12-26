@@ -31,6 +31,8 @@ _NONOVERLAPPING = """
 
 def test_reuse_when_entire_alias_chain_has_finished():
     assert _offsets(_NONOVERLAPPING) == (32, [0, 0])
+    called = _NONOVERLAPPING.replace("%b = memref.alloc()", "func.call @external(%a) : (memref<8xi32>) -> ()\n    %b = memref.alloc()")
+    assert _offsets(called) == (32, [0, 0])
     assert _offsets(_NONOVERLAPPING, reuse=False) == (96, [0, 64])
 
 
@@ -44,7 +46,6 @@ def test_live_view_or_shared_consumer_prohibits_reuse(later_use):
 
 @pytest.mark.parametrize("escape", [
     '%pointer = "memref.extract_aligned_pointer_as_index"(%a) : (memref<8xi32>) -> index',
-    "func.call @external(%a) : (memref<8xi32>) -> ()",
     '"test.external"(%view) : (memref<4xi32, strided<[1]>>) -> ()',
     """
     %condition = arith.constant true
@@ -85,13 +86,13 @@ def test_loop_allocations_still_require_an_iteration_lifetime_proof():
         """)
 
 
-def test_host_profile_requires_a_boolean_opt_in(tmp_path):
+def test_host_profile_takes_a_boolean(tmp_path):
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     profile = runtime / "host.json"
-    assert not HostProfile.load(tmp_path).reuse_host_temporaries
-    profile.write_text('{"reuse_host_temporaries": true}')
     assert HostProfile.load(tmp_path).reuse_host_temporaries
+    profile.write_text('{"reuse_host_temporaries": false}')
+    assert not HostProfile.load(tmp_path).reuse_host_temporaries
     profile.write_text('{"reuse_host_temporaries": 1}')
     with pytest.raises(ValueError, match="invalid host profile options"):
         HostProfile.load(tmp_path)
