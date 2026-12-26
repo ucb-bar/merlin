@@ -11,7 +11,7 @@ Every version is graded as :func:`merlin.oot.grading.run.run` grades it alone, a
 fidelity, on the same engine and with the same seed, so each version's verdict (cycles, and
 pass or fail per program) is the one ``merlin oot run`` gives for it. What the versions share:
 
-- the programs: drawn once per family list (versions that accept the same families get the
+- the programs: drawn once per family list (versions that accept the same families and operations get the
   same programs), with their seeded inputs and reference outputs computed once;
 - the CPU pool: every version's programs go into one pool of workers, ordered longest first
   across versions (:func:`~merlin.oot.grading.run.expected_costs`), each compile holding a CPU
@@ -462,7 +462,8 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
     lanes: list[Lane] = []
     for version, manifest in zip(versions, manifests, strict=True):
         kinds = tuple(families or manifest.accepts)
-        key = (kinds, getattr(manifest, "tile_mappings", ()), manifest.target if "dispatch_tile" in kinds else None)
+        key = (kinds, getattr(manifest, "tile_mappings", ()), manifest.target if "dispatch_tile" in kinds else None,
+               getattr(manifest, "isa_operations", ()) if "dispatch_operation" in kinds else None)
         if key not in drawn:
             drawn[key] = draw(count, seed, kinds=kinds, max_dim=max_dim, unit=manifest.target,
                                 manifest=manifest, design=design, only=only)
@@ -486,6 +487,8 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
         text, index = share
         program, target = drawn_as[share]
         inputs = execution.program_inputs(program, execution.signature(text), target, None, seed, index)
+        if program.expected is not None or program.tolerance:       # what one run compares with, too
+            return inputs, program.expected, None
         return inputs, reference.evaluate(reference.parse(text), inputs), None
 
     grading = Grading(versions, [lane.report for lane in lanes], out=str(out))

@@ -14,6 +14,7 @@ from tests.assertions import raises
 from merlin.common import cpu_pool
 from merlin.oot import cli, engines
 from merlin.oot.engines import base
+from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
 from merlin.oot.grading import versions
 
@@ -154,6 +155,20 @@ def test_versions_share_programs_one_pool_and_identical_elfs(tmp_path, fake):
     assert comparison["baseline"] == "slow" and comparison["speedup"] == {"slow": 1.0, "fast": 4.0, "fast_copy": 4.0}
     assert all(row["slow"] == 4 * row["fast"] == 4 * row["fast_copy"] for row in comparison["cycles"].values())
     assert comparison["differences"] == {}
+
+
+def test_each_version_gets_programs_of_its_own_operations_with_the_results_that_were_drawn(tmp_path, fake, monkeypatch):
+    results = [object()]
+    lists = {"fast": ("exp",), "slow": ("exp", "add")}
+    monkeypatch.setattr(versions, "load", lambda repo: SimpleNamespace(
+        target="t", accepts=("dispatch_operation",), build=None, compile=[], isa_operations=lists[repo.name]))
+    monkeypatch.setattr(versions, "draw", lambda *_, manifest, **options: [
+        probe.Program(name, "", {"n": 1}, arguments=[], expected=results) for name in manifest.isa_operations])
+    monkeypatch.setattr(execution, "program_inputs", lambda *_: [])
+    monkeypatch.setattr(execution, "signature", lambda text: [])
+    versions.grade([str(tmp_path / name) for name in lists], out=tmp_path / "out", seed=1, sims=tmp_path / "sims", keep=True)
+    assert sorted(fake["compiled"]) == [("fast", "exp"), ("slow", "add"), ("slow", "exp")]
+    assert fake["expected"] == {id(results)}
 
 
 def test_the_costliest_programs_of_every_version_start_first(tmp_path, fake, monkeypatch):
