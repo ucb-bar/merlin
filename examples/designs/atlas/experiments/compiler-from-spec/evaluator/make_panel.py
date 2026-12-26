@@ -20,14 +20,16 @@ PLAN = {"schema": "merlin.plan", "placement": {"operations": True}}
 
 
 def leave_out(bundle, patterns):
-    """Remove the programs whose names match one of ``patterns`` from a copied bundle."""
+    """Remove the programs whose names match one of ``patterns`` from a copied bundle, and the record of how all were made."""
     contents, kept = json.loads((bundle / "bundle.json").read_text()), []
     for program in contents["programs"]:
         if any(fnmatchcase(program["name"], pattern) for pattern in patterns):
             shutil.rmtree(bundle / "programs" / program["name"])
         else:
             kept.append(program)
-    (bundle / "bundle.json").write_text(json.dumps(contents | {"programs": kept}, indent=2))
+    contents |= {"programs": kept, "timing": {}, "workload": contents["workload"] | {"params": {}}}
+    (bundle / "bundle.json").write_text(json.dumps(contents, indent=2))
+    (bundle / "workload.toml").unlink()
 
 
 def main():
@@ -39,7 +41,8 @@ def main():
     design, accepted = load_design(args.design), manifest.load(args.compiler)
     args.out.mkdir(parents=True)
     bundle, cases = Path(shutil.copytree(args.modules, args.out / "bundle")), []
-    leave_out(bundle, args.without)
+    if args.without:
+        leave_out(bundle, args.without)
     for lowered in pipeline.lower(bundle, [design], PLAN, elements=float_elements(design),
                                   supports_region=lambda region: forms.supports_region(accepted, region)):
         interface = args.out / f"{lowered.name}.mlir"
