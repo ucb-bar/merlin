@@ -52,7 +52,10 @@ def test_a_command_writes_the_registers_it_declares():
 
 def test_a_register_operand_leaves_its_contents_unknown():
     atlas = load_design(DESIGNS / "atlas/spec").isa
-    assert CsrFile(atlas).writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma_settings.host_base": None}
+    file = CsrFile(atlas)
+    assert file.writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma_settings.host_base": None}
+    (command,), live = file.configure({}, {"dma_settings.host_base": 3})
+    assert command.contents == {"host_base_register": 3} and live == {"dma_settings.host_base": 3}
 
 
 def test_arguments_become_the_fields_and_registers_of_an_operation():

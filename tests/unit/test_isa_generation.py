@@ -155,7 +155,7 @@ def test_sizes_come_from_what_can_be_lowered():
 
 @pytest.mark.parametrize("name, only, skipped", [
     ("gemmini", None, {"store_max_pool", "loop_matmul", "loop_residual_add", "loop_convolution", "loop_depthwise_convolution"}),
-    ("atlas", None, {"transfer_in", "transfer_out"}),
+    ("atlas", None, set()),
     ("mx_gemmini", ["loop_matmul", "vpu_adds", "requantize"], set())])
 def test_every_case_can_be_lowered_and_other_formats_are_refused(name, only, skipped):
     target = design(name)
