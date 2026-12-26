@@ -319,12 +319,14 @@ def test_gated_rules_fail_the_tier_and_the_others_stay_advisory(facts):
     report = _gate_report(facts)
     verdict = R.gated(R.verdict(report), gate)
     assert verdict["passed"] is False and verdict["advisory"] is False and verdict["gate"] == list(gate)
-    assert "1 gating finding(s)" in verdict["summary"] and "advisory finding(s)" in verdict["summary"]
+    assert "2 gating finding(s)" in verdict["summary"] and "advisory finding(s)" in verdict["summary"]
     names = {c["name"] for c in verdict["checks"]}
     assert {"nofence/fence_before_return", "bounds/local_address_bounds", "broken/trace"} <= names
     assert not next(c for c in verdict["checks"] if c["name"] == "bounds/local_address_bounds")["passed"]
-    # Without the fence fault only the advisory finding is left: it is listed, and the tier passes.
     report.results = [r for r in report.results if r.program != "nofence"]
+    assert R.gated(R.verdict(report), gate)["passed"] is False
+    # Without the program that does not compile only the advisory finding is left: it is listed, and the tier passes.
+    report.results = [r for r in report.results if r.program != "broken"]
     clean = R.gated(R.verdict(report), gate)
     assert clean["passed"] is True and any(not c["passed"] for c in clean["checks"])
     # Below the tier's level only the gated rules are reported (and why a program has none).

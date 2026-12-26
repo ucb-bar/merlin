@@ -886,8 +886,8 @@ def _rtl_checks(args) -> int:
     program and rule (``<program>/<rule>``, details with expected, got and a fix hint), and no golden
     values. No facts, toolchain or Spike, or a target without a protocol, is a grader error (exit 2).
     ``--min-level N`` makes the tier a no-op inside an agent run below level N (from the run's grant.json).
-    ``--gate RULE,...`` makes those rules gate (the tier fails on a finding of one) and the others stay
-    advisory; below ``--min-level`` only the gated rules are run and reported.
+    ``--gate RULE,...`` makes those rules gate (the tier fails on a finding of one, or on a program that does
+    not compile or run) and the others stay advisory; below ``--min-level`` only the gated rules are run and reported.
     """
     from merlin.oot.grading import rtlchecks
 
