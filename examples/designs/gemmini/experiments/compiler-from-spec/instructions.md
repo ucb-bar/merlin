@@ -31,7 +31,7 @@ A value can go from one call into another, also through a movement, and one valu
 
 # The output
 
-Lower each call through both dialect levels and write the stage IR and the compile record, as the driver does: `gemmini_tile` (your own operations on tiles, memories and movements), `gemmini_isa` (one op for each instruction, with its encoding fields) and `llvm` (the instruction stream of each device routine, with the runtime addresses of its operands). `README.md`, `tools/compile.py` and `tools/_host_abi.py` describe the hooks. A conversion receives the context through `convert_with_context(text, context)`. `tools/` is on the import path while the driver runs.
+Lower each call to `gemmini_isa` (one op for each instruction, with its encoding fields) and then to `llvm` (the instruction stream of each device routine, with the runtime addresses of its operands), and write the stage IR and the compile record, as the driver does. The scaffold has no level for tiles, memories and movements. You may add a dialect of your own for them before `gemmini_isa` (`dialects` and `conversions` in `merlin-oot.json`), which makes later optimizations easier. `README.md`, `tools/compile.py` and `tools/_host_abi.py` describe the hooks. A conversion receives the context through `convert_with_context(text, context)`. `tools/` is on the import path while the driver runs.
 
 A device routine receives pointers to row-major buffers, in the order operands, results. Every buffer starts at a multiple of 64 bytes. A routine writes only the elements of its results, never its operands. Static buffers of its own are allowed. The code runs bare metal in machine mode on a Rocket core (RV64GC) with Gemmini attached. Fence the accelerator before the host reads a result, and make sure that the host's writes are visible to the device before it starts.
 
@@ -49,7 +49,7 @@ A device routine receives pointers to row-major buffers, in the order operands, 
 
 # How to work
 
-Write one lowering for products that takes the sizes, the batch, the bias, the ReLU and the scale as parameters, and one for the operations with the facts of each in one table. Do not write a compiler for particular programs, sizes or operand values. Do not remove an entry from `accepts` or `isa_operations` in `merlin-oot.json`, and keep its chain. Keep `NOTES.md` current: which command sequence each kind of call gets and why, what it costs, what is not handled.
+Write one lowering for products that takes the sizes, the batch, the bias, the ReLU and the scale as parameters, and one for the operations with the facts of each in one table. Do not write a compiler for particular programs, sizes or operand values. Do not remove an entry from `accepts` or `isa_operations` in `merlin-oot.json`. Keep `NOTES.md` current: which command sequence each kind of call gets and why, what it costs, what is not handled.
 
 Your tools draw the kinds of programs that the grader draws, with other operands:
 

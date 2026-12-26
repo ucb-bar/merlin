@@ -51,7 +51,6 @@
     "author_lowering": true,
     "host_compilation": "merlin",
     "levels": [
-      "tile",
       "isa"
     ]
   },
