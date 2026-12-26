@@ -174,7 +174,7 @@ The accesses of an image are also compared with the rules for waits. What breaks
 
 The tool `oot_images` compiles programs with the compiler in the workspace, runs their images and compares the outputs. It stops a program after 120 seconds, or after 900 seconds with `max_dim` or `program`. An image that waits for a bit that never comes is found at once.
 
-- `operations=40, seed=3` draws programs of the operations in the manifest: each one alone, then other forms, several in one program, and calls that use each other's results. `only="matmul,add"` draws from these operations. With `max_dim=2048` the products and convolutions get large in one direction or in several.
+- `operations=40, seed=3` draws programs of the operations in the manifest: each one alone, then other forms, several in one program, and calls that use each other's results. `only="matmul,add"` draws from these operations. With `max_dim=1024` the products and convolutions get large in one direction or in several. Above 1024 a few convolutions cannot be computed, because one group of eight kernels fills the CBUF.
 - `program="my.mlir", seed=3` runs a placed program that you wrote or changed. Its inputs are random numbers of the whole range, and the expected outputs come from the arithmetic in the placed functions.
 - `out=".tmp/first"` keeps the files. For each program there are the input (`input.mlir`), the compiler's output (`compiled/`) and the files of the run in `execution/`.
 - `interlocked` changes nothing, since the C model has no interlocks to add.
