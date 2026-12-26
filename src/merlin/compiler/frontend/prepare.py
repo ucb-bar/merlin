@@ -233,7 +233,8 @@ def _trace_to_source(value: Any) -> str:
     return "other"
 
 
-def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checker: _Checker, narrowed: int = 0) -> None:
+def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checker: _Checker, more: int) -> None:
+    """``more`` says how many matrix products of i8 tensors the module has beyond the products that the capture recorded."""
     contractions = [op for op in module.walk() if ir.integer_contraction(op)]
     record = program.record.get("quantization") or {}
     # integer_contractions counts emitted contractions (a batched matmul is one per batch);
@@ -241,7 +242,7 @@ def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checke
     expected = record.get("integer_contractions", record.get("integerized", 0)) if numerics == "int8" else 0
     if numerics == "as_authored":
         expected = program.record.get("census", {}).get("integer_contractions")
-    expected = expected if expected is None else expected + narrowed
+    expected = expected if expected is None else expected + more
     checker.check("C10", "E", [f"{len(contractions)} integer contractions, capture records {expected}"]
                   if len(contractions) != expected else [], "integer contraction count differs from the capture")
     untraced = [op for op in contractions if {_trace_to_source(v) for v in op.inputs} - {"quantize", "argument"}]
@@ -289,7 +290,9 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     recorded = (program.record.get("quantization") or {}).get("int8_conversions") or 0
     received.check("C12", "E", [f"marks {marks[:5]}... ({len(marks)}) for {recorded} recorded conversions"]
                    if marks != list(range(recorded)) else [], "int8 conversion marks")
-    _contraction_rules(module, program, numerics, received)
+    convolutions = sum({ir.element_type(factor.type) for factor in op.operands[:2]} == {"i8"}
+                       for op in wide_integer_products(module)[0])
+    _contraction_rules(module, program, numerics, received, -convolutions)
     if any(f.severity == "E" for f in received.findings):
         raise FrontendRefusal(program.name, received.findings)
 
@@ -311,7 +314,7 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     prepared.check("C12", "E", [] if dequantized == expected_dequantized else
                    [f"{dequantized} lowered channel dequantizes for {expected_dequantized} received"],
                    "channel dequantization lowering count")
-    _contraction_rules(module, program, numerics, prepared, narrowed)
+    _contraction_rules(module, program, numerics, prepared, narrowed - convolutions)
     findings = received.findings + prepared.findings
     if any(f.severity == "E" for f in prepared.findings):
         raise FrontendRefusal(program.name, findings)

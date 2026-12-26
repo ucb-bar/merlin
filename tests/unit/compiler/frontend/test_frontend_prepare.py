@@ -51,41 +51,49 @@ def test_fp32_program_is_prepared_unchanged():
     assert program.census["prepared"]["integer_contractions"] == 0
 
 
-def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(tmp_path):
+def _as_authored(root, text, inputs, output, contractions=0):
+    """A bundle with one program. A tensor is its element type and an array with its bytes."""
     import json
     import struct
 
+    from merlin.infra.artifacts import file_sha256
+
+    directory = root / "forward"
+    directory.mkdir()
+    (directory / "model.mlir").write_text(text)
+    named = {f"x{i}": tensor for i, tensor in enumerate(inputs)}
+    for file, tensors in (("inputs.safetensors", named), ("outputs.safetensors", {"out0": output})):
+        header, data = {}, b""
+        for name, (dtype, array) in tensors.items():
+            header[name] = {"dtype": dtype.upper(), "shape": list(array.shape), "data_offsets": [len(data), len(data) + array.nbytes]}
+            data += array.tobytes()
+        words = json.dumps(header).encode()
+        (directory / file).write_bytes(struct.pack("<Q", len(words)) + words + data)
+    files = ("model.mlir", "inputs.safetensors", "outputs.safetensors")
+    (root / "bundle.json").write_text(json.dumps({"schema": "m2m.bundle", "format": "as_authored", "workload": {"name": "one"}, "programs": [{
+        "name": "forward", "dir": "forward", "entry": "forward", "census": {"integer_contractions": contractions},
+        "arguments": [{"index": i, "dtype": dtype, "shape": list(array.shape), "key": name, "name": name, "kind": "input",
+                       "source": "inputs.safetensors"} for i, (name, (dtype, array)) in enumerate(named.items())],
+        "results": [{"index": 0, "dtype": output[0], "shape": list(output[1].shape), "key": "out0", "golden": "outputs.safetensors"}],
+        "files": {name: {"sha256": file_sha256(directory / name)} for name in files},
+    }]}))
+    return open_bundle(root)
+
+
+def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(tmp_path):
     import numpy as np
 
     from merlin.compiler.frontend.prepare import prepare_program
-    from merlin.infra.artifacts import file_sha256
     from merlin.verification.numerical import load_arguments
     from merlin.verification.reference import evaluate
 
-    directory = tmp_path / "forward"
-    directory.mkdir()
-    (directory / "model.mlir").write_text("""
+    words = np.array([0x8000, 0x3F81], dtype="<u2")
+    bundle = _as_authored(tmp_path, """
     builtin.module {
       func.func @forward(%x: tensor<2xbf16>) -> tensor<2xbf16> {
         func.return %x : tensor<2xbf16>
       }
-    }""")
-    words = np.array([0x8000, 0x3F81], dtype="<u2")
-    for file, key in (("inputs.safetensors", "x"), ("outputs.safetensors", "out0")):
-        header = json.dumps({key: {"dtype": "BF16", "shape": [2],
-                                   "data_offsets": [0, words.nbytes]}}).encode()
-        (directory / file).write_bytes(struct.pack("<Q", len(header)) + header + words.tobytes())
-    tensor = {"index": 0, "dtype": "bf16", "shape": [2]}
-    files = ("model.mlir", "inputs.safetensors", "outputs.safetensors")
-    manifest = {"schema": "m2m.bundle", "format": "as_authored", "workload": {"name": "bf16"}, "programs": [{
-        "name": "forward", "dir": "forward", "entry": "forward",
-        "census": {"integer_contractions": 0},
-        "arguments": [{**tensor, "key": "x", "name": "x", "kind": "input", "source": "inputs.safetensors"}],
-        "results": [{**tensor, "key": "out0", "golden": "outputs.safetensors"}],
-        "files": {name: {"sha256": file_sha256(directory / name)} for name in files},
-    }]}
-    (tmp_path / "bundle.json").write_text(json.dumps(manifest))
-    bundle = open_bundle(tmp_path)
+    }""", [("bf16", words)], ("bf16", words))
     with pytest.raises(FrontendRefusal) as error:
         prepare(bundle)
     assert ("C06", "received") in _errors(error.value)
@@ -94,6 +102,42 @@ def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(tmp_path):
     (program,) = prepare(bundle, elements=frozenset({"bf16"}))
     (actual,) = evaluate(program.module, load_arguments(program.program))
     np.testing.assert_array_equal(actual.view(np.uint16), words)
+
+
+def test_a_captured_int8_convolution_becomes_one_matrix_product(tmp_path):
+    import numpy as np
+
+    from merlin.verification.numerical import load_program, rewrite_equivalence
+
+    image, weight = np.arange(18, dtype=np.int8).reshape(1, 2, 3, 3), np.arange(-12, 12, dtype=np.int8).reshape(3, 2, 2, 2)
+    windows = np.lib.stride_tricks.sliding_window_view(image[0].astype(np.int32), (2, 2), axis=(1, 2))
+    result = np.einsum("chwyx,fcyx->fhw", windows, weight.astype(np.int32))[None].astype(np.int32)
+    bundle = _as_authored(tmp_path, """
+    builtin.module {
+      func.func @forward(%x: tensor<1x2x3x3xi8>, %w: tensor<3x2x2x2xi8>) -> tensor<1x3x2x2xi32> {
+        %zero = arith.constant 0 : i32
+        %start = tensor.splat %zero : tensor<1x3x2x2xi32>
+        %sum = linalg.generic {indexing_maps = [affine_map<(n, f, h, w, c, y, x) -> (n, c, h + y, w + x)>,
+                                                affine_map<(n, f, h, w, c, y, x) -> (f, c, y, x)>,
+                                                affine_map<(n, f, h, w, c, y, x) -> (n, f, h, w)>],
+                               iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]}
+          ins(%x, %w : tensor<1x2x3x3xi8>, tensor<3x2x2x2xi8>) outs(%start : tensor<1x3x2x2xi32>) {
+        ^bb0(%a: i8, %b: i8, %sofar: i32):
+          %wide_a = arith.extsi %a : i8 to i32
+          %wide_b = arith.extsi %b : i8 to i32
+          %product = arith.muli %wide_a, %wide_b : i32
+          %next = arith.addi %sofar, %product : i32
+          linalg.yield %next : i32
+        } -> tensor<1x3x2x2xi32>
+        func.return %sum : tensor<1x3x2x2xi32>
+      }
+    }""", [("i8", image), ("i8", weight)], ("i32", result), contractions=1)
+    (program,) = prepare(bundle)
+    assert program.census["prepared"]["integer_contractions"] == 1
+    data = load_program(tmp_path, "forward")
+    rewrite, (found,) = rewrite_equivalence(program.received_text, program.prepared_text, data.arguments)
+    assert rewrite["ok"]
+    np.testing.assert_array_equal(found, result)
 
 
 def test_int8_program_lowers_every_quantize_and_keeps_contractions():

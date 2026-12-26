@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from xdsl.ir.affine import AffineDimExpr
 
 from merlin.verification import reference
 
@@ -159,14 +160,16 @@ def conversion_index(op) -> int | None:
 
 
 def _observed_values(module, arguments) -> tuple[list[np.ndarray], dict[tuple, np.ndarray]]:
-    """Outputs, every int8 conversion by index, and every integer contraction result by region and occurrence."""
+    """Outputs, every int8 conversion by index, and the result of every integer matrix product by region and occurrence.
+    The result of a convolution is left out: the prepared program computes it as a matrix product, with other axes."""
     values: dict[tuple, np.ndarray] = {}
     seen: defaultdict[tuple, int] = defaultdict(int)
 
     def observe(op, _index, results):
         if (k := conversion_index(op)) is not None:
             values[("int8_conversion", k)] = np.array(results[0], copy=True)
-        elif op.name == "linalg.generic" and [str(v.type.element_type) for v in op.operands] == ["i8", "i8", "i32"]:
+        elif (op.name == "linalg.generic" and [str(v.type.element_type) for v in op.operands] == ["i8", "i8", "i32"]
+                and all(isinstance(axis, AffineDimExpr) for amap in op.indexing_maps for axis in amap.data.results)):
             key = ("integer_contraction", getattr(op.attributes.get("prov.region_id"), "data", None))
             values[(*key, seen[key])] = np.array(results[0], copy=True)
             seen[key] += 1
