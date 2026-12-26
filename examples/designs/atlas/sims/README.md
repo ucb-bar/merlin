@@ -4,7 +4,7 @@ One file per fidelity level. Each file lists every simulator for that level in p
 
 | level | file | options, in order | availability |
 |---|---|---|---|
-| functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declaration only |
+| functional | `functional.json` | 1. `penguin`: Penguin on images of Atlas's instruction words (driver `device-image`), for `merlin design isa-tests`; 2. `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | `penguin` has a driver; `npu-model-functional` is declaration only |
 | cycle-approx | `cycle-approx.json` | Historical `npu-model` declaration. For native binaries, use Penguin with the image grader below. | Penguin qualified on checked native images |
 | cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` has a driver; `atlas-arc` is declaration only |
 | fpga-sim | `fpga-sim.json` | `firesim-atlas-tl100`: Penguin26 and its bring-up host on a shared F2 image. `firesim-atlas`: historical untethered recipe | TL100 requires the image owner’s manager or a compatible manager with image load permissions |
@@ -49,6 +49,7 @@ The FireSim option in [fpga-sim.json](fpga-sim.json) requires a compatible manag
 |---|---|---|
 | `MERLIN_EXT_ATLAS_CHIPYARD` | `verilator-atlas`, `firesim-atlas` (source check) | the bringup-chipyard checkout above |
 | `MERLIN_ATLAS_VERILATOR` | `verilator-atlas` (optional) | the simulator binary itself, overriding the checkout's `sims/verilator/simulator-chipyard.harness-EE290SimConfig` |
+| `MERLIN_EXT_PENGUIN` | `penguin` | a penguin-perfmodel checkout at the pinned commit, built with `cargo build --release --features rtl-numerics` |
 | `MERLIN_EXT_NPU_MODEL` | `npu-model-functional`, `npu-model` | an npu_model checkout at the pinned commit |
 | `MERLIN_EXT_ATLAS_ARC` | `atlas-arc` | the arc build directory (`mlc-overlay/runs/circt-arc/atlas/native_run/` holds the model) |
 

@@ -43,7 +43,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 **Operations.** `ISA.operations` says what the instructions compute ([`operations.py`](../src/merlin/contracts/isa/operations.py)). An operation has:
 
-- a `kind`, such as `matmul`, `add` or `quantize`. [`computations.py`](../src/merlin/contracts/isa/computations.py) lists the computations that an accelerator can reasonably do, each with its meaning in NumPy. The names are linalg and math names, never the name of a target or of a PyTorch operator. `merlin design aten` links every entry to the ATen operators that do exactly this, and to the ones that contain it as a part once the compiler has lowered them.
+- a `kind`, such as `matmul`, `add` or `quantize`. [`computations.py`](../src/merlin/contracts/isa/computations.py) lists the computations that an accelerator can reasonably do, each with its meaning in NumPy. The names are linalg and math names, never the name of a target or of a PyTorch operator. `merlin design aten` links every entry to the ATen operators that do exactly this, and to the ones that contain it as a part once the compiler has lowered them. An instruction that does several in a row has `steps` instead. A step can name its inputs, its attributes (an axis, a slope, the amounts of a pad) and its result, for masks, table lookups, padding and several results.
 - its operands, with their indices and the memories they can be in.
 - its instructions. Their fields are the arguments of the operation: sizes, addresses, row pitches and options. They are passed with every use.
 - its `limits`: how much a use takes of each size that the hardware is built with.
@@ -64,6 +64,11 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - the `layout` of an operand: the order of its elements in memory, outermost first. Two rows of four-bit elements in one byte are `["m / 2", "k", "m % 2"]`. An operand without a layout has the order of its indices.
 - `products` in `nums.py`: `sums` has the type of the partial sum after each product, as `[exponent bits, fraction bits]` or as a number of integer bits. `overflow` says what a sum beyond its type becomes (`infinity`, `saturate` or `wrap`), and `total` names the format in which the sum ends.
 - `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one.
+
+The tests are the same for every design. Only the way a command reaches the device differs, and the description decides it:
+
+- If instructions have payloads, a host program sends them, and the engine is a host simulator such as Spike.
+- If they are plain instruction words, the device fetches them itself, and the test is an image of its instruction memory with a file of host memory. The operands reach local memories and registers through the copy operations of the design. The `registers` of an operation say what its scalar registers hold. After every instruction come the `wait_instructions` of `sw.py`. The scalar core has to be a RISC-V core with `lui`, `addi` and `ecall`. The engine is an option with the driver `device-image` in `sims/functional.json`: its `run` holds the arguments of the simulator, the address of the memory file and how a run has to end.
 
 A result that the description does not determine is not tested, and the report gives the reason. The report counts a result without any determined element, such as the square roots of negative numbers alone, under `not compared`.
 

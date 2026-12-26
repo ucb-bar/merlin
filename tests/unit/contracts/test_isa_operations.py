@@ -52,7 +52,10 @@ def test_a_command_writes_the_registers_it_declares():
 
 def test_a_register_operand_leaves_its_contents_unknown():
     atlas = load_design(DESIGNS / "atlas/spec").isa
-    assert CsrFile(atlas).writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma_settings.host_base": None}
+    file = CsrFile(atlas)
+    assert file.writes(Command("DMA_CONFIG_ANY", {"host_base_register": 5})) == {"dma_settings.host_base": None}
+    (command,), live = file.configure({}, {"dma_settings.host_base": 3})
+    assert command.contents == {"host_base_register": 3} and live == {"dma_settings.host_base": 3}
 
 
 def test_arguments_become_the_fields_and_registers_of_an_operation():
@@ -147,7 +150,7 @@ def test_a_smaller_memory_in_config_py_gives_smaller_loops():
     ("gemmini", Use("loop_residual_add", {"a": "int8", "b": "int8", "scale": "fp32", "y": "int8"}, {"row": 528, "column": 16}),
      "LOOP_ACCUMULATOR_ROWS"),
     ("atlas", Use("transfer_in", {"x": "bytes", "y": "bytes"}, {"byte": 4128}), "DMA_MAX_BYTES"),
-    ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 65288}), "VMEM_LINES_PER_BANK"),
+    ("atlas", Use("load", {"x": "bytes", "y": "bytes"}, {"x": 393216}), "VMEM_LINES"),
 ))
 def test_every_target_states_its_limits(name, use, message):
     reason = refusal(load_design(DESIGNS / name / "spec"), use)
