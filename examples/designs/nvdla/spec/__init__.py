@@ -23,7 +23,6 @@ def build():
                 "PDP can split an image wider than its line buffer into parts (split_num). No operation does this yet.",
                 "SDP can hand its output to PDP without going through memory. No operation does this yet.",
                 "Features and weights can stay in the CBUF for the next layer (data_reuse, weight_reuse). No operation does this yet.",
-                "A factor for each kernel (BS multiplier) rounds the sum before the output conversion does. No operation does this yet.",
                 "An operation needs its register group to be idle, which no CSR says. A program waits for the interrupt bit of the "
                 "group's last layer.",
             ],
