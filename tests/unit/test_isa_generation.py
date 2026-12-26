@@ -1,6 +1,8 @@
 """Tests generated from the operations of an ISA view: sizes, operands, expected results and the program they make."""
 
 from collections import Counter
+from copy import deepcopy
+from dataclasses import replace
 from functools import cache
 import importlib.util
 from pathlib import Path
@@ -16,7 +18,7 @@ from merlin.contracts.numerics import anchored, mx_block
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E2M1, E3M2, E4M3, F16, F32, INT8, INT32
 from merlin.testgen.isa.cases import Case, check_case, device_programs, example, generate
-from merlin.testgen.isa.expected import meaning
+from merlin.testgen.isa.expected import meaning, unknown
 from merlin.testgen.isa.program import DATA, FILL, Program, _take, pack
 from merlin.testgen.isa.samples import PRODUCT_PROFILES, SCALES
 from merlin.testgen.isa.sizes import Description, extents
@@ -199,3 +201,12 @@ def test_a_wrong_result_is_noticed():
         wrong = memory.copy()
         wrong[region.start + region.pitch * len(region.place)] = 0
         assert "outside" in program.compare(wrong)[number]["problems"][0]
+
+
+@pytest.mark.parametrize("kind", ["reverse", "sort", "gather", "tril", "bitcast", "shrui", "ctlz", "ctpop", "leaky_relu", "argmax"])
+def test_a_kind_without_a_computed_result_is_refused(kind):
+    target = design("atlas")
+    isa = deepcopy(target.isa)
+    isa["operations"]["move"]["kind"] = kind
+    changed = Description(replace(target.design, isa=isa))
+    assert kind in unknown(changed, "move", changed.operations["move"]["formats"][0])

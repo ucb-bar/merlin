@@ -34,6 +34,18 @@ from .sizes import Unsupported, renamed, terms, undecided
 
 # region 1. Which operations have a known result
 
+# Moves whose result has the numbers of the operand at the places that the indices of the operation give.
+PLACED = {"copy", "transpose", "broadcast", "fill"}
+
+
+def computes(kind):
+    """Whether ``meaning`` has the result of a kind. It works on numbers and on the indices of the operands. It has no bits, no
+    truth values, and no parameter that is not an operand."""
+    found = COMPUTATIONS[kind]
+    if found.group == MOVEMENT:
+        return kind in PLACED
+    return kind != "bitcast" and "f" in found.elements and set(found.attributes) <= {"axes", "dtype"}
+
 
 def unknown(target, operation, row):
     """Why the description does not give the result of this format row, or None if it does."""
@@ -52,7 +64,7 @@ def unknown(target, operation, row):
         total = target.design.numerics["products"][record["product"]]["total"]
         if row[results[0]] != total and "scale_rule" not in record:
             return f"nothing says how the sum becomes {row[results[0]]}"
-    elif not groups <= {ELEMENTWISE, REDUCTION, MOVEMENT, CONVERSION}:
+    elif not groups <= {ELEMENTWISE, REDUCTION, MOVEMENT, CONVERSION} or not all(map(computes, kinds)):
         return f"the generator does not handle {', '.join(kinds)} yet"
     for name in results:
         fmt = target.formats[row[name]]
