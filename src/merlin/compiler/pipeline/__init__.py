@@ -24,6 +24,9 @@ The device computes in fewer bits than the program does. If a program has operat
 of ``TOLERANCE``, and the body of a placed matrix product has the exact sums. So it sees a mistake of the placement, and not how the
 hardware rounds. Integers and all other programs stay bit-exact.
 
+A design can accept that its operations scale and round integers a little differently (:mod:`merlin.compiler.interface.rounding`). Then
+the check runs the placed program as it is written in the source, bit for bit, and each such operation has to be within its tolerance.
+
 A plan (``merlin.plan``) is data an agent experiment or a person writes; it cannot add a
 phase, skip one, or choose an alternative that legality did not offer::
 
@@ -208,7 +211,7 @@ class Lowered:
 
 
 def _run(
-    text: str, arguments: list[np.ndarray], *, dialects=(), evaluate_bound=None
+    program: Any, arguments: list[np.ndarray], *, dialects=(), evaluate_bound=None
 ) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Outputs and every recorded int8 conversion, including those committed inside dispatches."""
     from merlin.verification import reference
@@ -230,14 +233,20 @@ def _run(
         if results:
             record(op, results[0])
 
-    return reference.evaluate(reference.parse(text, dialects=dialects), arguments, observe=observe,
+    module = reference.parse(program, dialects=dialects) if isinstance(program, str) else program
+    return reference.evaluate(module, arguments, observe=observe,
                               evaluate_bound=evaluate), conversions
 
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
-          evaluate_bound=None, tolerance=0.0) -> dict[str, Any]:
-    """``text`` (on the normalized signature) against the prepared program, bit for bit or within a relative error."""
+          evaluate_bound=None, tolerance=0.0, designs=()) -> dict[str, Any]:
+    """``text`` (on the normalized signature) against the prepared program, bit for bit or within a relative error. Operations that
+    round in a way of their design compute what the program says there, and are compared with it one by one as well."""
+    from merlin.compiler.interface.rounding import differences
     from merlin.compiler.normalize.check import _arguments, read_conversions
+    from merlin.compiler.placement.outlined import as_written
+    from merlin.verification import reference
+    from merlin.verification.numerical import largest_difference
 
     if evaluate_bound is None:
         arguments = _arguments(bundle_dir, prepared.name)
@@ -249,7 +258,14 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
         arguments = golden.arguments
     options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
     before = before or _run(prepared.prepared_text, arguments, **options)
-    after = _run(text, normalized.bind(arguments), **options)
+    module, bound = reference.parse(text, dialects=prepared.dialects), normalized.bind(arguments)
+    written, count = as_written(module) or (module, 0)
+    after = _run(written, bound, **options)
+    rounding, beyond = {}, []
+    if count:
+        placed, largest, beyond = differences(module, bound, designs, evaluate_bound)
+        rounding = {"rounding": {"operations": count, "largest_difference": largest, "beyond_tolerance": beyond,
+                                 "largest_output_difference": max(map(largest_difference, before[0], placed))}}
     errors = [_error(a, b) for a, b in zip(before[0], after[0], strict=True)] if tolerance else None
     if tolerance:
         outputs, against_golden = [error <= tolerance for error in errors], None
@@ -264,11 +280,11 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
     read = read_conversions(prepared.prepared_text, dialects=prepared.dialects)
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
-    return {"ok": all(outputs) and not differing and (against_golden is None or all(against_golden)),
+    return {"ok": all(outputs) and not differing and not beyond and (against_golden is None or all(against_golden)),
             **({"outputs_bit_exact": outputs} if errors is None else {"relative_errors": errors, "tolerance": tolerance}),
             **({"cpu_golden_bit_exact": against_golden} if against_golden is not None else {}),
             "conversions_compared": len(read | (set(after[1]) & set(before[1]))),
-            "differing_conversions": differing[:20]}
+            "differing_conversions": differing[:20], **rounding}
 
 
 def _error(expected, value):
@@ -336,7 +352,7 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
             reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
                                           dialects=prepared.dialects, evaluate_bound=evaluate_bound)
             if not check(bundle.path, prepared, normalized, trial_text, before=reference,
-                         evaluate_bound=evaluate_bound)["ok"]:
+                         evaluate_bound=evaluate_bound, designs=designs)["ok"]:
                 raise ValueError("dispatch alternative failed the independent interface check")
             verified.add(pin)
         return runner.measure(bundle.path, prepared.name, candidate.units, trial_text,
@@ -362,7 +378,7 @@ def _measure_tile_reuse(runner, bundle, prepared, normalized, source, module, pl
             edges = select_reuse(candidate, options, ids)
             verify(candidate, designs)
         text = ir.print_generic(candidate)
-        receipt = check(bundle.path, prepared, normalized, text, evaluate_bound=evaluate_bound)
+        receipt = check(bundle.path, prepared, normalized, text, evaluate_bound=evaluate_bound, designs=designs)
         if not receipt["ok"]:
             raise ValueError(f"{prepared.name}: tile residency changed the CPU golden: {receipt}")
         return runner.measure(bundle.path, prepared.name, placement.units, text, normalized.record(),
@@ -649,7 +665,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if check_level != "none":
             rounds = any(not kind.startswith("i") for row in operations for kind in row["elements"])
             report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound,
-                           tolerance=TOLERANCE if rounds else 0.0)
+                           tolerance=TOLERANCE if rounds else 0.0, designs=designs)
             record["check"] = {"transforms": checks, "final": report}
             if not report["ok"]:
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")

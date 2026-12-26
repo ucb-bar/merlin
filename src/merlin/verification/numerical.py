@@ -152,6 +152,14 @@ def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> di
     return row
 
 
+def largest_difference(expected, value) -> int | float:
+    """The largest difference of two numbers at the same place. Equal infinite numbers and two NaN count as 0."""
+    x, y = (np.asarray(one) for one in (expected, value))
+    x, y = (one.astype(np.int64 if x.dtype.kind in "biu" else np.float64) for one in (x, y))
+    apart = (x != y) & ~((x != x) & (y != y))
+    return np.max(np.abs(x[apart] - y[apart]), initial=0).item()
+
+
 def conversion_index(op) -> int | None:
     """``k`` of an op marked ``prov.int8_conversion = k`` (a recorded float -> int8 conversion)."""
     mark = op.attributes.get("prov.int8_conversion")
@@ -349,5 +357,5 @@ def verify_program(bundle_dir: str | Path, program: str, received_text: str, pre
 
 
 __all__ = ["FloatPolicy", "ProgramData", "TIE_DISTANCE", "anchored_check", "binding_consistency", "compare",
-           "conversion_index", "is_quantize", "load_program", "read_npz", "read_safetensors", "rewrite_equivalence",
+           "conversion_index", "is_quantize", "largest_difference", "load_program", "read_npz", "read_safetensors", "rewrite_equivalence",
            "rounded_operand", "verify_program"]

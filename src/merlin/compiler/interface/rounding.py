@@ -2,7 +2,12 @@
 
 Both are the same, unless a design rounds in its own way and says in nums.py how far off that may be: the ``conversions`` of the integer
 format then name a ``tolerance``. The placed function computes what the hardware does, so that a compiler can be right to the last
-bit. Its attribute ``program = {ties = "even", scale = 0.3 : f32}`` keeps what the program says, for a check of everything else.
+bit. Its attribute ``program = {ties = "even", scale = 0.3 : f32}`` keeps what the program says, for a check of everything else:
+
+* A module in which every placed function computes that (:func:`merlin.compiler.placement.outlined.as_written`) has to equal the program.
+* Each operation by itself has to be within its tolerance on the same inputs (:func:`differences`).
+
+How far the outputs of a whole program are apart is no error, since later operations can make a difference of 1 larger.
 """
 
 from __future__ import annotations
@@ -49,4 +54,42 @@ def rounding_of(placed):
         program["ties"].data, program["scale"].value.data if "scale" in program else None)}
 
 
-__all__ = ["Rounding", "accepted", "rounding_attributes", "rounding_of"]
+def differences(module, arguments, designs, evaluate_bound=None):
+    """Run a placed program and compare each operation that has a ``program`` with it, on the inputs that the operation gets there.
+    Returns the outputs, the largest difference, and the names of the operations that are further off than their design accepts."""
+    import numpy as np
+    from xdsl.dialects import builtin, func
+    from xdsl.ir import Region
+
+    from merlin.compiler.interface.operation import as_written, body, tolerance_of
+    from merlin.compiler.placement.outlined import dispatches
+    from merlin.contracts.isa.realize import Device
+    from merlin.verification.numerical import largest_difference
+    from merlin.verification.reference import evaluate
+
+    def alone(step):
+        return builtin.ModuleOp([func.FuncOp("forward", step.types(), Region(body(step)))])
+
+    devices, steps, known, largest, beyond = {design.name: Device(design) for design in designs}, {}, {}, [0], {}
+    for row in dispatches(module):
+        if "program" in row.attributes:
+            if row.function not in known:
+                step = row.step()
+                known[row.function] = step.operation, tolerance_of(step, devices[row.unit]), alone(step), alone(as_written(step))
+            steps[row.call] = known[row.function]
+
+    def compare(op, env):
+        if op not in steps:
+            return evaluate_bound and evaluate_bound(op, env)
+        name, tolerance, *both = steps[op]
+        found, wanted = (evaluate(one, [env[id(value)] for value in op.operands])[0] for one in both)
+        largest.append(largest_difference(wanted, found))
+        if np.any(np.abs(found.astype(float) - wanted) > tolerance["relative"] * np.abs(wanted.astype(float)) + tolerance["absolute"]):
+            beyond[name] = None
+        return [found]
+
+    outputs = evaluate(module, arguments, evaluate_bound=compare)
+    return outputs, max(largest), [*beyond]
+
+
+__all__ = ["Rounding", "accepted", "differences", "rounding_attributes", "rounding_of"]

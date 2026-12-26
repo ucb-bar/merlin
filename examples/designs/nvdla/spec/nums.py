@@ -17,7 +17,8 @@ def numerics():
         "conversions": {"int8": {"ties": "away", "tolerance": "rounding"}},
         "tolerances": {"average": {"relative": 0.0, "absolute": 1.0}, "rounding": {"relative": 0.0, "absolute": 1.0}},
         "policy": {
-            "sums": "CACC sums in 34 bits and saturates to int32. SDP adds, multiplies and compares in int32, which it saturates to.",
+            "sums": "CACC sums in 34 bits and saturates to int32. SDP adds, multiplies and compares in int32, which it saturates to. A bias of "
+                    "int32 is added in two halves of 16 bits, which is exact if the whole sum fits into int32.",
             "scale": "An unsigned number with 6 exponent bits and 14 fraction bits: a 15-bit factor / 2**shift, with a shift from 0 to 63. "
                      "The factor of the hardware also has a sign, and it can be smaller, which adds no number that is needed.",
             "output_conversion": "int8(round(sum * scale)), computed without any rounding before the last one. Halves are rounded away "
@@ -25,7 +26,5 @@ def numerics():
             "rounding": "A program may round halves to the even integer and scale by any FP32 number, as PyTorch does. Its result can then "
                         "be 1 away from this one: a half goes the other way, or the scale has 15 bits instead of 24. That is accepted.",
         },
-        "unresolved": ["The output conversion can subtract an int32 offset first (cvt_offset). Every operation keeps it at 0.",
-                       "A bias has 16 bits. One of 32 bits is the sum of two operands, one in each SDP stage, of which "
-                       "bn_alu_shift_value shifts the second one left."],
+        "unresolved": ["The output conversion can subtract an int32 offset first (cvt_offset). Every operation keeps it at 0."],
     }

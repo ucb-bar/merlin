@@ -15,6 +15,9 @@ most of them do not fit into one use of the operation.
 A scale brings most results into int8 (``fit``), or it is small and odd, so that many products end in one half (``halves``), or most
 results saturate (``saturate``), or it is any scale of the design, with the smallest and the largest (``any``).
 
+A bias has the size of the sums, or it is up to 64 times smaller or larger, and some are the numbers where 16 bits end, for a device
+that adds it in two parts. A sum with its bias always fits into int32.
+
 The expected results are those of the placed functions. Only an average may be off, and then the ``tolerance`` of the operation
 holds for all results of a program. So it comes alone, or last in a chain that returns nothing else.
 """
@@ -38,6 +41,7 @@ MULTIPLICATIONS = 1 << 26
 SMALL = 1 << 19
 WAYS, SHARES = ("fit", "halves", "saturate", "any"), (0.5, 0.25, 0.15, 0.1)
 KERNELS, STRIDES, DILATIONS = (1, 2, 3, 3, 4, 5), (1, 1, 1, 2, 2, 3, 4, 8), (1, 1, 1, 2, 3)
+AROUND_16_BITS = 32767, 32768, -32768, -32769
 WINDOWS, MOVES = (1, 2, 2, 3, 3, 4, 5, 8), (1, 1, 2, 2, 3, 5)
 
 
@@ -171,9 +175,10 @@ def _product(target, offer, rng, way, x, sizes, plain, most):
     arguments = [x, _numbers(rng, shapes[1], most)]
     size, bias = prod(map(_size_of, arguments)) * sqrt(summed), offer.bias and np.dtype(offer.bias.replace("i", "int"))
     if bias:
-        largest = np.iinfo(bias).max
-        limit = largest if way != "halves" and rng.integers(3) == 0 else min(largest, int(2 * size) + 1)
-        arguments.append(rng.integers(-limit, limit, count, bias, endpoint=True))
+        room = min(np.iinfo(bias).max, np.iinfo(np.int32).max - (summed << 14))
+        limit = min(room, int(size * (2 if way == "halves" else 2 ** rng.uniform(-6, 6))) + 1)
+        drawn, ends = rng.integers(-limit, limit, count, bias, endpoint=True), rng.choice(np.clip(AROUND_16_BITS, -room, room), count)
+        arguments.append(drawn if way == "halves" else np.where(rng.integers(8, size=count) == 0, ends.astype(bias), drawn))
         size = hypot(size, _size_of(arguments[-1]))
     return Scaled(offer.operation, offer.kinds, *shapes, _scale(rng, offer.scale, way, size), offer.elements, offer.bias, ties=offer.ties,
                   **window), arguments
