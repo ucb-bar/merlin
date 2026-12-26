@@ -17,6 +17,7 @@ from merlin.contracts import load_design
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E4M3
 from merlin.oot.grading import image_panel, operation_programs, probe, run
+from merlin.oot.repository.manifest import ManifestError
 from merlin.runtime.abi import signature
 from merlin.verification import reference
 
@@ -135,6 +136,13 @@ def test_a_drawn_product_accepts_what_an_array_gives(largest, monkeypatch):
         zeros += (arguments[0].astype(np.float32) == 0).all(-1).sum()
         shared += len(expected) == 2 and len(arguments) == 3
     assert largest or zeros and shared
+
+
+def test_a_compiler_without_operations_is_an_invalid_compiler():
+    """A new compiler starts with an empty list. The graders turn a ManifestError into a verdict and stop on other errors."""
+    with pytest.raises(ManifestError, match="isa_operations"):
+        probe.draw(1, 5, kinds=("dispatch_operation",), unit="atlas", design=DESIGNS / "atlas/spec",
+                   manifest=SimpleNamespace(tile_mappings=(), outlined_dispatches=True, isa_operations=()))
 
 
 def test_programs_of_named_operations():

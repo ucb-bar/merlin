@@ -522,19 +522,21 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
     if config.compiler_profile:
         checks.append(_compiler_cmake(hidden_paths(config)))
     target = config.oot.target if config.oot else config.native_target
-    if target and any("cycle-approx" in tier.argv for tier in config.tiers):
+    for fidelity in ("functional", "cycle-approx") if target else ():
+        if not any(fidelity in tier.argv for tier in config.tiers):
+            continue
         from merlin.oot.engines import ToolsMissing, select
 
         design = config.inputs.get(config.oot.design_input if config.oot else "DESIGN")
         if design is not None and design.name == "spec":
             design = design.parent
         try:
-            timing = select(target, fidelity="cycle-approx", design=design)
-            pinned = timing.engine_build.get("pinned")
-            checks.append(Check("cycle-approx engine", "ok" if pinned else "fail",
-                                f"{timing.engine.name} · {timing.engine_build['state']}"))
+            found = select(target, fidelity=fidelity, design=design)
+            pinned = found.engine_build.get("pinned")
+            checks.append(Check(f"{fidelity} engine", "ok" if pinned else "fail",
+                                f"{found.engine.name} · {found.engine_build['state']}"))
         except (OSError, ValueError, ToolsMissing) as exc:
-            checks.append(Check("cycle-approx engine", "fail", str(exc)))
+            checks.append(Check(f"{fidelity} engine", "fail", str(exc)))
     for tier in config.tiers:
         hidden = any(
             tier.cwd.resolve() == p.resolve() or p.resolve() in tier.cwd.resolve().parents for p in c.deny_read

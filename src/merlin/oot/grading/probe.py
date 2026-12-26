@@ -219,7 +219,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
             raise ValueError("tile probe targets a mapping outside the selected design")
     if "dispatch_operation" in kinds and not (outlined and manifest.isa_operations):
-        raise ValueError("probes of ISA operations need an outlined target compiler with isa_operations")
+        raise ManifestError("the compiler lists no operations under isa_operations")
     operations = getattr(manifest, "isa_operations", ())
     if missing := set(only) - set(operations):
         raise ManifestError(f"isa_operations does not list {', '.join(sorted(missing))}")
