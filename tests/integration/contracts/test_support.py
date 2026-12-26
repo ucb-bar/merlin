@@ -46,18 +46,19 @@ def test_registry_search_and_design_obligations(tmp_path):
     assert raw_case["source"] == "registry" and raw_case["mlir_exact"]
     assert (out / raw_case["directory"] / "program.pt2").is_file()
     family_cases = {c["overload"]: c for c in report["cases"] if c.get("source") == "operator_family"}
-    for overload in ("aten.baddbmm.default", "aten.conv2d.default", "aten.conv2d.padding",
-                     "aten.convolution.default", "aten.linalg_multi_dot.default"):
+    # Where a bias is added to the product, the device does that with an operation of its own.
+    for overload, dispatches in (("aten.baddbmm.default", 2), ("aten.conv2d.default", 2), ("aten.conv2d.padding", 1),
+                                 ("aten.convolution.default", 1), ("aten.linalg_multi_dot.default", 1)):
         row = family_cases[overload]
-        assert row["interface_exact"] and row["interface"]["dispatches"] == {design.name: 1}
+        assert row["interface_exact"] and row["interface"]["dispatches"] == {design.name: dispatches}
         assert (out / row["directory"] / "interface.mlir").is_file()
         assert overload in report["matched_overloads"]
     assert family_cases["aten.conv2d.default"]["interface"]["host_ops"] > 0
     assert family_cases["aten.linalg_multi_dot.default"]["interface"]["host_ops"] == 0
     assert family_cases["aten.dot.default"]["interface_exact"]
     assert family_cases["aten.dot.default"]["interface"]["dispatches"] == {}
-    assert family_cases["aten.einsum.default"]["status"] == "frontend_refused"
-    assert "C09" in family_cases["aten.einsum.default"]["reason"]
+    assert family_cases["aten.einsum.default"]["interface_exact"]
+    assert family_cases["aten.einsum.default"]["interface"]["dispatches"] == {design.name: 1}
     assert (
         json.loads((out / "support.json").read_text())["design_sha256"] == design.sha256
     )
