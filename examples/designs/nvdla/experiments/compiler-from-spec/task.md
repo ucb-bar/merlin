@@ -7,7 +7,7 @@ Write the compiler for the NVDLA accelerator in your workspace, in the `merlin.o
 
 There are no example programs in files. The tool `oot_images` draws as many as you want.
 
-**Who does what.** Merlin decides which operations run on the device and hands over each one whole, on tensors of any size. Everything else is the work of the compiler: the cut into layers, the place of every tensor in memory, the CBUF banks, the register writes, and every wait.
+**Who does what.** Merlin decides which operations run on the device and hands over each one whole, on tensors of any size. Everything else is the work of the compiler: the cut into layers, the place of every tensor in memory, the CBUF banks, the register writes, and every wait. A missing wait often changes no result of the C model and only shows up under `notes` in `execution/verification.json`, but it is still a fault to fix.
 
 **Easy to miss**
 
