@@ -1,6 +1,6 @@
 # Atlas compiler from the design description
 
-An author writes a compiler from placed MLIR to Atlas device images. It reads the design description, the image interface (`image.md`) and example programs, and measures the latencies on the Penguin performance model. Merlin hands over whole operations, and the compiler does the tiling.
+An author writes a compiler from placed MLIR to Atlas device images. It reads the design description, the image interface (`image.md`) and example programs, and measures the latencies on the Penguin performance model. Merlin hands over whole operations, and the compiler does the tiling. `run-functional.json` starts from an empty scaffold and is about correct results. `run-performance.json` starts from the compiler of the first stage and is about cycles.
 
 | Tier | Programs | Stage |
 | --- | --- | --- |
@@ -10,47 +10,88 @@ An author writes a compiler from placed MLIR to Atlas device images. It reads th
 | `modules` | captured PyTorch modules | both |
 | `speed` | the cycles of the modules against those of another compiler | performance |
 
-The tiers with `-final` in their names run once after the last round, with other seeds and another panel.
+The tiers with `-final` in their names run once after the last round, with other seeds and another panel. With a finished compiler a round takes three to six minutes of grading on six cores.
 
-## Setup
+## Prepare
 
-1. Install Merlin in `.venv`, and [model2MLIR](https://github.com/ucb-bar/model2MLIR) with its `coverage` extra and PyTorch in an environment for captures.
-2. Build Penguin from [`2bfb6b41`](https://github.com/ucb-ee194-tapeout/penguin-perfmodel/tree/2bfb6b41e91940bfbea4ce596a665b2ccf669636) with `cargo build --release --features rtl-numerics`.
-3. Install the Claude Code CLI that `run-functional.json` pins, and the Codex CLI, whose sandbox holds the graded compilers.
-4. Capture three sets of modules: for the examples, the graded tier and the final tier. `ATEN` is the table of `merlin design aten`.
+All commands run from the root of the checkout.
 
-   ```sh
-   for seed in 0 1 2; do merlin design module-tests ../../spec --aten ATEN --seed $seed --out SETS/$seed; done
-   ```
-
-5. Make a panel from each set. `COMPILER` is any compiler that accepts the operations of the run, and an empty repository is enough. `--without` leaves out what the author should not see before the final grading, such as `"memory_strain_*"`.
+1. Install Merlin as in the [README](../../../../../README.md). The modules also need PyTorch, and the reference results of short floats need `ml-dtypes`:
 
    ```sh
-   merlin oot new --target atlas --flavor xdsl --levels auto --design ../../spec --input merlin.placed --output device_image COMPILER
-   python evaluator/make_panel.py --design ../../spec --runner $MERLIN_IMAGE_RUNNER --compiler COMPILER --modules SETS/0/bundle --out PANEL
+   git submodule update --init third_party/model2MLIR
+   uv pip install --python .venv/bin/python -e '.[float-reference]' -e 'third_party/model2MLIR[coverage]'
    ```
 
-6. Set the variables:
+2. Install the Claude Code CLI in the version that `run-functional.json` pins and log in. Its sandbox needs `bwrap` and `socat`. The graded compiler runs in the sandbox of the Codex CLI, so `codex` has to be installed, too.
 
-| Variable | Content |
-| --- | --- |
-| `MERLIN_IMAGE_INTERFACE` | a copy of `image.md` outside of this folder, which the author cannot read |
-| `MERLIN_ATLAS_EXAMPLES` | a folder with `modules/panel.json` and `penguin/npu-model-rs` with its libraries |
-| `MERLIN_IMAGE_CHECKER`, `MERLIN_IMAGE_RUNNER` | `evaluator/image_checker.py` and the Penguin binary |
-| `MERLIN_IMAGE_PANEL`, `MERLIN_IMAGE_QUALIFICATION_PANEL` | the `panel.json` of the graded and of the final panel |
-| `MERLIN_IMAGE_BASELINE`, `MERLIN_IMAGE_QUALIFICATION_BASELINE` | performance stage: the output of `merlin oot grade-images --panel PANEL` for the compiler to compare with, one for each panel |
-| `MERLIN_REFERENCE_COMPILER` | performance stage: that compiler, which stays hidden from the author |
-| `MERLIN_SEED_COMPILER` | performance stage: the run or the compiler that it starts from |
-| `MERLIN_AGENT_DENY` | what else the author must not read, separated by `:`, such as other compilers, their runs and the RTL |
+3. Set `MERLIN_MLIR_INSTALL` in `.env` to LLVM/MLIR, see [build-llvm.sh](../../../../../tools/build-llvm.sh).
 
-A panel belongs to one design description and one Penguin binary. After a change of either, or of placement, make the panels and the baselines again.
+4. Build Penguin from [`2bfb6b41`](https://github.com/ucb-ee194-tapeout/penguin-perfmodel/tree/2bfb6b41e91940bfbea4ce596a665b2ccf669636) with `cargo build --release --features rtl-numerics`. The author gets a copy, together with the libraries of PyTorch that it is linked with (`ldd` shows where they are):
+
+   ```sh
+   export MERLIN_IMAGE_RUNNER=PENGUIN/target/release/npu-model-rs
+   A=ATLAS E=examples/designs/atlas/experiments/compiler-from-spec
+   mkdir -p $A/examples/penguin
+   cp $E/image.md $A
+   cp $MERLIN_IMAGE_RUNNER $(ldd $MERLIN_IMAGE_RUNNER | awk '/libtorch/ {print $3}') $A/examples/penguin
+   ```
+
+   `ATLAS` is a new folder outside of the checkout. The author can read it, except for what `MERLIN_AGENT_DENY` hides.
+
+5. Make three sets of modules: seed 0 for the author, 1 for every round, 2 for the end.
+
+   ```sh
+   merlin design aten --out out/modules/aten.json
+   for seed in 0 1 2; do
+     merlin design module-tests examples/designs/atlas/spec --aten out/modules/aten.json --seed $seed --out out/modules/atlas-$seed
+   done
+   ```
+
+6. Make a panel from each set. An empty repository tells which operations to place. `--without` leaves out modules that the author should not see before the end.
+
+   ```sh
+   merlin oot new --target atlas --flavor xdsl --levels auto --design examples/designs/atlas/spec --input merlin.placed --output device_image out/panels/empty
+   panel() { python $E/evaluator/make_panel.py --design examples/designs/atlas/spec --runner $MERLIN_IMAGE_RUNNER --compiler out/panels/empty "$@"; }
+   panel --modules out/modules/atlas-0/bundle --out $A/examples/modules --without 'memory_strain_*'
+   panel --modules out/modules/atlas-1/bundle --out out/panels/atlas-graded --without 'memory_strain_[!e]*'
+   panel --modules out/modules/atlas-2/bundle --out out/panels/atlas-final
+   ```
+
+   A panel belongs to one design description and one Penguin binary. After a change of either, or of placement, make the panels again.
+
+7. Name the files, and hide what would answer the task. `MERLIN_AGENT_DENY` belongs into the environment, not into `.env`. Merlin hides its own source, the graded panels and the run itself. Add everything else on the machine that shows a compiler for Atlas, a grader or the hardware: other checkouts and backends, earlier runs with their logs, the RTL, and the sources of Penguin.
+
+   ```sh
+   export MERLIN_IMAGE_INTERFACE=$A/image.md MERLIN_ATLAS_EXAMPLES=$A/examples
+   export MERLIN_IMAGE_PANEL=$PWD/out/panels/atlas-graded/panel.json
+   export MERLIN_IMAGE_QUALIFICATION_PANEL=$PWD/out/panels/atlas-final/panel.json
+   export MERLIN_AGENT_DENY=$PWD/.git:$PWD/tests:$PWD/third_party:$PWD/$E:$PWD/out/modules:$PWD/out/panels:PENGUIN
+   ```
+
+8. Check the machine, and grade a finished compiler if you have one. A tier that cannot grade then shows up before an author has worked for a round.
+
+   ```sh
+   merlin agent doctor $E/run-functional.json
+   merlin agent grade $E/run-functional.json COMPILER --out out/scratch/grade
+   ```
 
 ## Run
 
 ```sh
-merlin agent doctor run-functional.json
-merlin agent run run-functional.json --run-dir OUT
-MERLIN_SEED_COMPILER=OUT merlin agent run run-performance.json --run-dir OUT2
+merlin agent run $E/run-functional.json --run-dir FUNCTIONAL
 ```
 
-`merlin agent run --resume` continues a run that stopped. With a finished compiler a round takes three to six minutes of grading on six cores.
+The performance stage starts from the best compiler of `FUNCTIONAL` and measures its speed against another one. Without another compiler, take a copy of the functional result. First time it on both panels:
+
+```sh
+for panel in graded final; do
+  merlin oot grade-images COMPILER --design examples/designs/atlas/spec --checker $E/evaluator/image_checker.py \
+    --runner $MERLIN_IMAGE_RUNNER --panel out/panels/atlas-$panel/panel.json --timeout 600 --verdict > out/panels/atlas-$panel.json
+done
+export MERLIN_IMAGE_BASELINE=$PWD/out/panels/atlas-graded.json MERLIN_IMAGE_QUALIFICATION_BASELINE=$PWD/out/panels/atlas-final.json
+export MERLIN_SEED_COMPILER=FUNCTIONAL MERLIN_REFERENCE_COMPILER=COMPILER
+merlin agent run $E/run-performance.json --run-dir PERFORMANCE
+```
+
+`--resume` with the same `--run-dir` continues a run that stopped, for example at a usage limit. `MERLIN_CPUS` limits the cores of a run.

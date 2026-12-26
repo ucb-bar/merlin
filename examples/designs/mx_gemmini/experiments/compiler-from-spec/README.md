@@ -20,11 +20,11 @@ The tiers with `-final` in their names run once after the last round, with other
 
 All commands run from the root of the checkout.
 
-1. Install Merlin as in the [README](../../../../../README.md). The module sets also need PyTorch:
+1. Install Merlin as in the [README](../../../../../README.md). The module sets also need PyTorch, and the reference results of short floats need `ml-dtypes`:
 
    ```sh
    git submodule update --init third_party/model2MLIR
-   uv pip install --python .venv/bin/python -e third_party/model2MLIR
+   uv pip install --python .venv/bin/python -e '.[float-reference]' -e 'third_party/model2MLIR[coverage]'
    ```
 
 2. Install the Claude Code CLI in the version that `run-functional.json` pins and log in. Its sandbox needs `bwrap` and `socat`. The graded compiler runs in the sandbox of the Codex CLI, so `codex` has to be installed, too.
@@ -44,9 +44,9 @@ All commands run from the root of the checkout.
 4. Make three sets of modules: seed 0 for the author, 1 for every round, 2 for the end.
 
    ```sh
-   merlin design aten examples/designs/mx_gemmini/spec --out out/modules/mx_gemmini.json
+   merlin design aten --out out/modules/aten.json
    for seed in 0 1 2; do
-     merlin design module-tests examples/designs/mx_gemmini/spec --aten out/modules/mx_gemmini.json --seed $seed --out out/modules/mx_gemmini-$seed
+     merlin design module-tests examples/designs/mx_gemmini/spec --aten out/modules/aten.json --seed $seed --out out/modules/mx_gemmini-$seed
    done
    ```
 
