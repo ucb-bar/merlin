@@ -26,7 +26,7 @@ Write the compiler for the Atlas accelerator in your workspace, in the `merlin.o
 | `format` | the repository layout |
 | `operations` | drawn operations, alone and together, with movements and shared values, a few of them long |
 | `products` | large matrix products |
-| `modules` | modules like the examples |
+| `modules` | modules like the examples, and some at the limits of the memories |
 | `speed` | the cycles of the modules, only in the performance stage |
 
 Operands, sizes and combinations of the drawn programs are new in each round. After the last round other programs run once.

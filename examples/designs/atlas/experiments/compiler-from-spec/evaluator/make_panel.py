@@ -1,10 +1,11 @@
 """Make a panel for ``merlin oot grade-images`` from a bundle of ``merlin design module-tests``.
 
 Merlin lowers each module with the operations that the manifest of a compiler lists, and the arithmetic of the placed functions gives
-the expected outputs.
+the expected outputs. ``--without PREFIX`` leaves out the modules whose names begin so.
 """
 
 import argparse
+import json
 import shutil
 from pathlib import Path
 
@@ -17,14 +18,27 @@ from merlin.oot.repository import forms, manifest
 PLAN = {"schema": "merlin.plan", "placement": {"operations": True}}
 
 
+def leave_out(bundle, prefix):
+    """Remove the programs whose names begin with ``prefix`` from a copied bundle."""
+    contents = json.loads((bundle / "bundle.json").read_text())
+    for program in contents["programs"]:
+        if program["name"].startswith(prefix):
+            shutil.rmtree(bundle / "programs" / program["name"])
+    contents["programs"] = [program for program in contents["programs"] if not program["name"].startswith(prefix)]
+    (bundle / "bundle.json").write_text(json.dumps(contents, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("design", "runner", "compiler", "modules", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--without", metavar="PREFIX")
     args = parser.parse_args()
     design, accepted = load_design(args.design), manifest.load(args.compiler)
     args.out.mkdir(parents=True)
     bundle, cases = Path(shutil.copytree(args.modules, args.out / "bundle")), []
+    if args.without:
+        leave_out(bundle, args.without)
     for lowered in pipeline.lower(bundle, [design], PLAN, elements=float_elements(design),
                                   supports_region=lambda region: forms.supports_region(accepted, region)):
         interface = args.out / f"{lowered.name}.mlir"
