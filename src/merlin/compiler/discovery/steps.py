@@ -46,6 +46,7 @@ NOTHING = {"tensor.empty", "tensor.dim", "tensor.cast", "arith.constant", "func.
 REDUCTIONS = {"add": "sum", "mul": "prod", "max": "max", "min": "min", "maxnum": "max", "minnum": "min",
               "logical_and": "and", "logical_or": "or"}
 LIMITS = ("arith.select", "arith.max", "arith.min", "math.roundeven", "math.round", "math.floor", "math.ceil", "math.trunc")
+SIGNED = {"arith.maxsi": "max", "arith.minsi": "min", "arith.maximumf": "max", "arith.minimumf": "min"}
 # What one operation on scalars computes.
 ELEMENTARY = {computation_of(op.name) for dialect in (Arith, Math) for op in dialect.operations}
 POINTS = 600
@@ -435,6 +436,83 @@ def source(value):
     return _source(value)
 
 
+def limit_in(value):
+    """("max" or "min", first, second) if ``value`` is the larger or the smaller one of two signed numbers, or None."""
+    value = _source(value)
+    if _leaf(value):
+        return None
+    if value.owner.name in SIGNED:
+        return SIGNED[value.owner.name], *value.owner.operands
+    if value.owner.name != "arith.select" or _leaf(compared := _source(value.owner.operands[0])) or (
+            compared.owner.name not in ("arith.cmpi", "arith.cmpf")):
+        return None
+    predicate = compared.owner.predicate.value.data
+    names = INTEGER_PREDICATES[:6] if compared.owner.name == "arith.cmpi" else FLOAT_PREDICATES
+    larger = names[predicate] if predicate < len(names) else None
+
+    def key(part):
+        part = _source(part) if number(part) is None else number(part)
+        loop = part.block.parent_op() if isinstance(part, BlockArgument) else None
+        return part if loop is None or not is_elementwise(loop) else (loop.operands[part.index], _maps(loop)[part.index])
+
+    (first, second), (chosen, other) = compared.owner.operands, value.owner.operands[1:]
+    if larger not in ("greater", "greater_equal", "less", "less_equal") or {key(first), key(second)} != {key(chosen), key(other)}:
+        return None
+    return "max" if larger.startswith("greater") == (key(first) == key(chosen)) else "min", chosen, other
+
+
+def limits(value):
+    """(value, lowest, highest) for the scalar that ``value`` keeps between two numbers, whichever of them comes first."""
+    lowest, highest = -np.inf, np.inf
+    while (found := limit_in(value)) and (known := [number(part) for part in found[1:]]).count(None) == 1:
+        place = known.index(None)
+        limit, value = min(max(float(known[1 - place]), lowest), highest), _source(found[1 + place])
+        lowest, highest = (limit, highest) if found[0] == "max" else (lowest, limit)
+    return _source(value), lowest, highest
+
+
+def whole(value):
+    """The integer that ``value`` is in a wider type or as a float."""
+    value = _source(value)
+    while not _leaf(value) and value.owner.name in ("arith.extsi", "arith.sitofp"):
+        value = _source(value.owner.operands[0])
+    return value
+
+
+def scaling(value):
+    """(value, steps) for the scalar that ``value`` multiplies or divides by numbers in FP32, such as ("div", 9.0)."""
+    value, steps = _source(value), []
+    while not _leaf(value) and value.owner.name in ("arith.mulf", "arith.divf") and _element(value) == f32:
+        name, (first, second) = computation_in(value.owner), value.owner.operands
+        if name == "mul" and number(second) is None:
+            first, second = second, first
+        if number(second) is None or name == "div" and not number(second):
+            break
+        steps.insert(0, (name, float(number(second))))
+        value = _source(first)
+    return value, steps
+
+
+def round_alike(steps, others, integers):
+    """Do two ways to scale these integers in FP32 round to the same int8 numbers?"""
+    def rounded(steps):
+        values = np.asarray(integers, np.float32)
+        for name, factor in steps:
+            values = values * np.float32(factor) if name == "mul" else values / np.float32(factor)
+        return np.clip(np.rint(values), -128, 127)
+
+    return np.array_equal(rounded(steps), rounded(others))
+
+
+def one_scale(steps, integers):
+    """The FP32 number that scales these integers to the same int8 numbers as all ``steps`` together, or None."""
+    if len(steps) == 1 and steps[0][0] == "mul":
+        return steps[0][1]
+    near = np.float32(np.prod([factor if name == "mul" else 1 / factor for name, factor in steps]))
+    return next((float(scale) for scale in (near, *(np.nextafter(near, np.float32(end)) for end in (0, np.inf)))
+                 if round_alike(steps, [("mul", scale)], integers)), None)
+
+
 def scaled_integer(value):
     """(integer, scale) if ``value`` is ``sitofp(integer) * scale`` in FP32, or None."""
     value = _source(value)
@@ -447,9 +525,9 @@ def scaled_integer(value):
     return None
 
 
-def rounded_to_int8(value):
-    """(float, lowest) if ``value`` is this float, rounded to the nearest integer or the even one of two, and limited to
-    ``lowest`` and 127, where the lowest number is -128 or 0. None for anything else."""
+def rounded(value):
+    """(float, lowest, highest) if ``value`` is the int8 number for this float, rounded to the nearest integer or the even one of two,
+    and limited to ``lowest`` and ``highest``. None for anything else."""
     value = _source(value)
     if _leaf(value) or value.owner.name != "arith.fptosi" or _element(value) != IntegerType(8):
         return None
@@ -459,10 +537,24 @@ def rounded_to_int8(value):
         found = np.broadcast_to(_evaluate(value, {before: points}), points.shape)
     except Unknown:
         return None
-    for lowest in (-128, 0):
-        if np.array_equal(found, np.clip(np.rint(points), lowest, 127)):
-            return before, lowest
-    return None
+    lowest, highest = (int(limit) for limit in found[-2:])
+    return (before, lowest, highest) if lowest <= highest and np.array_equal(found, np.clip(np.rint(points), lowest, highest)) else None
+
+
+def rounded_to_int8(value):
+    """(float, lowest) if ``value`` is this float, rounded to the nearest integer or the even one of two, and limited to
+    ``lowest`` and 127, where the lowest number is -128 or 0. None for anything else."""
+    found = rounded(value)
+    return found[:2] if found and found[1] in (-128, 0) and found[2] == 127 else None
+
+
+def saturated(value):
+    """(integer, lowest) if ``value`` is a wider integer that is limited to ``lowest`` and 127, where the lowest number is -128 or 0."""
+    value = _source(value)
+    if _leaf(value) or value.owner.name != "arith.trunci" or _element(value) != IntegerType(8):
+        return None
+    value, lowest, highest = limits(value.owner.operands[0])
+    return (value, int(lowest)) if lowest in (-128, 0) and highest == 127 else None
 
 
 def _group(names, parts):
@@ -515,13 +607,18 @@ def _movement(source, result, shape):
     return "broadcast" if len(order) < len(whole) and any(size != 1 for size in shape) else None
 
 
-def contraction_of(value, kept):
-    """The name of the sum of this value over all loops except the kept ones, if it is a product of two operands."""
+def factors_of(value):
+    """The two operands of a loop that this value is the product of, or None."""
     value = _narrow(value)
     if _leaf(value) or computation_in(value.owner) != "mul":
         return None
     factors = [_narrow(factor) for factor in value.owner.operands]
-    if factors[0] is factors[1] or not all(isinstance(factor, BlockArgument) for factor in factors):
+    return factors if factors[0] is not factors[1] and all(isinstance(factor, BlockArgument) for factor in factors) else None
+
+
+def contraction_of(value, kept):
+    """The name of the sum of this value over all loops except the kept ones, if it is a product of two operands."""
+    if (factors := factors_of(value)) is None:
         return None
     maps = [_maps(factor.block.parent_op())[factor.index] for factor in factors]
     axes = [[axes_of(entry) for entry in amap.results] for amap in maps]

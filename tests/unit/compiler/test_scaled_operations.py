@@ -4,13 +4,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_integer_networks import ALL, loop, placed
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.operation import ELEMENT, WHOLE, Step, check
 from merlin.compiler.interface.pooling import Pool
 from merlin.compiler.interface.scaled import Scaled
-from merlin.compiler.placement import operations, outlined
+from merlin.compiler.pipeline import _run
+from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa.operations import operations as rows
 from merlin.contracts.isa.realize import Device
@@ -91,17 +93,75 @@ def test_a_step_that_the_design_cannot_do_is_refused(change):
         check(Scaled("convolution_bias_relu", CONVOLUTION, (1, 20, 20, 8), (3, 3, 8, 8), elements=("i8", "i8"), **step), Device(DESIGN))
 
 
-def test_a_program_that_rounds_halves_to_even_gets_no_operation_that_rounds_them_away():
-    module = ir.parse("""func.func @forward(%x: tensor<4x6xi8>) -> (tensor<4x6xi8>, tensor<4x6xi8>) {
-      %e = tensor.empty() : tensor<4x6xi8>
-      %scaled = linalg.generic {indexing_maps = [affine_map<(r, c) -> (r, c)>, affine_map<(r, c) -> (r, c)>],
-          iterator_types = ["parallel", "parallel"]} ins(%x : tensor<4x6xi8>) outs(%e : tensor<4x6xi8>) {
-      ^bb0(%x0: i8, %y: i8):
-        %wide = arith.extsi %x0 : i8 to i32 %t0 = arith.sitofp %wide : i32 to f32 %half = arith.constant 0.5 : f32
-        %t1 = arith.mulf %t0, %half : f32 %t2 = math.roundeven %t1 : f32 %low = arith.constant -128.0 : f32
-        %high = arith.constant 127.0 : f32 %t3 = arith.maximumf %t2, %low : f32 %t4 = arith.minimumf %t3, %high : f32
-        %r = arith.fptosi %t4 : f32 to i8
-        linalg.yield %r : i8
-      } -> tensor<4x6xi8>
-      return %scaled, %x : tensor<4x6xi8>, tensor<4x6xi8> }""")
-    assert operations.select(module, [DESIGN], integers=True) == []
+IMAGE, WIDE = "tensor<2x4x6x6xi8>", "%a = arith.extsi %x0 : i8 to i32 %b = arith.extsi %x1 : i8 to i32"
+TO_FLOAT = "%f = arith.sitofp %s : i32 to f32"
+
+
+def rounded(step, number, lowest=-128, highest=127):
+    """Multiply or divide the FP32 number %f, and round it to int8 as PyTorch does."""
+    return f"""%k = arith.constant {number} : f32 %g = arith.{step} %f, %k : f32 %h = math.roundeven %g : f32
+        %l0 = arith.constant {lowest}.0 : f32 %l1 = arith.constant {highest}.0 : f32
+        %l2 = arith.maximumf %h, %l0 : f32 %l3 = arith.minimumf %l2, %l1 : f32 %r = arith.fptosi %l3 : f32 to i8"""
+
+
+def check_program(source, expected):
+    """Place a program on the design. With the rounding of the program it has to give equal numbers, also where PyTorch recorded them,
+    and otherwise almost."""
+    source, _, module = placed(source, DESIGN)
+    steps = [one.step() for one in outlined.dispatches(module)]
+    assert [step.operation for step in steps] == expected
+    arguments = [np.random.default_rng(seed).integers(-128, 128, kind.get_shape(), np.int8)
+                 for seed, kind in enumerate(ir.entry_function(source).function_type.inputs)]
+    exact, found = (evaluate(one, arguments)[0].astype(int) for one in (source, module))
+    np.testing.assert_equal(_run((outlined.as_written(module) or (module, 0))[0], arguments), _run(source, arguments))
+    assert np.max(np.abs(found - exact)) <= DESIGN.numerics["tolerances"]["rounding"]["absolute"]
+    return module, steps
+
+
+@pytest.mark.parametrize("expected, compute", [
+    (["add"], f"{WIDE} %s = arith.addi %a, %b : i32 {TO_FLOAT} {rounded('mulf', 0.3)}"),
+    (["multiply"], f"""%a = arith.sitofp %x0 : i8 to f32 %b = arith.sitofp %x1 : i8 to f32 %f = arith.mulf %a, %b : f32
+        {rounded('divf', 90.0)}"""),
+    (["add"], f"""{WIDE} %s = arith.addi %a, %b : i32 %k0 = arith.constant -128 : i32 %k1 = arith.constant 127 : i32
+        %l = arith.maxsi %s, %k0 : i32 %h = arith.minsi %l, %k1 : i32 %r = arith.trunci %h : i32 to i8"""),
+    (["add"], f"""%a = arith.extsi %x0 : i8 to i32 %b = arith.constant 7 : i32 %s = arith.subi %a, %b : i32
+        {TO_FLOAT} {rounded('mulf', 0.3)}"""),
+    (["scale", "clamp"], f"%f = arith.sitofp %x0 : i8 to f32 {rounded('mulf', 0.3, 0, 23)}"),
+    (["clamp"], """%k0 = arith.constant -30 : i8 %k1 = arith.constant 90 : i8 %c0 = arith.cmpi sgt, %x0, %k1 : i8
+        %h = arith.select %c0, %k1, %x0 : i8 %c1 = arith.cmpi slt, %h, %k0 : i8 %r = arith.select %c1, %k0, %h : i8"""),
+    (["maximum"], "%c = arith.cmpi slt, %x0, %x1 : i8 %r = arith.select %c, %x1, %x0 : i8"),
+    ([], f"%f = arith.sitofp %x0 : i8 to f32 {rounded('mulf', 1e6)}"),
+], ids=["sum", "product_divided", "saturated_sum", "number_subtracted", "limits_after_scale", "clamp", "maximum", "scale_too_large"])
+def test_a_step_on_int8_numbers_is_placed_however_the_program_writes_and_rounds_it(expected, compute):
+    check_program(f"""func.func @forward(%x: {IMAGE}, %z: {IMAGE}) -> {IMAGE} {{
+      {loop("%r", [("%x", IMAGE), ("%z", IMAGE)], IMAGE, [ALL] * 3, ["parallel"] * 4, compute)}
+      return %r : {IMAGE} }}""", expected)
+
+
+def test_an_operand_that_is_widened_before_it_is_repeated_is_not_repeated_for_the_device():
+    small, wide, last = "tensor<6xi8>", "tensor<6xi32>", "affine_map<(n, c, h, w) -> (w)>"
+    _, (step,) = check_program(f"""func.func @forward(%x: {IMAGE}, %z: {small}) -> {IMAGE} {{
+      {loop("%w", [("%z", small)], wide, ["affine_map<(c) -> (c)>"] * 2, ["parallel"], "%r = arith.extsi %x0 : i8 to i32")}
+      {loop("%r", [("%w", wide), ("%x", IMAGE)], IMAGE, [last, ALL, ALL], ["parallel"] * 4,
+            f"%a = arith.extsi %x1 : i8 to i32 %s = arith.addi %x0, %a : i32 {TO_FLOAT} {rounded('mulf', 0.3)}")}
+      return %r : {IMAGE} }}""", ["add"])
+    assert step.operands[:2] == (WHOLE, ELEMENT)
+
+
+@pytest.mark.parametrize("size, expected", [(9.0, ["average_pool"]), (8.0, [])])
+def test_the_mean_of_a_padded_image_is_one_operation_if_it_divides_by_the_size_of_the_window(size, expected):
+    padded, wide = "tensor<2x4x8x8xf32>", IMAGE.replace("i8", "f32")
+    window = "affine_map<(n, c, h, w, i, j) -> ("
+    _, steps = check_program(f"""func.func @forward(%x: {IMAGE}) -> {IMAGE} {{
+      {loop("%w", [("%x", IMAGE)], wide, [ALL] * 2, ["parallel"] * 4, "%r = arith.sitofp %x0 : i8 to f32")}
+      %zero = arith.constant 0.0 : f32
+      %around = tensor.splat %zero : {padded}
+      %p = tensor.insert_slice %w into %around[0, 0, 1, 1] [2, 4, 6, 6] [1, 1, 1, 1] : {wide} into {padded}
+      %i = tensor.empty() : tensor<3x3xf32>
+      {loop("%s", [("%p", padded), ("%i", "tensor<3x3xf32>")], wide,
+            [f"{window}{read})>" for read in ("n, c, h + i, w + j", "i, j", "n, c, h, w")],
+            ["parallel"] * 4 + ["reduction"] * 2, "%r = arith.addf %y, %x0 : f32")}
+      {loop("%r", [("%s", wide)], IMAGE, [ALL] * 2, ["parallel"] * 4, rounded("divf", size).replace("%f,", "%x0,"))
+          .replace("outs(%r_start : " + IMAGE + ")", "outs(%r_start : " + IMAGE + ") attrs = {prov.int8_conversion = 0 : i64}")}
+      return %r : {IMAGE} }}""", expected)
+    assert [step.pads for step in steps] == [(1, 1, 1, 1)] * len(expected)
