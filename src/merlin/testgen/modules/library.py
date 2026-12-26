@@ -331,9 +331,10 @@ def build(params, *, seed):
     formats = Formats(**params["formats"])
 
     def module(name, sizes):
+        """A module and its inputs, which are the same whichever others are chosen."""
         one, rng = EXAMPLES[name], torch.Generator().manual_seed(seed)
         takes = inspect.signature(one.module).parameters
-        with torch.random.fork_rng():       # a module keeps its weights and inputs, whichever others are chosen
+        with torch.random.fork_rng():
             torch.manual_seed(seed)
             made = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
         inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng) for draw in one.inputs)
