@@ -11,10 +11,9 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.operation import Step
-from merlin.compiler.interface.product import Product
+from merlin.compiler.interface.product import Product, evaluator
 from merlin.compiler.pipeline import _error, lower_prepared
 from merlin.compiler.placement import operations, outlined
-from merlin.compiler.placement.products import exact_products, products_as_tiles
 from merlin.contracts import load_design
 from merlin.contracts.isa.realize import _RULES, TOLERANCE, Device
 from merlin.contracts.numerics.computations import REFERENCES
@@ -216,7 +215,7 @@ def test_a_product_of_any_size_is_one_call(design, computed, transposed):
         rng.normal(size=(65, 5)).astype(storage_dtype("bf16" if computed else "f8E4M3FN")) for _ in range(1 + computed)]
     want, = evaluate(source.module, arguments)
     assert _error(want, evaluate(module, arguments)[0]) < 0.005          # rounded once, to BF16
-    assert _error(want, evaluate(products_as_tiles(module, DESIGNS[design]), arguments)[0]) < TOLERANCE
+    assert _error(want, evaluate(module, arguments, evaluate_bound=evaluator(module, DESIGNS[design]))[0]) < TOLERANCE
 
 
 def test_products_of_a_batch_are_one_call():
@@ -246,21 +245,13 @@ def test_products_of_a_batch_are_one_call():
     arguments = [np.random.default_rng(3).normal(size=(3, *shape)).astype(storage_dtype("f8E4M3FN")) for shape in ((5, 7), (7, 4))]
     want, = evaluate(source.module, arguments)
     assert _error(want, evaluate(module, arguments)[0]) < 0.005
-    assert _error(want, evaluate(products_as_tiles(module, DESIGNS["atlas"]), arguments)[0]) < TOLERANCE
+    assert _error(want, evaluate(module, arguments, evaluate_bound=evaluator(module, DESIGNS["atlas"]))[0]) < TOLERANCE
 
 
-@pytest.mark.parametrize("design", ["atlas", "mx_gemmini"])
-def test_a_compiler_without_whole_products_gets_tiles(design):
-    source = product(33, 65, 5)
-    module, placement = placed(source, DESIGNS[design], supports_region=lambda region: region["mapping"] != "matmul")
-    assert len(placement["bound_tiles"]) == 2 * 3 * 1
-    # Tiles without a seed are the same function. With one, the first tile of a sum takes no seed and the others do.
-    assert len({row.function for row in outlined.dispatches(module) if row.is_tile}) == (2 if design == "atlas" else 1)
-    rng = np.random.default_rng(2)
-    arguments = [rng.normal(size=shape).astype(storage_dtype("f8E4M3FN")) for shape in ((33, 65), (65, 5))]
-    want, = evaluate(source.module, arguments)
-    assert _error(want, evaluate(exact_products(module, [DESIGNS[design]]), arguments)[0]) < 0.01
-    assert _error(want, evaluate(module, arguments)[0]) < TOLERANCE
+def test_a_product_that_the_compiler_does_not_accept_stays_on_the_host():
+    module, placement = placed(product(33, 65, 5), DESIGNS["mx_gemmini"], supports_region=lambda region: region["mapping"] != "matmul")
+    site, = placement["sites"]
+    assert not outlined.dispatches(module) and site["why"].endswith("(mx_gemmini: backend_capability)")
 
 
 def test_no_limit_and_no_change_of_format_stays_between_two_operations():

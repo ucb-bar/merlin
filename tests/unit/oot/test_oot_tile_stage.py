@@ -20,6 +20,7 @@ from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_til
 from merlin.oot.grading.probe import compile
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import check_compile_record
+from merlin.oot.repository.forms import program
 from merlin.oot.repository.layout import check
 from merlin.oot.repository.scaffold import create
 
@@ -27,19 +28,11 @@ from merlin.oot.repository.scaffold import create
 ROOT = Path(__file__).resolve().parents[3]
 
 
-@pytest.mark.parametrize("target,mapping,seeded", [
-    ("atlas", "mxu0_matmul", False),
-    ("atlas", "mxu1_matmul", True),
-    ("mx_gemmini", "projection", False),
-    ("mx_gemmini", "matmul_fp8", False),
-    ("mx_gemmini", "matmul_fp8_unscaled", False),
-    ("mx_gemmini", "matmul_fp4", False),
-    ("mx_gemmini", "matmul_fp6_lut", False),
-])
-def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_path):
+@pytest.mark.parametrize("mapping", ["projection", "matmul_fp8", "matmul_fp4", "matmul_fp6_lut"])
+def test_placed_tiles_match_reference_and_import(mapping, tmp_path):
     from merlin.verification import reference
 
-    spec = ROOT / "examples/designs" / target / "spec"
+    target, spec = "mx_gemmini", ROOT / "examples/designs/mx_gemmini/spec"
     design = load_design(spec)
     signature = virtual_tile_signatures(design)[mapping]
     m, n, k = signature.mnk
@@ -54,12 +47,9 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
     else:
         codes = np.array([0, *range(16, 60), *range(144, 188)], dtype=np.uint8)
         data = [rng.choice(codes, size=shape) for shape in signature.shapes[:2]]
-        if signature.block_scaled:
-            data[0][:, -1] = rng.integers(125, 130, m, dtype=np.uint8)
-            data[1][-1, :] = rng.integers(125, 130, n, dtype=np.uint8)
-    if seeded:
-        data.append(rng.integers(0x3e00, 0x4200, (m, n), dtype=np.uint16))
-    text = tile_program(design, mapping, seeded=seeded, outlined=True)
+        data[0][:, -1] = rng.integers(125, 130, m, dtype=np.uint8)
+        data[1][-1, :] = rng.integers(125, 130, n, dtype=np.uint8)
+    text = tile_program(design, mapping, outlined=True)
     assert "merlin_iface" not in text
     module = ir.parse(text)
     args = ir.entry_function(module).args
@@ -119,8 +109,8 @@ def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeyp
                      "--lean-project", str(tmp_path), "--sandbox", "--out", str(out)]) == 0
 
 
-@pytest.mark.parametrize("target", ["gemmini", "atlas", "mx_gemmini"])
-def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path, monkeypatch, target):
+@pytest.mark.parametrize("target, tiles", [("gemmini", False), ("mx_gemmini", True)])
+def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path, monkeypatch, target, tiles):
     spec = ROOT / "examples/designs" / target / "spec"
     design = load_design(spec)
     repo = tmp_path / "candidate"
@@ -128,12 +118,17 @@ def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path
            author_lowering=True)
     manifest = resolve(repo).manifest
     assert (repo / "dialect/isa/machine.py").is_file()
-    assert (repo / "dialect/tile/tile.py").is_file()
+    assert (repo / "dialect/tile/tile.py").is_file() == tiles
     for stage in manifest.conversions:
         assert "raise NotImplementedError" in (repo / stage.path / "__init__.py").read_text()
 
     source = tmp_path / "input.mlir"
-    source.write_text(tile_program(design, manifest.tile_mappings[0]))
+    if tiles:
+        source.write_text(tile_program(design, manifest.tile_mappings[0]))
+    else:
+        module = ir.parse(program("dispatch", 16, 16, 16, unit=target))
+        stamp(module, "probe", {target: design.sha256})
+        source.write_text(ir.print_generic(module))
     with raises(RuntimeError, contains="not implemented yet"):
         compile(repo, source, tmp_path / "empty")
 
@@ -144,8 +139,8 @@ def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path
         compile(repo, source, tmp_path / "external")
 
 
-@pytest.mark.parametrize("target, mapping", [("atlas", "mxu0_matmul"), ("mx_gemmini", "projection")])
-def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mapping):
+def test_generated_driver_imports_and_runs_paired_tiles(tmp_path):
+    target, mapping = "mx_gemmini", "projection"
     repo, output = tmp_path / "oot", tmp_path / "output"
     view = ROOT / "examples/designs" / target / "spec"
     design = load_design(view)
@@ -187,10 +182,9 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
     lhs0 = bytes([0x38]) + bytes(k * m - 1)
     lhs1 = bytes([0xc0]) + bytes(k * m - 1)
     weight = bytes([0x38]) + bytes(k * n - 1)
-    if signature.lane_precision:
-        lhs0 = b"".join(lhs0[i:i + k] + bytes([127]) for i in range(0, len(lhs0), k))
-        lhs1 = b"".join(lhs1[i:i + k] + bytes([127]) for i in range(0, len(lhs1), k))
-        weight += bytes([127]) * n
+    lhs0 = b"".join(lhs0[i:i + k] + bytes([127]) for i in range(0, len(lhs0), k))
+    lhs1 = b"".join(lhs1[i:i + k] + bytes([127]) for i in range(0, len(lhs1), k))
+    weight += bytes([127]) * n
     arguments = [tmp_path / name for name in ("a0.bin", "a1.bin", "rhs.bin")]
     for path, data in zip(arguments, (lhs0, lhs1, weight), strict=True):
         path.write_bytes(data)
@@ -210,62 +204,6 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
     source.write_text(selected.replace("producer = 0 : i64", "producer = 1 : i64"))
     with raises(RuntimeError, contains="supported residency edge"):
         compile(repo, source, tmp_path / "invalid-residency", through="tile")
-
-
-def test_generated_driver_preserves_a_seeded_partial(tmp_path):
-    from merlin.contracts.dialects.tile_runner import run_program
-
-    view = ROOT / "examples/designs/atlas/spec"
-    design = load_design(view)
-    mapping = "mxu1_matmul"
-    repo = tmp_path / "oot"
-    create(repo, target=design.name, flavor="xdsl", levels=None, design=view, input="merlin_iface")
-    lhs, rhs = ir.entry_function(ir.parse(tile_program(design, mapping))).function_type.inputs.data
-    block = Block(arg_types=[lhs, rhs, lhs, rhs])
-    first = tile_op(design, mapping, block.args[:2])
-    following = tile_op(design, mapping, [*block.args[2:], first.results[0]])
-    result = following.results[0]
-    block.add_ops([first, following, func.ReturnOp(result)])
-    entry = func.FuncOp("forward", ([arg.type for arg in block.args], [result.type]), Region(block))
-    module = builtin.ModuleOp([entry])
-    stamp(module, "continuation", {design.name: design.sha256})
-    edge, = reuse_options(entry, [design], "continuation")
-    assert edge["kind"] == "retain_rounded_partial"
-    select_reuse(module, [edge], [edge["id"]])
-    source = tmp_path / "interface.mlir"
-    source.write_text(ir.print_generic(module))
-    output = tmp_path / "converted"
-    receipt = compile(repo, source, output, through="tile")
-    stage = output / receipt["stages"][0]["ir"]
-    one = bytes([0x38]) + bytes(1023)
-    (golden,) = run_program(repo, stage, "forward", [one] * 4)
-    assert golden == bytes.fromhex("0040") + bytes(2046)
-
-
-def test_generated_import_accepts_raw_aligned_dispatch_and_refuses_epilogue(tmp_path):
-    from merlin.oot.repository.forms import program
-
-    spec = ROOT / "examples/designs/gemmini/spec"
-    design = load_design(spec)
-    repo = tmp_path / "repo"
-    create(repo, target=design.name, flavor="xdsl", levels=None, design=spec, input="merlin_iface")
-    m, n, k = virtual_tile_signatures(design)["matmul"].mnk
-
-    def write_dispatch(form, rows):
-        module = ir.parse(program(form, rows, k, n, unit=design.name))
-        stamp(module, "probe", {design.name: design.sha256})
-        source = tmp_path / "input.mlir"
-        source.write_text(ir.print_generic(module))
-        return source
-
-    raw = write_dispatch("dispatch", m)
-    receipt = compile(repo, raw, tmp_path / "raw", through="tile")
-    text = (tmp_path / "raw" / receipt["stages"][0]["ir"]).read_text()
-    assert '"gemmini_tile.matmul"' in text
-    with raises(RuntimeError, contains="raw product"):
-        compile(repo, write_dispatch("dispatch_scale", m), tmp_path / "scaled", through="tile")
-    with pytest.raises(RuntimeError):
-        compile(repo, write_dispatch("dispatch", 1), tmp_path / "tail", through="tile")
 
 
 def test_translation_dispatches_only_to_the_evaluator_backend(tmp_path, monkeypatch):

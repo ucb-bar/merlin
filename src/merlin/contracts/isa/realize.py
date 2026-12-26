@@ -297,10 +297,11 @@ class ProductOffer:
 
 
 def _products(design):
-    from ..dialects.virtual import device_tiles
+    from ..dialects.virtual import virtual_tile_signatures
+    from .mappings import is_tile
 
     formats, banned, arrays = formats_of(design), forbidden(design), {}
-    turned = {signature.transposed for signature in device_tiles(design).values()}
+    turned = {signature.transposed for name, signature in virtual_tile_signatures(design).items() if is_tile(design, name)}
     for record in operations(design.isa).values():
         if steps(record) != ["matmul"] or "product" not in record or banned.keys() & {*record["instructions"]}:
             continue
