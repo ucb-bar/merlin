@@ -328,6 +328,7 @@ def cases(design):
         "unused edge": [convolution(12, 13, 8, 8, (2, 2), (3, 4))],
         "dilation": [convolution(15, 14, 9, 7, (3, 3), dilation=(2, 3), pad=(2, 3, 2, 3))],
         "line gaps": [convolution(6, 7, 16, 8, (2, 2), gap=24)],
+        "one pixel": [matmul(1, 8, 12, "matmul_bias"), elements("add_per_channel", 1, 1, 20), elements("multiply_per_channel", 1, 1, 20)],
         "halves": [matmul(32, 8, 16, bound=4, scale=0.5), elements("scale", 4, 8, 16, scale=0.5), elements("scale", 4, 8, 16, scale=1.5)],
         "large scale": [elements("scale", 4, 4, 8, scale=300.0), elements("multiply", 4, 4, 8, scale=2.0**-20)],
         "several banks": [convolution(16, 17, 32, 24, (3, 3))],

@@ -99,7 +99,8 @@ def output(size, line, *, flying, scale=SCALE, bs=None, bn=None):
 
 def reader(size, *, flying, operand=None):
     """SDP_RDMA reads x, unless it comes from CACC, and the ``operand`` of the BS stage: (use, bytes of an element, one for each
-    element or channel, address, line stride, surface stride)."""
+    element or channel, address, line stride, surface stride). One for each channel is read in one piece, and the strides of its cube
+    only have to be those of a packed pixel."""
     found = {**cube(*size), "flying_mode": int(flying), "winograd": 0, "in_precision": 0, "proc_precision": 0, "out_precision": 0,
              "brdma_disable": int(operand is None), "nrdma_disable": 1}
     if not flying:
@@ -121,7 +122,7 @@ def element_wise():
         operands = {"x": [*AXES], **({"b": b} if b else {}), **{key: [] for key in scalars}, **({"zero": []} if relu else {}),
                     **({"scale": []} if scaled else {}), "y": [*AXES]}
         place = None if not b else (use, None, "element", "b", "b_line", "b.pitch") if b == [*AXES] else (
-            use, None, "channel", "b", "(channel + 7) // 8 * 16", "(channel + 7) // 8 * 16")
+            use, None, "channel", "b", 16, 16)
         fixed = {"x": "int8", "y": "int8", **dict.fromkeys(scalars, "int16"), **({"zero": "int8"} if relu else {}),
                  **({"scale": "scale"} if scaled else {})}
         sizes = {"int8": 1, "int16": 2} if scaled and b == [*AXES] else {"int8": 1} if b == [*AXES] else {"int16": 2}
@@ -185,8 +186,7 @@ def with_bias_and_relu(name, kind, operands, base, limits, out, count, line, lay
     for bias in (False, True):
         for relu in (False, True):
             blocks = ("SDP", *(["SDP_RDMA"] if bias else []), "CACC", "CMAC_B", "CMAC_A", "CSC", "CDMA")
-            read = reader((*out, count), flying=True, operand=(
-                "alu", 2, "channel", "bias", f"({count} + 7) // 8 * 16", f"({count} + 7) // 8 * 16")) if bias else {}
+            read = reader((*out, count), flying=True, operand=("alu", 2, "channel", "bias", 16, 16)) if bias else {}
             stages = {"alu": ("add", "memory") if bias else None, "relu": relu}
             *factors, result = operands.items()
             yield f"{name}{'_bias' * bias}{'_relu' * relu}", operation(
