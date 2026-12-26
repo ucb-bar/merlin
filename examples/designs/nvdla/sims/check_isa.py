@@ -154,8 +154,8 @@ def place(design, layer, memory, groups):
             given[name] = int(value)
             continue
         if name == "bias":
-            low = value.astype(np.int16)
-            image, high = (one.astype(np.int16).tobytes().ljust(-(-value.size // ATOM) * ATOM * 2, b"\0") for one in (low, (value - low) >> 16))
+            low, size = value.astype(np.int16), -(-value.size // ATOM) * ATOM * 2
+            image, high = (half.astype(np.int16).tobytes().ljust(size, b"\0") for half in (low, (value - low) >> 16))
             given["bias_high"] = memory.place(len(high))
             placed.images[given["bias_high"]] = high
         elif name == "w" or (name == "b" and "k" in index):

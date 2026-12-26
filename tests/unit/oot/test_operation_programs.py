@@ -169,6 +169,15 @@ def test_integer_operations_come_alone_and_then_in_chains_through_whole_operands
     assert chained and averages
 
 
+def test_a_sum_and_its_bias_fit_into_32_bits():
+    design, biases = load_design(DESIGNS / "nvdla/spec"), []
+    for seed in range(24):
+        a, b, bias = operation_programs.draw(design, ("matmul_bias",), 0, seed)[3]
+        assert np.abs(a.astype(np.int64) @ b + bias).max() < 1 << 31
+        biases += bias.tolist()
+    assert max(map(abs, biases)) > 1 << 17 and {32768, -32769} <= {*biases}
+
+
 def test_products_and_convolutions_of_integers_are_large_on_request():
     design = load_design(DESIGNS / "nvdla/spec")
     for number, name in enumerate(("matmul", "convolution")):

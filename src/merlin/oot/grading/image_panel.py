@@ -457,7 +457,8 @@ def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=Non
 
 
 def draw_arguments(types, seed):
-    """Random tensors for a program: integers of the whole range, and normal numbers from 1/8 to 4 with both signs."""
+    """Random tensors for a program: integers of the whole range, and normal numbers from 1/8 to 4 with both signs. Those of 32 bits are
+    sums or biases, so they stay below a random power of two up to 2**24."""
     import numpy as np
     from xdsl.dialects.builtin import IntegerType
 
@@ -466,6 +467,10 @@ def draw_arguments(types, seed):
     formats, rng, values = {form.mlir: form for form in (E4M3, F16, BF16, F32)}, np.random.default_rng(seed), []
     for typ in types:
         element, shape = typ.element_type, typ.get_shape()
+        if isinstance(element, IntegerType) and element.width.data == 32:
+            limit = 1 << int(rng.integers(8, 25))
+            values.append(rng.integers(-limit, limit, shape, "<i4").tobytes())
+            continue
         if isinstance(element, IntegerType):
             values.append(rng.integers(0, 256, (*shape, element.width.data // 8), np.uint8).tobytes())
             continue
