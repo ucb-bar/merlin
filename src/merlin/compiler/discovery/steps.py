@@ -514,8 +514,6 @@ def round_alike(steps, others, integers):
 
 def one_scale(steps, integers):
     """The FP32 number that scales these integers to the same int8 numbers as all ``steps`` together, or None."""
-    if len(steps) == 1 and steps[0][0] == "mul":
-        return steps[0][1]
     near = np.float32(np.prod([factor if name == "mul" else 1 / factor for name, factor in steps]))
     return next((float(scale) for scale in (near, *(np.nextafter(near, np.float32(end)) for end in (0, np.inf)))
                  if round_alike(steps, [("mul", scale)], integers)), None)

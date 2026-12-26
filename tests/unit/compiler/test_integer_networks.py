@@ -1,6 +1,7 @@
 """The layers of an int8 network become products, chains and pooling that an int8 array with an accumulator does whole, or products and
 convolutions that a device scales to int8 by itself."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -68,13 +69,14 @@ def placed(source, design=GEMMINI):
     return prepared.module, found, ir.parse(lowered.text)
 
 
-def scales_itself(source, *shapes, bias=None):
+def scales_itself(source, *shapes, bias=None, design=NVDLA):
     """The steps that NVDLA does for a program, which gives the same numbers with the rounding that the program has."""
-    source, _, module = placed(source, NVDLA)
+    source, _, module = placed(source, design)
     rng = np.random.default_rng(1)
     arguments = [rng.integers(-128, 128, shape, np.int8) for shape in shapes]
     arguments += [] if bias is None else [rng.integers(-90000, 90000, bias, np.int32)]
-    assert np.array_equal(evaluate(source, arguments)[0], evaluate(outlined.as_written(module)[0], arguments)[0])
+    written, _ = outlined.as_written(module) or (module, 0)
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(written, arguments)[0])
     return [call.step() for call in outlined.dispatches(module)], module
 
 
@@ -192,15 +194,20 @@ def test_a_product_with_its_bias_relu_and_scale_is_one_operation_that_keeps_the_
     assert [str(op.results[0].type) for op in module.walk() if "prov.int8_conversion" in op.attributes] == ["tensor<5x6xi8>"]
 
 
-def test_one_scale_does_what_several_factors_of_a_program_do():
+EXACT = replace(NVDLA, numerics=NVDLA.numerics | {"conversions": {}})
+
+
+@pytest.mark.parametrize("design, factor, steps", [(NVDLA, 0.3, [[("mul", 0.0078125), ("div", 0.3)]]), (EXACT, 0.5, None)])
+def test_one_scale_does_what_several_factors_of_a_program_do(design, factor, steps):
     whole = ["affine_map<(r, c) -> (r, c)>"] * 2
-    factors = ROUND.replace("%t2 = arith.mulf %t0, %t1 : f32", """%n0 = arith.mulf %t0, %t1 : f32 %n1 = arith.constant 0.3 : f32
-        %t2 = arith.mulf %n0, %n1 : f32""")
+    factors = ROUND.replace("%t2 = arith.mulf %t0, %t1 : f32", f"""%n0 = arith.mulf %t0, %t1 : f32 %n1 = arith.constant {factor} : f32
+        %t2 = arith.divf %n0, %n1 : f32""")
     (step,), _ = scales_itself(f"""func.func @forward(%x: tensor<5x7xi8>, %w: tensor<6x7xi8>) -> tensor<5x6xi8> {{
       {PRODUCT}
       {loop("%q", [("%c", "tensor<5x6xi32>")], "tensor<5x6xi8>", whole, ["parallel"] * 2, factors)}
-      return %q : tensor<5x6xi8> }}""", (5, 7), (6, 7))
-    assert step.operation == "matmul" and step.program.steps[0][0][1] == pytest.approx(0.0078125 * 0.3)
+      return %q : tensor<5x6xi8> }}""", (5, 7), (6, 7), design=design)
+    assert step.operation == "matmul" and step.scale == pytest.approx(0.0078125 / factor, 2**-14)
+    assert (step.program and [[(name, round(number, 7)) for name, number in row] for row in step.program.steps]) == steps
 
 
 def scaled_by(scales, axis, size, before="%c", given=""):

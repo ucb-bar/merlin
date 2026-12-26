@@ -33,7 +33,7 @@ from merlin.common.placed_ir import entry_function
 from merlin.compiler.discovery import steps as read
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import operation as placed
-from merlin.compiler.interface.rounding import accepted
+from merlin.compiler.interface.rounding import Rounding, accepted, product
 from merlin.compiler.interface.scaled import Scaled
 from merlin.compiler.normalize.canonical import RESHAPES, eliminate_dead
 from merlin.compiler.normalize.factors import Factors
@@ -77,7 +77,8 @@ def _after(offer):
     """What an operation does with its sums, as steps on int32 numbers."""
     names = ["sum", *(["bias"] if "add" in offer.kinds else []), *(["zero"] if "max" in offer.kinds else []), "scale"]
     return Offer(offer.operation, offer.kinds[1:], tuple((name, ()) for name in names),
-                 ((names.index("zero"), 0.0),) if "zero" in names else (), (), ("i32", offer.elements[1]), (), None, (), True)
+                 ((names.index("zero"), 0.0),) if "zero" in names else (), (), ("i32", offer.elements[1]), (), None, (), True,
+                 rounding=offer.rounding)
 
 
 def _regrouped(axes, shape):
@@ -127,25 +128,30 @@ def _unpadded(value):
 
 
 class _Steps(_Selection):
-    """Reads the steps after a product. Its scale can be several factors in a row, if one factor gives the same results as all of them.
-    This is compared for every sum up to the one from which on both only give -128 or 127, unless that is larger than ``most``."""
+    """Reads the steps after a product. Its scale can be several factors in a row. If the design only accepts equal results, one factor has
+    to give the same ones as all of them. This is compared for every sum up to the one from which on both only give -128 or 127, unless
+    that is larger than ``most``."""
     most = 1 << 22
 
     def scaled(self, offer, value, free):
-        """(integer, scale, nothing more) for a scaled sum, or None. The scale is a number, or what a loop reads from a tensor."""
+        """(integer, scale, the factors of the program) for a scaled sum, or None. The scale is a number, or what a loop reads from a
+        tensor."""
         value, steps = read.scaling(value)
         if not steps and not isinstance(value, BlockArgument) and value.owner.name == "arith.mulf":
             for whole, scale in (value.owner.operands, value.owner.operands[::-1]):
                 whole, scale = read.source(whole), read.source(scale)
                 if not isinstance(whole, BlockArgument) and whole.owner.name == "arith.sitofp" and isinstance(scale, BlockArgument):
                     return whole.owner.operands[0], scale, {}
-        factor = abs(prod(number if name == "mul" else 1 / number for name, number in steps))
-        alone = [name for name, _ in steps] == ["mul"]
-        if isinstance(value, BlockArgument) or value.owner.name != "arith.sitofp" or not alone and factor * self.most < 130:
+        if isinstance(value, BlockArgument) or value.owner.name != "arith.sitofp":
             return None
-        most = 0 if alone else ceil(130 / factor)
-        scale = read.one_scale(steps, np.arange(-most, most + 1))
-        return None if scale is None else (value.owner.operands[0], scale, {})
+        if offer.rounding is None and [name for name, _ in steps] != ["mul"]:
+            if (factor := float(abs(product(steps)))) * self.most < 130:
+                return None
+            most = ceil(130 / factor)
+            steps = [("mul", read.one_scale(steps, np.arange(-most, most + 1)))]
+            if None in steps[0]:
+                return None
+        return value.owner.operands[0], float(product(steps)), {"program": Rounding("even", (tuple(steps),))}
 
 
 class _Sums(Factors):
@@ -190,14 +196,13 @@ class _Sums(Factors):
         self.added, self.reader.terms = [], {}
         try:
             total, parts, last = self.ending(op)
-            kinds, bias, scale = self.scaling(op, total)
+            kinds, bias, steps, scales = self.scaling(op, total)
         finally:
             for one in reversed(self.added):
                 Rewriter.erase_op(one)
         *_, rows, columns = range(len(shape := shape_of(op.results[0])))
         first, second = self.windows(op.operands[0], False), self.windows(op.operands[1], True)
         swapped = bool(second) and not first
-        scales = None if is_number(scale) else scale
         if axes := {axis for one in (bias, scales) if one is not None for axis in one[1]} & {rows, columns}:
             if len(axes) == 2:
                 raise Refused("its bias or its scale is not one number for each column")
@@ -219,9 +224,9 @@ class _Sums(Factors):
             if scales is not None and not offer.spans(known := read.numbers(scales[0]) or ()):
                 reason = f"its scales are from {min(known):g} to {max(known):g}, and the design has scales from 0 to {offer.scale.max:g}"
                 continue
-            if (rounding := accepted(offer, "even", () if scales else scale)) is None:
-                reason = "the design does not accept this rounding" if scales else (
-                    f"the design does not accept the scale {scale:g} with this rounding")
+            if (rounding := accepted(offer, "even", steps)) is None:
+                reason = f"the design does not accept the scale {float(product(steps[0])):g} with this rounding" if steps else (
+                    "the design does not accept this rounding")
                 continue
             step = Scaled(offer.operation, offer.kinds, (shape[rows], inside), (inside, shape[columns]), rounding[0], offer.elements,
                           offer.bias, **rounding[1])
@@ -288,8 +293,8 @@ class _Sums(Factors):
             [IteratorTypeAttr(IteratorType.PARALLEL)] * len(shape), [kind]))
 
     def scaling(self, op, total):
-        """The steps that compute ``total`` from the sums: their names, the bias, if there is one, and the scale. A scale that is not a
-        number is a tensor and the axes of the sums that it has."""
+        """The steps that compute ``total`` from the sums: their names, the bias, if there is one, the factors of the program
+        (:class:`merlin.compiler.interface.rounding.Rounding`), and None or a tensor of scales with the axes of the sums that it has."""
         value = total.owner.regions[0].block.last_op.operands[0]
         sums = op.results[0], tuple(range(len(shape_of(total))))
         if (found := self.reader.chain(value)) is not None:
@@ -298,7 +303,7 @@ class _Sums(Factors):
                 term, bias = sorted((term, others[0]), key=lambda one: _operand(one) != sums)
                 bias = (bias, ()) if is_number(bias) else _operand(bias)
             if _operand(term) == sums and (bias is None) == ("add" not in kinds):
-                return kinds, bias, float(np.float32(others[-1])) if is_number(others[-1]) else _operand(others[-1])
+                return kinds, bias, *((found.program.steps, None) if is_number(others[-1]) else ((), _operand(others[-1])))
         rounded = read.rounded_to_int8(value)
         raise Refused("its sums are not rounded to the nearest int8" if rounded is None else "no single number scales its sums"
                       if read.scaled_integer(rounded[0]) is None else "the design has no operation with the steps after it")
