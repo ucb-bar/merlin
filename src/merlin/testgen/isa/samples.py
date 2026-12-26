@@ -12,7 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from merlin.contracts.numerics.arrays import convert, decode, decoded, groups, value
+from merlin.contracts.numerics.arrays import convert, decode, decoded, encode, groups, value
 from merlin.contracts.numerics.data_format import FloatType, IntegerType
 from merlin.contracts.numerics.product import operand_codes, sum_types
 
@@ -167,6 +167,13 @@ def contraction(record, fmts, shapes, rng, *, profile, turn=0, rules=(None, None
         operands = [draw(fmt, axes, shape, rng, profile=profile, **more) for fmt, axes, shape, more in each]
     fit(types, fmts, operands)
     return operands
+
+
+def start(kind, shape, rng):
+    """The numbers that a sum starts from, from far below its terms to as large as they are."""
+    if isinstance(kind, IntegerType):
+        return rng.integers(max(kind.min, -1 << 20), min(kind.max, 1 << 20), size=shape, endpoint=True) & ((1 << kind.bits) - 1)
+    return encode(rng.choice([-1, 0, 1], size=shape) * 2.0 ** rng.uniform(-8, 16, size=shape), kind)
 
 
 def ordinary(fmt, axes, x, rule, codes):

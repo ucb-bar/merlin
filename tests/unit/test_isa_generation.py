@@ -210,3 +210,12 @@ def test_a_kind_without_a_computed_result_is_refused(kind):
     isa["operations"]["move"]["kind"] = kind
     changed = Description(replace(target.design, isa=isa))
     assert kind in unknown(changed, "move", changed.operations["move"]["formats"][0])
+
+
+@pytest.mark.parametrize("name, operation", [("atlas", "mxu0_matmul_accumulate"), ("atlas", "mxu1_matmul_accumulate")])
+def test_an_accumulating_product_goes_on_with_what_its_result_held(name, operation):
+    target, sizes = design(name), {"m": 32, "n": 32, "k": 32}
+    one, = examples(target, operation, ("fp8", "fp8"), sizes, ("random",), 1)
+    a, b, start = (decode(one.drawn[key]["elements"], kind) for key, kind in (("a", E4M3), ("b", E4M3), ("c", BF16)))
+    result = decode(one.results["c"].planes["elements"], BF16)
+    assert np.abs(result - (start + a @ b)).max() <= 2.0**-5 * np.abs(a @ b).max() < np.abs(start).max()
