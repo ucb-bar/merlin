@@ -563,7 +563,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 conditional, inside = place_branches(module, designs, plan["placement"], kinds, supports_region=supports_region,
                                                      place_steps=place_steps if isa_designs else None)
                 operations += inside
-            if supports_region is not None:     # a compiler has to list them
+            if supports_region is not None:
                 moves = select_moves(module, isa_designs, _admitted("operation", supports_region))
         else:
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):

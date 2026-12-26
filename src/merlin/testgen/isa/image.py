@@ -1,13 +1,8 @@
-"""A program for a device that fetches its own instructions: a device image.
+"""A device image: the program for a device that fetches its own instructions.
 
-``Image`` takes the same examples as :class:`merlin.testgen.isa.program.Program`. No host sends the commands, so they are
-instruction words, and an operand can take several copies from host memory to where the operation reads it, such as local
-memory, a register and a weight slot. Every copy is an operation of the design. A result that no copy brings back to the host is
-seen through another operation that reads it (``observer``).
-
-The rest comes from the description too. Addresses are in the scalar registers that ``registers`` of an operation names. After
-every command come the ``wait_instructions`` of ``sw.py``, with their longest waits, since nothing here is about speed. The scalar
-core has to be a RISC-V one: ``lui`` and ``addi`` fill its registers, and ``ecall`` ends the program.
+``Image`` takes the same examples as :class:`merlin.testgen.isa.program.Program`. The copy operations of the design carry the
+operands from host memory to where an operation reads them, and the results back. Registers, CSRs and waits come from the
+description. The scalar core has to be a RISC-V one with ``lui``, ``addi`` and ``ecall``.
 """
 
 from __future__ import annotations
@@ -28,8 +23,6 @@ from merlin.contracts.numerics.data_format import BYTES
 from .expected import unknown
 from .program import DATA, END, FILL, RESULT, Program, _held, _take, pack, places
 from .sizes import Unsupported, extents, register_operand, use
-
-# region 1. Copies between memories
 
 
 def ordered(record, row, name, sizes, axes=None):
@@ -117,11 +110,6 @@ def observer(target, operation, row):
                             target, other["unit"], reads[after], other["storage"][after][0], "host") is not None):
                     return name, reads, operand
     raise Unsupported(f"nothing shows what it leaves in {memory[0]}")
-
-
-# endregion
-
-# region 2. The program
 
 
 class Image(Program):
@@ -281,5 +269,3 @@ class Image(Program):
         if not job.outcome.passed:
             raise RuntimeError(f"{name} did not finish: {job.outcome.detail}")
         return np.fromfile(job.elf.with_suffix(".after"), np.uint8)[self.start:]
-
-# endregion

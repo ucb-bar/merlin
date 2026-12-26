@@ -288,6 +288,7 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
                 from math import prod
 
                 from merlin.compiler.discovery.padded_dot import has_raw_readout
+                from merlin.contracts.isa.mappings import readouts
                 from merlin.contracts.numerics.arithmetic import bounded_signed_dot
                 from merlin.contracts.numerics.readout import SCALED
 
@@ -298,7 +299,7 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
                         or not has_raw_readout(design, mapping)
                         or not bounded_signed_dot(design, mapping, prod(geometry.kernel) * geometry.input_shape[-1])):
                     raise InterfaceError("conv2d has no bounded signed-dot mapping with a raw readout")
-                bindings = design.software["readout_bindings"][mapping]
+                bindings = readouts(design, mapping)
                 if len(op.operands) == 3 and not any("bias_preload" in binding for binding in bindings.values()):
                     raise InterfaceError("conv2d bias requires a declared accumulator preload")
                 commit = op.regions[0].block.last_op.prev_op

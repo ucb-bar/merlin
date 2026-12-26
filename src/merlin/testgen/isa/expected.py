@@ -187,7 +187,7 @@ class Result:
 def results(target, operation, row, sizes, drawn, codebook=None):
     """{result operand: Result}. A result of codebook indices needs the ``codebook`` that the device holds."""
     record, numerics = target.operations[operation], target.design.numerics
-    elements = {name: None if (fmt := target.formats[row[name]]).scales else fmt.element      # these are rounded further down
+    elements = {name: None if (fmt := target.formats[row[name]]).scales else fmt.element
                 for name in record["results"]}
     values = {name: np.multiply(*value(target.format(operation, name, row[name]), planes, record["operands"][name]))
               for name, planes in drawn.items()}
@@ -244,7 +244,8 @@ def _steady(record, values, sizes, elements, name, exact, tolerance, counts):
     ``counts`` has the smallest number that counts of each operand. One below it may be taken for zero. An
     operation of several steps, or a sum, rounds in between. The error of that is like a change of its operands by half a
     step, in the directions that add up. ``exp(a - b)`` with large ``a`` and ``b`` is not judged for this reason. A power of two
-    in front of a conversion rounds nothing."""
+    in front of a conversion rounds nothing. The changes of an operand that several steps take can cancel out, so then the value
+    of each step changes as well."""
     element, exactly = elements[name], holds(record, sizes)
     changed, slips = [{key: np.where(np.abs(x) < counts[key], 0, x) for key, x in values.items()}], []
     groups = [COMPUTATIONS[kind].group for kind in steps(record)]
@@ -253,7 +254,7 @@ def _steady(record, values, sizes, elements, name, exact, tolerance, counts):
         changed += [{key: x if key in exactly else x + sign * (-1) ** place * half * np.abs(x)
                      for place, (key, x) in enumerate(values.items())} for sign in (1, -1)]
         taken, attributes = [name for step in flow(record) for name in step.inputs], any(step.attributes for step in flow(record))
-        slips = [half, -half] if attributes or len(taken) > len(set(taken)) else []     # the changes of one operand can cancel out
+        slips = [half, -half] if attributes or len(taken) > len(set(taken)) else []
     steady = np.ones(np.shape(exact), bool)
     for operands, slip in [*((one, 0.0) for one in changed), *((values, slip) for slip in slips)]:
         other = meaning(record, operands, sizes, elements, slip)[name]

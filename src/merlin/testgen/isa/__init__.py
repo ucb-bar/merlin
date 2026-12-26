@@ -1,4 +1,6 @@
-"""Tests of a design from the operations of its ISA view, without any code for a target.
+"""Optional tests of a design from the operations of its ISA view, without any code for a target.
+
+They verify the description, not a compiler. No compiler experiment needs them.
 
 A description says for every operation what it computes, in which formats, which registers it depends on, and what it takes
 of the hardware (:mod:`merlin.contracts.isa.operations`). That is enough to write its tests:

@@ -150,7 +150,8 @@ class Region:
 
 
 class Program:
-    most = 48          # uses in one program
+    """The uses of a program, up to ``most``, with their data and the regions of their results."""
+    most = 48
 
     def __init__(self, target):
         self.target, self.data, self.size = target, bytearray(), 0

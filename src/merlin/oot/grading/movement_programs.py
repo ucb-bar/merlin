@@ -1,5 +1,6 @@
 """Programs that move matrices (``dispatch_operation``): in the first one no value is shared, and it has every kind of part. In the
-second one movements and the computations of the compiler share values."""
+second one movements and the computations of the compiler share values. Their operands are small whole numbers (``LARGEST``), for which
+all arrays of a design give the same sums. ``ROUNDING`` widens a tolerance for the rounding of an operand that is off."""
 
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ from merlin.oot.grading.operation_programs import _forms, _size, _stored, progra
 from merlin.verification.reference import evaluate, parse, storage_dtype
 
 WAYS = ("tiles", "any", "rows", "row", "column")
-LARGEST = (1, 3, 15)        # of whole numbers, so that all arrays of a design give the same sums
-ROUNDING = 1.25     # of a result, for its tolerance and the rounding of an operand that is changed by one
+LARGEST = (1, 3, 15)
+ROUNDING = 1.25
 
 
 def _place(rng, shape, tile, way):
@@ -172,7 +173,7 @@ class _Program:
         kinds, sizes = {key: self.target.formats[name].element for key, name in row.items()}, dict(zip(offer.operands[0][1], step.sizes))
         allowed = self.target.design.numerics["tolerances"][name] if name else {"relative": 0, "absolute": 0}
 
-        rest = expected.draw(self.target, offer.operation, row, sizes, self.rng, "close", 0)      # with a scale of 1
+        rest = expected.draw(self.target, offer.operation, row, sizes, self.rng, "close", 0)
 
         def results(change):
             waiting, drawn = [*zip(numbers, off)], dict(rest)

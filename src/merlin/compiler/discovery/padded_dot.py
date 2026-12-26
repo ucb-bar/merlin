@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from merlin.compiler.frontend import ir
+from merlin.contracts.isa.mappings import readouts
 from merlin.contracts.numerics.arithmetic import signed_dot_derivation
 from xdsl.dialects import tensor
 from xdsl.dialects.builtin import NoneAttr, TensorType
@@ -114,8 +115,7 @@ def _conv(op):
 
 
 def has_raw_readout(design, mapping):
-    exits = design.software.get("readout_bindings", {}).get(mapping, {})
-    return any(design.numerics["readouts"][name]["steps"] == [] for name in exits)
+    return any(design.numerics["readouts"][name]["steps"] == [] for name in readouts(design, mapping))
 
 
 @dataclass(frozen=True)
