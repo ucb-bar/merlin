@@ -9,8 +9,8 @@ The first programs have one operation each. Every later one starts from the next
   Some results in between are results of the program too.
 
 Sizes are drawn around the tile of the device. One program in ``LONG`` has a single operation with one long direction. With ``largest``
-above three tiles, products and convolutions come alone and large, with up to ``MULTIPLICATIONS`` multiplications, for which a model of
-the hardware in C can need a minute.
+above three tiles, products and convolutions come alone and large, with up to ``MULTIPLICATIONS`` multiplications, so that
+most of them do not fit into one use of the operation.
 
 A scale brings most results into int8 (``fit``), or it is small and odd, so that many products end in one half (``halves``), or most
 results saturate (``saturate``), or it is any scale of the design, with the smallest and the largest (``any``).
@@ -34,7 +34,7 @@ from merlin.contracts.numerics.data_format import F32
 from merlin.oot.grading.operation_programs import FAR, FEW, LONG, SEVERAL, _forms, _label, _shape, _size, program
 from merlin.verification.reference import evaluate, parse
 
-MULTIPLICATIONS = 1 << 23
+MULTIPLICATIONS = 1 << 26
 SMALL = 1 << 19
 WAYS, SHARES = ("fit", "halves", "saturate", "any"), (0.5, 0.25, 0.15, 0.1)
 KERNELS, STRIDES, DILATIONS = (1, 2, 3, 3, 4, 5), (1, 1, 1, 2, 2, 3, 4, 8), (1, 1, 1, 2, 3)
