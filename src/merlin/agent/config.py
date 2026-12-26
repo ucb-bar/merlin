@@ -698,7 +698,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         private_inputs.append(rel(value))
     for tier in grader.get("tiers", ()):
         argv = tier.get("argv", ())
-        for option in ("--qualified-baseline-env", "--paper-reference-env"):
+        for option in ("--baseline-env", "--qualified-baseline-env", "--paper-reference-env"):
             if option in argv:
                 binding = argv[argv.index(option) + 1]
                 if value := config_env(binding):

@@ -362,7 +362,7 @@ def _run(args) -> int:
     try:
         out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
         disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
-        base = execution.baseline_repo(args.baseline, args.baseline_from_env)
+        base = execution.baseline_repo(args.baseline, args.baseline_from_env, args.baseline_env)
         candidate = _repo(args).resolve()
         base = base.resolve() if base else None
         private = (out.resolve(),)
@@ -597,17 +597,17 @@ def _run_versions(args) -> int:
     """``merlin oot run A B@REV ...``: every version on the same programs, one verdict each and a comparison.
 
     The first version is the baseline speeds are measured against; ``--baseline`` (or
-    ``--baseline-from-env``) adds one before the others instead.
+    ``--baseline-from-env``, ``--baseline-env``) adds one before the others instead.
     """
     specs = [str(r) for r in args.repo]
-    base = execution.baseline_repo(args.baseline, args.baseline_from_env)
-    if base is not None:
-        specs.insert(0, str(base))
     options = dict(
         count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
         timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
     )  # fmt: skip
     try:
+        base = execution.baseline_repo(args.baseline, args.baseline_from_env, args.baseline_env)
+        if base is not None:
+            specs.insert(0, str(base))
         out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
         disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
         grading = grading_versions.grade(specs, out=out, **options)
@@ -1153,6 +1153,8 @@ def register(commands) -> None:
         action="store_true",
         help="without --baseline, compare with $MERLIN_BASELINE (a seeded run's seed version), when it is set",
     )
+    ex.add_argument("--baseline-env", metavar="NAME", help="without --baseline, compare with the repository this "
+                    "environment variable names, e.g. a reference compiler the author cannot read")  # fmt: skip
     ex.add_argument("--escalate", choices=FIDELITIES, metavar="LEVEL", help="run a program the engine gave no result "
                     "for (a trap, crash or hang) again at LEVEL: it is judged there and left out of the speedup")  # fmt: skip
     ex.add_argument("--min-speedup", type=float, metavar="X", help="with a baseline: also fail unless the geomean "

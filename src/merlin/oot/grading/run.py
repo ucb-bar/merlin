@@ -662,15 +662,20 @@ def default_out(engine: str, seed: int) -> Path:
     return Path(run_dir) / "oot-run" / f"{tag}-{engine}-seed{seed}"
 
 
-def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
-    """The repository to compare against: ``given``, else ``$MERLIN_BASELINE`` when the tier opted in.
+def baseline_repo(given: Path | None, from_env: bool, variable: str | None = None) -> Path | None:
+    """The repository to compare against: ``given``, else ``$variable``, else ``$MERLIN_BASELINE`` when the tier opted in.
 
     The architect sets ``MERLIN_BASELINE`` (the seed version) for every tier of a seeded run;
     only a tier that passes ``--baseline-from-env`` uses it, so no tier changes meaning by accident.
+    A tier that names its own ``variable`` needs that baseline, so an unset one is an error.
     """
-    if given is not None or not from_env:
+    if given is not None:
         return given
-    value = os.environ.get("MERLIN_BASELINE", "").strip()
+    if variable is not None:
+        if value := os.environ.get(variable, "").strip():
+            return Path(value)
+        raise ToolsMissing(f"--baseline-env {variable}: the variable is not set")
+    value = os.environ.get("MERLIN_BASELINE", "").strip() if from_env else ""
     return Path(value) if value else None
 
 

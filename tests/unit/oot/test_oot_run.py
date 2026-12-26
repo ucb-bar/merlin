@@ -264,6 +264,11 @@ def test_the_baseline_comes_from_the_environment_only_when_the_tier_asks(tmp_pat
     assert execution.baseline_repo(None, False) is None
     assert execution.baseline_repo(None, True) == tmp_path / "seed"
     assert execution.baseline_repo(tmp_path / "given", True) == tmp_path / "given"
+    monkeypatch.setenv("REFERENCE", str(tmp_path / "reference"))
+    assert execution.baseline_repo(None, False, "REFERENCE") == tmp_path / "reference"
+    monkeypatch.delenv("REFERENCE")
+    with pytest.raises(execution.ToolsMissing):  # never a silent run without the comparison
+        execution.baseline_repo(None, False, "REFERENCE")
 
 
 def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tmp_path, monkeypatch):
