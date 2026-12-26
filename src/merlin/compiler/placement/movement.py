@@ -68,8 +68,12 @@ class _Moves:
         """The tensor that the device computes instead of the result of ``op``, or None."""
         self.point, self.site = InsertPoint.before(op), op.attributes.get(SITE)
         self.site = self.site.data if isinstance(self.site, StringAttr) else op.name
-        if isinstance(op, linalg.TransposeOp) and (matrix := _turned(shape_of(op.operands[0]), op.permutation.get_values())):
-            return self.call(TRANSPOSE, matrix, [op.operands[0]])
+        if isinstance(op, linalg.TransposeOp):
+            shape, order = shape_of(op.operands[0]), op.permutation.get_values()
+            if (long := [axis for axis in order if shape[axis] > 1]) == sorted(long):
+                return op.operands[0]
+            matrix = _turned(shape, order)
+            return self.call(TRANSPOSE, matrix, [op.operands[0]]) if matrix else None
         if isinstance(op, tensor.ExtractSliceOp) and (place := _part(op)):
             return self.part(SLICE, shape_of(op.source), *place, [op.source])
         if isinstance(op, tensor.InsertSliceOp) and (place := _part(op)):

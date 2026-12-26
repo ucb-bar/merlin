@@ -10,13 +10,15 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.movement import Move
-from merlin.compiler.interface.operation import check
+from merlin.compiler.interface.operation import WHOLE, Step, check
+from merlin.compiler.interface.product import Product
 from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa.realize import Device
 from merlin.oot.grading.operation_programs import program
 from merlin.oot.repository import forms
+from merlin.runtime.image_program import split
 from merlin.verification.reference import evaluate, storage_dtype
 
 DESIGNS = {name: load_design(Path(__file__).resolve().parents[3] / "examples/designs" / name / "spec")
@@ -52,19 +54,22 @@ def test_a_placed_function_is_one_movement(design, step, change):
 
 
 def test_the_movements_of_a_program_go_to_a_compiler_that_lists_them():
-    """Neighbouring axes count as one. A window in two of four axes is in several pieces, and stays on the host."""
+    """Neighbouring axes count as one. A window in two of four axes is in several pieces, and stays on the host. A transpose that leaves
+    the numbers in their order goes away."""
     def source(kind):
         return FrontendProgram.from_prepared_ir("forward", f"""
     func.func @forward(%x: tensor<1x4x6x8x{kind}>, %y: tensor<24x3x{kind}>) -> (tensor<1x8x4x6x{kind}>, tensor<24x12x{kind}>, tensor<1x2x6x8x{kind}>,
                                                                                 tensor<1x4x5x3x{kind}>) {{
       %e = tensor.empty() : tensor<1x8x4x6x{kind}>
       %turned = linalg.transpose ins(%x : tensor<1x4x6x8x{kind}>) outs(%e : tensor<1x8x4x6x{kind}>) permutation = [0, 3, 1, 2]
+      %f = tensor.empty() : tensor<1x8x4x6x{kind}>
+      %same = linalg.transpose ins(%turned : tensor<1x8x4x6x{kind}>) outs(%f : tensor<1x8x4x6x{kind}>) permutation = [0, 1, 2, 3]
       %m = tensor.collapse_shape %x [[0, 1, 2], [3]] : tensor<1x4x6x8x{kind}> into tensor<24x8x{kind}>
       %part = tensor.extract_slice %m[0, 7] [24, 1] [1, 1] : tensor<24x8x{kind}> to tensor<24x1x{kind}>
       %all = tensor.concat dim(1) %m, %part, %y : (tensor<24x8x{kind}>, tensor<24x1x{kind}>, tensor<24x3x{kind}>) -> tensor<24x12x{kind}>
       %rows = tensor.extract_slice %x[0, 1, 0, 0] [1, 2, 6, 8] [1, 1, 1, 1] : tensor<1x4x6x8x{kind}> to tensor<1x2x6x8x{kind}>
       %window = tensor.extract_slice %x[0, 0, 1, 2] [1, 4, 5, 3] [1, 1, 1, 1] : tensor<1x4x6x8x{kind}> to tensor<1x4x5x3x{kind}>
-      return %turned, %all, %rows, %window : tensor<1x8x4x6x{kind}>, tensor<24x12x{kind}>, tensor<1x2x6x8x{kind}>, tensor<1x4x5x3x{kind}>
+      return %same, %all, %rows, %window : tensor<1x8x4x6x{kind}>, tensor<24x12x{kind}>, tensor<1x2x6x8x{kind}>, tensor<1x4x5x3x{kind}>
     }}""")
 
     def moves(kind, design, *listed):
@@ -76,10 +81,21 @@ def test_the_movements_of_a_program_go_to_a_compiler_that_lists_them():
         for want, found in zip(evaluate(program.module, arguments), evaluate(module, arguments), strict=True):
             np.testing.assert_array_equal(want, found)
         steps = [row.step() for row in outlined.dispatches(module)]
+        assert sum(op.name == "linalg.transpose" for op in ir.entry_function(module).body.block.ops) == {"transpose": 0, COPY: 1}.get(listed[0], 2)
         return [(step.kind, step.shape, step.offsets, step.part) for step in steps]
 
     assert moves("i8", "gemmini", COPY) == [
         ("slice", (24, 8), (0, 7), (24, 1)), ("insert_slice", (24, 12), (0, 0), (24, 8)), ("insert_slice", (24, 12), (0, 8), (24, 1)),
         ("insert_slice", (24, 12), (0, 9), (24, 3)), ("slice", (24, 8), (6, 0), (12, 8))]
     assert moves("f8E4M3FN", "atlas", "transpose") == [("transpose", (24, 8), (0, 0), (0, 0))]
-    assert moves("i8", "gemmini", "store_scaled") == moves("bf16", "atlas", "transpose") == []
+    assert moves("i8", "gemmini", "store_scaled") == []
+
+
+def test_a_movement_joins_the_image_that_reads_it_or_stays_on_the_host():
+    atlas = DESIGNS["atlas"]
+    steps = [Step("exp", ("exp",), (WHOLE,), 4, 8, ("bf16", "bf16")), Move("transpose", "transpose", (4, 8), "f8E4M3FN"),
+             Product((1, 8, 5, 4), False, ("f8E4M3FN", "bf16"), "matmul"), Move("transpose", "transpose", (4, 8), "f8E4M3FN")]
+    module = ir.parse(program(atlas, steps, [[0], [1], [(1, 0), 2], [3]]))
+    images = split(module, atlas, limit=2)
+    assert [[row.mapping for row in outlined.dispatches(ir.parse(image.interface))] for image in images] == [["exp"], ["transpose", "matmul"]]
+    assert "linalg.transpose" in ir.print_generic(module)
