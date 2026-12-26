@@ -13,6 +13,7 @@ import json
 from importlib.resources import files as resources
 from pathlib import Path
 
+from merlin.oot.repository import image_receipt
 from merlin.oot.repository.manifest import (
     DEVICE_IMAGE,
     FLAVORS,
@@ -234,8 +235,8 @@ def create(
         files["README.md"] += (
             "\n## Device image\n\n"
             "Implement `emit_image(machine, context)` in the final conversion. Return the binary bytes, "
-            "the ABI object, and the encoding metadata. The generated driver writes `program.bin` "
-            "and its receipt. Provide the execution adapter in `runtime/device-image.json`.\n"
+            "the ABI object, and the encoding metadata, which `tools/_image.py` describes. The generated driver "
+            "writes `program.bin` and its receipt. Provide the execution adapter in `runtime/device-image.json`.\n"
         )
     if manifest.outlined_dispatches:
         files["README.md"] += (
@@ -683,17 +684,21 @@ def main() -> int:
             stages.append({"level": level, "ir": ir})
         if level == args.through:
             break
+    if (manifest.get("output") == "device_image" and not args.through
+            and manifest["target"] not in context.get("design_digests", {})):
+        parser.error(f"--context has no design_digests of {manifest['target']}, which a device image needs: "
+                     "give Merlin --design, or lower the program again")
     record = {"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {})}
     if args.through:
         record["through"] = args.through
         record["physical_residency_claimed"] = False
     elif manifest.get("output") == "device_image":
-        from merlin.runtime.device_image import publish_image
+        import _image
 
         code, abi, metadata = module.emit_image(text, context)
-        record.update(publish_image(args.out, source, context, manifest["target"],
-                                    code=code, abi=abi, metadata=metadata))
+        record.update(_image.publish(args.out, source, context["design_digests"][manifest["target"]],
+                                     code=code, abi=abi, metadata=metadata))
     else:
         emit = getattr(module, "emit", None)  # the last step is this repository's conversion to LLVM
         artifact = emit(text, args.out) if emit is not None else None
@@ -746,6 +751,8 @@ def _xdsl(target: str, manifest) -> dict[str, str]:
         "pyproject.toml": _pyproject(target, manifest),
         "tools/package/__init__.py": f'"""The installed root package of {target}-mlir."""\n',
     }
+    if manifest.output == DEVICE_IMAGE:
+        files["tools/_image.py"] = Path(image_receipt.__file__).read_text()
     for d in manifest.dialects:
         cls = _camel(d.name)
         files[f"{d.path}/__init__.py"] = f'''"""The `{d.name}` dialect: level `{d.level}`.

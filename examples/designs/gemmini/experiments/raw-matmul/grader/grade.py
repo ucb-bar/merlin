@@ -10,7 +10,8 @@ of a study can be shown to have faced the same cases. Expected outputs come from
 Merlin's independent design reference (`merlin.verification.design_reference`),
 which evaluates the declared arithmetic, never from the agent's code. The agent's
 function runs in a child process with a time limit, so a crash or a hang fails one
-check instead of the grader. Prints one JSON verdict.
+check instead of the grader. The child gets neither the seed nor the mark of the
+final tier. Prints one JSON verdict.
 """
 
 import json
@@ -30,6 +31,7 @@ from merlin.verification.design_reference import matmul  # noqa: E402
 DESIGN = load_design(REPO / "examples" / "designs" / "gemmini" / "spec")
 FINAL_CASES = 24
 DEFAULT_SEED = 0  # when MERLIN_EVAL_SEED is unset
+HIDDEN = ("MERLIN_EVAL_SEED", "MERLIN_FINAL")
 EDGES = [  # always in the final set: name, m, k, n, operand bound (None: only -128 and 127), seed
     ("full_range_square", 16, 16, 16, 128, 11),
     ("k_not_a_panel_multiple", 9, 50, 7, 128, 12),
@@ -68,10 +70,12 @@ def cases(tier, seed):
 
 
 def check(workspace, name, lhs, rhs, expected):
+    environment = {key: value for key, value in os.environ.items() if key not in HIDDEN}
     try:
         proc = subprocess.run(
             [sys.executable, "-c", RUNNER, str(workspace)],
             input=json.dumps({"lhs": lhs, "rhs": rhs}),
+            env=environment,
             capture_output=True,
             text=True,
             timeout=60,

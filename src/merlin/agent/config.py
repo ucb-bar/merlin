@@ -654,12 +654,12 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     name = str(raw.get("name") or path.stem)
     task = raw.get("task", {})
     paths = {}
-    for name, spec in task.get("paths", {}).items():
+    for key, spec in task.get("paths", {}).items():
         resolved = _input_path(str(spec), rel)
         if resolved is None:
             variable = str(spec).removeprefix("$").partition("/")[0]
-            raise ConfigError(f"task.paths.{name}: set {variable} to the public input path")
-        paths[str(name)] = str(resolved)
+            raise ConfigError(f"task.paths.{key}: set {variable} to the public input path")
+        paths[str(key)] = str(resolved)
     experiment = raw.get("experiment", {})
     grader = raw.get("grader", {})
     budget = raw.get("budget", {})

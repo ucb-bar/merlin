@@ -385,6 +385,7 @@ module attributes {transform.with_named_sequence} {
 
 
 def test_generated_device_image_driver_publishes_native_bytes_and_the_abi(tmp_path):
+    """The driver runs without Merlin, whose source is hidden from an author's compiler."""
     from merlin.contracts import load_design
     from merlin.runtime.device_image import load_image
 
@@ -395,6 +396,8 @@ def test_generated_device_image_driver_publishes_native_bytes_and_the_abi(tmp_pa
                     input=IFACE, output="device_image", author_lowering=True, split_pipeline=True)
     assert layout.check(repo, design=design_path).ok
     assert not (repo / "conversion/isa_to_llvm").exists()
+    driver = repo / "tools/compile.py"
+    driver.write_text(driver.read_text().replace("import _repo", "sys.modules['merlin'] = None\nimport _repo"))
     conversion = repo / "conversion/input_to_isa/__init__.py"
     conversion.write_text("""
 def convert(text):
@@ -425,6 +428,8 @@ def emit_image(machine, context):
     conversion.write_text(conversion.read_text().replace('"word_count": 1', '"word_count": 20'))
     with raises(RuntimeError, contains="word count differs"):
         probe.compile(repo, source, tmp_path / "invalid", design=design_path)
+    with raises(RuntimeError, contains="no design_digests of atlas"):
+        probe.compile(repo, source, tmp_path / "no-design")
 
 
 def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
