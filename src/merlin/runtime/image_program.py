@@ -23,7 +23,7 @@ from merlin.compiler.placement import outlined
 
 from .device_calls import bind_group, replace_with_call
 from .host_calls import compile_host_graph
-from .host_phase import HostProfile, outline_host
+from .host_phase import HostProfile
 
 # The instruction memory of a device bounds the program of one image.
 MAX_CALLS = 32
@@ -122,26 +122,6 @@ def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
     return images
 
 
-def on_host(module, design):
-    """The program with every device call replaced by the arithmetic of its placed function. A matrix product rounds as the tile
-    of the design does."""
-    from merlin.compiler.placement.products import products_as_tiles
-
-    outlined.verify(module, [design])
-    module = products_as_tiles(module, design)
-    rows = outlined.dispatches(module)
-    for row in rows:
-        body = (outlined.tile_region(design, row.mapping, list(row.call.operand_types), host=True).block if row.is_tile
-                else row.block)
-        values = dict(zip(body.args, row.call.operands, strict=True))
-        operations = [op.clone(value_mapper=values) for op in body.ops if op is not body.last_op]
-        Rewriter.replace_op(row.call, operations, [values[value] for value in body.last_op.operands])
-    outlined.erase_functions(rows)
-    entry = ir.entry_function(module)
-    operations = list(entry.body.block.ops)
-    return ir.parse(outline_host(entry.body.block.args, operations[-1].operands, operations[:-1]))
-
-
 class HostProgram:
     """A program of the host, compiled for this machine.
 
@@ -152,7 +132,7 @@ class HostProgram:
         self.library, self.images, self.calls = ctypes.CDLL(str(library)), images, calls
         self.inputs, self.outputs = ([_size(typ) for typ in types] for types in (signature.inputs, signature.outputs))
 
-    def __call__(self, arguments: list[bytes], device: Device | None = None) -> list[bytes]:
+    def __call__(self, arguments: list[bytes], device: Device) -> list[bytes]:
         if [len(value) for value in arguments] != self.inputs:
             raise ValueError("the arguments differ from the signature of the program")
         failure = []

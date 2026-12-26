@@ -253,7 +253,7 @@ class Evaluator:
                     return self._program(placed, context, arguments, goldens, destination)
                 source = ir.print_generic(placed)
             if goldens is None:
-                goldens, tolerance = self.expected(ir.parse(source), destination / "reference")
+                goldens, tolerance = self.expected(ir.parse(source))
                 goldens = goldens(arguments)
             return self._image(source, context, arguments, goldens, destination, tolerance)
         except FAILURES as error:
@@ -303,9 +303,7 @@ class Evaluator:
         images = image_program.split(module, self.design)
         with cpu_pool.slot(label=f"compile {destination.name} host program"):
             host = image_program.link(module, images, destination / "host")
-            references = [self.expected(ir.parse(image.interface), destination / image.symbol / "reference")
-                          for image in images]
-        runs = {}
+        references, runs = [self.expected(ir.parse(image.interface)) for image in images], {}
 
         def device(index, values):
             image, (reference, tolerance) = images[index], references[index]
@@ -324,15 +322,23 @@ class Evaluator:
         return {"passed": not failed, "summary": "; ".join(failed) or f"right with {len(runs)} device images",
                 "cycles": None if failed else sum(run["cycles"] for run in runs.values()), "images": runs}
 
-    def reference(self, module, directory):
-        return image_program.link(image_program.on_host(module, self.design), (), directory)
-
-    def expected(self, module, directory):
+    def expected(self, module):
         """A function for the results of a placed program without host operations, and how far off they may be."""
+        import numpy as np
+
+        from merlin.compiler.interface.product import evaluator
         from merlin.contracts.isa.realize import TOLERANCE
+        from merlin.verification.reference import evaluate, storage_dtype
+
+        types, on_arrays = ir.entry_function(module).function_type.inputs, evaluator(module, self.design)
+
+        def results(arguments):
+            values = [np.frombuffer(value, storage_dtype(str(kind.element_type))).reshape(kind.get_shape())
+                      for value, kind in zip(arguments, types, strict=True)]
+            return [value.tobytes() for value in evaluate(module, values, evaluate_bound=on_arrays)]
 
         approximate = any(row.is_operation for row in outlined.dispatches(module))
-        return self.reference(module, directory), {"l2": TOLERANCE} if approximate else None
+        return results, {"l2": TOLERANCE} if approximate else None
 
 
 def _each(run, names):

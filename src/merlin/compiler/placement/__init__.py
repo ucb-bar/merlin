@@ -170,6 +170,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     from merlin.compiler.lower.quant.tile_body import supports_host
     from merlin.contracts.dialects.virtual import device_tiles
 
+    from .products import refused_products
+
     names = [d.name for d in designs]
     if len(set(names)) != len(names) or HOST in names:
         raise PlacementError(f"units must have distinct names other than {HOST!r}: {names}")
@@ -242,6 +244,15 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             menus[root].setdefault(design.name, []).append(region)
         for region in admitted(found.get("direct_convolutions", ())):
             menus[region["ops"][0]].setdefault(design.name, []).append(region)
+    if supports_region is not None:
+        def admitted(design, name):
+            return supports_region({"kind": "operation", "unit": design.name, "mapping": name, "parameters": {}})
+
+        for op, design, operation in refused_products(module, designs, admitted):
+            index = positions[op]
+            reasons.setdefault(index, {})[design.name] = ["backend_capability"]
+            refusals.append({"code": "backend_capability", "unit": design.name, "ops": [index],
+                             "sites": [site_name[i] for i in [index] if i in site_name], "mapping": operation, "parameters": {}})
     for index, site in sites.items():
         site.alternatives = [
             _summary(region, k, unit) for unit in names for k, region in enumerate(menus[index].get(unit, []))]

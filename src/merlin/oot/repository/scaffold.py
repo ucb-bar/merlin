@@ -124,8 +124,7 @@ def create(
     Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
     Pass ``tile_mappings`` to admit only a backend-supported subset of the design's
     legal tile mappings. The dialect still describes the design's full vocabulary.
-    Pass ``isa_operations`` for the operations of the ISA that ``dispatch_operation`` in ``accepts`` stands for. Then
-    the compiler takes no tiles unless ``tile_mappings`` names some.
+    Pass ``isa_operations`` for the operations of the ISA that ``dispatch_operation`` in ``accepts`` stands for.
     Select ``output="device_image"`` to end the chain at the target ISA and
     provide a device encoder instead of a conversion to LLVM.
 
@@ -152,6 +151,7 @@ def create(
     if design is not None:
         from merlin.contracts import load_design
         from merlin.contracts.dialects.machine import machine_files
+        from merlin.contracts.dialects.virtual import device_tiles
         from .scheme_contracts import design_schemes
 
         spec = load_design(design)
@@ -160,10 +160,10 @@ def create(
         schemes = design_schemes(spec)
         generated = machine_files(spec)
         if levels is None:
-            levels = ["tile", "isa"] if "dialect/tile/tile.py" in generated else ["isa"]
-        if "tile" not in levels:
+            levels = ["tile", "isa"] if device_tiles(spec) else ["isa"]
+        if "tile" not in levels or not device_tiles(spec):
             generated = {p: text for p, text in generated.items() if not p.startswith(("dialect/tile/", "tests/tile/")) and p != "tools/run_tile.py"}
-        elif "dialect/tile/tile.py" in generated:
+        else:
             generated["dialect/tile/__init__.py"] = f"from .tile import Tile as {_camel(target, 'tile')}\n"
         generated["dialect/isa/__init__.py"] = f"from .machine import Machine as {_camel(target, 'isa')}\n"
     base_manifest = None
@@ -189,8 +189,7 @@ def create(
         raw["dispatch_schedules"] = list(dispatch_schedules)
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
-    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated and (tile_mappings is not None or not isa_operations):
-        from merlin.contracts.dialects.virtual import device_tiles
+    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
         from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 
         mappings = sorted(device_tiles(spec))

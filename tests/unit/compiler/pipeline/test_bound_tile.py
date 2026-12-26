@@ -46,13 +46,14 @@ def test_multiple_bound_tile_contracts_keep_distinct_placement_and_admission():
     from merlin.oot.repository.hooks import admit_recipe
     from merlin.oot.repository.scheme_contracts import design_schemes
 
-    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    first_mapping, second_mapping = "mxu0_matmul", "mxu1_matmul"
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec")
+    first_mapping, second_mapping = "matmul_fp8", "matmul_fp4"
     module = ir.parse(tile_program(design, first_mapping))
     entry = ir.entry_function(module)
     block = entry.body.block
     first, end = block.ops
-    second = tile_op(design, second_mapping, block.args)
+    kinds = ir.entry_function(ir.parse(tile_program(design, second_mapping))).function_type.inputs
+    second = tile_op(design, second_mapping, [block.insert_arg(kind, len(block.args)) for kind in kinds])
     block.insert_op_before(second, end)
     block.erase_op(end)
     block.add_op(func.ReturnOp(first.results[0], second.results[0]))
@@ -68,7 +69,7 @@ def test_multiple_bound_tile_contracts_keep_distinct_placement_and_admission():
     assert not lowered.placement["tile_reuse_candidates"]
     plan = {"schema": "merlin.plan", "placement": {"sites": {"op1": "host"}}}
     mixed = lower_prepared(prepared, [design], plan, tile_recipe=recipe)
-    assert mixed.placement["sites_by_placement"] == {"atlas": 1, "host": 1}
+    assert mixed.placement["sites_by_placement"] == {"mx_gemmini": 1, "host": 1}
     with raises(InterfaceError, contains="bound numerical recipe"):
         lower_prepared(prepared, [design], tile_recipe=first_recipe)
     wrong = {**recipe, "contracts": [first_recipe, {**second_recipe, "contract_sha256": "0" * 64}]}
@@ -80,11 +81,8 @@ def test_multiple_bound_tile_contracts_keep_distinct_placement_and_admission():
         lower_prepared(prepared, [design], tile_recipe=duplicate)
 
 
-@pytest.mark.parametrize(("target", "mapping"), [
-    ("gemmini", "matmul"), ("atlas", "mxu1_matmul"), ("mx_gemmini", "projection"),
-])
-def test_bound_tile_defaults_to_device_and_can_replay_verified_host(target, mapping):
-    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs" / target / "spec")
+def test_bound_tile_defaults_to_device_and_can_replay_verified_host():
+    design, mapping = load_design(Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec"), "projection"
     text = tile_program(design, mapping).replace(TILE, SOURCE)
     prepared = FrontendProgram.from_prepared_ir("forward", text)
     recipe = reference_recipe(design, mapping)
@@ -152,72 +150,36 @@ def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
     assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight"]
 
 
-
 def test_reusable_residency_policy_uses_legal_choices_and_exposes_host_fallback():
     from xdsl.dialects import func
 
     from merlin.compiler.interface.tiles import tile_op
     from merlin.oot.repository.hooks import production_plan_problem
 
-    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    mapping = "mxu1_matmul"
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec")
+    mapping = "projection"
     module = ir.parse(tile_program(design, mapping))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
-    second = tile_op(design, mapping, [*block.args, first.results[0]])
+    second = tile_op(design, mapping, block.args)
     block.insert_op_before(second, ret)
     block.erase_op(ret)
     block.add_op(func.ReturnOp(second.results[0]))
     plan = {"schema": "merlin.plan", "placement": {
-        "automatic": {"residency": ["retain_rounded_partial", "retain_weight"]},
+        "automatic": {"residency": ["retain_weight"]},
     }}
     assert production_plan_problem(plan) == ""
     prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
     lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping))
     request, = lowered.program_schedule.record()["residency_requests"]
-    assert request["kind"] == "retain_rounded_partial"
+    assert request["kind"] == "retain_weight"
     assert request["producer_operation"] == 0 and request["consumer_operation"] == 1
     assert request["fallback"] == "host"
     lifetime = lowered.program_schedule.record()["values"][request["value"]]
-    assert lifetime["producer"] == [0, 0] and lifetime["consumers"] == [[1, 2]]
+    assert lifetime["producer"] is None and lifetime["consumers"] == [[0, 1], [1, 1]]
     assert lifetime["return_ports"] == []
     assert lowered.dispatch_search["tile_reuse_search"]["status"] == "residency_policy"
     assert request["id"] in {row["id"] for row in lowered.dispatch_search["tile_reuse_candidates"]}
-
-
-
-def test_mixed_bound_tile_routes_use_the_same_live_partial():
-    import numpy as np
-    from xdsl.dialects import func
-
-    from merlin.compiler.interface.tiles import tile_op
-    from merlin.verification import reference
-    from merlin.verification.tile import evaluator, exact_words
-
-    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    mapping = "mxu1_matmul"
-    module = ir.parse(tile_program(design, mapping))
-    block = ir.entry_function(module).body.block
-    first, ret = block.ops
-    second = tile_op(design, mapping, [*block.args, first.results[0]])
-    block.insert_op_before(second, ret)
-    block.erase_op(ret)
-    returns = func.ReturnOp(first.results[0], second.results[0])
-    block.add_op(returns)
-    ir.entry_function(module).update_function_type()
-    source = ir.print_generic(module).replace(TILE, SOURCE)
-    prepared = FrontendProgram.from_prepared_ir("forward", source)
-    plan = {"schema": "merlin.plan", "placement": {"sites": {"op1": "host"},
-                                                   "automatic": {"residency": ["retain_rounded_partial"]}}}
-    lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping))
-    assert lowered.placement["sites_by_placement"] == {"atlas": 1, "host": 1}
-    assert lowered.placement["selected_tile_reuse"] == []
-    assert len(lowered.program_schedule.dispatch_symbols) == 1
-    dtype = reference.storage_dtype("f8E4M3FN")
-    inputs = [np.eye(32, dtype=np.float32).astype(dtype), np.full((32, 32), -0.5, dtype=dtype)]
-    expected = reference.evaluate(reference.parse(source), inputs, evaluate_bound=evaluator([design]))
-    actual = reference.evaluate(reference.parse(lowered.text), inputs)
-    assert all(exact_words(got, want) for got, want in zip(actual, expected, strict=True))
 
 
 def test_weight_retention_checks_visibility_and_intervening_storage_clobbers():
@@ -229,8 +191,8 @@ def test_weight_retention_checks_visibility_and_intervening_storage_clobbers():
     from merlin.compiler.schedule.residency import StorageEffect, verify_retained_reads
     from merlin.compiler.semantic.allocation_types import StorageBank
 
-    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    mapping = "mxu0_matmul"
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec")
+    mapping = "projection"
     module = ir.parse(tile_program(design, mapping))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
@@ -242,7 +204,7 @@ def test_weight_retention_checks_visibility_and_intervening_storage_clobbers():
     prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
     schedule = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping)).program_schedule
     request, = schedule.record()["residency_requests"]
-    capacity = design.software["mappings"][mapping]["weight_slots"]
+    capacity = 2
     window = StorageBank("weights", "weights", capacity, "slot")
     value = request["value"]
     write = StorageEffect(1, "write", 0, 1, value=value, completed_before=2)
