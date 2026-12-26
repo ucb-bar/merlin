@@ -13,7 +13,8 @@ above three tiles, products and convolutions come alone and large, with up to ``
 most of them do not fit into one use of the operation.
 
 A scale brings most results into int8 (``fit``), or it is small and odd, so that many products end in one half (``halves``), or most
-results saturate (``saturate``), or it is any scale of the design, with the smallest and the largest (``any``).
+results saturate (``saturate``), or it is any scale of the design, with the smallest and the largest (``any``). The ratio of a sum of two
+tensors with a scale each has either sign. Both tensors matter with most ratios, and with ``any`` it can be every one of the design.
 
 A bias has the size of the sums, or it is up to 64 times smaller or larger, and some are the numbers where 16 bits end, for a device
 that adds it in two parts. A sum with its bias always fits into int32.
@@ -70,6 +71,21 @@ def _scale(rng, kind, way, size):
     return kind.decode(kind.encode(float(number)))
 
 
+def _ratio(rng, offer, way):
+    """The scale of the first tensor of a sum divided by that of the second one. The settings may have no room for the largest ones."""
+    kind = offer.ratio[1]
+    if way == "halves":
+        number = rng.choice([0.25, 0.5, 1, 1.5, 2, 3])
+    elif way == "any":
+        number = rng.choice([0, kind.min_positive, kind.max, 2.0 ** rng.uniform(log2(kind.min_positive), log2(kind.max))])
+    else:
+        number = 2.0 ** rng.uniform(-6, 6)
+    ratio = kind.decode(kind.encode(float(number * rng.choice([1, -1]))))
+    while not offer.holds(1.0, ratio):
+        ratio /= 2
+    return ratio
+
+
 def _large(rng, count, largest, most):
     """Sizes with a product of up to ``most``. One of them can be as large as ``largest``, and the others share what is left."""
     sizes, left = [1] * count, most
@@ -84,6 +100,8 @@ def _elementwise(target, offer, rng, way, x, sizes, plain, known):
     """A step on every element of a matrix, and its operands. ``known`` has other matrices that it may read."""
     shape = x.shape if x is not None else sizes or (_size(rng, target.tile), _size(rng, target.tile))
     forms, constants, scaled = _forms(offer, rng, plain), dict(offer.constants), "quantize" in offer.kinds
+    if offer.ratio:
+        forms = [WHOLE if loops is None and taken else loops for loops, (_, taken) in zip(forms, offer.operands)]
     if x is not None and WHOLE not in forms:
         forms[0] = WHOLE
     first = rng.choice([place for place, loops in enumerate(forms) if loops == WHOLE] or [0])
@@ -92,7 +110,8 @@ def _elementwise(target, offer, rng, way, x, sizes, plain, known):
     operands, arguments, read = [], [], []
     for place, loops in enumerate(forms[:len(forms) - scaled]):
         if loops is None:
-            operands.append(constants[place] if place in constants else _number(target, offer, rng, place))
+            operands.append(constants[place] if place in constants else _ratio(rng, offer, way) if offer.ratio else
+                            _number(target, offer, rng, place))
             read.append(operands[-1])
             continue
         if loops == WHOLE and x is not None and place == first:
@@ -111,6 +130,8 @@ def _elementwise(target, offer, rng, way, x, sizes, plain, known):
         for kind, other in zip(offer.kinds, rest):
             size = hypot(size, other) if kind == "add" else size * other if kind == "mul" else size
         operands.append(_scale(rng, offer.scale[1] if offer.scale else F32, way, size))
+        while offer.ratio and not offer.holds(operands[-1], operands[offer.ratio[0]]):
+            operands[-1] *= 2
     return Step(offer.operation, offer.kinds, tuple(operands), *shape, offer.elements, ties=offer.ties), arguments
 
 

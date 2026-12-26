@@ -123,20 +123,18 @@ def erase_functions(rows):
 
 def as_written(module):
     """A copy whose placed functions scale and round as their program does, and how many calls do that in another way in ``module``
-    (:mod:`merlin.compiler.interface.rounding`), or None if there are none."""
-    from merlin.compiler.interface.operation import as_written as written, attributes, body
+    (:mod:`merlin.compiler.interface.rounding`), or None if there are none. The attributes still describe the operations."""
+    from merlin.compiler.interface.operation import as_written as written, body
 
     if not (count := sum("program" in row.attributes for row in dispatches(module))):
         return None
     copy = module.clone()
     for row in {row.function: row for row in dispatches(copy) if "program" in row.attributes}.values():
-        step, others = written(row.step()), {key: value for key, value in row.attributes.items() if key not in ("ties", "program")}
-        block = body(step)
+        block = body(written(row.step()))
         for new, old in zip(block.ops, row.block.ops, strict=True):
             new.attributes = dict(old.attributes)
         row.function.body.detach_block(row.block)
         row.function.body.add_block(block)
-        row.function.attributes[PLACEMENT] = builtin.DictionaryAttr(others | attributes(step))
     return copy, count
 
 

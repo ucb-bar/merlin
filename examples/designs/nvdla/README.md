@@ -5,7 +5,7 @@ A description of [NVDLA](https://nvdla.org/hw/v1/hwarch.html) in its smallest co
 | Block | What it computes | Operations |
 |---|---|---|
 | CDMA, CSC, CMAC, CACC with SDP | convolution or matrix product, with an INT32 bias for each kernel and ReLU, scaled to INT8 | `convolution`, `matmul`, each with `_bias`, `_relu` or both |
-| SDP alone | elementwise work on one or two INT8 cubes, scaled to INT8 | `scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `add_per_channel`, `multiply`, `multiply_per_channel`, `maximum`, `minimum` |
+| SDP alone | elementwise work on one or two INT8 cubes, scaled to INT8. `scaled_add` has a scale for each of the two | `scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `add_per_channel`, `scaled_add`, `scaled_add_relu`, `multiply`, `multiply_per_channel`, `maximum`, `minimum` |
 | PDP | pooling, with padding | `max_pool`, `min_pool`, `average_pool` |
 
 Local response normalization (CDP) has its registers here and no operation yet. [`spec/__init__.py`](spec/__init__.py) lists what else is open.
