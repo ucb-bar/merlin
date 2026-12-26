@@ -1,0 +1,16 @@
+schema = "m2m.workload"
+name = "tinyllama_block"
+description = "Decoder layer 0 of TinyLlama-1.1B-Chat in the number formats of an accelerator"
+entry = "model:build"
+requires = ["transformers==5.19.0"]
+seed = 0
+
+[environment]
+cpu_capability = "default"
+
+[params]
+weights = "../../out/tinyllama/layer0.npz"
+numbers = "fp8"
+largest = 4
+hidden = 2048
+tokens = 32

@@ -45,11 +45,12 @@ The list errs on the side of the host. For example, it names convolutions on Gem
 ## 2. Run Merlin's own tests
 
 ```sh
+export ATEN_CPU_CAPABILITY=default
 python -m pytest -q tests/unit
 python -m pytest -q tests/integration
 ```
 
-Tests that need a simulator, LLVM or facts from the RTL are skipped if these are not set up. A few proofs in `tests/unit/compiler/target` have a time limit of seconds and fail on a busy machine. Run them again alone before you look for a fault.
+Tests that need a simulator, LLVM or facts from the RTL are skipped if these are not set up. Without the variable, three capture tests refuse to run on processors with AVX2 or AVX-512. A few proofs in `tests/unit/compiler/target` have a time limit of seconds. On the machine of the report four of them always fail, also on the base branch: two in `test_compact_defined_witness.py`, one in `test_dense_panel_pipeline.py` and one in `test_dense_retained_reduction.py`.
 
 ## 3. Grade a compiler
 

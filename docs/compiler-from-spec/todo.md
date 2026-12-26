@@ -120,7 +120,7 @@ The order is the proposed order of work.
 9. **MX-Gemmini networks slower than on 12-25**, by 1.5 to 6 %: `max_pool`, `mix_6`, `rms_norm`, `matmul_edges_32x32x32`, `mix_4`. Gemmini: `matmul_edges_16x32x2`, `matmul_edges_15x31x1`, `nearest_negative` and `log_mel`, by at most 2 %.
 
 ### Benchmarks
-10. **A real model. Done for one block of TinyLlama (12-26)**. Missing: the real width on Gemmini (item 13), and a check of the answers of a whole model.
+10. **A real model. Done for one block of TinyLlama (12-26)**. Its scripts are in `examples/tinyllama-block`. Missing: a check of the answers of a whole model.
 11. **Networks in the speed score of the Gemmini designs.** Their score has only single products and operations; the networks were timed by hand afterwards.
 12. **An outside yardstick.** The score is relative to reference compilers written in this project. Add the share of the peak rate that each product reaches, and for Gemmini the hand-written library of upstream.
 

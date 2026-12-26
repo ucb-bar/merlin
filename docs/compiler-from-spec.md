@@ -22,7 +22,7 @@ PyTorch program -> model2MLIR -> placement -> compiler of the target -> simulato
 
 ## Run it
 
-[Test runs](compiler-from-spec/test-runs.md) goes from a new checkout to a graded compiler, step by step. For each design, a folder has the setup, the tiers and the commands.
+[Test runs](compiler-from-spec/test-runs.md) goes from a new checkout to a graded compiler, step by step. The [report](compiler-from-spec/report.md) has the results so far, and [Re-create the results](compiler-from-spec/reproduce.md) the commands behind them. For each design, a folder has the setup, the tiers and the commands.
 
 | Design | Folder | Simulator |
 | --- | --- | --- |
