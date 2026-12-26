@@ -7,16 +7,19 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from xdsl.dialects import func
 from xdsl.dialects.builtin import TensorType, bf16, f32
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.movement import Move
+from merlin.compiler.interface.operation import WHOLE, Step
 from merlin.compiler.interface.product import evaluator
+from merlin.compiler.placement import outlined
 from merlin.compiler.placement.outlined import dispatches
 from merlin.contracts import load_design
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E4M3
-from merlin.oot.grading import image_panel, operation_programs, probe, run
+from merlin.oot.grading import image_panel, integer_programs, operation_programs, probe, run
 from merlin.runtime.abi import signature
 from merlin.verification import reference
 
@@ -144,6 +147,32 @@ def test_programs_of_named_operations():
     assert [["matmul" in program.name for program in programs] for programs in drawn] == [[True, True], [False, True]]
     with pytest.raises(ValueError, match="nosuch"):
         probe.draw(1, 5, kinds=("dispatch_operation",), unit="atlas", manifest=manifest, design=DESIGNS / "atlas/spec", only=("nosuch",))
+
+
+def test_integer_operations_come_alone_and_then_in_chains_through_whole_operands():
+    names, chained, averages = ("scale", "add", "matmul_bias", "convolution_relu", "max_pool", "average_pool"), 0, 0
+    design = load_design(DESIGNS / "nvdla/spec")
+    for number in range(48):
+        label, text, _, _, expected, tolerance = operation_programs.draw(design, names, number, 5)
+        module = ir.parse(text)
+        outlined.verify(module, [design])
+        steps, calls = [row.step() for row in dispatches(module)], [op for op in module.walk() if isinstance(op, func.CallOp)]
+        assert number >= len(names) or [step.operation for step in steps] == [names[number]]
+        for step, call in zip(steps, calls, strict=True):
+            read = [place for place, value in enumerate(call.operands) if value.owner in calls]
+            assert {step.operands[place] for place in read} <= {"whole", WHOLE} and (read in ([], [0]) or isinstance(step, Step))
+            chained += bool(read)
+        averages += tolerance is not None and len(steps) > 1
+        assert [step.operation for step in steps].count("average_pool") == (tolerance is not None)
+        assert tolerance is None or steps[-1].operation == "average_pool" and len(expected) == 1 and tolerance["absolute"] == 1
+    assert chained and averages
+
+
+def test_products_and_convolutions_of_integers_are_large_on_request():
+    design = load_design(DESIGNS / "nvdla/spec")
+    for number, name in enumerate(("matmul", "convolution")):
+        label, _, shape, *_ = operation_programs.draw(design, ("matmul", "convolution"), number, 5, 2048)
+        assert label == f"large_{name}" and 1 << 20 < shape["elements"] <= integer_programs.MULTIPLICATIONS
 
 
 @pytest.mark.parametrize(("tolerance", "wanted", "change", "accepted"), [
