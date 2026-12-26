@@ -273,6 +273,20 @@ def test_a_conversion_does_the_multiplication_next_to_it(before, after, expected
     np.testing.assert_array_equal(want, found)
 
 
+def test_a_rounding_to_fp8_stays_when_the_design_has_no_operation_for_it():
+    kind, small = "tensor<6x40xbf16>", "tensor<6x40xf8E4M3FN>"
+    source = program(f"%x: {kind}", f"""
+      %qe = tensor.empty() : {small}
+      {loop("%q", [("%x", kind)], ("%qe", small), [WHOLE] * 2, ("parallel",) * 2, "%r = arith.truncf %x0 : bf16 to f8E4M3FN").replace(
+          "%y: bf16", "%y: f8E4M3FN").replace("yield %r : bf16", "yield %r : f8E4M3FN")}
+      {loop("%out", [("%q", small)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2, "%r = arith.extf %x0 : f8E4M3FN to bf16")}
+      return %q, %out : {small}, {kind}""", f"({small}, {kind})")
+    module, _ = placed(source, DESIGNS["mx_gemmini"])
+    x = np.random.default_rng(1).normal(size=(6, 40)).astype(storage_dtype("bf16"))
+    for want, found in zip(evaluate(source.module, [x]), evaluate(module, [x]), strict=True):
+        np.testing.assert_array_equal(want, found)
+
+
 def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",), tile_mappings=())
     _, placement = placed(SOFTMAX, DESIGNS["mx_gemmini"], supports_region=lambda region: forms.supports_region(manifest, region))

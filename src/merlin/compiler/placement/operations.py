@@ -536,12 +536,14 @@ class _Selection:
         self.replace(terms)
 
     def pass_on(self, op):
-        """Remove a loop that rounds numbers which another loop has just widened, also if they got another shape in between."""
+        """Remove a loop that rounds numbers which another loop has just widened, also if they got another shape in between. The
+        other way round, the first loop has rounded them, and the program needs that."""
         source = _widened(op)
         while source is not None and isinstance(source.owner, Operation) and source.owner.name in RESHAPES:
             source = source.owner.operands[0]
         before = _widened(source.owner) if source is not None and isinstance(source.owner, Operation) else None
-        if before is not None and kind_of(before) == kind_of(op.results[0]):
+        if before is not None and kind_of(before) == kind_of(op.results[0]) and (
+                kind_of(before).bitwidth < kind_of(source).bitwidth):
             op.results[0].replace_all_uses_with(self.reshape(before, shape_of(op.results[0])))
 
     def reduction(self):
