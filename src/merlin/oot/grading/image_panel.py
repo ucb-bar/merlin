@@ -18,6 +18,7 @@ from merlin.contracts import load_design
 from merlin.contracts.isa import decode
 from merlin.contracts.isa.policy import forbidden
 from merlin.oot.grading import probe
+from merlin.oot.grading import run as execution
 from merlin.oot.repository import hooks
 from merlin.oot.repository.manifest import load
 from merlin.runtime import image_program
@@ -317,6 +318,12 @@ class Evaluator:
         return self.reference(module, directory), {"l2": TOLERANCE} if approximate else None
 
 
+def _each(run, names):
+    """The results by name. Compilers and simulators run in processes of their own, so several programs run at once."""
+    names = list(names)
+    return dict(zip(names, execution.ordered(run, names, execution.jobs_for(len(names))), strict=True))
+
+
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
           sandbox=True, names=None):
     """Compile the programs of a panel and compare the results with the captures, byte by byte."""
@@ -334,14 +341,16 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
                           sandbox=sandbox, protected=(
                               panel, *((Path(baseline).parent,) if baseline else ()),
                               *(path for interface, bundle, _ in cases.values() for path in (interface, bundle))))
-    results = {}
-    for name, (interface, bundle, program) in cases.items():
+
+    def run(name):
+        interface, bundle, program = cases[name]
         load_bundle(bundle).program(program)
         data = load_program(bundle, program, io_only=True)
-        results[name] = evaluator.run(name, interface.read_text(), hooks.recipe_of(bundle),
-                                      [value.tobytes() for value in data.arguments],
-                                      None if record["cases"][name].get("expected") == "placed" else
-                                      [value.tobytes() for value in data.goldens])
+        return evaluator.run(name, interface.read_text(), hooks.recipe_of(bundle), [value.tobytes() for value in data.arguments],
+                             None if record["cases"][name].get("expected") == "placed" else
+                             [value.tobytes() for value in data.goldens])
+
+    results = _each(run, cases)
     verdict = result_record(panel, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
         verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict)
@@ -355,11 +364,14 @@ def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=Non
     evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout, sandbox=sandbox)
     programs = probe.draw(count, probe.eval_seed(seed), kinds=("dispatch_operation",), unit=evaluator.design.name,
                           manifest=evaluator.manifest, design=evaluator.design_path)
-    recipe, results = _placed_recipe(evaluator.design), {}
-    for program in programs:
+    recipe, drawn = _placed_recipe(evaluator.design), {program.name: program for program in programs}
+
+    def run(name):
+        program = drawn[name]
         expected = [value if value.dtype == float else value.tobytes() for value in program.expected]
-        results[program.name] = evaluator.run(program.name, program.text, recipe, [x.tobytes() for x in program.arguments],
-                                              expected, program.tolerance)
+        return evaluator.run(name, program.text, recipe, [x.tobytes() for x in program.arguments], expected, program.tolerance)
+
+    results = _each(run, drawn)
     verdict = result_record(None, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked)
     write_pretty_json(evaluator.out / "verification.json", verdict)
     return verdict

@@ -132,8 +132,8 @@ def program(design, steps):
 def draw(design, operations, number, seed):
     """Program ``number`` of a sequence: first each of the operations alone, then alone in other forms or several of them.
 
-    Returns its name, text, shape, arguments, expected results and tolerance. All operations of one program are judged alike, so
-    those without a tolerance come with each other only."""
+    Returns its name, text, shape, arguments, expected results and tolerance. One tolerance holds for the whole program, so only
+    operations that share it come together."""
     from merlin.testgen.isa.sizes import Description
 
     rng, target = np.random.default_rng([seed, number]), Description(design)
@@ -144,8 +144,7 @@ def draw(design, operations, number, seed):
     chosen = [first]
     alone = number < len(operations)
     if not alone and rng.integers(2):
-        others = [offers[name] for name in operations if name != first.operation
-                  and (offers[name].tolerance is None) == (first.tolerance is None)]
+        others = [offers[name] for name in operations if name != first.operation and offers[name].tolerance == first.tolerance]
         chosen += [others[place] for place in rng.permutation(len(others))[:SEVERAL - 1]]
     rows = [_operation(target, offer, rng, alone) for offer in chosen]
     steps = [row[0] for row in rows]
