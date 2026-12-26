@@ -1,12 +1,13 @@
 // Plays a trace.bin on NVDLA's SystemC C model.
 //
 // The file format is the one verif/verilator/nvdla.cpp reads, so the same program runs on the C model and on the Verilator build of
-// the RTL. A register is polled until it has the awaited value. Exit status 0 means that every value came, and that every checksum
-// and memory comparison matched.
+// the RTL. A register is polled until it has the awaited value, or until the model has nothing left to do that could change it. Exit
+// status 0 means that every value came, and that every checksum and memory comparison matched.
 //
 // Several processes of the model drive its interrupt output, so its signal takes several writers. The destructors of the model are
 // not safe to run, so the program leaves with _Exit.
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -14,15 +15,23 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "NV_nvdla.h"
 
 using scsim::cmod::NV_nvdla;
 
+// Memory that starts with zeros, in pages.
+struct Bytes {
+    std::unordered_map<uint64_t, std::array<uint8_t, 4096>> pages;
+
+    uint8_t &operator[](uint64_t address) { return pages[address / 4096][address % 4096]; }
+};
+
 struct Memory : sc_core::sc_module {
     tlm_utils::multi_passthrough_target_socket<Memory> port;
-    std::map<uint64_t, uint8_t> bytes;
+    Bytes bytes;
 
     explicit Memory(sc_core::sc_module_name name) : sc_module(name), port("port") {
         port.register_b_transport(this, &Memory::transport);
@@ -34,8 +43,7 @@ struct Memory : sc_core::sc_module {
         const unsigned lanes = gp.get_byte_enable_length();
         for (unsigned i = 0; i < gp.get_data_length(); i++) {
             if (gp.is_read()) {
-                auto at = bytes.find(base + i);
-                data[i] = at == bytes.end() ? 0 : at->second;
+                data[i] = bytes[base + i];
             } else if (!enable || !lanes || enable[i % lanes] == TLM_BYTE_ENABLED) {
                 bytes[base + i] = data[i];
             }
@@ -138,7 +146,13 @@ struct Player : sc_core::sc_module {
                 const uint32_t address = word(), mask = word(), data = word();
                 polled = address << 2;
                 awaited = data;
-                while (((seen = access(address, 0, false)) & mask) != (data & mask)) wait(1, sc_core::SC_US);
+                while (((seen = access(address, 0, false)) & mask) != (data & mask)) {
+                    if (!sc_core::sc_pending_activity()) {
+                        sc_core::sc_stop();
+                        return;
+                    }
+                    wait(1, sc_core::SC_US);
+                }
                 break;
             }
             case 4: {

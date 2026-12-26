@@ -8,8 +8,9 @@
 # PREFIX receives the dependencies, and bin/nvdla-cmod and bin/nvdla-rtl, which play the same trace.bin.
 # Needs g++, cmake, java, perl with XML::Simple and XML::Parser, python3 and Verilator 5 ($VERILATOR).
 #
-# Three things differ from NVIDIA's own flow:
+# Four things differ from NVIDIA's own flow:
 # - XML::Parser reads the merged register file. The default parser drops a field of it.
+# - The C model does not write a log (quiet_log.h), which makes it about 100 times as fast.
 # - The RTL uses the RAMs of rams/fpga/model. Those of the file list depend on the order of events without delay, which Verilator
 #   does not keep, and with them NVIDIA's own traces with several kernels fail. The list also lacks the generated FIFOs.
 # - NVIDIA's trace player waits for a register value until it comes, and not for ten reads, and does not print every access.
@@ -67,10 +68,11 @@ MAKE
 out=$hw/outdir/$project
 
 log "C model" cmod
-model=(make -C "$hw/cmod" PROJECT=$project CXXFLAGS="-O2 -std=c++14" SYSTEMC_LIBRARIES=libsystemc.so)
-"${model[@]}" -j"$jobs" "../outdir/$project/cmod/libnvdla_cmod.so" >&3 2>&1
+release=$prefix/cmod/release
+model=(make -C "$hw/cmod" PROJECT=$project CXXFLAGS="-O2 -std=c++14 -include $here/quiet_log.h" SYSTEMC_LIBRARIES=libsystemc.so
+       BUILD_DIR="$prefix/cmod" PREFIX="$release")
+"${model[@]}" -j"$jobs" "$prefix/cmod/libnvdla_cmod.so" >&3 2>&1
 "${model[@]}" install >&3 2>&1
-release=$out/cmod/release
 g++ -std=c++14 -O2 -DSC_INCLUDE_DYNAMIC_PROCESSES -I"$release/include" -I"$prefix/systemc/include" \
     "$here/cmod_player.cpp" -o "$prefix/bin/nvdla-cmod" -L"$release/lib" -lnvdla_cmod \
     -L"$prefix/systemc/lib-linux64" -lsystemc -Wl,-rpath,"$release/lib" -Wl,-rpath,"$prefix/systemc/lib-linux64" >&3 2>&1
