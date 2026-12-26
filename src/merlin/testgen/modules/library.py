@@ -211,6 +211,31 @@ class MaxPool(nn.Module):
         return F.max_pool2d(x, 2)
 
 
+@example((1, 3, 32, 32))
+class ImageStem(nn.Module):
+    """The first layers of ResNet: a convolution with a stride, ReLU, pooling with padding, and the next convolution."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.first, self.next = nn.Conv2d(3, width, 7, stride=2, padding=3, bias=False), nn.Conv2d(width, width, 3, padding=1)
+
+    def forward(self, x):
+        return self.next(F.max_pool2d(torch.relu(self.first(x)), 3, stride=2, padding=1))
+
+
+@example((1, "width", 8, 8))
+class InvertedResidual(nn.Module):
+    """A block of MobileNetV2: more channels, a convolution of each channel, fewer channels, and the input added."""
+
+    def __init__(self, width, hidden):
+        super().__init__()
+        self.up, self.down = nn.Conv2d(width, hidden, 1), nn.Conv2d(hidden, width, 1, bias=False)
+        self.each = nn.Conv2d(hidden, hidden, 3, padding=1, groups=hidden)
+
+    def forward(self, x):
+        return x + self.down(torch.relu(self.each(torch.relu(self.up(x)))))
+
+
 @example((1, "width", 8))
 class TemporalConv(nn.Module):
     """A layer of a temporal convolutional network: a convolution over time and ReLU. A design without convolutions gets it as

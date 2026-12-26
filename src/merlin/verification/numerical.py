@@ -177,14 +177,15 @@ def _observed_values(module, arguments) -> tuple[list[np.ndarray], dict[tuple, n
 
 def rewrite_equivalence(received_text: str, prepared_text: str,
                         arguments: list[np.ndarray]) -> tuple[dict[str, Any], list[np.ndarray]]:
-    """Received and prepared programs agree bit for bit on outputs and observed intermediates.
+    """Received and prepared programs agree bit for bit on outputs and on the intermediates that were observed in the received one.
+    The prepared one may have more: a product of int8 numbers that the received program widens first only shows after the rewrite.
 
     Returns the report and the prepared program's outputs."""
     received_out, received_values = _observed_values(reference.parse(received_text), arguments)
     prepared_out, prepared_values = _observed_values(reference.parse(prepared_text), arguments)
     output_ok = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(b).dtype, np.floating)))
                  for a, b in zip(received_out, prepared_out, strict=True)]
-    keys_match = sorted(received_values) == sorted(prepared_values)
+    keys_match = received_values.keys() <= prepared_values.keys()
     differing = [list(k) for k in sorted(received_values)
                  if k in prepared_values and not np.array_equal(received_values[k], prepared_values[k])]
     counts = defaultdict(int)

@@ -73,7 +73,7 @@ def _load_bundled(root, **options):
             record = build(**options)
         finally:
             sys.meta_path.remove(finder)
-            for key in [key for key in sys.modules if key == name or key.startswith(name + ".")]:
+            for key in [key for key in list(sys.modules) if key == name or key.startswith(name + ".")]:      # other threads import
                 del sys.modules[key]
     return _from_record(record, {key: hashlib.sha256(value).hexdigest() for key, value in sources.items()})
 
