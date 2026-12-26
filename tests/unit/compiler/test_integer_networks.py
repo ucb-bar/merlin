@@ -200,6 +200,19 @@ def test_a_narrowed_product_gives_the_same_numbers(compute, result, products):
     assert np.array_equal(before, evaluate(module, arguments)[0])
 
 
+@pytest.mark.parametrize("width", ("i16", "i64"))
+def test_a_sum_that_cannot_wrap_is_placed_in_any_width(width):
+    narrow, wide, rows = "tensor<4x6xi8>", f"tensor<4x6x{width}>", ["affine_map<(r, c) -> (r, c)>"] * 3
+    source, _, module = placed(f"""func.func @forward(%x: {narrow}, %z: {narrow}) -> {narrow} {{
+      {loop("%s", [("%x", narrow), ("%z", narrow)], wide, rows, ["parallel"] * 2,
+            f"%t0 = arith.extsi %x0 : i8 to {width} %t1 = arith.extsi %x1 : i8 to {width} %r = arith.addi %t0, %t1 : {width}")}
+      {loop("%q", [("%s", wide)], narrow, rows[:2], ["parallel"] * 2, ROUND.replace("i32", width))}
+      return %q : {narrow} }}""")
+    assert [one.step().computation for one in outlined.dispatches(module)] == [("add", "mul", "quantize")]
+    given = [np.random.default_rng(seed).integers(-128, 128, (4, 6), np.int8) for seed in (1, 2)]
+    assert np.array_equal(evaluate(source, given)[0], evaluate(module, given)[0])
+
+
 def test_a_sum_that_wraps_in_int8_is_not_a_sum_of_the_device():
     kind = "tensor<1x2x3x5xi8>"
     source, _, module = placed(f"""func.func @forward(%x: {kind}, %v: {kind}) -> {kind} {{

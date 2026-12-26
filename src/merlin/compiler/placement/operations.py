@@ -253,7 +253,8 @@ class _Selection:
             elif isinstance(value, BlockArgument):
                 return None
             elif name == "add" and value.owner.name == "arith.addi":
-                if kind_of(value) != i32:
+                kind = kind_of(value)
+                if kind != i32 and not (isinstance(kind, IntegerType) and element.width.data < min(32, kind.width.data)):
                     return None
                 parts = [self.widened(part, element) for part in value.owner.operands]
                 if None in parts or limit == 0 or not fixed():
