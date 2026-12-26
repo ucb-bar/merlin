@@ -54,14 +54,17 @@ def _reads(op):
     return {value for inner in op.walk() for value in inner.operands if inner is op or not op.is_ancestor(value.owner)}
 
 
-def _alone(calls, moves):
-    """The movements that no computation of the device reads or feeds, not even over other movements."""
-    joined, left = calls.keys() - moves, set(moves)
-    while near := {call for call in left if any(value.owner in joined for value in call.operands)
-                   or any(use.operation in joined for value in call.results for use in value.uses)}:
-        joined |= near
-        left -= near
-    return left
+def _outside(calls, moves):
+    """The movements that are not between two computations of the device, not even over other movements."""
+    def joined(near):
+        found = calls.keys() - moves
+        while more := {move for move in moves - found if near(move) & found}:
+            found |= more
+        return found
+
+    fed = joined(lambda move: {value.owner for value in move.operands})
+    read = joined(lambda move: {use.operation for value in move.results for use in value.uses})
+    return moves - (fed & read)
 
 
 def _to_host(call, function):
@@ -72,26 +75,12 @@ def _to_host(call, function):
     Rewriter.replace_op(call, operations, [values[value] for value in body.last_op.operands])
 
 
-def _later(stages, moves, limit):
-    """Put a movement into the first group that reads its result, unless the host reads it too or its own group computes its operand."""
-    groups = [group for _, group in stages]
-    for place, group in reversed([*enumerate(groups)]):
-        for move in reversed([call for call in group if call in moves]):
-            users = [use.operation for value in move.results for use in value.uses]
-            places = [next((at for at, other in enumerate(groups) if user in other), place) for user in users]
-            target = min(places, default=place)
-            if target > place and len(groups[target]) < limit and not any(
-                    value.owner in group and value.owner not in moves for value in move.operands):
-                group.remove(move)
-                groups[target].insert(0, move)
-
-
-def _schedule(block, calls, moves, limit):
+def _schedule(block, calls, limit):
     """Order the operations so that every device call waits for the host as late as possible, and return the groups."""
-    ready, pending, stages = set(block.args), list(block.ops)[:-1], []
+    ready, pending, groups = set(block.args), list(block.ops)[:-1], []
     reads = {op: _reads(op) for op in pending}
+    order = []
     while pending:
-        order = []
         waiting, group = [], []
         for op in pending:
             if op not in calls and reads[op] <= ready:
@@ -106,12 +95,13 @@ def _schedule(block, calls, moves, limit):
                 ready.update(op.results)
             else:
                 pending.append(op)
-        stages.append((order, group))
-    _later(stages, moves, limit)
-    for op in (op for order, group in stages for op in (*order, *group)):
+        if group:
+            order.extend(group)
+            groups.append(group)
+    for op in order:
         op.detach()
         block.insert_op_before(op, block.last_op)
-    return [group for _, group in stages if group]
+    return groups
 
 
 def _interface(calls, functions, units):
@@ -132,7 +122,7 @@ def _interface(calls, functions, units):
 
 def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
     """Replace the device calls of a placed program with external calls, and return one image for each group of them. A movement
-    between operations of the host stays there."""
+    stays on the device only between two of its computations, because next to the host its data leaves the device anyway."""
     outlined.verify(module, [design])
     entry = ir.entry_function(module)
     block = entry.body.block
@@ -141,11 +131,11 @@ def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
     if any(call.parent is not block for call in functions):
         raise ValueError("a device image takes calls of the entry block only")
     moves = {row.call for row in rows if row.is_operation and isinstance(row.step(), Move)}
-    for call in _alone(functions, moves):
+    for call in _outside(functions, moves):
         _to_host(call, functions[call])
     units = module.attributes.pop(UNITS)
     images = []
-    for index, calls in enumerate(_schedule(block, functions, moves, limit)):
+    for index, calls in enumerate(_schedule(block, functions, limit)):
         interface, arguments = _interface(calls, functions, units)
         outlined.verify(interface, [design])
         images.append(Image(f"merlin_image_{index}", ir.print_generic(interface), arguments))
