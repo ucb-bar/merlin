@@ -43,7 +43,8 @@ def renamed(fmt, names):
 
 
 class Description:
-    """What the generator asks of a design, with the parts that are looked up often."""
+    """What the generator asks of a design, with the parts that are looked up often. No host sends the commands of a design whose
+    instructions have no payloads: they are ``fetched``."""
 
     def __init__(self, design):
         self.design, self.isa, self.operations = design, design.isa, operations(design.isa)
@@ -55,7 +56,6 @@ class Description:
                         if row["kind"] != "floating" or "exponent_bits" in row}
         self.formats[BYTES] = DataFormat(BYTES, IntegerType(8, signed=False))
         self.tile = next(iter(design.software["memories"].values()))["row_elements"]
-        # A command without a payload is not sent by a host.
         self.fetched = not any(mode.get("payloads") for mode in self.modes.values())
 
     def format(self, operation, operand, name):
@@ -88,10 +88,10 @@ def register_operand(target, operation, operand):
 
 
 def _end(target, operation, formats, given, name, start):
-    """The first local row after an operand, from what the operation takes of a memory. None if it does not say."""
+    """The first local row after an operand, from what the operation takes of a memory at two addresses. None if it does not say."""
     def at(row):
         return taken(target.design, Use(operation, formats, given | {name: row}))
-    for step in (16, 64, 256, 1024, 4096):       # an address may have to be a multiple of something
+    for step in (16, 64, 256, 1024, 4096):
         try:
             return next((amount for (_, amount, _), (_, moved, _) in zip(at(start), at(start + step))
                          if None not in (amount, moved) and amount != moved), None)

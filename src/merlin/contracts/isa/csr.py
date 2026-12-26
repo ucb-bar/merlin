@@ -87,10 +87,10 @@ class CsrFile:
         return next(row for row in rows if row[0] == command.form)
 
     def writes(self, command):
-        """The registers a command writes and their new values, ``None`` where the value is not known."""
+        """The registers a command writes and their new values, ``None`` where the value is not known. A field that names a scalar
+        register gives the register's contents."""
         name, layout, entries = self._form(command)
         values = {f["name"]: _default(f) for f in layout} | command.fields
-        # A field that names a scalar register gives the register's contents.
         values.update((key, command.contents.get(key)) for key in self._registers(command.instruction, name))
         written = {}
         for entry in entries:
