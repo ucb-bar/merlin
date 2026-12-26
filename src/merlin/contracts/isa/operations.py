@@ -46,7 +46,8 @@ first operands. Each later one takes the result so far, then the next operand th
 the last step gives the second. ``quantize`` rounds to the format of the result and saturates, after dividing by a
 scale if the step takes one. ``constants`` fixes an operand, as in relu = max(x, 0). ``init`` names the operand a
 contraction starts from. ``tolerance`` names an entry of ``tolerances`` in ``nums.py``: how far a result may be from the
-exact one. Without it a result has to be equal.
+exact one. Without it a result has to be equal. ``domain`` gives the numbers of an operand for which this holds, as in
+``{"x": [-256, 88]}``, where ``None`` is no limit. Outside of them the result can be anything.
 
 Two more names of entries in ``nums.py`` say what the hardware does with numbers, and no program can change. ``product``,
 from ``products``, is how a contraction rounds each product and each partial sum, and so where its sums end. ``scale_rule``,
@@ -71,7 +72,7 @@ from .effect_expression import EffectError, Expr
 from .computations import COMPUTATIONS
 
 _REQUIRED = {"unit", "instructions", "operands", "results", "formats"}
-_OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "product", "scale_rule", "axes", "storage", "sizes",
+_OPTIONAL = {"kind", "steps", "constants", "init", "tolerance", "domain", "product", "scale_rule", "axes", "storage", "sizes",
              "arguments", "registers", "optional", "fields", "limits", "csr_reads", "csrs", "csr_writes", "layout", "note"}
 _ROW = {"csrs", "csr_reads", "csr_writes", "fields", "instructions", "layout", "limits", "note"}
 # What an argument can say about an operand besides its address.
@@ -262,6 +263,10 @@ def validate_operations(design):
         for key in ("tolerance", "product", "scale_rule"):
             if operation.get(key) not in (None, *design.numerics.get(f"{key}s", {})):
                 refuse(f"nums.py has no {key.replace('_', ' ')} of this name")
+        for key, ends in operation.get("domain", {}).items():
+            if operands.get(key) not in [operands[result] for result in operation["results"]] or len(ends) != 2 or any(
+                    end is not None and not isinstance(end, (int, float)) for end in ends):
+                refuse("a domain is the smallest and the largest number of an operand with the indices of a result")
         if not set(operation.get("sizes", {})) <= set(indices(operation)):
             refuse("a size belongs to an index of its operands")
         axes = operation.get("axes", {})

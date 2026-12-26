@@ -6,7 +6,7 @@
   rounded once to the format of the result. With a ``tolerance`` the device may be that far off.
 
 Some results cannot be judged, and they are marked instead of guessed: a partial sum that left its type, a number that is not
-defined, a number the result format does not have when no step says how to round it, one beyond 32 bits that becomes an
+defined, one from an operand outside of the ``domain`` of the operation, a number the result format does not have when no step says how to round it, one beyond 32 bits that becomes an
 integer, and a number that a rounding error inside the operation already moves by half the tolerance.
 """
 
@@ -154,6 +154,8 @@ def results(target, operation, row, sizes, drawn, codebook=None):
     found = {}
     for name, number in exact.items():
         fmt, sure = target.format(operation, name, row[name]), np.isfinite(number) | np.isinf(number)
+        for operand, (low, high) in record.get("domain", {}).items():
+            sure &= (values[operand] >= (-np.inf if low is None else low)) & (values[operand] <= (np.inf if high is None else high))
         number = np.where(sure, number, 0)
         rule = numerics["scale_rules"][record["scale_rule"]] if fmt.scales else None
         planes = convert(fmt, number, record["operands"][name], rule, numerics.get("conversions", {}).get(row[name]),

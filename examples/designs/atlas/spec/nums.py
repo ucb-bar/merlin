@@ -107,9 +107,16 @@ ELEMENTWISE = {
 }
 
 # How far a result of the vector unit may be from the exact one. This is a current heuristic, to be refined later. The
-# number is the one of MX-Gemmini, because nobody has measured the tables of Atlas yet. The absolute part is the smallest
-# normal number.
+# tables of the RTL keep it for every operand inside of the domains in isa_operations.py. The absolute part is the
+# smallest normal number.
 VECTOR_TOLERANCE = {"relative": 0.02, "absolute": 2.0**-126}
+TOLERANCES = {
+    "vector": VECTOR_TOLERANCE,
+    # The error of the tables for sine and cosine grows with the operand, and all three give 0 for a small one.
+    "sine": {"relative": 0.02, "absolute": 2.0**-8}, "tanh": {"relative": 0.02, "absolute": 2.0**-14},
+    # The converters between FP8 and BF16 are exact, except that a subnormal FP8 number becomes 0.
+    "fp8": {"relative": 0.0, "absolute": 2.0**-6},
+}
 
 
 def _reduction(**extra):
@@ -135,6 +142,6 @@ def numerics(tile):
             "mxu1": {"sums": [[8, 7]], "overflow": "saturate", "total": "bf16", "operands": MXU1_OPERANDS,
                      "model": "anchored_integer_dot"},
         },
-        "policy": math.policy, "elementwise": ELEMENTWISE, "tolerances": {"vector": VECTOR_TOLERANCE},
+        "policy": math.policy, "elementwise": ELEMENTWISE, "tolerances": TOLERANCES,
         "unresolved": ["Other vector numerics and application quality limits are not migrated."],
     }

@@ -18,6 +18,11 @@ VECTOR_KINDS = {"add": "add", "sub": "sub", "mul": "mul", "minimum": "min", "max
                 "tanh": "tanh", "log2": "log2", "sqrt": "sqrt"}
 BINARY = {"add", "sub", "mul", "minimum", "maximum"}
 CONSTANTS = {"cube": ("powf", 3), "relu": ("max", 0)}
+TOLERANCES = {"sin": "sine", "cos": "sine", "tanh": "tanh"}
+# The operands for which the tables of the RTL are right. exp(-400) is inf, exp(-1e9) is 1 and exp2(100) is inf.
+DOMAINS = {"exp": [-334.0, None], "exp2": [-256.0, 88.5], "sin": [-28.0, 28.0], "cos": [-28.0, 28.0],
+           "reciprocal": [-2.0**127, 2.0**127]}
+SPREAD = {"row": "Every column of a row gets its number.", "column": "Every row of a column gets its number."}
 
 
 def operation(unit, mnemonics, operands, results, formats, named, **more):
@@ -57,7 +62,7 @@ def matmuls():
             f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop),
             f"{name}_read_fp8": move("VMATPOP_FP8", accumulator, ["mreg"], None, None,
                                      {**pop, "scale_register": "scale"}, kind="quantize",
-                                     operands={**tile, "scale": []}, storage={"scale": ["e8m0_scale_register"]},
+                                     operands={**tile, "scale": []}, storage={"scale": ["e8m0_scale_register"]}, tolerance="fp8",
                                      row={"x": "bf16", "scale": "e8m0", "y": "fp8"}),
         }
     return rows
@@ -77,14 +82,15 @@ def vector_operations(named):
             operands, more = {"a": TILE, "b": [], "y": TILE}, {"constants": {"b": constant}}
         elif axis in ("row", "column"):
             kind = f"reduce_{reduction}"
-            operands = {"x": TILE, "y": ["row"] if axis == "row" else ["column"]}
+            operands, more = {"x": TILE, "y": [axis]}, {"note": SPREAD[axis]}
         else:
             continue
         files = {key: ["mreg"] for key, index in operands.items() if index}
         named_fields = {"lhs": "a", "rhs": "b"} if name in BINARY else {"source": "a" if name in CONSTANTS else "x"}
         rows[name] = operation("vpu", [mnemonic], operands, ["y"], [dict.fromkeys(operands, "bf16")],
                                {**named_fields, "destination": "y"}, kind=kind,
-                               storage=files, tolerance="vector", **more)
+                               storage=files, tolerance=TOLERANCES.get(name, "vector"),
+                               **({"domain": {"x": DOMAINS[name]}} if name in DOMAINS else {}), **more)
     scaled = {"x": TILE, "scale": [], "y": TILE}
     where = {"x": ["mreg"], "scale": ["e8m0_scale_register"], "y": ["mreg"]}
     pair = {"operands": {"x": TILE, "y": TILE}, "results": ["y"]}
@@ -94,9 +100,9 @@ def vector_operations(named):
         "move": operation("vpu", ["VMOV"], **pair, formats=[{"x": "bytes", "y": "bytes"}], named=unary, kind="copy",
                           storage=files),
         "pack": operation("vpu", ["VFP8PACK"], scaled, ["y"], [{"x": "bf16", "scale": "e8m0", "y": "fp8"}],
-                          {**unary, "scale_register": "scale"}, kind="quantize", storage=where),
+                          {**unary, "scale_register": "scale"}, kind="quantize", storage=where, tolerance="fp8"),
         "unpack": operation("vpu", ["VFP8UNPACK"], scaled, ["y"], [{"x": "fp8", "scale": "e8m0", "y": "bf16"}],
-                            {**unary, "scale_register": "scale"}, kind="dequantize", storage=where),
+                            {**unary, "scale_register": "scale"}, kind="dequantize", storage=where, tolerance="fp8"),
         "transpose": operation("vpu", ["VTRPOSE_XLU"], {"x": TILE, "y": TILE[::-1]}, ["y"],
                                [{"x": "fp8", "y": "fp8"}], unary, kind="transpose", storage=files),
         **{name: operation("vpu", [mnemonic], {"x": [], "y": index}, ["y"], [{"x": "bf16", "y": "bf16"}],

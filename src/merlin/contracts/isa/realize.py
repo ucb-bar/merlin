@@ -117,7 +117,9 @@ class Offer:
     constants: tuple[tuple[int, float], ...]        # (place of an operand, the only number it can have)
     results: tuple[tuple[str, tuple[str, ...]], ...]
     elements: tuple[str, str]       # MLIR types of the first operand and of the first result
+    formats: tuple[tuple[str, str], ...]        # (operand or result, format of the design)
     tolerance: str | None
+    limits: tuple[tuple[int, str, float], ...]      # (place of an operand, "max" or "min", the number to keep it at): see _limits
     in_place: bool          # are its operands and results in the same memory, so that one step can follow another?
 
     @property
@@ -142,9 +144,23 @@ def _offers(design):
                         tuple((read.index(key), float(value)) for key, value in fixed.items()),
                         tuple((key, tuple(record["operands"][key])) for key in record["results"]),
                         (formats[used[read[0]]].element.mlir, formats[used[record["results"][0]]].element.mlir),
-                        record.get("tolerance"),
+                        tuple(used.items()), record.get("tolerance"),
+                        tuple(_limits(record, read, formats[used[record["results"][0]]].element)),
                         len({tuple(where) for key, where in record.get("storage", {}).items() if record["operands"][key]}) <= 1)
             break
+
+
+def _limits(record, read, element):
+    """Where to keep an operand inside of the ``domain`` of an operation. Beyond some limits the right result is always the same
+    number, and ``exp(x)`` becomes ``exp(max(x, -334))`` on a device that computes exp(-400) wrong. The program has to keep the
+    other limits."""
+    for key, domain in record.get("domain", {}).items():
+        for keep, limit in zip(("max", "min"), domain):
+            if limit is not None:
+                with np.errstate(all="ignore"):
+                    beyond = REFERENCES[steps(record)[0]](np.array([1, 2, 16, 1024]) * np.float64(limit))
+                if len({element.encode(float(number)) for number in beyond}) == 1:
+                    yield read.index(key), keep, float(limit)
 
 
 class Device:
@@ -180,8 +196,8 @@ class Device:
                 return float(REFERENCES[name](*map(np.float64, arguments)))
         if name in COMMUTATIVE and is_number(arguments[0]):
             arguments = arguments[::-1]
-        if self.operation(name, *arguments):
-            return name, *arguments
+        if offers := self.operation(name, *arguments):
+            return name, *self._limited(offers[0], arguments, inside)
         if name in inside:
             return None
         key = name, tuple(argument if is_number(argument) else None for argument in arguments), inside
@@ -191,6 +207,14 @@ class Device:
                     and (way := self._build(body, known, (*inside, name))) is not None]
             self._found[key] = min(ways, key=lambda way: len(nodes(way)), default=None)
         return _fill(self._found[key], {f"#{place}": argument for place, argument in enumerate(arguments)})
+
+    def _limited(self, offer, arguments, inside):
+        arguments = list(arguments)
+        for place, keep, limit in offer.limits:
+            given = arguments[place]
+            if not is_number(given) and not (isinstance(given, tuple) and given[0] == keep and given[2] == limit):
+                arguments[place] = self._realize(keep, (given, limit), inside) or given
+        return arguments
 
     def _build(self, body, known, inside):
         if not isinstance(body, tuple):

@@ -112,9 +112,10 @@ def test_each_rule_computes_what_it_says():
 @pytest.mark.parametrize(("source", "design", "expected"), [
     # One operation of MX-Gemmini subtracts, exponentiates and adds up. Atlas has no such operation.
     (SOFTMAX, "mx_gemmini", ["vpu_rmax", "vpu_expsum_broadcast", "vpu_rcp", "vpu_mul_broadcast"]),
-    (SOFTMAX, "atlas", ["row_max", "sub", "exp", "row_sum", "reciprocal", "mul"]),
+    # Its exponential is wrong for a large negative number, so the operand is limited first.
+    (SOFTMAX, "atlas", ["row_max", "sub", "maximum", "exp", "row_sum", "reciprocal", "mul"]),
     (SILU, "mx_gemmini", ["vpu_muls", "vpu_exp", "vpu_adds", "vpu_rcp", "vpu_mul"]),
-    (SILU, "atlas", ["mul", "exp", "add", "reciprocal", "mul"]),
+    (SILU, "atlas", ["mul", "maximum", "exp", "add", "reciprocal", "mul"]),
     (SILU, "gemmini", []),      # it computes with integers
 ])
 def test_the_listed_operations_do_a_program(source, design, expected):
