@@ -47,7 +47,8 @@ the last step gives the second. ``quantize`` rounds to the format of the result 
 scale if the step takes one. ``constants`` fixes an operand, as in relu = max(x, 0). ``init`` names the operand a
 contraction starts from. ``tolerance`` names an entry of ``tolerances`` in ``nums.py``: how far a result may be from the
 exact one. Without it a result has to be equal. ``domain`` gives the numbers of an operand for which this holds, as in
-``{"x": [-256, 88]}``, where ``None`` is no limit. Outside of them the result can be anything.
+``{"x": [-256, 88]}``, where ``None`` is no limit, or those of a result before it is rounded. Outside of them the result can be
+anything.
 
 Two more names of entries in ``nums.py`` say what the hardware does with numbers, and no program can change. ``product``,
 from ``products``, is how a contraction rounds each product and each partial sum, and so where its sums end. ``scale_rule``,

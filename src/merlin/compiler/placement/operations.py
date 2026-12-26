@@ -15,7 +15,8 @@ Integers stay equal. An integer device does several steps in one go, such as a s
 such a whole chain is placed. This happens after the matrix products are placed (``select_integers``), since they take the limit,
 the scale and the rounding of their own result.
 
-Two steps in a row become one if the ISA has an operation for both, such as an exponential after a subtraction.
+Two steps in a row become one if the ISA has an operation for both, such as an exponential after a subtraction, or a conversion
+that also multiplies by a power of two.
 
 Left on the host:
 
@@ -114,6 +115,7 @@ class _Selection:
         for op in list(self.block.ops):
             self.pass_on(op)
         self.remove_unused()
+        self.scale()
         self.merge()
         self.remove_unused()
         return self.define()
@@ -197,7 +199,8 @@ class _Selection:
         # Another loop may have computed the number. It is not computed again, unless the loop only widens it.
         known = isinstance(source, BlockArgument) or source.owner.parent is op.parent or (
             source.owner.name == "arith.extf" and isinstance(source.owner.operands[0], BlockArgument))
-        return "quantize", self.term(source if known and lowest <= -limit and highest >= limit else op.operands[0])
+        return self.device.realize("quantize", self.term(
+            source if known and lowest <= -limit and highest >= limit else op.operands[0]))
 
     def chain(self, value):
         """The longest chain of integer steps that ends with this value and that the device has an operation for."""
@@ -528,7 +531,7 @@ class _Selection:
             return
         self.measure()
         terms = [self.term(value) for value in op.regions[0].block.last_op.operands]
-        if isinstance(terms[0], tuple) and terms[0][0] == "dequantize" and _only_multiplied(op.results[0]):
+        if isinstance(terms[0], tuple) and terms[0][0] == "dequantize" and len(terms[0]) == 2 and _only_multiplied(op.results[0]):
             return      # the product takes the numbers as they are
         self.replace(terms)
 
@@ -620,6 +623,33 @@ class _Selection:
             elif isinstance(term, Host) and kind == f32:
                 self.exact[value] = self.is_exact(result)
             result.replace_all_uses_with(value)
+
+    def scale(self):
+        """A multiplication by a number and a conversion that two loops did become one conversion with a scale."""
+        def plain(call):
+            step = self.calls[call][0] if call in self.calls else None
+            return isinstance(step, Step) and len(call.operands) == 1 and not step.reduces and len(step.computation) == 1
+
+        for second in list(self.calls):
+            if second not in self.calls or not plain(second):
+                continue
+            value = second.operands[0]
+            while isinstance(value.owner, Operation) and value.owner.name in RESHAPES and value.uses.get_length() == 1:
+                value = value.owner.operands[0]
+            if not plain(value.owner) or value.uses.get_length() > 1:
+                continue
+            (before, _), (step, site) = self.calls[value.owner], self.calls[second]
+            if not placed.SCALED.keys() & {*before.computation, *step.computation}:
+                continue
+            way = self.device.realize(*step.computation, (*before.computation, "x", *before.operands[1:]), *step.operands[1:])
+            if len(way) == 3 and way[1] == "x":
+                offer = self.device.operation(*way)[0]
+                scaled = Step(offer.operation, offer.kinds, (WHOLE, *way[2:]), *step.sizes, offer.elements)
+                call = func.CallOp(self.name(), [self.reshape(value.owner.operands[0], step.sizes)], scaled.types()[1])
+                Rewriter.insert_op(call, InsertPoint.before(second))
+                second.results[0].replace_all_uses_with(call.results[0])
+                self.calls[call] = scaled, site
+                self.remove_unused()
 
     def merge(self):
         """Two steps in a row as one operation, if there is one for both."""

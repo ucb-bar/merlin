@@ -204,6 +204,11 @@ class IntegerType:
         return {"kind": "signed_integer" if self.signed else "unsigned_integer", "bits": self.bits}
 
 
+def only_scales(kind):
+    """Is this the type of a scale? It has no sign and no fraction, so every number is a power of two."""
+    return isinstance(kind, FloatType) and not kind.signed and not kind.mantissa_bits
+
+
 def _type(record):
     if record["kind"] == "floating":
         fields = ("exponent_bits", "mantissa_bits", "bias", "signed", "specials", "zero")

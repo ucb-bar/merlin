@@ -168,6 +168,37 @@ def test_no_limit_and_no_change_of_format_stays_between_two_operations():
     assert not [op for op in ir.entry_function(module).walk() if op.name == "linalg.generic"]
 
 
+def converted(before, after, turned=False):
+    """x * before goes to FP8, and the result comes back and is multiplied by ``after``, in loops of their own."""
+    kind, flat, small = "tensor<6x40xbf16>", "tensor<240xbf16>", "tensor<240xf8E4M3FN>"
+    line = ["affine_map<(i) -> (i)>"] * 2
+    return program(f"%x: {kind}", f"""
+      %fe = tensor.empty() : {flat} %qe = tensor.empty() : {small}
+      {loop("%a", [("%x", kind)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2,
+            f"%c = arith.constant {before} : bf16 %r = arith.mulf %x0, %c : bf16")}
+      %f = tensor.collapse_shape %a [[0, 1]] : {kind} into {flat}
+      {loop("%q", [("%f", flat)], ("%qe", small), line, ("parallel",),
+            "%lo = arith.constant -448.0 : bf16 %hi = arith.constant 448.0 : bf16 %m = arith.maximumf %x0, %lo : bf16 "
+            "%n = arith.minimumf %m, %hi : bf16 %r = arith.truncf %n : bf16 to f8E4M3FN").replace("%y: bf16", "%y: f8E4M3FN").replace(
+                "yield %r : bf16", "yield %r : f8E4M3FN")}
+      {loop("%out", [("%q", small)], ("%fe", flat), line, ("parallel",),
+            f"%w = arith.extf %x0 : f8E4M3FN to bf16 %c = arith.constant {after} : bf16 %r = arith.mulf %w, %c : bf16")}
+      return %out : {flat}""", flat)
+
+
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    (0.125, 16.0, [("pack", ["whole", 8.0]), ("unpack", ["whole", 16.0])]),
+    # A scale of the device is a positive power of two.
+    (0.75, -2.0, [("mul", ["whole", 0.75]), ("pack", ["whole"]), ("unpack", ["whole"]), ("mul", ["whole", -2.0])])])
+def test_a_conversion_does_the_multiplication_next_to_it(before, after, expected):
+    source = converted(before, after)
+    module, placement = placed(source, DESIGNS["atlas"])
+    assert [(row["operation"], row["operands"]) for row in placement["operations"]] == expected
+    x = (np.random.default_rng(1).normal(size=(6, 40)) * 2.0 ** np.arange(-20, 20)).astype(storage_dtype("bf16"))
+    (want,), (found,) = evaluate(source.module, [x]), evaluate(module, [x])
+    np.testing.assert_array_equal(want, found)
+
+
 def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",), tile_mappings=())
     _, placement = placed(SOFTMAX, DESIGNS["mx_gemmini"], supports_region=lambda region: forms.supports_region(manifest, region))

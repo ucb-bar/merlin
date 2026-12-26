@@ -20,6 +20,11 @@ its operations are only used as they are, such as the scale and the rounding to 
 count as one, named ``first_then_second``, if the second reads the result of the first where it is on the device: a sum in the
 accumulator, and the store that scales it. The compiler looks for the longest of these ``chains`` in a program.
 
+A conversion between two float formats can have a scale, such as a power of two. Then a multiplication by a number in front of
+``quantize`` or behind ``dequantize`` is a part of the conversion::
+
+    device.realize("quantize", ("mul", "a", 0.25))      ("quantize", "a", 4.0), since quantize divides by its scale
+
 These answers are about elementwise computations, reductions and conversions. ``windows`` lists the operations that pool an image,
 and ``products`` the matrix products of small floats. Block-scaled formats are left out, since their conversion also computes
 scales. Only a product takes them, with scales of 1, which leave a number as it is.
@@ -34,7 +39,7 @@ from functools import cached_property
 import numpy as np
 
 from ..numerics.computations import REFERENCES
-from ..numerics.data_format import DataFormat, FloatType
+from ..numerics.data_format import DataFormat, FloatType, only_scales
 from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, POOLING, REDUCTION
 from .effect_expression import Expr
 from .operations import argument_names, format_rows, operations, steps
@@ -128,6 +133,12 @@ class Offer:
     tolerance: str | None
     limits: tuple[tuple[int, str, float], ...]      # (place of an operand, "max" or "min", the number to keep it at): see _limits
     in_place: bool          # are its operands and results in the same memory, so that one step can follow another?
+    scale: tuple[int, FloatType] | None = None      # (place of the operand that only is a scale, its type)
+
+    def holds(self, scale):
+        """Is this number one that the operation can scale by?"""
+        kind = self.scale[1]
+        return is_number(scale) and scale > 0 and kind.decode(kind.encode(scale)) == scale
 
     @property
     def exact(self):
@@ -169,7 +180,9 @@ def _offers(design):
                           tuple((key, tuple(record["operands"][key])) for key in record["results"]),
                           (formats[used[read[0]]].element.mlir, after.mlir), tuple(used.items()), record.get("tolerance"),
                           tuple(_limits(record, read, after)) if isinstance(after, FloatType) else (),
-                          len({tuple(where) for key, where in record.get("storage", {}).items() if record["operands"][key]}) <= 1)
+                          len({tuple(where) for key, where in record.get("storage", {}).items() if record["operands"][key]}) <= 1,
+                          next(((place, formats[used[key]].element) for place, key in enumerate(read)
+                                if only_scales(formats[used[key]].element)), None))
             if all(isinstance(kind.element, FloatType) for kind in kinds):
                 yield found
             elif not any(isinstance(kind.element, FloatType) for kind in kinds):
@@ -291,6 +304,8 @@ def _limits(record, read, element):
     number, and ``exp(x)`` becomes ``exp(max(x, -334))`` on a device that computes exp(-400) wrong. The program has to keep the
     other limits."""
     for key, domain in record.get("domain", {}).items():
+        if key in record["results"]:
+            continue
         for keep, limit in zip(("max", "min"), domain):
             if limit is not None:
                 with np.errstate(all="ignore"):
@@ -323,16 +338,18 @@ class Device:
     @cached_property
     def element(self):
         """The MLIR type that the elementwise operations on floats compute in, or None if there are none."""
-        kinds = {offer.elements for offer in self.floating if {COMPUTATIONS[kind].group for kind in offer.kinds} != {CONVERSION}}
+        kinds = {offer.elements for offer in self.floating if CONVERSION not in {COMPUTATIONS[kind].group for kind in offer.kinds}}
         if len(kinds) > 1 or any(before != after for before, after in kinds):
             raise ValueError(f"{self.design.name}: the vector operations compute in several formats: {sorted(kinds)}")
         return next(iter(kinds))[0] if kinds else None
 
     def operation(self, name, *arguments):
-        """The operations that do this one computation on floats. One with a fixed number needs this number."""
+        """The operations that do this one computation on floats. One with a fixed number needs this number, and a scale has to
+        be a number that the operation holds."""
         return [offer for offer in self.floating if offer.kinds == (name,) and len(arguments) <= len(offer.operands) and all(
             place < len(arguments) and is_number(arguments[place]) and arguments[place] == value
-            for place, value in offer.constants)]
+            for place, value in offer.constants) and (
+                offer.scale is None or len(arguments) <= offer.scale[0] or offer.holds(arguments[offer.scale[0]]))]
 
     def realize(self, name, *arguments):
         """How the device computes this, with the fewest operations: a nested term, or None."""
@@ -345,7 +362,7 @@ class Device:
         if name in COMMUTATIVE and is_number(arguments[0]):
             arguments = arguments[::-1]
         if offers := self.operation(name, *arguments):
-            return name, *self._limited(offers[0], arguments, inside)
+            return self._scaled((name, *self._limited(offers[0], arguments, inside)))
         if name in inside:
             return None
         key = name, tuple(argument if is_number(argument) else None for argument in arguments), inside
@@ -354,7 +371,20 @@ class Device:
             ways = [way for parameters, body in _RULES.get(name, ()) if (known := _bind(parameters, stand_ins)) is not None
                     and (way := self._build(body, known, (*inside, name))) is not None]
             self._found[key] = min(ways, key=lambda way: len(nodes(way)), default=None)
-        return _fill(self._found[key], {f"#{place}": argument for place, argument in enumerate(arguments)})
+        return self._scaled(_fill(self._found[key], {f"#{place}": argument for place, argument in enumerate(arguments)}))
+
+    def _scaled(self, term):
+        """The same term, where a conversion also does a multiplication by a number next to it, if it can."""
+        name, inner, *rest = term if isinstance(term, tuple) else (None, None)
+        if not isinstance(inner, tuple):
+            return term
+        if name == "quantize" and inner[0] == "mul" and is_number(inner[2]) and inner[2]:
+            found = name, inner[1], (*rest, 1.0)[0] / inner[2]
+        elif name == "mul" and inner[0] == "dequantize" and is_number(rest[0]):
+            found = "dequantize", inner[1], (*inner[2:], 1.0)[0] * rest[0]
+        else:
+            return term
+        return self._scaled(found) if self.operation(*found) else term
 
     def _limited(self, offer, arguments, inside):
         arguments = list(arguments)

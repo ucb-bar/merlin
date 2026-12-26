@@ -14,6 +14,9 @@ hardware takes (:func:`merlin.contracts.isa.operations.largest`), and fills up t
 
 The body computes in FP32 and rounds each result once. A design with a ``tolerance`` for the operation may be that far off.
 
+A conversion between two float formats can have a scale, which is a number of the program: ``quantize`` divides by it, then limits
+the result to the range of the narrow format and rounds it, and ``dequantize`` multiplies by it. Without one it is 1.
+
 An operation on integers computes in int32, and its results have to be equal. If it scales a number and rounds it to int8, it does
 that in FP32: ``fptosi(min(max(roundeven(sitofp(x) * scale), -128), 127))``.
 
@@ -47,6 +50,7 @@ NAMES = {WHOLE: "whole", GROUP: "group", ELEMENT: "element"}
 ELEMENTS = {str(kind): kind for kind in (BFloat16Type(), Float16Type(), Float8E4M3FNType(), Float8E5M2Type(), f32, i8, i32)}
 LARGEST = {"f8E4M3FN": 448.0, "f8E5M2": 57344.0}
 INTEGERS = {"add": arith.AddiOp, "sub": arith.SubiOp, "mul": arith.MuliOp, "max": arith.MaxSIOp, "min": arith.MinSIOp}
+SCALED = {"quantize": "div", "dequantize": "mul"}        # what a conversion does with its scale
 COMBINE = {"reduce_sum": ("add", 0.0), "reduce_max": ("max", -inf), "reduce_min": ("min", inf), "reduce_prod": ("mul", 1.0)}
 SCALARS = {computation_of(op.name): op for dialect in (math.Math, arith.Arith) for op in dialect.operations
            if op.name.startswith("math.") and op.name not in ("math.absi", "math.fpowi", "math.ipowi")
@@ -188,9 +192,10 @@ def body(step):
         for name in names:
             if name == "mul" and isinstance(value, SSAValue):
                 value = cast(inside, value, f32)        # only a scale multiplies integers
-            size = 1 if name in ("quantize", "dequantize") else len(COMPUTATIONS[name].operands)
-            value = value if name in ("quantize", "dequantize") else scalar(
-                inside, name, [value, *(waiting.pop(0) for _ in range(size - 1))])
+            if name in SCALED:
+                value = scalar(inside, SCALED[name], [value, waiting.pop(0)]) if waiting else value
+                continue
+            value = scalar(inside, name, [value, *(waiting.pop(0) for _ in COMPUTATIONS[name].operands[1:])])
         return value
 
     def narrow(inside, value):
@@ -277,7 +282,8 @@ def check(step, device):
         step.operation, step.computation, step.elements)), None)
     if offer is None or len(offer.results) != 1 + step.keeps:
         raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)}")
-    if step.reduces and offer.leading != step.leading or any(step.operands[place] != value for place, value in offer.constants):
+    if step.reduces and offer.leading != step.leading or any(step.operands[place] != value for place, value in offer.constants) or (
+            offer.scale is not None and len(step.operands) > offer.scale[0] and not offer.holds(step.operands[offer.scale[0]])):
         raise InterfaceError(f"{step.operation} does not compute this step")
 
 

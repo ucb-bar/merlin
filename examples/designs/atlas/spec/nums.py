@@ -114,7 +114,8 @@ TOLERANCES = {
     "vector": VECTOR_TOLERANCE,
     # The error of the tables for sine and cosine grows with the operand, and all three give 0 for a small one.
     "sine": {"relative": 0.02, "absolute": 2.0**-8}, "tanh": {"relative": 0.02, "absolute": 2.0**-14},
-    # The converters between FP8 and BF16 are exact, except that a subnormal FP8 number becomes 0.
+    # The converters between FP8 and BF16 round correctly, except that a subnormal number of either format counts as 0 and that
+    # a number beyond the format becomes its largest one. The absolute part is the smallest normal FP8 number.
     "fp8": {"relative": 0.0, "absolute": 2.0**-6},
 }
 

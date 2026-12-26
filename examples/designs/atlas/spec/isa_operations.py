@@ -29,6 +29,8 @@ SPREAD = {"row": "Every column of a row gets its number.",
 # Where the numbers of a BF16 tile are in its pair of registers. Most vector operations do not depend on it.
 HALVES = "The first register of the pair has columns 0 to 15 of the tile, the second one columns 16 to 31."
 ROW_BY_ROW = "The pair has the tile row by row: rows 2r and 2r + 1 of its 64 rows are row r of the tile."
+# A result that rounds to 480 becomes NaN when an array gives FP8, and 448 in VFP8PACK. 464 is the last one that rounds to 448.
+READ_FP8 = {"y": [-464.0, 464.0]}
 
 
 def operation(unit, mnemonics, operands, results, formats, named, **more):
@@ -50,10 +52,9 @@ def matmuls():
         inputs = {"activation": "a", "weight_slot": "b", "accumulator": "c"}
         push, pop = {"source": "x", "accumulator": "y"}, {"destination": "y", "accumulator": "x"}
 
-        def move(mnemonic, source, target, before, after, named, kind="copy", **more):
-            return operation(name, [f"{mnemonic}_{engine}"], more.pop("operands", tile), ["y"],
-                             [more.pop("row", {"x": before, "y": after})], named, kind=kind,
-                             storage={"x": source, "y": target} | more.pop("storage", {}), **more)
+        def move(mnemonic, source, target, before, after, named, **more):
+            return operation(name, [f"{mnemonic}_{engine}"], tile, ["y"], [{"x": before, "y": after}], named, kind="copy",
+                             storage={"x": source, "y": target}, **more)
 
         rows |= {
             f"{name}_matmul": operation(name, [f"VMATMUL_{engine}"], product, ["c"], formats, inputs, kind="matmul",
@@ -65,10 +66,11 @@ def matmuls():
             f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push, note=HALVES),
             f"{name}_seed_fp8": move("VMATPUSH_AFP8", ["mreg"], accumulator, "fp8", "bf16", push),
             f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop, note=HALVES),
-            f"{name}_read_fp8": move("VMATPOP_FP8", accumulator, ["mreg"], None, None,
-                                     {**pop, "scale_register": "scale"}, kind="quantize",
-                                     operands={**tile, "scale": []}, storage={"scale": ["e8m0_scale_register"]}, tolerance="fp8",
-                                     row={"x": "bf16", "scale": "e8m0", "y": "fp8"}),
+            f"{name}_read_fp8": operation(
+                name, [f"VMATPOP_FP8_{engine}"], {"x": TILE, "factor": [], "y": TILE}, ["y"],
+                [{"x": "bf16", "factor": "e8m0", "y": "fp8"}], {**pop, "scale_register": "factor"}, steps=["mul", "quantize"],
+                storage={"x": accumulator, "factor": ["e8m0_scale_register"], "y": ["mreg"]}, tolerance="fp8", domain=READ_FP8,
+                note="It multiplies by its scale register, where VFP8PACK divides."),
         }
     return rows
 
