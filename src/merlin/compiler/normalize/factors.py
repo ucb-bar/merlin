@@ -6,7 +6,8 @@ factor back to them, over casts and over anything that only moves numbers, and b
 
 ``narrow_integer_products`` uses it for programs that multiply int8 numbers in int32. Every such product becomes the one form that
 the rest of Merlin knows: a (batched) matrix product of two i8 tensors. A convolution is one too. Its first factor has a row for
-each pixel of the result, with the window of the image that this pixel is made of, and a depthwise one is a batch over the channels.
+each pixel of the result, with the window of the image that this pixel is made of, and a grouped or depthwise one is a batch over the
+groups.
 
 The result of a product then has to get its axes back. If only loops that compute each number on its own come next, such as a
 bias, a limit, a scale and the rounding to int8, they go in front of that, where an array can do them together with the product.
@@ -70,7 +71,8 @@ class Factors:
             inside = op.regions[0].block
             kept = {entry.position for entry in maps[-1].results}
             found = None if read.is_elementwise(op) else read.combined(inside.last_op.operands[0], inside.args[-1])
-            if found is None or found[0] != "add" or read.contraction_of(found[1], kept) is None:
+            if found is None or found[0] != "add" or read.contraction_of(found[1], kept) is None and (
+                    self.floating or read.factors_of(found[1]) is None):
                 return None
         first, second, kept = ({loop for entry in amap.results for loop in read.axes_of(entry)} for amap in maps)
         return maps if first ^ second <= kept <= first | second else None

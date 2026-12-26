@@ -171,6 +171,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     from merlin.contracts.dialects.virtual import device_tiles
 
     from .products import refused_products
+    from .scaled import refused_scaled
 
     names = [d.name for d in designs]
     if len(set(names)) != len(names) or HOST in names:
@@ -253,6 +254,9 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             reasons.setdefault(index, {})[design.name] = ["backend_capability"]
             refusals.append({"code": "backend_capability", "unit": design.name, "ops": [index],
                              "sites": [site_name[i] for i in [index] if i in site_name], "mapping": operation, "parameters": {}})
+    for op, design, why in refused_scaled(module, designs):
+        if why is not None or supports_region is not None:
+            reasons.setdefault(positions[op], {})[design.name] = [why or "backend_capability"]
     for index, site in sites.items():
         site.alternatives = [
             _summary(region, k, unit) for unit in names for k, region in enumerate(menus[index].get(unit, []))]
