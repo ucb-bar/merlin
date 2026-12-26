@@ -139,11 +139,11 @@ def moves(bank_lines):
             "VMEM_LINES": [f"{words} / {SIZE // 4} + {SIZE}"],
             "VMEM_LINES_PER_BANK": [f"{words} // {SIZE // 4} % {bank_lines} + {SIZE}"]}}
 
-    def transfer(local):
-        """A transfer takes whole lines, at most DMA_MAX_BYTES of them."""
-        return {"sizes": {}, "csr_reads": ["dma_settings"], "limits": {
-            "DMA_MAX_BYTES": [f"{SIZE} * (byte / {SIZE})"], "VMEM_BYTES": [f"4 * {local} + byte"]},
-            "registers": {"x_register": "x", "y_register": "y", "size_register": "byte"}}
+    def transfer(host, local):
+        """A transfer takes whole lines, at most DMA_MAX_BYTES of them. ``dma_settings`` has the upper half of the host address."""
+        return {"sizes": {}, "csr_reads": ["dma_settings"], "csrs": {"dma_settings.host_base": f"bits({host}, 32, 32)"},
+                "limits": {"DMA_MAX_BYTES": [f"{SIZE} * (byte / {SIZE})"], "VMEM_BYTES": [f"4 * {local} + byte"]},
+                "registers": {f"{host}_register": f"bits({host}, 0, 32)", f"{local}_register": local, "size_register": "byte"}}
 
     return {
         "load": copy("vector_memory", "VLOAD", "vmem", "mreg", {"rs1": "x_register", "destination": "y"},
@@ -152,10 +152,10 @@ def moves(bank_lines):
                       **lines("VSTORE", "y")),
         "transfer_in": copy("dma", "DMA_LOAD_ANY", "host", "vmem", {
             "size_register": "size_register", "host_address_register": "x_register",
-            "local_address_register": "y_register"}, **transfer("y")),
+            "local_address_register": "y_register"}, **transfer("x", "y")),
         "transfer_out": copy("dma", "DMA_STORE_ANY", "vmem", "host", {
             "size_register": "size_register", "local_address_register": "x_register",
-            "host_address_register": "y_register"}, **transfer("x")),
+            "host_address_register": "y_register"}, **transfer("y", "x")),
         "load_scale": operation("scalar", ["SELD"], **scalar, named={"rs1": "x_register", "scale_register": "y"},
                                 kind="copy", registers={"x_register": "x"},
                                 storage={"x": ["vmem"], "y": ["e8m0_scale_register"]}),
