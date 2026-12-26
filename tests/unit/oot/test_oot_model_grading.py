@@ -53,7 +53,9 @@ def fake(tmp_path, monkeypatch):
         with lock:
             state["building"] += 1
             state["most_built"] = max(state["most_built"], state["building"])
-            state["built"].append((repo.name, program.name, id(kwargs["inputs"]), id(kwargs["goldens"])))
+            # The grader releases each capture after its last build. Keep references
+            # until the identity checks so a later phase cannot reuse an earlier id.
+            state["built"].append((repo.name, program.name, kwargs["inputs"], kwargs["goldens"]))
         time.sleep(state.get("build_sleep", 0))
         with lock:
             state["building"] -= 1
@@ -133,7 +135,7 @@ def test_a_baseline_runs_the_same_sites_on_the_same_operands_and_reports_speedup
     assert "baseline 6912 cycles, speedup 4.0x" in result["checks"][0]["detail"]
     operands = {}
     for repo, site, inputs, _ in fake["built"]:
-        operands.setdefault(site, set()).add(inputs)
+        operands.setdefault(site, set()).add(id(inputs))
     assert all(len(ids) == 1 for ids in operands.values())  # one capture, the same arrays for both compilers
     assert result["out"] == str((tmp_path / "o" / "candidate").resolve()) and (tmp_path / "o" / "baseline").is_dir()
 
@@ -233,7 +235,7 @@ def test_versions_on_whole_phases_share_captures_and_match_each_alone(tmp_path, 
     assert sorted(grading.same_elf.get("fast", {}) | grading.same_elf.get("fast_copy", {})) == sorted(phases)
     goldens = {}
     for _, _, _, stored in fake["built"]:
-        goldens[stored] = goldens.get(stored, 0) + 1
+        goldens[id(stored)] = goldens.get(id(stored), 0) + 1
     assert sorted(goldens.values()) == [3, 3, 3]  # each phase's capture read once, for all three versions
     together = grading.verdicts()
     for name in ("slow", "fast"):
