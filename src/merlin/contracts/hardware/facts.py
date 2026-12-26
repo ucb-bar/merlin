@@ -22,8 +22,8 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``memories.<m>.element_bits``                                spec format bits; RTL width / row elements
 ``memories.<m>.alignment_rows``                              spec address unit (row-addressed stores only)
 ``storage_resources.<r>.{bytes,banks,row_bytes,rows_per_bank}`` spec physical resource; required named RTL fact when RTL is supplied
-``mappings.<p>.tile.{m,n,k}``                                spec tile; RTL square array edge for n, k
-``mappings.<p>.element_bits.{lhs,rhs,accumulator,result}``   spec reduction formats; RTL array ports a/b
+``mappings.<p>.tile.{m,n,k}``                                spec tile; RTL array rows, columns for k, n
+``mappings.<p>.element_bits.{lhs,rhs,accumulator,result}``   spec reduction formats; RTL 2-D array ports a/b
 ``readouts.<r>.bits``                                        spec ``nums.readouts.<r>.output`` format
 ``isa.xlen``                                                 spec host register width
 ``instructions.<i>.width``                                   spec instruction word width
@@ -36,6 +36,11 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 A memory joins the authored RTL storage fact of its bytes and declared bank count or, when the
 design leaves the banks open, the only authored storage fact of its bytes. The RTL width there is
 one word: memories written together at one address count as one word.
+
+A mapping that retains its right-hand input joins the RTL compute array whose leading two
+dimensions are its ``k`` x ``n`` block; further dimensions are units inside one PE, whose ports
+are not compared with the operand format. Other compute units are not the array. When the RTL
+facts hold compute units but no such array, the design and the RTL disagree.
 
 An instruction the design describes but the RTL decoded field never accepts, and that the RTL
 does not decode under its name with another encoding, has no ``instructions.<i>`` entry: a
@@ -305,9 +310,17 @@ def storage_resource_provenance(design, facts) -> dict[str, str]:
             for path, source in table.sources.items()}
 
 
-def _arrays(facts):
-    return [f for f in (facts.of_kind("compute") if facts is not None else ())
-            if len(f.value.get("shape") or ()) == 2]
+def _stationary_array(computes, k: int, n: int):
+    """The compute fact of ``k`` rows and ``n`` columns that a stationary block maps onto, or None.
+
+    The leading two dimensions of a compute array are its rows and columns. Further dimensions
+    are units inside one processing element: a mesh of 16 x 16 PEs of 2 x 2 multipliers has
+    shape [16, 16, 2, 2]. An array of exactly ``k`` x ``n`` units comes first, then
+    the first array of ``k`` x ``n`` PEs (``merlin circt`` lists the most units first). Compute
+    units arranged otherwise, such as a vector unit's multipliers, are not the array.
+    """
+    arrays = [f for f in computes if list(f.value.get("shape") or ())[:2] == [k, n]]
+    return next((f for f in arrays if len(f.value["shape"]) == 2), arrays[0] if arrays else None)
 
 
 def _operand_port_bits(fact):
@@ -340,25 +353,28 @@ def _memories(table: _Table, design, facts):
 
 def _mappings(table: _Table, design, facts):
     formats = design.numerics["formats"]
-    arrays = _arrays(facts)
+    computes = facts.of_kind("compute") if facts is not None else []
     for name, mapping in design.software["mappings"].items():
         base = f"sw.mappings.{name}"
         m, n, k = mapping["tile"]
         table.put(("mappings", name, "tile", "m"), m, Source(spec=base + ".tile[0]"))
         array = None
-        if arrays and "rhs" in (mapping.get("retained_inputs") or ()):
-            array = next((f for f in arrays if list(f.value["shape"]) == [k, n]), None)
+        if computes and "rhs" in (mapping.get("retained_inputs") or ()):
+            array = _stationary_array(computes, k, n)
             if array is None:
-                shapes = sorted({tuple(f.value["shape"]) for f in arrays})
+                shapes = sorted({tuple(f.value.get("shape") or ()) for f in computes})
                 raise FactDisagreement(
-                    f"mappings/{name}/tile: the design's stationary block is {k}x{n} ({base}.tile) but the RTL "
-                    f"compute arrays are {shapes} ({', '.join(f.id for f in arrays)})")
+                    f"mappings/{name}/tile: the design's stationary block is {k}x{n} ({base}.tile) but no RTL "
+                    f"compute array has {k} rows and {n} columns; the RTL compute arrays are {shapes} "
+                    f"({', '.join(f.id for f in computes)})")
         rtl = _citation(array) if array else None
-        rows, cols = (array.value["shape"] if array else (None, None))
+        rows, cols = (array.value["shape"][:2] if array else (None, None))
         table.both(("mappings", name, "tile", "k"), k, base + ".tile[2]", rows, array and array.id, rtl)
         table.both(("mappings", name, "tile", "n"), n, base + ".tile[1]", cols, array and array.id, rtl)
         reduction = design.numerics["reductions"][mapping["reduction"]]
-        ports = _operand_port_bits(array) if array else None
+        # The units of an array with inner dimensions are parts of one PE, and their ports need not
+        # carry a whole operand: only a two-dimensional array's unit ports give the operand width.
+        ports = _operand_port_bits(array) if array and len(array.value["shape"]) == 2 else None
         for role, key in (("lhs", "operand"), ("rhs", "operand"), ("accumulator", "accumulator"),
                           ("result", "result")):
             fmt = reduction[key]

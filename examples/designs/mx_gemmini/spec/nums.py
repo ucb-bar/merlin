@@ -58,7 +58,9 @@ class ProjectionFormat:
         }
         if self.alternate is not None:
             row["alternate_operand"] = {"name": self.alternate.name, "bits": self.alternate.bits,
-                                        "bias": self.alternate.bias}
+                                        "bias": self.alternate.bias,
+                                        # No multiplier, codebook finder or byte path of the selected build takes it.
+                                        "availability": "disabled"}
         row["payload_kind"] = "codebook_index" if self.codebook_entries else "encoded_float"
         return row
 
@@ -181,8 +183,7 @@ REDUCTIONS = {
                    "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"},
     },
     "mx_fp4": packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
-    "mx_fp6_lut": packed_block("fp6_lut", "fp6", FP6_LUT,
-                               "truncate_to_3_fraction_bits_saturate_to_448_at_magnitude_256"),
+    "mx_fp6_lut": packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
 }
 
 

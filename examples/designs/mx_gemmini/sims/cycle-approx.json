@@ -2,12 +2,12 @@
   "schema": "merlin.oot.sims",
   "target": "mx_gemmini",
   "fidelity": "cycle-approx",
-  "about": "libgemmini's own timing model (gemmini_perf.*, perf/: the annotated Spike model the gemmini branch pins as its libgemmini submodule) run beside the functional model. rdcycle returns the modelled time, so the harness's window is the model's estimate; outputs are still computed and checked.",
+  "about": "libgemmini's own timing model (gemmini_perf.*, perf/: the annotated Spike model gemmini 6ef699ba pins as its libgemmini submodule) run beside the functional model. rdcycle returns the modelled time, so the harness's window is the model's estimate; outputs are still computed and checked.",
   "options": [
     {
       "name": "spike-mx-timed",
       "driver": "spike",
-      "about": "The same Spike and libgemmini.so as spike-mx with GEMMINI_MODE=both: every Gemmini command, fence and host store is priced by the model (mesh, scratchpad/accumulator ports, L2 and DRAM), and the model's summary is the profile. On matmul_tiled_fp8_64x64 it reports 4423 cycles where the MxGemminiRocketConfig Verilator simulation measures 4376.",
+      "about": "The same Spike and libgemmini.so as spike-mx with GEMMINI_MODE=both: every Gemmini command, fence and host store is priced by the model (mesh, scratchpad/accumulator ports, L2 and DRAM), and the model's summary is the profile. It is not cycle-exact: on 64x64x64 matmuls lowered by the design it reports 2743 (FP8), 1082 (FP4) and 1089 (FP6 codebook) cycles, where the RTL simulation of the previous pin (gemmini 87f80e7a) measured 2212, 1573 and 1630. The pinned RTL has not been simulated.",
       "sources": [
         {
           "name": "chipyard",
@@ -24,29 +24,31 @@
         },
         {
           "name": "gemmini",
-          "repo": "git@github.com:ucb-bar/gemmini.git",
-          "commit": "573c801c6ce103ef65b686331927d59d23400b56",
-          "branch": "gemmini-mx-cleanup-mixed-prec",
-          "env": "MERLIN_EXT_MX_GEMMINI"
+          "repo": "git@github.com:grammy117/gemmini.git",
+          "commit": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+          "branch": "mx-gem-patched",
+          "env": "MERLIN_EXT_MX_GEMMINI",
+          "note": "grammy117/gemmini branch mx-gem-patched: ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect in program order with them). Not on ucb-bar/gemmini yet: when both land there, re-pin to that commit (merlin oot sims --repin)."
         },
         {
           "name": "libgemmini",
           "repo": "git@github.com:ucb-bar/libgemmini.git",
-          "commit": "20961076afc2b83655e534d9b1e9fa3b81c83eeb",
+          "commit": "0b6b830027c71491e5b357c5fcf578801f75b9db",
           "env": "MERLIN_EXT_MX_GEMMINI",
           "path": "software/libgemmini"
         },
         {
           "name": "gemmini-rocc-tests",
-          "repo": "https://github.com/Rakanic/gemmini-rocc-tests.git",
-          "commit": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
+          "repo": "https://github.com/ucb-bar/gemmini-rocc-tests.git",
+          "commit": "a8e1f335b223085c8438c61d2f5b7351068df7c2",
           "env": "MERLIN_EXT_MX_GEMMINI",
-          "path": "software/gemmini-rocc-tests"
+          "path": "software/gemmini-rocc-tests",
+          "branch": "dev"
         }
       ],
       "build": {
-        "extension": "libgemmini.so from libgemmini 2096107 (the gemmini branch's submodule), built by its Makefile (g++ -std=c++17 -O3 -fPIC -shared, chipyard 1.14.0 conda g++) against the chipyard spike's headers, with gemmini-rocc-tests 8fd7183's include/ beside it; registers extension 'gemmini' (DIM 16)",
-        "model_params": "libgemmini's gemmini_params.h: DIM 16, ACC_ROWS 1024 (the elaborated RTL's header says ACC_ROWS 512); the model sizes its accumulator from this header",
+        "extension": "libgemmini.so from libgemmini 0b6b8300 (the software/libgemmini submodule of gemmini 6ef699ba), built by its Makefile (make libgemmini.so: g++ -std=c++17 -O3 -fPIC -shared, chipyard 1.14.0 conda g++, RISCV set to chipyard's riscv-tools) against the chipyard spike's headers, in a clone with gemmini-rocc-tests a8e1f335 beside it (the model includes ../../gemmini-rocc-tests/mx/include/vpu_ref.h); registers extension 'gemmini'",
+        "model_params": "the gemmini-params role: libgemmini's params/mx_d16_fp4_e3m2x2_e4m3_lut_vpu.yaml, its description of MxGemminiRocketConfig: DIM 16; FP4, E3M2 (two per lane through the codebook LUT) and E4M3 operands; mesh precision e4m4/e4m5/e4m6/e8m7 by row; 256 KiB of scratchpad in 4 banks; 64 KiB of accumulator; 64 weight codebooks; the vector unit. Spike passes it as GEMMINI_PARAMS. Without the file, libgemmini 0b6b8300 models every format and feature on",
         "spike": "chipyard 1.14.0 riscv-tools spike 1.1.1-dev (riscv-isa-sim 9c190a07)",
         "timing": "GEMMINI_MODE=both (functional and timed); model configuration from gperf::config_t::from_env() defaults",
         "engine_qualification": "not_established"
@@ -60,7 +62,12 @@
         "extension": {
           "env": "MERLIN_EXT_MX_GEMMINI_SPIKE",
           "path": "libgemmini.so",
-          "sha256": "eba04beb19d6b1b27373794f2657434a80bd8a6d231bba31ae238788505c84a9"
+          "sha256": "f44dcf511bab2a4e2acd8822843e762cf4b05a654450cb74c182228396f23406"
+        },
+        "gemmini-params": {
+          "env": "MERLIN_EXT_MX_GEMMINI",
+          "path": "software/libgemmini/params/mx_d16_fp4_e3m2x2_e4m3_lut_vpu.yaml",
+          "sha256": "ffbe72e15d45ff54c28618ed0eeb76f4a816aa6b2914120b93c4963894effc0b"
         }
       },
       "run": {

@@ -1,7 +1,7 @@
 """MX-Gemmini's stores, LOOP_WS and LOOP_CONV_WS footprints and unroll counts against the RTL's unrolling FSMs.
 
-The reference below transliterates gemmini-mx 573c801c for its 16-lane E3M2 configuration
-(MxGemminiRocketConfig): the store units of LoopMatmul.scala (LoopMatmulStC, LoopMatmulStCSpad), its
+The reference below transliterates gemmini 6ef699ba (MxGen 0fe52bc6) for its 16-lane E3M2 configuration
+(MxGemminiRocketConfig): the store units of LoopMatmul.scala (LoopMatmulStC, LoopMatmulStCSpadMx), its
 load, execute, scale-load (LdS) and codebook-load (LdL) units, LoopConv.scala's store unit, and the
 store path below them: StoreController.scala pairs accumulator rows by the store's mode tag and
 WriteReqExpander (Scratchpad.scala) writes one 64-byte BF16 beat per row request, and a second one
@@ -95,7 +95,7 @@ def _union(spans) -> list:
 
 
 def code(fmt, alt, uselut):
-    """The front mode tagger's operand code: Cat(lut, fmt, alt), 0 for direct FP6 (Controller.scala:1144-1150)."""
+    """The front mode tagger's operand code: Cat(lut, fmt, alt), 0 for direct FP6 (Controller.scala:1108-1113)."""
     return 0 if fmt == 1 and not uselut else (fmt << 1) | alt
 
 
@@ -112,8 +112,8 @@ def live(fmt_a=0, fmt_w=0, alt=0, uselut=0, xor=0, out=3, stride=128, scale=(0x9
 # ---- the store path -----------------------------------------------------------------------------
 
 def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True, nibbles=False):
-    """Bytes one STORE_CMD writes: StoreController.scala:107-125,163-164,236-237 then WriteReqExpander, which puts
-    the second row of a 4-bit code beat at the first's address (Scratchpad.scala:86-87)."""
+    """Bytes one STORE_CMD writes: StoreController.scala:107-125,175-176,249-250 then WriteReqExpander, which puts
+    the second row of a 4-bit code beat at the first's address (Scratchpad.scala:81-82)."""
     if not from_acc:
         return [(vaddr + r * stride, vaddr + r * stride + cols) for r in range(n)]
     pair_rows = (qw and not qa) or shared
@@ -134,9 +134,9 @@ def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True, nibbl
 
 
 def rtl_scale_walk(tiles_i, tiles_j, act_quad, weight_quad):
-    """The bytes past the live base the requantizer's [GN][M] scale walk reaches (MxRequantizer.scala:547-560),
+    """The bytes past the live base the requantizer's [GN][M] scale walk reaches (MxRequantizer.scala:497-510),
     for a 4-bit or an 8-bit output, whichever is larger: the codebook flag that picks one is shown by no command."""
-    rows_single_act, pair = not act_quad, not weight_quad  # Controller.scala:1201-1204
+    rows_single_act, pair = not act_quad, not weight_quad  # Controller.scala:1243-1246
     out = 0
     for nibble in (False, True):
         pw = nibble or rows_single_act
@@ -199,7 +199,7 @@ def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
     assert "unbounded" in store.evaluate({**env, "CONFIG_SCALE_MEM.dram": None}, MASK)
     assert "unbounded" in store.evaluate({**env, EX + "out_format": None}, MASK)
     assert "pool_size" in store.evaluate({**env, "CONFIG_CMD.store.pool_size": 1}, MASK)["unbounded"]
-    # SPAD_REQUANT: M*N/32 scale bytes in 32-byte words at its own aligned base (MxRequantizer.scala:690)
+    # SPAD_REQUANT: M*N/32 scale bytes in 32-byte words at its own aligned base (MxRequantizer.scala:650)
     fields = {"scale_dram": 0x7000, "m": 24, "n": 64}
     bound = requant.evaluate({**mx[3], **fields}, MASK)
     assert bound["ranges"] == [[0x7000, 0x7000 + 64]]
@@ -211,7 +211,7 @@ def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
 # ---- LoopMatmul ---------------------------------------------------------------------------------
 
 def rtl_stc(I, J, pad_i, pad_j, C, c_stride, full_c, out_fmt, na, nw):
-    """MVOUTs LoopMatmulStC issues as (address, rows, columns): LoopMatmul.scala:677-751, 1984-2008."""
+    """MVOUTs LoopMatmulStC issues as (address, rows, columns): LoopMatmul.scala:681-749, 2072-2097."""
     shared = not nw and not na
     ipair, pair = (nw and not na) or shared, (na and not nw) or shared
     max_i = (I + 1) >> 1 if ipair else I
@@ -238,7 +238,7 @@ def rtl_stc(I, J, pad_i, pad_j, C, c_stride, full_c, out_fmt, na, nw):
 
 
 def rtl_stc_spad(I, J, pad_i, na, nw, tsplit):
-    """STORE_SPAD_CMDs LoopMatmulStCSpad issues: LoopMatmul.scala:950-1130."""
+    """STORE_SPAD_CMDs LoopMatmulStCSpadMx issues: LoopMatmul.scala:1039-1201."""
     shared = not nw and not na
     ipair, pair = (nw and not na) or shared, (na and not nw) or shared
     max_i = (I + 1) >> 1 if ipair else I
@@ -285,7 +285,7 @@ def test_loop_ws_writes_exactly_the_bf16_beats_its_store_unit_moves_out(mx, shap
     I, J, pad_i, pad_j = shape
     fmt_a, fmt_w, alt, uselut, xor = mode
     qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
-    na, nw = qa or luts[0] != 0, qw or luts[1] != 0  # LoopMatmul.scala:1571-1587
+    na, nw = qa or luts[0] != 0, qw or luts[1] != 0  # LoopMatmul.scala:1666-1682
     C = 0x8000_0000
     for full_c, c_stride, stride in [(0, J * 32, J * 64), (0, J * 32 + 40, 24), (1, 3, 1000), (0, 5, 8)]:
         config = _config(I, J, 2, pad_i, pad_j, **{"ADDRS_DC.c": C, "STRIDES_DC.c_stride": c_stride,
@@ -318,7 +318,7 @@ def test_loop_ws_requantized_writes_the_codes_and_the_loops_scale_walk(mx, shape
     codes = _union(s for a, rows, cols in mvouts for s in rtl_store(a, rows, cols, True, 96, qa, qw,
                                                                     not qw and not qa, bf16=False, nibbles=out == 2))
     assert [r for r in written["ranges"] if r[0] >= C] == codes
-    # a loop that manages its scales points the walk at 0 with its own bounds (LoopMatmul.scala:537-547)
+    # a loop that manages its scales points the walk at 0 with its own bounds (LoopMatmul.scala:542-550)
     scales = [r for r in written["regions"] if r["name"] == "requantizer scales"]
     walk = rtl_scale_walk(I, J, qa, qw)
     assert [(r["address"], r["row_bytes"]) for r in scales] == ([(0, walk)] if walk else [])
@@ -408,7 +408,7 @@ def test_loop_ws_spad_stores_unroll_into_the_commands_their_unit_issues(mx, I, J
     qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
     flags = {**FLAGS, "spad_only": 1, "reuse_tiled": reuse_tiled}
     _, _, counts = _launch(mx, "LOOP_WS", _config(I, J, 1, pad_i), flags, live(*mode, out=out))
-    byte_codes = out == 1  # direct FP6 output: 8-bit codes (Controller.scala:1187-1188)
+    byte_codes = out == 1  # direct FP6 output: 8-bit codes (Controller.scala:1228-1229)
     assert counts["STORE_SPAD_CMD"] == rtl_stc_spad(I, J, pad_i, qa, qw, reuse_tiled and byte_codes)
     # E4M3 codes are 8-bit only while no codebook is in use, which no command shows; a quad activation never splits
     e4m3 = _launch(mx, "LOOP_WS", _config(I, J, 1, pad_i), {**flags, "reuse_tiled": 1}, live(*mode, out=0))[2]
@@ -416,7 +416,7 @@ def test_loop_ws_spad_stores_unroll_into_the_commands_their_unit_issues(mx, I, J
 
 
 def rtl_scale_loads(I, J, K, a_scale, b_scale, a_stride, b_stride, na, nw):
-    """LdS's two MX_LOAD_SCALES (LoopMatmul.scala:1841-1850), read as the scale loader does (Controller.scala:470-488)."""
+    """LdS's two MX_LOAD_SCALES (LoopMatmul.scala:1924-1933), read as the scale loader does (Controller.scala:456-474)."""
     spans = []
     for addr, stride, tiles, quad, is_b in ((a_scale, a_stride, I, na, 0), (b_scale, b_stride, J, nw, 1)):
         rs1 = ((stride & 0xFFFFFF) << 40) | (addr & (1 << 40) - 1)
@@ -428,7 +428,7 @@ def rtl_scale_loads(I, J, K, a_scale, b_scale, a_stride, b_stride, na, nw):
 
 
 def rtl_lut_loads(I, J, K, a_lut, b_lut, na, nw, fmt_a, fmt_w, g, per_k_block):
-    """LdL's MX_LOAD_LUTs (LoopMatmul.scala:1870-1893), read as the codebook loader does (Controller.scala:711-771)."""
+    """LdL's MX_LOAD_LUTs (LoopMatmul.scala:1952-1972), read as the codebook loader does (Controller.scala:688-750)."""
     spans = []
     if a_lut:
         books, bits = ((I * DIM) << na) >> g, 6 if fmt_a == 1 else 8
@@ -478,7 +478,7 @@ def test_loop_ws_reads_a_b_and_d_tiles_with_the_live_load_strides(mx):
 def test_a_retired_loop_slot_forgets_its_scale_codebook_and_mixed_k_configuration(mx):
     loops = mx[0]
     resets = dict(loops["LOOP_WS"].resets)
-    # LoopMatmulState.reset (LoopMatmul.scala:1227-1266) clears these; bounds, addresses and strides persist
+    # LoopMatmulState.reset (LoopMatmul.scala:1300-1339) clears these; bounds, addresses and strides persist
     assert {k for k, v in resets.items() if v == 0} == set(resets)
     assert {"LOOP_WS_CONFIG_SCALES.a", "LOOP_WS_CONFIG_SCALES.b", "LOOP_WS_CONFIG_LUTS.a", "LOOP_WS_CONFIG_LUTS.b",
             "LOOP_WS_CONFIG_KMIX", "LOOP_WS_CONFIG_KMIX_A", "LOOP_WS_CONFIG_KMASK.low64",
@@ -576,9 +576,9 @@ def storage(instances, depth, width, slices=1):
 
 def test_local_rows_decode_the_way_localaddr_lays_them_out():
     """Every local-address register is a LocalAddr (LocalAddr.scala:21-31): 14 row bits (4 x 4096 scratchpad rows,
-    2 x 256 accumulator rows: ConfigsFP.scala:406, GemminiConfigs.scala:141-147), the garbage bit, then norm_cmd,
+    2 x 256 accumulator rows: ConfigsMx.scala:145, GemminiConfigs.scala:145-151), the garbage bit, then norm_cmd,
     read_full, accumulate and is_acc from bit 26 up. Rows and columns sit at 48 and 32 as the decoders slice them
-    (ExecuteController.scala:302-331, ReservationStation.scala:266-330, GemminiISA.scala:111-145)."""
+    (ExecuteController.scala:305-334, ReservationStation.scala:286-348, GemminiISA.scala:90-124)."""
     from merlin.tools.cca.effects import EffectError, local_addresses
     from merlin.tools.circt.facts import Fact, FactSet
 

@@ -59,13 +59,13 @@ def _round(b, value, exponent_bits, fraction_bits, *, host=False):
     return b.emit(arith.MulfOp, rounded, quantum)
 
 
-def _product(b, lhs, rhs, limit):
+def _product(b, lhs, rhs):
     value = b.emit(arith.MulfOp, lhs, rhs)
     quantum = _quantum(b, value, -16, 3)
     truncated = b.emit(math.TruncOp, b.emit(arith.DivfOp, value, quantum))
     value = b.emit(arith.MulfOp, truncated, quantum)
     magnitude = b.emit(math.AbsFOp, value)
-    over = b.emit(arith.CmpfOp, magnitude, _float(b, limit), "oge")
+    over = b.emit(arith.CmpfOp, magnitude, _float(b, 448.0), "oge")
     under = b.emit(arith.CmpfOp, magnitude, _float(b, 2 ** -16), "olt")
     clipped = b.emit(math.CopySignOp, _float(b, 448.0), value)
     return b.emit(arith.SelectOp, under, _float(b, 0.0), b.emit(arith.SelectOp, over, clipped, value))
@@ -143,7 +143,6 @@ def emit(block, signature, *, host=False):
     b = Scalar(body)
     row, column = (b.emit(IndexOp, axis) for axis in (0, 1))
     zero = _float(b, 0.0)
-    limit = 256.0 if format == "fp6_lut" else 448.0
 
     def window_sum(b, index, total):
         e = b.emit
@@ -155,7 +154,7 @@ def emit(block, signature, *, host=False):
             k = e(arith.AddiOp, start, b.constant(lane, IndexType()))
             a = _codes(b, lhs, row, k, extent=m, depth=depth, block=block_depth, format=format, activation=True)
             w = _codes(b, rhs, column, k, extent=n, depth=depth, block=block_depth, format=format, activation=False)
-            term = _round(b, _product(b, a, w, limit), exponent, fraction, host=host)
+            term = _round(b, _product(b, a, w), exponent, fraction, host=host)
             carry = _round(b, partial, exponent, fraction, host=host)
             partial = _round(b, e(arith.AddfOp, carry, term), exponent, fraction, host=host)
         a = _scale(b, lhs, row, group, extent=m, depth=depth, format=format, activation=True)

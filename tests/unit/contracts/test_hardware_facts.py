@@ -40,6 +40,26 @@ def _array(edge=16, operand_bits=8):
                 {"unit": "Mac", "shape": [edge, edge], "unit_ports": ports}, _evidence("Mac", "src/Mac.scala", 9))
 
 
+MX_MESH = "compute.Multiplier2x2.Gemmini.ex_controller.mesh.mesh"
+
+
+def _units(fact_id, unit, shape, operand_bits, line):
+    ports = [{"name": "io_a", "direction": "input", "width": operand_bits},
+             {"name": "io_b", "direction": "input", "width": operand_bits}]
+    return Fact(fact_id, "compute", unit, {"unit": unit, "shape": list(shape), "unit_ports": ports},
+                _evidence(unit, f"src/{unit}.scala", line))
+
+
+def _mx_mesh(shape=(16, 16, 2, 2)):
+    """MX-Gemmini's mesh: 16 x 16 PEs of 2 x 2 multipliers, each narrower than an FP8 operand."""
+    return _units(MX_MESH, "Multiplier2x2", shape, 4, 40)
+
+
+def _vpu():
+    """The MX vector unit's multipliers: a two-dimensional compute array that is not the mesh."""
+    return _units("compute.MulFullRawFN.Gemmini.vpu", "MulFullRawFN", (2, 8), 24, 60)
+
+
 def _command(accepted, names=None):
     names = names or {}
     return Fact("command.funct", "command", "decoded funct",
@@ -106,6 +126,50 @@ def test_disagreement_names_both_values(fact, quantity, design_value, rtl_value)
     assert fact.id in message
 
 
+@pytest.mark.parametrize("vpu", [(), (_vpu(),)], ids=["no_vpu", "vpu"])
+def test_block_scaled_stationary_block_joins_the_mesh_of_pes(vpu):
+    # the vector unit's multipliers come first: the mesh is found by its rows and columns
+    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), *vpu, _mx_mesh()))
+    tile = ("facts", "mappings", "projection", "tile")
+    assert _value(facts, *tile[1:], "k") == _value(facts, *tile[1:], "n") == 16
+    for dim, index in (("k", 2), ("n", 1)):
+        assert facts.source((*tile, dim)) == Source(f"sw.mappings.projection.tile[{index}]", MX_MESH,
+                                                    "src/Multiplier2x2.scala:40:7")
+    # a multiplier inside a PE does not carry a whole operand, so the operand width stays the design's
+    lhs = ("facts", "mappings", "projection", "element_bits", "lhs")
+    assert facts.source(lhs) == Source(spec="nums.formats.operand.bits") and _value(facts, *lhs[1:]) == 8
+    # mappings that retain no input do not join an array
+    assert facts.source(("facts", "mappings", "matmul_fp4", "tile", "n")).fact is None
+
+
+@pytest.mark.parametrize("computes, shapes", [
+    ((_mx_mesh(shape=(8, 8, 2, 2)), _vpu()), "[(2, 8), (8, 8, 2, 2)]"),
+    ((_vpu(),), "[(2, 8)]"),
+    ((_mx_mesh(shape=(1024,)),), "[(1024,)]"),
+], ids=["wrong_mesh", "no_mesh", "flat_units"])
+def test_compute_facts_without_the_stationary_block_disagree(computes, shapes):
+    with pytest.raises(FactDisagreement) as error:
+        hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), *computes))
+    message = str(error.value)
+    assert message.startswith("mappings/projection/tile") and "16x16" in message and shapes in message
+    assert all(fact.id in message for fact in computes)
+
+
+def test_an_array_of_exactly_the_block_comes_before_an_array_of_pes():
+    scale = _units("compute.MulRecFN.Gemmini.scale", "MulRecFN", (4,), 24, 70)
+    facts = hardware_facts.derive(_design(), _factset(scale, _mx_mesh(), _array()))
+    for path in (("tile", "k"), ("tile", "n"), ("element_bits", "lhs"), ("element_bits", "rhs")):
+        assert facts.source(("facts", "mappings", "matmul", *path)).fact == "compute.Mac.mesh"
+
+
+def test_mappings_that_retain_no_input_join_no_array():
+    arrays = [_units(f"compute.E4M3Mul.AtlasCore.{c}", "E4M3Mul", (32, 32), 8, 20)
+              for c in ("mxu0.core.peMesh", "mxu1.core")]
+    facts = hardware_facts.derive(_design("atlas"), _factset(*arrays, _units(
+        "compute.BF16Mul.AtlasCore.vpu.core.mul", "BF16Mul", (16,), 16, 30)))
+    assert not any(source.fact for path, source in facts.provenance.items() if path[1] == "mappings")
+
+
 def test_described_instruction_rtl_never_decodes_is_absent_not_refused():
     facts = hardware_facts.derive(_design(), _factset(_command([v for v in range(128) if v != 2])))
     assert "MVIN" not in facts.facts["instructions"] and "MVIN2" in facts.facts["instructions"]
@@ -139,7 +203,7 @@ def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disa
                                   _factset(_scales(), _command([v for v in range(128) if v != 28])))
     assert list(facts.not_decoded) == ["MX_READ_SMEM"]
     assert "never accepts" in facts.not_decoded["MX_READ_SMEM"]
-    assert "the design marks it disabled: The selected RTL decodes no funct 28" in facts.not_decoded["MX_READ_SMEM"]
+    assert "the design marks it disabled: The pinned RTL neither names nor decodes funct 28" in facts.not_decoded["MX_READ_SMEM"]
 
 
 def test_storage_resources_use_the_named_identity_even_with_equal_capacity():
@@ -263,3 +327,5 @@ def test_block_scaled_design_lists_the_funct_its_rtl_never_decodes():
     row = facts.source(("facts", "memories", "accumulator", "row_bytes"))
     assert row.fact == "storage.AsymmetricTwoPortSyncMem.banks" and _value(facts, "memories", "accumulator",
                                                                             "row_bytes") == 128
+    # the stationary block joins the 16 x 16 mesh of PEs, with or without the VPU's multipliers
+    assert facts.source(("facts", "mappings", "projection", "tile", "n")).fact == MX_MESH

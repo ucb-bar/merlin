@@ -206,7 +206,7 @@ def _mx_packed_signature(design, name, mapping):
     mode, codebook, operand_name, bits = formats[fmt]
     product = "truncate_to_3_fraction_bits"
     if codebook:
-        product += "_saturate_to_448_at_magnitude_256"
+        product += "_saturate_at_448"
     if policy != {"model": {"engine": "mx_packed_block_reference", "version": 1}, "format": fmt,
                   "execute_format": mode, "codebook_bytes_per_pair": codebook,
                   "product": product,
