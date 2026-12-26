@@ -8,4 +8,4 @@
 [submodule "third_party/model2MLIR"]
 	path = third_party/model2MLIR
 	url = https://github.com/ucb-bar/model2MLIR.git
-	branch = main
+	branch = refactor/incremental-migration

@@ -515,6 +515,27 @@ def test_manifest_driver_receives_candidates_for_the_actual_input(tmp_path, monk
     assert len(data["regions"]) >= 2 and data["device_execution"] == "unverified"
 
 
+def test_workers_parse_while_another_thread_has_an_implicit_builder_open():
+    # xDSL before 0.80 shares one insertion hook between threads: the workers' parses of linalg.fill's hidden
+    # body then fail with "Could not build linalg op".
+    from xdsl.builder import ImplicitBuilder
+    from xdsl.dialects.test import TestOp
+    from xdsl.ir import Block
+
+    from merlin.compiler.frontend import ir
+
+    fill = """func.func @forward(%value: i32, %out: tensor<4xi32>) -> tensor<4xi32> {
+      %filled = linalg.fill ins(%value : i32) outs(%out : tensor<4xi32>) -> tensor<4xi32>
+      func.return %filled : tensor<4xi32>
+    }"""
+    with ImplicitBuilder(block := Block()):
+        modules = execution.ordered(ir.parse, [fill, fill], 2)
+        mine = TestOp()
+    for module in modules:
+        module.verify()
+    assert list(block.ops) == [mine]  # nothing from the workers, and this thread's op once
+
+
 def test_the_costliest_programs_start_first_and_results_keep_their_order(monkeypatch):
     import threading
 

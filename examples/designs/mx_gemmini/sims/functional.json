@@ -55,12 +55,12 @@
         "spike": {
           "env": "MERLIN_EXT_CHIPYARD",
           "path": ".conda-env/riscv-tools/bin/spike",
-          "sha256": "ae856b37869da0b9d0804f26ddeca8b0b8ae4f0e108e802df66e1902bc7ba5a7"
+          "sha256": "437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff"
         },
         "extension": {
           "env": "MERLIN_EXT_MX_GEMMINI_SPIKE",
           "path": "libgemmini.so",
-          "sha256": "b7b54f0ef16c933349578bd4a9c6c1496aa6a309c3c1c5e65e87e6def14f1d33"
+          "sha256": "f44dcf511bab2a4e2acd8822843e762cf4b05a654450cb74c182228396f23406"
         },
         "gemmini-params": {
           "env": "MERLIN_EXT_MX_GEMMINI",

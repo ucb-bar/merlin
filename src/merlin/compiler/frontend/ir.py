@@ -23,10 +23,10 @@ from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
 from xdsl.ir import Dialect
+from xdsl.parser import Parser
 from xdsl.printer import Printer
 
 from merlin.common.placed_ir import entry_function as entry_function
-from merlin.common.xdsl_parse import parse_module
 
 
 def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
@@ -53,14 +53,14 @@ class _Dialects(tuple):
 
 @lru_cache(maxsize=16)
 def _parsed(text, dialects):
-    return parse_module(context(dialects=dialects), text)
+    return Parser(context(dialects=dialects), text).parse_module()
 
 
 def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
     """A module of the caller's own. The steps of one compilation read the same text again and again, and a copy takes a
     tenth of the time, so the last programs are kept, except for large ones."""
     if len(text) > LARGEST_KEPT:
-        return parse_module(context(dialects=dialects), text)
+        return Parser(context(dialects=dialects), text).parse_module()
     return _parsed(text, _Dialects(dialects)).clone()
 
 
@@ -86,7 +86,7 @@ def parse_stage(text: str, *, timeout: float = 120) -> ModuleOp:
 
     def read(source):
         try:
-            return parse_module(context(dialects=(LLVM,)), source, parser=DenseFloatParser)
+            return DenseFloatParser(context(dialects=(LLVM,)), source).parse_module()
         except (OverflowError, MemoryError) as exc:
             raise ValueError(f"a constant has more elements than memory can hold: {exc}") from exc
 

@@ -3,8 +3,8 @@
 from pathlib import Path
 
 from xdsl.dialects import builtin, func, memref
+from xdsl.parser import Parser
 
-from merlin.common.xdsl_parse import parse_operation
 from merlin.compiler.frontend import ir
 from merlin.runtime.device_calls import HOST_TEMPORARY_ALIGNMENT, replace_with_call as _replace_with_call
 
@@ -27,13 +27,9 @@ def _reserve_globals(text):
                 line = line.replace(' <{invariant = false, nontemporal = false}>', '')
             if '"memref.store"' in line:
                 line = line.replace(' <{nontemporal = false}>', '')
-            if '"arith.trunci"' in line:
-                # This xDSL revision has no truncation overflow properties.
-                # Only remove LLVM's default, which attaches no promise.
-                line = line.replace(' <{overflowFlags = #arith.overflow<none>}>', '')
             other.append(line)
             continue
-        op = parse_operation(context, line)
+        op = Parser(context, line).parse_operation()
         if not isinstance(op, memref.GlobalOp) or op.sym_name.data in globals_:
             raise ValueError("a host constant must have one tracked global declaration")
         globals_[op.sym_name.data] = op.type, line

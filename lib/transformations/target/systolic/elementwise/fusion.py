@@ -158,7 +158,6 @@ def scalar_graph(source: bytes, max_operations: int, max_ir_bytes: int) -> Scala
         arith.MaxUIOp,
         arith.ExtSIOp,
         arith.ExtUIOp,
-        arith.TruncIOp,
     )
     # Some xDSL versions omit effect traits on these standard scalar casts.
     # Admit only these exact, total builtin classes, never an operation merely
