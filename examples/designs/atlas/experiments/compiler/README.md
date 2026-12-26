@@ -145,22 +145,24 @@ The numerical recipe uses BF16, 32-lane row reductions, Q12 exponential interpol
 
 The generated quantizer can isolate an eligible attention region in a larger graph. It keeps the surrounding operations, packs live inputs for each head and restores the original result shape. Only the exported device call carries `prov.softmax`. The score product, mask and probabilities must be private to the region. An extra reader or unsupported scale leaves the quantized computation intact. Invalid live inputs such as a fully masked row fail at packing.
 
-For a saved PyTorch export `source` and the OOT frontend's `quantizer`, inspect the calls with a PyTorch hook. Each invocation can be exported with `merlin.compiler.quantization.capture.export_tiles` and supplied to the same model2MLIR bundle writer as the experiment.
+For an attention block with stored projections, use the same generated quantizer for the linear and attention calls. The linear boundary reuses the calibrated scales, or recomputes a dynamic activation scale for each row panel. Bias and output views stay in the surrounding graph. The example uses a saved PyTorch export `source` and its `inputs`. Use separate calibration samples for an accuracy study.
 
 ```python
 from m2m.quantize.authored import rewrite
 from merlin.compiler.quantization.capture import export_tiles
 
-rule = quantizer("mxu1_matmul", calibration_samples=[], recipe="tile_vpu")
+rule = quantizer("mxu1_matmul", calibration_samples=[inputs], recipe="tile_vpu")
 graph, _ = rewrite(source, rule)
+devices = rule.outline_linears(graph) + rule.outline_attention(graph)
 calls = []
-handles = [head.register_forward_pre_hook(lambda op, args: calls.append((op, args)))
-           for head in rule.outline_attention(graph)]
+handles = [device.register_forward_pre_hook(lambda op, args: calls.append((op, args))) for device in devices]
 result = graph(*inputs)
 for handle in handles:
     handle.remove()
 program, converted = export_tiles(*calls[0])
 ```
+
+To compare single heads and grouped queries, repeat the rewrite with `rule.outline_attention(graph, group=True)`. A group needs explicit repetition of both keys and values through expansion and reshape, and a mask broadcast over heads. Queries retain independent exponents. Verify each image on the target and keep the single-head version if the group does not fit. Equal example values alone never justify sharing.
 
 To check automatic placement, lower the development head with a frozen compiler, then replay the resulting choices. The OOT manifest must declare both `dispatch_tile` and `dispatch_ordered` for the numerical mapping.
 

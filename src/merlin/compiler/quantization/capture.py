@@ -62,7 +62,7 @@ def export_tiles(model, arguments):
 
     program = torch.export.export(model, arguments)
     converted = convert_tiles(program, arguments, decompositions={"aten.view.dtype": view_dtype})
-    if isinstance(model, PackedHead):
+    if type(model) is PackedHead:
         converted.module.attributes["prov.softmax"] = StringAttr(model.product.source["softmax"])
         converted.mlir_text = ir.print_generic(converted.module)
     return program, converted

@@ -1,5 +1,6 @@
 """Authored FP8 products with power-of-two scales and rounded K continuations."""
 
+import itertools
 import math
 from collections import Counter
 from functools import cache
@@ -44,6 +45,22 @@ def _bound(value, interval, label):
 
 def _power(shift):
     return torch.exp2(shift) if isinstance(shift, torch.Tensor) else 2.0 ** shift
+
+
+def _reduce(identity, pairs):
+    """Preserve the BF16 readout at each K boundary, including the last."""
+    partial = None
+    for lhs, rhs in pairs:
+        partial = tile(lhs, rhs, *identity, partial)
+    return partial
+
+
+def _column(factor, width):
+    # Even cancellation at the finest product step must leave a normal BF16 or zero.
+    fp8 = torch.finfo(torch.float8_e4m3fn)
+    minimum = torch.finfo(torch.bfloat16).tiny / (fp8.tiny * fp8.eps) ** 2
+    _bound(factor, (minimum, 1.), "expected normal, non-increasing scale factors")
+    return torch.as_tensor(factor, dtype=torch.bfloat16).reshape(1).expand(width).contiguous()
 
 
 def _digest(tensor):
@@ -186,9 +203,7 @@ class ScaledProduct:
         w, y = right
         shift = a + w
         _bound(shift, self.scale["sum"], "paired exponent outside the numerical contract")
-        result = None
-        for lhs, rhs in zip(x, y, strict=True):
-            result = tile(lhs, rhs, *self.identity, result)
+        result = _reduce(self.identity, zip(x, y, strict=True))
         value = (result.float() * _power(shift)).bfloat16()
         normal = torch.isfinite(value) & (value.abs() >= torch.finfo(torch.bfloat16).tiny)
         torch._assert_async(torch.where(result == 0, value == 0, normal).all(),
@@ -230,6 +245,63 @@ def _arguments(node, count):
                 or x.device.type != "cpu" or any(type(d) is not int or d < 1 for d in x.shape)):
             return False
     return True
+
+
+class PackedProducts(torch.nn.Module):
+    """A device call with shared operand panels and an optional scale per completed product."""
+
+    def __init__(self, identity, chains, columns=()):
+        super().__init__()
+        if not chains or not all(chains) or (columns and len(columns) != len(chains)):
+            raise ValueError("expected nonempty products and at most one scale per result")
+        self.identity, self.chains, self.columns = identity, chains, columns
+
+    def forward(self, *args):
+        outputs = []
+        for i, chain in enumerate(self.chains):
+            partial = _reduce(self.identity, ((args[a], args[w]) for a, w in chain))
+            if self.columns:
+                partial = (partial.float() * args[self.columns[i]].float()).bfloat16()
+            outputs.append(partial)
+        return tuple(outputs)
+
+
+class _Linear(torch.nn.Module):
+    """Keep bias and output views outside the packed, calibrated reduction."""
+
+    def __init__(self, product, x, weight, scales):
+        super().__init__()
+        self.product = product
+        rows = x.numel() // x.shape[-1]
+        self.rows = (rows + product.m - 1) // product.m
+        self.cols = (len(weight) + product.n - 1) // product.n
+        depth = (x.shape[-1] + product.k - 1) // product.k
+        start = (self.rows + self.cols) * depth
+        # Pack each operand panel once. Scale columns follow the two operand grids.
+        activation, shifts = scales
+        chains, columns = [], []
+        for i, j in itertools.product(range(self.rows), range(self.cols)):
+            left, right = i * depth, (self.rows + j) * depth
+            chains.append([(left + k, right + k) for k in range(depth)])
+            a = i if activation is None else 0
+            w = j if len(shifts) > 1 else 0
+            columns.append(start + a * len(shifts) + w)
+        self.device = PackedProducts(product.identity, chains, columns)
+
+    def forward(self, x, weight, bias=None, *, scales):
+        product = self.product
+        flat = x.reshape(-1, x.shape[-1])
+        activation, shifts = scales
+        left = list(product._panels(flat, product.m, (activation,) if activation is not None else None))
+        right = list(product._panels(weight, product.n, shifts))
+        args = [panel for _, panels in left + right for panel in panels]
+        for (a, _), w in itertools.product(left if activation is None else left[:1], shifts):
+            _bound(a + w, product.scale["sum"], "paired exponent outside the numerical contract")
+            args.append(_column(_power(a + w), product.n))
+        grid = torch.stack(self.device(*args)).reshape(self.rows, self.cols, product.m, product.n)
+        result = grid.transpose(1, 2).reshape(self.rows * product.m, -1)[:len(flat), :len(weight)]
+        value = result.contiguous().reshape(*x.shape[:-1], len(weight)).to(x.dtype)
+        return value if bias is None else value + bias
 
 
 def scaled_quantizer(unit, profile, inputs, samples, role):
@@ -347,11 +419,29 @@ class ModelQuantizer(AuthoredQuantizer):
         self.product = product
         self.samples = tuple(samples)
 
-    def outline_attention(self, model):
+    def outline_attention(self, model, *, group=False):
         """Expose eligible device calls in the graph returned by the authored rewrite."""
         from .attention import outline_attention
 
-        return outline_attention(model, self.product)
+        return outline_attention(model, self.product, group=group)
+
+    def outline_linears(self, model):
+        """Expose device calls on the calibrated graph without recalibrating it."""
+        devices = []
+        for node in model.graph.nodes:
+            site = node.meta.get("m2m_authored_annotation", {})
+            if (node.op != "call_module" or site.get("status") != "replaced"
+                    or site.get("quantization") != self.product.source
+                    or getattr(model.get_submodule(node.target), "operation", None) != self.product.linear):
+                continue
+            scales = site["activation_exponent"], tuple(site["weight_exponents"])
+            if node.kwargs.get("scales") != scales:
+                raise ValueError("linear scales differ from the authored calibration")
+            x, weight = (n.meta["val"] for n in node.args[:2])
+            layer = _Linear(self.product, x, weight, scales)
+            model.set_submodule(node.target, layer)
+            devices.append(layer.device)
+        return devices
 
     def annotate(self, model):
         # Use the same math decomposition for fused and explicit attention.
@@ -534,7 +624,7 @@ def _calibrate(model, sites, samples, product):
                 inverse = row["scale"].double().reciprocal()
                 gram = gram.double() * inverse * inverse[:, None]
             grid = product.weight_grid(weight)
-            corrected = gptq(weight, gram, lambda column: product.round_weight(column, grid))
+            corrected = gptq(weight, gram, lambda column, grid=grid: product.round_weight(column, grid))
             if not torch.equal(product.round_weight(corrected, grid), corrected.float()):
                 raise ValueError("GPTQ did not preserve its pinned weight grid")
             _replace(model, attr, corrected)
