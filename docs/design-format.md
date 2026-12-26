@@ -43,7 +43,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 **Operations.** `ISA.operations` says what the instructions compute ([`operations.py`](../src/merlin/contracts/isa/operations.py)). An operation has:
 
-- a `kind`, such as `matmul`, `add` or `quantize`. [`computations.py`](../src/merlin/contracts/isa/computations.py) lists the computations that an accelerator can reasonably do, each with its meaning in NumPy. The names are linalg and math names, never the name of a target or of a PyTorch operator. `merlin design aten` links every entry to the ATen operators that do exactly this, and to the ones that contain it as a part once the compiler has lowered them.
+- a `kind`, such as `matmul`, `add` or `quantize`. [`computations.py`](../src/merlin/contracts/isa/computations.py) lists the computations that an accelerator can reasonably do, each with its meaning in NumPy. The names are linalg and math names, never the name of a target or of a PyTorch operator. `merlin design aten` links every entry to the ATen operators that do exactly this, and to the ones that contain it as a part once the compiler has lowered them. An instruction that does several in a row has `steps` instead. A step can name its inputs, its attributes (an axis, a slope, the amounts of a pad) and its result, for masks, table lookups, padding and several results.
 - its operands, with their indices and the memories they can be in.
 - its instructions. Their fields are the arguments of the operation: sizes, addresses, row pitches and options. They are passed with every use.
 - its `limits`: how much a use takes of each size that the hardware is built with.

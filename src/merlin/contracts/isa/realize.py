@@ -26,7 +26,7 @@ A conversion between two float formats can have a scale, such as a power of two.
     device.realize("quantize", ("mul", "a", 0.25))      ("quantize", "a", 4.0), since quantize divides by its scale
 
 These answers are about elementwise computations, reductions and conversions. ``windows`` lists the operations that pool an image,
-and ``products`` the matrix products of small floats. Block-scaled formats are left out, since their conversion also computes
+``moves`` those that only move numbers, and ``products`` the matrix products of small floats. Block-scaled formats are left out, since their conversion also computes
 scales. Only a product takes them, with scales of 1, which leave a number as it is.
 """
 
@@ -39,11 +39,12 @@ from functools import cached_property
 import numpy as np
 
 from ..numerics.computations import REFERENCES
-from ..numerics.data_format import DataFormat, FloatType, only_scales
+from ..numerics.data_format import BYTES, DataFormat, FloatType, only_scales
 from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, POOLING, REDUCTION
 from .effect_expression import Expr
-from .operations import argument_names, format_rows, operations, steps
+from .operations import argument_names, arguments as uses, format_rows, operations, steps
 from .policy import forbidden
+from .steps import steady
 
 RULES = {
     "negf(x)": "mul(x, -1)",
@@ -225,26 +226,19 @@ class WindowOffer:
 
     def fits(self, window, strides):
         """Does it take a window of these sizes that moves by these steps?"""
-        record, names = self.record, argument_names(self.record)
-        axes = [Expr(index, names) for index in next(iter(record["operands"].values()))[:2]]      # such as row * stride + window_row
-        places = record["operands"][record["results"][0]][:2]
-        zeros = dict.fromkeys(names, 0)
-        inside = [next(name for name in sorted(axis.names) if axis(zeros | {name: 1}) == 1) for axis in axes]
-        size = dict(zip(inside, window))
-        if any(size[index] != size[other] for index, other in record.get("sizes", {}).items() if other in size):
+        (step,), names, given = steady(self.record), argument_names(self.record), {}
+        attributes = {"strides": [1, 1], "dilations": [1, 1], **step.attributes}
+        wanted = zip([*attributes["window"], *attributes["strides"], *attributes["dilations"]], [*window, *strides, 1, 1])
+        if any((given.setdefault(size, value) if isinstance(size, str) else size) != value for size, value in wanted):
             return False
-        step = axes[0].names & axes[1].names        # the argument that moves the window in both directions
-        given = zeros | dict.fromkeys(step, strides[0])
-        moves = [axis(given | {place: 1}) for axis, place in zip(axes, places)]
-        amounts = [(Expr(text, names), most) for name, most in self.sizes for text in record["limits"][name]]
-        return moves == [*strides] and all(
-            amount(given | size) <= most for amount, most in amounts if amount.names <= {*inside, *step})
+        amounts = [(Expr(text, names), most) for name, most in self.sizes for text in self.record["limits"][name]]
+        return all(amount(given) <= most for amount, most in amounts if amount.names <= given.keys())
 
 
 def _window_offers(design):
     formats, banned = formats_of(design), forbidden(design)
     for name, record in operations(design.isa).items():
-        kinds = steps(record)
+        kinds = [step.kind for step in steady(record)]
         if len(kinds) != 1 or COMPUTATIONS[kinds[0]].group != POOLING or banned.keys() & {*record["instructions"]}:
             continue
         for used, _ in format_rows(record):
@@ -252,6 +246,39 @@ def _window_offers(design):
             if len(elements) == 1 and None not in elements and not any(formats[kind].scales or formats[kind].codebook for kind in used.values()):
                 yield WindowOffer(name, kinds[0], *elements, record, tuple(
                     (size, design.configuration["constants"][size]) for size in record.get("limits", {})))
+
+
+@dataclass(frozen=True)
+class MoveOffer:
+    """One operation that moves a matrix of any size, or a part of one, and changes no number."""
+    operation: str
+    kinds: tuple[str, ...]      # what a step can do with it: transpose, or slice and insert_slice
+    element: str        # MLIR type of the numbers
+
+
+def _move_offers(design):
+    """A row that transposes, and the first copy from the host to each memory together with one from there back. Such a copy moves
+    bytes, and it needs a pitch in the memory of the host to reach a part of a matrix."""
+    formats, banned, into, back = formats_of(design), forbidden(design), {}, {}
+    stored = {used[key] for record in operations(design.isa).values() for used, _ in format_rows(record)
+              for key, index in record["operands"].items() if index}
+    elements = sorted({formats[name].element.mlir for name in stored & formats.keys() if not (
+        formats[name].codebook or formats[name].element.bits % 8 or only_scales(formats[name].element))})
+    for name, record in operations(design.isa).items():
+        (first, index), *_ = record["operands"].items()
+        last, used, row = record["results"][0], *format_rows(record)[0]
+        if banned.keys() & {*record["instructions"]} or len(index) != 2:
+            continue
+        if steps(record) == ["transpose"] and record["operands"][last] == index[::-1] and used[first] in formats:
+            yield MoveOffer(name, ("transpose",), formats[used[first]].element.mlir)
+        elif steps(record) == ["copy"] and {*used.values()} == {BYTES}:
+            places = record.get("storage", {})
+            for near, far, found in ((first, last, into), (last, first, back)):
+                if places.get(near) == ["host"] and f"{near}.pitch" in uses(record, row):
+                    found.setdefault(tuple(places.get(far, ())), name)
+    for memory in into:
+        if memory in back:
+            yield from (MoveOffer(f"{into[memory]}_then_{back[memory]}", ("slice", "insert_slice"), element) for element in elements)
 
 
 @dataclass(frozen=True)
@@ -324,15 +351,18 @@ class Device:
     ``scale=True`` it says whether a conversion may come with a scale."""
 
     def __init__(self, design, admitted=None):
+        from merlin.compiler.interface.operation import written
+
         self.design = design
         single = [offer if offer.scale is None or admitted is None or admitted(offer.operation, scale=True) else offer.unscaled()
                   for offer in _offers(design)]
         found = single + [*_joined(design, [offer for offer in single if offer.exact])]
-        self.offers = sorted((offer for offer in found if admitted is None or admitted(offer.operation)),
+        self.offers = sorted((offer for offer in found if (admitted is None or admitted(offer.operation)) and written(offer)),
                              key=lambda offer: not offer.in_place)
         self.floating = [offer for offer in self.offers if not offer.exact]
         self.chains = sorted((offer for offer in self.offers if offer.exact), key=lambda offer: -len(offer.kinds))
         self.windows = [offer for offer in _window_offers(design) if admitted is None or admitted(offer.operation)]
+        self.moves = [offer for offer in _move_offers(design) if admitted is None or admitted(offer.operation)]
         self.products = [offer for offer in _products(design) if admitted is None or admitted(offer.operation)]
         self._found = {}
 

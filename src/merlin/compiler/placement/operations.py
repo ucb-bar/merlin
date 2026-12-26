@@ -335,7 +335,7 @@ class _Selection:
                     self.narrowed[value] = self.reshape(self.rounded(op.operands[0]), shape_of(value))
                 elif isinstance(op, linalg.TransposeOp):
                     self.narrowed[value] = self.add(linalg.TransposeOp(
-                        self.rounded(op.input), self.empty(self.element, shape_of(value)), op.permutation,
+                        self.rounded(op.operands[0]), self.empty(self.element, shape_of(value)), op.permutation,
                         TensorType(self.element, shape_of(value))))
                 else:
                     whole = AffineMap.identity(len(shape_of(value)))
