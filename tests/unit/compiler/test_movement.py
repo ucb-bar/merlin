@@ -1,17 +1,23 @@
 """Movements of matrices on the device: what the ISA offers, the placed function, and the placement in a program."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.movement import Move
 from merlin.compiler.interface.operation import check
+from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa.realize import Device
 from merlin.oot.grading.operation_programs import program
+from merlin.oot.repository import forms
+from merlin.verification.reference import evaluate, storage_dtype
 
 DESIGNS = {name: load_design(Path(__file__).resolve().parents[3] / "examples/designs" / name / "spec")
            for name in ("atlas", "gemmini", "mx_gemmini")}
@@ -43,3 +49,37 @@ def test_a_placed_function_is_one_movement(design, step, change):
     other = DESIGNS["gemmini" if design != "gemmini" else "atlas"]
     with pytest.raises(InterfaceError, match="no operation"):
         check(step, Device(other))
+
+
+def test_the_movements_of_a_program_go_to_a_compiler_that_lists_them():
+    """Neighbouring axes count as one. A window in two of four axes is in several pieces, and stays on the host."""
+    def source(kind):
+        return FrontendProgram.from_prepared_ir("forward", f"""
+    func.func @forward(%x: tensor<1x4x6x8x{kind}>, %y: tensor<24x3x{kind}>) -> (tensor<1x8x4x6x{kind}>, tensor<24x12x{kind}>, tensor<1x2x6x8x{kind}>,
+                                                                                tensor<1x4x5x3x{kind}>) {{
+      %e = tensor.empty() : tensor<1x8x4x6x{kind}>
+      %turned = linalg.transpose ins(%x : tensor<1x4x6x8x{kind}>) outs(%e : tensor<1x8x4x6x{kind}>) permutation = [0, 3, 1, 2]
+      %m = tensor.collapse_shape %x [[0, 1, 2], [3]] : tensor<1x4x6x8x{kind}> into tensor<24x8x{kind}>
+      %part = tensor.extract_slice %m[0, 7] [24, 1] [1, 1] : tensor<24x8x{kind}> to tensor<24x1x{kind}>
+      %all = tensor.concat dim(1) %m, %part, %y : (tensor<24x8x{kind}>, tensor<24x1x{kind}>, tensor<24x3x{kind}>) -> tensor<24x12x{kind}>
+      %rows = tensor.extract_slice %x[0, 1, 0, 0] [1, 2, 6, 8] [1, 1, 1, 1] : tensor<1x4x6x8x{kind}> to tensor<1x2x6x8x{kind}>
+      %window = tensor.extract_slice %x[0, 0, 1, 2] [1, 4, 5, 3] [1, 1, 1, 1] : tensor<1x4x6x8x{kind}> to tensor<1x4x5x3x{kind}>
+      return %turned, %all, %rows, %window : tensor<1x8x4x6x{kind}>, tensor<24x12x{kind}>, tensor<1x2x6x8x{kind}>, tensor<1x4x5x3x{kind}>
+    }}""")
+
+    def moves(kind, design, *listed):
+        manifest, program = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=listed), source(kind)
+        lowered = lower_prepared(program, [DESIGNS[design]], supports_region=lambda region: forms.supports_region(manifest, region))
+        module = ir.parse(lowered.text)
+        arguments = [np.arange(192).reshape(1, 4, 6, 8), np.arange(72).reshape(24, 3)]
+        arguments = [(one % 100).astype(storage_dtype(kind)) for one in arguments]
+        for want, found in zip(evaluate(program.module, arguments), evaluate(module, arguments), strict=True):
+            np.testing.assert_array_equal(want, found)
+        steps = [row.step() for row in outlined.dispatches(module)]
+        return [(step.kind, step.shape, step.offsets, step.part) for step in steps]
+
+    assert moves("i8", "gemmini", COPY) == [
+        ("slice", (24, 8), (0, 7), (24, 1)), ("insert_slice", (24, 12), (0, 0), (24, 8)), ("insert_slice", (24, 12), (0, 8), (24, 1)),
+        ("insert_slice", (24, 12), (0, 9), (24, 3)), ("slice", (24, 8), (6, 0), (12, 8))]
+    assert moves("f8E4M3FN", "atlas", "transpose") == [("transpose", (24, 8), (0, 0), (0, 0))]
+    assert moves("i8", "gemmini", "store_scaled") == moves("bf16", "atlas", "transpose") == []
